@@ -312,7 +312,6 @@ fn project_json_response(
     transport_intent: V3HubTransportIntent,
     trace: &mut Vec<&'static str>,
     compatibility_profile: Option<&str>,
-    retain_response_cipher: bool,
     tool_thinking_enabled: bool,
     _expected_model_id: &str,
     complete_provider_attempt: bool,
@@ -362,7 +361,6 @@ fn project_json_response(
     let response_profile = V3HubRelayResponseHookProfile::empty()
         .with_complete_provider_attempt(complete_provider_attempt)
         .with_serialized_tool_context(serialized_tool_context.clone())
-        .with_retain_response_cipher(retain_response_cipher)
         .with_tool_thinking_enabled(tool_thinking_enabled);
     let chat_req = chat_request.clone();
     let req_id = request_id.map(str::to_string);
@@ -432,8 +430,6 @@ struct V3OpenAiChatSseState {
     session_id: String,
     seen_done: bool,
     compatibility_profile: Option<String>,
-    /// 请求侧 VR 路由决策算好的"保留响应密文"标记，SSE 帧级 Resp03 消费。
-    retain_response_cipher: bool,
     stream_observation: V3RuntimeStreamObservation,
 }
 
@@ -445,7 +441,6 @@ fn project_sse_stream(
     session_id: String,
     provider: routecodex_v3_provider_responses::V3ProviderSseStream,
     compatibility_profile: Option<String>,
-    retain_response_cipher: bool,
     _tool_thinking_enabled: bool,
     stream_observation: V3RuntimeStreamObservation,
     provider_outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
@@ -455,7 +450,6 @@ fn project_sse_stream(
         session_id,
         seen_done: false,
         compatibility_profile,
-        retain_response_cipher,
         stream_observation,
     };
     super::relay_runtime_shared::drive_v3_relay_sse_stream(
@@ -602,7 +596,6 @@ fn enqueue_sse_client_chunks(
             Some(state.session_id.as_str()),
             projected_payload,
             state.compatibility_profile.as_deref(),
-            state.retain_response_cipher,
             provider_outcome.model_id.as_str(),
             &provider_outcome.response_control,
         )
@@ -645,7 +638,6 @@ struct ResponsesChatSseUnfoldState {
     finished: bool,
     stream_observation: V3RuntimeStreamObservation,
     compatibility_profile: Option<String>,
-    retain_response_cipher: bool,
     provider_outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
 }
 
@@ -654,7 +646,6 @@ fn project_responses_sse_as_openai_chat_stream(
     session_id: String,
     stream: routecodex_v3_provider_responses::V3ProviderSseStream,
     compatibility_profile: Option<String>,
-    retain_response_cipher: bool,
     _tool_thinking_enabled: bool,
     stream_observation: V3RuntimeStreamObservation,
     client_include_usage: bool,
@@ -672,7 +663,6 @@ fn project_responses_sse_as_openai_chat_stream(
         finished: false,
         stream_observation,
         compatibility_profile,
-        retain_response_cipher,
         provider_outcome,
     };
     Box::pin(futures_util::stream::unfold(state, move |mut s| {
@@ -780,7 +770,6 @@ fn project_responses_sse_as_openai_chat_stream(
                                 Some(session_id.as_str()),
                                 payload,
                                 s.compatibility_profile.as_deref(),
-                                s.retain_response_cipher,
                                 s.provider_outcome.model_id.as_str(),
                                 &s.provider_outcome.response_control,
                             )
@@ -915,7 +904,6 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
         transport_intent: V3HubTransportIntent,
         trace: &mut Vec<&'static str>,
         compatibility_profile: Option<&str>,
-        retain_response_cipher: bool,
         tool_thinking_enabled: bool,
         expected_model_id: &str,
         namespace_registry: &provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
@@ -930,7 +918,6 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
             transport_intent,
             trace,
             compatibility_profile,
-            retain_response_cipher,
             tool_thinking_enabled,
             expected_model_id,
             true,
@@ -952,7 +939,6 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
         provider: V3ProviderSseStream,
         provider_wire_protocol: V3HubProviderWireProtocol,
         compatibility_profile: Option<String>,
-        _retain_response_cipher: bool,
         tool_thinking_enabled: bool,
         stream_observation: V3RuntimeStreamObservation,
         client_include_usage: bool,
@@ -966,7 +952,6 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
                 session_id,
                 provider,
                 compatibility_profile,
-                _retain_response_cipher,
                 tool_thinking_enabled,
                 stream_observation,
                 client_include_usage,
@@ -979,7 +964,6 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
                 session_id.clone(),
                 provider,
                 compatibility_profile,
-                _retain_response_cipher,
                 tool_thinking_enabled,
                 stream_observation.clone(),
                 outcome,
@@ -995,7 +979,6 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
                 session_id.clone(),
                 provider,
                 compatibility_profile,
-                _retain_response_cipher,
                 tool_thinking_enabled,
                 stream_observation.clone(),
                 client_include_usage,
@@ -1008,7 +991,6 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
             session_id,
             provider,
             compatibility_profile,
-            _retain_response_cipher,
             tool_thinking_enabled,
             stream_observation,
             outcome,

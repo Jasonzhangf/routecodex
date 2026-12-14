@@ -110,11 +110,6 @@ impl V3RoutePolicyRuntimeState {
         observation: V3RouteTurnObservation,
         now_epoch_ms: u64,
     ) -> Result<(V3Router05RequestClassified, V3RoutePolicyPendingGuard), String> {
-        let request_is_compaction = classified
-            .endpoint
-            .trim_end_matches('/')
-            .ends_with("/responses/compact")
-            || classified.facts.route_classification.route_name == "compact";
         let policies = compile_route_policies(manifest, &classified.routing_group_id)?;
         let key = V3RoutePolicyRequestKey {
             scope: scope.clone(),
@@ -130,11 +125,7 @@ impl V3RoutePolicyRuntimeState {
                 return Ok((
                     V3VirtualRouter::with_route_policy_pool(
                         classified,
-                        if request_is_compaction {
-                            Some("compact".to_string())
-                        } else {
-                            pending.action.map(|action| action.route_pool)
-                        },
+                        pending.action.map(|action| action.route_pool),
                     ),
                     V3RoutePolicyPendingGuard {
                         state: self.clone(),
@@ -168,11 +159,7 @@ impl V3RoutePolicyRuntimeState {
         Ok((
             V3VirtualRouter::with_route_policy_pool(
                 classified,
-                if request_is_compaction {
-                    Some("compact".to_string())
-                } else {
-                    action.map(|action| action.route_pool)
-                },
+                action.map(|action| action.route_pool),
             ),
             V3RoutePolicyPendingGuard {
                 state: self.clone(),
@@ -401,6 +388,40 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
         pending.commit::<String>().expect("commit");
         drop(pending);
         assert!(state.pending.lock().expect("pending lock").is_empty());
+    }
+
+    #[test]
+    fn compact_endpoint_selects_the_declared_pool_on_fresh_and_pending_paths() {
+        let state = V3RoutePolicyRuntimeState::default();
+        let manifest = manifest();
+        let router = V3VirtualRouter::default();
+        let mut guards = Vec::new();
+        for now in [1, 2] {
+            let mut request = classified();
+            request.endpoint = "/v1/responses/compact".into();
+            let (evaluated, guard) = state
+                .evaluate_request(
+                    &manifest,
+                    request,
+                    scope(),
+                    "compact-cached",
+                    V3RouteTurnObservation::default(),
+                    now,
+                )
+                .unwrap();
+            guards.push(guard);
+            let plan = router
+                .resolve_route_pool_plan(&manifest, evaluated)
+                .unwrap();
+            assert_eq!(
+                router
+                    .hit_opaque_target_plan_once_peek(plan, 0)
+                    .unwrap()
+                    .pool_id,
+                "compact"
+            );
+        }
+        assert!(Arc::ptr_eq(&guards[0].identity, &guards[1].identity));
     }
 
     #[test]

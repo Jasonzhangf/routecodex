@@ -6,8 +6,7 @@ use crate::provider_action_gate::{
     V3ProviderActionFailureRecorded, V3ProviderActionGate, V3ProviderActionGateKey,
 };
 use crate::provider_failure_runtime_policy::{
-    apply_v3_internal_provider_failure_policy, complete_v3_provider_health_probe,
-    configured_retry_backoff_ms, execute_provider_health_probe,
+    complete_v3_provider_health_probe, configured_retry_backoff_ms, execute_provider_health_probe,
     provider_failure_policy_from_error_policy_directive, raise_v3_source_via_err01,
     relay_error_operator_fault, v3_relay_provider_policy_now_epoch_ms,
     V3ProviderFailureRuntimeHealth, V3ProviderHealthProbeFailure, V3RelayErrorOperatorFault,
@@ -103,6 +102,7 @@ impl V3ProviderFailureRuntimeHealth {
         let recovery_settlement = match (auth_alias, model_id) {
             (Some(auth_alias), Some(model_id)) => request_control
                 .settle_business_recovery_success(
+                    failure_session_scope,
                     provider_id,
                     interface_id,
                     auth_alias,
@@ -112,12 +112,11 @@ impl V3ProviderFailureRuntimeHealth {
                 .map_err(|error| error.to_string())?,
             _ => None,
         };
-        if recovery_settlement == Some(false) {
-            // The owned trial was superseded by a newer episode. Its result
-            // cannot feed ordinary success accounting into that episode.
+        if recovery_settlement.is_some() {
+            // A current permit settled both scopes atomically. A stale permit
+            // must not feed ordinary success accounting into a newer episode.
             return Ok(());
         }
-        let owned_trial = recovery_settlement == Some(true);
         self.record_provider_success_in_failure_scope_for_interface_inner(
             failure_session_scope,
             provider_id,
@@ -125,7 +124,6 @@ impl V3ProviderFailureRuntimeHealth {
             auth_alias,
             model_id,
             now_ms,
-            owned_trial,
         )
     }
 
@@ -490,12 +488,7 @@ impl V3ProviderFailureRuntimeHealth {
             })
             .and_then(|error| error.status);
         let status = provider_http_status.unwrap_or(0);
-        let action = apply_v3_internal_provider_failure_policy(
-            build_v3_provider_failure_action_from_v3_error_02(&classified),
-            source.source_stage,
-            status,
-            &source.code,
-        );
+        let action = build_v3_provider_failure_action_from_v3_error_02(&classified);
         let matched_directive = if provider_http_status.is_none() {
             manifest.and_then(|manifest| {
                 crate::provider_failure_runtime_policy::find_matching_provider_error_policy(
@@ -517,8 +510,7 @@ impl V3ProviderFailureRuntimeHealth {
             .map(|directive| {
                 crate::provider_failure_runtime_policy::provider_failure_policy_from_error_policy_directive(
                     directive,
-                    policy_status,
-                    action.recovery,
+                    &action,
                 )
             })
             .transpose()?
@@ -676,11 +668,7 @@ impl V3ProviderFailureRuntimeHealth {
         let failure_action = build_v3_provider_failure_action_from_v3_error_02(&classified);
         if let Some(policy) = matched_policy_directive
             .map(|policy| {
-                provider_failure_policy_from_error_policy_directive(
-                    policy,
-                    status,
-                    failure_action.recovery,
-                )
+                provider_failure_policy_from_error_policy_directive(policy, &failure_action)
             })
             .transpose()
             .map_err(Ok)?
@@ -706,12 +694,6 @@ impl V3ProviderFailureRuntimeHealth {
         }
         // This path handles policy input without a captured HTTP witness.
         // Genuine wire failures use the original typed source.
-        let action = apply_v3_internal_provider_failure_policy(
-            build_v3_provider_failure_action_from_v3_error_02(&classified),
-            source_stage,
-            status,
-            error_type.unwrap_or("provider_failure"),
-        );
         self.defer_provider_health_action(
             failure_session_scope,
             provider_id,
@@ -720,7 +702,7 @@ impl V3ProviderFailureRuntimeHealth {
             model_id,
             reason,
             now_ms,
-            &action,
+            &failure_action,
             false,
             None,
             None,
@@ -768,7 +750,6 @@ impl V3ProviderFailureRuntimeHealth {
             auth_alias,
             model_id,
             now_ms,
-            false,
         )
     }
 
@@ -780,22 +761,17 @@ impl V3ProviderFailureRuntimeHealth {
         auth_alias: Option<&str>,
         model_id: Option<&str>,
         now_ms: u64,
-        owned_trial: bool,
     ) -> Result<(), String> {
-        let health_now_ms = self.observation_now_ms(now_ms);
-        if !owned_trial {
-            self.store
-                .record_provider_success_in_session_for_interface(
-                    failure_session_scope,
-                    provider_id,
-                    interface_id,
-                    auth_alias,
-                    model_id,
-                    health_now_ms,
-                )
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(())
+        self.store
+            .record_provider_success_in_session_for_interface(
+                failure_session_scope,
+                provider_id,
+                interface_id,
+                auth_alias,
+                model_id,
+                self.observation_now_ms(now_ms),
+            )
+            .map_err(|error| error.to_string())
     }
 
     #[cfg(test)]
@@ -899,12 +875,7 @@ impl V3ProviderFailureRuntimeHealth {
         // Post-commit SSE failures are provider-health events. They share the
         // same recoverable score/cooldown policy as pre-commit SSE failures.
         // 统一错误模型：无状态码上下文时也进入默认 provider cooldown。
-        let action = apply_v3_internal_provider_failure_policy(
-            V3ProviderFailureAction::recoverable(_error_family),
-            "",
-            0,
-            _error_family,
-        );
+        let action = V3ProviderFailureAction::recoverable(_error_family);
         self.record_provider_failure_record_with_action_for_interface(
             failure_session_scope,
             provider_id,
@@ -954,17 +925,7 @@ impl V3ProviderFailureRuntimeHealth {
             None,
         )
         .map_err(|error| error.to_string())?;
-        let status = source
-            .external_error
-            .as_ref()
-            .and_then(|error| error.status)
-            .unwrap_or(0);
-        let action = apply_v3_internal_provider_failure_policy(
-            build_v3_provider_failure_action_from_v3_error_02(&classified),
-            source.source_stage,
-            status,
-            &source.code,
-        );
+        let action = build_v3_provider_failure_action_from_v3_error_02(&classified);
         if matches!(
             action.recovery,
             V3ProviderRecoveryKind::NotProviderHealth

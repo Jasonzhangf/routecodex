@@ -2,6 +2,19 @@
 use crate::CompatPath;
 use serde_json::Value;
 
+fn protected_path(tokens: &[String], core: &[&str]) -> Result<bool, &'static str> {
+    tokens.iter().try_fold(false, |protected, token| {
+        let row = routecodex_v3_fsm::find_rule(core, |name| *name == token.as_str())?;
+        Ok(protected || row.is_some())
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Removal {
+    Preserve,
+    Learn,
+}
+
 /// Resolve explicit paths only, never search recursively for a matching leaf.
 /// Unknown extensions must identify a scalar optional leaf outside core content.
 pub fn resolve_optional_path(payload: &Value, rejected: &str) -> Option<CompatPath> {
@@ -70,20 +83,25 @@ pub fn resolve_optional_path(payload: &Value, rejected: &str) -> Option<CompatPa
         "results",
         "tool_results",
     ];
-    if tokens.iter().any(|t| CORE.contains(&t.as_str())) {
-        return None;
-    }
+    // Conflicting declarations cannot grant permission to learn or remove.
+    let protected = protected_path(&tokens, CORE).ok()?;
     let value = payload.pointer(path.as_str())?;
     let (parent, _) = path.as_str().rsplit_once('/')?;
-    if !payload.pointer(parent)?.is_object() {
-        return None;
+    let parent = payload.pointer(parent)?;
+    // Priority: protected ancestors override every optional extension rule.
+    // @table:decisions object=unsupported_parameter_removal module=provider-compat
+    let rules = [
+        (protected, Removal::Preserve),
+        (!parent.is_object(), Removal::Preserve),
+        (path.as_str().eq("/metadata"), Removal::Learn),
+        (path.as_str().eq("/stream_options"), Removal::Learn),
+        (value.is_object() || value.is_array(), Removal::Preserve),
+        (true, Removal::Learn),
+    ];
+    match routecodex_v3_fsm::ordered(&rules, |row| row.0)?.1 {
+        Removal::Preserve => None,
+        Removal::Learn => Some(path),
     }
-    let known_container =
-        tokens.len() == 1 && matches!(tokens[0].as_str(), "metadata" | "stream_options");
-    if (value.is_object() || value.is_array()) && !known_container {
-        return None;
-    }
-    Some(path)
 }
 
 pub fn recognize_unsupported_parameter(
@@ -123,15 +141,15 @@ pub fn recognize_unsupported_parameter(
     if let Some(message) = message {
         // Anchored, deliberately narrow evidence patterns. Not an invalid-value classifier.
         static PATTERNS: std::sync::OnceLock<Vec<regex::Regex>> = std::sync::OnceLock::new();
-        for re in PATTERNS.get_or_init(|| [
+        let patterns = PATTERNS.get_or_init(|| [
             r#"(?i)^\s*Unknown parameter:\s*['"]?([A-Za-z0-9_./~-]+)['"]?\s*[.!]?\s*$"#,
             r#"(?i)^\s*Unrecognized request argument supplied:\s*['"]?([A-Za-z0-9_./~-]+)['"]?\s*[.!]?\s*$"#,
             r#"(?i)^\s*['"]?([A-Za-z0-9_./~-]+)['"]? is not supported\s*[.!]?\s*$"#,
-        ].into_iter().map(|pattern| regex::Regex::new(pattern).expect("constant recognizer")).collect()) {
-            if let Some(captures) = re.captures(message) {
-                candidates.push(captures[1].trim_end_matches('.').into());
-            }
-        }
+        ].into_iter().map(|pattern| regex::Regex::new(pattern).expect("constant recognizer")).collect());
+        candidates.extend(routecodex_v3_fsm::matching_map(patterns, |pattern| {
+            let captures = pattern.captures(message)?;
+            Some(captures[1].trim_end_matches('.').to_owned())
+        }));
     }
     let paths = candidates
         .iter()
@@ -148,6 +166,16 @@ pub fn recognize_unsupported_parameter(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn conflicting_protection_is_distinct_from_an_unknown_extension() {
+        let tokens = ["previous_response_id".to_owned()];
+        assert_eq!(protected_path(&tokens, &[]), Ok(false));
+        assert_eq!(
+            protected_path(&tokens, &["previous_response_id", "previous_response_id"]),
+            Err("TABLE_RULE_AMBIGUOUS")
+        );
+    }
 
     #[test]
     fn learned_compat_cannot_remove_execution_continuation_or_response_controls() {

@@ -57,6 +57,9 @@ pub struct V3ActiveKeyOpContext {
     pub stale: bool,
     pub on_failure: V3ActiveKeyFailureAction,
     pub failure_threshold: u32,
+    pub sticky: bool,
+    pub binding_revision: Option<u64>,
+    pub selection_revision: u64,
 }
 
 impl Default for V3ActiveKeyOpContext {
@@ -66,6 +69,9 @@ impl Default for V3ActiveKeyOpContext {
             stale: false,
             on_failure: V3ActiveKeyFailureAction::Hold,
             failure_threshold: V3_ACTIVE_KEY_FAILURE_THRESHOLD,
+            sticky: false,
+            binding_revision: None,
+            selection_revision: 0,
         }
     }
 }
@@ -73,6 +79,7 @@ impl Default for V3ActiveKeyOpContext {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3ActiveKeyTransitionPlan {
     Select,
+    ResetFailure,
     ResetFailureAndBindSession,
     IncrementFailure {
         next_failures: u32,
@@ -143,7 +150,26 @@ const ACTIVE_KEY_FSM: TableFsmSpec<
                     Ok(())
                 }
             },
-            plan: |_, _| V3ActiveKeyTransitionPlan::ResetFailureAndBindSession,
+            plan: |_, c| {
+                use V3ActiveKeyTransitionPlan::{ResetFailure, ResetFailureAndBindSession};
+                // @table:decisions object=ActiveKeySuccess module=virtual-router-target
+                const BINDING: &[(bool, Option<bool>, V3ActiveKeyTransitionPlan)] = &[
+                    (false, None, ResetFailure),
+                    (true, Some(false), ResetFailure),
+                    (true, Some(true), ResetFailureAndBindSession),
+                ];
+                let current = c
+                    .binding_revision
+                    .is_some_and(|r| r <= c.selection_revision);
+                routecodex_v3_config::table_fsm::decide_one(
+                    BINDING,
+                    |(sticky, fresh, _)| {
+                        *sticky == c.sticky && fresh.is_none_or(|value| value == current)
+                    },
+                    |(_, _, plan)| *plan,
+                )
+                .expect("one active key success plan")
+            },
         },
         TableFsmOpRule {
             op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
@@ -159,23 +185,46 @@ const ACTIVE_KEY_FSM: TableFsmSpec<
                 }
             },
             plan: |s, c| {
-                let threshold = c.failure_threshold.max(1);
-                let next_failures = s.consecutive_failures().saturating_add(1);
-                if next_failures < threshold {
-                    V3ActiveKeyTransitionPlan::IncrementFailure { next_failures }
-                } else {
-                    let (next_state, persist_hold) = match c.on_failure {
-                        V3ActiveKeyFailureAction::Hold => (V3ActiveKeyMemberState::Held, true),
-                        V3ActiveKeyFailureAction::Tail => (V3ActiveKeyMemberState::Active, false),
-                    };
-                    V3ActiveKeyTransitionPlan::ThresholdTransition {
-                        action: c.on_failure,
-                        next_state,
+                use V3ActiveKeyFailureAction::{Hold, Tail};
+                use V3ActiveKeyTransitionPlan::{IncrementFailure, ThresholdTransition};
+                type Rule = (
+                    bool,
+                    Option<V3ActiveKeyFailureAction>,
+                    fn(u32) -> V3ActiveKeyTransitionPlan,
+                );
+                const INCREMENT: fn(u32) -> V3ActiveKeyTransitionPlan =
+                    |next_failures| IncrementFailure { next_failures };
+                const HOLD: fn(u32) -> V3ActiveKeyTransitionPlan = |_| ThresholdTransition {
+                    action: Hold,
+                    next_state: V3ActiveKeyMemberState::Held,
+                    increment_generation: true,
+                    invalidate_sessions: true,
+                    persist_hold: true,
+                };
+                const MOVE_TO_TAIL: fn(u32) -> V3ActiveKeyTransitionPlan =
+                    |_| ThresholdTransition {
+                        action: Tail,
+                        next_state: V3ActiveKeyMemberState::Active,
                         increment_generation: true,
                         invalidate_sessions: true,
-                        persist_hold,
-                    }
-                }
+                        persist_hold: false,
+                    };
+                // @table:decisions object=ActiveKeyDelivery module=virtual-router-target
+                const RULES: &[Rule] = &[
+                    (false, None, INCREMENT),
+                    (true, Some(Hold), HOLD),
+                    (true, Some(Tail), MOVE_TO_TAIL),
+                ];
+                let next_failures = s.consecutive_failures().saturating_add(1);
+                routecodex_v3_config::table_fsm::decide_one(
+                    RULES,
+                    |(reached, action, _)| {
+                        *reached == (next_failures >= c.failure_threshold.max(1))
+                            && action.is_none_or(|a| a == c.on_failure)
+                    },
+                    |row| (row.2)(next_failures),
+                )
+                .expect("one active key delivery plan")
             },
         },
         TableFsmOpRule {
@@ -197,7 +246,8 @@ const ACTIVE_KEY_FSM: TableFsmSpec<
     ],
     apply: |state, plan| match *plan {
         V3ActiveKeyTransitionPlan::Select => state,
-        V3ActiveKeyTransitionPlan::ResetFailureAndBindSession => V3ActiveKeyMemberState::Active,
+        V3ActiveKeyTransitionPlan::ResetFailure
+        | V3ActiveKeyTransitionPlan::ResetFailureAndBindSession => V3ActiveKeyMemberState::Active,
         V3ActiveKeyTransitionPlan::IncrementFailure { next_failures } => {
             V3ActiveKeyMemberState::Degraded {
                 consecutive_failures: next_failures,
@@ -240,6 +290,7 @@ mod tests {
             stale: false,
             on_failure,
             failure_threshold: V3_ACTIVE_KEY_FAILURE_THRESHOLD,
+            ..V3ActiveKeyOpContext::default()
         }
     }
 

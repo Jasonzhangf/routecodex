@@ -50,7 +50,7 @@ fn early_429_retains_diagnostics_without_health_cooldown() {
             100,
         )
         .unwrap();
-    // A real 429 contributes to the shared recoverable streak, but the first
+    // A real 429 contributes to the independent rate-limit streak, but the first
     // observation remains below the ten-failure cooldown threshold.
     assert_eq!(first_failure.failure_count, 1);
     assert_eq!(first_failure.state, "provider_failure_observed");
@@ -146,7 +146,7 @@ fn early_429_retains_diagnostics_without_health_cooldown() {
         )
         .unwrap();
     // This source wrapper retains request/session error bookkeeping while the
-    // shared recoverable streak remains below the cooldown threshold.
+    // independent rate-limit streak remains below the cooldown threshold.
     assert_eq!(after_recovery.failure_count, 4);
     assert_eq!(after_recovery.state, "provider_failure_observed");
     assert!(
@@ -170,12 +170,7 @@ fn no_first_failure_local_response_source_never_becomes_transport_health() {
         502,
     );
     let classified = build_v3_error_02_classified_from_v3_error_01(local.clone());
-    let action = apply_v3_internal_provider_failure_policy(
-        build_v3_provider_failure_action_from_v3_error_02(&classified),
-        local.source_stage,
-        502,
-        &local.code,
-    );
+    let action = build_v3_provider_failure_action_from_v3_error_02(&classified);
     assert_eq!(action.recovery, V3ProviderRecoveryKind::NotProviderHealth);
     assert_eq!(action.scope, V3ProviderHealthScope::None);
     for now in 100..104 {
@@ -223,16 +218,11 @@ fn no_first_failure_local_response_source_never_becomes_transport_health() {
 #[test]
 fn no_first_failure_irrecoverable_quota_and_auth_keep_immediate_boundary() {
     for (status, code, expected_threshold) in
-        [(401, "invalid_api_key", 5), (0, "account_disabled", 5)]
+        [(401, "invalid_api_key", 1), (0, "account_disabled", 1)]
     {
         let failure = source(V3ErrorSourceKind::ProviderFailure, code, status);
         let classified = build_v3_error_02_classified_from_v3_error_01(failure);
-        let action = apply_v3_internal_provider_failure_policy(
-            build_v3_provider_failure_action_from_v3_error_02(&classified),
-            classified.source.source_stage,
-            status,
-            code,
-        );
+        let action = build_v3_provider_failure_action_from_v3_error_02(&classified);
         assert_eq!(
             action.recovery,
             V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
@@ -262,34 +252,23 @@ fn typed_quota_failure_cools_immediately_and_success_cannot_reopen_it() {
         429,
     );
     let classified = build_v3_error_02_classified_from_v3_error_01(failure);
-    let action = apply_v3_internal_provider_failure_policy(
-        build_v3_provider_failure_action_from_v3_error_02(&classified),
-        classified.source.source_stage,
-        429,
-        "insufficient_quota",
-    );
+    let action = build_v3_provider_failure_action_from_v3_error_02(&classified);
     assert_eq!(
         action.recovery,
         V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
     );
-    assert_eq!(action.failure_threshold, 5);
-    let mut failure = store
+    assert_eq!(action.failure_threshold, 1);
+    let failure = store
         .record_provider_failure_action("p", "k", "m", &action, 100)
         .unwrap();
-    for attempt in 1..5 {
-        assert!(!failure.cooldown);
-        failure = store
-            .record_provider_failure_action("p", "k", "m", &action, 100 + attempt)
-            .unwrap();
-    }
     assert!(failure.cooldown);
-    assert_eq!(failure.cooldown_until_ms, Some(3_600_104));
+    assert_eq!(failure.cooldown_until_ms, Some(3_600_100));
     let success = store
         .record_provider_key_success("p", "k", "m", 106)
         .unwrap();
-    assert_eq!(success.failure_streak, 0);
+    assert_eq!(success.failure_streak, failure.failure_streak);
     assert!(
-        success.available,
-        "matching success must immediately recover committed cooldown"
+        !success.available,
+        "a success without the owning trial cannot recover committed cooldown"
     );
 }

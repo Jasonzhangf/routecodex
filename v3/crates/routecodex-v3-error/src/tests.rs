@@ -230,11 +230,7 @@ fn post_commit_sse_recovery_only_allows_declared_transient_sources() {
     );
 }
 
-fn provider_error_05(
-    code: &str,
-    stage: &'static str,
-    same_retry: bool,
-) -> V3Error05ExecutionDecision {
+fn provider_error_05(code: &str, stage: &'static str) -> V3Error05ExecutionDecision {
     let source = build_v3_error_01_source_raised(
         V3ErrorSourceKind::ProviderFailure,
         stage,
@@ -249,17 +245,9 @@ fn provider_error_05(
         },
         1,
     );
-    let exhaustion = build_v3_error_04_target_exhaustion_decision_with_provider_availability(
-        action, 1, false, same_retry,
-    );
-    let witness = V3Error05RecoveryAdmissionWitness::new(
-        V3ProviderFailureSessionScope::new("server", "group", "session").expect("scope"),
-        "minimax:key1:model",
-        code,
-        1,
-    )
-    .expect("witness");
-    build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, Some(witness))
+    let exhaustion =
+        build_v3_error_04_target_exhaustion_decision_with_provider_availability(action, 1, false);
+    build_v3_error_05_execution_decision_from_v3_error_04(exhaustion)
 }
 
 #[test]
@@ -269,7 +257,7 @@ fn provider_http_errors_reselect_when_route_pool_remains() {
         "provider_http_429",
         "provider_http_502",
     ] {
-        let decision = provider_error_05(code, "V3ProviderRespInbound01Raw", false);
+        let decision = provider_error_05(code, "V3ProviderRespInbound01Raw");
         assert!(
             matches!(decision.action, V3Error05ExecutionAction::Reselect),
             "{code} must reselect"
@@ -278,7 +266,7 @@ fn provider_http_errors_reselect_when_route_pool_remains() {
 }
 
 #[test]
-fn transient_stream_failures_reselect_even_when_same_provider_budget_is_reported() {
+fn transient_stream_failures_reselect_when_route_pool_remains() {
     for (code, stage) in [
         ("provider_response_sse_stream", "V3ProviderRespInbound01Raw"),
         (
@@ -286,7 +274,7 @@ fn transient_stream_failures_reselect_even_when_same_provider_budget_is_reported
             "V3ProviderReqOutbound09TransportRequest",
         ),
     ] {
-        let decision = provider_error_05(code, stage, true);
+        let decision = provider_error_05(code, stage);
         assert!(
             matches!(decision.action, V3Error05ExecutionAction::Reselect),
             "{code} must switch candidates instead of retrying the same provider"
@@ -307,10 +295,9 @@ fn exhausted_provider_error_05(code: &str) -> V3Error05TerminalDecision {
         V3ErrorActionScope::None,
         0,
     );
-    let exhaustion = build_v3_error_04_target_exhaustion_decision_with_provider_availability(
-        action, 0, false, false,
-    );
-    build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, None)
+    let exhaustion =
+        build_v3_error_04_target_exhaustion_decision_with_provider_availability(action, 0, false);
+    build_v3_error_05_execution_decision_from_v3_error_04(exhaustion)
         .try_into_terminal()
         .expect("terminal provider failure")
 }

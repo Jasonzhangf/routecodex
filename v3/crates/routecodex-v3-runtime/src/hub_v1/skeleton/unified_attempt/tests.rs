@@ -9,6 +9,38 @@ use routecodex_v3_provider_responses::{
 };
 use routecodex_v3_target::{V3Target09CandidateSetExpanded, V3TargetInterpreter};
 
+#[test]
+fn request_fsm_failure_after_dispatch_is_not_a_successful_attempt() {
+    use crate::operation_runner::{
+        V3RequestExecutionDriver, V3RequestFinalizeReason, V3RequestOriginKind,
+    };
+    let budget = crate::nodes::V3AttemptBudget::process_default();
+    let mut driver =
+        V3RequestExecutionDriver::start("req", "inv", V3RequestOriginKind::ClientEntry).unwrap();
+    driver.finalize(V3RequestFinalizeReason::Cancel).unwrap();
+    let mut witness = Some(routecodex_v3_error::V3ExternalHttpWitness::new(
+        429,
+        vec![],
+        vec![],
+    ));
+    assert_eq!(
+        admit_dispatched_attempt(false, &mut witness, &budget, Some(&mut driver), "relay").unwrap(),
+        0
+    );
+    assert!(witness.is_some());
+    let error = admit_dispatched_attempt(true, &mut witness, &budget, Some(&mut driver), "relay")
+        .unwrap_err();
+    assert!(
+        matches!(error, crate::nodes::V3AttemptStoreError::InvalidAttemptState(message) if message.contains("already finalized"))
+    );
+    assert!(witness.is_none());
+    assert_eq!(budget.transport_attempts(), 1);
+    assert_eq!(
+        driver.finalize_receipt().unwrap().reason,
+        V3RequestFinalizeReason::Cancel
+    );
+}
+
 fn skeleton() -> V3UnifiedAttemptSkeleton<V3SelectedWireDialect> {
     V3UnifiedAttemptSkeleton::new(BTreeMap::new(), BTreeSet::new())
 }

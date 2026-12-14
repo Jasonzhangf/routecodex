@@ -309,15 +309,18 @@ pub fn encode_v3_anthropic_request_as_responses_semantic(
         );
     }
     if let Some(thinking) = object.get("thinking").and_then(Value::as_object) {
-        for (source, target) in [
-            ("type", "reasoning_thinking_mode"),
-            ("budget_tokens", "reasoning_budget_tokens"),
-            ("display", "reasoning_display_policy"),
-        ] {
-            if let Some(value) = thinking.get(source) {
-                output.insert(target.to_string(), value.clone());
-            }
-        }
+        output.extend(routecodex_v3_config::table_fsm::matching_map(
+            &[
+                ("type", "reasoning_thinking_mode"),
+                ("budget_tokens", "reasoning_budget_tokens"),
+                ("display", "reasoning_display_policy"),
+            ],
+            |&(source, target)| {
+                thinking
+                    .get(source)
+                    .map(|value| (target.to_string(), value.clone()))
+            },
+        ));
     }
     if let Some(output_config) = object.get("output_config").and_then(Value::as_object) {
         if let Some(effort) = output_config.get("effort") {
@@ -357,22 +360,20 @@ pub fn encode_v3_anthropic_request_as_responses_semantic(
             Value::Object(chat_extension),
         );
     }
-    for key in ANTHROPIC_ENTRY_PASSTHROUGH_EXTENSION_KEYS {
-        if let Some(value) = object.get(*key) {
-            output.insert((*key).to_string(), value.to_owned());
-        }
-    }
-    for key in [
-        "temperature",
-        "top_p",
-        "top_k",
-        "user",
-        "parallel_tool_calls",
-    ] {
-        if let Some(value) = object.get(key) {
-            output.insert(key.to_string(), value.to_owned());
-        }
-    }
+    output.extend(routecodex_v3_config::table_fsm::matching_map(
+        ANTHROPIC_ENTRY_PASSTHROUGH_EXTENSION_KEYS,
+        |&key| object.get(key).map(|value| (key.to_owned(), value.clone())),
+    ));
+    output.extend(routecodex_v3_config::table_fsm::matching_map(
+        &[
+            "temperature",
+            "top_p",
+            "top_k",
+            "user",
+            "parallel_tool_calls",
+        ],
+        |&key| object.get(key).map(|value| (key.to_owned(), value.clone())),
+    ));
     if let Some(value) = object
         .get("max_output_tokens")
         .or_else(|| object.get("max_tokens"))
@@ -486,11 +487,10 @@ pub(crate) fn encode_v3_responses_semantic_as_anthropic_request_with_drops(
     if let Some(thinking) = responses_reasoning_fields_as_anthropic_thinking(object)? {
         output.insert("thinking".to_string(), thinking);
     }
-    for key in ANTHROPIC_ENTRY_PASSTHROUGH_EXTENSION_KEYS {
-        if let Some(value) = object.get(*key) {
-            output.insert((*key).to_string(), value.to_owned());
-        }
-    }
+    output.extend(routecodex_v3_config::table_fsm::matching_map(
+        ANTHROPIC_ENTRY_PASSTHROUGH_EXTENSION_KEYS,
+        |&key| object.get(key).map(|value| (key.to_owned(), value.clone())),
+    ));
     project_responses_text_as_anthropic_output_config(
         &mut output,
         responses_request_extension,
@@ -498,11 +498,10 @@ pub(crate) fn encode_v3_responses_semantic_as_anthropic_request_with_drops(
     )?;
     validate_responses_cache_and_store_for_anthropic(responses_request_extension, &mut drops)?;
     project_chat_reasoning_effort_as_anthropic_output_config(&mut output, object)?;
-    for key in ["temperature", "top_p", "top_k", "service_tier"] {
-        if let Some(value) = object.get(key) {
-            output.insert(key.to_string(), value.to_owned());
-        }
-    }
+    output.extend(routecodex_v3_config::table_fsm::matching_map(
+        &["temperature", "top_p", "top_k", "service_tier"],
+        |&key| object.get(key).map(|value| (key.to_owned(), value.clone())),
+    ));
     if let Some(metadata) = responses_metadata_as_anthropic_metadata(responses_request_extension)? {
         output.insert("metadata".to_string(), metadata);
     }
@@ -755,11 +754,14 @@ fn strip_unmapped_responses_reasoning_extensions(input: &mut Value) {
     let Some(object) = input.as_object_mut() else {
         return;
     };
-    let mut stripped = Vec::new();
-    for key in RESPONSES_ONLY_REASONING_KEYS {
-        if object.remove(*key).is_some() {
-            stripped.push((*key).to_string());
-        }
+    let stripped: Vec<_> =
+        routecodex_v3_config::table_fsm::matching(RESPONSES_ONLY_REASONING_KEYS, |key| {
+            object.contains_key(*key)
+        })
+        .copied()
+        .collect();
+    for key in &stripped {
+        object.remove(*key);
     }
     if !stripped.is_empty() {
         // Side-channel diagnostic only: stripped Responses-only reasoning fields

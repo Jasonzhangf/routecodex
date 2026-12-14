@@ -321,17 +321,29 @@ function assertAnthropicPolicyBindingAndActionMatch(sharedBody) {
       failures.push(`${files.relayShared}: directive match must handle V3RequestErrorStepDirective::${variant}`);
     }
   }
+  const step = findFunctionBody(text.requestFsm, 'request_error_step', files.requestFsm);
+  const table = /\blet\s+rows\s*=\s*\[([\s\S]*?)\]\s*;\s*super::table_fsm::decide_one\s*\(\s*&rows\s*,/u.exec(step);
+  if (!table || !/\buse\s+V3Error05ExecutionAction\s+as\s+Action\s*;/u.test(step)) {
+    failures.push(`${files.requestFsm}: request_error_step must submit its typed rows to the shared engine`);
+  }
+  const keys = [...(table?.[1] ?? '').matchAll(/\(\s*Action::(\w+)\s*,\s*(None|Some\((?:true|false)\))\s*,/gu)]
+    .map(([, action, qualification]) => `${action}:${qualification}`);
   for (const variant of [
     'ReevaluateTarget',
     'Reselect',
-    'WaitThenRetrySame',
     'ProjectTerminal',
     'ClientDisconnected',
     'RejectNonProviderError',
   ]) {
-    if (!text.requestFsm.includes(`V3Error05ExecutionAction::${variant}`)) {
-      failures.push(`${files.requestFsm}: typed action match must handle V3Error05ExecutionAction::${variant}`);
+    const qualifications = variant === 'ProjectTerminal' ? ['Some(true)', 'Some(false)'] : ['None'];
+    for (const qualification of qualifications) {
+      if (keys.filter(key => key === `${variant}:${qualification}`).length !== 1) {
+        failures.push(`${files.requestFsm}: typed action match must handle V3Error05ExecutionAction::${variant} exactly once for ${qualification}`);
+      }
     }
+  }
+  if (/\bWaitThenRetrySame\b/u.test(text.error) || /\bWaitThenRetrySame\b/u.test(text.requestFsm)) {
+    failures.push('Error05 must not revive same-provider retry after request exclusion');
   }
 }
 
@@ -581,7 +593,7 @@ const relayFailurePolicy = findFunctionBody(
   files.policy,
 );
 const targetResolutionFailure = relayFailurePolicy.match(
-  /V3RelayProviderTargetResolution::Failed\(source\)\s*=>\s*\{\s*let resolution_message = source\.(?:source\.)?message\.clone\(\);[\s\S]{0,1400}?run_v3_error_02_to_05_decision_operators\(\s*source_projection,\s*source,/u,
+  /Resolution\(Failed\(failure\)\)\s*=>\s*\{\s*resolution_failure\s*=\s*Some\(failure\);[\s\S]{0,700}?if let Some\(failure\) = resolution_failure\s*\{[\s\S]{0,200}?run_v3_error_02_to_05_decision_operators\(\s*failure\.projection,\s*failure\.source,/u,
 );
 if (!targetResolutionFailure) {
   failures.push(
@@ -601,7 +613,28 @@ requireText(
   files.responses,
   'classify_responses_sse_terminal_event(name)',
 );
-requireText(text.terminal, files.terminal, '"response.completed" => Some(V3UpstreamSseTerminalKind::Completed)');
+const terminalBody = findFunctionBody(
+  text.terminal,
+  'classify_responses_sse_terminal_event',
+  files.terminal,
+);
+const terminalTable = /\bconst\s+TERMINALS\s*:[^;]*?=\s*&\[[\s\S]*?\]\s*;/u.exec(terminalBody);
+if (!terminalTable || !/\btable_fsm::select\(\s*TERMINALS\s*,/u.test(terminalBody)) {
+  failures.push(`${files.terminal}: Responses terminal classifier must select from TERMINALS via the shared table engine`);
+} else {
+  // The helper masks strings and comments. Read literal keys only at live row positions.
+  const start = maskCommentsAndStrings(text.terminal).indexOf(terminalBody) + terminalTable.index;
+  const rows = text.terminal.slice(start, start + terminalTable[0].length);
+  const entries = [...rows.matchAll(/\(\s*"([^"]+)"\s*,\s*(?:Kind|V3UpstreamSseTerminalKind)::(\w+)\s*,?\s*\)/gu)]
+    .filter((row) => terminalTable[0][row.index] === '(');
+  const completed = entries.filter(([, key, kind]) => key === 'response.completed' || kind === 'Completed');
+  if (completed.length !== 1 || completed[0][1] !== 'response.completed' || completed[0][2] !== 'Completed') {
+    failures.push(`${files.terminal}: only response.completed may map to Completed, exactly once`);
+  }
+  if (entries.some(([, key]) => key === 'response.done' || key === 'response.requires_action')) {
+    failures.push(`${files.terminal}: response.done/response.requires_action must not be Responses terminal rows`);
+  }
+}
 requireText(text.responses, files.responses, 'Some(Terminal::Completed) => "completed"');
 requireText(
   text.responsesCodec,

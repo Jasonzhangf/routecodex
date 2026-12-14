@@ -1,4 +1,5 @@
 use super::V3HubProviderWireProtocol;
+use routecodex_v3_config::table_fsm::{decide_one, DecisionError};
 use routecodex_v3_provider_responses::{
     build_v3_transport_13_responses_http_request_from_parts_with_timeout_and_concurrency,
     build_v3_transport_13_responses_request_from_wire_parts,
@@ -6,6 +7,7 @@ use routecodex_v3_provider_responses::{
     V3ProviderAuthHandle, V3ProviderRequestHeader, V3ResponsesProviderTarget,
     V3ResponsesRequestEndpoint, V3ResponsesStreamIntent, V3Transport13ResponsesHttpRequest,
 };
+use std::cmp::Ordering::{self, Equal, Greater, Less};
 use std::time::Duration;
 
 pub(crate) fn build_v3_direct_provider_target(
@@ -322,15 +324,38 @@ pub(crate) fn is_v3_gpt_canonical_model(model_id: &str) -> bool {
     routecodex_v3_config::internal::is_v3_gpt_family_model(model_id)
 }
 
-/// 请求侧 VR 路由决策统一判定"是否保留响应密文"：仅当目标是 gpt 模型**且**完整
-/// 展开后只有一个具体候选时保留（Codex 客户端需要官方密文重建 reasoning 历史；
-/// 跨 provider 或非 gpt 场景一律 Resp03 剥离）。该标记在 VR 初始化时算一次，
-/// 写入响应侧 profile，响应侧只消费此结果，不重复判定。
-pub(crate) fn is_v3_retain_response_cipher(
-    expanded_candidate_count: usize,
+// @table:decisions object=DirectRequestCipher module=provider-compat
+#[rustfmt::skip]
+const DIRECT_REQUEST_CIPHER: &[(Option<Ordering>, bool, bool)] = &[
+    (None, false, false),
+    (None, true, false),
+    (Some(Less), false, false),
+    (Some(Less), true, false),
+    (Some(Equal), false, false),
+    (Some(Equal), true, true),
+    (Some(Greater), false, false),
+    (Some(Greater), true, false),
+];
+
+pub(crate) fn is_v3_retain_request_cipher(
+    expanded_candidate_count: Option<usize>,
     model_id: &str,
-) -> bool {
-    expanded_candidate_count == 1 && is_v3_gpt_canonical_model(model_id)
+) -> Result<bool, DecisionError> {
+    request_cipher_decision(DIRECT_REQUEST_CIPHER, expanded_candidate_count, model_id)
+}
+
+fn request_cipher_decision(
+    rules: &[(Option<Ordering>, bool, bool)],
+    expanded_candidate_count: Option<usize>,
+    model_id: &str,
+) -> Result<bool, DecisionError> {
+    let cardinality = expanded_candidate_count.map(|count| count.cmp(&1));
+    let gpt = is_v3_gpt_canonical_model(model_id);
+    decide_one(
+        rules,
+        |row| (row.0, row.1) == (cardinality, gpt),
+        |row| row.2,
+    )
 }
 
 #[cfg(test)]
@@ -342,6 +367,94 @@ mod tests {
         V3ProviderAuthSecretHandle,
     };
     use serde_json::json;
+
+    #[test]
+    fn direct_request_cipher_requires_unique_permission_before_wire_and_capture() {
+        use crate::refill_history::{V3RefillHistory, V3RefillScope};
+        use routecodex_v3_provider_responses::wire::apply_v3_request_cipher_policy;
+        let model = "gpt-5.6-sol";
+        for family in [model, "minimax-m3"] {
+            for count in [None, Some(0), Some(usize::MAX)] {
+                assert_eq!(is_v3_retain_request_cipher(count, family), Ok(false));
+            }
+        }
+        let identity = routecodex_v3_target::V3ActiveKeyIdentity {
+            provider_id: "provider".into(),
+            interface_id: "responses".into(),
+            model_id: model.into(),
+            auth_alias: "account".into(),
+        };
+        let item = json!({"type":"reasoning","id":"rs","encrypted_content":"private"});
+        let source = json!({"output":[item]});
+        let original = json!({"input":[item]});
+        let mut rows = DIRECT_REQUEST_CIPHER.to_vec();
+        let single = rows
+            .iter_mut()
+            .find(|r| (r.0, r.1) == (Some(Equal), true))
+            .unwrap();
+        single.2 = false;
+        let mut request = original.clone();
+        let consume = |retain_request_cipher| {
+            let scope = V3RefillScope::Direct {
+                retain_request_cipher,
+            };
+            V3RefillHistory::capture(identity.clone(), &source, scope)
+        };
+        let retain = request_cipher_decision(&rows, Some(1), model).unwrap();
+        apply_v3_request_cipher_policy(&mut request, retain);
+        assert_eq!(request, json!({"input":[{"type":"reasoning","id":"rs"}]}));
+        let history = consume(retain);
+        let replay = V3RefillScope::Direct {
+            retain_request_cipher: true,
+        };
+        assert_eq!(
+            history.items(&identity, replay).next().unwrap().1,
+            &request["input"][0]
+        );
+
+        rows.push((Some(Equal), true, true));
+        let mut unchanged = original.clone();
+        let mut captured = None;
+        let decision = request_cipher_decision(&rows, Some(1), model).map(|retain| {
+            apply_v3_request_cipher_policy(&mut unchanged, retain);
+            captured = Some(consume(retain));
+        });
+        assert_eq!(decision, Err(DecisionError::Ambiguous));
+        assert_eq!(unchanged, original);
+        assert!(captured.is_none());
+        assert_eq!(
+            request_cipher_decision(&[], Some(1), model),
+            Err(DecisionError::NoMatch)
+        );
+    }
+
+    #[test]
+    fn direct_request_cipher_preserves_single_gpt_history_only() {
+        for (candidate_count, model, keep) in [
+            (1, "gpt-5.6-sol", true),
+            (2, "gpt-5.6-sol", false),
+            (1, "deepseek-v4-flash", false),
+            (1, "minimax-m3", false),
+        ] {
+            let mut body = json!({"input":[
+                {"type":"reasoning","encrypted_content":"history","summary":[{"text":"plain"}]},
+                {"type":"function_call_output","call_id":"call_1","output":{"encrypted_content":"business"}}
+            ]});
+            let original = body.clone();
+            routecodex_v3_provider_responses::wire::apply_v3_request_cipher_policy(
+                &mut body,
+                is_v3_retain_request_cipher(Some(candidate_count), model).unwrap(),
+            );
+            let mut expected = original;
+            if !keep {
+                expected["input"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("encrypted_content");
+            }
+            assert_eq!(body, expected, "{model}, {candidate_count} candidates");
+        }
+    }
 
     #[test]
     fn opencode_zen_chat_transport_stamps_dynamic_session_and_request_headers() {

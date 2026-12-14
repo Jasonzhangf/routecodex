@@ -212,6 +212,79 @@ async fn relay_provider_compat_failure_keeps_same_provider_sibling_health_neutra
 }
 
 #[tokio::test]
+async fn relay_disconnect_with_available_successor_never_switches_or_charges_health() {
+    let scope = "relay_terminal_with_successor";
+    let manifest = provider_compat_sibling_manifest(scope);
+    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
+    let selected = match resolve_target(&manifest, scope, &BTreeMap::new(), &health) {
+        V3RelayProviderTargetResolution::Selected(selected) => selected,
+        _ => panic!("fixture must select the first model"),
+    };
+    let target = V3TargetInterpreter::default();
+    let captured = target
+        .expand_candidates(&manifest, target.classify_kind(selected.route.clone()), 0)
+        .unwrap();
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    let context = V3RelayProviderFailurePolicyContext {
+        recovery_control: Some(&control),
+        manifest: &manifest,
+        captured_target_09: Some(&captured),
+        failure_session_scope: test_provider_failure_scope(scope, scope, "disconnect").unwrap(),
+        provider_health: &health,
+        deterministic_sample: 0,
+    };
+    let mut trace = Vec::new();
+    let source = build_v3_error_01_source_raised(
+        V3ErrorSourceKind::ClientDisconnect,
+        "V3Server16HttpFrame",
+        "client_disconnect",
+        "client disconnected",
+    );
+    let result = run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(
+        &context,
+        selected,
+        source.source_stage,
+        499,
+        Some(source.code.clone()),
+        source.message.clone(),
+        None,
+        &mut V3RelayProviderFailurePolicyState {
+            failed_candidates: &mut BTreeMap::new(),
+            trace: &mut trace,
+            last_external_http: &mut None,
+        },
+        None,
+        Some(source),
+        None,
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result.decision.action,
+        V3Error05ExecutionAction::ClientDisconnected
+    );
+    assert!(
+        result.decision.exhaustion.default_pool_available
+            || result
+                .decision
+                .exhaustion
+                .route_pool_remaining_after_exclusion
+                > 0
+    );
+    assert_eq!(
+        result.event.action,
+        result.decision.action.observability_label()
+    );
+    assert_eq!(result.event.health_record.failure_count, 0);
+    assert!(result.event.next_provider_key.is_none());
+    assert!(result.retry_selected.is_none());
+    assert!(!trace.contains(&"V3TargetLocalReselected"));
+}
+
+#[tokio::test]
 async fn relay_generic_provider_http_400_excludes_provider_and_records_actual_identity_health() {
     let scope = "relay_generic_provider_http_400";
     let manifest = provider_compat_sibling_manifest(scope);

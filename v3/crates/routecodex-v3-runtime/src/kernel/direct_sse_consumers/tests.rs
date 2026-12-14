@@ -16,7 +16,6 @@ fn rewrite_direct_responses_text(
 fn direct_consumer_rewrites_only_configured_business_fields() {
     let mut consumer = V3DirectSseContentConsumer {
         provider_protocol: Some(V3HubProviderWireProtocol::Responses),
-        retain_response_cipher: false,
         strip_client_response_id: true,
         deepseek_console_go: false,
         typed_hooks: V3DirectSseTypedHookCatalog::default(),
@@ -35,10 +34,37 @@ fn direct_consumer_rewrites_only_configured_business_fields() {
 }
 
 #[test]
+fn direct_consumer_strips_reasoning_cipher_but_preserves_summary_and_tool_arguments() {
+    let mut consumer = V3DirectSseContentConsumer {
+        provider_protocol: Some(V3HubProviderWireProtocol::Responses),
+        ..Default::default()
+    };
+    let mut object = SseObjectFrame::from_json(
+        r#"{"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"reasoning","encrypted_content":"opaque-cipher","summary":[{"type":"summary_text","text":"keep"}]},{"type":"function_call","call_id":"call_1","name":"demo","arguments":{"encrypted_content":"tool-data"}}]}}"#,
+    )
+    .unwrap();
+    let before = object.data_value().unwrap().clone();
+    assert_eq!(
+        consumer.consume(&mut object).unwrap(),
+        SseObjectConsumerAction::RewriteData
+    );
+    let after = &object.data_value().unwrap()["response"]["output"];
+    assert!(after[0].get("encrypted_content").is_none());
+    assert_eq!(
+        after[0]["summary"],
+        before["response"]["output"][0]["summary"]
+    );
+    // Responses wire represents arguments as JSON text. Compare the full
+    // business object after decoding, including the field named like a cipher.
+    let mut call = after[1].clone();
+    call["arguments"] = serde_json::from_str(call["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(call, before["response"]["output"][1]);
+}
+
+#[test]
 fn direct_consumer_passes_ordinary_json_without_reordering_semantics() {
     let mut consumer = V3DirectSseContentConsumer {
         provider_protocol: Some(V3HubProviderWireProtocol::Responses),
-        retain_response_cipher: true,
         strip_client_response_id: false,
         deepseek_console_go: false,
         typed_hooks: V3DirectSseTypedHookCatalog::default(),
@@ -403,11 +429,10 @@ fn transport_error_export_enters_the_canonical_error_chain() {
     );
     let exhaustion =
             routecodex_v3_error::build_v3_error_04_target_exhaustion_decision_with_provider_availability(
-                local, 0, false, false,
+                local, 0, false,
             );
-    let execution = routecodex_v3_error::build_v3_error_05_execution_decision_from_v3_error_04(
-        exhaustion, None,
-    );
+    let execution =
+        routecodex_v3_error::build_v3_error_05_execution_decision_from_v3_error_04(exhaustion);
     let projected = routecodex_v3_error::build_v3_error_06_client_projected_from_v3_error_05(
         execution
             .try_into_terminal()

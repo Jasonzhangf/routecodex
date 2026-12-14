@@ -33,7 +33,23 @@ use routecodex_v3_provider_responses::{
     V3ProviderSseStream,
 };
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// Attempt-local timer evidence survives error conversion by protocol codecs.
+/// Only the guard whose timer fired may write this observation.
+#[derive(Clone, Default)]
+pub(crate) struct RelayTransportTimeout(Arc<AtomicBool>);
+
+impl RelayTransportTimeout {
+    fn record(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    fn observed(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+}
 
 enum V3RelayAttemptCollectFailure {
     ResponseGovernance(V3HubRelayResponseError),
@@ -91,6 +107,7 @@ fn wrap_guarded_relay_sse_stream(
     attempt_budget: &crate::nodes::V3AttemptBudget,
     sse_first_frame_elapsed: std::time::Duration,
     apply_residence_deadline: bool,
+    timeout: &RelayTransportTimeout,
 ) -> Result<
     (
         V3ProviderSseStream,
@@ -106,6 +123,7 @@ fn wrap_guarded_relay_sse_stream(
             provider_id,
             stream,
             attempt_budget.residence_deadline(),
+            timeout.clone(),
         )
     } else {
         stream
@@ -116,6 +134,7 @@ fn wrap_guarded_relay_sse_stream(
         stream,
         sse_idle_timeout,
         sse_first_frame_elapsed,
+        timeout.clone(),
     );
     let local_failure = Arc::new(Mutex::new(None));
     let stream = guard_v3_relay_sse_payload(
@@ -201,6 +220,7 @@ async fn guard_relay_sse_first_frame(
         sse_first_frame_timeout_ms,
         std::time::Duration::ZERO,
         allow_responses_incomplete,
+        &RelayTransportTimeout::default(),
     )
     .await
 }
@@ -213,6 +233,7 @@ pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
     sse_first_frame_timeout_ms: Option<u64>,
     sse_first_frame_elapsed: std::time::Duration,
     allow_responses_incomplete: bool,
+    timeout: &RelayTransportTimeout,
 ) -> Result<routecodex_v3_provider_responses::V3ProviderSseStream, V3ProviderError> {
     use futures_util::StreamExt;
     let mut decoder = routecodex_v3_sse::SseIncrementalDecoder::new(
@@ -231,10 +252,14 @@ pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
     let first_frame_deadline = tokio::time::Instant::now() + first_frame_timeout;
     let first = tokio::time::timeout_at(first_frame_deadline, stream.next())
         .await
-        .map_err(|_| V3ProviderError::Transport {
-            request_id: request_id.to_string(),
-            provider_id: provider_id.to_string(),
-            reason: "provider SSE stream did not produce a first frame within timeout".to_string(),
+        .map_err(|_| {
+            timeout.record();
+            V3ProviderError::Transport {
+                request_id: request_id.to_string(),
+                provider_id: provider_id.to_string(),
+                reason: "provider SSE stream did not produce a first frame within timeout"
+                    .to_string(),
+            }
         })?;
     match first {
         Some(Ok(chunk)) => {
@@ -327,10 +352,13 @@ pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
                 }
                 let next = tokio::time::timeout_at(first_frame_deadline, stream.next())
                     .await
-                    .map_err(|_| V3ProviderError::Transport {
-                        request_id: request_id.to_string(),
-                        provider_id: provider_id.to_string(),
-                        reason: "provider SSE stream did not produce a semantic first frame within timeout".to_string(),
+                    .map_err(|_| {
+                        timeout.record();
+                        V3ProviderError::Transport {
+                            request_id: request_id.to_string(),
+                            provider_id: provider_id.to_string(),
+                            reason: "provider SSE stream did not produce a semantic first frame within timeout".to_string(),
+                        }
                     })?;
                 match next {
                     Some(Ok(next_chunk)) => consumed.push(next_chunk),
@@ -366,6 +394,7 @@ pub(crate) fn guard_v3_provider_sse_attempt_deadline(
     provider_id: &str,
     stream: routecodex_v3_provider_responses::V3ProviderSseStream,
     deadline: std::time::Instant,
+    timeout: RelayTransportTimeout,
 ) -> routecodex_v3_provider_responses::V3ProviderSseStream {
     let request_id = request_id.to_string();
     let provider_id = provider_id.to_string();
@@ -374,6 +403,7 @@ pub(crate) fn guard_v3_provider_sse_attempt_deadline(
         move |(mut stream, deadline, timed_out)| {
             let request_id = request_id.clone();
             let provider_id = provider_id.clone();
+            let timeout = timeout.clone();
             async move {
                 if timed_out {
                     return None;
@@ -385,14 +415,17 @@ pub(crate) fn guard_v3_provider_sse_attempt_deadline(
                 match next {
                     Ok(Some(chunk)) => Some((chunk, (stream, None, false))),
                     Ok(None) => None,
-                    Err(_) => Some((
-                        Err(V3ProviderError::Transport {
-                            request_id,
-                            provider_id,
-                            reason: "provider SSE attempt exceeded the request residence deadline before the first frame".to_string(),
-                        }),
-                        (stream, None, true),
-                    )),
+                    Err(_) => {
+                        timeout.record();
+                        Some((
+                            Err(V3ProviderError::Transport {
+                                request_id,
+                                provider_id,
+                                reason: "provider SSE attempt exceeded the request residence deadline before the first frame".to_string(),
+                            }),
+                            (stream, None, true),
+                        ))
+                    }
                 }
             }
         },
@@ -444,6 +477,7 @@ pub(crate) fn guard_v3_provider_sse_idle(
     provider_id: &str,
     stream: routecodex_v3_provider_responses::V3ProviderSseStream,
     idle_timeout: std::time::Duration,
+    timeout: RelayTransportTimeout,
 ) -> routecodex_v3_provider_responses::V3ProviderSseStream {
     guard_v3_provider_sse_idle_with_first_frame_elapsed(
         request_id,
@@ -451,6 +485,7 @@ pub(crate) fn guard_v3_provider_sse_idle(
         stream,
         idle_timeout,
         std::time::Duration::ZERO,
+        timeout,
     )
 }
 
@@ -460,6 +495,7 @@ pub(crate) fn guard_v3_provider_sse_idle_with_first_frame_elapsed(
     stream: routecodex_v3_provider_responses::V3ProviderSseStream,
     idle_timeout: std::time::Duration,
     first_frame_elapsed: std::time::Duration,
+    timeout: RelayTransportTimeout,
 ) -> routecodex_v3_provider_responses::V3ProviderSseStream {
     use futures_util::StreamExt;
     let request_id = request_id.to_string();
@@ -474,6 +510,7 @@ pub(crate) fn guard_v3_provider_sse_idle_with_first_frame_elapsed(
         move |(mut stream, timed_out, mut first_frame_deadline, mut decoder)| {
             let request_id = request_id.clone();
             let provider_id = provider_id.clone();
+            let timeout = timeout.clone();
             async move {
                 if timed_out {
                     return None;
@@ -495,17 +532,20 @@ pub(crate) fn guard_v3_provider_sse_idle_with_first_frame_elapsed(
                         Some((Err(error), (stream, false, first_frame_deadline, decoder)))
                     }
                     Ok(None) => None,
-                    Err(_) => Some((
-                        Err(V3ProviderError::Transport {
-                            request_id: request_id.clone(),
-                            provider_id: provider_id.clone(),
-                            reason: format!(
-                                "provider SSE stream idle timeout (no frame within {}ms)",
-                                idle_timeout.as_millis()
-                            ),
-                        }),
-                        (stream, true, first_frame_deadline, decoder),
-                    )),
+                    Err(_) => {
+                        timeout.record();
+                        Some((
+                            Err(V3ProviderError::Transport {
+                                request_id: request_id.clone(),
+                                provider_id: provider_id.clone(),
+                                reason: format!(
+                                    "provider SSE stream idle timeout (no frame within {}ms)",
+                                    idle_timeout.as_millis()
+                                ),
+                            }),
+                            (stream, true, first_frame_deadline, decoder),
+                        ))
+                    }
                 }
             }
         },
@@ -525,6 +565,8 @@ pub(crate) use super::relay_runtime_shared::{
 /// 业务 metadata。
 #[derive(Debug, Clone)]
 pub(crate) struct V3RelayChatProcessRound {
+    reasoning: Option<super::req_chat_process_04_governed::V3RelayRefillReasoning>,
+    excluded_candidates: std::collections::BTreeMap<String, u8>,
     pub(crate) facts: super::resp_chat_process_03_governed::V3ChatProcessGovernedFacts,
     /// 本次执行是否到达 completed 终态。
     pub(crate) response_completed: bool,
@@ -536,6 +578,7 @@ pub(crate) struct V3RelayChatProcessRound {
 /// 因此连续续杯额度不会在轮间被重置。骨架只写 `round`，调用方只读它并决定是否
 /// 发起下一次执行。
 pub(crate) struct V3RelayRefillCarrier {
+    pub(crate) reasoning: Vec<super::req_chat_process_04_governed::V3RelayRefillReasoning>,
     pub(crate) request_origin_kind: crate::operation_runner::V3RequestOriginKind,
     pub(crate) restore_plan:
         Option<super::provider_req_compat_06_provider_compat::V3CompatRestorePlan>,
@@ -561,25 +604,27 @@ pub(crate) fn build_v3_relay_chat_process_round(
     governed: &super::resp_chat_process_03_governed::V3HubRespChatProcess03Governed,
     has_source_summary: bool,
     source_terminal_completed: bool,
-) -> V3RelayChatProcessRound {
+) -> Result<V3RelayChatProcessRound, super::V3HubRelayResponseError> {
     let finalized_response = governed.finalized_payload().clone();
+    let tool_calls = super::resp_chat_process_03_governed::collect_v3_governed_response_tool_calls(
+        &finalized_response,
+    )?;
     let governed_completed = finalized_response
         .get("status")
         .and_then(Value::as_str)
         .map(str::trim)
         == Some("completed");
-    V3RelayChatProcessRound {
+    Ok(V3RelayChatProcessRound {
+        reasoning: None,
+        excluded_candidates: Default::default(),
         facts: super::resp_chat_process_03_governed::V3ChatProcessGovernedFacts {
             has_tool_calls: governed.previous.has_native_anthropic_search_result()
-                || !super::resp_chat_process_03_governed::collect_v3_governed_response_tool_calls(
-                    &finalized_response,
-                )
-                .is_empty(),
+                || !tool_calls.is_empty(),
             has_source_summary,
         },
         response_completed: governed_completed || source_terminal_completed,
         finalized_response,
-    }
+    })
 }
 
 pub(crate) struct V3RelayRequestOutboundGraphResult<
@@ -1005,7 +1050,6 @@ pub(crate) struct V3RelayMaterializedResponseInput<'a> {
     pub(crate) provider_wire_protocol: V3HubProviderWireProtocol,
     pub(crate) provider_response_transport_intent: V3HubTransportIntent,
     pub(crate) compatibility_profile: Option<&'a str>,
-    pub(crate) retain_response_cipher: bool,
     pub(crate) tool_thinking_enabled: bool,
     pub(crate) namespace_registry:
         &'a provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
@@ -1124,8 +1168,6 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         Ok(())
     }
     /// JSON 响应投影（resp01 -> 02 -> 03 -> 04 -> 05 -> 06）。
-    /// `retain_response_cipher`：请求侧 VR 路由决策算好的"保留响应密文"标记（仅 gpt
-    /// 单 provider 候选时为 true），响应侧 Resp03 只消费该结果。
     ///
     /// `refill`：codec 读取其中前几轮业务项与 usage，在治理后、投影前合并进本次
     /// 响应；并把本次执行的 Chat Process 事实与治理后 canonical payload 写入
@@ -1139,7 +1181,6 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         _transport_intent: V3HubTransportIntent,
         _trace: &mut Vec<&'static str>,
         _compatibility_profile: Option<&str>,
-        _retain_response_cipher: bool,
         _tool_thinking_enabled: bool,
         _expected_model_id: &str,
         _namespace_registry: &provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
@@ -1150,13 +1191,11 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         ))
     }
     /// SSE 流投影（协议特定 unfold 状态机；wire protocol 由骨架传入）。
-    /// `retain_response_cipher`：同上，请求侧路由决策产物，响应侧 Resp03 消费。
     fn project_sse(
         _request_id: &str,
         _provider: V3ProviderSseStream,
         _provider_wire_protocol: V3HubProviderWireProtocol,
         _compatibility_profile: Option<String>,
-        _retain_response_cipher: bool,
         _tool_thinking_enabled: bool,
         _stream_observation: V3RuntimeStreamObservation,
         _client_include_usage: bool,
@@ -1334,6 +1373,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
 
     fn project_buffered_sse_response<'a>(
         _request_id: &'a str,
+        _capture_source: &'a mut (dyn FnMut(&Value) + Send),
         _chunks: Vec<Vec<u8>>,
         _provider_wire_protocol: V3HubProviderWireProtocol,
         _transport_intent: V3HubTransportIntent,
@@ -1587,7 +1627,7 @@ where
         format!("relay-{:?}-{request_id}", C::ENTRY_PROTOCOL),
         refill.request_origin_kind,
     )
-    .ok();
+    .map_err(|error| V3RelayCoreError::ExecutionControl(error.to_string()))?;
     let result = Box::pin(execute_v3_relay_runtime_core_resident::<C, T>(
         manifest,
         server_id,
@@ -1604,18 +1644,39 @@ where
         failure_events,
         refill,
         options,
-        fsm_driver.as_mut(),
+        &mut fsm_driver,
     ))
     .await;
-    if let Some(driver) = fsm_driver.as_mut() {
-        let reason = if result.is_ok() {
-            crate::operation_runner::V3RequestFinalizeReason::ClientCommit
-        } else {
-            crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal
-        };
-        let _ = driver.finalize(reason);
-    }
+    finalize_relay_request(&mut fsm_driver, request_id, result.is_ok(), None);
     result
+}
+
+fn finalize_relay_request(
+    driver: &mut crate::operation_runner::V3RequestExecutionDriver,
+    request_id: &str,
+    output_ready: bool,
+    failure: Option<&V3RelayProviderFailure>,
+) {
+    if driver.finalize_receipt().is_some() {
+        return;
+    }
+    let reason = crate::operation_runner::derive_request_finalize_reason(
+        output_ready && failure.is_none(),
+        false,
+        failure.and_then(|failure| failure.terminal_disposition.as_ref()),
+        failure.and_then(|failure| {
+            failure
+                .terminal_projection
+                .as_ref()
+                .map(|projection| &projection.diagnostic_source)
+                .or(failure.attempt_source.as_ref())
+        }),
+    );
+    if let Err(error) = driver.finalize(reason) {
+        eprintln!(
+            "[request-fsm] relay finalize failed req={request_id} reason={reason:?}: {error}"
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1635,7 +1696,7 @@ async fn execute_v3_relay_runtime_core_resident<C, T>(
     failure_events: &mut Vec<V3RuntimeProviderFailureObservation>,
     refill: &mut V3RelayRefillCarrier,
     options: V3RelayExecutionOptions,
-    mut fsm_driver: Option<&mut crate::operation_runner::V3RequestExecutionDriver>,
+    fsm_driver: &mut crate::operation_runner::V3RequestExecutionDriver,
 ) -> Result<C::Output, V3RelayCoreError>
 where
     C: V3RelayProtocolCodec,
@@ -1771,8 +1832,10 @@ where
         Err(V3RelayRequestIngressError::Resolve(V3ResolveTargetOperatorError::OperatorFault(
             fault,
         ))) => {
+            let failure = super::relay_runtime_shared::provider_operator_fault_failure(fault);
+            finalize_relay_request(fsm_driver, request_id, true, Some(&failure));
             return Ok(C::assemble_failure_output_with_context(
-                super::relay_runtime_shared::provider_operator_fault_failure(fault),
+                failure,
                 trace,
                 std::mem::take(failure_events),
                 None,
@@ -1874,6 +1937,7 @@ where
                     transport_intent,
                     observability_accumulator.attempts(),
                 )?;
+                finalize_relay_request(fsm_driver, request_id, true, Some(&failure));
                 return Ok(C::assemble_failure_output_with_context(
                     failure,
                     trace,
@@ -1917,26 +1981,20 @@ where
     let mut current_selected_observability: Option<V3RuntimeObservability>;
     macro_rules! fail_or_continue_relay {
         ($selected:expr, $failure:expr $(,)?) => {
-            fail_or_continue_relay!($selected, $failure, None, false, false, None)
+            fail_or_continue_relay!($selected, $failure, None, false, None)
         };
         ($selected:expr, $failure:expr, $code:expr $(,)?) => {
-            fail_or_continue_relay!($selected, $failure, $code, false, false, None)
+            fail_or_continue_relay!($selected, $failure, $code, false, None)
         };
         ($selected:expr, $failure:expr, observation: $obs:expr) => {
-            fail_or_continue_relay!($selected, $failure, None, false, false, Some($obs))
+            fail_or_continue_relay!($selected, $failure, None, false, Some($obs))
         };
         ($selected:expr, $failure:expr, $code:expr, observation: $obs:expr) => {
-            fail_or_continue_relay!($selected, $failure, $code, false, false, Some($obs))
+            fail_or_continue_relay!($selected, $failure, $code, false, Some($obs))
         };
-        (deadline: $selected:expr, $failure:expr $(,)?) => {
-            fail_or_continue_relay!($selected, $failure, None, true, false, None)
-        };
-        (deadline: $selected:expr, $failure:expr, $code:expr, $force_deadline:expr $(,)?) => {
-            fail_or_continue_relay!($selected, $failure, $code, true, $force_deadline, None)
-        };
-        ($selected:expr, $failure:expr, $code:expr, $check_deadline:expr, $force_deadline:expr, $stream_obs:expr $(,)?) => {{
+        ($selected:expr, $failure:expr, $code:expr, $timed_out:expr, $stream_obs:expr $(,)?) => {{
+            refill.round = None;
             let failure_val = $failure;
-            let failure_for_deadline = $check_deadline.then(|| failure_val.clone());
             let prev_events_len = failure_events.len();
             let terminal_failure =
                 super::relay_runtime_shared::handle_provider_failure_with_response_code_and_active_keys(
@@ -1954,6 +2012,7 @@ where
                     active_keys.as_deref(),
                     active_episode.as_mut(),
                     active_attempt_dispatched,
+                    $timed_out,
                 )
                 .await
                 .map_err(|error| {
@@ -1978,6 +2037,7 @@ where
                     obs.provider_failure_events = failure_events.clone();
                     obs
                 });
+                finalize_relay_request(fsm_driver, request_id, true, Some(&terminal_failure));
                 return Ok(C::assemble_failure_output_with_context(
                     terminal_failure,
                     trace,
@@ -1985,22 +2045,6 @@ where
                     failure_obs,
                     $stream_obs,
                 ));
-            }
-            if let Some(deadline_failure) = failure_for_deadline {
-                if $force_deadline || attempt_budget.residence_deadline() <= std::time::Instant::now()
-                {
-                    let failure_obs = current_selected_observability.clone().map(|mut obs| {
-                        obs.provider_failure_events = failure_events.clone();
-                        obs
-                    });
-                    return Ok(C::assemble_failure_output_with_context(
-                        terminalize_provider_failure(deadline_failure, last_external_http.clone()),
-                        trace,
-                        std::mem::take(failure_events),
-                        failure_obs,
-                        $stream_obs,
-                    ));
-                }
             }
             continue;
         }};
@@ -2050,6 +2094,7 @@ where
                         obs.provider_failure_events = failure_events.clone();
                         obs
                     });
+                    finalize_relay_request(fsm_driver, request_id, true, Some(&failure));
                     return Ok(C::assemble_failure_output_with_context(
                         failure,
                         trace,
@@ -2108,14 +2153,6 @@ where
             sink(&selected_observability);
         }
         current_selected_observability = Some(selected_observability.clone());
-        // VR 路由决策时一次性算出"是否保留响应密文"标记：仅 gpt 模型且完整展开后
-        // 只有单一具体候选时为 true（Codex 客户端需要 gpt 官方密文重建 reasoning
-        // 历史；跨 provider 或非 gpt 场景一律不保留）。该标记经 codec 写入响应侧
-        // Resp03 profile，响应侧只消费此结果，不重复判定。
-        let retain_response_cipher = is_v3_retain_response_cipher(
-            retained_expanded.candidates.len(),
-            &selected.candidate.model_id,
-        );
         let provider_wire_protocol = match C::wire_protocol(&selected.candidate) {
             Ok(protocol) => protocol,
             Err(error) => {
@@ -2129,8 +2166,15 @@ where
                 );
             }
         };
+        let mut attempt = req05.clone();
+        for saved in &refill.reasoning {
+            attempt
+                .previous
+                .restore_refill_reasoning(&selected.candidate, saved)
+                .map_err(V3RelayCoreError::StaticRegistry)?;
+        }
         let req06 = build_v3_hub_req_target_06_from_v3_hub_req_execution_05(
-            req05.clone(),
+            attempt,
             V3HubTargetResolution::Routed,
             selected.candidate.clone(),
         );
@@ -2297,7 +2341,7 @@ where
             active_attempt_dispatched,
             &mut last_external_http,
             &attempt_budget,
-            fsm_driver.as_deref_mut(),
+            Some(fsm_driver),
             "relay",
         )
         .map_err(|error| {
@@ -2356,6 +2400,18 @@ where
         if let Some(obs) = current_selected_observability.as_mut() {
             obs.provider_status = Some(provider_status);
         }
+        // Capture before governance, isolate failed attempts and publish only
+        // after the common refill executor accepts the continuation.
+        let mut pending_reasoning = None;
+        let mut capture_source = |source: &Value| {
+            pending_reasoning =
+                super::req_chat_process_04_governed::V3RelayRefillReasoning::capture(
+                    provider_wire_protocol,
+                    &selected.candidate,
+                    source,
+                    &req05.previous,
+                );
+        };
         macro_rules! settle_relay_attempt_success {
             ($receipt:expr, $transport_label:expr, $timing_stage:expr, $finish_reason:expr, $usage:expr, $provider_response_snapshot:expr) => {{
                 let success_now_ms =
@@ -2383,6 +2439,12 @@ where
                             V3RelayCoreError::Target(error)
                         }
                     })?;
+                if let Some(round) = &mut refill.round {
+                    round.reasoning = pending_reasoning.and_then(|source| {
+                        source.finish(&round.finalized_response, &req05.previous)
+                    });
+                    round.excluded_candidates = failed_candidates.into_failures();
+                }
                 let mut observability =
                     build_v3_relay_observability(C::ENTRY_KIND, &selected, $transport_label);
                 observability.provider_status = Some(provider_status);
@@ -2407,6 +2469,7 @@ where
         }
         macro_rules! complete_materialized_response {
             ($provider_value:expr, $is_json_body:expr, $receipt:expr, $stream_obs_opt:expr) => {{
+                capture_source(&$provider_value);
                 let projected = match C::project_materialized_response(
                     &request_state,
                     V3RelayMaterializedResponseInput {
@@ -2423,7 +2486,6 @@ where
                             V3HubTransportIntent::Sse
                         },
                         compatibility_profile: selected_target_compatibility_profile.as_deref(),
-                        retain_response_cipher,
                         tool_thinking_enabled: request_tool_thinking_enabled,
                         namespace_registry: &namespace_registry,
                         opencode_zen_tcm_bridge: opencode_zen_tcm_bridge.as_ref(),
@@ -2452,6 +2514,8 @@ where
                     );
                 if disposition == super::common::V3ChatProcessRefillDisposition::RequestRefill {
                     refill.round = Some(V3RelayChatProcessRound {
+                        reasoning: None,
+                        excluded_candidates: Default::default(),
                         finalized_response: projected.finalized_response.clone(),
                         facts: projected.governed_facts.clone(),
                         response_completed: projected.response_completed,
@@ -2473,11 +2537,6 @@ where
                 observability.attempts = selected_observability.attempts;
                 observability.provider_id = Some(provider_id_from_raw);
                 observability.response_status = projected.response_status;
-                if disposition == super::common::V3ChatProcessRefillDisposition::RequestRefill {
-                    request_execution_control
-                        .store_refill_excluded_candidates(failed_candidates.into_failures())
-                        .map_err(|error| V3RelayCoreError::ExecutionControl(error.to_string()))?;
-                }
                 super::skeleton::unified_attempt::record_attempt_images_success(
                     &request_execution_control,
                     &$receipt,
@@ -2547,6 +2606,7 @@ where
                 );
             }};
         }
+        let first_provider_attempt = provider_send_attempts == 1;
         match provider_raw.into_body() {
             V3ProviderResponseBody::Json(bytes) => {
                 let provider_value: Value = match serde_json::from_slice(&bytes) {
@@ -2561,7 +2621,7 @@ where
                             &selected_target_provider_id,
                         );
                         attach_stream_provider_status_if_applicable(&mut failure, provider_status);
-                        fail_or_continue_relay!(deadline: selected, failure);
+                        fail_or_continue_relay!(selected, failure);
                     }
                 };
                 if C::SSE_MODE == V3RelaySseMode::MaterializedCanonical {
@@ -2582,7 +2642,7 @@ where
                         &provider_value,
                     );
                 let projection = if has_business_content {
-                    refill.round = None;
+                    capture_source(&provider_value);
                     C::project_json_response(
                         request_id,
                         failure_session_scope.session_id(),
@@ -2596,7 +2656,6 @@ where
                         },
                         &mut trace,
                         selected_target_compatibility_profile.as_deref(),
-                        retain_response_cipher,
                         request_tool_thinking_enabled,
                         &selected_target_model_id,
                         &namespace_registry,
@@ -2667,7 +2726,8 @@ where
                     stream,
                     &attempt_budget,
                     sse_first_frame_elapsed,
-                    provider_send_attempts == 1,
+                    first_provider_attempt,
+                    &RelayTransportTimeout::default(),
                 )?;
                 let attempt_drop_context = drop_ctx
                     .clone()
@@ -2713,6 +2773,7 @@ where
             V3ProviderResponseBody::Sse(stream)
                 if C::SSE_MODE == V3RelaySseMode::BufferedChunks =>
             {
+                let timeout = RelayTransportTimeout::default();
                 let (mut stream, local_failure) = wrap_guarded_relay_sse_stream(
                     manifest,
                     request_id,
@@ -2720,7 +2781,8 @@ where
                     stream,
                     &attempt_budget,
                     sse_first_frame_elapsed,
-                    true,
+                    first_provider_attempt,
+                    &timeout,
                 )?;
                 let mut chunks = Vec::new();
                 let mut chunk_error = None;
@@ -2740,7 +2802,7 @@ where
                 }
                 if let Some(error) = chunk_error {
                     let failure = provider_runtime_failure(error, &selected_target_provider_id);
-                    fail_or_continue_relay!(deadline: selected, failure);
+                    fail_or_continue_relay!(selected, failure, None, timeout.observed(), None);
                 }
                 let provider_response_snapshot =
                     super::skeleton::unified_attempt::should_capture_provider_snapshot(
@@ -2764,6 +2826,7 @@ where
                     .with_attempt_target(&selected.route.pool_id, &selected_target_provider_id);
                 let projected = C::project_buffered_sse_response(
                     request_id,
+                    &mut capture_source,
                     chunks.clone(),
                     provider_wire_protocol,
                     transport_intent,
@@ -2829,12 +2892,18 @@ where
                     .providers
                     .get(&selected_target_provider_id)
                     .and_then(|provider| provider.sse_first_frame_timeout_ms);
-                let stream = guard_v3_provider_sse_attempt_deadline(
-                    request_id,
-                    &selected_target_provider_id,
-                    stream,
-                    attempt_budget.residence_deadline(),
-                );
+                let timeout = RelayTransportTimeout::default();
+                let stream = if first_provider_attempt {
+                    guard_v3_provider_sse_attempt_deadline(
+                        request_id,
+                        &selected_target_provider_id,
+                        stream,
+                        attempt_budget.residence_deadline(),
+                        timeout.clone(),
+                    )
+                } else {
+                    stream
+                };
                 let first_frame_result = match tokio::time::timeout_at(
                     attempt_deadline,
                     guard_relay_sse_first_frame_with_elapsed(
@@ -2845,18 +2914,22 @@ where
                         sse_first_frame_timeout_ms,
                         sse_first_frame_elapsed,
                         C::ENTRY_PROTOCOL == V3HubEntryProtocol::OpenAiChat,
+                        &timeout,
                     ),
                 )
                 .await
                 {
-                    Err(_) => Err(V3ProviderError::Transport {
-                        request_id: request_id.to_string(),
-                        provider_id: selected_target_provider_id.clone(),
-                        reason: format!(
-                            "provider SSE stream exceeded the configured request timeout ({}ms) before first frame",
-                            attempt_timeout.as_millis()
-                        ),
-                    }),
+                    Err(_) => {
+                        timeout.record();
+                        Err(V3ProviderError::Transport {
+                            request_id: request_id.to_string(),
+                            provider_id: selected_target_provider_id.clone(),
+                            reason: format!(
+                                "provider SSE stream exceeded the configured request timeout ({}ms) before first frame",
+                                attempt_timeout.as_millis()
+                            ),
+                        })
+                    }
                     Ok(stream) => stream,
                 };
                 let guarded_stream = match first_frame_result {
@@ -2865,6 +2938,7 @@ where
                         // The client owns this lifecycle termination. Do not feed it
                         // into provider Error01-05, health, retry, or reselect.
                         let failure = provider_runtime_failure(error, &selected_target_provider_id);
+                        finalize_relay_request(fsm_driver, request_id, true, Some(&failure));
                         return Ok(C::assemble_failure_output(
                             failure,
                             trace,
@@ -2872,15 +2946,10 @@ where
                         ));
                     }
                     Err(error) => {
-                        let residence_deadline_error = matches!(
-                            &error,
-                            V3ProviderError::Transport { reason, .. }
-                                if reason.contains("provider SSE attempt exceeded the request residence deadline")
-                        );
                         let mut failure =
                             provider_runtime_failure(error, &selected_target_provider_id);
                         attach_stream_provider_status_if_applicable(&mut failure, provider_status);
-                        fail_or_continue_relay!(deadline: selected, failure, None, residence_deadline_error);
+                        fail_or_continue_relay!(selected, failure, None, timeout.observed(), None);
                     }
                 };
                 // 首帧已收：后续流仍受 idle guard 约束（provider 发一帧后挂起
@@ -2891,6 +2960,7 @@ where
                     guarded_stream,
                     v3_provider_sse_idle_timeout(manifest, &selected_target_provider_id)
                         .map_err(V3RelayCoreError::Target)?,
+                    timeout.clone(),
                 );
                 let stream_observation = V3RuntimeStreamObservation::default()
                     .with_projection_drop_context(drop_ctx.clone().with_attempt_target(
@@ -2946,7 +3016,7 @@ where
                                     "provider-response",
                                 )
                                 .then(|| value.clone());
-                            refill.round = None;
+                            capture_source(&value);
                             match C::project_json_response(
                                 request_id,
                                 failure_session_scope.session_id(),
@@ -2956,7 +3026,6 @@ where
                                 V3HubTransportIntent::Sse,
                                 &mut trace,
                                 selected_target_compatibility_profile.as_deref(),
-                                retain_response_cipher,
                                 request_tool_thinking_enabled,
                                 &selected_target_model_id,
                                 &namespace_registry,
@@ -3004,7 +3073,6 @@ where
                     idle_guarded_stream,
                     provider_wire_protocol,
                     selected_target_compatibility_profile,
-                    retain_response_cipher,
                     request_tool_thinking_enabled,
                     stream_observation.clone(),
                     client_include_usage,
@@ -3208,6 +3276,7 @@ where
                                 },
                                 &selected_target_provider_id,
                             );
+                            finalize_relay_request(fsm_driver, request_id, true, Some(&failure));
                             return Ok(C::assemble_failure_output(
                                 failure,
                                 trace,
@@ -3261,7 +3330,13 @@ where
                             ),
                         };
                         attach_stream_provider_status_if_applicable(&mut failure, provider_status);
-                        fail_or_continue_relay!(deadline: selected, failure, response_processing_code, false);
+                        fail_or_continue_relay!(
+                            selected,
+                            failure,
+                            response_processing_code,
+                            timeout.observed(),
+                            None
+                        );
                     }
                 };
                 let attempt_success_receipt =
@@ -3375,6 +3450,7 @@ where
         .map(|handoff| std::mem::take(&mut handoff.provider_failure_events))
         .unwrap_or_default();
     let mut carrier = V3RelayRefillCarrier {
+        reasoning: Vec::new(),
         request_origin_kind: crate::operation_runner::V3RequestOriginKind::ClientEntry,
         restore_plan: None,
         active_keys: initial_handoff
@@ -3490,6 +3566,16 @@ where
         if !continued {
             return Ok((output, rounds));
         }
+        carrier
+            .request_execution_control
+            .store_refill_excluded_candidates(round.excluded_candidates)
+            .map_err(|error| {
+                (
+                    V3RelayCoreError::ExecutionControl(error.to_string()),
+                    failure_events.clone(),
+                )
+            })?;
+        carrier.reasoning.extend(round.reasoning);
         on_continue(&mut output, rounds);
         rounds += 1;
     }

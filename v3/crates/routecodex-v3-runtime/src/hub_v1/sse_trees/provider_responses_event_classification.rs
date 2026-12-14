@@ -339,9 +339,12 @@ pub(crate) fn classify_v3_provider_responses_json_event(
                 })
             }
             ResponsesProviderEventRule::TextPayloadDelta => {
-                let has_output = TEXT_PAYLOAD_FIELDS
-                    .iter()
-                    .any(|field| has_non_empty_string(event.get(*field)));
+                let has_output =
+                    routecodex_v3_config::table_fsm::matching(TEXT_PAYLOAD_FIELDS, |field| {
+                        has_non_empty_string(event.get(*field))
+                    })
+                    .next()
+                    .is_some();
                 Ok(if has_output {
                     V3ProviderResponsesJsonFrameOutcome::StartClientStream
                 } else {
@@ -383,7 +386,10 @@ pub(crate) fn classify_v3_provider_responses_json_event(
 }
 
 pub(crate) fn is_v3_cross_protocol_anthropic_sse_event_type(event_type: &str) -> bool {
-    ANTHROPIC_CROSS_PROTOCOL_EVENTS.contains(&event_type)
+    routecodex_v3_config::table_fsm::select(ANTHROPIC_CROSS_PROTOCOL_EVENTS, |&event| {
+        event == event_type
+    })
+    .is_some()
 }
 
 #[cfg(test)]

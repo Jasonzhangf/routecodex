@@ -212,6 +212,7 @@ pub fn strip_memory_envelope_from_responses_payload(
 /// accepted/rejected -- response.incomplete|failed|cancelled|canceled ----------> revoked
 /// accepted/rejected -- duplicate response.completed/response.done ------------> unchanged
 /// revoked -- duplicate revoke ------------------------------------------------> revoked
+/// any state -- ambiguous terminal declaration -------------------------------> revoked + diagnostic
 /// any state -- unrelated/delta/output_text.done -------------------------------> unchanged
 /// ```
 ///
@@ -227,45 +228,17 @@ enum TerminalEventAction {
     Revoke,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TerminalEventRule {
-    event_type: &'static str,
-    action: TerminalEventAction,
-}
+type TerminalEventRule = (&'static str, TerminalEventAction);
 
+// @table:decisions object=MemoryTerminalEvent module=agent-memory
 const TERMINAL_EVENT_RULES: &[TerminalEventRule] = &[
-    TerminalEventRule {
-        event_type: "response.completed",
-        action: TerminalEventAction::Complete,
-    },
-    TerminalEventRule {
-        event_type: "response.done",
-        action: TerminalEventAction::Complete,
-    },
-    TerminalEventRule {
-        event_type: "response.incomplete",
-        action: TerminalEventAction::Revoke,
-    },
-    TerminalEventRule {
-        event_type: "response.failed",
-        action: TerminalEventAction::Revoke,
-    },
-    TerminalEventRule {
-        event_type: "response.cancelled",
-        action: TerminalEventAction::Revoke,
-    },
-    TerminalEventRule {
-        event_type: "response.canceled",
-        action: TerminalEventAction::Revoke,
-    },
+    ("response.completed", TerminalEventAction::Complete),
+    ("response.done", TerminalEventAction::Complete),
+    ("response.incomplete", TerminalEventAction::Revoke),
+    ("response.failed", TerminalEventAction::Revoke),
+    ("response.cancelled", TerminalEventAction::Revoke),
+    ("response.canceled", TerminalEventAction::Revoke),
 ];
-
-fn terminal_event_action(event_type: Option<&str>) -> Option<TerminalEventAction> {
-    TERMINAL_EVENT_RULES
-        .iter()
-        .find(|rule| Some(rule.event_type) == event_type)
-        .map(|rule| rule.action)
-}
 
 #[derive(Debug, Default)]
 pub struct ResponsesSseAccumulator {
@@ -310,37 +283,39 @@ impl ResponsesSseAccumulator {
                         .insert(output_text_key(event), text.to_owned());
                 }
             }
-            Some(_) => {
-                let action = terminal_event_action(event_type);
-                match action {
-                    Some(TerminalEventAction::Complete) => {
-                        if self.completed_event_seen {
-                            return Ok(());
-                        }
-                        self.completed_event_seen = true;
-                        if terminal_completed_event(event) && !event_has_active_tool_output(event) {
-                            self.completed_texts = completed_event_text_parts(event);
-                            self.terminal = Some(MemoryTerminalKind::ResponsesCompletedEvent);
-                        } else {
-                            self.completed_texts.clear();
-                            self.terminal = None;
-                        }
-                    }
-                    Some(TerminalEventAction::Revoke) => {
-                        // Revocation is unconditional: it may follow an accepted
-                        // completion (dropping authorization while keeping the
-                        // first completion text) or arrive from an unobserved
-                        // state. Either way the terminal stays closed and a later
-                        // completion must not restore it.
-                        self.completed_event_seen = true;
-                        self.terminal = None;
-                    }
-                    None => {}
-                }
-            }
+            Some(name) => self.observe_terminal(name, event, TERMINAL_EVENT_RULES),
             _ => {}
         }
         Ok(())
+    }
+
+    fn observe_terminal(&mut self, name: &str, event: &Value, rules: &[TerminalEventRule]) {
+        match routecodex_v3_fsm::find_rule(rules, |(kind, _)| *kind == name) {
+            Ok(None) => {}
+            Ok(Some((_, TerminalEventAction::Complete))) => {
+                if self.completed_event_seen {
+                    return;
+                }
+                self.completed_event_seen = true;
+                if terminal_completed_event(event) && !event_has_active_tool_output(event) {
+                    self.completed_texts = completed_event_text_parts(event);
+                    self.terminal = Some(MemoryTerminalKind::ResponsesCompletedEvent);
+                }
+            }
+            Ok(Some((_, TerminalEventAction::Revoke))) => self.revoke_capture(),
+            Err(code) => {
+                // A caller may keep forwarding frames after a capture diagnostic.
+                // Close authorization here so finalize cannot publish or strip.
+                self.revoke_capture();
+                self.diagnostics
+                    .push(diagnostic(code, "ambiguous memory terminal event", None));
+            }
+        }
+    }
+
+    fn revoke_capture(&mut self) {
+        self.completed_event_seen = true;
+        self.terminal = None;
     }
 
     pub fn canonical_output_texts(&self) -> Vec<(usize, usize, String)> {
@@ -549,6 +524,30 @@ mod terminal_table_tests {
 
     fn captured_body(report: &MemoryCaptureReport) -> String {
         report.captured[0].entry.content.clone()
+    }
+
+    #[test]
+    fn conflicting_terminal_rules_close_capture_and_preserve_the_first_text() {
+        let mut rules = TERMINAL_EVENT_RULES.to_vec();
+        rules.push(("response.failed", TerminalEventAction::Complete));
+        let mut stream = ResponsesSseAccumulator::new();
+        let first = with_envelope(FIRST_BODY);
+        stream
+            .feed_event(&completion_event("response.completed", &first))
+            .unwrap();
+        stream.observe_terminal("response.failed", &revoke_event("response.failed"), &rules);
+        stream
+            .feed_event(&completion_event(
+                "response.done",
+                &with_envelope(LATER_BODY),
+            ))
+            .unwrap();
+        assert_eq!(stream.terminal_kind(), None);
+        assert_eq!(stream.canonical_output_texts(), [(0, 0, first)]);
+        let report = stream.finalize("host", "sample/conflict");
+        assert_eq!(report.diagnostics[0].code, "TABLE_RULE_AMBIGUOUS");
+        assert!(!report.memory_unit_found);
+        assert!(report.captured.is_empty());
     }
 
     #[test]

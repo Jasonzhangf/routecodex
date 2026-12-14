@@ -18,6 +18,7 @@ pub mod provider_action_gate_fsm;
 mod provider_error_policy_matching;
 mod provider_failure_global_probe;
 mod provider_failure_runtime_policy;
+mod refill_history;
 pub mod route_policy;
 mod runtime_timing;
 mod selected_provider_model_binding;

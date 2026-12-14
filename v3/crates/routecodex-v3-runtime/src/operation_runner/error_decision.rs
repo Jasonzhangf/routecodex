@@ -6,12 +6,11 @@ use super::precompiled::{
 use super::{OperationRunnerError, V3OperationGraph};
 use pipeline_runtime::Operator;
 use routecodex_v3_error::{
-    build_v3_error_02_classified_from_v3_error_01,
     build_v3_error_03_target_local_action_from_v3_error_02,
     build_v3_error_04_target_exhaustion_decision_with_target_recovery,
-    build_v3_error_05_execution_decision_from_v3_error_04, V3Error01SourceRaised,
-    V3Error05ExecutionDecision, V3Error05RecoveryAdmissionWitness, V3Error06ClientProjected,
-    V3ErrorActionScope,
+    build_v3_error_05_execution_decision_from_v3_error_04,
+    try_build_v3_error_02_classified_from_v3_error_01, V3Error01SourceRaised,
+    V3Error05ExecutionDecision, V3Error06ClientProjected, V3ErrorActionScope,
 };
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -162,8 +161,6 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators(
     scope: V3ErrorActionScope,
     route_pool_remaining_after_exclusion: usize,
     default_pool_available: bool,
-    same_provider_retry_available: bool,
-    recovery: Option<V3Error05RecoveryAdmissionWitness>,
 ) -> Result<(Value, V3Error05ExecutionDecision), OperationRunnerError> {
     run_v3_error_02_to_05_decision_operators_with_target_recovery(
         source_projection,
@@ -171,8 +168,6 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators(
         scope,
         route_pool_remaining_after_exclusion,
         default_pool_available,
-        same_provider_retry_available,
-        recovery,
         false,
     )
 }
@@ -183,25 +178,16 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators_with_target_recovery(
     scope: V3ErrorActionScope,
     route_pool_remaining_after_exclusion: usize,
     default_pool_available: bool,
-    same_provider_retry_available: bool,
-    recovery: Option<V3Error05RecoveryAdmissionWitness>,
     target_recovery_pending: bool,
 ) -> Result<(Value, V3Error05ExecutionDecision), OperationRunnerError> {
-    if source.source_kind == routecodex_v3_error::V3ErrorSourceKind::ProviderFailure
-        && source.internal_error.is_some()
-    {
-        return Err(OperationRunnerError::new(
-            "ProviderFailure cannot carry a RouteCodex internal error code",
-        ));
-    }
-
     let failure = Arc::new(Mutex::new(None));
     let fsm = Arc::new(Mutex::new(super::V3ErrorPipelineDriver::new(
         super::V3ErrorPipelineSlice::Decision02To05,
     )));
     let (classify, classified) =
         bind_decision_stage(ErrorStage::Classify, &fsm, &failure, move || {
-            Ok(build_v3_error_02_classified_from_v3_error_01(source))
+            try_build_v3_error_02_classified_from_v3_error_01(source, None)
+                .map_err(OperationRunnerError::new)
         });
     let (local_action, local) =
         bind_decision_stage(ErrorStage::LocalAction, &fsm, &failure, move || {
@@ -218,7 +204,6 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators_with_target_recovery(
                     take_decision_output(local)?,
                     route_pool_remaining_after_exclusion,
                     default_pool_available,
-                    same_provider_retry_available,
                     target_recovery_pending,
                 ),
             )
@@ -226,7 +211,6 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators_with_target_recovery(
     let (decide, decision) = bind_decision_stage(ErrorStage::Decision, &fsm, &failure, move || {
         Ok(build_v3_error_05_execution_decision_from_v3_error_04(
             take_decision_output(exhausted)?,
-            recovery,
         ))
     });
     let result = run_precompiled_error_02_to_05(
@@ -274,7 +258,7 @@ mod tests {
     };
     use routecodex_v3_error::{
         V3Error05ExecutionAction, V3ErrorActionScope, V3ErrorSourceKind, V3ExternalErrorKind,
-        V3ExternalErrorLink, V3ProviderFailureSessionScope,
+        V3ExternalErrorLink,
     };
     use serde_json::json;
 
@@ -305,17 +289,31 @@ mod tests {
     }
 
     #[test]
-    fn composition_preserves_recovery_witness_and_availability_flags() {
-        let (source_projection, source) = provider_source();
-        let failure_scope =
-            V3ProviderFailureSessionScope::new("server-a", "group-a", "session-a").unwrap();
-        let witness = V3Error05RecoveryAdmissionWitness::new(
-            failure_scope,
-            "provider-a:key-a:model-a",
-            "provider_transport_failure",
-            19,
+    fn invalid_runtime_external_attachment_returns_the_table_error_through_both_sdk_paths() {
+        let (_, mut source) = provider_source();
+        source.source_kind = V3ErrorSourceKind::RuntimeFailure;
+        let projection = serde_json::to_value(&source).unwrap();
+        let expected =
+            "RouteCodex internal failures must use an internal error code, not an external link";
+        let composed = run_v3_error_02_to_05_decision_operators(
+            projection.clone(),
+            source.clone(),
+            provider_scope(),
+            1,
+            false,
         )
-        .unwrap();
+        .unwrap_err();
+        assert_eq!(composed.to_string(), expected);
+        let single = crate::operation_runner::operators::run_v3_err02_classified_operator(
+            projection, source, None,
+        )
+        .unwrap_err();
+        assert_eq!(single.to_string(), expected);
+    }
+
+    #[test]
+    fn composition_preserves_route_and_default_availability() {
+        let (source_projection, source) = provider_source();
 
         let (projection, decision) = run_v3_error_02_to_05_decision_operators(
             source_projection,
@@ -323,8 +321,6 @@ mod tests {
             provider_scope(),
             1,
             false,
-            false,
-            Some(witness.clone()),
         )
         .expect("Error02 through Error05 must compose through canonical SDK nodes");
 
@@ -332,10 +328,9 @@ mod tests {
         let V3Error05ExecutionAction::Reselect = decision.action else {
             panic!("candidate capacity must produce target-local reselection");
         };
-        assert!(decision.action.recovery_witness().is_none());
         assert_eq!(decision.exhaustion.route_pool_remaining_after_exclusion, 1);
         assert!(!decision.exhaustion.default_pool_available);
-        assert!(!decision.exhaustion.same_provider_retry_available);
+        assert!(!decision.exhaustion.target_exhausted);
     }
 
     #[test]
@@ -348,8 +343,6 @@ mod tests {
             provider_scope(),
             0,
             false,
-            false,
-            None,
             true,
         )
         .unwrap();
@@ -359,11 +352,9 @@ mod tests {
         );
         assert_eq!(decision.exhaustion.route_pool_remaining_after_exclusion, 0);
         assert!(!decision.exhaustion.default_pool_available);
-        assert!(!decision.exhaustion.same_provider_retry_available);
         assert!(decision.exhaustion.target_recovery_pending);
         assert!(!decision.exhaustion.target_exhausted);
         assert_eq!(decision.action, V3Error05ExecutionAction::ReevaluateTarget);
-        assert!(decision.action.recovery_witness().is_none());
         assert!(decision.try_into_terminal().is_err());
     }
 
@@ -376,8 +367,6 @@ mod tests {
             provider_scope(),
             0,
             false,
-            false,
-            None,
         )
         .expect("terminal composition must execute through canonical SDK nodes");
         assert_eq!(decision.action, V3Error05ExecutionAction::ProjectTerminal);
@@ -394,23 +383,12 @@ mod tests {
     #[test]
     fn nonterminal_composition_does_not_enter_error_06() {
         let (source_projection, source) = provider_source();
-        let failure_scope =
-            V3ProviderFailureSessionScope::new("server-a", "group-a", "session-a").unwrap();
-        let witness = V3Error05RecoveryAdmissionWitness::new(
-            failure_scope,
-            "provider-a:key-a:model-a",
-            "provider_transport_failure",
-            23,
-        )
-        .unwrap();
         let (decision_projection, decision) = run_v3_error_02_to_05_decision_operators(
             source_projection,
             source,
             provider_scope(),
             1,
             false,
-            false,
-            Some(witness),
         )
         .expect("recoverable composition must execute through canonical SDK nodes");
 
@@ -430,8 +408,6 @@ mod tests {
             provider_scope(),
             1,
             false,
-            false,
-            None,
         )
         .expect_err("the canonical Error02 input contract must reject a non-object value");
 

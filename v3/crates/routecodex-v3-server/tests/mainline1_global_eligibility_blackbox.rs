@@ -491,7 +491,7 @@ targets = [{{ kind = "provider_model", provider = "b", model = "m1", priority = 
 /// Scenarios 2 & 12:
 /// - s02: Prove B is in 1h revivable auto-cooldown (via 10x 500 + topology check),
 ///        then saturate A and prove B receives request immediately before cooldown expires.
-/// - s12: Business recovery trial success clears B's cooldown without corrupting active-key state.
+/// - s12: Only the owned business trial after expiry can clear B's cooldown.
 #[tokio::test]
 async fn s02_s12_auto_cooldown_revival_and_state_independence() {
     let (_home, _guard) = TEST_LOCK.lock().await;
@@ -558,9 +558,10 @@ targets = [
         bind: "127.0.0.1".to_string(),
         port: 0,
     };
-    let server = spawn_v3_server_aggregate_with_admin(manifest, Some(admin_cfg), Some(config_path))
-        .await
-        .unwrap();
+    let mut server =
+        spawn_v3_server_aggregate_with_admin(manifest.clone(), Some(admin_cfg), Some(config_path))
+            .await
+            .unwrap();
     let base = format!(
         "http://{}",
         server
@@ -681,7 +682,7 @@ targets = [
     assert_eq!(revive_resp.status(), 200);
     assert!(revive_resp.text().await.unwrap().contains("b:s02-revive-b"));
 
-    // s12: Successful business recovery clears B's cooldown
+    // This successful emergency dispatch did not own a due recovery trial.
     let topo_after: Value = client
         .get(format!(
             "http://{admin_addr}/api/routes/topology?server_id=gw"
@@ -698,12 +699,68 @@ targets = [
         .iter()
         .find(|t| t["provider_id"] == "b")
         .unwrap();
-    assert_eq!(b_after["routable"], true);
-    assert!(b_after["cooldown_remaining_ms"].is_null());
+    assert_eq!(b_after["routable"], false);
+    assert_eq!(b_after["blocked_reason"], "health_blocked");
+    assert!(b_after["cooldown_remaining_ms"].as_u64().unwrap() > 3_000_000);
 
     state.hold_a_release.notify_waiters();
     let _ = holder.await.unwrap();
     let _ = holder_c.await.unwrap();
+    drop(client);
+    server.shutdown_listener_ports(&[bus_port].into()).await;
+    server.shutdown().await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+    // Reopen the same listener with the real persisted episode and advance only
+    // its observation clock. Expiry makes a trial possible, without clearing B.
+    #[derive(Debug)]
+    struct TrialClock(u64);
+    impl routecodex_v3_runtime::V3ProviderHealthObservationClock for TrialClock {
+        fn now_epoch_ms(&self) -> u64 {
+            self.0
+        }
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let server = routecodex_v3_server::spawn_v3_server_aggregate_with_health_observation_clock(
+        manifest,
+        Arc::new(TrialClock(now + 3_600_001)),
+    )
+    .await
+    .unwrap();
+    let pool =
+        || async {
+            let response = client
+                .get(format!("{base}/_routecodex/health/cooldown-pool"))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            let body: Value = response.json().await.unwrap();
+            body["entries"].as_array().unwrap().iter().any(|e| {
+                e["provider_id"] == "b" && e["auth_alias"] == "bk1" && e["model_id"] == "m1"
+            })
+        };
+    assert!(pool().await, "expiry alone must retain the episode");
+    state
+        .fail_markers
+        .lock()
+        .await
+        .insert("a:s12-trial".into(), 502);
+    let trial = client
+        .post(format!("{base}/v1/responses"))
+        .json(&json!({"model":"m1", "input":"s12-trial", "stream":false}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(trial.status(), 200);
+    assert!(trial.text().await.unwrap().contains("b:s12-trial"));
+    assert!(
+        !pool().await,
+        "B's completed owned trial clears its cooldown"
+    );
     server.shutdown().await;
     let _ = stop_tx.send(());
     upstream_task.await.unwrap();

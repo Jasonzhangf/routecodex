@@ -39,6 +39,18 @@ const cases = [
     diagnostic: /Direct must bind selected model before Provider12 wire build/u,
   },
   {
+    name: 'Direct uses standalone Provider12 instead of the authorized transport path',
+    path: 'v3/crates/routecodex-v3-runtime/src/hooks.rs',
+    mutate: (source) => source.replace('project_v3_direct_responses_wire_before_transport(', 'build_v3_provider_12_responses_wire_payload_with_registry_for_endpoint('),
+    diagnostic: /Direct must bind selected model before Provider12 wire build/u,
+  },
+  {
+    name: 'Direct projects the wire before binding the selected model',
+    path: 'v3/crates/routecodex-v3-runtime/src/hooks.rs',
+    mutate: (source) => source.replace('crate::selected_provider_model_binding::bind_v3_selected_provider_model(', 'routecodex_v3_provider_responses::wire::project_v3_direct_responses_wire_before_transport();\ncrate::selected_provider_model_binding::bind_v3_selected_provider_model('),
+    diagnostic: /Direct must bind selected model before Provider12 wire build/u,
+  },
+  {
     name: 'Direct Compat bypasses the projected ARC body',
     path: 'v3/crates/routecodex-v3-runtime/src/hooks.rs',
     mutate: (source) => source.replace(

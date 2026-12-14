@@ -347,7 +347,11 @@ pub(crate) fn admit_dispatched_attempt(
     *last_external_http = None;
     let admitted = attempt_budget.admit_transport_attempt()?;
     if let Some(driver) = fsm_driver {
-        let _ = driver.enter_attempt_cycle(format!("{cycle_prefix}-{admitted}"));
+        driver
+            .enter_attempt_cycle(format!("{cycle_prefix}-{admitted}"))
+            .map_err(|error| {
+                crate::nodes::V3AttemptStoreError::InvalidAttemptState(error.to_string())
+            })?;
     }
     Ok(admitted)
 }

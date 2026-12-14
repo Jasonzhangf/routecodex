@@ -81,6 +81,34 @@ fn fail_four(state: &V3ActiveKeySelectionState, episode: &mut V3ActiveKeyEpisode
 }
 
 #[test]
+fn rejected_selection_leaves_the_complete_preview_unchanged() {
+    let state = V3ActiveKeySelectionState::default();
+    configure(
+        &state,
+        V3SelectionStrategy::Sticky,
+        V3ActiveKeyFailureAction::Hold,
+    );
+    let eligible = BTreeSet::from([identity("a"), identity("b")]);
+    let preview = || {
+        state
+            .preview_choose(&scope(), &eligible, &BTreeSet::new(), Some("s"))
+            .unwrap()
+            .unwrap()
+    };
+    let before = preview();
+    assert!(state
+        .choose(&scope(), &eligible, &eligible, Some("s"))
+        .unwrap()
+        .is_none());
+    assert_eq!(preview(), before);
+    assert_eq!(
+        choose(&state, &BTreeSet::new(), Some("s")).identity,
+        before.identity
+    );
+    assert_eq!(preview().identity, identity("b"));
+}
+
+#[test]
 fn early_episode_closure_does_not_requeue_or_hold_the_key() {
     let state = V3ActiveKeySelectionState::default();
     configure(
@@ -416,7 +444,25 @@ fn hold_release_and_stale_concurrent_outcomes_are_once_only() {
     concurrent.begin_attempt();
     late_success.begin_attempt();
     fail_four(&state, &mut first);
+    let preview = || {
+        state
+            .preview_choose(
+                &scope(),
+                &BTreeSet::from([identity("b")]),
+                &BTreeSet::new(),
+                Some("session"),
+            )
+            .unwrap()
+            .unwrap()
+    };
+    let before_stale = preview();
     assert!(!state.accepted_success(&mut late_success).unwrap());
+    assert_eq!(
+        before_stale,
+        preview(),
+        "stale success advanced the live revision"
+    );
+    assert!(!late_success.can_begin_attempt());
     assert_eq!(
         choose(&state, &BTreeSet::new(), None).identity,
         identity("b")

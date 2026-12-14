@@ -5,9 +5,61 @@ use routecodex_v3_error::{
     V3Error05ExecutionAction, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
     V3ProviderHealthScope,
 };
+use routecodex_v3_provider_responses::V3ProviderRecoveryKind;
 use serde_json::json;
 use std::sync::Arc;
 use tokio::sync::Notify;
+
+#[test]
+fn ordinary_health_policy_is_declared_and_conflicts_do_not_grant_a_decision() {
+    let ordinary = |rules: &[(i32, HealthNeutralKey, bool)]| {
+        resolve_request_compat_health(
+            rules,
+            "V3ProviderResp14Raw",
+            Some("provider_http_error"),
+            Some(502),
+            false,
+            false,
+            false,
+        )
+    };
+    let mut rules = HEALTH_NEUTRAL_REQUEST_COMPAT.to_vec();
+    assert_eq!(ordinary(&rules), Ok(false));
+    let (rank, key, _) = rules.pop().unwrap();
+    assert!(matches!(key, HealthNeutralKey::Ordinary));
+    assert_eq!(ordinary(&rules), Err(table_fsm::DecisionError::NoMatch));
+    rules.push((rank, key, true));
+    assert_eq!(ordinary(&rules), Ok(true));
+    rules.push((rank, key, false));
+    assert_eq!(ordinary(&rules), Err(table_fsm::DecisionError::Ambiguous));
+}
+
+#[test]
+fn real_403_takes_precedence_over_compat_labels_but_not_local_processing() {
+    for (http, processing, unreadable, expected) in [
+        (None, false, false, true),
+        (Some(400), false, false, true),
+        (Some(401), false, false, false),
+        (Some(402), false, false, false),
+        (Some(403), false, false, false),
+        (Some(429), false, false, false),
+        (Some(403), true, false, true),
+        (Some(403), false, true, true),
+    ] {
+        assert_eq!(
+            is_health_neutral_request_compat_failure(
+                "ProviderReqCompat06ProviderCompat",
+                Some("invalid_request_error"),
+                http,
+                false,
+                processing,
+                unreadable,
+            ),
+            expected,
+            "{http:?} processing={processing} unreadable={unreadable}"
+        );
+    }
+}
 
 #[test]
 fn late_compact_preserves_newer_conversation_turn_limit_rejections() {
@@ -458,8 +510,7 @@ targets = [
     .expect("target-resolution manifest")
 }
 
-#[tokio::test]
-async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
+fn mixed_occurrence_plan() -> (V3Config05ManifestPublished, V3Target09CandidateSetExpanded) {
     use routecodex_v3_config::{
         V3ActiveKeyFailureAction, V3ActiveKeyMember, V3ActiveKeyPolicy, V3SelectionStrategy,
     };
@@ -487,7 +538,6 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         retries: 3,
         on_failure: V3ActiveKeyFailureAction::Hold,
     });
-    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
     let target = V3TargetInterpreter::default();
     let mut hit = resolve_v3_relay_opaque_target_once(
         &manifest,
@@ -509,6 +559,88 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
     let expanded = target
         .expand_candidates(&manifest, target.classify_kind(hit), 0)
         .unwrap();
+    (manifest, expanded)
+}
+
+#[test]
+fn active_dispatch_does_not_reject_revival_for_a_request_excluded_healthy_provider() {
+    let (manifest, expanded) = mixed_occurrence_plan();
+    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
+    let keys = routecodex_v3_target::V3ActiveKeySelectionState::default();
+    keys.configure_provider_accounts(&manifest.providers);
+    let scope = test_provider_failure_scope(
+        "mixed-occurrence-recovery",
+        "mixed-occurrence-recovery",
+        "session",
+    )
+    .unwrap();
+    let active = V3ActiveKeySelectionContext {
+        listener_id: scope.server_id(),
+        session_id: Some("session"),
+        state: &keys,
+        excluded: &BTreeSet::new(),
+    };
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    control.record_dispatched_provider_failure("second");
+    let first = expanded
+        .candidates
+        .iter()
+        .find(|c| c.provider_id == "first")
+        .unwrap();
+    health
+        .store()
+        .record_provider_cooldown_failure(
+            "first",
+            Some(&first.auth_alias),
+            Some(&first.model_id),
+            "automatic cooldown",
+            100,
+            5_000,
+        )
+        .unwrap();
+    let selected = select_v3_target_with_session_then_global(
+        &V3TargetInterpreter::default(),
+        expanded.clone(),
+        &scope,
+        &health.session_bound_availability(&scope),
+        &health,
+        &BTreeMap::new(),
+        Some(&control),
+        101,
+        0,
+        Some(&active),
+    )
+    .expect("Target authorizes first while the healthy second provider is excluded");
+    assert_eq!(selected.candidate.provider_id, "first");
+    assert!(selected.selected_via_auto_cooldown_revival);
+    let mut episode =
+        routecodex_v3_target::V3ActiveKeyEpisode::new(selected.active_selection.clone().unwrap());
+    assert!(
+        prepare_selected_dispatch(
+            &selected,
+            Some(&expanded),
+            Some(&keys),
+            Some(&mut episode),
+            &control,
+            &health,
+            &scope,
+            &mut BTreeMap::new(),
+            102,
+            false,
+        )
+        .unwrap(),
+        "dispatch must not count the excluded healthy identity as an alternative"
+    );
+    assert!(control.undispatched_skipped_identities().is_empty());
+    assert!(control.is_provider_excluded("second"));
+    assert!(keys.accepted_success(&mut episode).unwrap());
+}
+
+#[tokio::test]
+async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
+    let (manifest, expanded) = mixed_occurrence_plan();
+    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
+    let target = V3TargetInterpreter::default();
     let keys = routecodex_v3_target::V3ActiveKeySelectionState::default();
     keys.configure_provider_accounts(&manifest.providers);
     let excluded = BTreeSet::new();
@@ -597,6 +729,7 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         Some(429),
         None,
         Some(&keys),
+        false,
     )
     .await
     .unwrap();
@@ -643,21 +776,35 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
     )
     .unwrap();
     assert_eq!(successor.occurrence.pool_id, "default");
-    assert!(selection_invalidation(
+    assert!(refresh_selected_dispatch(
         &successor,
-        &expanded,
+        Some(&expanded),
         Some(&keys),
+        Some(&control),
         &health,
         &scope,
+        state.failed_candidates,
+        None,
         1,
         false
     )
-    .is_none());
+    .is_ok());
     let mut untagged = successor.clone();
     untagged.active_selection = None;
     assert!(
-        selection_invalidation(&untagged, &expanded, Some(&keys), &health, &scope, 1, false)
-            .is_some(),
+        refresh_selected_dispatch(
+            &untagged,
+            Some(&expanded),
+            Some(&keys),
+            Some(&control),
+            &health,
+            &scope,
+            state.failed_candidates,
+            None,
+            1,
+            false
+        )
+        .is_err(),
         "None must not bypass an active occurrence's dispatch guard"
     );
     let mut episode =
@@ -709,6 +856,7 @@ async fn legacy_failure_never_prefers_an_unwitnessed_active_successor() {
         Some(429),
         None,
         Some(&keys),
+        false,
     )
     .await
     .unwrap();
@@ -724,7 +872,7 @@ fn active_dispatch_observes_health_changes_after_selection_without_spending_a_se
     use routecodex_v3_target::{V3ActiveKeyEpisode, V3ActiveKeyScope, V3ActiveKeySelectionState};
     let manifest = target_resolution_manifest("active-dispatch-health");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
-    let V3RelayProviderTargetResolution::Selected(selected) = resolve_target(
+    let V3RelayProviderTargetResolution::Selected(mut selected) = resolve_target(
         &manifest,
         "active-dispatch-health",
         &BTreeMap::new(),
@@ -769,10 +917,23 @@ fn active_dispatch_observes_health_changes_after_selection_without_spending_a_se
         "session",
     )
     .unwrap();
-    assert!(active_selection_invalidation(
-        &selection, candidate, None, &keys, &health, &session, 1
+    selected.active_selection = Some(selection.clone());
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    let mut healthy = V3ActiveKeyEpisode::new(selection.clone());
+    assert!(prepare_selected_dispatch(
+        &selected,
+        None,
+        Some(&keys),
+        Some(&mut healthy),
+        &control,
+        &health,
+        &session,
+        &mut BTreeMap::new(),
+        1,
+        false,
     )
-    .is_none());
+    .unwrap());
+    healthy.cancel();
     health
         .store()
         .record_provider_cooldown_failure(
@@ -785,19 +946,19 @@ fn active_dispatch_observes_health_changes_after_selection_without_spending_a_se
         )
         .unwrap();
     let mut episode = V3ActiveKeyEpisode::new(selection);
-    if active_selection_invalidation(
-        &episode.selection,
-        candidate,
+    assert!(!prepare_selected_dispatch(
+        &selected,
         None,
-        &keys,
+        Some(&keys),
+        Some(&mut episode),
+        &control,
         &health,
         &session,
+        &mut BTreeMap::new(),
         3,
+        false,
     )
-    .is_none()
-    {
-        episode.begin_attempt();
-    }
+    .unwrap());
     assert!(
         !keys.accepted_success(&mut episode).unwrap(),
         "a newly unavailable identity must not spend an actual send or accept success"
@@ -1188,8 +1349,11 @@ async fn runtime_policy_maps_account_and_recoverable_http_classes_to_global_heal
     // A confirmed authentication failure cools immediately. HTTP 403 uses
     // its consecutive threshold even when the body reports a permission error.
     let cases = [
-        (401, "invalid_api_key", 5),
-        (403, "permission_error", 5),
+        (401, "invalid_api_key", 1),
+        (402, "payment_required", 1),
+        (403, "permission_error", 10),
+        (403, "insufficient_quota", 10),
+        (429, "insufficient_quota", 1),
         (429, "provider_http_error", 10),
         (500, "provider_http_error", 10),
         (502, "provider_http_error", 10),

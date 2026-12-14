@@ -1648,9 +1648,17 @@ const requestNodesById = new Map((requestGraph.nodes ?? []).map((node) => [node.
 const runtimeSource = 'v3/crates/routecodex-v3-runtime/src';
 const directRequestBindings = [
   ['normalize_request_losslessly', 'run_v3_direct_request_ingress',
-    ['kernel.rs', 'kernel/v3_direct_core.rs', 'kernel/direct_protocol_plan.rs']],
+    [
+      ['kernel.rs', 'v3_direct_core::execute_v3_direct_runtime_kernel_core_resident::<V3ResponsesDirectCodec, T>('],
+      'kernel/v3_direct_core.rs',
+      'kernel/direct_protocol_plan.rs',
+    ]],
   ['govern_chat_request', 'govern_v3_direct_request',
-    ['hooks.rs', 'kernel/v3_direct_protocol_codec.rs', 'kernel/v3_direct_gemini_codec.rs']],
+    [
+      'hooks.rs',
+      'kernel/v3_direct_protocol_codec.rs',
+      ['kernel/v3_direct_gemini_codec.rs', 'v3_direct_protocol_codec::prepare_direct_tool_thinking_at_req04('],
+    ]],
   ['project_standard_provider_request', 'run_direct_provider_request_outbound',
     [
       ['hooks.rs', '(self.request_hooks)().run('],

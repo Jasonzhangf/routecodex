@@ -55,7 +55,7 @@ impl V3ProviderHealthStore {
             return Ok(V3ProviderBusinessRecoveryAcquisition::Contended);
         }
         let business_cooldown_until_ms = probe_state.blocked_until_ms;
-        let acquisition_id = allocate_probe_acquisition(&mut state)?;
+        let acquisition_id = V3ProbeAcquisitionId::allocate()?;
         let probe_state = state
             .provider_cooldown_probes
             .get_mut(&key)
@@ -292,12 +292,8 @@ impl V3ProviderHealthStore {
         {
             return Ok(None);
         }
-        let acquisition_id = allocate_probe_acquisition(&mut state)?;
-        state
-            .provider_cooldown_probes
-            .get_mut(&key)
-            .unwrap()
-            .active_probe = Some(acquisition_id);
+        let acquisition_id = V3ProbeAcquisitionId::allocate()?;
+        probe_state.active_probe = Some(acquisition_id);
         let expected_generation = state
             .adaptive_history
             .get(&key)
@@ -335,14 +331,13 @@ impl V3ProviderHealthStore {
         if precool_observation_conflicts(&state, &key, model_id) {
             return Ok(None);
         }
-        let Some(probe_state) = state.provider_cooldown_probes.get(&key) else {
+        let Some(probe_state) = state.provider_cooldown_probes.get_mut(&key) else {
             return Ok(None);
         };
         if probe_state.active_probe.is_some() || probe_state.rescue_probe_attempted {
             return Ok(None);
         }
-        let acquisition_id = allocate_probe_acquisition(&mut state)?;
-        let probe_state = state.provider_cooldown_probes.get_mut(&key).unwrap();
+        let acquisition_id = V3ProbeAcquisitionId::allocate()?;
         probe_state.active_probe = Some(acquisition_id);
         probe_state.rescue_probe_attempted = true;
         let expected_generation = state
@@ -433,7 +428,7 @@ impl V3ProviderHealthStore {
         {
             return Ok(None);
         }
-        let acquisition_id = allocate_probe_acquisition(&mut state)?;
+        let acquisition_id = V3ProbeAcquisitionId::allocate()?;
         state
             .precool_observation_probes
             .insert(key.clone(), acquisition_id);
@@ -513,16 +508,6 @@ impl V3ProviderHealthStore {
         }
         Ok(outcome)
     }
-}
-
-fn allocate_probe_acquisition(
-    state: &mut V3ProviderHealthState,
-) -> Result<V3ProbeAcquisitionId, V3ProviderHealthError> {
-    state.last_probe_acquisition_id = state
-        .last_probe_acquisition_id
-        .checked_add(1)
-        .ok_or(V3ProviderHealthError::ProbeAcquisitionExhausted)?;
-    Ok(V3ProbeAcquisitionId(state.last_probe_acquisition_id))
 }
 
 /// A pre-cool observation holds the physical probe slot for the exact complete

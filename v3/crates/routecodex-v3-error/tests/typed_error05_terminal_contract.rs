@@ -1,9 +1,8 @@
 use routecodex_v3_error::{
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_internal,
     build_v3_error_06_client_projected_from_v3_error_05, V3Error05ExecutionAction,
-    V3Error05RecoveryAdmissionWitness, V3ErrorActionScope, V3ErrorHandlingCenter,
-    V3ErrorHandlingCenterInput, V3ErrorSourceKind, V3InternalErrorCode,
-    V3ProviderFailureSessionScope,
+    V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorHandlingCenterInput, V3ErrorSourceKind,
+    V3InternalErrorCode,
 };
 
 fn provider_failure() -> routecodex_v3_error::V3Error01SourceRaised {
@@ -13,17 +12,6 @@ fn provider_failure() -> routecodex_v3_error::V3Error01SourceRaised {
         "provider_malformed_sse",
         "provider stream is malformed",
     )
-}
-
-fn recovery_witness() -> V3Error05RecoveryAdmissionWitness {
-    V3Error05RecoveryAdmissionWitness::new(
-        V3ProviderFailureSessionScope::new("server-a", "group-a", "session-a")
-            .expect("valid provider failure session scope"),
-        "provider-a:key-a:model-a",
-        "provider_malformed_sse",
-        1,
-    )
-    .expect("valid Error05 recovery witness")
 }
 
 fn unharvestable_tool_markup_response_source() -> routecodex_v3_error::V3Error01SourceRaised {
@@ -48,8 +36,6 @@ fn provider_failure_with_route_capacity_is_typed_nonterminal_error05() {
             source_status: Some(502),
         },
         false,
-        false,
-        Some(recovery_witness()),
     );
 
     assert!(matches!(
@@ -76,8 +62,6 @@ fn provider_failure_never_uses_same_provider_budget() {
             source_status: Some(502),
         },
         true,
-        true,
-        Some(recovery_witness()),
     );
 
     assert!(matches!(
@@ -101,8 +85,6 @@ fn provider_failure_projects_only_with_route_and_default_exhaustion_proof() {
             source_status: Some(502),
         },
         false,
-        false,
-        None,
     );
 
     assert!(matches!(
@@ -137,6 +119,24 @@ fn provider_failure_projects_only_with_route_and_default_exhaustion_proof() {
 }
 
 #[test]
+fn changing_action_and_availability_together_cannot_forge_a_terminal_proof() {
+    let mut decision = V3ErrorHandlingCenter::decide_provider(
+        V3ErrorHandlingCenterInput {
+            source: provider_failure(),
+            action_scope: V3ErrorActionScope::None,
+            candidates_remaining: 1,
+            source_status: Some(502),
+        },
+        false,
+    );
+    assert_eq!(decision.action, V3Error05ExecutionAction::Reselect);
+    decision.exhaustion.route_pool_remaining_after_exclusion = 0;
+    decision.exhaustion.target_exhausted = true;
+    decision.action = V3Error05ExecutionAction::ProjectTerminal;
+    assert!(decision.try_into_terminal().is_err());
+}
+
+#[test]
 fn provider_failure_cannot_use_generic_error_center_to_fabricate_exhaustion() {
     let result = std::panic::catch_unwind(|| {
         V3ErrorHandlingCenter::handle(V3ErrorHandlingCenterInput {
@@ -166,8 +166,6 @@ fn recoverable_response_processing_runtime_failure_with_capacity_is_nonterminal_
             source_status: Some(200),
         },
         false,
-        false,
-        Some(recovery_witness()),
     );
 
     assert!(matches!(
@@ -188,8 +186,6 @@ fn recoverable_response_processing_runtime_failure_with_capacity_is_nonterminal_
             source_status: Some(200),
         },
         false,
-        false,
-        Some(recovery_witness()),
     );
     fabricated_terminal.action = V3Error05ExecutionAction::ProjectTerminal;
     assert!(
@@ -212,8 +208,6 @@ fn exhausted_unharvestable_tool_markup_runtime_failure_is_502_terminal() {
             source_status: Some(200),
         },
         false,
-        false,
-        None,
     );
 
     assert!(matches!(
@@ -246,8 +240,8 @@ fn exhausted_unharvestable_tool_markup_runtime_failure_is_502_terminal() {
 }
 
 #[test]
-fn recoverable_response_processing_runtime_failure_terminal_proof_rejects_same_provider_retry() {
-    let decision = V3ErrorHandlingCenter::decide_provider(
+fn recoverable_response_processing_terminal_proof_rejects_a_remaining_default_pool() {
+    let mut decision = V3ErrorHandlingCenter::decide_provider(
         V3ErrorHandlingCenterInput {
             source: unharvestable_tool_markup_response_source(),
             action_scope: V3ErrorActionScope::ProviderKeyModel {
@@ -258,14 +252,10 @@ fn recoverable_response_processing_runtime_failure_terminal_proof_rejects_same_p
             candidates_remaining: 0,
             source_status: Some(200),
         },
-        false,
         true,
-        None,
     );
 
-    assert!(matches!(
-        decision.action,
-        V3Error05ExecutionAction::ProjectTerminal
-    ));
+    assert_eq!(decision.action, V3Error05ExecutionAction::Reselect);
+    decision.action = V3Error05ExecutionAction::ProjectTerminal;
     assert!(decision.try_into_terminal().is_err());
 }

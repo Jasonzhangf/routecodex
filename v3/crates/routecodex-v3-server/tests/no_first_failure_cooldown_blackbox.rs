@@ -107,6 +107,12 @@ fn request_input_text(body: &Value) -> String {
 /// Shared upstream contract: auth/server/fail inputs are controlled failures,
 /// everything else is a real successful business response.
 fn upstream_response(input: &str) -> Response<Body> {
+    if input.starts_with("health-test:billing") {
+        return controlled_failure(StatusCode::PAYMENT_REQUIRED, "billing_disabled");
+    }
+    if input.starts_with("health-test:forbidden-quota") {
+        return controlled_failure(StatusCode::FORBIDDEN, "insufficient_quota");
+    }
     if input.starts_with("health-test:forbidden-invalid") {
         return controlled_failure(StatusCode::FORBIDDEN, "invalid_request_error");
     }
@@ -487,6 +493,55 @@ fn listener_port() -> u16 {
 }
 
 #[tokio::test]
+async fn final_provider_auth_and_rate_limit_are_health_neutral_public_http() {
+    let (_home, _guard) = TEST_LOCK.lock().await;
+    std::env::set_var("V3_NO_FIRST_FAILURE_TEST_KEY", "controlled-test-key");
+    let (upstream_url, alias, state, shutdown, upstream) = start_upstream().await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for relay in [false, true] {
+        let handle = spawn_v3_server_aggregate(manifest(
+            &upstream_url,
+            &alias,
+            listener_port(),
+            relay,
+            false,
+        ))
+        .await
+        .unwrap();
+        let base = format!("http://{}", handle.listeners[0].addr);
+        for (kind, status, code, count) in [
+            ("auth", 401, "invalid_api_key", 1),
+            ("billing", 402, "billing_disabled", 1),
+            ("forbidden-quota", 403, "insufficient_quota", 10),
+            ("fail", 429, "rate_limit_error", 11),
+        ] {
+            for index in 1..=count {
+                let marker = format!("health-test:{kind}-only-{relay}-{index}");
+                let response = client
+                    .post(format!("{base}/v1/responses"))
+                    .header("session-id", &marker)
+                    .json(&json!({"model":"main","input":marker,"stream":false}))
+                    .timeout(Duration::from_secs(8))
+                    .send()
+                    .await
+                    .unwrap();
+                assert_eq!(response.status().as_u16(), status, "{marker}");
+                let body: Value = response.json().await.unwrap();
+                assert_eq!(body["error"]["code"], code, "{marker}");
+                assert_eq!(body["error"]["message"], "controlled real upstream failure");
+                receipt_at(&state, &marker, "main").await;
+                assert_identities(pool(&client, &base).await, &[]);
+            }
+        }
+        handle.shutdown().await;
+    }
+    assert!(state.fallback_receipts.lock().await.is_empty());
+    shutdown.send(()).unwrap();
+    upstream.await.unwrap();
+    std::env::remove_var("V3_NO_FIRST_FAILURE_TEST_KEY");
+}
+
+#[tokio::test]
 async fn no_first_failure_cooldown_public_http() {
     let (_home, _guard) = TEST_LOCK.lock().await;
     std::env::set_var("V3_NO_FIRST_FAILURE_TEST_KEY", "controlled-test-key");
@@ -503,7 +558,8 @@ async fn no_first_failure_cooldown_public_http() {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
 
     for phase in 0..3 {
-        let attempts = if phase == 2 { 3 } else { 4 };
+        // The held 403 completes after success and starts the third streak.
+        let attempts = if phase == 2 { 8 } else { 9 };
         for attempt in 1..=attempts {
             let marker = format!("health-test:forbidden-{phase}-{attempt}");
             request(&client, &base, "main", &marker).await;
@@ -512,7 +568,13 @@ async fn no_first_failure_cooldown_public_http() {
             assert_identities(pool(&client, &base).await, &[]);
         }
         match phase {
-            0 => request(&client, &base, "main", "health-test:server-break").await,
+            0 => {
+                let marker = "health-test:server-break";
+                request(&client, &base, "main", marker).await;
+                receipt(&state, marker).await;
+                fallback_receipt(&state, marker).await;
+                assert_identities(pool(&client, &base).await, &[]);
+            }
             1 => {
                 let concurrent_client = client.clone();
                 let concurrent_base = base.clone();
@@ -566,7 +628,7 @@ async fn no_first_failure_cooldown_public_http() {
     let control = "health-test:success-before-threshold";
     request(&client, &base, "main", control).await;
     receipt(&state, control).await;
-    for attempt in 1..=4 {
+    for attempt in 1..=9 {
         let marker = format!("health-test:forbidden-after-success-{attempt}");
         request(&client, &base, "main", &marker).await;
         receipt(&state, &marker).await;
@@ -679,13 +741,13 @@ async fn no_first_failure_cooldown_public_http() {
     receipt(&state, "health-test:after-server-failure").await;
     assert_identities(pool(&client, &base).await, &[]);
 
-    for attempt in 1..=5 {
-        let marker = format!("health-test:auth-terminal-{attempt}");
+    {
+        let marker = "health-test:auth-terminal-1";
         request_with_input(
             &client,
             &base,
             "independent",
-            &marker,
+            marker,
             json!([{
                 "type": "message",
                 "role": "user",
@@ -702,15 +764,12 @@ async fn no_first_failure_cooldown_public_http() {
                 .receipts
                 .lock()
                 .await
-                .get(&format!("independent:health-test:auth-terminal-{attempt}")),
+                .get(&format!("independent:{marker}")),
             Some(&1)
         );
-        fallback_receipt(&state, &format!("health-test:auth-terminal-{attempt}")).await;
+        fallback_receipt(&state, marker).await;
         let expected = [("independent", "default", "independent", "main")];
-        assert_identities(
-            pool(&client, &base).await,
-            if attempt == 5 { &expected } else { &[] },
-        );
+        assert_identities(pool(&client, &base).await, &expected);
     }
 
     handle.shutdown().await;
@@ -730,10 +789,12 @@ async fn relay_http_400_breaks_forbidden_streak_without_cooling() {
             .unwrap();
     let base = format!("http://{}", handle.listeners[0].addr);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    for attempt in 1..=4 {
+    for attempt in 1..=9 {
         let marker = format!("health-test:forbidden-before-invalid-{attempt}");
         request(&client, &base, "main", &marker).await;
         receipt(&state, &marker).await;
+        fallback_receipt(&state, &marker).await;
+        assert_identities(pool(&client, &base).await, &[]);
     }
     for marker in [
         "health-test:invalid-break",
@@ -744,16 +805,31 @@ async fn relay_http_400_breaks_forbidden_streak_without_cooling() {
         fallback_receipt(&state, marker).await;
         assert_identities(pool(&client, &base).await, &[]);
     }
+    for attempt in 2..=9 {
+        let marker = format!("health-test:forbidden-after-invalid-{attempt}");
+        request(&client, &base, "main", &marker).await;
+        receipt(&state, &marker).await;
+        fallback_receipt(&state, &marker).await;
+        assert_identities(pool(&client, &base).await, &[]);
+    }
+    for marker in ["health-test:fail-break", "health-test:forbidden-after-429"] {
+        request(&client, &base, "main", marker).await;
+        receipt(&state, marker).await;
+        fallback_receipt(&state, marker).await;
+        assert_identities(pool(&client, &base).await, &[]);
+    }
     request(&client, &base, "main", "health-test:success-after-invalid").await;
-    for attempt in 1..=5 {
-        let marker = format!("health-test:forbidden-invalid-{attempt}");
+    receipt(&state, "health-test:success-after-invalid").await;
+    for attempt in 1..=10 {
+        let code = ["invalid", "quota", "permission"][(attempt - 1) % 3];
+        let marker = format!("health-test:forbidden-{code}-{attempt}");
         request(&client, &base, "main", &marker).await;
         receipt(&state, &marker).await;
         fallback_receipt(&state, &marker).await;
         let expected = [("primary", "default", alias.as_str(), "main")];
         assert_identities(
             pool(&client, &base).await,
-            if attempt == 5 { &expected } else { &[] },
+            if attempt == 10 { &expected } else { &[] },
         );
     }
     handle.shutdown().await;

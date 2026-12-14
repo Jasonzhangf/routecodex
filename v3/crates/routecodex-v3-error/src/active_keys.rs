@@ -4,6 +4,21 @@ use crate::{
     V3ExternalErrorKind, V3InternalErrorLane, V3ProviderRecoveryKind,
 };
 use serde::Serialize;
+use std::ops::RangeInclusive;
+
+// A status in the first two ranges is sufficient evidence even if the body
+// was truncated. Other errors require a complete, irrecoverable body.
+const ROTATION_HTTP_RULES: &[(RangeInclusive<u16>, bool)] =
+    &[(401..=403, false), (502..=504, false), (400..=599, true)];
+
+const ACTIVE_KEY_RESPONSE_CODEC_CODES: &[&str] = &[
+    "provider_response_json_invalid",
+    "provider_response_body_error",
+    "provider_response_event_codec_failure",
+    "provider_malformed_sse",
+    "provider_response_sse_event_invalid",
+    "provider_response_empty",
+];
 
 /// Classifies an already-dispatched attempt for Provider account rotation.
 /// The network flag is reserved for a connection or upstream wait that
@@ -20,12 +35,16 @@ pub fn is_v3_account_rotation_failure(
         return true;
     }
     http.is_some_and(|http| {
-        matches!(http.status(), 401..=403 | 502..=504)
-            || ((400..600).contains(&http.status())
-                && http.body_read_failure().is_none()
-                && serde_json::from_slice::<serde_json::Value>(http.body()).is_ok_and(|body| {
-                    crate::v3_irrecoverable_provider_http_body_code(&body).is_some()
-                }))
+        routecodex_v3_fsm::ordered(ROTATION_HTTP_RULES, |(range, _)| {
+            range.contains(&http.status())
+        })
+        .is_some_and(|&(_, requires_body)| {
+            !requires_body
+                || (http.body_read_failure().is_none()
+                    && serde_json::from_slice::<serde_json::Value>(http.body()).is_ok_and(|body| {
+                        crate::v3_irrecoverable_provider_http_body_code(&body).is_some()
+                    }))
+        })
     })
 }
 
@@ -38,15 +57,8 @@ pub fn normalize_v3_active_key_failure_source(
 ) -> V3Error01SourceRaised {
     if dispatched
         && source.source_kind == V3ErrorSourceKind::ProviderFailure
-        && matches!(
-            source.code.as_str(),
-            "provider_response_json_invalid"
-                | "provider_response_body_error"
-                | "provider_response_event_codec_failure"
-                | "provider_malformed_sse"
-                | "provider_response_sse_event_invalid"
-                | "provider_response_empty"
-        )
+        && routecodex_v3_fsm::select(ACTIVE_KEY_RESPONSE_CODEC_CODES, |&code| code == source.code)
+            .is_some()
         && source.external_error.as_ref().is_none_or(|external| {
             external.kind != V3ExternalErrorKind::Transport
                 && external
@@ -81,52 +93,95 @@ pub enum V3ActiveKeyRecoveryAction {
     Reselect,
 }
 
+enum DeliveryFact {
+    Undispatched,
+    OutsideDelivery,
+    Transport,
+    Processing,
+    Irrecoverable,
+    HttpStatus(RangeInclusive<u16>),
+    Remaining,
+}
+
+const DELIVERY_SOURCES: &[V3ErrorSourceKind] = &[
+    V3ErrorSourceKind::ProviderFailure,
+    V3ErrorSourceKind::RuntimeFailure,
+    V3ErrorSourceKind::ProviderCompatPayloadBoundaryViolation,
+];
+
+const DELIVERY_RULES: &[(DeliveryFact, V3ActiveKeyFailureClass)] = {
+    use DeliveryFact::*;
+    use V3ActiveKeyFailureClass::*;
+    &[
+        (Undispatched, Neutral),
+        (OutsideDelivery, Neutral),
+        (Transport, RetryableDelivery),
+        (Processing, NonretryableDelivery),
+        (Irrecoverable, NonretryableDelivery),
+        (HttpStatus(429..=429), RetryableDelivery),
+        (HttpStatus(400..=499), NonretryableDelivery),
+        (Remaining, RetryableDelivery),
+    ]
+};
+
 /// Selection reliability is separate from Provider health. The caller supplies
 /// actual dispatch evidence and invokes this only before business commit.
 pub fn classify_v3_active_key_failure(
     source: &V3Error01SourceRaised,
     dispatched: bool,
 ) -> V3ActiveKeyFailureClass {
-    use V3ActiveKeyFailureClass::*;
-    if !dispatched
-        || !matches!(
-            source.source_kind,
-            V3ErrorSourceKind::ProviderFailure
-                | V3ErrorSourceKind::RuntimeFailure
-                | V3ErrorSourceKind::ProviderCompatPayloadBoundaryViolation
-        )
-    {
-        return Neutral;
-    }
-    if source
-        .external_error
-        .as_ref()
-        .is_some_and(|link| link.kind == V3ExternalErrorKind::Transport)
-    {
-        return RetryableDelivery;
-    }
-    if source.source_kind != V3ErrorSourceKind::ProviderFailure
-        || source
-            .internal_error
+    use DeliveryFact::*;
+    routecodex_v3_fsm::ordered(DELIVERY_RULES, |(fact, _)| match fact {
+        Undispatched => !dispatched,
+        OutsideDelivery => {
+            routecodex_v3_fsm::select(DELIVERY_SOURCES, |kind| kind == &source.source_kind)
+                .is_none()
+        }
+        Transport => source
+            .external_error
             .as_ref()
-            .is_some_and(|error| error.lane == V3InternalErrorLane::Response)
-    {
-        return NonretryableDelivery;
-    }
-    let classified = build_v3_error_02_classified_from_v3_error_01(source.clone());
-    let action = build_v3_provider_failure_action_from_v3_error_02(&classified);
-    let status = source
-        .external_error
-        .as_ref()
-        .and_then(|link| link.provider_http_status());
-    if action.recovery == V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
-        || status.is_some_and(|status| (400..500).contains(&status) && status != 429)
-    {
-        NonretryableDelivery
-    } else {
-        RetryableDelivery
-    }
+            .is_some_and(|link| link.kind == V3ExternalErrorKind::Transport),
+        Processing => {
+            source.source_kind != V3ErrorSourceKind::ProviderFailure
+                || source
+                    .internal_error
+                    .as_ref()
+                    .is_some_and(|error| error.lane == V3InternalErrorLane::Response)
+        }
+        Irrecoverable => {
+            let classified = build_v3_error_02_classified_from_v3_error_01(source.clone());
+            build_v3_provider_failure_action_from_v3_error_02(&classified).recovery
+                == V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
+        }
+        HttpStatus(range) => source
+            .external_error
+            .as_ref()
+            .and_then(|link| link.provider_http_status())
+            .is_some_and(|status| range.contains(&status)),
+        Remaining => true,
+    })
+    .expect("delivery rules include remaining dispatched attempts")
+    .1
 }
+
+const RECOVERY_RULES: &[(
+    V3ActiveKeyFailureClass,
+    Option<bool>,
+    V3ActiveKeyRecoveryAction,
+)] = {
+    use V3ActiveKeyFailureClass::*;
+    use V3ActiveKeyRecoveryAction as Action;
+    &[
+        (Neutral, None, Action::Neutral),
+        (
+            RetryableDelivery,
+            Some(true),
+            Action::RetrySelectedActiveKey,
+        ),
+        (RetryableDelivery, Some(false), Action::Reselect),
+        (NonretryableDelivery, None, Action::Reselect),
+    ]
+};
 
 /// The eligibility input combines request budget, current selection generation,
 /// health, cancellation and route restrictions. This creates no recovery wait.
@@ -134,11 +189,9 @@ pub fn plan_v3_active_key_recovery(
     class: V3ActiveKeyFailureClass,
     retry_allowed: bool,
 ) -> V3ActiveKeyRecoveryAction {
-    match class {
-        V3ActiveKeyFailureClass::Neutral => V3ActiveKeyRecoveryAction::Neutral,
-        V3ActiveKeyFailureClass::RetryableDelivery if retry_allowed => {
-            V3ActiveKeyRecoveryAction::RetrySelectedActiveKey
-        }
-        _ => V3ActiveKeyRecoveryAction::Reselect,
-    }
+    routecodex_v3_fsm::select(RECOVERY_RULES, |&(kind, allowed, _)| {
+        class == kind && allowed.is_none_or(|required| required == retry_allowed)
+    })
+    .expect("each active-key failure class has a unique recovery action")
+    .2
 }

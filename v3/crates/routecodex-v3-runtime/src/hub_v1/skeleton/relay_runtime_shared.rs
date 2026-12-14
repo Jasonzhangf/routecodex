@@ -396,6 +396,7 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
     active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
     episode: Option<&mut routecodex_v3_target::V3ActiveKeyEpisode>,
     dispatched: bool,
+    transport_timed_out: bool,
 ) -> Result<Option<V3RelayProviderFailure>, String> {
     if let Some(fault) = &failure.error_operator_fault {
         provider_failure_events.extend(
@@ -443,6 +444,7 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
         failure.provider_status,
         failure.provider_body_read_failure.as_deref(),
         active_keys,
+        transport_timed_out,
     )
     .await
     {
@@ -505,7 +507,10 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
     let directive = crate::operation_runner::resolve_request_error_step(
         None,
         &result.decision.action,
-        result.terminal_disposition.is_some(),
+        matches!(
+            result.terminal_disposition,
+            Some(routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(_))
+        ),
     )
     .map_err(|error| error.to_string())?;
     match directive {
@@ -1188,20 +1193,24 @@ pub fn terminalize_provider_failure_with_source(
             "message": source.message.clone(),
         }
     });
-    match crate::provider_failure_runtime_policy::project_v3_relay_error_source(
-        source.clone(),
+    finish_relay_terminal(failure, source, last_external_http)
+}
+
+fn finish_relay_terminal(
+    mut failure: V3RelayProviderFailure,
+    source: routecodex_v3_error::V3Error01SourceRaised,
+    last_external_http: Option<V3ExternalHttpWitness>,
+) -> V3RelayProviderFailure {
+    match crate::provider_failure_runtime_policy::project_v3_relay_error_with_terminal(
+        source,
         V3ErrorActionScope::None,
         0,
         None,
     ) {
-        Ok(projected) => {
+        Ok((projected, terminal)) => {
             failure.terminal_projection = Some(projected);
             failure.terminal_disposition.get_or_insert_with(|| {
-                V3ErrorHandlingCenter::provider_terminal_disposition_for_source(
-                    &source,
-                    true,
-                    last_external_http,
-                )
+                V3ErrorHandlingCenter::provider_terminal_disposition(terminal, last_external_http)
             });
         }
         Err(fault) => {
@@ -1269,33 +1278,7 @@ pub fn terminalize_provider_failure(
             return failure;
         }
     };
-    match crate::provider_failure_runtime_policy::project_v3_relay_error_source(
-        source.clone(),
-        V3ErrorActionScope::None,
-        0,
-        None,
-    ) {
-        Ok(projected) => {
-            failure.terminal_projection = Some(projected);
-            failure.terminal_disposition.get_or_insert_with(|| {
-                V3ErrorHandlingCenter::provider_terminal_disposition_for_source(
-                    &source,
-                    true,
-                    last_external_http,
-                )
-            });
-        }
-        Err(fault) => {
-            failure.error_operator_fault = Some(fault);
-            failure.terminal_disposition = Some(
-                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                    failure.terminal_disposition.take(),
-                    last_external_http,
-                ),
-            );
-        }
-    }
-    failure
+    finish_relay_terminal(failure, source, last_external_http)
 }
 
 /// SSE 响应链 trace 节点（共享版；替代各 runtime 的本地副本）。
@@ -1837,7 +1820,7 @@ where
                         &resp03,
                         has_source_summary,
                         source_terminal_completed,
-                    ),
+                    )?,
                 )
             } else {
                 None

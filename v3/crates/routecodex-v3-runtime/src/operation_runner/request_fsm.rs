@@ -148,84 +148,131 @@ pub fn evaluate_request_error_step(
     ),
     String,
 > {
-    let terminal_reason = match action {
-        V3Error05ExecutionAction::ClientDisconnected => Some(V3RequestFinalizeReason::Disconnect),
-        V3Error05ExecutionAction::ProjectTerminal => Some(if has_external_http_witness {
-            V3RequestFinalizeReason::QualifiedFinalHttpProjection
-        } else {
-            V3RequestFinalizeReason::UnqualifiedTerminal
-        }),
-        V3Error05ExecutionAction::RejectNonProviderError => {
-            Some(V3RequestFinalizeReason::UnqualifiedTerminal)
-        }
-        V3Error05ExecutionAction::ReevaluateTarget
-        | V3Error05ExecutionAction::Reselect
-        | V3Error05ExecutionAction::WaitThenRetrySame { .. } => None,
-    };
-    let ctx = V3RequestExecutionOpContext {
-        error_action: Some(action.clone()),
-        finalize_reason: terminal_reason,
+    let ctx = RequestExecutionInput {
+        error_step: request_error_step(Some(action), has_external_http_witness, None),
+        finalize_reason: None,
         next_attempt_ordinal: None,
     };
-    let plan = evaluate_request_execution_transition(
-        state,
-        V3RequestExecutionOp::ApplyErrorDecision,
-        &ctx,
-    )?;
-    let directive = match (action, plan) {
+    let plan =
+        REQUEST_EXECUTION_FSM.evaluate(state, V3RequestExecutionOp::ApplyErrorDecision, &ctx)?;
+    Ok((ctx.error_step?.0, plan))
+}
+
+type RequestErrorStep = Result<
+    (
+        V3RequestErrorStepDirective,
+        V3RequestExecutionTransitionPlan,
+    ),
+    &'static str,
+>;
+
+struct RequestExecutionInput {
+    error_step: RequestErrorStep,
+    finalize_reason: Option<V3RequestFinalizeReason>,
+    next_attempt_ordinal: Option<u32>,
+}
+
+impl From<&V3RequestExecutionOpContext> for RequestExecutionInput {
+    fn from(ctx: &V3RequestExecutionOpContext) -> Self {
+        Self {
+            error_step: request_error_step(ctx.error_action.as_ref(), false, ctx.finalize_reason),
+            finalize_reason: ctx.finalize_reason,
+            next_attempt_ordinal: ctx.next_attempt_ordinal,
+        }
+    }
+}
+
+fn request_error_step(
+    action: Option<&V3Error05ExecutionAction>,
+    qualified_http: bool,
+    explicit_reason: Option<V3RequestFinalizeReason>,
+) -> RequestErrorStep {
+    use V3AttemptCleanupReason::{self as Cleanup, TerminalClientError};
+    use V3Error05ExecutionAction as Action;
+    use V3RequestErrorStepDirective as Directive;
+    use V3RequestExecutionState::Planned;
+    use V3RequestExecutionTransitionPlan as Plan;
+    use V3RequestFinalizeReason::{self as Reason, QualifiedFinalHttpProjection};
+    let action = action.ok_or("error decision requires a typed V3Error05ExecutionAction")?;
+    let retry = |preserve_retry_selection, next_state| {
+        let cleanup_reason = Cleanup::RetryLaunch;
         (
-            V3Error05ExecutionAction::ReevaluateTarget,
-            V3RequestExecutionTransitionPlan::RetryOrReselect { cleanup_reason, .. },
-        ) => V3RequestErrorStepDirective::ContinueNextAttempt {
-            preserve_retry_selection: false,
-            cleanup_reason,
-        },
-        (
-            V3Error05ExecutionAction::Reselect | V3Error05ExecutionAction::WaitThenRetrySame { .. },
-            V3RequestExecutionTransitionPlan::RetryOrReselect { cleanup_reason, .. },
-        ) => V3RequestErrorStepDirective::ContinueNextAttempt {
-            preserve_retry_selection: true,
-            cleanup_reason,
-        },
-        (
-            V3Error05ExecutionAction::ProjectTerminal,
-            V3RequestExecutionTransitionPlan::TerminalErrorFinalize {
+            Directive::ContinueNextAttempt {
+                preserve_retry_selection,
                 cleanup_reason,
-                finalize_reason,
             },
-        ) => V3RequestErrorStepDirective::TerminalProjectProvider {
-            cleanup_reason,
-            finalize_reason,
-        },
-        (
-            V3Error05ExecutionAction::ClientDisconnected,
-            V3RequestExecutionTransitionPlan::TerminalErrorFinalize {
+            Plan::RetryOrReselect {
                 cleanup_reason,
-                finalize_reason,
+                next_state,
             },
-        ) => V3RequestErrorStepDirective::TerminalClientDisconnect {
-            cleanup_reason,
-            finalize_reason,
-        },
-        (
-            V3Error05ExecutionAction::RejectNonProviderError,
-            V3RequestExecutionTransitionPlan::TerminalErrorFinalize {
-                cleanup_reason,
-                finalize_reason,
-            },
-        ) => V3RequestErrorStepDirective::TerminalRejectNonProvider {
-            cleanup_reason,
-            finalize_reason,
-        },
-        _ => return Err("inconsistent error-step plan for Error05 action".to_string()),
+        )
     };
-    Ok((directive, plan))
+    let terminal =
+        |directive: fn(Cleanup, Reason) -> Directive, cleanup_reason, finalize_reason| {
+            (
+                directive(cleanup_reason, finalize_reason),
+                Plan::TerminalErrorFinalize {
+                    cleanup_reason,
+                    finalize_reason,
+                },
+            )
+        };
+    let project = |cleanup_reason, finalize_reason| Directive::TerminalProjectProvider {
+        cleanup_reason,
+        finalize_reason,
+    };
+    let reject = |cleanup_reason, finalize_reason| Directive::TerminalRejectNonProvider {
+        cleanup_reason,
+        finalize_reason,
+    };
+    let disconnect = |cleanup_reason, finalize_reason| Directive::TerminalClientDisconnect {
+        cleanup_reason,
+        finalize_reason,
+    };
+    // The low-level transition API accepts an already resolved reason.
+    let explicit_or_unqualified = explicit_reason.unwrap_or(Reason::UnqualifiedTerminal);
+    let disconnect_cleanup = Cleanup::Disconnect;
+    let disconnect_reason = Reason::Disconnect;
+    // @table:decisions object=RequestErrorStep module=runtime
+    let rows = [
+        (Action::ReevaluateTarget, None, retry(false, Planned)),
+        (Action::Reselect, None, retry(true, Planned)),
+        (
+            Action::ClientDisconnected,
+            None,
+            terminal(disconnect, disconnect_cleanup, disconnect_reason),
+        ),
+        (
+            Action::ProjectTerminal,
+            Some(true),
+            terminal(project, TerminalClientError, QualifiedFinalHttpProjection),
+        ),
+        (
+            Action::ProjectTerminal,
+            Some(false),
+            terminal(project, TerminalClientError, explicit_or_unqualified),
+        ),
+        (
+            Action::RejectNonProviderError,
+            None,
+            terminal(reject, TerminalClientError, explicit_or_unqualified),
+        ),
+    ];
+    super::table_fsm::decide_one(
+        &rows,
+        |row| &row.0 == action && row.1.is_none_or(|required| required == qualified_http),
+        |row| row.2,
+    )
+    .map_err(|e| match e {
+        super::table_fsm::DecisionError::NoMatch => "missing request error decision",
+        super::table_fsm::DecisionError::Ambiguous => "ambiguous request error decision",
+    })
 }
 
 const REQUEST_EXECUTION_FSM: TableFsmSpec<
     V3RequestExecutionState,
     V3RequestExecutionOp,
-    V3RequestExecutionOpContext,
+    RequestExecutionInput,
     V3RequestExecutionTransitionPlan,
 > = TableFsmSpec {
     is_terminal: V3RequestExecutionState::is_finalized,
@@ -287,38 +334,13 @@ const REQUEST_EXECUTION_FSM: TableFsmSpec<
         },
         TableFsmOpRule {
             op: V3RequestExecutionOp::ApplyErrorDecision,
-            guard: |s, c| match (s, &c.error_action) {
-                (V3RequestExecutionState::ErrorEvaluating { .. }, Some(_)) => Ok(()),
-                (V3RequestExecutionState::ErrorEvaluating { .. }, None) => {
-                    Err("error decision requires a typed V3Error05ExecutionAction".into())
+            guard: |s, c| match s {
+                V3RequestExecutionState::ErrorEvaluating { .. } => {
+                    c.error_step.map(|_| ()).map_err(String::from)
                 }
                 _ => Err("error decision is only valid while evaluating an attempt error".into()),
             },
-            plan: |_, c| match c.error_action.as_ref().expect("guarded") {
-                V3Error05ExecutionAction::Reselect
-                | V3Error05ExecutionAction::WaitThenRetrySame { .. }
-                | V3Error05ExecutionAction::ReevaluateTarget => {
-                    V3RequestExecutionTransitionPlan::RetryOrReselect {
-                        cleanup_reason: V3AttemptCleanupReason::RetryLaunch,
-                        next_state: V3RequestExecutionState::Planned,
-                    }
-                }
-                V3Error05ExecutionAction::ClientDisconnected => {
-                    V3RequestExecutionTransitionPlan::TerminalErrorFinalize {
-                        cleanup_reason: V3AttemptCleanupReason::Disconnect,
-                        finalize_reason: V3RequestFinalizeReason::Disconnect,
-                    }
-                }
-                V3Error05ExecutionAction::ProjectTerminal
-                | V3Error05ExecutionAction::RejectNonProviderError => {
-                    V3RequestExecutionTransitionPlan::TerminalErrorFinalize {
-                        cleanup_reason: V3AttemptCleanupReason::TerminalClientError,
-                        finalize_reason: c
-                            .finalize_reason
-                            .unwrap_or(V3RequestFinalizeReason::UnqualifiedTerminal),
-                    }
-                }
-            },
+            plan: |_, c| c.error_step.expect("guarded").1,
         },
         TableFsmOpRule {
             op: V3RequestExecutionOp::HandoffToRelay,
@@ -387,7 +409,7 @@ pub fn enabled_request_execution_operations(
     state: V3RequestExecutionState,
     ctx: &V3RequestExecutionOpContext,
 ) -> Vec<V3RequestExecutionEnabledOp> {
-    REQUEST_EXECUTION_FSM.enabled_operations(state, ctx)
+    REQUEST_EXECUTION_FSM.enabled_operations(state, &ctx.into())
 }
 
 pub fn evaluate_request_execution_transition(
@@ -395,7 +417,7 @@ pub fn evaluate_request_execution_transition(
     op: V3RequestExecutionOp,
     ctx: &V3RequestExecutionOpContext,
 ) -> Result<V3RequestExecutionTransitionPlan, String> {
-    REQUEST_EXECUTION_FSM.evaluate(state, op, ctx)
+    REQUEST_EXECUTION_FSM.evaluate(state, op, &ctx.into())
 }
 
 pub fn apply_request_execution_transition(
@@ -427,26 +449,24 @@ pub fn derive_request_finalize_reason(
     terminal_disposition: Option<&V3ProviderTerminalDisposition>,
     diagnostic_source: Option<&V3Error01SourceRaised>,
 ) -> V3RequestFinalizeReason {
-    if has_client_payload {
-        return V3RequestFinalizeReason::ClientCommit;
-    }
-    if has_relay_handoff {
-        return V3RequestFinalizeReason::UnqualifiedTerminal;
-    }
-    if diagnostic_source
-        .is_some_and(|source| source.source_kind == V3ErrorSourceKind::ClientDisconnect)
-    {
-        return V3RequestFinalizeReason::Disconnect;
-    }
-    match terminal_disposition {
-        Some(
-            V3ProviderTerminalDisposition::ProjectExternalHttp(_)
-            | V3ProviderTerminalDisposition::ExternalHttp(_),
-        ) => V3RequestFinalizeReason::QualifiedFinalHttpProjection,
-        Some(V3ProviderTerminalDisposition::NoResponse) | None => {
-            V3RequestFinalizeReason::UnqualifiedTerminal
-        }
-    }
+    use V3RequestFinalizeReason as Reason;
+    let disconnect = diagnostic_source
+        .is_some_and(|source| source.source_kind == V3ErrorSourceKind::ClientDisconnect);
+    let qualified = matches!(
+        terminal_disposition,
+        Some(V3ProviderTerminalDisposition::ProjectExternalHttp(_))
+    );
+    // @table:decisions object=RequestFinalizeReason module=runtime
+    let precedence = [
+        (has_client_payload, Reason::ClientCommit),
+        (has_relay_handoff, Reason::UnqualifiedTerminal),
+        (disconnect, Reason::Disconnect),
+        (qualified, Reason::QualifiedFinalHttpProjection),
+        (true, Reason::UnqualifiedTerminal),
+    ];
+    super::table_fsm::ordered(&precedence, |row| row.0)
+        .expect("complete request finalization priority")
+        .1
 }
 
 /// Thin runtime skeleton driver that binds `V3RequestExecutionState` to
@@ -600,25 +620,31 @@ impl V3RequestExecutionDriver {
             &ctx,
         )
         .map_err(OperationRunnerError::new)?;
-        match plan {
+        self.execute_error_plan(plan)?;
+        Ok(plan)
+    }
+
+    fn execute_error_plan(
+        &mut self,
+        plan: V3RequestExecutionTransitionPlan,
+    ) -> Result<(), OperationRunnerError> {
+        let (cleanup_reason, finalize_reason) = match plan {
             V3RequestExecutionTransitionPlan::RetryOrReselect { cleanup_reason, .. } => {
-                let receipt = self.control.cleanup_attempt(cleanup_reason)?;
-                self.attempt_cleanups.push(receipt);
-                self.state = apply_request_execution_transition(self.state, &plan);
+                (cleanup_reason, None)
             }
             V3RequestExecutionTransitionPlan::TerminalErrorFinalize {
                 cleanup_reason,
                 finalize_reason,
-            } => {
-                let cleanup = self.control.cleanup_attempt(cleanup_reason)?;
-                self.attempt_cleanups.push(cleanup);
-                let finalized = self.control.finalize(finalize_reason)?;
-                self.finalize_receipt = Some(finalized);
-                self.state = apply_request_execution_transition(self.state, &plan);
-            }
-            _ => {}
+            } => (cleanup_reason, Some(finalize_reason)),
+            _ => return Err(OperationRunnerError::new("unexpected request error plan")),
+        };
+        self.attempt_cleanups
+            .push(self.control.cleanup_attempt(cleanup_reason)?);
+        if let Some(reason) = finalize_reason {
+            self.finalize_receipt = Some(self.control.finalize(reason)?);
         }
-        Ok(plan)
+        self.state = apply_request_execution_transition(self.state, &plan);
+        Ok(())
     }
 
     pub fn enter_attempt_cycle(
@@ -659,24 +685,7 @@ impl V3RequestExecutionDriver {
         let (directive, plan) =
             evaluate_request_error_step(self.state, action, has_external_http_witness)
                 .map_err(OperationRunnerError::new)?;
-        match plan {
-            V3RequestExecutionTransitionPlan::RetryOrReselect { cleanup_reason, .. } => {
-                let receipt = self.control.cleanup_attempt(cleanup_reason)?;
-                self.attempt_cleanups.push(receipt);
-                self.state = apply_request_execution_transition(self.state, &plan);
-            }
-            V3RequestExecutionTransitionPlan::TerminalErrorFinalize {
-                cleanup_reason,
-                finalize_reason,
-            } => {
-                let cleanup = self.control.cleanup_attempt(cleanup_reason)?;
-                self.attempt_cleanups.push(cleanup);
-                let finalized = self.control.finalize(finalize_reason)?;
-                self.finalize_receipt = Some(finalized);
-                self.state = apply_request_execution_transition(self.state, &plan);
-            }
-            _ => {}
-        }
+        self.execute_error_plan(plan)?;
         Ok(directive)
     }
 
@@ -722,6 +731,129 @@ impl Drop for V3RequestExecutionDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_error_actions_bind_the_directive_cleanup_and_final_state() {
+        use V3AttemptCleanupReason as Cleanup;
+        use V3Error05ExecutionAction as Action;
+        use V3RequestErrorStepDirective as Directive;
+        use V3RequestFinalizeReason as Reason;
+        for (action, qualified, expected) in [
+            (
+                Action::ProjectTerminal,
+                false,
+                Directive::TerminalProjectProvider {
+                    cleanup_reason: Cleanup::TerminalClientError,
+                    finalize_reason: Reason::UnqualifiedTerminal,
+                },
+            ),
+            (
+                Action::RejectNonProviderError,
+                true,
+                Directive::TerminalRejectNonProvider {
+                    cleanup_reason: Cleanup::TerminalClientError,
+                    finalize_reason: Reason::UnqualifiedTerminal,
+                },
+            ),
+            (
+                Action::ClientDisconnected,
+                true,
+                Directive::TerminalClientDisconnect {
+                    cleanup_reason: Cleanup::Disconnect,
+                    finalize_reason: Reason::Disconnect,
+                },
+            ),
+        ] {
+            let mut driver =
+                V3RequestExecutionDriver::start("req", "inv", V3RequestOriginKind::ClientEntry)
+                    .unwrap();
+            let directive = driver.resolve_attempt_error(&action, qualified).unwrap();
+            assert_eq!(directive, expected);
+            let reason = match expected {
+                Directive::TerminalClientDisconnect {
+                    finalize_reason, ..
+                }
+                | Directive::TerminalProjectProvider {
+                    finalize_reason, ..
+                }
+                | Directive::TerminalRejectNonProvider {
+                    finalize_reason, ..
+                } => finalize_reason,
+                Directive::ContinueNextAttempt { .. } => unreachable!(),
+            };
+            assert_eq!(driver.finalize_receipt().unwrap().reason, reason);
+            assert_eq!(
+                driver.state(),
+                V3RequestExecutionState::Finalized { reason }
+            );
+            assert_eq!(driver.attempt_cleanups().len(), 1);
+            assert_eq!(
+                driver.attempt_cleanups()[0].reason,
+                attempt_cleanup_reason_for_finalize(reason)
+            );
+            assert!(driver.resolve_attempt_error(&action, qualified).is_err());
+            assert_eq!(driver.attempt_cleanups().len(), 1);
+        }
+    }
+
+    #[test]
+    fn direct_terminal_receipt_propagates_cleanup_failure_and_finalizes_success_once() {
+        use crate::kernel::{direct_runtime_helpers_stream, finalize_direct_runtime_output};
+        let output = || {
+            let source = routecodex_v3_error::build_v3_error_01_source_raised(
+                V3ErrorSourceKind::InvalidRequest,
+                "V3Server03HttpRequestRaw",
+                "invalid",
+                "invalid",
+            );
+            direct_runtime_helpers_stream::error_output(
+                source,
+                vec![],
+                &crate::hooks::register_responses_direct_hooks(),
+            )
+        };
+        let mut driver =
+            V3RequestExecutionDriver::start("req", "inv", V3RequestOriginKind::ClientEntry)
+                .unwrap();
+        driver.enter_attempt_cycle("attempt").unwrap();
+        driver
+            .control
+            .cleanup_attempt(V3AttemptCleanupReason::Cancel)
+            .unwrap();
+        let fault = finalize_direct_runtime_output(&mut driver, output());
+        assert!(fault
+            .diagnostic_source
+            .as_ref()
+            .unwrap()
+            .message
+            .contains("attempt cleanup requires an active attempt"));
+        assert_eq!(fault.diagnostic_cause.unwrap().code, "invalid");
+        assert_eq!(
+            fault.terminal_disposition,
+            Some(V3ProviderTerminalDisposition::NoResponse)
+        );
+
+        let mut driver =
+            V3RequestExecutionDriver::start("req2", "inv2", V3RequestOriginKind::ClientEntry)
+                .unwrap();
+        driver.enter_attempt_cycle("attempt").unwrap();
+        driver.mark_buffering().unwrap();
+        driver.mark_committing().unwrap();
+        let mut success = output();
+        success.error_chain = None;
+        success.diagnostic_source = None;
+        success.client_payload.status = 200;
+        success.client_payload.body =
+            crate::nodes::V3ClientBody::Json(serde_json::json!({"ok":true}));
+        let success = finalize_direct_runtime_output(&mut driver, success);
+        let success = finalize_direct_runtime_output(&mut driver, success);
+        assert_eq!(success.client_payload.status, 200);
+        assert_eq!(
+            driver.finalize_receipt().unwrap().reason,
+            V3RequestFinalizeReason::ClientCommit
+        );
+        assert_eq!(driver.attempt_cleanups().len(), 1);
+    }
 
     #[test]
     fn cannot_commit_without_buffering_or_begin_attempt_before_plan() {

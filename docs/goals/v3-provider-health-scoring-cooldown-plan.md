@@ -1,5 +1,13 @@
 # V3 Provider Key Health Scoring and Cooldown Implementation Plan
 
+## 现行验收依据
+
+按 [现行冷却与恢复规则](../design/v3-provider-health-scoring-cooldown-design.md#现行冷却与恢复规则) 和 [验收地图](../architecture/v3-verification-map.yml) 执行 `routecodex-precool-observation-and-healthy-alternative` v6。核对同身份的 403 连续计数、其他确认不可恢复错误的立即冷却、普通 429 的次数与跨度边界，以及最终候选豁免和独占业务试用。
+
+## 历史计划存档
+
+以下修订、提示词、阈值和进度均记录旧基线。它们不再指导当前实施、验收或部署。
+
 > 2026-09-21 policy amendment, revised 2026-10-06: current delivery supersedes the older threshold/fixed-cadence examples below. Three consecutive same-fingerprint recoverable provider failures cool the exact provider+auth key+model identity; a single recoverable failure only counts into health, and the typed irrecoverable account/billing classes still cool on their first occurrence. The provider-owned cooldown/probe ladder is `5s -> 10s -> 30s -> 60s -> 120s -> 900s -> 1800s`; continuous failure and failed probes advance it, meaningful failure-rate bands may advance it, and successful semantic probe resets it to 5s. Probe failure is an expected nonblocking state and never prevents listener startup or affects other sessions.
 
 状态：source-controlled runtime pending live replay
@@ -12,7 +20,7 @@
 
 当前实施状态：source-controlled runtime pending live replay；workspace build 与 provider key health 定向合同已通过，architecture 全量 gate、全量 runtime 合同、安装/重启/在线 replay/AGY Review 尚未闭环。
 
-## 可直接执行的 `/goal` 提示词
+## 历史 `/goal` 提示词（已停用）
 
 ```text
 /goal

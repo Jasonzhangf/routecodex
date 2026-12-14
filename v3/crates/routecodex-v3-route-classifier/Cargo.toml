@@ -9,5 +9,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+routecodex-v3-fsm = { package = "appsdk-table-engine", path = "../routecodex-v3-fsm" }
 serde_json.workspace = true
 shlex = "2"

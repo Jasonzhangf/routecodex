@@ -202,23 +202,21 @@ fn late_probe_outcomes_cannot_release_replacement_or_sibling_owners() {
 }
 
 #[test]
-fn probe_acquisition_exhaustion_is_explicit_without_owning_or_reusing() {
-    let store = V3ProviderHealthStore::default();
-    store
-        .add_cooldown_entry_for_interface(
-            V3ProviderIdentityRef::new("p", Some("k"), Some("m")),
-            "default",
-            "probe",
-            60_000,
-            100,
-        )
-        .unwrap();
-    store.state.write().unwrap().last_probe_acquisition_id = u64::MAX;
-    assert!(matches!(
-        store.acquire_provider_cooldown_probe("p", Some("k"), Some("m")),
-        Err(V3ProviderHealthError::ProbeAcquisitionExhausted)
-    ));
-    assert_ne!(store.cooldown_entries(100)[0].state, "probing");
+fn probe_acquisition_exhaustion_is_explicit_without_reusing_the_last_number() {
+    use crate::key_health::V3ProbeAcquisitionId;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let sequence = AtomicU64::new(u64::MAX - 1);
+    assert_eq!(
+        V3ProbeAcquisitionId::next_number(&sequence).unwrap(),
+        u64::MAX
+    );
+    for _ in 0..2 {
+        assert!(matches!(
+            V3ProbeAcquisitionId::next_number(&sequence),
+            Err(V3ProviderHealthError::ProbeAcquisitionExhausted)
+        ));
+        assert_eq!(sequence.load(Ordering::Relaxed), u64::MAX);
+    }
 }
 
 #[test]

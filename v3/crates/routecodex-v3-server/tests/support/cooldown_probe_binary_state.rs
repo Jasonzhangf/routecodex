@@ -197,7 +197,7 @@ async fn assert_terminal_trial_remains_routable(mode: EntryMode) {
                     success_release: Arc::new(Semaphore::new(0)),
                     refusal_status: 401,
                     late_business_failure: false,
-                    refuse_limit: 5,
+                    refuse_limit: 1,
                 }),
         )
         .await
@@ -221,7 +221,7 @@ async fn assert_terminal_trial_remains_routable(mode: EntryMode) {
         .build()
         .unwrap();
 
-    for _ in 0..5 {
+    {
         assert!(business(&client, &managed).await.contains("spare-secret"));
         assert_eq!(
             rx.try_recv().unwrap(),
@@ -236,7 +236,7 @@ async fn assert_terminal_trial_remains_routable(mode: EntryMode) {
         .await
         .into_iter()
         .find(|entry| entry["provider_id"] == "primary")
-        .expect("five consecutive primary 401s must create its cooldown");
+        .expect("the first primary 401 must create its cooldown");
     let until = cooldown["until_ms"].as_u64().unwrap();
     clock.0.store(until + 10_000, Ordering::SeqCst);
 
@@ -865,12 +865,12 @@ async fn in_flight_business_success_completes_without_reopening_429_backpressure
 }
 
 #[tokio::test]
-async fn non429_hold_preserves_healthy_fallback_and_matching_success_cancels_cooling() {
+async fn ordinary_in_flight_success_cannot_clear_auth_cooldown() {
     recovery_with_refusal_status(true, false, 401).await;
 }
 
 #[tokio::test]
-async fn non429_business_success_supersedes_in_flight_observation_failure() {
+async fn late_success_cannot_bypass_failed_auth_recovery_trial() {
     recovery_with_observation_race(true, false, 401, true, false, None).await;
 }
 
@@ -1060,7 +1060,7 @@ async fn direct_failure_hands_off_an_expired_trial_to_relay_once() {
                     success_release: Arc::new(Semaphore::new(0)),
                     refusal_status: 401,
                     late_business_failure: false,
-                    refuse_limit: 5,
+                    refuse_limit: 1,
                 }),
         )
         .await
@@ -1210,9 +1210,7 @@ async fn recovery_with_observation_race(
         success_release: success_release.clone(),
         refusal_status,
         late_business_failure,
-        refuse_limit: if refusal_status == 401 {
-            5
-        } else if in_flight_success {
+        refuse_limit: if in_flight_success && refusal_status != 401 {
             3
         } else {
             1
@@ -1284,10 +1282,8 @@ targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test
     } else {
         None
     };
-    if in_flight_success {
-        // The held request already owns one slot, so the three concurrent
-        // business attempts must be refused together. The request-local
-        // Provider exclusion selects the spare for each request.
+    if in_flight_success && refusal_status != 401 {
+        // All three concurrent refusals must independently reselect the spare.
         let mut attempts = Vec::new();
         for _ in 0..3 {
             let client = client.clone();
@@ -1299,23 +1295,12 @@ targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test
         for attempt in attempts {
             assert!(attempt.await.unwrap().contains("spare-secret"));
         }
-        if refusal_status == 401 {
-            for _ in 0..2 {
-                assert!(business(&client, &managed).await.contains("spare-secret"));
-            }
-            assert_eq!(*failures.lock().await, 5);
-        } else {
-            assert_eq!(
-                *failures.lock().await,
-                3,
-                "all three concurrent business attempts must reach exact key"
-            );
-        }
-    } else if refusal_status == 401 {
-        for _ in 0..5 {
-            assert!(business(&client, &managed).await.contains("spare-secret"));
-        }
-        assert_eq!(*failures.lock().await, 5);
+        assert_eq!(*failures.lock().await, 3);
+    } else if in_flight_success {
+        assert!(business(&client, &managed).await.contains("spare-secret"));
+        let (a, b) = tokio::join!(business(&client, &managed), business(&client, &managed));
+        assert!(a.contains("spare-secret") && b.contains("spare-secret"));
+        assert_eq!(*failures.lock().await, 1);
     } else {
         assert!(business(&client, &managed).await.contains("spare-secret"));
         assert_eq!(*failures.lock().await, 1);
@@ -1463,13 +1448,13 @@ targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test
         };
         assert!(settled.contains(expected_key));
     }
-    if refusal_status == 401 && (!in_flight_success || late_business_failure) {
+    if refusal_status == 401 {
         assert!(
             pool_entries(&client, managed.pool_url())
                 .await
                 .iter()
                 .any(|entry| entry["provider_id"] == provider_id && entry["auth_alias"] == "key"),
-            "an older failed attempt cannot clear the current episode"
+            "an ordinary in-flight attempt cannot clear the current episode"
         );
         assert!(business(&client, &managed).await.contains("spare-secret"));
 
@@ -1497,17 +1482,6 @@ targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test
             .await
             .iter()
             .all(|entry| entry["provider_id"] != provider_id || entry["auth_alias"] != "key"));
-    } else if refusal_status == 401 {
-        assert!(
-            pool_entries(&client, managed.pool_url())
-                .await
-                .iter()
-                .all(|entry| entry["provider_id"] != provider_id || entry["auth_alias"] != "key"),
-            "matching accepted business success clears the exact cooldown"
-        );
-        assert!(business(&client, &managed)
-            .await
-            .contains("controlled-secret"));
     } else if refusal_status == 503 {
         assert!(business(&client, &managed)
             .await

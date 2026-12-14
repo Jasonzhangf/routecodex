@@ -79,11 +79,9 @@ pub fn decide<Row, Plan>(
 ) -> Result<Vec<Plan>, &'static str> {
     let selected = match mode {
         Mode::Unique => find_rule(rules, matches)?,
-        Mode::Ordered => rules.iter().find(|r| matches(r)),
+        Mode::Ordered => crate::ordered(rules, matches),
         Mode::All => {
-            let plans = rules
-                .iter()
-                .filter(|r| matches(r))
+            let plans = crate::matching(rules, matches)
                 .map(project)
                 .collect::<Result<Vec<_>, _>>()?;
             if plans.is_empty() {

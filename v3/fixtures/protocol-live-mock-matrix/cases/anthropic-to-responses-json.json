@@ -24,7 +24,10 @@
     "body": {"id": "resp_anthropic_to_responses_json", "status": "completed", "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}], "usage": {"input_tokens": 7, "output_tokens": 2, "total_tokens": 9}},
     "attempts": [
       {"protocol": "responses", "mode": "json", "body": {"id": "resp_anthropic_to_responses_json", "status": "completed", "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "ok"}]}], "usage": {"input_tokens": 7, "output_tokens": 2, "total_tokens": 9}}},
-      {"protocol": "responses", "mode": "json", "body": {"id": "resp_anthropic_to_responses_json_refill", "status": "completed", "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "refill-ok"}]}], "usage": {"input_tokens": 14, "output_tokens": 2, "total_tokens": 16}}}
+      {"protocol": "responses", "mode": "json", "body": {"id": "resp_anthropic_to_responses_json_refill", "status": "completed", "output": [
+        {"type": "reasoning", "id": "rs_refill", "content": [], "summary": [], "encrypted_content": "opaque-refill-cipher"},
+        {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "refill-ok"}]}
+      ], "usage": {"input_tokens": 14, "output_tokens": 2, "total_tokens": 16}}}
     ]
   },
   "expected_provider_by_attempt": [
@@ -35,7 +38,7 @@
     "transport": "complete",
     "status": 200,
     "body_must": {"content.0.text": "ok", "stop_reason": "end_turn"},
-    "body_must_not": ["provider_error", "internal_error", "routecodex_internal", "metadata_center"],
+    "body_must_not": ["provider_error", "internal_error", "routecodex_internal", "metadata_center", "opaque-refill-cipher"],
     "semantic_terminal_required": true
   },
   "assertions": {"provider_attempt_count": 2, "probe_attempts_may_occur": true, "no_control_leakage": true},

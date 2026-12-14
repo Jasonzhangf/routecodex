@@ -145,11 +145,18 @@
     },
     {
       "id": "v3-error-identity-policy-pure",
-      "description": "identity_policy.rs stays zero-I/O pure operator without tokio/reqwest/std::fs",
+      "description": "Request recovery actions and the active Error02 Provider failure classifier stay free of I/O. Keep the retired parallel evaluator out of both modules.",
       "assertions": [
         {
           "file": "v3/crates/routecodex-v3-error/src/identity_policy.rs",
-          "mustContain": ["evaluate_identity_policy", "CompiledHealthAndQueuePolicy"],
+          "mustContain": ["pub enum V3AttemptRecoveryAction"],
+          "mustNotContain": ["evaluate_identity_policy", "CompiledHealthAndQueuePolicy"],
+          "forbiddenImports": ["tokio", "reqwest", "std::fs", "std::net"]
+        },
+        {
+          "file": "v3/crates/routecodex-v3-error/src/subscription.rs",
+          "mustContain": ["pub fn build_v3_provider_failure_action_from_v3_error_02(", "fn provider_failure_action(", "provider_failure_action(classified, STATUSES)", "ordered(&precedence,"],
+          "mustNotContain": ["evaluate_identity_policy", "CompiledHealthAndQueuePolicy"],
           "forbiddenImports": ["tokio", "reqwest", "std::fs", "std::net"]
         }
       ]

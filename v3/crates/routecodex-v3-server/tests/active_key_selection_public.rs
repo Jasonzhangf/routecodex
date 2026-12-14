@@ -699,32 +699,25 @@ targets = [
             },
         )
         .await;
-        entry.script("A", &[Outcome::Account(429, "insufficient_quota"); 5]);
-        let mut early = Vec::new();
-        for index in 0..4 {
-            early.push(text(&entry.request(&format!("quota-{index}")).await));
-        }
-        let unhold = entry.release("A").await;
-        assert_eq!(unhold["released"], true);
-        let fifth = text(&entry.request("quota-fifth").await);
+        entry.script("A", &[Outcome::Account(429, "insufficient_quota")]);
+        let first = text(&entry.request("quota-first").await);
         let before = entry.queue().await;
         let release = entry.release("A").await;
         let after = entry.queue().await;
         let second = text(&entry.request("quota-next").await);
         let calls = entry.calls();
         entry.stop().await;
-        assert_eq!(early, ["C", "C", "C", "C"]);
-        assert_eq!((fifth.as_str(), second.as_str()), ("C", "B"));
+        assert_eq!((first.as_str(), second.as_str()), ("C", "B"));
         assert_eq!(
             calls,
-            ["A", "C", "A", "C", "A", "C", "A", "C", "A", "C", "B"],
-            "confirmed quota is not repeated unchanged and fifth cools A"
+            ["A", "C", "B"],
+            "confirmed quota immediately cools A"
         );
         assert_eq!(before["pools"][0]["strategy"], "active_queue");
         assert_eq!(
             before["pools"][0]["held"],
             json!([]),
-            "fifth failure cools A via health rather than queue hold"
+            "confirmed quota cools A independently of queue hold"
         );
         assert_eq!(release["released"], false);
         for status in [before, after] {

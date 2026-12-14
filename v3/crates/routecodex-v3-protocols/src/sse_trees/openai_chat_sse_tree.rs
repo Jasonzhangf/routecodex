@@ -2,6 +2,7 @@ use crate::sse_trees::sse_table_engine::{
     collect_extensions_from_map, insert_extensions, insert_opt_str, insert_opt_u64, json_str,
     json_u64, step_upstream_sse_phase, V3SseExtension, V3SseTransportObject,
 };
+use crate::sse_trees::sse_terminal_fsm::{resolve_chat_finish_reason, ChatFinishRule, CHAT_FINISH};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -305,29 +306,28 @@ impl V3OpenAiChatSseReducerState {
     }
 
     pub fn apply_chunk(&mut self, chunk: &Value) -> Result<(), V3OpenAiChatSseTreeError> {
-        let metadata = V3OpenAiChatSseProtocolMetadata::from_chunk(chunk)?;
-        self.id = metadata.id.or(self.id.take());
-        self.model = metadata.model.or(self.model.take());
-        self.created = metadata.created.or(self.created);
-        self.system_fingerprint = metadata
-            .system_fingerprint
-            .or(self.system_fingerprint.take());
-        let semantic = classify_v3_openai_chat_sse_chunk(chunk)?;
-        for extension in &semantic.extensions {
-            self.extensions.push(extension.clone());
-        }
-        use crate::sse_trees::sse_terminal_fsm::{
-            normalize_openai_chat_finish_reason, V3UpstreamSseProtocol, V3UpstreamSseStreamOp,
-        };
-        for mut choice in semantic.choices {
+        self.apply_chunk_with_finish_rules(chunk, CHAT_FINISH)
+    }
+
+    fn apply_chunk_with_finish_rules(
+        &mut self,
+        chunk: &Value,
+        rules: &[ChatFinishRule],
+    ) -> Result<(), V3OpenAiChatSseTreeError> {
+        use crate::sse_trees::sse_terminal_fsm::{V3UpstreamSseProtocol, V3UpstreamSseStreamOp};
+        // Commit the chunk only after every choice has a valid transition.
+        let mut semantic = classify_v3_openai_chat_sse_chunk(chunk)?;
+        let mut phase = self.phase;
+        for choice in &mut semantic.choices {
             if let Some(reason) = choice
                 .finish_reason
                 .as_deref()
                 .filter(|reason| !reason.trim().is_empty())
             {
-                let (normalized, canonical_kind) = normalize_openai_chat_finish_reason(reason);
+                let (normalized, canonical_kind) = resolve_chat_finish_reason(reason, rules)
+                    .map_err(|error| V3OpenAiChatSseTreeError::Projection(error.into()))?;
                 step_upstream_sse_phase(
-                    &mut self.phase,
+                    &mut phase,
                     V3UpstreamSseProtocol::OpenAiChat,
                     V3UpstreamSseStreamOp::ObserveTerminal,
                     Some(canonical_kind),
@@ -336,18 +336,25 @@ impl V3OpenAiChatSseReducerState {
                 choice.finish_reason = Some(normalized);
             } else {
                 step_upstream_sse_phase(
-                    &mut self.phase,
+                    &mut phase,
                     V3UpstreamSseProtocol::OpenAiChat,
                     V3UpstreamSseStreamOp::ReceiveDelta,
                     None,
                 )
                 .map_err(V3OpenAiChatSseTreeError::Projection)?;
             }
-            self.choices.push(choice);
         }
-        if let Some(usage) = chunk.get("usage").filter(|value| !value.is_null()) {
-            self.usage = Some(parse_chat_usage(usage)?);
-        }
+        let metadata = semantic.protocol;
+        self.id = metadata.id.or(self.id.take());
+        self.model = metadata.model.or(self.model.take());
+        self.created = metadata.created.or(self.created);
+        self.system_fingerprint = metadata
+            .system_fingerprint
+            .or(self.system_fingerprint.take());
+        self.phase = phase;
+        self.extensions.extend(semantic.extensions);
+        self.choices.extend(semantic.choices);
+        self.usage = semantic.usage.or(self.usage.take());
         Ok(())
     }
 

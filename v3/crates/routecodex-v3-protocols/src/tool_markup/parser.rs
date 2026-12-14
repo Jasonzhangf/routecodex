@@ -5,6 +5,7 @@
 //! neutral segments and never mutates a payload. Direct hooks and the Relay
 //! response Chat Process each keep their own payload rewrite authority.
 
+use routecodex_v3_config::table_fsm;
 use serde::de::IgnoredAny;
 use std::collections::HashMap;
 
@@ -231,18 +232,16 @@ fn line_content(line: &str) -> &str {
 
 /// Exact demonstrated standalone protocol labels. The bool is tool-intent.
 fn removable_label(content: &str) -> Option<bool> {
-    if content == OPEN || content == ASCII_TOOL_CALLS {
-        Some(true)
-    } else if content == CLOSE
-        || content == ORPHAN_TOOL_CLOSE
-        || content == BARE_DSML
-        || ANALYSIS_CLOSINGS.contains(&content)
-        || CLOSING_FRAGMENTS.contains(&content)
-    {
-        Some(false)
-    } else {
-        None
-    }
+    const LABELS: &[(&[&str], bool)] = &[
+        (&[OPEN, ASCII_TOOL_CALLS], true),
+        (&[CLOSE, ORPHAN_TOOL_CLOSE, BARE_DSML], false),
+        (ANALYSIS_CLOSINGS, false),
+        (CLOSING_FRAGMENTS, false),
+    ];
+    table_fsm::select(LABELS, |(names, _)| {
+        table_fsm::select(names, |name| *name == content).is_some()
+    })
+    .map(|(_, intent)| *intent)
 }
 
 fn close_residue_end(text: &str, start: usize) -> Option<usize> {

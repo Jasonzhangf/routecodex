@@ -123,7 +123,7 @@ pub(super) fn key_health_projection(
         model_id: key.model_id.clone().unwrap_or_default(),
         score_milli: history.map_or(100, |history| history.score_milli),
         failure_streak: history.map_or(0, |history| {
-            history.failure_streak.max(history.auth_quota_streak).max(
+            history.failure_streak.max(history.http_403_streak).max(
                 history
                     .rate_limit_episode
                     .as_ref()
@@ -197,12 +197,68 @@ pub(super) fn provider_failure_session_scope_label(key: &V3ProviderFailureSessio
     )
 }
 
-pub(super) fn has_expired_session_state(state: &V3ProviderHealthState, now_ms: u64) -> bool {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SessionExpiry {
+    Hold,
+    Continue,
+    Reset,
+}
+
+// One listener/session/identity owns both records. Expiry ends its entire
+// failure episode. Idle eviction applies only to a streak without a cooldown.
+pub(super) fn session_expiry(
+    cooldown: Option<&V3ProviderCooldown>,
+    failure: Option<&V3ProviderConsecutiveFailure>,
+    now_ms: u64,
+) -> SessionExpiry {
+    use routecodex_v3_config::table_fsm::find_rule;
+    use SessionExpiry::{Continue, Hold, Reset};
+
     const SESSION_STATE_IDLE_TTL_MS: u64 = 30 * 60_000;
-    state
+    let due = cooldown.map(|entry| entry.until_ms.is_some_and(|until| until <= now_ms));
+    let idle = failure.is_some_and(|entry| {
+        entry
+            .last_failure_at_ms
+            .saturating_add(SESSION_STATE_IDLE_TTL_MS)
+            <= now_ms
+    });
+    // @table:decisions object=SessionExpiry module=provider-health
+    const PLAN: &[(Option<bool>, bool, SessionExpiry)] = &[
+        (None, false, Continue),
+        (None, true, Reset),
+        (Some(false), false, Hold),
+        (Some(false), true, Hold),
+        (Some(true), false, Reset),
+        (Some(true), true, Reset),
+    ];
+    find_rule(PLAN, |row| (row.0, row.1) == (due, idle))
+        .expect("session expiry rules must not overlap")
+        .expect("session expiry rules must cover each observation")
+        .2
+}
+
+fn expired_session_keys(
+    state: &V3ProviderHealthState,
+    now_ms: u64,
+) -> impl Iterator<Item = &V3ProviderFailureSessionKey> {
+    let cooldowns = state
         .cooldowns
-        .values()
-        .any(|cooldown| cooldown.until_ms.is_some_and(|until_ms| until_ms <= now_ms))
+        .iter()
+        .map(|(key, cooldown)| (key, Some(cooldown), state.consecutive_failures.get(key)));
+    let streaks = state
+        .consecutive_failures
+        .iter()
+        .filter(|(key, _)| !state.cooldowns.contains_key(*key))
+        .map(|(key, failure)| (key, None, Some(failure)));
+    cooldowns
+        .chain(streaks)
+        .filter_map(move |(key, cooldown, failure)| {
+            (session_expiry(cooldown, failure, now_ms) == SessionExpiry::Reset).then_some(key)
+        })
+}
+
+pub(super) fn has_expired_session_state(state: &V3ProviderHealthState, now_ms: u64) -> bool {
+    expired_session_keys(state, now_ms).next().is_some()
         || state.provider_cooldown_probes.values().any(|probe_state| {
             probe_state.active_probe.is_none()
                 && probe_state.next_probe_at_ms.is_none()
@@ -210,19 +266,15 @@ pub(super) fn has_expired_session_state(state: &V3ProviderHealthState, now_ms: u
                     .blocked_until_ms
                     .is_none_or(|blocked_until_ms| blocked_until_ms <= now_ms)
         })
-        || state.consecutive_failures.values().any(|failure| {
-            failure
-                .last_failure_at_ms
-                .saturating_add(SESSION_STATE_IDLE_TTL_MS)
-                <= now_ms
-        })
 }
 
 pub(super) fn remove_expired_session_state(state: &mut V3ProviderHealthState, now_ms: u64) {
-    const SESSION_STATE_IDLE_TTL_MS: u64 = 30 * 60_000;
-    state
-        .cooldowns
-        .retain(|_, cooldown| cooldown.until_ms.is_none_or(|until_ms| until_ms > now_ms));
+    // Recheck after upgrading the lock before dropping either half of an episode.
+    let expired: Vec<_> = expired_session_keys(state, now_ms).cloned().collect();
+    for key in expired {
+        state.cooldowns.remove(&key);
+        state.consecutive_failures.remove(&key);
+    }
     // provider 级冷却探针状态独立于 session 冷却：冷却期、待探期、探针
     // 执行中都保留，只有 `complete_provider_cooldown_probe_success` 清除。
     state.provider_cooldown_probes.retain(|_, probe_state| {
@@ -231,14 +283,6 @@ pub(super) fn remove_expired_session_state(state: &mut V3ProviderHealthState, no
             || probe_state
                 .blocked_until_ms
                 .is_some_and(|blocked_until_ms| blocked_until_ms > now_ms)
-    });
-    // provider 级冷却：冷却期（until 未过期）与待探期（next_probe_at 已设）
-    // 都保留——冷却到期不自动恢复，必须后台 probe 通过。
-    state.consecutive_failures.retain(|_, failure| {
-        failure
-            .last_failure_at_ms
-            .saturating_add(SESSION_STATE_IDLE_TTL_MS)
-            > now_ms
     });
 }
 
@@ -382,12 +426,6 @@ pub(super) fn record_adaptive_success(
         .get(key)
         .map(|probe| now_ms.saturating_sub(probe.cooldown_started_at_ms));
     let history = state.adaptive_history.entry(key.clone()).or_default();
-    // A successful request closes the current failure-rate window. The next
-    // provider failure must start at the first 5s cooldown step.
-    history.attempts = 0;
-    history.failures = 0;
-    history.failure_streak = 0;
-    history.failure_fingerprint = None;
     if let Some(recovery_ms) = recovery_ms {
         history.recovery_ewma_ms = Some(match history.recovery_ewma_ms {
             Some(previous) => previous.saturating_mul(4).saturating_add(recovery_ms) / 5,
@@ -397,11 +435,99 @@ pub(super) fn record_adaptive_success(
     history.probe_failure_count = 0;
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum SuccessSource {
+    PartialIdentity,
+    OrdinaryBusiness,
+    BusinessTrial,
+    CooldownProbe,
+}
+
+pub(super) fn settle_success_counts(
+    history: &mut V3ProviderAdaptiveHistory,
+    source: SuccessSource,
+) {
+    use routecodex_v3_config::table_fsm::{decide, Mode};
+    use SuccessSource::*;
+    #[derive(Clone, Copy)]
+    enum StreakReset {
+        AllFailures,
+        GeneralFailures,
+    }
+    #[derive(Clone, Copy)]
+    enum SuccessStreak {
+        Preserve,
+        Increment,
+        Restart,
+    }
+    use StreakReset::*;
+    use SuccessStreak::*;
+    // A diagnostic probe does not establish a matching business success.
+    // @table:decisions object=ProviderSuccessCounts module=provider-health
+    #[rustfmt::skip]
+    const RULES: &[(SuccessSource, (StreakReset, SuccessStreak))] = &[
+        (PartialIdentity,  (GeneralFailures, Preserve)),
+        (OrdinaryBusiness, (AllFailures, Increment)),
+        (BusinessTrial,    (AllFailures, Restart)),
+        (CooldownProbe,    (GeneralFailures, Restart)),
+    ];
+    let (reset, success) = decide(RULES, Mode::Unique, |row| row.0 == source, |row| Ok(row.1))
+        .expect("each provider success source requires one counter plan")[0];
+    history.attempts = 0;
+    history.failures = 0;
+    history.failure_streak = 0;
+    history.failure_fingerprint = None;
+    if let AllFailures = reset {
+        history.http_403_streak = 0;
+        history.policy_streaks.clear();
+    }
+    history.success_streak = match success {
+        Preserve => history.success_streak,
+        Increment => history.success_streak.saturating_add(1),
+        Restart => 1,
+    };
+}
+
+/// Acquisition ownership and episode identity are verified under the same
+/// write lock by the caller. A diagnostic may release its slot but cannot
+/// settle an episode that requires a successful business attempt.
+pub(super) fn allows_episode_settlement(
+    state: &V3ProviderHealthState,
+    key: &V3ProviderCooldownProbeKey,
+    permit: Option<&V3ProviderHealthProbePermit>,
+) -> bool {
+    use V3ProviderProbePurpose::*;
+    let trial_required = state
+        .adaptive_history
+        .get(key)
+        .and_then(|history| history.rate_limit_episode.as_ref())
+        .is_some_and(|episode| episode.probe_required);
+    let purpose = permit.map(V3ProviderHealthProbePermit::purpose);
+    // @table:decisions object=ProviderEpisodeSettlement module=provider-health
+    const RULES: &[(Option<V3ProviderProbePurpose>, bool, bool)] = &[
+        (None, true, false),
+        (Some(CooldownRecovery), true, false),
+        (Some(PrecoolObservation), true, false),
+        (Some(BusinessRecovery), true, true),
+        (None, false, true),
+        (Some(CooldownRecovery), false, true),
+        (Some(PrecoolObservation), false, false),
+        (Some(BusinessRecovery), false, true),
+    ];
+    table_fsm::decide_one(
+        RULES,
+        |row| (row.0, row.1) == (purpose, trial_required),
+        |row| row.2,
+    )
+    .expect("each episode and completion source has one settlement rule")
+}
+
 pub(super) fn complete_provider_probe_success_at_generation(
     state: &mut V3ProviderHealthState,
     key: &V3ProviderCooldownProbeKey,
     now_ms: u64,
     expected_generation: Option<u64>,
+    source: SuccessSource,
 ) -> Result<bool, String> {
     let current_generation = state
         .adaptive_history
@@ -424,13 +550,9 @@ pub(super) fn complete_provider_probe_success_at_generation(
 
     record_adaptive_success(state, key, now_ms);
     if let Some(history) = state.adaptive_history.get_mut(key) {
-        history.failure_streak = 0;
-        history.success_streak = 1;
-        history.attempts = 0;
-        history.failures = 0;
+        settle_success_counts(history, source);
         history.score_milli = 100;
         history.last_success_at_ms = Some(now_ms);
-        history.probe_failure_count = 0;
         history.score_generation = history.score_generation.saturating_add(1);
     }
 

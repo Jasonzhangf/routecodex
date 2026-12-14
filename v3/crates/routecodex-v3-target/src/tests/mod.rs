@@ -645,10 +645,85 @@ fn provider_model_availability_sibling_in_window_keeps_automatic_cooldown() {
             projection
         }
     }
+    let cooled = expanded
+        .candidates
+        .iter()
+        .find(|c| c.provider_id == "a")
+        .unwrap();
+    let (facts, projection, _, _) = collect_v3_candidate_live_facts(
+        Some(&expanded),
+        cooled,
+        &cooled.occurrences[0],
+        &ProviderACooled,
+        now_ms,
+        true,
+        None,
+        None,
+    );
+    assert_eq!(projection.blocked_scopes, ["provider_key_health_cooldown"]);
+    assert!(matches!(
+        facts.health_block_kind,
+        V3HealthBlockKind::RevivableAutoCooldown { .. }
+    ));
     let selected = target
         .select_available_with_health(expanded, &ProviderACooled, now_ms, 0)
         .expect("the healthy sibling must remain selectable");
     assert_ne!(selected.candidate.provider_id, "a");
+    assert!(
+        selected
+            .unavailable_candidates
+            .iter()
+            .any(|reason| reason.ends_with(":health_cooldown")),
+        "preserve the public automatic cooldown reason"
+    );
+}
+
+#[test]
+fn candidate_table_reports_account_and_compaction_before_count_only_exclusions() {
+    let target = V3TargetInterpreter::default();
+    let mut expanded = expanded_with(&sticky_pool_manifest(), &target, 0);
+    expanded
+        .account_rotation_initial_aliases
+        .insert("a".into(), "another-key".into());
+    let b = expanded
+        .candidates
+        .iter()
+        .find(|c| c.provider_id == "b")
+        .unwrap();
+    let attempts = BTreeMap::from([(
+        b.active_key_identity(),
+        V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST,
+    )]);
+    let blocked = BTreeSet::from(["b".to_string()]);
+    let scope = V3RequestFactScope {
+        excluded_provider_ids: &BTreeSet::new(),
+        undispatched_skipped_identities: &BTreeSet::new(),
+        blocked_compact_providers: &blocked,
+        attempt_counts: &attempts,
+    };
+    let reasons = target
+        .select_available_with_health_and_request_scope(
+            expanded,
+            &AlwaysHealthy,
+            0,
+            0,
+            None,
+            &scope,
+        )
+        .unwrap_err()
+        .attempted_candidates;
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.ends_with(":account_rotation_not_current")),
+        "{reasons:?}"
+    );
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.ends_with(":session_blocked_until_compact")),
+        "{reasons:?}"
+    );
 }
 
 #[test]
@@ -2335,6 +2410,45 @@ targets = [{ kind = "provider_model", provider = "text", model = "m", key = "key
         .select_available(expanded.clone(), &AutomaticCooldown, 0)
         .expect("cooled primary candidate is tried as fallback");
     assert_eq!(first.candidate.provider_id, "search");
+    let empty = BTreeSet::new();
+    let scope = V3RequestFactScope {
+        excluded_provider_ids: &empty,
+        undispatched_skipped_identities: &BTreeSet::new(),
+        blocked_compact_providers: &empty,
+        attempt_counts: &BTreeMap::new(),
+    };
+    let cooled = V3AvailabilitySchedulingAdapter::new(&AutomaticCooldown);
+    assert_eq!(
+        target.observe_dispatch_with_scope(&expanded, &cooled, 0, &scope, None, &first),
+        V3DispatchAuthorization::Dispatch
+    );
+    assert_eq!(
+        target.observe_dispatch_with_scope(&expanded, &AlwaysHealthy, 0, &scope, None, &first),
+        V3DispatchAuthorization::Reject,
+        "normal alternative recovered"
+    );
+    let normal = target
+        .select_available_with_health(expanded.clone(), &AlwaysHealthy, 0, 0)
+        .unwrap();
+    assert_eq!(
+        target.observe_dispatch_with_scope(&expanded, &AlwaysHealthy, 0, &scope, None, &normal),
+        V3DispatchAuthorization::AcquireTrial
+    );
+    assert_eq!(
+        target.observe_dispatch_with_scope(&expanded, &cooled, 0, &scope, None, &normal),
+        V3DispatchAuthorization::Reject,
+        "fresh cooldown needs reselection"
+    );
+    let failed_provider = BTreeSet::from([first.candidate.provider_id.clone()]);
+    let excluded_scope = V3RequestFactScope {
+        excluded_provider_ids: &failed_provider,
+        ..scope
+    };
+    assert_eq!(
+        target.observe_dispatch_with_scope(&expanded, &cooled, 0, &excluded_scope, None, &first),
+        V3DispatchAuthorization::Reject,
+        "request exclusion must survive a dispatch refresh"
+    );
     struct RequestFailedAfterCooldown {
         failed: std::collections::BTreeSet<String>,
     }
@@ -3778,6 +3892,53 @@ impl V3ProviderSchedulingReader for AlwaysHealthy {
 }
 
 #[test]
+fn preview_and_live_selection_honor_the_same_successful_route_affinity() {
+    let manifest = sticky_pool_manifest();
+    let target = V3TargetInterpreter::default();
+    let state = V3ActiveKeySelectionState::default();
+    let expanded = expanded_with(&manifest, &target, 0);
+    let preview = || {
+        target
+            .preview_available_with_scheduling(
+                expanded.clone(),
+                &AlwaysHealthy,
+                12,
+                "s",
+                Some("affinity-test"),
+                Some(&state),
+            )
+            .unwrap()
+            .candidate
+            .active_key_identity()
+    };
+    let initial = preview();
+    let preferred = expanded
+        .candidates
+        .iter()
+        .map(V3TargetCandidate::active_key_identity)
+        .find(|id| *id != initial)
+        .unwrap();
+    state.enable_route_affinity(V3RouteAffinityConfig::default());
+    state.record_route_affinity_success("s", "g", "default", "affinity-test", &preferred, 11);
+    assert_eq!(preview(), preferred);
+    let selected = target
+        .select_available_with_health_active(
+            expanded,
+            &AlwaysHealthy,
+            12,
+            0,
+            &V3ActiveKeySelectionContext {
+                listener_id: "s",
+                session_id: Some("affinity-test"),
+                state: &state,
+                excluded: &BTreeSet::new(),
+            },
+        )
+        .unwrap();
+    assert_eq!(selected.candidate.active_key_identity(), preferred);
+}
+
+#[test]
 fn sticky_does_not_bind_a_candidate_before_business_success() {
     let mut manifest = sticky_pool_manifest();
     manifest
@@ -3972,6 +4133,37 @@ fn active_selection_returns_its_supplying_occurrence_and_observation_is_read_onl
     assert_eq!(
         selected.active_selection.as_ref().unwrap().scope.pool_id,
         selected.occurrence.pool_id
+    );
+    let scope = &selected.active_selection.as_ref().unwrap().scope;
+    let live = state.snapshot(scope).unwrap();
+    let mut alternate = manifest.clone();
+    alternate
+        .route_groups
+        .get_mut("g")
+        .unwrap()
+        .pools
+        .get_mut("default")
+        .unwrap()
+        .active_keys
+        .as_mut()
+        .unwrap()
+        .members
+        .remove(0);
+    let projected = target
+        .preview_available_with_scheduling(
+            expanded_with(&alternate, &target, 0),
+            &AlwaysHealthy,
+            0,
+            "s",
+            Some("obs"),
+            Some(&state),
+        )
+        .unwrap();
+    assert_eq!(projected.candidate.provider_id, "b");
+    assert_eq!(
+        state.snapshot(scope).unwrap(),
+        live,
+        "preview replaced live membership"
     );
     let before = target
         .select_available_with_health_active(expanded.clone(), &AlwaysHealthy, 0, 0, &context)

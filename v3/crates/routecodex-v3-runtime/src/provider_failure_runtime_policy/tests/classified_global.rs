@@ -1,5 +1,4 @@
 use super::*;
-use crate::provider_failure_runtime_policy::apply_v3_internal_provider_failure_policy;
 use routecodex_v3_error::build_v3_provider_failure_action_from_v3_error_02;
 use routecodex_v3_error::{
     build_v3_error_01_source_raised_external, build_v3_error_02_classified_from_v3_error_01,
@@ -83,43 +82,18 @@ fn classified_global_429_burst_expires_and_auth_is_immediate() {
     let unrecoverable_health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
     let classified_401 =
         classified_provider_error("V3ProviderRespInbound01Raw", "invalid_api_key", 401);
-    let action_401 = apply_v3_internal_provider_failure_policy(
-        build_v3_provider_failure_action_from_v3_error_02(&classified_401),
-        classified_401.source.source_stage,
-        401,
-        &classified_401.source.code,
-    );
+    let action_401 = build_v3_provider_failure_action_from_v3_error_02(&classified_401);
     assert_eq!(
         action_401.recovery,
         V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
     );
-    assert_eq!(action_401.failure_threshold, 5);
-    for attempt in 1..=4 {
+    assert_eq!(action_401.failure_threshold, 1);
+    assert!(
         unrecoverable_health
-            .record_provider_global_health_for_classified_error(
-                &scope,
-                "first",
-                "default",
-                Some("key1"),
-                Some("gpt-test"),
-                &classified_401,
-                10_000 + attempt,
-            )
-            .expect("classified unrecoverable failure should record");
-        assert!(
-            unrecoverable_health
-                .store()
-                .availability_for_session(
-                    &scope,
-                    "first",
-                    Some("key1"),
-                    Some("gpt-test"),
-                    10_000 + attempt,
-                )
-                .available,
-            "401 must remain available before its 5th consecutive failure (attempt={attempt})"
-        );
-    }
+            .store()
+            .availability_for_session(&scope, "first", Some("key1"), Some("gpt-test"), 10_004)
+            .available
+    );
     unrecoverable_health
         .record_provider_global_health_for_classified_error(
             &scope,
@@ -130,8 +104,8 @@ fn classified_global_429_burst_expires_and_auth_is_immediate() {
             &classified_401,
             10_005,
         )
-        .expect("classified 5th 401 failure should record");
-    let fifth_401 = unrecoverable_health.store().availability_for_session(
+        .expect("classified first 401 failure should record");
+    let first_401 = unrecoverable_health.store().availability_for_session(
         &scope,
         "first",
         Some("key1"),
@@ -139,32 +113,30 @@ fn classified_global_429_burst_expires_and_auth_is_immediate() {
         10_005,
     );
     assert!(
-        !fifth_401.available,
-        "401 must be blocked after its 5th consecutive provider failure: {fifth_401:?}"
+        !first_401.available,
+        "401 must be blocked after its first provider failure: {first_401:?}"
     );
 
     let payment_health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
     let classified_402 =
         classified_provider_error("V3ProviderRespInbound01Raw", "payment_required", 402);
-    for now_ms in 20_000..20_005 {
-        payment_health
-            .record_provider_global_health_for_classified_error(
-                &scope,
-                "first",
-                "default",
-                Some("key1"),
-                Some("gpt-test"),
-                &classified_402,
-                now_ms,
-            )
-            .expect("classified 402 failure should record");
-    }
+    payment_health
+        .record_provider_global_health_for_classified_error(
+            &scope,
+            "first",
+            "default",
+            Some("key1"),
+            Some("gpt-test"),
+            &classified_402,
+            20_004,
+        )
+        .expect("classified 402 failure should record");
     assert!(
         !payment_health
             .store()
             .availability_for_session(&scope, "first", Some("key1"), Some("gpt-test"), 20_004)
             .available,
-        "402 must reach global health and cool after its 5th consecutive failure"
+        "402 must reach global health and cool after its first failure"
     );
 }
 

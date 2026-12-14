@@ -91,7 +91,9 @@ pub(crate) fn normalize_v3_codex_integer_tool_values_at_resp03(
         // unrelated number or nested object could lose precision or duplicate
         // keys when the arguments string is encoded again.
         if arguments_object.iter().any(|(field, value)| {
-            if integer_fields.contains(&field.as_str()) {
+            if routecodex_v3_config::table_fsm::select(integer_fields, |&key| key == field)
+                .is_some()
+            {
                 match value {
                     Value::Number(_) => safe_unsigned_integer(value).is_none(),
                     Value::Object(_) | Value::Array(_) => true,

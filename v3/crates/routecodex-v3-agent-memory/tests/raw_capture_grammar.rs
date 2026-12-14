@@ -622,6 +622,37 @@ fn repeated_sse_terminal_is_idempotent() {
 }
 
 #[test]
+fn failed_event_revokes_prior_capture_even_if_another_completion_follows() {
+    let text = format!(
+        "Visible. {}",
+        json!({"memory": {"entries": [valid_entry()]}})
+    );
+    let completed = json!({
+        "type": "response.completed",
+        "response": {"status":"completed", "output": [
+            {"type":"message", "role":"assistant", "content":[{"type":"output_text","text":text}]}
+        ]}
+    });
+    let mut stream = ResponsesSseAccumulator::new();
+    stream.feed_event(&completed).unwrap();
+    stream
+        .feed_event(&json!({"type":"response.usage"}))
+        .unwrap();
+    assert_eq!(
+        stream.terminal_kind(),
+        Some(MemoryTerminalKind::ResponsesCompletedEvent)
+    );
+    stream
+        .feed_event(&json!({"type":"response.failed"}))
+        .unwrap();
+    stream.feed_event(&completed).unwrap();
+    let report = stream.finalize(&host_id(), "sample/revocation");
+    assert!(report.captured.is_empty());
+    assert!(!report.memory_unit_found);
+    assert_eq!(strip_memory_envelope_from_text(&text, &report), text);
+}
+
+#[test]
 fn sse_incomplete_terminal_publishes_nothing_and_does_not_strip() {
     let envelope = json!({"memory": {"entries": [valid_entry()]}});
     let envelope_str = serde_json::to_string(&envelope).unwrap();

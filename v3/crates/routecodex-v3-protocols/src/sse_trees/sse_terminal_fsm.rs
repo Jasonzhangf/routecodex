@@ -7,7 +7,7 @@
 //! - Zero-side-effect transition evaluation (`evaluate_upstream_sse_transition`)
 //! - Deterministic state folding (`apply_upstream_sse_transition`).
 
-use routecodex_v3_config::table_fsm::{TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
+use routecodex_v3_config::table_fsm::{self, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,36 +80,57 @@ pub enum V3UpstreamSseTransitionPlan {
     ReachTerminal { kind: V3UpstreamSseTerminalKind },
 }
 
+use V3UpstreamSseTerminalKind::{
+    self as Kind, Completed, ContentFilter, FunctionCall, Length, Opaque, ToolCalls,
+};
+pub(super) type ChatFinishRule = (Option<&'static str>, i32, (Option<&'static str>, Kind));
+
+// @table:decisions object=OpenAiChatFinishReason module=sse
+// Exact token or wildcard, precedence (lowest wins), replacement spelling and terminal kind.
+pub(super) const CHAT_FINISH: &[ChatFinishRule] = &[
+    (Some("stop"), 0, (None, Completed)),
+    (Some("length"), 0, (None, Length)),
+    (Some("max_tokens"), 0, (Some("length"), Length)),
+    (Some("max-tokens"), 0, (Some("length"), Length)),
+    (Some("max_output_tokens"), 0, (Some("length"), Length)),
+    (Some("max-output-tokens"), 0, (Some("length"), Length)),
+    (Some("tool_calls"), 0, (None, ToolCalls)),
+    (Some("content_filter"), 0, (None, ContentFilter)),
+    (Some("function_call"), 0, (None, FunctionCall)),
+    (None, 1, (None, Opaque)),
+];
+
+pub(super) fn resolve_chat_finish_reason(
+    raw: &str,
+    rules: &[ChatFinishRule],
+) -> Result<(String, Kind), &'static str> {
+    let (_, _, (alias, kind)) = table_fsm::precedence(rules, |(key, priority, _)| {
+        key.is_none_or(|token| raw.eq_ignore_ascii_case(token))
+            .then_some(*priority)
+    })
+    .map_err(|_| "ambiguous Chat finish_reason declaration")?
+    .ok_or("missing Chat finish_reason declaration")?;
+    Ok((alias.unwrap_or(raw).to_owned(), *kind))
+}
+
 /// Canonical OpenAI Chat `finish_reason` normalization and terminal mapping.
 pub fn normalize_openai_chat_finish_reason(raw: &str) -> (String, V3UpstreamSseTerminalKind) {
-    let normalized = match raw.to_ascii_lowercase().as_str() {
-        "max_tokens" | "max-tokens" | "max_output_tokens" | "max-output-tokens" => {
-            "length".to_owned()
-        }
-        _ => raw.to_owned(),
-    };
-    let kind = match normalized.to_ascii_lowercase().as_str() {
-        "stop" => V3UpstreamSseTerminalKind::Completed,
-        "length" | "max_tokens" | "max_output_tokens" => V3UpstreamSseTerminalKind::Length,
-        "tool_calls" => V3UpstreamSseTerminalKind::ToolCalls,
-        "content_filter" => V3UpstreamSseTerminalKind::ContentFilter,
-        "function_call" => V3UpstreamSseTerminalKind::FunctionCall,
-        _ => V3UpstreamSseTerminalKind::Opaque,
-    };
-    (normalized, kind)
+    resolve_chat_finish_reason(raw, CHAT_FINISH)
+        .expect("unique and complete Chat finish_reason table")
 }
 
 /// Canonical Responses SSE terminal event mapping.
 pub fn classify_responses_sse_terminal_event(
     event_type: &str,
 ) -> Option<V3UpstreamSseTerminalKind> {
-    match event_type {
-        "response.completed" => Some(V3UpstreamSseTerminalKind::Completed),
-        "response.incomplete" => Some(V3UpstreamSseTerminalKind::Incomplete),
-        "response.failed" => Some(V3UpstreamSseTerminalKind::Failed),
-        "response.cancelled" | "response.canceled" => Some(V3UpstreamSseTerminalKind::Cancelled),
-        _ => None,
-    }
+    const TERMINALS: &[(&str, Kind)] = &[
+        ("response.completed", Kind::Completed),
+        ("response.incomplete", Kind::Incomplete),
+        ("response.failed", Kind::Failed),
+        ("response.cancelled", Kind::Cancelled),
+        ("response.canceled", Kind::Cancelled),
+    ];
+    table_fsm::select(TERMINALS, |(key, _)| *key == event_type).map(|(_, kind)| *kind)
 }
 
 fn reject_anthropic_post_terminal(

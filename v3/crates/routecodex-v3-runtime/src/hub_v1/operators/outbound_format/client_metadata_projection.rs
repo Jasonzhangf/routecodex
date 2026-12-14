@@ -1,6 +1,7 @@
 use serde_json::Map;
 
-const REGISTERED_CLIENT_LOCAL_METADATA_KEYS: &[&str] = &[
+const REGISTERED_CLIENT_METADATA_KEYS: &[&str] = &[
+    "user_id",
     "session_id",
     "thread_id",
     "turn_id",
@@ -15,7 +16,8 @@ const REGISTERED_CLIENT_LOCAL_METADATA_KEYS: &[&str] = &[
 ];
 
 pub(super) fn is_supported_client_metadata_key(key: &str) -> bool {
-    key == "user_id" || REGISTERED_CLIENT_LOCAL_METADATA_KEYS.contains(&key)
+    routecodex_v3_config::table_fsm::select(REGISTERED_CLIENT_METADATA_KEYS, |&field| field == key)
+        .is_some()
 }
 
 pub(super) fn unsupported_client_metadata_paths(

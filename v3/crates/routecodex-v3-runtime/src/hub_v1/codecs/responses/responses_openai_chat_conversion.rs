@@ -253,11 +253,13 @@ pub(crate) fn build_v3_responses_reasoning_item_from_openai_chat_message(
     }
 
     if summary.is_empty() {
-        for key in ["reasoning_content", "reasoning_text"] {
-            if let Some(text) = message.get(key).and_then(flatten_v3_reasoning_text) {
-                summary.push(v3_reasoning_summary_text_entry(text));
-                break;
-            }
+        if let Some(text) = routecodex_v3_config::table_fsm::matching_map(
+            &["reasoning_content", "reasoning_text"],
+            |&key| message.get(key).and_then(flatten_v3_reasoning_text),
+        )
+        .next()
+        {
+            summary.push(v3_reasoning_summary_text_entry(text));
         }
     }
 

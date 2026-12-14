@@ -145,8 +145,8 @@ not satisfiable by this repository's production failure policy:
   `same_candidate_retries = 0`.
 - `is_v3_retryable_transient_source` returns `false`; SSE and transport
   failures are provider-health events that reselect the candidate set.
-- The direct path rejects `WaitThenRetrySame` with `retry_same is not a
-  production provider failure action`.
+- Err04 checks for another eligible Provider. Err05 uses that result to
+  reselect or terminate. A 429 cannot reopen the failed Provider in this request.
 - `resolve_v3_direct_model_plan` builds its own single-target synthetic `direct`
   pool with `key: None`, so a resolved direct pin cannot widen to a second
   provider or auth identity either.

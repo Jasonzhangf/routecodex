@@ -1,4 +1,5 @@
 use super::{FieldDirection, FieldOperatorRegistry};
+use routecodex_v3_config::table_fsm;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -89,7 +90,7 @@ impl Rule {
 
     pub(super) fn branch<'a>(&'a self, root: &Value, pointer: &str) -> Option<&'a Case> {
         let discriminator = self.typed_discriminator_cases.as_ref()?;
-        discriminator.cases.iter().find(|case| {
+        table_fsm::ordered(&discriminator.cases, |case| {
             if case.predicates.is_empty() {
                 lookup(root, &discriminator.discriminator_path, &self.path, pointer)
                     == case.type_value.as_ref()
@@ -139,22 +140,21 @@ fn lookup<'a>(root: &'a Value, path: &str, rule_path: &str, pointer: &str) -> Op
 
 impl FieldProfile {
     pub(crate) fn accepts_top_level(&self, key: &str) -> bool {
-        self.allowed_top_level.contains(key)
+        table_fsm::member(&self.allowed_top_level, key)
     }
 
     pub(super) fn moves_for<'a>(
         &'a self,
         group: &'a str,
     ) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
-        self.field_moves
-            .iter()
-            .filter(move |movement| movement.group == group)
-            .map(|movement| {
+        table_fsm::matching(&self.field_moves, move |movement| movement.group == group).map(
+            |movement| {
                 (
                     movement.source_path.as_str(),
                     movement.destination_path.as_str(),
                 )
-            })
+            },
+        )
     }
 
     /// Parses the shared profile document exactly once. Callers project every protocol and
@@ -320,7 +320,7 @@ impl FieldProfile {
             }) {
                 return Err(ProfileError(format!("invalid shape: {}", rule.shape)));
             }
-            if !self.inventory.contains(&rule.path) {
+            if !table_fsm::member(&self.inventory, &rule.path) {
                 return Err(ProfileError(format!(
                     "unauthorized inventory path: {}",
                     rule.path
@@ -345,14 +345,14 @@ impl FieldProfile {
                     )));
                 }
                 if operator == "routecodex.v3.field.opaque_tool_payload@1"
-                    && !self.opaque_paths.contains(&rule.path)
+                    && !table_fsm::member(&self.opaque_paths, &rule.path)
                 {
                     return Err(ProfileError(format!(
                         "opaque operator outside classified path: {}",
                         rule.path
                     )));
                 }
-                if self.opaque_paths.contains(&rule.path)
+                if table_fsm::member(&self.opaque_paths, &rule.path)
                     && operator != "routecodex.v3.field.opaque_tool_payload@1"
                 {
                     return Err(ProfileError(format!(
@@ -362,7 +362,7 @@ impl FieldProfile {
                 }
             }
             if let Some(discriminator) = &rule.typed_discriminator_cases {
-                if !self.inventory.contains(&discriminator.discriminator_path) {
+                if !table_fsm::member(&self.inventory, &discriminator.discriminator_path) {
                     return Err(ProfileError("unauthorized discriminator path".into()));
                 }
                 for case in &discriminator.cases {
@@ -372,18 +372,18 @@ impl FieldProfile {
                             case.operator
                         )));
                     }
-                    if self.opaque_paths.contains(&rule.path)
+                    if table_fsm::member(&self.opaque_paths, &rule.path)
                         && case.operator != "routecodex.v3.field.opaque_tool_payload@1"
                     {
                         return Err(ProfileError("opaque branch has non-opaque consumer".into()));
                     }
                     if case.operator == "routecodex.v3.field.opaque_tool_payload@1"
-                        && !self.opaque_paths.contains(&rule.path)
+                        && !table_fsm::member(&self.opaque_paths, &rule.path)
                     {
                         return Err(ProfileError("opaque branch outside classified path".into()));
                     }
                     for predicate in &case.predicates {
-                        if !self.inventory.contains(&predicate.path) {
+                        if !table_fsm::member(&self.inventory, &predicate.path) {
                             return Err(ProfileError("unauthorized predicate path".into()));
                         }
                         if !matches!(
@@ -400,10 +400,12 @@ impl FieldProfile {
             if parent.structure_only {
                 continue;
             }
-            if self.rules.iter().any(|child| {
+            if table_fsm::ordered(&self.rules, |child| {
                 child.path.starts_with(&format!("{}.", parent.path))
                     || child.path.starts_with(&format!("{}[]", parent.path))
-            }) {
+            })
+            .is_some()
+            {
                 return Err(ProfileError(format!(
                     "container and descendant both consume: {}",
                     parent.path

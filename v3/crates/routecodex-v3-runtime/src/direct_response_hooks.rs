@@ -46,35 +46,9 @@ pub(crate) fn rewrite_v3_direct_complete_response_attempt(
 pub(crate) fn apply_v3_direct_response_projection_hooks(
     payload: &mut serde_json::Value,
     strip_client_response_id: bool,
-    retain_response_cipher: bool,
     provider_protocol: V3HubProviderWireProtocol,
 ) {
-    match provider_protocol {
-        // Anthropic signature 由 typed wire witness 保留，且该来源边界不能
-        // 被唯一 GPT 候选例外绕过；无论 retain_response_cipher 是否为 true，
-        // 都只保留 reasoning 上的合法签名并删除其他密文。
-        V3HubProviderWireProtocol::Anthropic => {
-            routecodex_v3_provider_responses::apply_v3_response_cipher_policy(payload, false, true);
-        }
-        // Responses wire：唯一 GPT 候选才保留官方密文，其余全剥非工具密文
-        // （fe1ec4b 契约），function_call_output 保留。
-        V3HubProviderWireProtocol::Responses => {
-            if !retain_response_cipher {
-                routecodex_v3_provider_responses::apply_v3_response_cipher_policy(
-                    payload, false, false,
-                );
-            }
-        }
-        // Chat wire 的 reasoning 业务形状必须存活（b878f6c 契约）；只清理
-        // Codex 本地密文前缀，其余 opaque 值原样进入客户端。
-        V3HubProviderWireProtocol::OpenAiChat | V3HubProviderWireProtocol::Gemini => {
-            if !retain_response_cipher {
-                routecodex_v3_provider_responses::apply_v3_chat_reasoning_cipher_policy(
-                    payload, false,
-                );
-            }
-        }
-    }
+    provider_protocol.project_response_cipher(payload);
     if strip_client_response_id {
         crate::shared_parts::strip_v3_response_id_from_json_body(payload);
     }
@@ -83,7 +57,6 @@ pub(crate) fn apply_v3_direct_response_projection_hooks(
 pub(crate) fn project_v3_direct_json_response(
     payload: &mut serde_json::Value,
     strip_client_response_id: bool,
-    retain_response_cipher: bool,
     provider_protocol: V3HubProviderWireProtocol,
 ) -> crate::shared_parts::V3DirectSourceResult<()> {
     let (projected, ()) = crate::operation_runner::response::ResponseStage::Project.run(
@@ -92,7 +65,6 @@ pub(crate) fn project_v3_direct_json_response(
             apply_v3_direct_response_projection_hooks(
                 &mut payload,
                 strip_client_response_id,
-                retain_response_cipher,
                 provider_protocol,
             );
             Ok((payload, ()))
@@ -116,16 +88,10 @@ pub(crate) fn project_v3_direct_json_response(
 pub(crate) fn apply_v3_direct_response_projection_hooks_with_identities(
     payload: &mut serde_json::Value,
     strip_client_response_id: bool,
-    retain_response_cipher: bool,
     provider_protocol: V3HubProviderWireProtocol,
     namespace_tool_identities: &provider_compat_core::namespace_identity::NamespaceToolAliases,
 ) {
-    apply_v3_direct_response_projection_hooks(
-        payload,
-        strip_client_response_id,
-        retain_response_cipher,
-        provider_protocol,
-    );
+    apply_v3_direct_response_projection_hooks(payload, strip_client_response_id, provider_protocol);
     crate::hub_v1::restore_v3_responses_namespace_identities(payload, namespace_tool_identities);
 }
 
@@ -477,7 +443,6 @@ mod tests {
         apply_v3_direct_response_projection_hooks(
             &mut payload,
             false,
-            false,
             V3HubProviderWireProtocol::Responses,
         );
 
@@ -519,7 +484,6 @@ mod tests {
         apply_v3_direct_response_projection_hooks(
             &mut payload,
             false,
-            true,
             V3HubProviderWireProtocol::Anthropic,
         );
 
@@ -551,7 +515,6 @@ mod tests {
 
         apply_v3_direct_response_projection_hooks(
             &mut payload,
-            false,
             false,
             V3HubProviderWireProtocol::OpenAiChat,
         );

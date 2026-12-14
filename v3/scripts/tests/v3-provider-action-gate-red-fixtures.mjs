@@ -526,10 +526,25 @@ const cases = [
     name: 'Responses Relay accepts response.done as provider semantic terminal',
     path: 'v3/crates/routecodex-v3-protocols/src/sse_trees/sse_terminal_fsm.rs',
     mutate: (source) => source.replace(
-      '"response.completed" => Some(V3UpstreamSseTerminalKind::Completed)',
-      '"response.completed" | "response.done" => Some(V3UpstreamSseTerminalKind::Completed)',
+      '("response.completed", Kind::Completed),',
+      '("response.completed", Kind::Completed),\n        ("response.done", Kind::Completed),',
     ),
-    diagnostic: /missing "response\.completed" => Some/u,
+    diagnostic: /response\.done\/response\.requires_action must not be Responses terminal rows/u,
+  },
+  {
+    name: 'Responses terminal table maps response.completed to the wrong kind',
+    path: 'v3/crates/routecodex-v3-protocols/src/sse_trees/sse_terminal_fsm.rs',
+    mutate: (source) => source.replace(
+      '("response.completed", Kind::Completed),',
+      '("response.completed", Kind::Failed), // ("response.completed", Kind::Completed),',
+    ),
+    diagnostic: /only response\.completed may map to Completed, exactly once/u,
+  },
+  {
+    name: 'Responses terminal classifier bypasses the shared table engine',
+    path: 'v3/crates/routecodex-v3-protocols/src/sse_trees/sse_terminal_fsm.rs',
+    mutate: (source) => source.replace('table_fsm::select(TERMINALS,', 'local_select(TERMINALS,'),
+    diagnostic: /Responses terminal classifier must select from TERMINALS via the shared table engine/u,
   },
   {
     name: 'Responses Relay event codec accepts response.done as provider semantic terminal',
@@ -562,8 +577,8 @@ const cases = [
     name: 'Relay target-resolution source errors are swallowed as exhaustion',
     path: 'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs',
     mutate: (source) => source.replace(
-      'V3RelayProviderTargetResolution::Failed(source) => {',
-      'V3RelayProviderTargetResolution::Exhausted { attempted_candidates: _ } => {',
+      'resolution_failure = Some(failure);',
+      'resolution_failure = None;',
     ),
     diagnostic: /target-resolution source errors must not be swallowed as provider-pool exhaustion/u,
   },
@@ -678,9 +693,9 @@ const cases = [
   {
     name: 'Shared catch-all mentions the missing typed variant only inside its body',
     path: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
-    mutate: (source) => source.replaceAll(
-      'V3Error05ExecutionAction::Reselect',
-      'other',
+    mutate: (source) => source.replace(
+      'Action::Reselect, None, retry(true, Planned)',
+      'other, None, retry(true, Planned) /* (Action::Reselect, None, retry(true, Planned)) */',
     ),
     diagnostic: /typed action match must handle V3Error05ExecutionAction::Reselect/u,
   },
@@ -703,22 +718,43 @@ const cases = [
     diagnostic: /must forward &result\.decision\.action to resolve_request_error_step/u,
   },
   {
+    name: 'Error05 reintroduces retry of an excluded Provider',
+    path: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
+    mutate: (source) => source.replace(
+      'Action::Reselect, None, retry(true, Planned)',
+      'Action::WaitThenRetrySame, None, retry(true, Planned)',
+    ),
+    diagnostic: /Error05 must not revive same-provider retry/u,
+  },
+  {
     name: 'Shared typed action match drops a required variant',
     path: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
-    mutate: (source) => source.replaceAll(
-      'V3Error05ExecutionAction::Reselect',
-      'V3Error05ExecutionAction::Bypass',
+    mutate: (source) => source.replace(
+      'Action::Reselect, None, retry(true, Planned)',
+      'Action::Bypass, None, retry(true, Planned)',
     ),
     diagnostic: /typed action match must handle V3Error05ExecutionAction::Reselect/u,
   },
   {
     name: 'Shared typed action match hides a missing variant with a wildcard',
     path: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
-    mutate: (source) => source.replaceAll(
-      'V3Error05ExecutionAction::RejectNonProviderError',
+    mutate: (source) => source.replace(
+      'Action::RejectNonProviderError',
       '_',
     ),
     diagnostic: /typed action match must (?:handle V3Error05ExecutionAction::RejectNonProviderError|not use a wildcard arm)/u,
+  },
+  {
+    name: 'Request error table duplicates the qualified projection row',
+    path: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
+    mutate: (source) => source.replace(/Action::ProjectTerminal,\s*Some\(false\)/u, 'Action::ProjectTerminal, Some(true)'),
+    diagnostic: /typed action match must handle V3Error05ExecutionAction::ProjectTerminal/u,
+  },
+  {
+    name: 'Request error plan bypasses the declared rows',
+    path: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
+    mutate: (source) => source.replace(/super::table_fsm::decide_one\(\s*&rows,/u, 'super::table_fsm::decide_one(&other,'),
+    diagnostic: /must submit its typed rows to the shared engine/u,
   },
 ];
 

@@ -5,22 +5,10 @@ use routecodex_v3_error::{
     build_v3_error_04_target_exhaustion_decision_with_provider_availability,
     build_v3_error_05_execution_decision_from_v3_error_04,
     build_v3_error_06_client_projected_from_v3_error_05,
-    is_v3_recoverable_response_processing_source, V3Error05ExecutionAction,
-    V3Error05RecoveryAdmissionWitness, V3ErrorActionScope, V3ErrorHandlingCenter,
-    V3ErrorHandlingCenterInput, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
-    V3HttpBoundaryErrorKind, V3InternalErrorCode, V3ProviderFailureSessionScope,
+    is_v3_recoverable_response_processing_source, V3Error05ExecutionAction, V3ErrorActionScope,
+    V3ErrorHandlingCenter, V3ErrorHandlingCenterInput, V3ErrorSourceKind, V3ExternalErrorKind,
+    V3ExternalErrorLink, V3HttpBoundaryErrorKind, V3InternalErrorCode,
 };
-
-fn recovery_witness() -> V3Error05RecoveryAdmissionWitness {
-    V3Error05RecoveryAdmissionWitness::new(
-        V3ProviderFailureSessionScope::new("server-a", "group-a", "session-a")
-            .expect("valid provider failure session scope"),
-        "provider-a:key-a:model-a",
-        "provider_failure",
-        1,
-    )
-    .expect("valid Error05 recovery witness")
-}
 
 fn unharvestable_tool_markup_response_source() -> routecodex_v3_error::V3Error01SourceRaised {
     build_v3_error_01_source_raised_internal(
@@ -46,8 +34,6 @@ fn project_exhausted_provider(
                 source_status,
             },
             false,
-            false,
-            None,
         )
         .try_into_terminal()
         .expect("explicit route/default exhaustion proof must yield terminal Error05"),
@@ -203,12 +189,10 @@ fn provider_failure_builds_adjacent_action_and_keeps_error_polarity() {
     );
     assert!(action.action.retry_eligible);
     assert!(action.action.health_affecting);
-    let exhaustion = build_v3_error_04_target_exhaustion_decision_with_provider_availability(
-        action, 1, false, false,
-    );
+    let exhaustion =
+        build_v3_error_04_target_exhaustion_decision_with_provider_availability(action, 1, false);
     assert!(!exhaustion.target_exhausted);
-    let execution =
-        build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, Some(recovery_witness()));
+    let execution = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion);
     assert!(matches!(
         execution.action,
         V3Error05ExecutionAction::Reselect
@@ -223,7 +207,6 @@ fn provider_failure_builds_adjacent_action_and_keeps_error_polarity() {
 fn recoverable_response_processing_runtime_failure_reselects_health_neutral() {
     let source = unharvestable_tool_markup_response_source();
     let expected_source = source.clone();
-    let witness = recovery_witness();
 
     let decision = V3ErrorHandlingCenter::decide_provider(
         V3ErrorHandlingCenterInput {
@@ -237,15 +220,12 @@ fn recoverable_response_processing_runtime_failure_reselects_health_neutral() {
             source_status: Some(200),
         },
         false,
-        false,
-        Some(witness),
     );
 
     assert!(matches!(
         decision.action,
         V3Error05ExecutionAction::Reselect
     ));
-    assert!(decision.action.recovery_witness().is_none());
     assert_eq!(
         decision.exhaustion.local_action.classified.class,
         "runtime_failure"
@@ -294,8 +274,6 @@ fn recoverable_response_processing_runtime_failure_same_reason_without_typed_cod
                 source_status: Some(200),
             },
             false,
-            false,
-            None,
         );
 
         assert_eq!(
@@ -352,10 +330,9 @@ fn client_disconnect_is_health_neutral_and_terminal_projection_is_not_success() 
     );
     assert!(!action.action.health_affecting);
     assert!(!action.action.retry_eligible);
-    let exhaustion = build_v3_error_04_target_exhaustion_decision_with_provider_availability(
-        action, 0, false, false,
-    );
-    let execution = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, None);
+    let exhaustion =
+        build_v3_error_04_target_exhaustion_decision_with_provider_availability(action, 0, false);
+    let execution = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion);
     assert_eq!(
         execution.action,
         V3Error05ExecutionAction::ClientDisconnected
@@ -388,11 +365,10 @@ fn provider_failure_projects_only_after_selected_target_is_fully_exhausted() {
         0,
     );
     assert!(!action.action.retry_eligible);
-    let exhaustion = build_v3_error_04_target_exhaustion_decision_with_provider_availability(
-        action, 0, false, false,
-    );
+    let exhaustion =
+        build_v3_error_04_target_exhaustion_decision_with_provider_availability(action, 0, false);
     assert!(exhaustion.target_exhausted);
-    let execution = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, None);
+    let execution = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion);
     assert_eq!(execution.action, V3Error05ExecutionAction::ProjectTerminal);
     let projected = build_v3_error_06_client_projected_from_v3_error_05(
         execution
@@ -406,6 +382,44 @@ fn provider_failure_projects_only_after_selected_target_is_fully_exhausted() {
         "Error06 body must not carry exhaustion state: {}",
         projected.body["error"]
     );
+}
+
+#[test]
+fn external_429_uses_only_other_provider_availability() {
+    for (remaining, default_available, expected) in [
+        (1, false, V3Error05ExecutionAction::Reselect),
+        (0, true, V3Error05ExecutionAction::Reselect),
+        (0, false, V3Error05ExecutionAction::ProjectTerminal),
+    ] {
+        let source = build_v3_error_01_source_raised_external(
+            V3ErrorSourceKind::ProviderFailure,
+            "V3ProviderRespInbound01Raw",
+            "provider_http_429",
+            "rate limited",
+            V3ExternalErrorLink {
+                kind: V3ExternalErrorKind::Provider,
+                status: Some(429),
+                code: Some("HTTP_429".to_string()),
+                provider_id: Some("provider-a".to_string()),
+                upstream_request_id: None,
+                message: None,
+            },
+        );
+        let decision = V3ErrorHandlingCenter::decide_provider(
+            V3ErrorHandlingCenterInput {
+                source,
+                action_scope: V3ErrorActionScope::ProviderInstance {
+                    provider_id: "provider-a".to_string(),
+                },
+                candidates_remaining: remaining,
+                source_status: Some(429),
+            },
+            default_available,
+        );
+        assert_eq!(decision.action, expected);
+        assert_eq!(decision.exhaustion.target_exhausted, expected.is_terminal());
+        assert_eq!(decision.try_into_terminal().is_ok(), expected.is_terminal());
+    }
 }
 
 #[test]
@@ -509,6 +523,24 @@ fn internal_runtime_failure_projects_numbered_internal_code_without_external_lin
 }
 
 #[test]
+fn only_eligible_sources_accept_an_explicit_failure_status() {
+    for (kind, status, expected) in [
+        (V3ErrorSourceKind::InvalidRequest, 422, 422),
+        (V3ErrorSourceKind::InvalidRequest, 200, 400),
+        (V3ErrorSourceKind::TargetPoolExhausted, 429, 502),
+        (V3ErrorSourceKind::RuntimeFailure, 429, 599),
+    ] {
+        let projected = V3ErrorHandlingCenter::handle(V3ErrorHandlingCenterInput {
+            source: build_v3_error_01_source_raised(kind, "Response", "test", "failure"),
+            action_scope: V3ErrorActionScope::None,
+            candidates_remaining: 0,
+            source_status: Some(status),
+        });
+        assert_eq!(projected.status, expected);
+    }
+}
+
+#[test]
 fn internal_request_and_response_failures_use_distinct_status_lanes() {
     let request_source = build_v3_error_01_source_raised_internal(
         V3ErrorSourceKind::RuntimeFailure,
@@ -597,9 +629,9 @@ fn already_terminal_target_exhaustion_and_success_control_never_become_success()
             0,
         );
         let exhaustion = build_v3_error_04_target_exhaustion_decision_with_provider_availability(
-            action, 0, false, false,
+            action, 0, false,
         );
-        let execution = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, None);
+        let execution = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion);
         assert_eq!(
             execution.action,
             V3Error05ExecutionAction::RejectNonProviderError

@@ -1,6 +1,7 @@
-use crate::health::V3ProviderHealthStore;
+use crate::health::{V3ProviderHealthError, V3ProviderHealthStore};
 use crate::provider_identity::V3ProviderKeyRef;
 use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct V3ProviderKeyHealthProjection {
@@ -91,7 +92,22 @@ pub enum V3ProviderRateLimitProbeDisposition {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct V3ProbeAcquisitionId(pub(crate) u64);
+pub(crate) struct V3ProbeAcquisitionId(u64);
+
+impl V3ProbeAcquisitionId {
+    /// Permits never leave this process. Every live store and every reopen
+    /// shares one sequence, while the health lock still owns slot publication.
+    pub(crate) fn allocate() -> Result<Self, V3ProviderHealthError> {
+        static LAST: AtomicU64 = AtomicU64::new(0);
+        Self::next_number(&LAST).map(Self)
+    }
+
+    pub(crate) fn next_number(last: &AtomicU64) -> Result<u64, V3ProviderHealthError> {
+        last.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map(|previous| previous + 1)
+            .map_err(|_| V3ProviderHealthError::ProbeAcquisitionExhausted)
+    }
+}
 
 impl V3ProviderHealthProbePermit {
     pub(crate) fn new(

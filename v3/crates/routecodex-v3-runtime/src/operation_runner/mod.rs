@@ -72,9 +72,8 @@ pub(crate) use error_decision::{
 };
 use operators::CaptureClientJsonOperator;
 pub(crate) use operators::{
-    execute_v3_operation_runner_error_err05_execution_decision,
-    run_v3_err01_source_raised_operator, run_v3_err02_classified_operator,
-    run_v3_error_04_target_exhaustion_operator, V3Err01SourceInput,
+    execute_v3_operation_runner_error_err06_client_projected, run_v3_err01_source_raised_operator,
+    run_v3_err02_classified_operator, V3Err01SourceInput,
 };
 pub use response_pipeline_fsm::{
     apply_response_pipeline_transition, enabled_response_pipeline_operations,

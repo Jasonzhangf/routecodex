@@ -2,17 +2,16 @@ use super::super::error_decision::ErrorStage;
 use crate::operation_runner::OperationRunnerError;
 use routecodex_v3_error::{
     build_v3_error_05_execution_decision_from_v3_error_04, V3Error04TargetExhaustionDecision,
-    V3Error05ExecutionDecision, V3Error05RecoveryAdmissionWitness,
+    V3Error05ExecutionDecision,
 };
 use serde_json::Value;
 
 pub(crate) fn execute_v3_operation_runner_error_err05_execution_decision(
     input: Value,
     exhaustion: V3Error04TargetExhaustionDecision,
-    recovery: Option<V3Error05RecoveryAdmissionWitness>,
 ) -> Result<(Value, V3Error05ExecutionDecision), OperationRunnerError> {
     ErrorStage::Decision.run(input, move |_| {
-        let decision = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, recovery);
+        let decision = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion);
         let projection = serde_json::to_value(&decision).map_err(|error| {
             OperationRunnerError::new(format!("Error05 decision serialization failed: {error}"))
         })?;
@@ -28,7 +27,6 @@ mod tests {
         build_v3_error_03_target_local_action_from_v3_error_02,
         build_v3_error_04_target_exhaustion_decision_with_provider_availability,
         V3Error05ExecutionAction, V3ErrorActionScope, V3ErrorSourceKind,
-        V3ProviderFailureSessionScope,
     };
     fn exhaustion(
         source_kind: V3ErrorSourceKind,
@@ -58,12 +56,11 @@ mod tests {
             action,
             candidates_remaining,
             default_pool_available,
-            false,
         )
     }
 
     #[test]
-    fn recoverable_decision_preserves_exact_witness_and_stays_nonterminal() {
+    fn recoverable_decision_reselects_and_stays_nonterminal() {
         let exhaustion = exhaustion(
             V3ErrorSourceKind::ProviderFailure,
             "provider_transport_failure",
@@ -72,22 +69,10 @@ mod tests {
             false,
         );
         let upstream_projection = serde_json::to_value(&exhaustion).unwrap();
-        let scope = V3ProviderFailureSessionScope::new("server-a", "group-a", "session-a")
-            .unwrap()
-            .with_transport_handoff_scope("pipeline-a", 4444, 17)
-            .unwrap();
-        let witness = V3Error05RecoveryAdmissionWitness::new(
-            scope,
-            "provider-a:key-a:model-a",
-            "provider_transport_failure",
-            41,
-        )
-        .unwrap();
 
         let (projection, decision) = execute_v3_operation_runner_error_err05_execution_decision(
             upstream_projection,
             exhaustion,
-            Some(witness),
         )
         .expect("recoverable Error05 must execute through the canonical SDK node");
 
@@ -95,7 +80,6 @@ mod tests {
         let V3Error05ExecutionAction::Reselect = &decision.action else {
             panic!("candidate capacity must produce target-local reselection");
         };
-        assert!(decision.action.recovery_witness().is_none());
         assert!(decision.try_into_terminal().is_err());
     }
 
@@ -112,7 +96,6 @@ mod tests {
         let (projection, decision) = execute_v3_operation_runner_error_err05_execution_decision(
             upstream_projection,
             exhaustion,
-            None,
         )
         .expect("provider exhaustion must execute through the canonical SDK node");
 
@@ -134,7 +117,6 @@ mod tests {
         let (projection, decision) = execute_v3_operation_runner_error_err05_execution_decision(
             upstream_projection,
             exhaustion,
-            None,
         )
         .expect("non-provider terminal must execute through the canonical SDK node");
 
@@ -159,7 +141,6 @@ mod tests {
         let (projection, decision) = execute_v3_operation_runner_error_err05_execution_decision(
             upstream_projection,
             exhaustion,
-            None,
         )
         .expect("client disconnect must execute through the canonical SDK node");
 

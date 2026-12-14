@@ -1,15 +1,29 @@
-/// Shared provider failure cooldown and recovery-probe ladder, in milliseconds.
+use routecodex_v3_config::table_fsm;
+
+/// Descending (minimum step, milliseconds) rows. The first match caps the ladder.
 /// Every provider starts at 5s; only continuous failure or failed probes move it
 /// toward the 30m ceiling. A successful probe resets the provider to the first
 /// step.
-pub(crate) const PROVIDER_FAILURE_LADDER_MS: [u64; 7] =
-    [5_000, 10_000, 30_000, 60_000, 120_000, 900_000, 1_800_000];
+const PROVIDER_FAILURE_LADDER_MS: &[(usize, u64)] = &[
+    (6, 1_800_000),
+    (5, 900_000),
+    (4, 120_000),
+    (3, 60_000),
+    (2, 30_000),
+    (1, 10_000),
+    (0, 5_000),
+];
 
-pub(crate) const MAX_PROBE_INTERVAL_MS: u64 =
-    PROVIDER_FAILURE_LADDER_MS[PROVIDER_FAILURE_LADDER_MS.len() - 1];
+pub(crate) const MAX_PROBE_INTERVAL_MS: u64 = PROVIDER_FAILURE_LADDER_MS[0].1;
+
+fn ladder_delay_ms(step: usize) -> u64 {
+    table_fsm::ordered(PROVIDER_FAILURE_LADDER_MS, |(minimum, _)| step >= *minimum)
+        .expect("provider failure ladder must include step zero")
+        .1
+}
 
 pub(crate) fn probe_backoff_ms(failure_count: u8) -> u64 {
-    PROVIDER_FAILURE_LADDER_MS[usize::from(failure_count).min(PROVIDER_FAILURE_LADDER_MS.len() - 1)]
+    ladder_delay_ms(usize::from(failure_count))
 }
 
 pub(crate) fn long_probe_backoff_ms(failure_count: u8) -> u64 {
@@ -34,18 +48,13 @@ pub(crate) fn provider_failure_cooldown_ms(
             .checked_div(u64::from(observed_attempts))
             .unwrap_or(0)
             .min(1_000);
-        match failure_rate_milli {
-            0..=499 => 0,
-            500..=699 => 1,
-            700..=849 => 2,
-            850..=949 => 3,
-            950..=999 => 4,
-            _ => 5,
-        }
+        const RATE_STEPS: &[(u64, usize)] =
+            &[(1_000, 5), (950, 4), (850, 3), (700, 2), (500, 1), (0, 0)];
+        table_fsm::ordered(RATE_STEPS, |(minimum, _)| failure_rate_milli >= *minimum)
+            .expect("provider failure rate table must include zero")
+            .1
     };
-    PROVIDER_FAILURE_LADDER_MS[streak_step
-        .max(rate_step)
-        .min(PROVIDER_FAILURE_LADDER_MS.len() - 1)]
+    ladder_delay_ms(streak_step.max(rate_step))
 }
 
 #[cfg(test)]
@@ -56,7 +65,7 @@ pub(crate) fn adaptive_probe_interval_ms(
     probe_failure_count: u8,
 ) -> u64 {
     if recovery_ewma_ms.is_none() && probe_failure_count == 0 {
-        return PROVIDER_FAILURE_LADDER_MS[0];
+        return probe_backoff_ms(0);
     }
     let failure_rate_milli: u64 = if observed_attempts == 0 {
         0

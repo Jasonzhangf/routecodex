@@ -1,9 +1,7 @@
 use super::super::error_decision::ErrorStage;
 use crate::operation_runner::OperationRunnerError;
 use routecodex_v3_error::{
-    build_v3_error_02_classified_from_v3_error_01,
-    build_v3_error_02_classified_from_v3_error_01_with_provider_global_policy,
-    V3Error01SourceRaised, V3Error02Classified,
+    try_build_v3_error_02_classified_from_v3_error_01, V3Error01SourceRaised, V3Error02Classified,
 };
 use serde_json::Value;
 
@@ -13,23 +11,9 @@ pub(crate) fn run_v3_err02_classified_operator(
     provider_global_policy: Option<(Option<u64>, String)>,
 ) -> Result<(Value, V3Error02Classified), OperationRunnerError> {
     ErrorStage::Classify.run(source_projection, move |_| {
-        if source.source_kind == routecodex_v3_error::V3ErrorSourceKind::ProviderFailure
-            && source.internal_error.is_some()
-        {
-            return Err(OperationRunnerError::new(
-                "ProviderFailure cannot carry a RouteCodex internal error code",
-            ));
-        }
-        let typed_output = match provider_global_policy {
-            Some((cooldown_ms, semantic_signature)) => {
-                build_v3_error_02_classified_from_v3_error_01_with_provider_global_policy(
-                    source,
-                    cooldown_ms,
-                    semantic_signature,
-                )
-            }
-            None => build_v3_error_02_classified_from_v3_error_01(source),
-        };
+        let typed_output =
+            try_build_v3_error_02_classified_from_v3_error_01(source, provider_global_policy)
+                .map_err(OperationRunnerError::new)?;
         let payload = serde_json::to_value(&typed_output).map_err(|error| {
             OperationRunnerError::new(format!("serialize Err02 classified: {error}"))
         })?;

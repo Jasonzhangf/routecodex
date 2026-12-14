@@ -42,26 +42,18 @@ pub fn evaluate_v3_route_policies(
     policies: &[V3RoutePolicy],
     observation: V3RouteTurnObservation,
 ) -> Result<Option<V3RoutePolicyAction>, V3RoutePolicyEvaluationError> {
-    let mut matched = policies
-        .iter()
-        .filter(|policy| policy.condition.matches(&observation))
-        .collect::<Vec<_>>();
-    matched.sort_by_key(|policy| policy.precedence);
-    let Some(first) = matched.first() else {
+    let selected = routecodex_v3_fsm::precedence(policies, |policy| {
+        policy
+            .condition
+            .matches(&observation)
+            .then_some(policy.precedence)
+    })
+    .map_err(|ties| V3RoutePolicyEvaluationError::AmbiguousPrecedence {
+        policy_ids: ties.into_iter().map(|policy| policy.id.clone()).collect(),
+    })?;
+    let Some(first) = selected else {
         return Ok(None);
     };
-    let same_precedence = matched
-        .iter()
-        .take_while(|policy| policy.precedence == first.precedence)
-        .collect::<Vec<_>>();
-    if same_precedence.len() > 1 {
-        return Err(V3RoutePolicyEvaluationError::AmbiguousPrecedence {
-            policy_ids: same_precedence
-                .iter()
-                .map(|policy| policy.id.clone())
-                .collect(),
-        });
-    }
     if first.route_pool.trim().is_empty() {
         return Err(V3RoutePolicyEvaluationError::EmptyRoutePool {
             policy_id: first.id.clone(),

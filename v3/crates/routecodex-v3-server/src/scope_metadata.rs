@@ -376,12 +376,11 @@ pub(crate) fn first_header_text(
 }
 
 pub(crate) fn read_first_scope_value(source: Option<&Value>, paths: &[&[&str]]) -> Option<String> {
-    for path in paths {
-        if let Some(value) = read_scope_value_at_path(source?, path) {
-            return Some(value);
-        }
-    }
-    None
+    let source = source?;
+    routecodex_v3_config::table_fsm::matching_map(paths, |path| {
+        read_scope_value_at_path(source, path)
+    })
+    .next()
 }
 
 pub(crate) fn read_v3_header_codex_turn_metadata_text(headers: &HeaderMap) -> Option<String> {

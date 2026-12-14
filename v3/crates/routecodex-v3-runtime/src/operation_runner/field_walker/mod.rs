@@ -6,6 +6,7 @@ mod profile;
 pub(crate) use field_operator_library::FieldOperatorRegistry;
 pub(crate) use profile::{FieldProfile, ProfileError};
 
+use routecodex_v3_config::table_fsm;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -158,7 +159,7 @@ impl FieldWalker {
         segments: &mut Vec<PathSegment>,
         result: &mut FieldWalkResult,
     ) -> Value {
-        let rule = self.profile.rules.iter().find(|rule| rule.path == path);
+        let rule = table_fsm::select(&self.profile.rules, |rule| rule.path == path);
         if let Some(rule) = rule {
             let branch = rule.branch(root, pointer);
             if rule.typed_discriminator_cases.is_some() && branch.is_none() {
@@ -193,10 +194,11 @@ impl FieldWalker {
                 return preserve_opaque(value, pointer, segments, result);
             }
         }
-        let descendant = self.profile.rules.iter().any(|rule| {
+        let descendant = table_fsm::ordered(&self.profile.rules, |rule| {
             rule.path.starts_with(&format!("{path}."))
                 || rule.path.starts_with(&format!("{path}[]"))
-        });
+        })
+        .is_some();
         if rule.is_none() && !descendant {
             return preserve_opaque(value, pointer, segments, result);
         }

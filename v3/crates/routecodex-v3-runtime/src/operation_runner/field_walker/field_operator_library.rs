@@ -1,4 +1,5 @@
 use super::profile::ProfileError;
+use routecodex_v3_config::table_fsm;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -39,7 +40,7 @@ impl FieldOperatorRegistry {
         operator: impl FieldOperator + 'static,
     ) -> Result<(), ProfileError> {
         let key = operator.identity();
-        if self.operators.contains_key(key) {
+        if self.get(key).is_some() {
             return Err(ProfileError(format!(
                 "duplicate operator registration: {key}"
             )));
@@ -49,7 +50,7 @@ impl FieldOperatorRegistry {
     }
 
     pub(crate) fn get(&self, key: &str) -> Option<&dyn FieldOperator> {
-        self.operators.get(key).map(Box::as_ref)
+        table_fsm::indexed(&self.operators, key).map(Box::as_ref)
     }
 }
 

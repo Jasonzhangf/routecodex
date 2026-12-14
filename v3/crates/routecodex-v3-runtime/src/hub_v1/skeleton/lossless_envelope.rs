@@ -86,7 +86,7 @@ impl OutboundProjectOperator {
 
         if let Some(canonical_obj) = envelope.canonical.as_object() {
             for (k, v) in canonical_obj {
-                if spec.allowed_fields.contains(k) {
+                if routecodex_v3_config::table_fsm::member(&spec.allowed_fields, k) {
                     body.insert(k.clone(), v.clone());
                 } else {
                     warnings.push(UnmappedFieldWarning {
@@ -99,7 +99,7 @@ impl OutboundProjectOperator {
         }
 
         for (k, v) in &envelope.extensions.fields {
-            if spec.allowed_fields.contains(k) {
+            if routecodex_v3_config::table_fsm::member(&spec.allowed_fields, k) {
                 body.entry(k.clone()).or_insert_with(|| v.clone());
             } else {
                 warnings.push(UnmappedFieldWarning {

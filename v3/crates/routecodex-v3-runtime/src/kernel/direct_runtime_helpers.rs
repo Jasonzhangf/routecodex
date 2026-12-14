@@ -5,11 +5,11 @@ use super::direct_state::V3ResponsesDirectRuntimeOutput;
 use super::{
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
     direct_runtime_helpers_stream, BTreeMap, V3ActiveKeyEpisode, V3Config05ManifestPublished,
-    V3Error01SourceRaised, V3Error05ExecutionAction, V3Error05ExecutionDecision,
-    V3ErrorActionScope, V3ErrorSourceKind, V3ExternalHttpWitness, V3HookRegistry,
-    V3ProviderAvailabilityReader, V3ProviderFailureRecord, V3ProviderFailureRuntimeHealth,
-    V3ProviderFailureSessionScope, V3RuntimeObservability, V3RuntimeProviderFailureEventSink,
-    V3RuntimeProviderFailureObservation, Value, V3_ERROR_CHAIN_NODE_IDS,
+    V3Error01SourceRaised, V3Error05ExecutionDecision, V3ErrorActionScope, V3ErrorSourceKind,
+    V3ExternalHttpWitness, V3HookRegistry, V3ProviderAvailabilityReader, V3ProviderFailureRecord,
+    V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope, V3RuntimeObservability,
+    V3RuntimeProviderFailureEventSink, V3RuntimeProviderFailureObservation, Value,
+    V3_ERROR_CHAIN_NODE_IDS,
 };
 #[cfg(test)]
 use super::{
@@ -18,6 +18,7 @@ use super::{
 };
 
 use crate::nodes::*;
+use routecodex_v3_error::V3Error05ExecutionAction;
 pub(crate) fn v3_direct_retired_continuation_error(
     body: &Value,
 ) -> Option<crate::shared_parts::V3DirectSourceError> {
@@ -37,56 +38,6 @@ pub(crate) struct V3DirectProviderFailurePolicyResult {
         Option<Box<routecodex_v3_target::V3Target10ConcreteProviderSelected>>,
     pub(crate) event: Option<V3RuntimeProviderFailureObservation>,
     pub(crate) durability_diagnostic: Option<V3RuntimeProviderFailureObservation>,
-}
-
-impl V3DirectProviderFailurePolicyResult {
-    pub(crate) fn exhaust_if_residence_expired(
-        &mut self,
-        budget: &V3AttemptBudget,
-    ) -> Result<(), DirectPolicyFailure> {
-        if std::time::Instant::now() < budget.residence_deadline()
-            || self.decision.action.is_terminal()
-        {
-            return Ok(());
-        }
-        let original_source = self
-            .decision
-            .exhaustion
-            .local_action
-            .classified
-            .source
-            .clone();
-        let action_projection = serde_json::to_value(&self.decision.exhaustion.local_action)
-            .map_err(|error| {
-                direct_policy_failure(&original_source, "V3Error04TargetExhaustionDecision", error)
-            })?;
-        let (exhaustion_projection, exhaustion) =
-            crate::operation_runner::run_v3_error_04_target_exhaustion_operator(
-                action_projection,
-                self.decision.exhaustion.local_action.clone(),
-                0,
-                false,
-                false,
-            )
-            .map_err(|error| {
-                direct_policy_failure(&original_source, "V3Error04TargetExhaustionDecision", error)
-            })?;
-        let (_, decision) =
-            crate::operation_runner::execute_v3_operation_runner_error_err05_execution_decision(
-                exhaustion_projection,
-                exhaustion,
-                None,
-            )
-            .map_err(|error| {
-                direct_policy_failure(&original_source, "V3Error05ExecutionDecision", error)
-            })?;
-        self.decision = decision;
-        if let Some(event) = self.event.as_mut() {
-            event.action = "terminal_no_response".to_owned();
-            event.next_provider_key = None;
-        }
-        Ok(())
-    }
 }
 
 pub(crate) struct V3DirectProviderFailurePolicyContext<
@@ -200,8 +151,6 @@ fn run_v3_direct_policy_error_02_to_05_decision_from_projection(
     scope: V3ErrorActionScope,
     route_pool_remaining_after_exclusion: usize,
     default_pool_available: bool,
-    same_provider_retry_available: bool,
-    recovery: Option<routecodex_v3_error::V3Error05RecoveryAdmissionWitness>,
 ) -> Result<V3Error05ExecutionDecision, DirectPolicyFailure> {
     crate::operation_runner::run_v3_error_02_to_05_decision_operators(
         source_projection,
@@ -209,8 +158,6 @@ fn run_v3_direct_policy_error_02_to_05_decision_from_projection(
         scope,
         route_pool_remaining_after_exclusion,
         default_pool_available,
-        same_provider_retry_available,
-        recovery,
     )
     .map(|(_decision_projection, decision)| decision)
     .map_err(|error| direct_policy_failure(original_source, "V3Error05ExecutionDecision", error))
@@ -221,8 +168,6 @@ fn run_v3_direct_policy_error_02_to_05_decision(
     scope: V3ErrorActionScope,
     route_pool_remaining_after_exclusion: usize,
     default_pool_available: bool,
-    same_provider_retry_available: bool,
-    recovery: Option<routecodex_v3_error::V3Error05RecoveryAdmissionWitness>,
     target_recovery_pending: bool,
 ) -> Result<V3Error05ExecutionDecision, DirectPolicyFailure> {
     let source_projection = serde_json::to_value(original_source)
@@ -233,8 +178,6 @@ fn run_v3_direct_policy_error_02_to_05_decision(
         scope,
         route_pool_remaining_after_exclusion,
         default_pool_available,
-        same_provider_retry_available,
-        recovery,
         target_recovery_pending,
     )
     .map(|(_, decision)| decision)
@@ -245,92 +188,6 @@ fn run_v3_direct_policy_error_02_to_05_decision(
 mod external_http_witness_tests {
     use super::*;
     use crate::hub_v1::external_http_witness_from_provider_error;
-    use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
-    use std::time::Duration;
-
-    fn attempt_budget_with_residence_timeout_ms(residence_timeout_ms: u64) -> V3AttemptBudget {
-        let source = format!(
-            r#"
-version = 3
-[pipelines.hub_v1]
-skeleton = "hub_v1"
-[servers.test]
-bind = "127.0.0.1"
-port = 4444
-routing_group = "default"
-[servers.test.execution]
-allowed_modes = ["direct", "relay"]
-allowed_invocation_sources = ["client", "refill", "dry_run"]
-allowed_transports = ["json", "sse"]
-attempt_store = {{ residence_timeout_ms = {residence_timeout_ms} }}
-[providers.test]
-type = "responses"
-base_url = "http://127.0.0.1:9/v1"
-default_model = "test-model"
-auth = {{ type = "api_key", entries = [{{ alias = "key", env = "TEST_KEY" }}] }}
-[providers.test.models.test-model]
-capabilities = ["text"]
-[route_groups.default.pools.default]
-targets = [{{ kind = "provider_model", provider = "test", model = "test-model", priority = 1 }}]
-"#
-        );
-        let manifest = compile_v3_config_05_manifest(
-            parse_v3_config_02_authoring(&source).expect("residence test authoring"),
-        )
-        .expect("residence test manifest");
-        V3AttemptBudget::from_manifest(&manifest, "test").expect("residence test budget")
-    }
-
-    fn nonterminal_policy_result() -> V3DirectProviderFailurePolicyResult {
-        let source = build_v3_error_01_source_raised(
-            V3ErrorSourceKind::ProviderFailure,
-            "V3ProviderRespInbound01Raw",
-            "provider_http_502",
-            "provider failure with another candidate",
-        );
-        let witness = routecodex_v3_error::V3Error05RecoveryAdmissionWitness::new(
-            V3ProviderFailureSessionScope::new("server", "group", "session")
-                .expect("failure session scope"),
-            "provider-a:key-a:model-a",
-            "provider_http_502",
-            1,
-        )
-        .expect("recovery witness");
-        let decision = run_v3_direct_policy_error_02_to_05_decision(
-            &source,
-            V3ErrorActionScope::ProviderKeyModel {
-                provider_id: "provider-a".to_string(),
-                auth_alias: "key-a".to_string(),
-                model_id: "model-a".to_string(),
-            },
-            1,
-            false,
-            false,
-            Some(witness),
-            false,
-        )
-        .expect("nonterminal policy decision");
-        assert!(matches!(
-            decision.action,
-            V3Error05ExecutionAction::Reselect
-        ));
-        V3DirectProviderFailurePolicyResult {
-            decision,
-            retry_selected: None,
-            event: Some(V3RuntimeProviderFailureObservation {
-                provider_key: "provider-a:key-a:model-a".to_string(),
-                provider_id: "provider-a".to_string(),
-                auth_alias: Some("key-a".to_string()),
-                model_id: "model-a".to_string(),
-                status: 502,
-                action: "switch_provider".to_string(),
-                next_provider_key: Some("provider-b:key-b:model-b".to_string()),
-                wait_ms: Some(10),
-                ..Default::default()
-            }),
-            durability_diagnostic: None,
-        }
-    }
 
     #[test]
     fn direct_retains_exact_real_http_error_including_upstream_502() {
@@ -391,8 +248,6 @@ targets = [{{ kind = "provider_model", provider = "test", model = "test-model", 
             },
             1,
             false,
-            false,
-            None,
         )
         .expect_err("the SDK must reject a non-object Error02 projection");
 
@@ -449,56 +304,6 @@ targets = [{{ kind = "provider_model", provider = "test", model = "test-model", 
             Some(&original_source)
         );
         assert_eq!(no_response.error_chain, None);
-    }
-
-    #[test]
-    fn residence_expiry_converts_nonterminal_decision_to_terminal_no_response() {
-        let mut policy_result = nonterminal_policy_result();
-        let original_source = policy_result
-            .decision
-            .exhaustion
-            .local_action
-            .classified
-            .source
-            .clone();
-        let budget = attempt_budget_with_residence_timeout_ms(1);
-        std::thread::sleep(Duration::from_millis(10));
-
-        policy_result
-            .exhaust_if_residence_expired(&budget)
-            .expect("residence expiry must execute SDK04 and SDK05");
-
-        assert_eq!(
-            policy_result.decision.action,
-            V3Error05ExecutionAction::ProjectTerminal
-        );
-        assert_eq!(
-            policy_result
-                .decision
-                .exhaustion
-                .local_action
-                .classified
-                .source,
-            original_source
-        );
-        let event = policy_result.event.expect("provider failure event");
-        assert_eq!(event.action, "terminal_no_response");
-        assert_eq!(event.next_provider_key, None);
-    }
-
-    #[test]
-    fn unexpired_residence_keeps_nonterminal_decision_and_event() {
-        let mut policy_result = nonterminal_policy_result();
-        let original_decision = policy_result.decision.clone();
-        let original_event = policy_result.event.clone();
-        let budget = attempt_budget_with_residence_timeout_ms(60_000);
-
-        policy_result
-            .exhaust_if_residence_expired(&budget)
-            .expect("unexpired residence must not enter the SDK");
-
-        assert_eq!(policy_result.decision, original_decision);
-        assert_eq!(policy_result.event, original_event);
     }
 }
 
@@ -798,8 +603,6 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
             0,
             false,
             false,
-            None,
-            false,
         )?;
         return Ok(V3DirectProviderFailurePolicyResult {
             decision,
@@ -834,16 +637,18 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
     let session_turn_limit_rejected = ordinary_request
         && provider_http_status == Some(400)
         && witness.is_some_and(V3ExternalHttpWitness::is_session_turn_limit_rejection);
-    let is_health_neutral_failure = session_turn_limit_rejected
-        || is_response_processing_failure
-        || (provider_http_status != Some(403)
-            && crate::provider_failure_runtime_policy::is_health_neutral_request_compat_failure(
-                source.source_stage,
-                source
-                    .external_error
-                    .as_ref()
-                    .and_then(|error| error.code.as_deref()),
-            ));
+    let is_health_neutral_failure =
+        crate::provider_failure_runtime_policy::is_health_neutral_request_compat_failure(
+            source.source_stage,
+            source
+                .external_error
+                .as_ref()
+                .and_then(|error| error.code.as_deref()),
+            provider_http_status,
+            session_turn_limit_rejected,
+            is_response_processing_failure,
+            false,
+        );
     let failed_key = candidate_key(&selected.candidate);
     let Some(expanded) = context.expanded else {
         return Err(direct_policy_failure(
@@ -852,43 +657,41 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
             "routed candidate set missing",
         ));
     };
-    let settled = crate::provider_failure_runtime_policy::settle_v3_direct_health_and_successors(
-        crate::provider_failure_runtime_policy::V3DirectHealthAndSuccessorsInput {
-            manifest: context.manifest,
-            failure_session_scope: context.failure_session_scope,
-            provider_health: context.provider_health,
-            recovery_control: context.recovery_control,
-            availability: context.availability,
-            expanded,
-            selected,
-            source: &source,
-            status,
-            candidate_key: &failed_key,
-            failure_now_ms,
-            active_keys,
-            failed_candidates: state.failed_candidates,
-            session_turn_limit_rejected,
-            frame_failure,
-            is_response_processing_failure,
-            is_health_neutral_failure,
-            provider_http_status,
-        },
-    )
-    .map_err(|err| match err {
-        Ok((stage, msg)) => direct_policy_failure(&source, stage, msg),
-        Err(fault) => DirectPolicyFailure {
-            original_source: fault
-                .original_source
-                .unwrap_or_else(|| Box::new(source.clone())),
-            policy_failure: fault.policy_failure,
-        },
-    })?;
-    let (remaining, next_provider_key, retry_alternative) = (
-        settled.observed.remaining,
-        settled.observed.next_provider_key,
-        settled.observed.retry_alternative,
+    use crate::provider_failure_runtime_policy::{
+        observe_v3_failure_successor_candidates, settle_v3_direct_health_and_successors,
+        V3SharedProviderFailureHealthInput,
+    };
+    if let Some(control) = context.recovery_control {
+        control.record_dispatched_provider_failure(&selected.candidate.provider_id);
+    }
+    let observed = observe_v3_failure_successor_candidates(
+        expanded,
+        context.availability,
+        context.provider_health,
+        state.failed_candidates,
+        context.recovery_control,
+        context.failure_session_scope,
+        active_keys,
+        failure_now_ms,
+        0,
     );
-    let health_record = settled.health_record;
+    let remaining = observed.remaining;
+    // Residence alone is not evidence that the captured target is exhausted.
+    // Resolve the transport boundary once, before entering Error02–05.
+    use crate::provider_failure_runtime_policy::{attempt_recovery, AttemptRecovery};
+    let timed_out = source.code == "provider_response_sse_inter_event_timeout"
+        && source
+            .external_error
+            .as_ref()
+            .and_then(|link| link.code.as_deref())
+            == Some("PROVIDER_RESPONSE_SSE_INTER_EVENT_TIMEOUT");
+    let (remaining, terminal_label) =
+        match attempt_recovery(context.recovery_control, timed_out, remaining > 0).map_err(
+            |error| direct_policy_failure(&source, "V3Error04TargetExhaustionDecision", error),
+        )? {
+            AttemptRecovery::UseTarget => (remaining, "terminal_default_floor_exhausted"),
+            AttemptRecovery::EndTimedOutTransport => (0, "terminal_no_response"),
+        };
     let provider_key_model_scope = V3ErrorActionScope::ProviderKeyModel {
         provider_id: selected.candidate.provider_id.clone(),
         auth_alias: selected.candidate.auth_alias.clone(),
@@ -900,53 +703,46 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
         remaining,
         false,
         false,
-        None,
-        false,
     )?;
     state
         .trace
         .extend(V3_ERROR_CHAIN_NODE_IDS.iter().take(5).copied());
-    let (trace_stage, action_label, event_next_key, retry_selected) = match decision.action {
-        V3Error05ExecutionAction::Reselect | V3Error05ExecutionAction::ReevaluateTarget => (
-            "V3TargetLocalReselected",
-            "switch_provider",
-            next_provider_key,
-            retry_alternative.map(Box::new),
-        ),
-        V3Error05ExecutionAction::ProjectTerminal => (
-            "V3Error06ClientProjected",
-            "terminal_default_floor_exhausted",
-            None,
-            None,
-        ),
-        V3Error05ExecutionAction::WaitThenRetrySame { .. } => {
-            return Err(direct_policy_failure(
-                &source,
-                "V3Error05ExecutionDecision",
-                "retry_same is not a production provider failure action",
-            ));
-        }
-        other => {
-            return Err(direct_policy_failure(
-                &source,
-                "V3Error05ExecutionDecision",
-                format!("provider failure produced invalid Error05 action {other:?}"),
-            ));
-        }
-    };
-    state.trace.push(trace_stage);
+    let settled = settle_v3_direct_health_and_successors(
+        V3SharedProviderFailureHealthInput {
+            provider_health: context.provider_health,
+            recovery_control: context.recovery_control,
+            selected,
+            candidate_key: &failed_key,
+            source_kind: &source.source_kind,
+            provider_http_status,
+            is_response_processing_failure,
+            is_health_neutral_failure,
+            session_turn_limit_rejected,
+            cancel_recovery_trial: session_turn_limit_rejected || frame_failure,
+            decision: &decision,
+            reason: (!source.message.trim().is_empty()).then_some(source.message.as_str()),
+            failure_now_ms,
+        },
+        context.manifest,
+        context.failure_session_scope,
+        status,
+        observed,
+        terminal_label,
+    )
+    .map_err(|(stage, message)| direct_policy_failure(&source, stage, message))?;
+    state.trace.push(settled.trace_stage);
     let event = Some(build_v3_direct_provider_failure_observation(
         selected,
         observed_status,
         &source,
-        &health_record,
-        action_label,
-        event_next_key,
+        &settled.health_record,
+        settled.action_label,
+        settled.next_provider_key,
         Some(0),
     ));
     Ok(V3DirectProviderFailurePolicyResult {
         decision,
-        retry_selected,
+        retry_selected: settled.retry_selected,
         event,
         durability_diagnostic: None,
     })
@@ -1098,7 +894,6 @@ pub(crate) struct V3DirectPolicyApplyOptions<'a> {
     pub(crate) failed_attempt_evidence:
         Option<std::sync::Arc<crate::hub_v1::V3RuntimeProviderFailedAttemptEvidence>>,
     pub(crate) observability_status: Option<u16>,
-    pub(crate) strict_non_provider: bool,
     pub(crate) terminal_timing: Option<(
         &'a crate::runtime_timing::V3RuntimeTimingState,
         &'a str,
@@ -1117,10 +912,10 @@ pub(crate) fn apply_v3_direct_policy_result(
     provider_failure_event_sink: Option<&V3RuntimeProviderFailureEventSink>,
     provider_failure_events: &mut Vec<V3RuntimeProviderFailureObservation>,
     attempts: usize,
-    last_external_http: Option<V3ExternalHttpWitness>,
+    mut last_external_http: Option<V3ExternalHttpWitness>,
     trace: &mut Vec<&'static str>,
-    provider_request_snapshot: Option<serde_json::Value>,
-    provider_response_snapshot: Option<serde_json::Value>,
+    mut provider_request_snapshot: Option<serde_json::Value>,
+    mut provider_response_snapshot: Option<serde_json::Value>,
     non_provider_source: Result<
         V3Error01SourceRaised,
         crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
@@ -1148,28 +943,61 @@ pub(crate) fn apply_v3_direct_policy_result(
             attempts,
         );
     }
-    let directive = crate::operation_runner::resolve_request_error_step(
+    // Resolve Err06 once. A prior private witness or a projection fault cannot
+    // qualify the current request's finalization receipt.
+    let terminal = (policy_result.decision.action == V3Error05ExecutionAction::ProjectTerminal)
+        .then(|| {
+            direct_runtime_helpers_stream::provider_terminal_output(
+                policy_result.decision.clone(),
+                last_external_http.take(),
+                vec![],
+                None,
+                provider_request_snapshot.take(),
+                provider_response_snapshot.take(),
+            )
+        });
+    let qualified = matches!(
+        terminal
+            .as_ref()
+            .and_then(|output| output.terminal_disposition.as_ref()),
+        Some(super::V3ProviderTerminalDisposition::ProjectExternalHttp(_))
+    );
+    let directive = match crate::operation_runner::resolve_request_error_step(
         fsm_driver,
         &policy_result.decision.action,
-        last_external_http.is_some(),
-    )
-    .unwrap_or_else(|_| {
-        if options.strict_non_provider {
-            crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
-                cleanup_reason:
-                    crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
-                finalize_reason:
-                    crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
-            }
-        } else {
-            crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
-                cleanup_reason:
-                    crate::operation_runner::V3AttemptCleanupReason::TerminalClientError,
-                finalize_reason:
-                    crate::operation_runner::V3RequestFinalizeReason::UnqualifiedTerminal,
-            }
+        qualified,
+    ) {
+        Ok(directive) => directive,
+        Err(error) => {
+            let stage = "V3Error05ExecutionDecision";
+            let output = match terminal {
+                Some(mut output) => {
+                    output.node_trace.splice(0..0, trace.iter().copied());
+                    super::direct_execution_fault(stage, error, output)
+                }
+                None => direct_runtime_helpers_stream::build_direct_fault_output(
+                    direct_runtime_helpers_stream::sdk_fault_leaf_source(stage, error),
+                    Some(
+                        policy_result
+                            .decision
+                            .exhaustion
+                            .local_action
+                            .classified
+                            .source,
+                    ),
+                    crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+                        None,
+                        last_external_http,
+                    ),
+                    trace.clone(),
+                    None,
+                    provider_request_snapshot,
+                    provider_response_snapshot,
+                ),
+            };
+            return V3DirectPolicyStepOutcome::Return(output);
         }
-    });
+    };
     match directive {
         crate::operation_runner::V3RequestErrorStepDirective::ContinueNextAttempt {
             preserve_retry_selection,
@@ -1185,7 +1013,7 @@ pub(crate) fn apply_v3_direct_policy_result(
         }
         crate::operation_runner::V3RequestErrorStepDirective::TerminalClientDisconnect {
             ..
-        } if options.strict_non_provider => V3DirectPolicyStepOutcome::Return(
+        } => V3DirectPolicyStepOutcome::Return(
             direct_runtime_helpers_stream::client_disconnect_terminal_output(
                 policy_result.decision,
                 trace.clone(),
@@ -1194,7 +1022,7 @@ pub(crate) fn apply_v3_direct_policy_result(
         ),
         crate::operation_runner::V3RequestErrorStepDirective::TerminalRejectNonProvider {
             ..
-        } if options.strict_non_provider => {
+        } => {
             V3DirectPolicyStepOutcome::Return(direct_runtime_helpers_stream::source_failure_output(
                 non_provider_source,
                 last_external_http,
@@ -1202,7 +1030,9 @@ pub(crate) fn apply_v3_direct_policy_result(
                 hook_registry,
             ))
         }
-        _ => {
+        crate::operation_runner::V3RequestErrorStepDirective::TerminalProjectProvider {
+            ..
+        } => {
             if let Some(release) = options.release_after_error {
                 if let Err(release_error) = release(trace) {
                     return V3DirectPolicyStepOutcome::Return(
@@ -1229,16 +1059,11 @@ pub(crate) fn apply_v3_direct_policy_result(
             if let Some((timing, req_id, stage)) = options.terminal_timing {
                 observability.timing = timing.finish_runtime_nonfatal(req_id, stage);
             }
-            V3DirectPolicyStepOutcome::Return(
-                direct_runtime_helpers_stream::provider_terminal_output(
-                    policy_result.decision,
-                    last_external_http,
-                    trace.clone(),
-                    Some(observability),
-                    provider_request_snapshot,
-                    provider_response_snapshot,
-                ),
-            )
+            let mut output =
+                terminal.expect("provider directive requires a projected Err05 terminal");
+            output.node_trace.splice(0..0, trace.iter().copied());
+            output.observability = Some(observability);
+            V3DirectPolicyStepOutcome::Return(output)
         }
     }
 }

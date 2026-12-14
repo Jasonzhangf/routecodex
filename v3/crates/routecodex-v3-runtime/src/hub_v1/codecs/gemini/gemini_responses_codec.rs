@@ -2,6 +2,18 @@
 use super::gemini_terminal_semantics::interpret_gemini_terminal;
 use serde_json::{json, Value};
 
+// Native field, canonical field, optional Chat alias. On output the Chat
+// alias wins when both spellings occur, preserving the original row order.
+const GEMINI_USAGE_FIELDS: &[(&str, &str, Option<&str>)] = &[
+    ("promptTokenCount", "input_tokens", Some("prompt_tokens")),
+    (
+        "candidatesTokenCount",
+        "output_tokens",
+        Some("completion_tokens"),
+    ),
+    ("totalTokenCount", "total_tokens", None),
+];
+
 pub(crate) fn project_gemini_response(payload: &Value, request_id: &str) -> Result<Value, String> {
     let terminal = interpret_gemini_terminal(payload)?;
     let candidates = terminal.candidates;
@@ -101,14 +113,11 @@ pub(crate) fn project_gemini_response(payload: &Value, request_id: &str) -> Resu
     }
     if let Some(usage) = payload.get("usageMetadata") {
         let mut canonical_usage = usage.clone();
-        for (source, target) in [
-            ("promptTokenCount", "input_tokens"),
-            ("candidatesTokenCount", "output_tokens"),
-            ("totalTokenCount", "total_tokens"),
-        ] {
-            if let Some(value) = usage.get(source) {
-                canonical_usage[target] = value.clone();
-            }
+        for (target, value) in routecodex_v3_config::table_fsm::matching_map(
+            GEMINI_USAGE_FIELDS,
+            |&(source, target, _)| usage.get(source).map(|value| (target, value)),
+        ) {
+            canonical_usage[target] = value.clone();
         }
         row.insert("usage".into(), canonical_usage);
     }
@@ -216,17 +225,20 @@ pub(crate) fn project_responses_to_gemini_client(
     if let Some(usage) = root.get("usage") {
         if let Some(fields) = usage.as_object() {
             let mut projected = fields.clone();
-            for (canonical, native) in [
-                ("input_tokens", "promptTokenCount"),
-                ("prompt_tokens", "promptTokenCount"),
-                ("output_tokens", "candidatesTokenCount"),
-                ("completion_tokens", "candidatesTokenCount"),
-                ("total_tokens", "totalTokenCount"),
-            ] {
-                if let Some(value) = fields.get(canonical) {
-                    projected.insert(native.into(), value.clone());
-                }
+            for (native, canonical, alias, value) in routecodex_v3_config::table_fsm::matching_map(
+                GEMINI_USAGE_FIELDS,
+                |&(native, canonical, alias)| {
+                    alias
+                        .and_then(|key| fields.get(key))
+                        .or_else(|| fields.get(canonical))
+                        .map(|value| (native, canonical, alias, value))
+                },
+            ) {
+                projected.insert(native.into(), value.clone());
                 projected.remove(canonical);
+                if let Some(alias) = alias {
+                    projected.remove(alias);
+                }
             }
             if let Some(value) = usage.pointer("/input_tokens_details/cached_tokens") {
                 projected.insert("cachedContentTokenCount".into(), value.clone());
@@ -392,6 +404,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(projected, source);
+    }
+
+    #[test]
+    fn gemini_usage_keeps_chat_alias_precedence_and_unknown_fields() {
+        let canonical = json!({"status":"completed","output":[],"usage":{
+            "input_tokens":1, "prompt_tokens":7, "output_tokens":3, "completion_tokens":2,
+            "total_tokens":9, "opaqueCount":11
+        }});
+        let projected = project_responses_to_gemini_client(
+            &canonical,
+            crate::hub_v1::V3HubProviderWireProtocol::OpenAiChat,
+        )
+        .unwrap();
+        assert_eq!(
+            projected["usageMetadata"],
+            json!({
+                "promptTokenCount":7, "candidatesTokenCount":2, "totalTokenCount":9, "opaqueCount":11
+            })
+        );
     }
 
     #[test]

@@ -44,10 +44,10 @@ impl V3ClientSseProjectedObject {
 /// client projection, so compatibility rewrites remain object-level.
 #[derive(Debug, Default)]
 pub(crate) struct V3DirectSseContentConsumer {
+    pub(super) refill_capture: Option<super::direct_execution_control::DirectRefillCapture>,
     /// Provider protocol is fixed by the Direct execution plan before this
     /// consumer is constructed. It must never be inferred from response JSON.
     pub(crate) provider_protocol: Option<V3HubProviderWireProtocol>,
-    pub(crate) retain_response_cipher: bool,
     pub(crate) strip_client_response_id: bool,
     pub(crate) deepseek_console_go: bool,
     pub(crate) provider_response_compat_profile: Option<String>,
@@ -240,6 +240,15 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
             })?,
         );
         let original_value = original.value();
+        if let (Some(capture), Some(response), Some("response.completed" | "response.done")) = (
+            &self.refill_capture,
+            original_value.get("response"),
+            original_value
+                .get("type")
+                .and_then(serde_json::Value::as_str),
+        ) {
+            capture.capture(response);
+        }
         let is_anthropic_tool_event = original_value
             .get("type")
             .and_then(serde_json::Value::as_str)
@@ -292,7 +301,6 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
             crate::direct_response_hooks::apply_v3_direct_response_projection_hooks_with_identities(
                 &mut rewritten,
                 self.strip_client_response_id,
-                self.retain_response_cipher,
                 provider_protocol,
                 &self.namespace_tool_identities,
             );
@@ -300,7 +308,6 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
             crate::direct_response_hooks::apply_v3_direct_response_projection_hooks(
                 &mut rewritten,
                 self.strip_client_response_id,
-                self.retain_response_cipher,
                 provider_protocol,
             );
         }

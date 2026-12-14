@@ -1,7 +1,47 @@
 use routecodex_v3_config::*;
 use routecodex_v3_route_classifier::RouteClassification;
-use routecodex_v3_virtual_router::{V3RouterRequestFacts, V3VirtualRouter};
+use routecodex_v3_virtual_router::{V3RouterRequestFacts, V3VirtualRouter, V3VirtualRouterError};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[test]
+fn registered_endpoint_never_accepts_the_unregistered_spelling() {
+    let mut facts = V3RouterRequestFacts::from_endpoint("/v1/responses");
+    facts.entry_protocol = "v1_responses".into();
+    assert!(matches!(
+        V3VirtualRouter::default().classify_request_with_facts(
+            &manifest(),
+            "s",
+            "/v1/responses",
+            facts
+        ),
+        Err(V3VirtualRouterError::InvalidRoutingFacts(_))
+    ));
+}
+
+#[test]
+fn endpoint_protocol_covers_model_actions_and_unregistered_paths() {
+    let router = V3VirtualRouter::default();
+    let manifest = manifest();
+    for (endpoint, protocol) in [
+        ("/v1/responses", "responses"),
+        ("/v1/responses/compact", "responses"),
+        ("/v1/messages", "anthropic"),
+        ("/v1/chat/completions", "openai_chat"),
+        ("/v1beta/models", "gemini"),
+        ("/v1beta/models/m/generateContent", "gemini"),
+        ("/v1beta/models/m:generateContent", "gemini"),
+        ("/v1beta/models/m:streamGenerateContent", "gemini"),
+        (" /custom/m:generateContent/ ", "custom_m:generateContent"),
+        (
+            "/custom/m:streamGenerateContent",
+            "custom_m:streamGenerateContent",
+        ),
+        ("/v1beta/models/m:unknown", "v1beta_models_m:unknown"),
+    ] {
+        let request = router.classify_request(&manifest, "s", endpoint).unwrap();
+        assert_eq!(request.facts.entry_protocol, protocol, "{endpoint}");
+    }
+}
 
 fn target(id: &str) -> V3RoutePoolTargetManifest {
     V3RoutePoolTargetManifest {
@@ -213,4 +253,85 @@ fn compact_endpoint_precedes_thinking_route_policy_pool() {
         router.hit_opaque_target_plan_once(plan, 0).unwrap().pool_id,
         "compact"
     );
+}
+
+#[test]
+fn weighted_preview_with_a_different_member_count_preserves_the_live_turn() {
+    let router = V3VirtualRouter::default();
+    let plan = |names: &[&str]| {
+        let mut manifest = manifest();
+        let pool = manifest
+            .route_groups
+            .get_mut("g")
+            .unwrap()
+            .pools
+            .get_mut("default")
+            .unwrap();
+        pool.selection.strategy = V3SelectionStrategy::Weighted;
+        pool.targets = names.iter().map(|name| target(name)).collect();
+        let request = router
+            .classify_request(&manifest, "s", "/v1/responses")
+            .unwrap();
+        router.resolve_route_pool_plan(&manifest, request).unwrap()
+    };
+    let live = || {
+        router
+            .hit_opaque_target_plan_once(plan(&["a", "b"]), 0)
+            .unwrap()
+            .target_id
+            .unwrap()
+    };
+    assert_eq!(live(), "a");
+    assert_eq!(
+        router
+            .hit_opaque_target_plan_once_peek(plan(&["a", "b", "c"]), 0)
+            .unwrap()
+            .target_id
+            .as_deref(),
+        Some("a")
+    );
+    assert_eq!(live(), "b");
+}
+
+#[test]
+fn classified_pool_plan_respects_current_and_unprojected_history_images() {
+    let router = V3VirtualRouter::default();
+    let mut manifest = manifest();
+    let pools = &mut manifest.route_groups.get_mut("g").unwrap().pools;
+    for name in ["thinking", "multimodal"] {
+        let mut pool = pools["compact"].clone();
+        pool.id = name.into();
+        pool.route_object = None;
+        pool.targets = vec![target(name)];
+        pools.insert(name.into(), pool);
+    }
+    for (image, history, expected) in [
+        (false, false, vec!["thinking", "default"]),
+        (false, true, vec!["default"]),
+        (true, false, vec!["multimodal", "default"]),
+        (true, true, vec!["multimodal", "default"]),
+    ] {
+        let mut facts = V3RouterRequestFacts::from_endpoint("/v1/responses");
+        facts.route_classification.candidates = ["absent", "thinking", "multimodal", "default"]
+            .map(String::from)
+            .to_vec();
+        if image {
+            facts.capabilities.insert("vision".into());
+        }
+        let request = router
+            .classify_request_with_facts(&manifest, "s", "/v1/responses", facts)
+            .unwrap();
+        let plan = router
+            .resolve_route_pool_plan_with_history_images(&manifest, request, history)
+            .unwrap();
+        let hit = router.hit_opaque_target_plan_once(plan, 0).unwrap();
+        assert_eq!(
+            hit.target_plan
+                .iter()
+                .map(|target| target.pool_id.as_str())
+                .collect::<Vec<_>>(),
+            expected,
+            "image={image}, history={history}"
+        );
+    }
 }

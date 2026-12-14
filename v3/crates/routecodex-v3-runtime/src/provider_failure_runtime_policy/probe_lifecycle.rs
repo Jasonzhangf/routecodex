@@ -1,10 +1,9 @@
 use crate::operation_runner::V3Err01SourceInput;
 use crate::provider_failure_global_probe::build_v3_provider_global_probe_target;
 use crate::provider_failure_runtime_policy::{
-    apply_v3_internal_provider_failure_policy, classify_v3_provider_health_source_via_err02,
-    probe_v3_provider_global_target, raise_v3_source_via_err01, V3ProviderFailureRuntimeHealth,
-    V3ProviderHealthProbeFailure, V3ProviderProbeCancellationGuard,
-    V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY,
+    classify_v3_provider_health_source_via_err02, probe_v3_provider_global_target,
+    raise_v3_source_via_err01, V3ProviderFailureRuntimeHealth, V3ProviderHealthProbeFailure,
+    V3ProviderProbeCancellationGuard, V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY,
 };
 #[cfg(test)]
 use crate::provider_failure_runtime_policy::{
@@ -93,12 +92,7 @@ fn classify_provider_probe_failure(
         status.unwrap_or(0),
         classified.class,
     );
-    let action = apply_v3_internal_provider_failure_policy(
-        build_v3_provider_failure_action_from_v3_error_02(&classified),
-        "V3ProviderResp14Raw",
-        status.unwrap_or(502),
-        "provider_probe_failure",
-    );
+    let action = build_v3_provider_failure_action_from_v3_error_02(&classified);
     Ok((status, action))
 }
 

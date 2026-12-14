@@ -299,6 +299,7 @@ pub fn normalize_with_protected(
 }
 
 pub fn known_message_item(item: &Value) -> bool {
+    const FIELDS: &[&str] = &["id", "type", "role", "status", "content"];
     item["type"] == "message"
         && item["role"] == "assistant"
         && item.get("id").is_none_or(Value::is_string)
@@ -307,17 +308,22 @@ pub fn known_message_item(item: &Value) -> bool {
             .as_array()
             .is_some_and(|parts| parts.iter().all(known_text_part))
         && item.as_object().is_some_and(|o| {
-            o.keys()
-                .all(|k| matches!(k.as_str(), "id" | "type" | "role" | "status" | "content"))
+            o.keys().all(|k| {
+                routecodex_v3_config::table_fsm::select(FIELDS, |field| *field == k.as_str())
+                    .is_some()
+            })
         })
 }
 
 pub fn known_text_part(part: &Value) -> bool {
+    const FIELDS: &[&str] = &["type", "text", "annotations", "logprobs"];
     part["type"] == "output_text"
         && part["text"].is_string()
         && part.as_object().is_some_and(|o| {
-            o.keys()
-                .all(|k| matches!(k.as_str(), "type" | "text" | "annotations" | "logprobs"))
+            o.keys().all(|k| {
+                routecodex_v3_config::table_fsm::select(FIELDS, |field| *field == k.as_str())
+                    .is_some()
+            })
         })
         && part
             .get("annotations")

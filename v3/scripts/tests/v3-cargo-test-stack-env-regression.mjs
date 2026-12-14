@@ -25,6 +25,17 @@ const fixtureTargetDir = join(v3Root, 'target', 'stack-env-regression');
 const fixtureRoot = mkdtempSync(join(tmpdir(), 'routecodex-v3-stack-env-'));
 const fixtureBin = join(fixtureRoot, 'bin');
 const childEnvLogPath = join(fixtureRoot, 'cargo-child-env.jsonl');
+// Cargo announces binaries on stderr while libtest reports their results on stdout.
+const evidenceWrites = [
+  [2, '     Running tests/routing_table_contract.rs (target/debug/deps/routing_table_contract-123abc)'],
+  [1, 'running 1 test'],
+  [1, 'test route_priority_keeps_all_matching_reasons ... ok'],
+  [1, 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s'],
+  [2, '     Running unittests src/lib.rs (target/debug/deps/routecodex_v3_runtime-456def)'],
+  [1, 'running 1 test'],
+  [1, 'test attempt_recovery::tests::ingress_flight_record_is_shared ... ok'],
+  [1, 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s'],
+];
 
 function writeExecutable(path, body) {
   writeFileSync(path, body);
@@ -42,6 +53,9 @@ fs.appendFileSync(${JSON.stringify(childEnvLogPath)}, JSON.stringify({
   args: process.argv.slice(2),
   rustMinStack: process.env.RUST_MIN_STACK === undefined ? null : process.env.RUST_MIN_STACK,
 }) + '\\n');
+if (process.env.ROUTECODEX_CARGO_TEST_EVIDENCE === '1') {
+  for (const [fd, line] of ${JSON.stringify(evidenceWrites)}) fs.writeSync(fd, line + '\\n');
+}
 `);
 }
 
@@ -54,12 +68,13 @@ function readCargoChildEnvironments() {
     .map((line) => JSON.parse(line));
 }
 
-function runWrapper({ rustMinStack } = {}) {
+function runWrapper({ rustMinStack, evidence = false } = {}) {
   if (existsSync(childEnvLogPath)) rmSync(childEnvLogPath);
   const env = {
     ...process.env,
     PATH: `${fixtureBin}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`,
     CARGO_TARGET_DIR: fixtureTargetDir,
+    ROUTECODEX_CARGO_TEST_EVIDENCE: evidence ? '1' : '0',
   };
   if (rustMinStack === undefined) delete env.RUST_MIN_STACK;
   else env.RUST_MIN_STACK = rustMinStack;
@@ -108,6 +123,18 @@ try {
     '1048576',
     'explicit-stack-run: an explicit RUST_MIN_STACK must win over the harness default',
   );
+
+  if (process.platform !== 'win32') {
+    const ordered = runWrapper({ evidence: true });
+    assert.equal(ordered.status, 0, `evidence-run: ${ordered.error ?? ordered.stderr}`);
+    assert.equal(ordered.cargoChildren.length, 1, 'evidence-run: exactly one Cargo child must run');
+    assert.deepEqual(
+      ordered.stdout.split('\n').filter((line) => /^(?:\s*Running |running |test )/u.test(line)),
+      evidenceWrites.map(([, line]) => line),
+      'evidence-run: both Running headers must precede their own tests and summaries in one stream',
+    );
+    assert.doesNotMatch(ordered.stderr, /Running /u, 'evidence-run: do not duplicate headers on stderr');
+  }
 } finally {
   rmSync(fixtureRoot, { recursive: true, force: true });
   rmSync(fixtureTargetDir, { recursive: true, force: true });

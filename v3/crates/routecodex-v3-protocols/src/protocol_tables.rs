@@ -9,6 +9,7 @@
 //! 本模块只承载查表语义，不承载任何协议转换实现；codec 通过本模块的查询函数
 //! 读取映射，禁止绕过表直接手写映射逻辑。
 
+use routecodex_v3_config::table_fsm;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
@@ -421,26 +422,18 @@ impl V3ProtocolTables {
         let V3TableData::Value { rows, .. } = table else {
             return Err(format!("table '{table_id}' is not a value map"));
         };
-        match direction {
-            V3TableDirection::Inbound => {
-                for row in rows {
-                    if let Some(protocol_value) = row.by_protocol.get(protocol) {
-                        if protocol_value == value && row.direction_matches(direction) {
-                            return Ok(Some(&row.hub));
-                        }
-                    }
-                }
-                Ok(None)
-            }
-            V3TableDirection::Outbound => {
-                for row in rows {
-                    if row.hub == value && row.direction_matches(direction) {
-                        return Ok(row.by_protocol.get(protocol).map(String::as_str));
-                    }
-                }
-                Ok(None)
-            }
-        }
+        Ok(match direction {
+            V3TableDirection::Inbound => table_fsm::select(rows, |row| {
+                row.direction_matches(direction)
+                    && row.by_protocol.get(protocol).is_some_and(|v| v == value)
+            })
+            .map(|row| row.hub.as_str()),
+            // Outbound resolves the declared hub row before reading its protocol column.
+            V3TableDirection::Outbound => table_fsm::ordered(rows, |row| {
+                row.hub == value && row.direction_matches(direction)
+            })
+            .and_then(|row| row.by_protocol.get(protocol).map(String::as_str)),
+        })
     }
 
     /// 字段映射查询（bidi_field_map）。
@@ -454,24 +447,16 @@ impl V3ProtocolTables {
         direction: V3TableDirection,
     ) -> Result<Option<&str>, String> {
         let entries = self.field_entries()?;
-        match direction {
-            V3TableDirection::Inbound => {
-                for entry in entries {
-                    if entry.protocol == protocol && entry.protocol_field == field {
-                        return Ok(Some(&entry.hub_field));
-                    }
-                }
-                Ok(None)
-            }
-            V3TableDirection::Outbound => {
-                for entry in entries {
-                    if entry.protocol == protocol && entry.hub_field == field {
-                        return Ok(Some(&entry.protocol_field));
-                    }
-                }
-                Ok(None)
-            }
-        }
+        Ok(match direction {
+            V3TableDirection::Inbound => table_fsm::select(entries, |entry| {
+                entry.protocol == protocol && entry.protocol_field == field
+            })
+            .map(|entry| entry.hub_field.as_str()),
+            V3TableDirection::Outbound => table_fsm::ordered(entries, |entry| {
+                entry.protocol == protocol && entry.hub_field == field
+            })
+            .map(|entry| entry.protocol_field.as_str()),
+        })
     }
 
     fn field_entries(&self) -> Result<&[V3FieldEntry], String> {
@@ -491,18 +476,16 @@ impl V3ProtocolTables {
         family: V3FieldFamily,
         relations: &'a [V3FieldFamilyRelation],
     ) -> Result<impl Iterator<Item = (&'a str, &'a str)> + 'a, String> {
-        Ok(self
-            .field_entries()?
-            .iter()
-            .filter(move |entry| {
-                entry.protocol == protocol
-                    && relations.iter().any(|relation| {
-                        relation.from == protocol
-                            && relation.relation == family
-                            && relation.to == entry.hub_field
-                    })
-            })
-            .map(|entry| (entry.hub_field.as_str(), entry.protocol_field.as_str())))
+        Ok(table_fsm::matching(self.field_entries()?, move |entry| {
+            entry.protocol == protocol
+                && table_fsm::select(relations, |relation| {
+                    relation.from == protocol
+                        && relation.relation == family
+                        && relation.to == entry.hub_field
+                })
+                .is_some()
+        })
+        .map(|entry| (entry.hub_field.as_str(), entry.protocol_field.as_str())))
     }
 
     /// 顶层字段白名单查询（field_whitelist_map）：字段是否允许向该协议透传。
@@ -521,7 +504,7 @@ impl V3ProtocolTables {
         };
         Ok(whitelists
             .get(protocol)
-            .map(|fields| fields.contains(field))
+            .map(|fields| table_fsm::member(fields, field))
             .unwrap_or(false))
     }
 

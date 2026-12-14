@@ -121,15 +121,14 @@ pub fn characterize_v3_openai_chat_hub_response_semantic_to_client_projection(
 /// non-empty identity the projection yields an empty id, which the request-side
 /// governance rejects explicitly rather than fabricating one.
 fn read_v3_openai_chat_tool_identity(item: &Map<String, Value>) -> &str {
-    for key in ["call_id", "tool_call_id", "id"] {
-        if let Some(value) = item.get(key).and_then(Value::as_str) {
-            let trimmed = value.trim();
-            if !trimmed.is_empty() {
-                return trimmed;
-            }
-        }
-    }
-    ""
+    routecodex_v3_config::table_fsm::matching_map(&["call_id", "tool_call_id", "id"], |&key| {
+        item.get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+    })
+    .next()
+    .unwrap_or("")
 }
 
 /// Project the governed canonical Responses-shaped response into the OpenAI

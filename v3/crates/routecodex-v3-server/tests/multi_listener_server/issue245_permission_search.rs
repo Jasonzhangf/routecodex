@@ -220,8 +220,7 @@ async fn issue245_witness(stream: bool) {
         .build()
         .unwrap();
 
-    // A's permission error must reselect B inside the search target. Repeated
-    // independent failures later cool only A.
+    // The first confirmed permission error cools A and reselects B inside search.
     let mut request = search_request("ISSUE245_PERMISSION_DENIED_TURN1", stream);
     assert_eq!(route_pool(&client, &base, &request).await, "search");
     let first = successful_response(&client, &base, &request).await;
@@ -274,21 +273,9 @@ async fn issue245_witness(stream: bool) {
         && message["tool_call_id"] == "call_issue245_continuation"
         && message["content"] == result));
 
-    for _ in 0..4 {
-        let extra = successful_response(
-            &client,
-            &base,
-            &search_request("ISSUE245_PERMISSION_DENIED_TURN1", stream),
-        )
-        .await;
-        assert!(extra["output"].as_array().is_some());
-        capture(&mut receiver, PROVIDER_A).await;
-        capture(&mut receiver, PROVIDER_B).await;
-    }
-
     let pool = cooldown_pool(&client, &base).await;
-    let entry = find_entry(&pool, PROVIDER_A)
-        .expect("five consecutive confirmed permission failures must cool A");
+    let entry =
+        find_entry(&pool, PROVIDER_A).expect("the first confirmed permission failure must cool A");
     assert_eq!(entry["state"], "blocked");
     assert_eq!(entry["kind"], "probe");
     assert_eq!(entry["interface_id"], "default");

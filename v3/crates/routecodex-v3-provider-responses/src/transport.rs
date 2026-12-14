@@ -21,7 +21,7 @@ use crate::{
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::{stream, SinkExt, Stream, StreamExt};
-use routecodex_v3_config::V3ResponsesTransportKind;
+use routecodex_v3_config::{table_fsm, V3ResponsesTransportKind};
 use routecodex_v3_sse::{
     build_sse_transport_in_02_from_fields, build_sse_transport_in_03_from_sse_transport_in_02,
     build_sse_transport_out_04_from_sse_transport_in_03, SseField,
@@ -130,12 +130,9 @@ pub fn build_v3_anthropic_provider_request_header(
 
 pub fn is_v3_anthropic_provider_request_header_name(name: impl AsRef<str>) -> bool {
     let name = normalize_provider_header_name(name.as_ref().to_string());
-    ANTHROPIC_PROVIDER_HEADER_NAMES
-        .iter()
-        .any(|allowed| *allowed == name)
+    table_fsm::select(ANTHROPIC_PROVIDER_HEADER_NAMES, |allowed| *allowed == name).is_some()
 }
 
-#[derive(Debug)]
 pub struct V3Transport13ResponsesRequest {
     _sealed: (),
     pub(crate) kind: V3Transport13ResponsesRequestKind,
@@ -148,6 +145,13 @@ pub struct V3Transport13ResponsesRequest {
 }
 
 pub type V3Transport13ResponsesHttpRequest = V3Transport13ResponsesRequest;
+
+impl std::fmt::Debug for V3Transport13ResponsesRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("V3Transport13ResponsesRequest")
+            .finish_non_exhaustive()
+    }
+}
 
 impl V3Transport13ResponsesRequest {
     /// Resolve dispatch credentials without exposing their bearer to Runtime.
@@ -301,9 +305,10 @@ impl V3Transport13ResponsesRequest {
         } = &mut self.kind
         {
             for (name, value) in headers {
-                if V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES
-                    .iter()
-                    .any(|allowed| allowed.eq_ignore_ascii_case(name))
+                if table_fsm::select(V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES, |allowed| {
+                    allowed.eq_ignore_ascii_case(name)
+                })
+                .is_some()
                     && !provider_headers
                         .iter()
                         .any(|header| header.name().eq_ignore_ascii_case(name))

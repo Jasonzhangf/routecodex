@@ -252,6 +252,7 @@ fn build_v3_provider_12_responses_wire_payload_for_endpoint(
         current_request_body,
         endpoint,
         None,
+        RequestCipherOwner::Provider12,
     )
 }
 
@@ -278,7 +279,38 @@ pub fn build_v3_provider_12_responses_wire_payload_with_registry_for_endpoint(
     registry: NamespaceToolIdentityRegistry,
     endpoint: V3ResponsesRequestEndpoint,
 ) -> Result<V3Provider12ResponsesWirePayload, V3ProviderError> {
-    build_responses_wire_payload_with_registry(request_id, target, body, endpoint, Some(registry))
+    build_responses_wire_payload_with_registry(
+        request_id,
+        target,
+        body,
+        endpoint,
+        Some(registry),
+        RequestCipherOwner::Provider12,
+    )
+}
+
+enum RequestCipherOwner {
+    Provider12,
+    DirectTransport,
+}
+
+/// Intermediate Direct projection only. Transport13 applies the selected
+/// route's cipher permission before the request can be dispatched.
+pub fn project_v3_direct_responses_wire_before_transport(
+    request_id: impl Into<String>,
+    target: V3ResponsesProviderTarget,
+    body: Value,
+    registry: NamespaceToolIdentityRegistry,
+    endpoint: V3ResponsesRequestEndpoint,
+) -> Result<V3Provider12ResponsesWirePayload, V3ProviderError> {
+    build_responses_wire_payload_with_registry(
+        request_id,
+        target,
+        body,
+        endpoint,
+        Some(registry),
+        RequestCipherOwner::DirectTransport,
+    )
 }
 
 fn build_responses_wire_payload_with_registry(
@@ -287,6 +319,7 @@ fn build_responses_wire_payload_with_registry(
     current_request_body: Value,
     endpoint: V3ResponsesRequestEndpoint,
     standard_registry: Option<NamespaceToolIdentityRegistry>,
+    cipher_owner: RequestCipherOwner,
 ) -> Result<V3Provider12ResponsesWirePayload, V3ProviderError> {
     let request_id = request_id.into();
     let stream_intent = match current_request_body
@@ -352,19 +385,15 @@ fn build_responses_wire_payload_with_registry(
     };
     normalize_cc_sol_empty_tool_search_results(&mut body, &target);
     normalize_deepseek_thinking_tool_choice(&mut body, &target);
-    // 请求侧 reasoning wire 兜底（非 gpt 目标，每次请求必经）：
-    // 1. 历史密文剥离（encrypted_content）对所有非 gpt 目标统一执行——gpt 官方系
-    //    接受密文，保留透传；响应侧主防线（`apply_v3_response_cipher_policy`，
-    //    唯一 hook）保证客户端正常情况拿不到密文，此兜底只处理历史残留密文跨
-    //    provider 回传的窗口。
-    // 2. DeepSeek/opencode 目标额外把 reasoning 重写为统一
-    //    `content:[{type:"reasoning_text",text}]` 形态（否则上游 400
-    //    `reasoning_text must be passed back`）；该重写只在已证明需要的协议契约上
-    //    执行，避免未经证实的其他非 gpt responses provider 被改写 reasoning 形态。
+    // Standalone and Relay callers retain the Provider12 model contract.
+    // Direct runs its selected permission in Transport13 after shape conversion.
     if !is_v3_gpt_family_model(&target.canonical_model_id) {
+        if matches!(cipher_owner, RequestCipherOwner::Provider12) {
+            apply_v3_request_cipher_policy(&mut body, false);
+        }
         let deepseek_compat = target.canonical_model_id == "deepseek-v4-flash"
             || target.wire_model == "deepseek-v4-flash";
-        strip_v3_request_encrypted_reasoning(&mut body, deepseek_compat);
+        normalize_v3_request_reasoning_text(&mut body, deepseek_compat);
         // junction 合成 reasoning 只属于已证实的 opencode-go/Console Go 网关：
         // compatibility profile（responses:deepseek-console-go）锁网关契约
         // （请求侧 custom->function 工具映射 + 响应侧回射也按同一 profile
@@ -402,44 +431,31 @@ fn build_responses_wire_payload_with_registry(
     })
 }
 
-/// 唯一密文剥离 hook（响应侧，direct 与 relay 共用，仅用于 Responses wire）：
-/// `retain_response_cipher=true`（仅 gpt 模型且路由只有单一 provider 候选时，
-/// 由调用方 VR 路由决策用 `is_v3_retain_response_cipher` 算好传入）原样保留
-/// `encrypted_content`（Codex 客户端需要官方密文重建 reasoning 历史）；
+/// Direct 和 Relay 共用的响应密文清理算子。
 /// `preserve_anthropic_signature=true` 仅由 typed Anthropic provider source
 /// 派生，保留 Anthropic thinking/redacted thinking signature。其余场景递归删除
 /// 非工具业务子树中的 `encrypted_content` 字段和 Responses `content` 数组中的
 /// `type=encrypted_content` 协议 part，保证跨 provider 密文不进入客户端。
 /// 工具调用与工具结果可能携带结构化参数或业务字段，必须完整保留。响应侧是密文
 /// 治理的唯一入口；本 hook 只消费判定结果。
-pub fn apply_v3_response_cipher_policy(
-    payload: &mut Value,
-    retain_response_cipher: bool,
-    preserve_anthropic_signature: bool,
-) {
-    if !retain_response_cipher {
-        if preserve_anthropic_signature {
-            // Anthropic source 只保留 reasoning 上的合法签名；普通对象与独立
-            // `type=encrypted_content` 协议块仍不得进入 Responses 客户端。
-            strip_v3_response_anthropic_signature_excluding_protocol_cipher(payload);
-        } else {
-            strip_v3_response_encrypted_fields_recursive(payload, true);
-        }
+pub fn apply_v3_response_cipher_policy(payload: &mut Value, preserve_anthropic_signature: bool) {
+    if preserve_anthropic_signature {
+        strip_v3_response_anthropic_signature_excluding_protocol_cipher(payload);
+    } else {
+        strip_v3_response_encrypted_fields_recursive(payload, true);
     }
 }
 
 /// Chat wire（OpenAiChat/Gemini）的 reasoning 业务形状保留：只有 Codex 本地密文
 /// 形状（`rsn_` / `gAAAA` 前缀）会删除，其他 `encrypted_content` 是 provider 业务
 /// 数据，必须原样进入客户端（b878f6c 黑盒契约）。
-pub fn apply_v3_chat_reasoning_cipher_policy(payload: &mut Value, retain_response_cipher: bool) {
-    if !retain_response_cipher {
-        strip_v3_response_encrypted_fields_recursive(payload, false);
-    }
+pub fn apply_v3_chat_reasoning_cipher_policy(payload: &mut Value) {
+    strip_v3_response_encrypted_fields_recursive(payload, false);
 }
 
 /// 请求侧密文防御（direct 与 relay 共用，仅用于 Responses wire）：
 /// `retain_request_cipher=true`（仅 gpt 模型且路由只有单一 provider 候选时，
-/// 由调用方 VR 路由决策用 `is_v3_retain_response_cipher` 算好传入）保留
+/// Direct 调用方用 `is_v3_retain_request_cipher` 算好传入）保留
 /// `reasoning.encrypted_content`；非单 provider 路由（含 gpt 模型）与非 gpt
 /// 模型均剥离无法跨 provider 解密的 `reasoning.encrypted_content`。不对 Responses
 /// reasoning 注入合成 `text`。`agent_message` 的 opaque content 属于业务历史，
@@ -465,7 +481,48 @@ pub fn apply_v3_request_cipher_policy(body: &mut Value, retain_request_cipher: b
 /// 形状判定，删除所有非工具 `encrypted_content`；`strip_all=false`（Chat wire）
 /// 只删除 Codex 本地密文前缀。工具调用与工具结果属于业务数据，必须原样保留。
 fn strip_v3_response_encrypted_fields_recursive(value: &mut Value, strip_all: bool) {
-    strip_v3_response_encrypted_fields(value, strip_all, false);
+    use CipherLocation::{Envelope, Root};
+    // @table:decisions object=ResponseCipherLocation module=response-projection
+    #[rustfmt::skip]
+    const ROOTS: &[(Option<&str>, i32, CipherLocation)] = &[
+        (Some("response.created"), 0, Envelope),
+        (Some("response.queued"), 0, Envelope),
+        (Some("response.in_progress"), 0, Envelope),
+        (Some("response.completed"), 0, Envelope),
+        (Some("response.done"), 0, Envelope),
+        (Some("response.incomplete"), 0, Envelope),
+        (Some("response.failed"), 0, Envelope),
+        (None, 1, Root),
+    ];
+    let kind = value.get("type").and_then(Value::as_str);
+    let location = routecodex_v3_config::table_fsm::precedence(ROOTS, |(event, rank, _)| {
+        event
+            .is_none_or(|event| strip_all && kind == Some(event))
+            .then_some(*rank)
+    })
+    .expect("response envelope declarations must be unique")
+    .expect("cipher projection requires a root for each protocol")
+    .2;
+    strip_v3_response_encrypted_fields(value, strip_all, location);
+}
+
+#[test]
+fn response_cipher_output_uses_only_the_protocol_envelope() {
+    let reasoning = json!({"type":"reasoning","id":"r","encrypted_content":"private"});
+    let tool = json!({"type":"function_call_output","output":{"response":{"output":[reasoning]}}});
+    for event in ["response.completed", "response.done", "response.incomplete"] {
+        let mut payload = json!({
+            "type":event,
+            "response":{"output":[reasoning,tool]},
+            "metadata":{"response":{"output":[reasoning]}}
+        });
+        apply_v3_response_cipher_policy(&mut payload, false);
+        assert_eq!(payload["response"]["output"], json!([tool]));
+        assert_eq!(payload["metadata"]["response"]["output"][0]["id"], "r");
+    }
+    let mut ordinary = json!({"type":"custom","response":{"output":[reasoning]}});
+    apply_v3_response_cipher_policy(&mut ordinary, false);
+    assert_eq!(ordinary["response"]["output"][0]["id"], "r");
 }
 
 /// 对 typed Anthropic source 只保留 `type=reasoning` 上的非空字符串签名载体；
@@ -506,13 +563,83 @@ fn strip_v3_response_anthropic_signature_excluding_protocol_cipher(value: &mut V
     }
 }
 
-fn strip_v3_response_encrypted_fields(value: &mut Value, strip_all: bool, in_content_array: bool) {
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum CipherLocation {
+    Envelope,
+    Root,
+    Output,
+    Content,
+    Other,
+}
+
+fn has_reasoning_material(item: &Value) -> bool {
+    item.as_object().is_some_and(|map| {
+        map.iter().any(|(key, value)| match key.as_str() {
+            "type" | "id" | "status" | "output_index" => false,
+            "summary" | "content" => match value {
+                Value::Null => false,
+                Value::String(s) => !s.trim().is_empty(),
+                Value::Array(parts) => parts.iter().any(|part| {
+                    !matches!(
+                        part.get("type").and_then(Value::as_str),
+                        Some("summary_text" | "reasoning_text")
+                    ) || !part
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.trim().is_empty())
+                        || part.as_object().is_some_and(|obj| obj.len() > 2)
+                }),
+                _ => true,
+            },
+            _ => true,
+        })
+    })
+}
+
+fn keep_response_output(item: &Value, removed: bool) -> bool {
+    use routecodex_v3_config::table_fsm::{decide, Mode};
+    #[derive(Clone, Copy)]
+    enum Action {
+        Keep,
+        Drop,
+    }
+    use Action::*;
+    // @table:decisions object=ResponseCipherOutput module=response-projection
+    #[rustfmt::skip]
+    const RULES: &[(bool, (Option<bool>, Option<bool>), Action)] = &[
+        (false, (None, None), Keep),
+        (true, (Some(false), None), Keep),
+        (true, (Some(true), Some(true)), Keep),
+        (true, (Some(true), Some(false)), Drop),
+    ];
+    let reasoning = item.get("type").and_then(Value::as_str) == Some("reasoning");
+    let has_material = std::cell::LazyCell::new(|| has_reasoning_material(item));
+    let plan = decide(
+        RULES,
+        Mode::Unique,
+        |(kind, (cipher, material), _)| {
+            *kind == reasoning
+                && cipher.is_none_or(|c| c == removed)
+                && material.is_none_or(|m| m == *has_material)
+        },
+        |row| Ok(row.2),
+    )
+    .expect("response cipher output rules partition all cases");
+    matches!(plan[0], Keep)
+}
+
+// Report only a direct field removal or a protocol part in this item's own content.
+fn strip_v3_response_encrypted_fields(
+    value: &mut Value,
+    strip_all: bool,
+    location: CipherLocation,
+) -> bool {
     match value {
         Value::Object(map) => {
             if map.get("type").and_then(Value::as_str).is_some_and(|kind| {
                 is_v3_responses_tool_business_item(kind) || (strip_all && kind == "compaction")
             }) {
-                return;
+                return false;
             }
             let remove = match map.get("encrypted_content") {
                 None => false,
@@ -524,22 +651,36 @@ fn strip_v3_response_encrypted_fields(value: &mut Value, strip_all: bool, in_con
             if remove {
                 map.remove("encrypted_content");
             }
+            let mut removed = remove;
             for (key, child) in map.iter_mut() {
-                let child_is_content_array = key == "content" && matches!(child, Value::Array(_));
-                strip_v3_response_encrypted_fields(child, strip_all, child_is_content_array);
+                let child_location = match key.as_str() {
+                    "response" if location == CipherLocation::Envelope => CipherLocation::Root,
+                    "content" if child.is_array() => CipherLocation::Content,
+                    "output" if location == CipherLocation::Root && strip_all => {
+                        CipherLocation::Output
+                    }
+                    _ => CipherLocation::Other,
+                };
+                let changed = strip_v3_response_encrypted_fields(child, strip_all, child_location);
+                removed |= child_location == CipherLocation::Content && changed;
             }
+            removed
         }
         Value::Array(items) => {
-            if strip_all && in_content_array {
+            let before = items.len();
+            if strip_all && location == CipherLocation::Content {
                 items.retain(|item| {
                     item.get("type").and_then(Value::as_str) != Some("encrypted_content")
                 });
             }
-            for item in items {
-                strip_v3_response_encrypted_fields(item, strip_all, false);
-            }
+            items.retain_mut(|item| {
+                let removed =
+                    strip_v3_response_encrypted_fields(item, strip_all, CipherLocation::Other);
+                location != CipherLocation::Output || keep_response_output(item, removed)
+            });
+            before != items.len()
         }
-        _ => {}
+        _ => false,
     }
 }
 
@@ -630,15 +771,13 @@ fn ensure_v3_official_deepseek_reasoning_text(
     }
 }
 
-/// 请求侧 reasoning wire 兜底（非 gpt 目标，每次请求必经）。
-///
-/// 密文剥离对所有非 gpt 目标统一执行；DeepSeek/opencode 目标（deepseek_compat）
+/// 非 GPT 目标的 reasoning 明文形状。DeepSeek/opencode 目标（deepseek_compat）
 /// 额外做统一重写：opencode/DeepSeek 网关把 Responses reasoning 转 Chat 时只认
 /// `content:[{type:"reasoning_text",text}]`（对应官方 `reasoning_content` 回传
 /// 规则），`summary`、顶层 `text`、`encrypted_content` 形态都会让上游 400
 /// （`reasoning_text must be passed back`）。重写确定性执行，同一请求反复构建
 /// wire 输出字节不变，保证上游缓存前缀稳定。
-fn strip_v3_request_encrypted_reasoning(body: &mut Value, deepseek_compat: bool) {
+fn normalize_v3_request_reasoning_text(body: &mut Value, deepseek_compat: bool) {
     let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
         return;
     };
@@ -649,7 +788,6 @@ fn strip_v3_request_encrypted_reasoning(body: &mut Value, deepseek_compat: bool)
         if obj.get("type").and_then(Value::as_str) != Some("reasoning") {
             continue;
         }
-        obj.remove("encrypted_content");
         if deepseek_compat {
             let plain = join_v3_reasoning_plain_text(obj);
             let text = if plain.is_empty() {
@@ -665,7 +803,7 @@ fn strip_v3_request_encrypted_reasoning(body: &mut Value, deepseek_compat: bool)
             obj.remove("text");
             obj.remove("reasoning_content");
         } else {
-            // 既有窄清理：只剥密文；无任何明文（summary/content/text/
+            // 无任何明文（summary/content/text/
             // reasoning_content 均缺失/空/null）时补 `[thinking redacted]`
             // 占位，保持该条 assistant reasoning 表示存在。
             let has_plain_content = ["summary", "content", "text", "reasoning_content"]

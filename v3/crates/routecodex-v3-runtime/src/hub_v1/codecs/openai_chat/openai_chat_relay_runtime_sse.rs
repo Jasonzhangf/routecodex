@@ -3,7 +3,6 @@ fn project_sse_event_payload(
     session_id: Option<&str>,
     payload: Value,
     compatibility_profile: Option<&str>,
-    retain_response_cipher: bool,
     expected_model_id: &str,
     response_control: &V3RuntimeStreamObservation,
 ) -> Result<Value, V3OpenAiChatRelayRuntimeError> {
@@ -17,7 +16,6 @@ fn project_sse_event_payload(
         V3HubTransportIntent::Sse,
         &mut trace,
         compatibility_profile,
-        retain_response_cipher,
         false,
         expected_model_id,
         false,
@@ -40,7 +38,6 @@ struct AnthropicChatSseUnfoldState {
     done_seen: bool,
     finished: bool,
     compatibility_profile: Option<String>,
-    retain_response_cipher: bool,
     provider_outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
 }
 
@@ -51,7 +48,6 @@ fn project_anthropic_sse_as_openai_chat_stream(
     session_id: String,
     stream: routecodex_v3_provider_responses::V3ProviderSseStream,
     compatibility_profile: Option<String>,
-    retain_response_cipher: bool,
     _tool_thinking_enabled: bool,
     _stream_observation: V3RuntimeStreamObservation,
     provider_outcome: super::relay_runtime_shared::V3RelaySseProviderOutcome,
@@ -67,7 +63,6 @@ fn project_anthropic_sse_as_openai_chat_stream(
         done_seen: false,
         finished: false,
         compatibility_profile,
-        retain_response_cipher,
         provider_outcome,
     };
     Box::pin(futures_util::stream::unfold(state, move |mut s| {
@@ -170,7 +165,6 @@ fn project_anthropic_sse_as_openai_chat_stream(
                                         Some(session_id.as_str()),
                                         payload,
                                         s.compatibility_profile.as_deref(),
-                                        s.retain_response_cipher,
                                         s.provider_outcome.model_id.as_str(),
                                         &s.provider_outcome.response_control,
                                     )
@@ -210,7 +204,6 @@ fn project_gemini_sse_as_openai_chat_stream(
     session_id: String,
     stream: routecodex_v3_provider_responses::V3ProviderSseStream,
     compatibility_profile: Option<String>,
-    retain_response_cipher: bool,
     tool_thinking_enabled: bool,
     _stream_observation: V3RuntimeStreamObservation,
     _client_include_usage: bool,
@@ -243,7 +236,6 @@ fn project_gemini_sse_as_openai_chat_stream(
                 V3HubTransportIntent::Sse,
                 &mut Vec::new(),
                 compatibility_profile.as_deref(),
-                retain_response_cipher,
                 tool_thinking_enabled,
                 &provider_outcome.model_id,
                 true,

@@ -1,5 +1,24 @@
 use routecodex_v3_error::V3ProviderFailureSessionScope;
-use routecodex_v3_provider_responses::V3ProviderHealthStore;
+use routecodex_v3_provider_responses::{
+    V3ProviderBusinessRecoveryAcquisition::Acquired, V3ProviderHealthProbePermit,
+    V3ProviderHealthStore,
+};
+
+fn acquire_trial(store: &V3ProviderHealthStore, now: u64) -> V3ProviderHealthProbePermit {
+    let Acquired(permit) = store
+        .acquire_provider_business_recovery_trial_for_interface(
+            "provider-a",
+            "default",
+            Some("key-a"),
+            Some("model-a"),
+            now,
+        )
+        .unwrap()
+    else {
+        panic!("the expired hour requires an owned business trial");
+    };
+    permit
+}
 
 fn scope(session_id: &str) -> V3ProviderFailureSessionScope {
     V3ProviderFailureSessionScope::new("server-a", "group-a", session_id).unwrap()
@@ -119,9 +138,13 @@ fn cooldown_expiry_only_makes_probe_due_and_success_probe_restores() {
         .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
         .unwrap()
         .unwrap();
-    store
-        .complete_provider_cooldown_probe_success_with_permit(&permit, 3_600_010)
-        .unwrap();
+    assert!(!store
+        .complete_provider_cooldown_probe_success_if_current_with_permit(&permit, 3_600_010)
+        .unwrap());
+    let trial = acquire_trial(&store, 3_600_010);
+    assert!(store
+        .complete_provider_business_recovery_success_with_permit(&trial, 3_600_010)
+        .unwrap());
     assert!(
         store
             .availability_for_session(
@@ -149,12 +172,7 @@ fn due_and_inflight_probes_stay_in_pool_until_exact_success() {
     let mut permit = None;
     for in_flight in [false, true] {
         if in_flight {
-            permit = Some(
-                store
-                    .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-                    .unwrap()
-                    .unwrap(),
-            );
+            permit = Some(acquire_trial(&store, due));
         }
         for now in [due, due + 60_000] {
             let entries = store.cooldown_entries(now);
@@ -195,9 +213,9 @@ fn due_and_inflight_probes_stay_in_pool_until_exact_success() {
             }
         }
     }
-    store
-        .complete_provider_cooldown_probe_success_with_permit(&permit.unwrap(), 3_600_010)
-        .unwrap();
+    assert!(store
+        .complete_provider_business_recovery_success_with_permit(&permit.unwrap(), 3_600_010)
+        .unwrap());
     assert!(store
         .cooldown_entries(3_600_011)
         .iter()
@@ -233,16 +251,13 @@ fn failed_probe_keeps_blocked_and_stretches_next_deadline() {
             )
             .available
     );
-    assert!(store
-        .provider_cooldown_probe_keys_due(first_due + 10_000 - 1)
-        .unwrap()
-        .is_empty());
     assert_eq!(
         store
-            .provider_cooldown_probe_keys_due(first_due + 10_000)
+            .provider_cooldown_probe_keys_due(first_due)
             .unwrap()
             .len(),
-        1
+        1,
+        "manual diagnostic failure cannot defer automatic business recovery"
     );
     let blocked = store
         .cooldown_entries(3_600_009)
@@ -256,6 +271,22 @@ fn failed_probe_keeps_blocked_and_stretches_next_deadline() {
         .find(|entry| entry.provider_id == "provider-a")
         .expect("provider-a cooldown entry");
     assert_eq!(waiting.until_ms, None);
+    let first_trial = 3_600_020;
+    let trial = acquire_trial(&store, first_trial);
+    store
+        .complete_provider_cooldown_probe_failure_with_permit(&trial, first_trial)
+        .unwrap();
+    assert!(store
+        .provider_cooldown_probe_keys_due(first_trial + 10_000 - 1)
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store
+            .provider_cooldown_probe_keys_due(first_trial + 10_000)
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 #[test]

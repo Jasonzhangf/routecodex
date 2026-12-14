@@ -1,3 +1,4 @@
+use crate::entry_protocol_validation::endpoint_patterns;
 use crate::{
     V3EntryProtocolBindingAuthoringConfig, V3EntryProtocolExecutionMode, V3HubFixedNode,
     V3HubHookAuthoringConfig, V3HubHookPhase, V3HubHookRequirement, V3HubResourceAuthoringConfig,
@@ -9,20 +10,12 @@ use std::collections::BTreeMap;
 pub(crate) fn default_hub_v1_authoring() -> V3HubV1AuthoringConfig {
     V3HubV1AuthoringConfig {
         skeleton: "hub_v1".to_string(),
-        entry_protocols: vec![
-            "responses".to_string(),
-            "anthropic".to_string(),
-            "gemini".to_string(),
-            "openai_chat".to_string(),
-        ],
+        entry_protocols: crate::validate::HUB_V1_ENTRY_PROTOCOLS.map(str::to_owned).into(),
         hook_set_id: "hub_v1.default".to_string(),
         entry_protocol_bindings: vec![
             V3EntryProtocolBindingAuthoringConfig {
                 entry_protocol: "responses".to_string(),
-                endpoint_patterns: vec![
-                    "/v1/responses".to_string(),
-                    "/v1/responses/compact".to_string(),
-                ],
+                endpoint_patterns: endpoint_patterns("responses"),
                 execution_mode: V3EntryProtocolExecutionMode::Direct,
                 protocol_profile_owner: "v3.entry_protocol_registry_contract".to_string(),
                 implemented: true,
@@ -42,7 +35,7 @@ pub(crate) fn default_hub_v1_authoring() -> V3HubV1AuthoringConfig {
             },
             V3EntryProtocolBindingAuthoringConfig {
                 entry_protocol: "anthropic".to_string(),
-                endpoint_patterns: vec!["/v1/messages".to_string()],
+                endpoint_patterns: endpoint_patterns("anthropic"),
                 execution_mode: V3EntryProtocolExecutionMode::Direct,
                 protocol_profile_owner: "v3.entry_protocol_registry_contract".to_string(),
                 implemented: true,
@@ -60,7 +53,7 @@ pub(crate) fn default_hub_v1_authoring() -> V3HubV1AuthoringConfig {
             },
             V3EntryProtocolBindingAuthoringConfig {
                 entry_protocol: "openai_chat".to_string(),
-                endpoint_patterns: vec!["/v1/chat/completions".to_string()],
+                endpoint_patterns: endpoint_patterns("openai_chat"),
                 execution_mode: V3EntryProtocolExecutionMode::Direct,
                 protocol_profile_owner: "v3.entry_protocol_registry_contract".to_string(),
                 implemented: true,
@@ -78,7 +71,7 @@ pub(crate) fn default_hub_v1_authoring() -> V3HubV1AuthoringConfig {
             },
             V3EntryProtocolBindingAuthoringConfig {
                 entry_protocol: "gemini".to_string(),
-                endpoint_patterns: vec!["/v1beta/models/:model/generateContent".to_string()],
+                endpoint_patterns: endpoint_patterns("gemini"),
                 execution_mode: V3EntryProtocolExecutionMode::Direct,
                 protocol_profile_owner: "v3.gemini_relay_runtime_integration".to_string(),
                 implemented: true,

@@ -1,4 +1,6 @@
+mod error_table;
 pub mod identity_policy;
+pub mod policy_table;
 pub use identity_policy::*;
 
 use routecodex_v3_debug::V3Debug01NodeEventRegistered;
@@ -84,202 +86,196 @@ impl std::fmt::Display for V3AttemptStoreError {
 
 impl V3InternalErrorCode {
     pub const fn registry_entry(self) -> V3InternalErrorRegistryEntry {
-        match self {
-            V3InternalErrorCode::V3Server03HttpRequestRaw => V3InternalErrorRegistryEntry {
+        // @table:decisions object=InternalErrorRegistry module=error
+        #[rustfmt::skip]
+        const ROWS: &[(usize, V3InternalErrorRegistryEntry)] = &[
+            (V3InternalErrorCode::V3Server03HttpRequestRaw as usize, V3InternalErrorRegistryEntry {
                 code: "500-100",
                 lane: V3InternalErrorLane::Request,
                 node_id: "V3Server03HttpRequestRaw",
                 owner_feature_id: "v3.config_server_full_function",
                 module_block: "500-10x",
                 title: "server request adapter internal failure",
-            },
-            V3InternalErrorCode::V3Req04StandardizedResponses => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3Req04StandardizedResponses as usize, V3InternalErrorRegistryEntry {
                 code: "500-110",
                 lane: V3InternalErrorLane::Request,
                 node_id: "V3Req04StandardizedResponses",
                 owner_feature_id: "v3.responses_direct_mvp_architecture",
                 module_block: "500-11x",
                 title: "responses request standardization internal failure",
-            },
-            V3InternalErrorCode::V3Req04StandardizedChat => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3Req04StandardizedChat as usize, V3InternalErrorRegistryEntry {
                 code: "500-111",
                 lane: V3InternalErrorLane::Request,
                 node_id: "V3Req04StandardizedChat",
                 owner_feature_id: "v3.responses_direct_mvp_architecture",
                 module_block: "500-11x",
                 title: "chat request standardization internal failure",
-            },
-            V3InternalErrorCode::V3Router05RequestClassified => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3Router05RequestClassified as usize, V3InternalErrorRegistryEntry {
                 code: "500-120",
                 lane: V3InternalErrorLane::Request,
                 node_id: "V3Router05RequestClassified",
                 owner_feature_id: "v3.responses_direct_mvp_architecture",
                 module_block: "500-12x",
                 title: "router request classification internal failure",
-            },
-            V3InternalErrorCode::V3Router06RoutePoolResolved => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3Router06RoutePoolResolved as usize, V3InternalErrorRegistryEntry {
                 code: "500-130",
                 lane: V3InternalErrorLane::Request,
                 node_id: "V3Router06RoutePoolResolved",
                 owner_feature_id: "v3.responses_direct_mvp_architecture",
                 module_block: "500-13x",
                 title: "route pool resolution internal failure",
-            },
-            V3InternalErrorCode::V3Router07OpaqueTargetHitOnce => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3Router07OpaqueTargetHitOnce as usize, V3InternalErrorRegistryEntry {
                 code: "500-131",
                 lane: V3InternalErrorLane::Request,
                 node_id: "V3Router07OpaqueTargetHitOnce",
                 owner_feature_id: "v3.responses_direct_mvp_architecture",
                 module_block: "500-13x",
                 title: "opaque target hit internal failure",
-            },
-            V3InternalErrorCode::V3Target08KindClassified => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3Target08KindClassified as usize, V3InternalErrorRegistryEntry {
                 code: "500-140",
                 lane: V3InternalErrorLane::Request,
                 node_id: "V3Target08KindClassified",
                 owner_feature_id: "v3.responses_direct_mvp_architecture",
                 module_block: "500-14x",
                 title: "target kind classification internal failure",
-            },
-            V3InternalErrorCode::V3Target09CandidateSetExpanded => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3Target09CandidateSetExpanded as usize, V3InternalErrorRegistryEntry {
                 code: "500-141",
                 lane: V3InternalErrorLane::Request,
                 node_id: "V3Target09CandidateSetExpanded",
                 owner_feature_id: "v3.responses_direct_mvp_architecture",
                 module_block: "500-14x",
                 title: "target candidate expansion internal failure",
-            },
-            V3InternalErrorCode::V3Target10ConcreteProviderSelected => {
-                V3InternalErrorRegistryEntry {
-                    code: "500-142",
-                    lane: V3InternalErrorLane::Request,
-                    node_id: "V3Target10ConcreteProviderSelected",
-                    owner_feature_id: "v3.responses_direct_mvp_architecture",
-                    module_block: "500-14x",
-                    title: "concrete provider selection internal failure",
-                }
-            }
-            V3InternalErrorCode::V3ResponsesDirect11Policy => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3Target10ConcreteProviderSelected as usize, V3InternalErrorRegistryEntry {
+                code: "500-142",
+                lane: V3InternalErrorLane::Request,
+                node_id: "V3Target10ConcreteProviderSelected",
+                owner_feature_id: "v3.responses_direct_mvp_architecture",
+                module_block: "500-14x",
+                title: "concrete provider selection internal failure",
+            }),
+            (V3InternalErrorCode::V3ResponsesDirect11Policy as usize, V3InternalErrorRegistryEntry {
                 code: "500-149",
                 lane: V3InternalErrorLane::Request,
                 node_id: "V3ResponsesDirect11Policy",
                 owner_feature_id: "v3.responses_direct_mvp_architecture",
                 module_block: "500-14x",
                 title: "direct policy internal failure",
-            },
-            V3InternalErrorCode::V3Provider12ResponsesWirePayload => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3Provider12ResponsesWirePayload as usize, V3InternalErrorRegistryEntry {
                 code: "500-150",
                 lane: V3InternalErrorLane::Request,
                 node_id: "V3Provider12ResponsesWirePayload",
                 owner_feature_id: "v3.debug_error_foundation",
                 module_block: "500-15x",
                 title: "provider wire payload internal failure",
-            },
-            V3InternalErrorCode::V3Transport13ResponsesHttpRequest => {
-                V3InternalErrorRegistryEntry {
-                    code: "500-160",
-                    lane: V3InternalErrorLane::Request,
-                    node_id: "V3Transport13ResponsesHttpRequest",
-                    owner_feature_id: "v3.debug_error_foundation",
-                    module_block: "500-16x",
-                    title: "provider transport request internal failure",
-                }
-            }
-            V3InternalErrorCode::V3ProviderResp14Raw => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3Transport13ResponsesHttpRequest as usize, V3InternalErrorRegistryEntry {
+                code: "500-160",
+                lane: V3InternalErrorLane::Request,
+                node_id: "V3Transport13ResponsesHttpRequest",
+                owner_feature_id: "v3.debug_error_foundation",
+                module_block: "500-16x",
+                title: "provider transport request internal failure",
+            }),
+            (V3InternalErrorCode::V3ProviderResp14Raw as usize, V3InternalErrorRegistryEntry {
                 code: "500-200",
                 lane: V3InternalErrorLane::Response,
                 node_id: "V3ProviderResp14Raw",
                 owner_feature_id: "v3.debug_error_foundation",
                 module_block: "500-20x",
                 title: "provider raw response internal failure",
-            },
-            V3InternalErrorCode::V3DirectResp14ProviderProjectionPrepared => {
-                V3InternalErrorRegistryEntry {
-                    code: "500-210",
-                    lane: V3InternalErrorLane::Response,
-                    node_id: "V3DirectResp14ProviderProjectionPrepared",
-                    owner_feature_id: "v3.responses_direct_mvp_architecture",
-                    module_block: "500-21x",
-                    title: "direct provider projection internal failure",
-                }
-            }
-            V3InternalErrorCode::V3DirectResp14UnharvestableToolMarkup => {
-                V3InternalErrorRegistryEntry {
-                    code: "500-211",
-                    lane: V3InternalErrorLane::Response,
-                    node_id: "V3DirectResp14ProviderProjectionPrepared",
-                    owner_feature_id: "v3.debug_error_foundation",
-                    module_block: "500-21x",
-                    title: "direct unharvestable tool markup internal failure",
-                }
-            }
-            V3InternalErrorCode::V3HubRelayResp03UnharvestableToolMarkup => {
-                V3InternalErrorRegistryEntry {
-                    code: "500-231",
-                    lane: V3InternalErrorLane::Response,
-                    node_id: "V3HubRespChatProcess03Governed",
-                    owner_feature_id: "v3.anthropic_control_text_resp03",
-                    module_block: "500-23x",
-                    title: "relay unharvestable tool markup internal failure",
-                }
-            }
-            V3InternalErrorCode::V3HubRelayResp03Processing => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3DirectResp14ProviderProjectionPrepared as usize, V3InternalErrorRegistryEntry {
+                code: "500-210",
+                lane: V3InternalErrorLane::Response,
+                node_id: "V3DirectResp14ProviderProjectionPrepared",
+                owner_feature_id: "v3.responses_direct_mvp_architecture",
+                module_block: "500-21x",
+                title: "direct provider projection internal failure",
+            }),
+            (V3InternalErrorCode::V3DirectResp14UnharvestableToolMarkup as usize, V3InternalErrorRegistryEntry {
+                code: "500-211",
+                lane: V3InternalErrorLane::Response,
+                node_id: "V3DirectResp14ProviderProjectionPrepared",
+                owner_feature_id: "v3.debug_error_foundation",
+                module_block: "500-21x",
+                title: "direct unharvestable tool markup internal failure",
+            }),
+            (V3InternalErrorCode::V3HubRelayResp03UnharvestableToolMarkup as usize, V3InternalErrorRegistryEntry {
+                code: "500-231",
+                lane: V3InternalErrorLane::Response,
+                node_id: "V3HubRespChatProcess03Governed",
+                owner_feature_id: "v3.anthropic_control_text_resp03",
+                module_block: "500-23x",
+                title: "relay unharvestable tool markup internal failure",
+            }),
+            (V3InternalErrorCode::V3HubRelayResp03Processing as usize, V3InternalErrorRegistryEntry {
                 code: "500-230",
                 lane: V3InternalErrorLane::Response,
                 node_id: "V3HubRespChatProcess03Governed",
                 owner_feature_id: "v3.anthropic_control_text_resp03",
                 module_block: "500-23x",
                 title: "relay response governance processing failure",
-            },
-            V3InternalErrorCode::V3RelayClientFrameProcessing => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3RelayClientFrameProcessing as usize, V3InternalErrorRegistryEntry {
                 code: "500-232",
                 lane: V3InternalErrorLane::Response,
                 node_id: "V3ServerRespOutbound06ClientFrame",
                 owner_feature_id: "v3.unified_operation_runner_design",
                 module_block: "500-23x",
                 title: "relay client frame processing failure",
-            },
-            V3InternalErrorCode::V3DirectResp15ClientPayloadReady => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3DirectResp15ClientPayloadReady as usize, V3InternalErrorRegistryEntry {
                 code: "500-220",
                 lane: V3InternalErrorLane::Response,
                 node_id: "V3DirectResp15ClientPayloadReady",
                 owner_feature_id: "v3.responses_direct_mvp_architecture",
                 module_block: "500-22x",
                 title: "direct client payload projection internal failure",
-            },
-            V3InternalErrorCode::V3Server16HttpFrame => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3Server16HttpFrame as usize, V3InternalErrorRegistryEntry {
                 code: "500-240",
                 lane: V3InternalErrorLane::Response,
                 node_id: "V3Server16HttpFrame",
                 owner_feature_id: "v3.config_server_full_function",
                 module_block: "500-24x",
                 title: "server HTTP frame internal failure",
-            },
-            V3InternalErrorCode::V3DebugArtifact => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3DebugArtifact as usize, V3InternalErrorRegistryEntry {
                 code: "500-300",
                 lane: V3InternalErrorLane::Other,
                 node_id: "V3DebugArtifact",
                 owner_feature_id: "v3.debug_error_foundation",
                 module_block: "500-30x",
                 title: "debug artifact internal failure",
-            },
-            V3InternalErrorCode::V3ConfigManifestRuntime => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3ConfigManifestRuntime as usize, V3InternalErrorRegistryEntry {
                 code: "500-320",
                 lane: V3InternalErrorLane::Other,
                 node_id: "V3Config05ManifestPublished",
                 owner_feature_id: "v3.config_server_full_function",
                 module_block: "500-32x",
                 title: "config manifest runtime internal failure",
-            },
-            V3InternalErrorCode::V3StaticHookRegistry => V3InternalErrorRegistryEntry {
+            }),
+            (V3InternalErrorCode::V3StaticHookRegistry as usize, V3InternalErrorRegistryEntry {
                 code: "500-330",
                 lane: V3InternalErrorLane::Other,
                 node_id: "V3StaticHookRegistry",
                 owner_feature_id: "v3.debug_error_foundation",
                 module_block: "500-33x",
                 title: "static hook registry internal failure",
-            },
-        }
+            }),
+        ];
+        routecodex_v3_fsm::select_id(ROWS, self as usize)
+            .expect("missing internal error registry entry")
     }
 }
 
@@ -335,7 +331,7 @@ impl V3ExternalErrorLink {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum V3ErrorSourceKind {
     InvalidRequest,
@@ -368,6 +364,8 @@ pub struct V3Error01SourceRaised {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct V3Error02Classified {
     pub source: V3Error01SourceRaised,
+    #[serde(skip)]
+    flow: error_table::Flow,
     pub class: &'static str,
     pub terminal_state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -412,9 +410,10 @@ pub struct V3Error03TargetLocalAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct V3Error04TargetExhaustionDecision {
     pub local_action: V3Error03TargetLocalAction,
+    #[serde(skip)]
+    authorization: Box<policy_table::Authorization>,
     pub route_pool_remaining_after_exclusion: usize,
     pub default_pool_available: bool,
-    pub same_provider_retry_available: bool,
     pub target_recovery_pending: bool,
     pub target_exhausted: bool,
 }
@@ -588,9 +587,6 @@ impl V3Error05RecoveryAdmissionWitness {
 #[serde(rename_all = "snake_case")]
 pub enum V3Error05ExecutionAction {
     ReevaluateTarget,
-    WaitThenRetrySame {
-        recovery: V3Error05RecoveryAdmissionWitness,
-    },
     Reselect,
     ProjectTerminal,
     ClientDisconnected,
@@ -598,32 +594,12 @@ pub enum V3Error05ExecutionAction {
 }
 
 impl V3Error05ExecutionAction {
-    pub const fn observability_label(&self) -> &'static str {
-        match self {
-            Self::ReevaluateTarget => "target_recovery_pending",
-            Self::WaitThenRetrySame { .. } => "retry_same_provider",
-            Self::Reselect => "target_local_reselect",
-            Self::ProjectTerminal | Self::RejectNonProviderError => "project_client_error",
-            Self::ClientDisconnected => "project_client_disconnect",
-        }
+    pub fn observability_label(&self) -> &'static str {
+        policy_table::action_rule(self).label
     }
 
-    pub const fn is_terminal(&self) -> bool {
-        matches!(
-            self,
-            Self::ProjectTerminal | Self::ClientDisconnected | Self::RejectNonProviderError
-        )
-    }
-
-    pub fn recovery_witness(&self) -> Option<&V3Error05RecoveryAdmissionWitness> {
-        match self {
-            Self::WaitThenRetrySame { recovery } => Some(recovery),
-            Self::ReevaluateTarget
-            | Self::Reselect
-            | Self::ProjectTerminal
-            | Self::ClientDisconnected
-            | Self::RejectNonProviderError => None,
-        }
+    pub fn is_terminal(&self) -> bool {
+        policy_table::action_rule(self).terminal
     }
 }
 
@@ -636,31 +612,9 @@ pub struct V3Error05ExecutionDecision {
 impl V3Error05ExecutionDecision {
     #[allow(clippy::result_large_err)]
     pub fn try_into_terminal(self) -> Result<V3Error05TerminalDecision, Self> {
-        let source_kind = &self.exhaustion.local_action.classified.source.source_kind;
-        let recoverable_response_processing = is_v3_recoverable_response_processing_source(
-            &self.exhaustion.local_action.classified.source,
-        );
-        let valid_terminal = match source_kind {
-            V3ErrorSourceKind::ProviderFailure => {
-                self.action == V3Error05ExecutionAction::ProjectTerminal
-                    && self.exhaustion.route_pool_remaining_after_exclusion == 0
-                    && !self.exhaustion.default_pool_available
-                    && !self.exhaustion.same_provider_retry_available
-                    && self.exhaustion.target_exhausted
-            }
-            V3ErrorSourceKind::RuntimeFailure if recoverable_response_processing => {
-                self.action == V3Error05ExecutionAction::ProjectTerminal
-                    && self.exhaustion.route_pool_remaining_after_exclusion == 0
-                    && !self.exhaustion.default_pool_available
-                    && !self.exhaustion.same_provider_retry_available
-                    && self.exhaustion.target_exhausted
-            }
-            V3ErrorSourceKind::ClientDisconnect => {
-                self.action == V3Error05ExecutionAction::ClientDisconnected
-            }
-            _ => self.action == V3Error05ExecutionAction::RejectNonProviderError,
-        };
-        if valid_terminal {
+        // Public fields are mutable. Verify the original grant without running
+        // successor policy again against potentially altered availability.
+        if self.exhaustion.authorization.proves_terminal(&self) {
             Ok(V3Error05TerminalDecision(self))
         } else {
             Err(self)
@@ -784,28 +738,15 @@ pub struct V3Error06ClientProjected {
     pub diagnostic_source: V3Error01SourceRaised,
 }
 
-fn internal_client_status(source: &V3Error01SourceRaised) -> u16 {
-    if source.internal_error.as_ref().is_some_and(|error| {
-        [
-            V3InternalErrorCode::V3DirectResp14UnharvestableToolMarkup,
-            V3InternalErrorCode::V3HubRelayResp03UnharvestableToolMarkup,
-        ]
-        .iter()
-        .any(|code| error.internal_code == code.registry_entry().code)
-    }) {
-        return 502;
-    }
-    match source.internal_error.as_ref().map(|error| error.lane) {
-        Some(V3InternalErrorLane::Response) => 599,
-        Some(V3InternalErrorLane::Request | V3InternalErrorLane::Other) => 598,
-        None if source.source_stage.contains("Resp")
-            || source.source_stage.contains("Response") =>
-        {
-            599
-        }
-        None => 598,
+impl V3Error06ClientProjected {
+    pub fn apply_source_status(&mut self, status: Option<u16>) {
+        self.status = error_table::source_status(&self.diagnostic_source.source_kind, status)
+            .unwrap_or(self.status);
     }
 }
+
+#[cfg(test)]
+use error_table::internal_client_status;
 
 #[cfg(test)]
 #[test]
@@ -851,16 +792,6 @@ fn issuee63d2f2_unharvestable_tool_is_502_while_processing_damage_stays_599() {
     assert!(is_v3_recoverable_response_processing_source(&relay_damage));
 }
 
-fn client_error_message(source: &V3Error01SourceRaised) -> String {
-    match source.source_kind {
-        // Provider/runtime text is diagnostic side-channel data.  It may contain
-        // provider identity, request IDs, URLs, or upstream response bodies;
-        // Error06 exposes only the stable public reason code.
-        V3ErrorSourceKind::ProviderFailure => source.code.clone(),
-        _ => source.message.clone(),
-    }
-}
-
 pub fn build_v3_error_01_source_raised(
     source_kind: V3ErrorSourceKind,
     source_stage: &'static str,
@@ -884,7 +815,8 @@ pub fn build_v3_error_01_source_raised_internal(
     message: impl Into<String>,
     internal_code: V3InternalErrorCode,
 ) -> V3Error01SourceRaised {
-    validate_internal_error_source_kind(&source_kind);
+    error_table::validate_attachments(&source_kind, true, false)
+        .unwrap_or_else(|message| panic!("{message}"));
     V3Error01SourceRaised {
         source_kind,
         source_stage,
@@ -924,7 +856,8 @@ pub fn build_v3_error_01_source_raised_external(
     message: impl Into<String>,
     external_error: V3ExternalErrorLink,
 ) -> V3Error01SourceRaised {
-    validate_external_error_source_kind(&source_kind);
+    error_table::validate_attachments(&source_kind, false, true)
+        .unwrap_or_else(|message| panic!("{message}"));
     V3Error01SourceRaised {
         source_kind,
         source_stage,
@@ -935,76 +868,27 @@ pub fn build_v3_error_01_source_raised_external(
     }
 }
 
-fn validate_internal_error_source_kind(source_kind: &V3ErrorSourceKind) {
-    match source_kind {
-        V3ErrorSourceKind::RuntimeFailure | V3ErrorSourceKind::SuccessControl => {}
-        V3ErrorSourceKind::ProviderFailure => {
-            panic!("ProviderFailure cannot carry a RouteCodex internal error code")
-        }
-        V3ErrorSourceKind::InvalidRequest
-        | V3ErrorSourceKind::RequestConflict
-        | V3ErrorSourceKind::UnsupportedMediaType
-        | V3ErrorSourceKind::PayloadTooLarge
-        | V3ErrorSourceKind::MethodNotAllowed
-        | V3ErrorSourceKind::PathNotFound
-        | V3ErrorSourceKind::PendingEndpoint
-        | V3ErrorSourceKind::ProviderCompatPayloadBoundaryViolation
-        | V3ErrorSourceKind::TargetPoolExhausted
-        | V3ErrorSourceKind::ClientDisconnect => {
-            panic!("client/route terminal errors cannot carry a RouteCodex internal error code")
-        }
-    }
-}
-
-fn validate_external_error_source_kind(source_kind: &V3ErrorSourceKind) {
-    if matches!(
-        source_kind,
-        V3ErrorSourceKind::RuntimeFailure | V3ErrorSourceKind::SuccessControl
-    ) {
-        panic!("RouteCodex internal failures must use an internal error code, not an external link")
-    }
-}
-
 pub fn build_v3_error_02_classified_from_v3_error_01(
     source: V3Error01SourceRaised,
 ) -> V3Error02Classified {
-    if source.internal_error.is_some() {
-        validate_internal_error_source_kind(&source.source_kind);
-    }
-    if source.external_error.is_some() {
-        validate_external_error_source_kind(&source.source_kind);
-    }
-    let recoverable_response_processing = is_v3_recoverable_response_processing_source(&source);
-    let (class, terminal_state) = match source.source_kind {
-        V3ErrorSourceKind::InvalidRequest
-        | V3ErrorSourceKind::RequestConflict
-        | V3ErrorSourceKind::UnsupportedMediaType
-        | V3ErrorSourceKind::PayloadTooLarge
-        | V3ErrorSourceKind::MethodNotAllowed
-        | V3ErrorSourceKind::PathNotFound => ("client_input", "already_terminal"),
-        V3ErrorSourceKind::PendingEndpoint => ("pending_endpoint", "already_terminal"),
-        V3ErrorSourceKind::ProviderFailure => {
-            ("provider_failure", "non_terminal_if_candidates_remain")
-        }
-        V3ErrorSourceKind::ProviderCompatPayloadBoundaryViolation => (
-            "provider_compat_payload_boundary_violation",
-            "already_terminal",
-        ),
-        V3ErrorSourceKind::TargetPoolExhausted => ("target_pool_exhausted", "already_terminal"),
-        V3ErrorSourceKind::RuntimeFailure if recoverable_response_processing => {
-            ("runtime_failure", "non_terminal_if_candidates_remain")
-        }
-        V3ErrorSourceKind::RuntimeFailure => ("runtime_failure", "already_terminal"),
-        V3ErrorSourceKind::ClientDisconnect => ("client_disconnect", "already_terminal"),
-        V3ErrorSourceKind::SuccessControl => ("success_control_violation", "already_terminal"),
-    };
-    V3Error02Classified {
-        source,
+    try_build_v3_error_02_classified_from_v3_error_01(source, None)
+        .unwrap_or_else(|message| panic!("{message}"))
+}
+
+pub fn try_build_v3_error_02_classified_from_v3_error_01(
+    source: V3Error01SourceRaised,
+    provider_global_policy: Option<(Option<u64>, String)>,
+) -> Result<V3Error02Classified, &'static str> {
+    let (class, flow) = error_table::classify(&source)?;
+    let (cooldown, provider_global_semantic_signature) = provider_global_policy.unzip();
+    Ok(V3Error02Classified {
         class,
-        terminal_state,
-        provider_global_cooldown_ms: None,
-        provider_global_semantic_signature: None,
-    }
+        terminal_state: error_table::terminal_state(flow),
+        flow,
+        source,
+        provider_global_cooldown_ms: cooldown.flatten(),
+        provider_global_semantic_signature,
+    })
 }
 
 pub fn build_v3_error_02_classified_from_v3_error_01_with_provider_global_policy(
@@ -1012,61 +896,46 @@ pub fn build_v3_error_02_classified_from_v3_error_01_with_provider_global_policy
     cooldown_ms: Option<u64>,
     semantic_signature: String,
 ) -> V3Error02Classified {
-    let mut classified = build_v3_error_02_classified_from_v3_error_01(source);
-    classified.provider_global_cooldown_ms = cooldown_ms;
-    classified.provider_global_semantic_signature = Some(semantic_signature);
-    classified
+    try_build_v3_error_02_classified_from_v3_error_01(
+        source,
+        Some((cooldown_ms, semantic_signature)),
+    )
+    .unwrap_or_else(|message| panic!("{message}"))
 }
 
-/// 历史瞬态分类保留用于兼容旧诊断字段；provider failure production path
-/// 不再据此 retry_same，SSE/transport failure 统一计入 provider health 并切换候选。
-///
-/// - SSE 流内阶段：ProviderFailure 一律视为瞬态（HTTP 2xx 后响应体/流内失败，
 /// Returns whether provider request/response processing carries an exact
 /// registered internal code that may recover by excluding the failed attempt
 /// and reselecting a later eligible candidate. The diagnostic reason string is
 /// never sufficient.
 pub fn is_v3_recoverable_response_processing_source(source: &V3Error01SourceRaised) -> bool {
-    source.source_kind == V3ErrorSourceKind::RuntimeFailure
-        && [
-            V3InternalErrorCode::V3Provider12ResponsesWirePayload,
-            V3InternalErrorCode::V3Transport13ResponsesHttpRequest,
-            V3InternalErrorCode::V3ProviderResp14Raw,
-            V3InternalErrorCode::V3DirectResp14UnharvestableToolMarkup,
-            V3InternalErrorCode::V3DirectResp15ClientPayloadReady,
-            V3InternalErrorCode::V3HubRelayResp03UnharvestableToolMarkup,
-            V3InternalErrorCode::V3HubRelayResp03Processing,
-            V3InternalErrorCode::V3RelayClientFrameProcessing,
-        ]
-        .iter()
-        .any(|code| {
-            let expected = code.registry_entry();
-            matches!(
-            source.internal_error.as_ref(),
-            Some(error)
-                if error.internal_code == expected.code
-                    && error.lane == expected.lane
-                    && error.node_id == expected.node_id
-            )
-        })
+    error_table::recovery(source).is_some()
 }
 
-/// Returns whether a provider failure is health-neutral and eligible for the
-/// transient same-provider retry budget at the given pipeline stage.
+/// Classify historical transient diagnostics without admitting a retry.
 pub fn is_v3_retryable_transient_stage_code(source_stage: &str, code: &str) -> bool {
-    match source_stage {
-        // direct 与 relay 两套阶段命名都覆盖。该阶段的 ProviderFailure 含两类：
-        // - HTTP 状态错误（code=`provider_http_*`）：真实 provider 故障，计 health；
-        // - 2xx 响应内容/流内失败（裸 error 事件、response.failed/incomplete、
-        //   空包、首事件超时、malformed SSE、body/JSON 解码失败、SSE 事件内
-        //   动态错误码等）：provider 内部瞬态问题，health-neutral 重试。
-        "V3ProviderResp14Raw" | "V3ProviderRespInbound01Raw" => !code.starts_with("provider_http_"),
-        // transport 阶段仅挂起（响应头等待超时，专属 code）为瞬态。
-        "V3Transport13ResponsesHttpRequest" | "V3ProviderReqOutbound09TransportRequest" => {
-            code == V3_TRANSIENT_TRANSPORT_HANG_CODE
-        }
-        _ => false,
-    }
+    // @table:decisions object=TransientStage module=error
+    const STAGES: &[(&str, Option<bool>, Option<&str>)] = &[
+        ("V3ProviderResp14Raw", Some(false), None),
+        ("V3ProviderRespInbound01Raw", Some(false), None),
+        (
+            "V3Transport13ResponsesHttpRequest",
+            None,
+            Some(V3_TRANSIENT_TRANSPORT_HANG_CODE),
+        ),
+        (
+            "V3ProviderReqOutbound09TransportRequest",
+            None,
+            Some(V3_TRANSIENT_TRANSPORT_HANG_CODE),
+        ),
+    ];
+    routecodex_v3_fsm::select(STAGES, |row| {
+        row.0 == source_stage
+            && row
+                .1
+                .is_none_or(|http| http == code.starts_with("provider_http_"))
+            && row.2.is_none_or(|expected| expected == code)
+    })
+    .is_some()
 }
 
 pub const V3_TRANSIENT_TRANSPORT_HANG_CODE: &str = "provider_response_header_timeout";
@@ -1089,29 +958,12 @@ pub fn build_v3_error_03_target_local_action_from_v3_error_02(
     scope: V3ErrorActionScope,
     candidates_remaining: usize,
 ) -> V3Error03TargetLocalAction {
-    let provider_failure = matches!(
-        classified.source.source_kind,
-        V3ErrorSourceKind::ProviderFailure
+    let (retry_eligible, effect, health_affecting) = policy_table::local(
+        classified.flow,
+        candidates_remaining > 0,
+        error_table::source_rule(&classified.source.source_kind).health_if_scoped,
+        scope != V3ErrorActionScope::None,
     );
-    let recoverable_response_processing =
-        is_v3_recoverable_response_processing_source(&classified.source);
-    let client_disconnect = matches!(
-        classified.source.source_kind,
-        V3ErrorSourceKind::ClientDisconnect
-    );
-    let retry_eligible =
-        (provider_failure || recoverable_response_processing) && candidates_remaining > 0;
-    // Provider failures, including SSE/transport failures, affect provider health.
-    let health_affecting = provider_failure && !matches!(scope, V3ErrorActionScope::None);
-    let exhaustion_effect = if retry_eligible {
-        "target_local_reselect"
-    } else if client_disconnect {
-        "health_neutral_client_disconnect"
-    } else if candidates_remaining == 0 {
-        "target_pool_exhausted"
-    } else {
-        "project_client_error"
-    };
     V3Error03TargetLocalAction {
         action: V3ErrorActionPlan {
             scope,
@@ -1122,7 +974,7 @@ pub fn build_v3_error_03_target_local_action_from_v3_error_02(
             duration_ms: None,
             retry_eligible,
             health_affecting,
-            exhaustion_effect: exhaustion_effect.to_string(),
+            exhaustion_effect: effect.to_string(),
         },
         classified,
     }
@@ -1132,13 +984,11 @@ pub fn build_v3_error_04_target_exhaustion_decision_with_provider_availability(
     local_action: V3Error03TargetLocalAction,
     route_pool_remaining_after_exclusion: usize,
     default_pool_available: bool,
-    same_provider_retry_available: bool,
 ) -> V3Error04TargetExhaustionDecision {
     build_v3_error_04_target_exhaustion_decision_with_target_recovery(
         local_action,
         route_pool_remaining_after_exclusion,
         default_pool_available,
-        same_provider_retry_available,
         false,
     )
 }
@@ -1147,109 +997,35 @@ pub fn build_v3_error_04_target_exhaustion_decision_with_target_recovery(
     local_action: V3Error03TargetLocalAction,
     route_pool_remaining_after_exclusion: usize,
     default_pool_available: bool,
-    same_provider_retry_available: bool,
     target_recovery_pending: bool,
 ) -> V3Error04TargetExhaustionDecision {
-    let provider_failure = matches!(
-        local_action.classified.source.source_kind,
-        V3ErrorSourceKind::ProviderFailure
-    );
-    let recoverable_response_processing =
-        is_v3_recoverable_response_processing_source(&local_action.classified.source);
-    let target_exhausted = if provider_failure || recoverable_response_processing {
-        route_pool_remaining_after_exclusion == 0
-            && !target_recovery_pending
-            && !default_pool_available
-            && !(same_provider_retry_available
-                && local_action
-                    .classified
-                    .source
-                    .external_error
-                    .as_ref()
-                    .and_then(|error| error.status)
-                    == Some(429))
-    } else {
-        matches!(
-            local_action.classified.source.source_kind,
-            V3ErrorSourceKind::PendingEndpoint
-                | V3ErrorSourceKind::InvalidRequest
-                | V3ErrorSourceKind::RequestConflict
-                | V3ErrorSourceKind::UnsupportedMediaType
-                | V3ErrorSourceKind::PayloadTooLarge
-                | V3ErrorSourceKind::MethodNotAllowed
-                | V3ErrorSourceKind::PathNotFound
-                | V3ErrorSourceKind::TargetPoolExhausted
-                | V3ErrorSourceKind::RuntimeFailure
-                | V3ErrorSourceKind::ClientDisconnect
-                | V3ErrorSourceKind::SuccessControl
-        )
-    };
-    V3Error04TargetExhaustionDecision {
-        local_action,
+    let authorization = policy_table::Authorization::issue(
+        &local_action.classified,
         route_pool_remaining_after_exclusion,
         default_pool_available,
-        same_provider_retry_available,
         target_recovery_pending,
-        target_exhausted,
+    );
+    V3Error04TargetExhaustionDecision {
+        local_action,
+        target_exhausted: authorization.plan.exhausted,
+        authorization: Box::new(authorization),
+        route_pool_remaining_after_exclusion,
+        default_pool_available,
+        target_recovery_pending,
     }
 }
 
 pub fn build_v3_error_05_execution_decision_from_v3_error_04(
     exhaustion: V3Error04TargetExhaustionDecision,
-    recovery: Option<V3Error05RecoveryAdmissionWitness>,
 ) -> V3Error05ExecutionDecision {
-    let recoverable_response_processing =
-        is_v3_recoverable_response_processing_source(&exhaustion.local_action.classified.source);
-    let alternatives_available =
-        exhaustion.route_pool_remaining_after_exclusion > 0 || exhaustion.default_pool_available;
-    let action = match exhaustion.local_action.classified.source.source_kind {
-        V3ErrorSourceKind::ClientDisconnect => V3Error05ExecutionAction::ClientDisconnected,
-        V3ErrorSourceKind::ProviderFailure if exhaustion.target_recovery_pending => {
-            V3Error05ExecutionAction::ReevaluateTarget
-        }
-        V3ErrorSourceKind::RuntimeFailure
-            if recoverable_response_processing && exhaustion.target_recovery_pending =>
-        {
-            V3Error05ExecutionAction::ReevaluateTarget
-        }
-        V3ErrorSourceKind::ProviderFailure
-            if exhaustion.same_provider_retry_available
-                && exhaustion
-                    .local_action
-                    .classified
-                    .source
-                    .external_error
-                    .as_ref()
-                    .and_then(|error| error.status)
-                    == Some(429) =>
-        {
-            V3Error05ExecutionAction::WaitThenRetrySame {
-                recovery: recovery.expect("429 retry requires global recovery admission"),
-            }
-        }
-        V3ErrorSourceKind::ProviderFailure if alternatives_available => {
-            V3Error05ExecutionAction::Reselect
-        }
-        V3ErrorSourceKind::ProviderFailure => V3Error05ExecutionAction::ProjectTerminal,
-        V3ErrorSourceKind::RuntimeFailure
-            if recoverable_response_processing && alternatives_available =>
-        {
-            V3Error05ExecutionAction::Reselect
-        }
-        V3ErrorSourceKind::RuntimeFailure if recoverable_response_processing => {
-            V3Error05ExecutionAction::ProjectTerminal
-        }
-        _ => V3Error05ExecutionAction::RejectNonProviderError,
-    };
+    let action = exhaustion.authorization.plan.action.clone();
     V3Error05ExecutionDecision { exhaustion, action }
 }
 
 pub fn is_v3_provider_pool_exhausted(exhaustion: &V3Error04TargetExhaustionDecision) -> bool {
     exhaustion.target_exhausted
-        && matches!(
-            exhaustion.local_action.classified.source.source_kind,
-            V3ErrorSourceKind::ProviderFailure | V3ErrorSourceKind::TargetPoolExhausted
-        )
+        && error_table::source_rule(&exhaustion.local_action.classified.source.source_kind)
+            .is_pool_source
 }
 
 pub fn build_v3_error_06_client_projected_from_v3_error_05(
@@ -1259,48 +1035,17 @@ pub fn build_v3_error_06_client_projected_from_v3_error_05(
     let error_class = execution.exhaustion.local_action.classified.class;
     let source = &execution.exhaustion.local_action.classified.source;
     let provider_pool_exhausted = is_v3_provider_pool_exhausted(&execution.exhaustion);
-    let error_detail = if provider_pool_exhausted
-        && source.source_kind == V3ErrorSourceKind::TargetPoolExhausted
-    {
-        source.message.clone()
-    } else {
-        client_error_message(source)
-    };
-    let status = if provider_pool_exhausted {
-        502
-    } else {
-        match source.source_kind {
-            V3ErrorSourceKind::InvalidRequest => 400,
-            V3ErrorSourceKind::RequestConflict => 409,
-            V3ErrorSourceKind::UnsupportedMediaType => 415,
-            V3ErrorSourceKind::PayloadTooLarge => 413,
-            V3ErrorSourceKind::MethodNotAllowed => 405,
-            V3ErrorSourceKind::PathNotFound => 404,
-            V3ErrorSourceKind::PendingEndpoint => 501,
-            V3ErrorSourceKind::ProviderFailure => 502,
-            V3ErrorSourceKind::ProviderCompatPayloadBoundaryViolation => 400,
-            V3ErrorSourceKind::TargetPoolExhausted => 503,
-            V3ErrorSourceKind::RuntimeFailure => internal_client_status(source),
-            V3ErrorSourceKind::ClientDisconnect => 499,
-            V3ErrorSourceKind::SuccessControl => 500,
-        }
-    };
+    let projection = policy_table::terminal::diagnostic(source, provider_pool_exhausted);
+    let error_detail = projection.detail.to_owned();
+    let status = projection.status;
     let health_action = execution
         .exhaustion
         .local_action
         .action
         .health_affecting
         .then(|| execution.exhaustion.local_action.action.clone());
-    let public_code = if provider_pool_exhausted {
-        "network_error"
-    } else {
-        source.code.as_str()
-    };
-    let public_message = if provider_pool_exhausted {
-        "network error".to_owned()
-    } else {
-        client_error_message(source)
-    };
+    let public_code = projection.code;
+    let public_message = projection.message;
     let error = serde_json::json!({
         "code": public_code,
         "message": public_message,
@@ -1348,23 +1093,7 @@ impl V3ErrorHandlingCenter {
         target_exhausted: bool,
         witness: Option<V3ExternalHttpWitness>,
     ) -> V3ProviderTerminalDisposition {
-        let Some(witness) = witness else {
-            return V3ProviderTerminalDisposition::NoResponse;
-        };
-        let current_provider_status = source
-            .external_error
-            .as_deref()
-            .and_then(V3ExternalErrorLink::provider_http_status);
-        if target_exhausted
-            && source.source_kind == V3ErrorSourceKind::ProviderFailure
-            && current_provider_status == Some(witness.status)
-            && witness.status >= 400
-            && witness.body_read_failure.is_none()
-        {
-            V3ProviderTerminalDisposition::ProjectExternalHttp(witness)
-        } else {
-            V3ProviderTerminalDisposition::ExternalHttp(witness)
-        }
+        policy_table::terminal::disposition(source, target_exhausted, witness)
     }
 
     pub fn provider_terminal_disposition(
@@ -1403,8 +1132,6 @@ impl V3ErrorHandlingCenter {
     pub fn decide_provider(
         input: V3ErrorHandlingCenterInput,
         default_pool_available: bool,
-        same_provider_retry_available: bool,
-        recovery: Option<V3Error05RecoveryAdmissionWitness>,
     ) -> V3Error05ExecutionDecision {
         let classified = build_v3_error_02_classified_from_v3_error_01(input.source);
         let action = build_v3_error_03_target_local_action_from_v3_error_02(
@@ -1416,9 +1143,8 @@ impl V3ErrorHandlingCenter {
             action,
             input.candidates_remaining,
             default_pool_available,
-            same_provider_retry_available,
         );
-        build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, recovery)
+        build_v3_error_05_execution_decision_from_v3_error_04(exhaustion)
     }
 
     pub fn handle(input: V3ErrorHandlingCenterInput) -> V3Error06ClientProjected {
@@ -1427,26 +1153,9 @@ impl V3ErrorHandlingCenter {
             "provider failure projection requires caller-owned route/default availability proof"
         );
         let source_status = input.source_status;
-        let internal_runtime_failure =
-            input.source.source_kind == V3ErrorSourceKind::RuntimeFailure;
-        let target_pool_exhausted =
-            input.source.source_kind == V3ErrorSourceKind::TargetPoolExhausted;
-        let execution = Self::decide_provider(input, false, false, None);
+        let execution = Self::decide_provider(input, false);
         let mut projected = Self::project_terminal(execution);
-        let linked_status = projected
-            .body
-            .pointer("/error/external_error/status")
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|status| u16::try_from(status).ok())
-            .filter(|status| *status >= 400);
-        if !internal_runtime_failure && !target_pool_exhausted {
-            if let Some(status) = source_status
-                .filter(|status| *status >= 400)
-                .or(linked_status)
-            {
-                projected.status = status;
-            }
-        }
+        projected.apply_source_status(source_status);
         debug_assert!(
             projected.status >= 400,
             "V3 ErrorHandlingCenter must never project an error as HTTP success"
@@ -1472,59 +1181,41 @@ pub enum V3HttpBoundaryErrorKind {
 pub const fn v3_http_boundary_error_spec(
     kind: V3HttpBoundaryErrorKind,
 ) -> (V3ErrorSourceKind, &'static str, &'static str) {
-    let (source_kind, code) = match kind {
-        V3HttpBoundaryErrorKind::MalformedJson => {
-            (V3ErrorSourceKind::InvalidRequest, "malformed_json")
-        }
-        V3HttpBoundaryErrorKind::RequestInFlight => {
-            (V3ErrorSourceKind::RequestConflict, "request_in_flight")
-        }
-        V3HttpBoundaryErrorKind::ContentTypeRequired => (
-            V3ErrorSourceKind::UnsupportedMediaType,
-            "content_type_required",
-        ),
-        V3HttpBoundaryErrorKind::ContentTypeUnsupported => (
-            V3ErrorSourceKind::UnsupportedMediaType,
-            "content_type_unsupported",
-        ),
-        V3HttpBoundaryErrorKind::BodyTooLarge => {
-            (V3ErrorSourceKind::PayloadTooLarge, "body_too_large")
-        }
-        V3HttpBoundaryErrorKind::MethodNotAllowed => {
-            (V3ErrorSourceKind::MethodNotAllowed, "method_not_allowed")
-        }
-        V3HttpBoundaryErrorKind::PathNotFound => {
-            (V3ErrorSourceKind::PathNotFound, "path_not_found")
-        }
-        V3HttpBoundaryErrorKind::EndpointNotEnabled => {
-            (V3ErrorSourceKind::PendingEndpoint, "endpoint_not_enabled")
-        }
-        V3HttpBoundaryErrorKind::WebSocketUpgradeRequired => (
-            V3ErrorSourceKind::InvalidRequest,
-            "websocket_upgrade_required",
-        ),
-        V3HttpBoundaryErrorKind::WebSocketBetaRequired => {
-            (V3ErrorSourceKind::InvalidRequest, "websocket_beta_required")
-        }
-    };
-    (source_kind, "V3Server03HttpRequestRaw", code)
+    use V3ErrorSourceKind as Source;
+    use V3HttpBoundaryErrorKind as Boundary;
+    // @table:decisions object=HttpBoundary module=error
+    #[rustfmt::skip]
+    const HTTP: &[(usize, (Source, &str))] = &[
+        (Boundary::MalformedJson as usize, (Source::InvalidRequest, "malformed_json")),
+        (Boundary::RequestInFlight as usize, (Source::RequestConflict, "request_in_flight")),
+        (Boundary::ContentTypeRequired as usize, (Source::UnsupportedMediaType, "content_type_required")),
+        (Boundary::ContentTypeUnsupported as usize, (Source::UnsupportedMediaType, "content_type_unsupported")),
+        (Boundary::BodyTooLarge as usize, (Source::PayloadTooLarge, "body_too_large")),
+        (Boundary::MethodNotAllowed as usize, (Source::MethodNotAllowed, "method_not_allowed")),
+        (Boundary::PathNotFound as usize, (Source::PathNotFound, "path_not_found")),
+        (Boundary::EndpointNotEnabled as usize, (Source::PendingEndpoint, "endpoint_not_enabled")),
+        (Boundary::WebSocketUpgradeRequired as usize, (Source::InvalidRequest, "websocket_upgrade_required")),
+        (Boundary::WebSocketBetaRequired as usize, (Source::InvalidRequest, "websocket_beta_required")),
+    ];
+    let (source, code) = routecodex_v3_fsm::select_id(HTTP, kind as usize)
+        .expect("missing or ambiguous HTTP boundary rule");
+    (source, "V3Server03HttpRequestRaw", code)
 }
 
 pub fn v3_server_websocket_error_spec(
     code: &'static str,
 ) -> (V3ErrorSourceKind, &'static str, u16) {
-    if code == "invalid_client_event" {
-        return (
+    const WS: &[(Option<&str>, V3ErrorSourceKind, u16)] = &[
+        (
+            Some("invalid_client_event"),
             V3ErrorSourceKind::InvalidRequest,
-            "V3ServerRespOutbound06ClientFrame",
             400,
-        );
-    }
-    (
-        V3ErrorSourceKind::RuntimeFailure,
-        "V3ServerRespOutbound06ClientFrame",
-        500,
-    )
+        ),
+        (None, V3ErrorSourceKind::RuntimeFailure, 500),
+    ];
+    let row = routecodex_v3_fsm::ordered(WS, |r| r.0.is_none_or(|value| value == code))
+        .expect("missing WebSocket boundary rule");
+    (row.1, "V3ServerRespOutbound06ClientFrame", row.2)
 }
 
 pub fn raise_v3_sse_provider_failure(
@@ -1589,9 +1280,9 @@ pub fn project_v3_post_commit_sse_source(
             0,
         );
         let exhaustion = build_v3_error_04_target_exhaustion_decision_with_provider_availability(
-            action, 0, false, false,
+            action, 0, false,
         );
-        let decision = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion, None);
+        let decision = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion);
         let terminal = decision
             .try_into_terminal()
             .expect("post-commit provider SSE source must project terminal Error05");

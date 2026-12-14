@@ -1,6 +1,7 @@
-//! Shared table-driven SSE transport, extension, field, and event-dispatch engine
-//! consumed by all protocol SSE trees (Responses, OpenAI Chat, Anthropic, Gemini).
+//! Protocol adapters for SSE transport, extension fields and typed event rows.
+//! All selection and state transitions run through the shared V3 table engine.
 
+use routecodex_v3_config::table_fsm;
 use serde_json::{Map, Value};
 
 use super::sse_terminal_fsm::{
@@ -51,21 +52,21 @@ pub fn lookup_sse_event_row<A: Copy + 'static>(
     table: &'static [SseEventTableRow<A>],
     event_type: &str,
 ) -> Option<&'static SseEventTableRow<A>> {
-    table.iter().find(|row| row.event_type == event_type)
+    table_fsm::select(table, |row| row.event_type == event_type)
 }
 
 pub fn lookup_str_table<T: Copy + 'static>(
     table: &'static [(&'static str, T)],
     key: &str,
 ) -> Option<T> {
-    table.iter().find_map(|(k, v)| (*k == key).then_some(*v))
+    table_fsm::select(table, |(k, _)| *k == key).map(|(_, v)| *v)
 }
 
 pub fn lookup_key_by_val<T: PartialEq + Copy + 'static>(
     table: &'static [(&'static str, T)],
     target: T,
 ) -> Option<&'static str> {
-    table.iter().find_map(|(k, v)| (*v == target).then_some(*k))
+    table_fsm::select(table, |(_, v)| *v == target).map(|(k, _)| *k)
 }
 
 /// Evaluates and applies a single `UPSTREAM_SSE_FSM` transition in-place.
@@ -105,7 +106,7 @@ pub fn collect_extensions_from_map(
 ) -> Vec<V3SseExtension> {
     object
         .iter()
-        .filter(|(name, _)| !known.contains(&name.as_str()))
+        .filter(|(name, _)| table_fsm::select(known, |key| *key == name.as_str()).is_none())
         .map(|(name, value)| V3SseExtension {
             name: name.clone(),
             value: value.clone(),

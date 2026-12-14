@@ -578,7 +578,13 @@ export function executeCargo(cargoArgs, executables, {
   probeCommand = defaultProbeCommand,
 } = {}) {
   return new Promise((resolveExit, reject) => {
-    const child = spawn(command, cargoArgs, {
+    // Cargo writes target headers to stderr and libtest results to stdout.
+    // Merge at the source so a later header cannot overtake a buffered result.
+    // exec keeps the Cargo process group and passes each argument verbatim.
+    const captureEvidence = process.env.ROUTECODEX_CARGO_TEST_EVIDENCE === '1'
+      && process.platform !== 'win32';
+    const child = spawn(captureEvidence ? '/bin/sh' : command,
+      captureEvidence ? ['-c', 'exec "$@" 2>&1', 'cargo-evidence', command, ...cargoArgs] : cargoArgs, {
       cwd: v3Root,
       env: cargoEnv(),
       stdio: ['inherit', 'pipe', 'inherit'],

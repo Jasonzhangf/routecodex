@@ -1,3 +1,4 @@
+use routecodex_v3_fsm::{find_rule, matching_map, ordered};
 use serde::{Deserialize, Serialize};
 
 use crate::{V3Error02Classified, V3ErrorSourceKind};
@@ -39,19 +40,127 @@ pub struct V3ProviderFailureAction {
     pub advisory_probe: bool,
 }
 
+#[derive(Clone, Copy)]
+struct FailureSettings {
+    recovery: V3ProviderRecoveryKind,
+    scope: V3ProviderHealthScope,
+    score: i32,
+    policy: V3ProviderGlobalFailurePolicy,
+    long_backoff: bool,
+}
+
+const RECOVERABLE: FailureSettings = FailureSettings {
+    recovery: V3ProviderRecoveryKind::RecoverableCounted,
+    scope: V3ProviderHealthScope::GlobalProviderKey,
+    score: -5,
+    policy: V3ProviderGlobalFailurePolicy {
+        failure_threshold: crate::V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD,
+        cooldown_ms: crate::V3_PROVIDER_HEALTH_COOLDOWN_MS,
+        probe_interval_ms: 5_000,
+    },
+    long_backoff: false,
+};
+
+const RECOVERABLE_LONG_BACKOFF: FailureSettings = FailureSettings {
+    long_backoff: true,
+    ..RECOVERABLE
+};
+
+const ACCOUNT: FailureSettings = FailureSettings {
+    recovery: V3ProviderRecoveryKind::IrrecoverableGlobalCooldown,
+    score: -20,
+    policy: V3ProviderGlobalFailurePolicy {
+        failure_threshold: 1,
+        ..RECOVERABLE.policy
+    },
+    long_backoff: true,
+    ..RECOVERABLE
+};
+
+const NEUTRAL: FailureSettings = FailureSettings {
+    recovery: V3ProviderRecoveryKind::NotProviderHealth,
+    scope: V3ProviderHealthScope::None,
+    score: 0,
+    policy: V3ProviderGlobalFailurePolicy {
+        failure_threshold: 0,
+        cooldown_ms: 0,
+        probe_interval_ms: 0,
+    },
+    long_backoff: false,
+};
+
+struct StatusRule {
+    range: std::ops::RangeInclusive<u16>,
+    class: &'static str,
+    settings: FailureSettings,
+    application_event_alias: Option<u16>,
+    http_before_body: bool,
+}
+
+impl StatusRule {
+    const fn new(
+        range: std::ops::RangeInclusive<u16>,
+        class: &'static str,
+        settings: FailureSettings,
+        application_event_alias: Option<u16>,
+    ) -> Self {
+        Self {
+            range,
+            class,
+            settings,
+            application_event_alias,
+            http_before_body: false,
+        }
+    }
+
+    const fn before_body(mut self) -> Self {
+        self.http_before_body = true;
+        self
+    }
+
+    fn event_alias(&self, link: &crate::V3ExternalErrorLink) -> Option<u16> {
+        self.application_event_alias
+            .filter(|_| link.kind == crate::V3ExternalErrorKind::ProviderApplicationEvent)
+    }
+}
+
+// @table:decisions object=ProviderGlobalFailureStatus module=error
+#[rustfmt::skip]
+const STATUSES: &[StatusRule] = &[
+    StatusRule::new(401..=401, "account_auth", ACCOUNT, None),
+    StatusRule::new(402..=402, "account_billing", ACCOUNT, None),
+    StatusRule::new(403..=403, "forbidden", RECOVERABLE_LONG_BACKOFF, Some(401)).before_body(),
+    StatusRule::new(429..=429, "recoverable_upstream", RECOVERABLE, None),
+    StatusRule::new(500..=502, "recoverable_upstream", RECOVERABLE, None),
+    StatusRule::new(503..=503, "recoverable_upstream", RECOVERABLE_LONG_BACKOFF, None),
+    StatusRule::new(504..=599, "recoverable_upstream", RECOVERABLE, None),
+];
+
+fn status_rule(rows: &[StatusRule], status: u16) -> Result<Option<&StatusRule>, &'static str> {
+    find_rule(rows, |row| row.range.contains(&status))
+}
+
 impl V3ProviderFailureAction {
-    pub fn recoverable(class_code: &str) -> Self {
+    fn from_settings(
+        class_code: &str,
+        failure_fingerprint: Option<V3ProviderErrorFingerprint>,
+        settings: FailureSettings,
+    ) -> Self {
         Self {
             class_code: class_code.to_string(),
-            failure_fingerprint: class_code_fingerprint(class_code),
-            recovery: V3ProviderRecoveryKind::RecoverableCounted,
-            scope: V3ProviderHealthScope::GlobalProviderKey,
-            score_delta_milli: -5,
-            failure_threshold: crate::V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD,
-            cooldown_ms: crate::V3_PROVIDER_HEALTH_COOLDOWN_MS,
-            long_probe_backoff: false,
+            failure_fingerprint,
+            recovery: settings.recovery,
+            scope: settings.scope,
+            score_delta_milli: settings.score,
+            failure_threshold: settings.policy.failure_threshold,
+            cooldown_ms: settings.policy.cooldown_ms,
+            long_probe_backoff: settings.long_backoff,
             advisory_probe: false,
         }
+    }
+
+    pub fn recoverable(class_code: &str) -> Self {
+        Self::from_settings(class_code, class_code_fingerprint(class_code), RECOVERABLE)
     }
 
     pub fn recoverable_session(class_code: &str) -> Self {
@@ -64,78 +173,86 @@ impl V3ProviderFailureAction {
 pub fn build_v3_provider_failure_action_from_v3_error_02(
     classified: &V3Error02Classified,
 ) -> V3ProviderFailureAction {
-    let status = classified
-        .source
-        .external_error
-        .as_ref()
-        .and_then(|error| error.status);
-    let is_irrecoverable_code = is_irrecoverable_provider_failure_code(&classified.source.code);
-    let is_irrecoverable = matches!(status, Some(401..=403)) || is_irrecoverable_code;
+    provider_failure_action(classified, STATUSES)
+        .expect("invalid static provider failure declaration")
+}
 
-    // Pure 2-level lookup table: (source_kind, is_irrecoverable, global_status_policy).
-    match (
-        classified.source.source_kind == V3ErrorSourceKind::ProviderFailure,
-        is_irrecoverable,
-    ) {
-        (false, _) => V3ProviderFailureAction {
-            class_code: classified.class.to_string(),
-            failure_fingerprint: None,
-            recovery: V3ProviderRecoveryKind::NotProviderHealth,
-            scope: V3ProviderHealthScope::None,
-            score_delta_milli: 0,
-            failure_threshold: 0,
-            cooldown_ms: 0,
-            long_probe_backoff: false,
-            advisory_probe: false,
-        },
-        (true, true) => V3ProviderFailureAction {
-            class_code: classified.source.code.clone(),
-            failure_fingerprint: build_v3_provider_failure_identity_from_classified(classified),
-            recovery: V3ProviderRecoveryKind::IrrecoverableGlobalCooldown,
-            scope: V3ProviderHealthScope::GlobalProviderKey,
-            score_delta_milli: -20,
-            failure_threshold: 5,
-            cooldown_ms: crate::V3_PROVIDER_HEALTH_COOLDOWN_MS,
-            long_probe_backoff: true,
-            advisory_probe: false,
-        },
-        (true, false) => {
-            let mut action = V3ProviderFailureAction::recoverable(&classified.source.code);
-            action.failure_fingerprint =
-                build_v3_provider_failure_identity_from_classified(classified);
-            if let Some((status, policy)) =
-                status.and_then(|s| build_v3_provider_global_failure_policy(s).map(|p| (s, p)))
-            {
-                action.failure_threshold = policy.failure_threshold;
-                action.cooldown_ms = policy.cooldown_ms;
-                action.long_probe_backoff = matches!(status, 503);
-            }
-            action
+fn provider_failure_action(
+    classified: &V3Error02Classified,
+    statuses: &[StatusRule],
+) -> Result<V3ProviderFailureAction, &'static str> {
+    let external = classified.source.external_error.as_ref();
+    let status = external.and_then(|error| error.status);
+    let provider = classified.source.source_kind == V3ErrorSourceKind::ProviderFailure;
+    let code = &classified.source.code;
+    let registered = status
+        .map(|value| status_rule(statuses, value))
+        .transpose()?
+        .flatten();
+    let alias = registered
+        .zip(external)
+        .and_then(|(row, link)| row.event_alias(link));
+    let registered = match alias {
+        Some(status) => {
+            Some(status_rule(statuses, status)?.ok_or("missing application event alias")?)
         }
-    }
+        None => registered,
+    };
+    let http_rule = registered.filter(|row| {
+        row.http_before_body
+            && external
+                .and_then(|error| error.provider_http_status())
+                .is_some()
+    });
+    // @table:decisions object=ProviderFailurePrecedence module=error
+    #[rustfmt::skip]
+    let precedence = [
+        (!provider, classified.class, Some(NEUTRAL)),
+        (http_rule.is_some(), code.as_str(), http_rule.map(|row| row.settings)),
+        (is_irrecoverable_provider_failure_code(code), code.as_str(), Some(ACCOUNT)),
+        (registered.is_some(), code.as_str(), registered.map(|row| row.settings)),
+        (status.is_some() && registered.is_none(), code.as_str(), Some(RECOVERABLE)),
+        (status.is_none(), code.as_str(), Some(RECOVERABLE)),
+    ];
+    let (_, class, settings) = ordered(&precedence, |row| row.0).ok_or("missing failure policy")?;
+    let settings = settings.ok_or("missing registered failure settings")?;
+    let fingerprint = provider
+        .then(|| build_v3_provider_failure_identity_from_classified(classified))
+        .flatten();
+    Ok(V3ProviderFailureAction::from_settings(
+        class,
+        fingerprint,
+        settings,
+    ))
 }
 
 pub(crate) fn is_irrecoverable_provider_failure_code(code: &str) -> bool {
     let normalized = code.trim().to_ascii_lowercase();
-    [
-        "account_disabled",
-        "account_suspended",
-        "billing_disabled",
-        "insufficient_quota",
-        "invalid_api_key",
-        "permission_error",
-        "quota_exceeded",
-        "unauthorized",
-    ]
-    .iter()
-    .any(|marker| normalized == *marker || normalized.contains(marker))
+    // @table:decisions object=IrrecoverableProviderCode module=error
+    const MARKERS: &[(&str, bool)] = &[
+        ("account_disabled", true),
+        ("account_suspended", true),
+        ("billing_disabled", true),
+        ("insufficient_quota", true),
+        ("invalid_api_key", true),
+        ("permission_error", true),
+        ("quota_exceeded", true),
+        ("unauthorized", true),
+    ];
+    ordered(MARKERS, |(marker, _)| normalized.contains(*marker)).is_some_and(|row| row.1)
 }
 
 pub fn v3_irrecoverable_provider_http_body_code(body: &serde_json::Value) -> Option<&str> {
-    ["/error/code", "/error/type"]
-        .into_iter()
-        .filter_map(|path| body.pointer(path).and_then(serde_json::Value::as_str))
-        .find(|code| is_irrecoverable_provider_failure_code(code))
+    type CodePath = (&'static str, fn(&str) -> bool);
+    // @table:decisions object=ProviderBodyCodePriority module=error
+    const PATHS: &[CodePath] = &[
+        ("/error/code", is_irrecoverable_provider_failure_code),
+        ("/error/type", is_irrecoverable_provider_failure_code),
+    ];
+    matching_map(PATHS, |(path, accepts)| {
+        body.pointer(path)?.as_str().filter(|value| accepts(value))
+    })
+    .next()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -179,40 +296,20 @@ impl V3ProviderErrorFingerprint {
 pub fn build_v3_provider_global_error_fingerprint(
     status: u16,
 ) -> Result<Option<V3ProviderErrorFingerprint>, String> {
-    let (class, normalized_status) = match status {
-        401 => ("account_auth", 401),
-        402 => ("account_billing", 402),
-        403 => ("forbidden", 403),
-        429 => ("recoverable_upstream", 429),
-        // 保留真实上游状态作为身份的一部分：500 与 502 是两种可恢复错误，
-        // 交替出现不会累计成同一条连续失败序列而误冷却 provider。
-        500..=599 => ("recoverable_upstream", status),
-        _ => return Ok(None),
-    };
-    V3ProviderErrorFingerprint::new(class, class, normalized_status, class).map(Some)
+    status_rule(STATUSES, status)?
+        .map(|row| V3ProviderErrorFingerprint::new(row.class, row.class, status, row.class))
+        .transpose()
 }
 
 /// Provider health policy per upstream status.
 ///
-/// HTTP 401 and 402 cool on their first occurrence. HTTP 403 uses the
-/// consecutive-failure threshold for the exact identity. The Store owns
-/// the counter and recovery state.
+/// The Store owns the counter and recovery state for the exact identity.
 pub fn build_v3_provider_global_failure_policy(
     status: u16,
 ) -> Option<V3ProviderGlobalFailurePolicy> {
-    match status {
-        401..=403 => Some(V3ProviderGlobalFailurePolicy {
-            failure_threshold: 5,
-            cooldown_ms: crate::V3_PROVIDER_HEALTH_COOLDOWN_MS,
-            probe_interval_ms: 5_000,
-        }),
-        429 | 500..=599 => Some(V3ProviderGlobalFailurePolicy {
-            failure_threshold: crate::V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD,
-            cooldown_ms: crate::V3_PROVIDER_HEALTH_COOLDOWN_MS,
-            probe_interval_ms: 5_000,
-        }),
-        _ => None,
-    }
+    status_rule(STATUSES, status)
+        .expect("invalid static provider status declaration")
+        .map(|row| row.settings.policy)
 }
 
 pub fn build_v3_provider_global_error_fingerprint_from_classified(
@@ -224,19 +321,29 @@ pub fn build_v3_provider_global_error_fingerprint_from_classified(
     let Some(status) = external.status else {
         return Ok(None);
     };
-    if status == 403 && external.kind == crate::V3ExternalErrorKind::ProviderApplicationEvent {
-        return build_v3_provider_global_error_fingerprint(401);
-    }
-    if let Some(signature) = classified.provider_global_semantic_signature.as_deref() {
-        return V3ProviderErrorFingerprint::new(
-            "provider_semantic",
-            classified.source.code.clone(),
-            status,
-            signature,
-        )
-        .map(Some);
-    }
-    build_v3_provider_global_error_fingerprint(status)
+    let alias = status_rule(STATUSES, status)?.and_then(|row| row.event_alias(external));
+    let signature = classified.provider_global_semantic_signature.as_deref();
+    // @table:decisions object=ProviderFingerprintPriority module=error
+    let priority = [
+        (alias.is_some(), (alias.unwrap_or(status), None)),
+        (signature.is_some(), (status, signature)),
+        (true, (status, None)),
+    ];
+    let (effective_status, semantic) = ordered(&priority, |row| row.0)
+        .expect("total provider fingerprint priority")
+        .1;
+    semantic.map_or_else(
+        || build_v3_provider_global_error_fingerprint(effective_status),
+        |signature| {
+            V3ProviderErrorFingerprint::new(
+                "provider_semantic",
+                classified.source.code.as_str(),
+                effective_status,
+                signature,
+            )
+            .map(Some)
+        },
+    )
 }
 
 /// A provider failure without an upstream status (a local decode failure, a
@@ -292,6 +399,112 @@ mod tests {
     }
 
     #[test]
+    fn overlapping_status_fails_before_any_recovery_action_is_published() {
+        let rows = [
+            StatusRule::new(500..=503, "upstream", RECOVERABLE, None),
+            StatusRule::new(503..=503, "overlap", ACCOUNT, None),
+        ];
+        let input = classified("V3ProviderResp14Raw", "ordinary", 503);
+        let mut published = Vec::new();
+        let result = provider_failure_action(&input, &rows).map(|action| published.push(action));
+        assert_eq!(result, Err("TABLE_RULE_AMBIGUOUS"));
+        assert!(published.is_empty());
+    }
+
+    #[test]
+    fn unmatched_and_absent_status_have_explicit_provider_actions_only() {
+        let mut input = classified("V3ProviderResp14Raw", "ordinary", 400);
+        for status in [Some(400), None] {
+            let external = input.source.external_error.as_mut().unwrap();
+            external.status = status;
+            if status.is_none() {
+                external.kind = V3ExternalErrorKind::Transport;
+            }
+            let action = build_v3_provider_failure_action_from_v3_error_02(&input);
+            assert_eq!(action.recovery, V3ProviderRecoveryKind::RecoverableCounted);
+            assert_eq!(action.scope, V3ProviderHealthScope::GlobalProviderKey);
+            assert_eq!(action.failure_threshold, 10);
+        }
+        input.source.source_kind = V3ErrorSourceKind::RuntimeFailure;
+        input.source.code = "invalid_api_key".into();
+        let action = build_v3_provider_failure_action_from_v3_error_02(&input);
+        assert_eq!(action.recovery, V3ProviderRecoveryKind::NotProviderHealth);
+        assert_eq!(action.scope, V3ProviderHealthScope::None);
+        assert!(action.failure_fingerprint.is_none());
+    }
+
+    #[test]
+    fn changing_403_status_row_changes_the_http_decision_before_the_body() {
+        let input = classified("V3ProviderRespInbound01Raw", "insufficient_quota", 403);
+        let rows = [StatusRule::new(403..=403, "mutated", NEUTRAL, None).before_body()];
+        let action = provider_failure_action(&input, &rows).unwrap();
+        assert_eq!(action.recovery, V3ProviderRecoveryKind::NotProviderHealth);
+        assert_eq!(action.failure_threshold, 0);
+    }
+
+    #[test]
+    fn real_403_overrides_confirmed_account_code_but_websocket_event_does_not() {
+        for code in [
+            "unauthorized",
+            "permission_error",
+            "account_disabled",
+            "insufficient_quota",
+        ] {
+            let mut input = classified("V3ProviderRespInbound01Raw", code, 403);
+            let http = build_v3_provider_failure_action_from_v3_error_02(&input);
+            assert_eq!(http.recovery, V3ProviderRecoveryKind::RecoverableCounted);
+            assert_eq!(http.failure_threshold, 10);
+            assert_eq!(http.failure_fingerprint.unwrap().http_status, 403);
+            input.source.external_error.as_mut().unwrap().kind =
+                V3ExternalErrorKind::ProviderApplicationEvent;
+            let event = build_v3_provider_failure_action_from_v3_error_02(&input);
+            assert_eq!(
+                event.recovery,
+                V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
+            );
+            assert_eq!(event.failure_threshold, 1);
+            assert_eq!(event.failure_fingerprint.unwrap().http_status, 401);
+        }
+    }
+
+    #[test]
+    fn application_event_alias_precedes_semantic_and_plain_status() {
+        let mut input = classified("V3ProviderRespInbound01Raw", "upstream", 403);
+        input.provider_global_semantic_signature = Some("account".to_string());
+        let fingerprint = |input: &V3Error02Classified| {
+            build_v3_provider_global_error_fingerprint_from_classified(input)
+                .unwrap()
+                .unwrap()
+        };
+        assert_eq!(fingerprint(&input).reason_code, "provider_semantic");
+        input.source.external_error.as_mut().unwrap().kind =
+            V3ExternalErrorKind::ProviderApplicationEvent;
+        let aliased = fingerprint(&input);
+        assert_eq!(aliased.http_status, 401);
+        assert_eq!(aliased.reason_code, "account_auth");
+    }
+
+    #[test]
+    fn fingerprint_and_policy_use_the_same_registered_status_domain() {
+        for status in 100..=600 {
+            let fingerprint = build_v3_provider_global_error_fingerprint(status).unwrap();
+            let policy = build_v3_provider_global_failure_policy(status);
+            assert_eq!(fingerprint.is_some(), policy.is_some(), "{status}");
+            if let Some(policy) = policy {
+                assert_eq!(fingerprint.unwrap().http_status, status);
+                let action = build_v3_provider_failure_action_from_v3_error_02(&classified(
+                    "V3ProviderRespInbound01Raw",
+                    "upstream",
+                    status,
+                ));
+                assert_eq!(action.failure_threshold, policy.failure_threshold);
+                assert_eq!(action.cooldown_ms, policy.cooldown_ms);
+                assert_eq!(policy.probe_interval_ms, 5_000);
+            }
+        }
+    }
+
+    #[test]
     fn classified_provider_error_has_one_typed_health_action() {
         let action = build_v3_provider_failure_action_from_v3_error_02(&classified(
             "V3ProviderReqOutbound09TransportRequest",
@@ -322,7 +535,7 @@ mod tests {
             payment_required.recovery,
             V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
         );
-        assert_eq!(payment_required.failure_threshold, 5);
+        assert_eq!(payment_required.failure_threshold, 1);
         assert_eq!(payment_required.cooldown_ms, 60 * 60_000);
         assert!(payment_required.long_probe_backoff);
         let fingerprint = build_v3_provider_global_error_fingerprint(402)
@@ -340,7 +553,7 @@ mod tests {
             V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
         );
         assert_eq!(action.scope, V3ProviderHealthScope::GlobalProviderKey);
-        assert_eq!(action.failure_threshold, 5);
+        assert_eq!(action.failure_threshold, 1);
 
         for code in ["insufficient_quota", "rate_limit_error"] {
             let rate_limited = build_v3_provider_failure_action_from_v3_error_02(&classified(
@@ -354,7 +567,7 @@ mod tests {
                     V3ProviderRecoveryKind::IrrecoverableGlobalCooldown,
                     "{code}: typed unrecoverable classification wins"
                 );
-                assert_eq!(rate_limited.failure_threshold, 5);
+                assert_eq!(rate_limited.failure_threshold, 1);
             } else {
                 assert_eq!(
                     rate_limited.recovery,
@@ -382,7 +595,7 @@ mod tests {
             action.recovery,
             V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
         );
-        assert_eq!(action.failure_threshold, 5);
+        assert_eq!(action.failure_threshold, 1);
 
         for code in ["provider_http_403", "permission_error", "account_disabled"] {
             let action = build_v3_provider_failure_action_from_v3_error_02(&classified(
@@ -390,11 +603,8 @@ mod tests {
                 code,
                 403,
             ));
-            assert_eq!(
-                action.recovery,
-                V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
-            );
-            assert_eq!(action.failure_threshold, 5);
+            assert_eq!(action.recovery, V3ProviderRecoveryKind::RecoverableCounted);
+            assert_eq!(action.failure_threshold, 10);
             assert_eq!(action.failure_fingerprint.unwrap().http_status, 403);
         }
 
@@ -507,9 +717,7 @@ mod tests {
     }
 
     #[test]
-    fn registered_irrecoverable_code_keeps_first_failure_threshold_over_http_status() {
-        // 分类优先于状态码：已注册的不可恢复账户/计费类即使上游返回 503
-        // 也必须首次即冷却，不能被可恢复阈值覆盖成三次。
+    fn registered_irrecoverable_code_keeps_account_threshold_over_http_status() {
         for (code, status) in [
             ("insufficient_quota", 503),
             ("invalid_api_key", 503),
@@ -526,7 +734,7 @@ mod tests {
                 V3ProviderRecoveryKind::IrrecoverableGlobalCooldown,
                 "code={code} status={status}"
             );
-            assert_eq!(action.failure_threshold, 5, "code={code} status={status}");
+            assert_eq!(action.failure_threshold, 1, "code={code} status={status}");
         }
     }
 }

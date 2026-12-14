@@ -1,3 +1,4 @@
+use routecodex_v3_fsm::{ordered, select};
 use serde_json::Value;
 
 use crate::shell::classify_shell_command;
@@ -38,6 +39,7 @@ const WRITE_TOOL_EXACT: &[&str] = &[
     "replace_file",
 ];
 const SEARCH_TOOL_EXACT: &[&str] = &[
+    "list",
     "search_files",
     "find_files",
     "search_documents",
@@ -95,8 +97,6 @@ pub(crate) const SHELL_WRITE_COMMANDS: &[&str] = &[
     "chmod",
     "chown",
 ];
-pub(crate) const SHELL_WRAPPER_COMMANDS: &[&str] =
-    &["sudo", "env", "time", "nice", "nohup", "command", "stdbuf"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteToolCallClassification {
@@ -119,26 +119,9 @@ pub fn classify_tool_call(
     }
     let args = parse_tool_arguments(raw_arguments);
     let command_text = extract_command_text(args.as_ref());
-    let name_category = categorize_tool_name(&function_name);
-    let shell_category = if SHELL_TOOL_NAMES.iter().any(|item| *item == function_name) {
-        classify_shell_command(&command_text)
-    } else {
-        "other".to_string()
-    };
-    let category = if WEB_TOOL_KEYWORDS
-        .iter()
-        .any(|keyword| function_name.contains(keyword))
-    {
-        "websearch".to_string()
-    } else if name_category == "coding" || shell_category == "coding" {
-        "coding".to_string()
-    } else if name_category == "thinking" || shell_category == "thinking" {
-        "thinking".to_string()
-    } else if name_category == "search" || shell_category == "search" {
-        "search".to_string()
-    } else {
-        "other".to_string()
-    };
+    let shell_category = select(SHELL_TOOL_NAMES, |item| *item == function_name)
+        .map(|_| classify_shell_command(&command_text));
+    let category = categorize_tool_name(&function_name, shell_category.as_deref()).to_owned();
     Some(RouteToolCallClassification {
         category,
         name: function_name,
@@ -174,7 +157,7 @@ fn should_skip_malformed_tool_call_for_routing(
     if normalized == "write_stdin" {
         return !looks_like_valid_write_stdin_arguments_for_routing(raw_arguments);
     }
-    if SHELL_TOOL_NAMES.iter().any(|item| *item == normalized) {
+    if select(SHELL_TOOL_NAMES, |item| *item == normalized).is_some() {
         return !looks_like_valid_shell_like_arguments_for_routing(raw_arguments);
     }
     false
@@ -366,23 +349,51 @@ fn build_command_snippet(command_text: &str) -> Option<String> {
     Some(trimmed.chars().take(80).collect::<String>() + "…")
 }
 
-fn categorize_tool_name(name: &str) -> String {
-    let normalized = name.to_lowercase();
-    if WRITE_TOOL_EXACT.contains(&normalized.as_str()) {
-        return "coding".to_string();
-    }
-    if THINKING_TOOL_EXACT.contains(&normalized.as_str()) {
-        return "thinking".to_string();
-    }
-    if SEARCH_TOOL_EXACT.iter().any(|item| *item == normalized)
-        || SEARCH_TOOL_KEYWORDS
-            .iter()
-            .any(|keyword| normalized.contains(keyword))
-        || normalized == "list"
-        || normalized.starts_with("list_")
-        || normalized.starts_with("list-")
-    {
-        return "search".to_string();
-    }
-    "other".to_string()
+type ToolRule = (fn((&str, Option<&str>)) -> bool, &'static str);
+
+// First match wins, including overlapping names such as web_search_grep.
+// @table:decisions object=ToolCategory module=route-classifier
+const TOOL_RULES: &[ToolRule] = &[
+    (
+        |(name, shell)| {
+            shell == Some("websearch")
+                || ordered(WEB_TOOL_KEYWORDS, |word| name.contains(word)).is_some()
+        },
+        "websearch",
+    ),
+    (
+        |(name, shell)| {
+            shell == Some("coding") || ordered(WRITE_TOOL_EXACT, |item| *item == name).is_some()
+        },
+        "coding",
+    ),
+    (
+        |(name, shell)| {
+            shell == Some("thinking")
+                || ordered(THINKING_TOOL_EXACT, |item| *item == name).is_some()
+        },
+        "thinking",
+    ),
+    (
+        |(name, shell)| {
+            shell == Some("search")
+                || ordered(SEARCH_TOOL_EXACT, |item| *item == name).is_some()
+                || ordered(SEARCH_TOOL_KEYWORDS, |word| name.contains(word)).is_some()
+                || ordered(&["list_", "list-"], |prefix| name.starts_with(prefix)).is_some()
+        },
+        "search",
+    ),
+    (|_| true, "other"),
+];
+
+fn categorize_tool_name(name: &str, shell_category: Option<&str>) -> &'static str {
+    ordered(TOOL_RULES, |(matches, _)| matches((name, shell_category)))
+        .expect("tool categories require a terminal ordinary rule")
+        .1
+}
+
+#[test]
+fn ordinary_tools_consume_the_terminal_category() {
+    let observed = classify_tool_call("calculate_total", None).unwrap();
+    assert_eq!(observed.category, TOOL_RULES.last().unwrap().1);
 }

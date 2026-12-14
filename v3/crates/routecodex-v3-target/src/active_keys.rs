@@ -2,9 +2,10 @@
 //! ownership here. Callers supply already eligible identities from one bucket.
 use super::active_keys_fsm::{
     derive_active_key_member_state, enabled_active_key_operations, evaluate_active_key_transition,
-    V3ActiveKeyEnabledOp, V3ActiveKeyMemberOp, V3ActiveKeyMemberState, V3ActiveKeyOpContext,
-    V3ActiveKeyTransitionPlan, V3_ACTIVE_KEY_FAILURE_THRESHOLD,
+    V3ActiveKeyEnabledOp, V3ActiveKeyMemberOp, V3ActiveKeyOpContext, V3ActiveKeyTransitionPlan,
+    V3_ACTIVE_KEY_FAILURE_THRESHOLD,
 };
+use routecodex_v3_config::table_fsm::{decide_one as decide, ordered, position};
 use routecodex_v3_config::{V3ActiveKeyFailureAction, V3ActiveKeyPolicy, V3SelectionStrategy};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,6 +32,102 @@ pub struct V3ActiveKeySelectionContext<'a> {
     pub session_id: Option<&'a str>,
     pub state: &'a V3ActiveKeySelectionState,
     pub excluded: &'a BTreeSet<V3ActiveKeyIdentity>,
+}
+
+pub(super) enum BucketAction {
+    Active(V3ActiveKeySelection),
+    Sticky(V3ActiveKeyIdentity),
+    Hrw,
+    Weighted,
+    Drop,
+    Exhaust,
+}
+
+/// Keep the snapshot, the scheduler's decision, and any permitted cursor or
+/// cache mutation under one lock. No dispatch or persistence runs here.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_bucket(
+    state: &mut super::V3TargetSchedulerState,
+    context: Option<&V3ActiveKeySelectionContext<'_>>,
+    routing_group: &str,
+    pool_id: &str,
+    active_pool: bool,
+    eligible: &BTreeSet<V3ActiveKeyIdentity>,
+    session: Option<&str>,
+    now_ms: u64,
+    preview: bool,
+) -> BucketAction {
+    use super::{V3TargetSchedulerTransitionPlan as Plan, V3TargetSelectionStrategy as Strategy};
+    let mut store = context.map(|c| c.state.store.lock().expect("active key state lock"));
+    let scope = context.filter(|_| active_pool).map(|c| V3ActiveKeyScope {
+        listener_id: c.listener_id.to_owned(),
+        routing_group_id: routing_group.to_owned(),
+        pool_id: pool_id.to_owned(),
+    });
+    let queue = store
+        .as_ref()
+        .zip(scope.as_ref())
+        .and_then(|(s, key)| s.pools.get(key));
+    let active_selection_available = queue.zip(context).is_some_and(|(pool, c)| {
+        ordered(&pool.order, |id| pool.available(id, eligible, c.excluded)).is_some()
+    });
+    let affinity = store.as_ref().and_then(|s| s.route_affinity.as_ref());
+    let affinity_plan = affinity
+        .zip(context)
+        .zip(session)
+        .filter(|_| !active_pool)
+        .and_then(|((a, c), id)| {
+            a.plan_preferred(c.listener_id, routing_group, pool_id, id, eligible, now_ms)
+        });
+    let facts = super::V3TargetSchedulerOpContext {
+        has_bucket: !eligible.is_empty(),
+        is_active_pool: active_pool,
+        active_selection_available,
+        has_session_id: session.is_some(),
+        route_affinity_enabled: affinity
+            .is_some_and(super::affinity::V3RouteAffinityStore::is_enabled),
+        sticky_affinity_hit: affinity_plan.as_ref().is_some_and(|a| a.selected.is_some()),
+    };
+    let plan = super::resolve_bucket_selection_action(*state, &facts);
+    *state = super::apply_target_scheduler_transition(*state, &plan);
+    let strategy = match plan {
+        Plan::DropBucketAndContinue => return BucketAction::Drop,
+        Plan::ExhaustTarget => return BucketAction::Exhaust,
+        Plan::SelectCandidate { strategy } => strategy,
+    };
+    match strategy {
+        Strategy::ActiveKeyQueue => {
+            let context = context.expect("active queue has a listener store");
+            let member = V3ActiveKeySelectionState::choose_member(
+                store.as_deref_mut().unwrap(),
+                scope.as_ref().unwrap(),
+                eligible,
+                context.excluded,
+                context.session_id,
+                preview,
+            )
+            .expect("configured active pool")
+            .expect("member is still available under the selection lock");
+            BucketAction::Active(member)
+        }
+        Strategy::RouteAffinitySticky | Strategy::RouteAffinityHrw => {
+            let binding = affinity_plan.expect("affinity requires a session and enabled store");
+            if !preview {
+                store
+                    .as_mut()
+                    .unwrap()
+                    .route_affinity
+                    .as_mut()
+                    .unwrap()
+                    .apply_preferred(&binding);
+            }
+            match strategy {
+                Strategy::RouteAffinitySticky => BucketAction::Sticky(binding.selected.unwrap().0),
+                _ => BucketAction::Hrw,
+            }
+        }
+        Strategy::DeterministicWeightedSample => BucketAction::Weighted,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -150,6 +247,22 @@ struct Store {
 }
 
 impl V3ActiveKeySelectionState {
+    /// A diagnostic request may describe a different pool configuration. Keep
+    /// its reconciliation off the live queue, including retained holds.
+    pub(super) fn preview_copy(&self) -> Self {
+        let store = self.store.lock().expect("active key state lock");
+        Self {
+            store: Mutex::new(Store {
+                pools: store.pools.clone(),
+                retained: store.retained.clone(),
+                route_affinity: store.route_affinity.clone(),
+                tick: store.tick,
+                ..Store::default()
+            }),
+            ..Self::default()
+        }
+    }
+
     pub fn enable_route_affinity(&self, config: super::affinity::V3RouteAffinityConfig) {
         let mut store = self.store.lock().expect("active key state lock");
         store.route_affinity = Some(super::affinity::V3RouteAffinityStore::new(config));
@@ -162,33 +275,6 @@ impl V3ActiveKeySelectionState {
             .route_affinity
             .as_ref()
             .is_some_and(super::affinity::V3RouteAffinityStore::is_enabled)
-    }
-
-    pub(crate) fn choose_route_affinity(
-        &self,
-        listener_id: &str,
-        routing_group_id: &str,
-        pool_id: &str,
-        session_id: &str,
-        eligible: &BTreeSet<V3ActiveKeyIdentity>,
-        now_ms: u64,
-    ) -> Option<(
-        V3ActiveKeyIdentity,
-        super::affinity::V3RouteAffinityDecision,
-    )> {
-        self.store
-            .lock()
-            .expect("active key state lock")
-            .route_affinity
-            .as_mut()?
-            .choose_preferred(
-                listener_id,
-                routing_group_id,
-                pool_id,
-                session_id,
-                eligible,
-                now_ms,
-            )
     }
 
     pub fn record_route_affinity_success(
@@ -308,7 +394,7 @@ impl V3ActiveKeySelectionState {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Pool {
     policy: V3ActiveKeyPolicy,
     strategy: V3SelectionStrategy,
@@ -320,7 +406,60 @@ struct Pool {
     sessions: BTreeMap<String, SessionAffinity>,
 }
 
-#[derive(Debug)]
+impl Pool {
+    fn available(
+        &self,
+        id: &V3ActiveKeyIdentity,
+        eligible: &BTreeSet<V3ActiveKeyIdentity>,
+        excluded: &BTreeSet<V3ActiveKeyIdentity>,
+    ) -> bool {
+        eligible.contains(id) && !excluded.contains(id) && !self.held.contains(id)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MemberSource {
+    Bound,
+    Head,
+    Cursor,
+}
+
+// @table:decisions object=ActiveKeyMember module=virtual-router-target
+// Strategy, eligible binding (when relevant), member source, touch session.
+const MEMBER_SELECTION: &[(V3SelectionStrategy, Option<bool>, MemberSource, bool)] = &[
+    (
+        V3SelectionStrategy::Sticky,
+        Some(true),
+        MemberSource::Bound,
+        true,
+    ),
+    (
+        V3SelectionStrategy::Sticky,
+        Some(false),
+        MemberSource::Cursor,
+        true,
+    ),
+    (
+        V3SelectionStrategy::ActiveQueue,
+        None,
+        MemberSource::Head,
+        false,
+    ),
+    (
+        V3SelectionStrategy::RoundRobin,
+        None,
+        MemberSource::Cursor,
+        false,
+    ),
+];
+
+struct MemberPlan {
+    identity: V3ActiveKeyIdentity,
+    next: Option<V3ActiveKeyIdentity>,
+    touch_session: bool,
+}
+
+#[derive(Debug, Clone)]
 struct SessionAffinity {
     binding: Option<V3ActiveKeyIdentity>,
     // A provisional choice must not supersede accepted business success.
@@ -452,48 +591,41 @@ impl V3ActiveKeySelectionState {
         eligible: &BTreeSet<V3ActiveKeyIdentity>,
         excluded: &BTreeSet<V3ActiveKeyIdentity>,
         session_id: Option<&str>,
-    ) -> Option<(V3ActiveKeyIdentity, Option<V3ActiveKeyIdentity>)> {
-        let allowed = |identity: &&V3ActiveKeyIdentity| {
-            eligible.contains(*identity)
-                && !excluded.contains(*identity)
-                && !pool.held.contains(*identity)
+    ) -> Option<MemberPlan> {
+        let allowed = |identity: &V3ActiveKeyIdentity| pool.available(identity, eligible, excluded);
+        let binding = session_id
+            .and_then(|id| pool.sessions.get(id))
+            .and_then(|session| session.binding.as_ref())
+            .filter(|id| allowed(id));
+        let (source, touch_session) = decide(
+            MEMBER_SELECTION,
+            |(strategy, hit, ..)| {
+                *strategy == pool.strategy && hit.is_none_or(|v| v == binding.is_some())
+            },
+            |(_, _, source, touch)| (*source, *touch),
+        )
+        .expect("a configured active pool has exactly one member selection rule");
+        let (identity, next) = match source {
+            MemberSource::Bound => (binding?, None),
+            MemberSource::Head => (ordered(&pool.order, allowed)?, None),
+            MemberSource::Cursor => {
+                let start = pool
+                    .next
+                    .as_ref()
+                    .and_then(|next| position(&pool.order, |id| id == next))
+                    .unwrap_or(0);
+                let index = position(&pool.order[start..], allowed)
+                    .map(|offset| start + offset)
+                    .or_else(|| position(&pool.order[..start], allowed))?;
+                let next = pool.order[(index + 1) % pool.order.len()].clone();
+                (&pool.order[index], Some(next))
+            }
         };
-        let available = pool
-            .order
-            .iter()
-            .filter(allowed)
-            .cloned()
-            .collect::<Vec<_>>();
-        if available.is_empty() {
-            return None;
-        }
-        let session_id = session_id.filter(|session| !session.is_empty());
-        let preferred = if pool.strategy == V3SelectionStrategy::Sticky {
-            session_id
-                .and_then(|session| pool.sessions.get(session))
-                .and_then(|session| session.binding.as_ref())
-                .filter(|identity| available.contains(identity))
-                .cloned()
-        } else {
-            None
-        };
-        if let Some(chosen) = preferred {
-            return Some((chosen, None));
-        }
-        if pool.strategy == V3SelectionStrategy::ActiveQueue {
-            return Some((available[0].clone(), None));
-        }
-        let start = pool
-            .next
-            .as_ref()
-            .and_then(|next| pool.order.iter().position(|identity| identity == next))
-            .unwrap_or(0);
-        let index = (0..pool.order.len())
-            .map(|offset| (start + offset) % pool.order.len())
-            .find(|index| available.contains(&pool.order[*index]))
-            .expect("nonempty eligible active members");
-        let next = Some(pool.order[(index + 1) % pool.order.len()].clone());
-        Some((pool.order[index].clone(), next))
+        Some(MemberPlan {
+            identity: identity.clone(),
+            next,
+            touch_session,
+        })
     }
 
     /// Read-only preview of `choose`: never mutates `tick`, `pool.next`, or `pool.sessions`.
@@ -504,25 +636,14 @@ impl V3ActiveKeySelectionState {
         excluded: &BTreeSet<V3ActiveKeyIdentity>,
         session_id: Option<&str>,
     ) -> Result<Option<V3ActiveKeySelection>, V3ActiveKeyStateError> {
-        let store = self.store.lock().expect("active key state lock");
-        let pool = store
-            .pools
-            .get(scope)
-            .ok_or(V3ActiveKeyStateError::UnknownScope)?;
-        let Some((chosen, _)) = Self::select_available_member(pool, eligible, excluded, session_id)
-        else {
-            return Ok(None);
-        };
-        let session_id = session_id.filter(|session| !session.is_empty());
-        Ok(Some(V3ActiveKeySelection {
-            scope: scope.clone(),
-            transition: pool.transitions[&chosen],
-            identity: chosen,
-            session_id: session_id.map(str::to_string),
-            session_revision: store.tick,
-            retries: pool.policy.retries,
-            on_failure: pool.policy.on_failure,
-        }))
+        Self::choose_member(
+            &mut self.store.lock().expect("active key state lock"),
+            scope,
+            eligible,
+            excluded,
+            session_id,
+            true,
+        )
     }
 
     /// `eligible` is one final existing tier/effective-priority bucket. Queue
@@ -534,33 +655,52 @@ impl V3ActiveKeySelectionState {
         excluded: &BTreeSet<V3ActiveKeyIdentity>,
         session_id: Option<&str>,
     ) -> Result<Option<V3ActiveKeySelection>, V3ActiveKeyStateError> {
-        let mut store = self.store.lock().expect("active key state lock");
-        store.tick = store.tick.wrapping_add(1);
-        let tick = store.tick;
-        let pool = store
-            .pools
+        Self::choose_member(
+            &mut self.store.lock().expect("active key state lock"),
+            scope,
+            eligible,
+            excluded,
+            session_id,
+            false,
+        )
+    }
+
+    fn choose_member(
+        store: &mut Store,
+        scope: &V3ActiveKeyScope,
+        eligible: &BTreeSet<V3ActiveKeyIdentity>,
+        excluded: &BTreeSet<V3ActiveKeyIdentity>,
+        session_id: Option<&str>,
+        preview: bool,
+    ) -> Result<Option<V3ActiveKeySelection>, V3ActiveKeyStateError> {
+        let Store { tick, pools, .. } = store;
+        let session_id = session_id.filter(|session| !session.is_empty());
+        let pool = pools
             .get_mut(scope)
             .ok_or(V3ActiveKeyStateError::UnknownScope)?;
-        let Some((chosen, next)) =
-            Self::select_available_member(pool, eligible, excluded, session_id)
+        let Some(MemberPlan {
+            identity: chosen,
+            next,
+            touch_session,
+        }) = Self::select_available_member(pool, eligible, excluded, session_id)
         else {
             return Ok(None);
         };
-        if let Some(next_member) = next {
-            pool.next = Some(next_member);
-        }
-        let session_id = session_id.filter(|session| !session.is_empty());
-        if pool.strategy == V3SelectionStrategy::Sticky {
-            if let Some(session_id) = session_id {
+        if !preview {
+            *tick = tick.wrapping_add(1);
+            if let Some(next_member) = next {
+                pool.next = Some(next_member);
+            }
+            if let Some(session_id) = session_id.filter(|_| touch_session) {
                 let session =
                     pool.sessions
                         .entry(session_id.to_owned())
                         .or_insert(SessionAffinity {
                             binding: None,
                             revision: 0,
-                            used: tick,
+                            used: *tick,
                         });
-                session.used = tick;
+                session.used = *tick;
                 if pool.sessions.len() > 4096 {
                     let oldest = pool
                         .sessions
@@ -577,7 +717,7 @@ impl V3ActiveKeySelectionState {
             transition: pool.transitions[&chosen],
             identity: chosen,
             session_id: session_id.map(str::to_string),
-            session_revision: tick,
+            session_revision: *tick,
             retries: pool.policy.retries,
             on_failure: pool.policy.on_failure,
         }))
@@ -591,16 +731,9 @@ impl V3ActiveKeySelectionState {
     ) -> Result<bool, V3ActiveKeyStateError> {
         let episode_dispatch_active =
             !episode.closed && episode.sends > 0 && episode.completed_send != episode.sends;
-        if !episode_dispatch_active {
-            return Ok(false);
-        }
-        episode.closed = true;
-        episode.completed_send = episode.sends;
         let mut store = self.store.lock().expect("active key state lock");
-        store.tick = store.tick.wrapping_add(1);
-        let tick = store.tick;
-        let pool = store
-            .pools
+        let Store { tick, pools, .. } = &mut *store;
+        let pool = pools
             .get_mut(&episode.selection.scope)
             .ok_or(V3ActiveKeyStateError::UnknownScope)?;
         let selection = &episode.selection;
@@ -609,30 +742,37 @@ impl V3ActiveKeySelectionState {
         let failures = pool.failures.get(&selection.identity).copied().unwrap_or(0);
         let stale = pool.transitions.get(&selection.identity) != Some(&selection.transition);
         let state = derive_active_key_member_state(configured, held, failures);
+        let binding = selection
+            .session_id
+            .as_ref()
+            .and_then(|id| pool.sessions.get_mut(id));
         let ctx = V3ActiveKeyOpContext {
             episode_dispatch_active,
             stale,
             on_failure: selection.on_failure,
-            failure_threshold: V3_ACTIVE_KEY_FAILURE_THRESHOLD,
+            sticky: pool.strategy == V3SelectionStrategy::Sticky,
+            binding_revision: binding.as_ref().map(|b| b.revision),
+            selection_revision: selection.session_revision,
+            ..V3ActiveKeyOpContext::default()
         };
-        if evaluate_active_key_transition(state, V3ActiveKeyMemberOp::RecordSuccess, &ctx).is_err()
-        {
-            return Ok(false);
+        let plan = evaluate_active_key_transition(state, V3ActiveKeyMemberOp::RecordSuccess, &ctx);
+        if episode_dispatch_active {
+            episode.closed = true;
+            episode.completed_send = episode.sends;
         }
-        pool.failures.insert(selection.identity.clone(), 0);
-        if pool.strategy == V3SelectionStrategy::Sticky {
-            if let Some(session) = &selection.session_id {
-                if let Some(binding) = pool
-                    .sessions
-                    .get_mut(session)
-                    .filter(|binding| binding.revision <= selection.session_revision)
-                {
-                    binding.binding = Some(selection.identity.clone());
-                    binding.revision = selection.session_revision;
-                    binding.used = tick;
-                }
+        match plan {
+            Err(_) => return Ok(false),
+            Ok(V3ActiveKeyTransitionPlan::ResetFailure) => {}
+            Ok(V3ActiveKeyTransitionPlan::ResetFailureAndBindSession) => {
+                let binding = binding.expect("binding selected under the active key lock");
+                binding.binding = Some(selection.identity.clone());
+                binding.revision = selection.session_revision;
+                binding.used = tick.wrapping_add(1);
             }
+            _ => unreachable!("invalid success plan"),
         }
+        *tick = tick.wrapping_add(1);
+        pool.failures.insert(selection.identity.clone(), 0);
         Ok(true)
     }
 
@@ -659,9 +799,6 @@ impl V3ActiveKeySelectionState {
             transitioned: false,
             durability_error: None,
         };
-        if stale {
-            episode.closed = true;
-        }
         let episode_dispatch_active =
             !episode.closed && episode.sends > 0 && episode.completed_send != episode.sends;
         let state = derive_active_key_member_state(configured, held, current_failures);
@@ -669,11 +806,12 @@ impl V3ActiveKeySelectionState {
             episode_dispatch_active,
             stale,
             on_failure: selection.on_failure,
-            failure_threshold: V3_ACTIVE_KEY_FAILURE_THRESHOLD,
+            ..V3ActiveKeyOpContext::default()
         };
         let Ok(plan) =
             evaluate_active_key_transition(state, V3ActiveKeyMemberOp::RecordDeliveryFailure, &ctx)
         else {
+            episode.closed |= stale;
             return Ok(feedback);
         };
         episode.completed_send = episode.sends;
@@ -687,9 +825,9 @@ impl V3ActiveKeySelectionState {
             }
             V3ActiveKeyTransitionPlan::ThresholdTransition {
                 action,
-                next_state,
                 increment_generation,
                 invalidate_sessions,
+                persist_hold,
                 ..
             } => {
                 pool.failures.insert(selection.identity.clone(), 0);
@@ -702,16 +840,14 @@ impl V3ActiveKeySelectionState {
                         .get_mut(&selection.identity)
                         .expect("known transition") += 1;
                 }
-                let held_changed = match (action, next_state) {
-                    (V3ActiveKeyFailureAction::Hold, V3ActiveKeyMemberState::Held) => {
-                        pool.held.insert(selection.identity.clone())
+                match action {
+                    V3ActiveKeyFailureAction::Hold => {
+                        pool.held.insert(selection.identity.clone());
                     }
-                    (V3ActiveKeyFailureAction::Tail, _) => {
+                    V3ActiveKeyFailureAction::Tail => {
                         move_to_tail(pool, &selection.identity);
-                        false
                     }
-                    _ => false,
-                };
+                }
                 if invalidate_sessions {
                     for session in pool.sessions.values_mut() {
                         if session.binding.as_ref() == Some(&selection.identity) {
@@ -720,14 +856,14 @@ impl V3ActiveKeySelectionState {
                     }
                 }
                 drop(store);
-                if held_changed {
+                if persist_hold {
                     if let Err(error) = self.persist() {
                         feedback.durability_error = Some(error.to_string());
                     }
                 }
                 Ok(feedback)
             }
-            _ => Ok(feedback),
+            _ => unreachable!("invalid delivery failure plan"),
         }
     }
 
