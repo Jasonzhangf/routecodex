@@ -32,6 +32,8 @@ fn issue2f2ab62_internal_defaults_compile_with_supported_error_semantics() {
     assert_eq!(health_policy.recoverable_cooldown_ms, 3_600_000);
     assert_eq!(health_policy.recoverable_score_delta_milli, -5);
     assert_eq!(health_policy.rate_limit_short_cooldown_ms, 15_000);
+    assert_eq!(health_policy.rate_limit_burst_threshold, 10);
+    assert_eq!(health_policy.rate_limit_window_ms, 120_000);
     assert_eq!(health_policy.rate_limit_429_score_delta_milli, -30);
     assert_eq!(health_policy.success_recovery_delta_milli, 25);
     assert_eq!(health_policy.score_clamp_milli, [10, 150]);

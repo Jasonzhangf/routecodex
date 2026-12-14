@@ -1189,37 +1189,14 @@ impl V3ProviderSchedulingReader for V3ProviderFailureRuntimeHealth {
         base_weight: u32,
         now_ms: u64,
     ) -> V3ProviderSchedulingProjection {
-        let routecodex_v3_provider_responses::V3ProviderKeyRef {
-            provider_id,
-            auth_alias,
-            model_id,
-        } = key_ref;
         let now_ms = self.observation_now_ms(now_ms);
-        let mut projection = self.store.scheduling_projection_for_interface(
-            routecodex_v3_provider_responses::V3ProviderKeyRef::new(
-                provider_id,
-                auth_alias,
-                model_id,
-            ),
+        self.store.scheduling_projection_for_interface(
+            key_ref,
             interface_id,
             priority,
             base_weight,
             now_ms,
-        );
-        let availability = self.store.availability_for_interface(
-            provider_id,
-            interface_id,
-            Some(auth_alias),
-            Some(model_id),
-            now_ms,
-        );
-        if !availability.available {
-            projection.available = false;
-        }
-        projection
-            .blocked_scopes
-            .extend(availability.blocked_scopes);
-        projection
+        )
     }
 
     fn scheduling_cooldown_until_ms_for_interface(

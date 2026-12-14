@@ -6,8 +6,7 @@ use routecodex_v3_provider_responses::{
     V3ProviderAvailabilityReader, V3ProviderCooldownCoordinator, V3ProviderFailureAction,
     V3ProviderFailureCooldownScope, V3ProviderFailurePolicy, V3ProviderHealthStore,
     V3ProviderKeyHealthProjection, V3ProviderKeyHealthStore, V3ProviderKeyRef,
-    V3ProviderPrecoolObservationOutcome, V3ProviderProbePurpose, V3ProviderRecoveryKind,
-    V3ProviderSchedulingProjection,
+    V3ProviderRecoveryKind, V3ProviderSchedulingProjection,
 };
 
 fn real_http_provider_action(status: u16, code: &str) -> V3ProviderFailureAction {
@@ -133,10 +132,18 @@ fn recoverable_429_is_counted_for_exact_identity() {
         .unwrap();
     assert!(after_success.available);
     assert_eq!(after_success.failure_streak, 1);
-    assert!(store
-        .acquire_provider_cooldown_probe("p", Some("a"), Some("m"))
-        .unwrap()
-        .is_none());
+    assert!(matches!(
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "default",
+                Some("a"),
+                Some("m"),
+                126
+            )
+            .unwrap(),
+        routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::NotRequired
+    ));
     assert!(
         store
             .scheduling_projection("p", "a", "m", 1, 1, 15_109)
@@ -329,13 +336,25 @@ fn early_qualified_success_cannot_shorten_429_minimum() {
         "the minimum must remain exclusive until its boundary"
     );
 
-    let probe = store
-        .acquire_provider_cooldown_probe_for_interface("p", "responses", Some("k"), Some("m"))
-        .unwrap()
-        .expect("minimum expiry leaves the current physical probe available");
-    assert!(!store
-        .complete_provider_cooldown_probe_success_if_current_with_permit(&probe, 3_601_009)
-        .unwrap());
+    let probe_ready = store
+        .acquire_provider_business_recovery_trial_for_interface(
+            "p",
+            "responses",
+            Some("k"),
+            Some("m"),
+            3_601_009,
+        )
+        .unwrap();
+    assert!(matches!(
+        probe_ready,
+        routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(_)
+    ));
+    if let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(
+        permit,
+    ) = probe_ready
+    {
+        store.cancel_provider_cooldown_probe(&permit).unwrap();
+    }
     complete_http_trial(&store, "responses", "k", 3_601_009);
     assert!(
         store
@@ -347,25 +366,24 @@ fn early_qualified_success_cannot_shorten_429_minimum() {
 
 #[test]
 fn probe_http_503_changes_only_probe_cadence() {
-    use routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired;
+    use routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::{
+        Acquired, Contended,
+    };
 
     let store = V3ProviderHealthStore::default();
     record_mixed_failures(&store, "p", "responses", "k", "m", 1_000, 10);
-    // An explicit diagnostic probe failure cannot move the committed 1h minimum
-    // or advance business-recovery cadence when a business trial is required.
-    let diagnostic = store
-        .acquire_provider_cooldown_probe_for_interface("p", "responses", Some("k"), Some("m"))
-        .unwrap()
-        .expect("hour lock owns the physical probe slot");
-    store
-        .complete_provider_cooldown_probe_failure_with_permit(&diagnostic, 3_601_001)
-        .unwrap();
-    assert!(
-        !store
-            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_601_002)
-            .available,
-        "a 503 diagnostic probe result must not publish a healthy interval"
-    );
+    assert!(matches!(
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "responses",
+                Some("k"),
+                Some("m"),
+                3_601_001,
+            )
+            .unwrap(),
+        Contended
+    ));
     assert!(
         store
             .has_provider_cooldown_probe_pending_for_interface(
@@ -446,32 +464,8 @@ fn stale_probe_permit_cannot_clear_429_lock() {
     let action_429 = real_http_429_action();
     record_mixed_failures(&store, "p", "responses", "k", "m", 1_000, 10);
 
-    // 1. A CooldownRecovery permit whose generation was superseded by a newer 429
-    // failure cannot clear or alter the 429 lock.
-    let stale_diag = store
-        .acquire_provider_cooldown_probe_for_interface("p", "responses", Some("k"), Some("m"))
-        .unwrap()
-        .expect("hour lock owns the physical probe slot");
-    store
-        .record_provider_failure_action_for_interface(
-            "p",
-            "responses",
-            "k",
-            "m",
-            &action_429,
-            3_601_008,
-        )
-        .unwrap();
-    assert!(!store
-        .complete_provider_cooldown_probe_success_if_current_with_permit(&stale_diag, 3_601_009)
-        .unwrap());
-    store
-        .complete_provider_cooldown_probe_failure_with_permit(&stale_diag, 3_601_009)
-        .unwrap();
-    store.cancel_provider_cooldown_probe(&stale_diag).unwrap();
-
-    // 2. A stale BusinessRecovery permit (cancelled & replaced by a newer owner)
-    // cannot complete, fail, or cancel the active BusinessRecovery trial.
+    // A stale BusinessRecovery permit (cancelled & replaced by a newer owner, or
+    // superseded by a newer 429) cannot complete, fail, or cancel the active trial.
     let Acquired(stale_trial) = store
         .acquire_provider_business_recovery_trial_for_interface(
             "p",
@@ -497,6 +491,16 @@ fn stale_probe_permit_cannot_clear_429_lock() {
     else {
         panic!("cancelled trial frees the slot for the replacement BusinessRecovery trial");
     };
+    store
+        .record_provider_failure_action_for_interface(
+            "p",
+            "responses",
+            "k",
+            "m",
+            &action_429,
+            3_601_009,
+        )
+        .unwrap();
     assert!(!store
         .complete_provider_business_recovery_success_with_permit(&stale_trial, 3_601_010)
         .unwrap());
@@ -591,10 +595,18 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
             .unwrap()
             .available
     );
-    assert!(store
-        .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
-        .unwrap()
-        .is_none());
+    assert!(matches!(
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "default",
+                Some("k"),
+                Some("m"),
+                136_000,
+            )
+            .unwrap(),
+        routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::NotRequired
+    ));
     store
         .record_provider_failure_action("p", "k", "m", &action, 136_000)
         .unwrap();
@@ -897,7 +909,7 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "a", pr
     assert!(!tenth_scheduling.available);
     assert_eq!(
         tenth_scheduling.blocked_scopes,
-        vec!["provider_key_health_cooldown".to_string()]
+        vec!["provider_cooldown_probe_pending".to_string()]
     );
 }
 
@@ -937,13 +949,18 @@ fn recoverable_failure_cools_after_repeat_without_changing_score_contract() {
             Some("model-a".into())
         )]
     );
-    let probe = store
-        .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-        .expect("probe acquisition")
-        .expect("current probe permit");
-    assert!(!store
-        .complete_provider_cooldown_probe_success_if_current_with_permit(&probe, 3_600_109)
-        .unwrap());
+    assert!(matches!(
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "provider-a",
+                "default",
+                Some("key-a"),
+                Some("model-a"),
+                5_109,
+            )
+            .unwrap(),
+        routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Contended
+    ));
     complete_trial(
         &store,
         "provider-a",
@@ -1157,20 +1174,7 @@ fn check_session_success(source: SuccessSource) {
     fail("blocked", 1_101);
     fail("partial", 1_102);
     fail("other", 1_102);
-    for id in ["partial", "temporary"] {
-        store
-            .record_provider_transient_bypass_in_session(
-                &session(id),
-                "p",
-                Some("k"),
-                Some("m"),
-                Some("same-error"),
-                1_103,
-            )
-            .unwrap();
-    }
     assert!(!available("blocked", 1_104));
-    assert!(!available("temporary", 1_104));
     match source {
         SuccessSource::PermitOnly | SuccessSource::Owned => {
             store
@@ -1218,7 +1222,6 @@ fn check_session_success(source: SuccessSource) {
                 .unwrap();
         }
     }
-    assert!(available("temporary", 2_107));
     assert!(available("other", 2_107));
     assert!(!available("blocked", 2_107), "{source:?}");
     let expected = match source {
@@ -1232,33 +1235,6 @@ fn check_session_success(source: SuccessSource) {
         .unwrap();
     assert!(available("blocked", 2_110));
     assert_eq!(fail("blocked", 2_111).failure_count, 1);
-}
-
-#[test]
-fn session_success_requires_newer_matching_evidence_for_transient_bypass() {
-    let store = V3ProviderHealthStore::default();
-    let s1 = V3ProviderFailureSessionScope::new("s", "g", "first").unwrap();
-    let s2 = V3ProviderFailureSessionScope::new("s", "g", "second").unwrap();
-    store
-        .record_provider_transient_bypass_in_session(&s1, "p", Some("k"), Some("m"), None, 100)
-        .unwrap();
-    for (at, model, available) in [
-        (99, "m", false),
-        (100, "m", false),
-        (101, "other", false),
-        (102, "m", true),
-    ] {
-        store
-            .record_provider_success_in_session(&s2, "p", Some("k"), Some(model), at)
-            .unwrap();
-        assert_eq!(
-            store
-                .availability_for_session(&s1, "p", Some("k"), Some("m"), 103)
-                .available,
-            available,
-            "at={at}"
-        );
-    }
 }
 
 #[test]
@@ -1363,10 +1339,18 @@ fn matching_business_success_resets_streak_but_not_committed_cooldown() {
         3_600_109,
     );
 
-    assert!(store
-        .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-        .expect("probe acquisition")
-        .is_none());
+    assert!(matches!(
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "provider-a",
+                "default",
+                Some("key-a"),
+                Some("model-a"),
+                3_600_109,
+            )
+            .unwrap(),
+        routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::NotRequired
+    ));
     let probe_recovered = store
         .scheduling_projection("provider-a", "key-a", "model-a", 1, 1, 3_600_109)
         .expect("probe recovery projection");
@@ -1729,13 +1713,18 @@ fn recoverable_key_probe_is_single_flight_and_global_probe_is_not_duplicated() {
         .scheduling_projection("provider-b", "key-b", "model-b", 1, 1, 100)
         .expect("global cooldown projection");
     assert!(!globally_blocked.available);
-    let global_probe = store
-        .acquire_provider_cooldown_probe("provider-b", Some("key-b"), Some("model-b"))
-        .expect("global probe acquisition")
-        .expect("global probe permit");
-    assert!(!store
-        .complete_provider_cooldown_probe_success_if_current_with_permit(&global_probe, 3_600_100)
-        .expect("global probe success"));
+    assert!(matches!(
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "provider-b",
+                "default",
+                Some("key-b"),
+                Some("model-b"),
+                100,
+            )
+            .expect("global trial before minimum"),
+        routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Contended
+    ));
     complete_trial(
         &store,
         "provider-b",
@@ -1760,73 +1749,153 @@ fn recoverable_key_probe_is_single_flight_and_global_probe_is_not_duplicated() {
             Some("model-a".into())
         )]
     );
-    let permit = store
-        .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-        .expect("probe acquisition")
-        .expect("first probe owns key");
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "provider-a",
+                "default",
+                Some("key-a"),
+                Some("model-a"),
+                3_600_119,
+            )
+            .expect("trial acquisition")
+    else {
+        panic!("first trial owns key");
+    };
+    assert!(matches!(
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "provider-a",
+                "default",
+                Some("key-a"),
+                Some("model-a"),
+                3_600_119,
+            )
+            .expect("single-flight check"),
+        routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Contended
+    ));
     assert!(store
-        .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-        .expect("single-flight check")
-        .is_none());
-    store
-        .complete_provider_cooldown_probe_success_with_permit(&permit, 104)
-        .expect("probe success");
+        .complete_provider_business_recovery_success_with_permit(&permit, 3_600_119)
+        .expect("trial success"));
 }
 
 #[test]
 fn stale_probe_generation_cannot_clear_newer_failure_state() {
     let store = V3ProviderKeyHealthStore::default();
     let action = V3ProviderFailureAction::recoverable("transport");
-    for now_ms in 100..120 {
+    for now_ms in 100..110 {
         store
             .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
             .expect("failure");
     }
-    let permit = store
-        .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-        .expect("probe acquisition")
-        .expect("probe permit");
-    store
-        .record_provider_failure_action("provider-a", "key-a", "model-a", &action, 103)
-        .expect("newer failure");
-    store
-        .complete_provider_cooldown_probe_success_with_permit(&permit, 104)
-        .expect("stale probe completion is ignored without clearing newer state");
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "provider-a",
+                "default",
+                Some("key-a"),
+                Some("model-a"),
+                3_600_109,
+            )
+            .expect("trial acquisition")
+    else {
+        panic!("trial permit");
+    };
     assert!(store
-        .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-        .expect("stale completion releases single-flight permit")
-        .is_some());
+        .remove_cooldown_entry_for_interface(
+            "provider-a",
+            "default",
+            Some("key-a"),
+            Some("model-a"),
+            "probe",
+        )
+        .expect("reset prior episode"));
+    for now_ms in 200..210 {
+        store
+            .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
+            .expect("newer failure");
+    }
+    assert!(!store
+        .complete_provider_business_recovery_success_with_permit(&permit, 3_600_209)
+        .expect("stale trial completion is ignored without clearing newer state"));
+    store
+        .cancel_provider_cooldown_probe(&permit)
+        .expect("release stale trial permit");
+    assert!(matches!(
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "provider-a",
+                "default",
+                Some("key-a"),
+                Some("model-a"),
+                3_600_209,
+            )
+            .expect("stale cancellation releases single-flight permit"),
+        routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(_)
+    ));
 }
 
 #[test]
 fn stale_failed_probe_cannot_mutate_newer_failure_state() {
     let store = V3ProviderKeyHealthStore::default();
     let action = V3ProviderFailureAction::recoverable("transport");
-    for now_ms in 100..120 {
+    for now_ms in 100..110 {
         store
             .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
             .expect("failure");
     }
-    let permit = store
-        .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-        .expect("probe acquisition")
-        .expect("probe permit");
-    let newer = store
-        .record_provider_failure_action("provider-a", "key-a", "model-a", &action, 103)
-        .expect("newer failure");
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "provider-a",
+                "default",
+                Some("key-a"),
+                Some("model-a"),
+                3_600_109,
+            )
+            .expect("trial acquisition")
+    else {
+        panic!("trial permit");
+    };
+    assert!(store
+        .remove_cooldown_entry_for_interface(
+            "provider-a",
+            "default",
+            Some("key-a"),
+            Some("model-a"),
+            "probe",
+        )
+        .expect("reset prior episode"));
+    let mut newer = None;
+    for now_ms in 200..210 {
+        newer = Some(
+            store
+                .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
+                .expect("newer failure"),
+        );
+    }
+    let newer = newer.expect("newer projection");
 
     store
-        .complete_provider_cooldown_probe_failure_with_permit(&permit, 104)
+        .complete_provider_cooldown_probe_failure_with_permit(&permit, 3_600_209)
         .expect("stale failed-probe completion is ignored without mutating newer state");
     let after = store
-        .scheduling_projection("provider-a", "key-a", "model-a", 1, 1, 104)
+        .scheduling_projection("provider-a", "key-a", "model-a", 1, 1, 3_600_209)
         .expect("projection after stale failed probe");
     assert_eq!(after.score_milli, newer.score_milli);
     assert_eq!(after.score_generation, newer.score_generation);
-    assert!(store
-        .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-        .expect("stale completion releases single-flight permit")
-        .is_some());
+    assert!(matches!(
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "provider-a",
+                "default",
+                Some("key-a"),
+                Some("model-a"),
+                3_600_209,
+            )
+            .expect("stale completion releases single-flight permit"),
+        routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(_)
+    ));
 }
 
 #[test]
@@ -2065,239 +2134,9 @@ fn provider_health_cooldown_is_isolated_between_interfaces() {
 }
 
 #[test]
-fn precool_observation_acquires_without_cooldown_score_or_fake_blocked_until() {
-    let store = V3ProviderHealthStore::default();
-    let permit = store
-        .acquire_provider_precool_probe_for_interface("p", "responses", Some("k"), Some("m"))
-        .expect("acquire precool observation");
-    let permit = permit.expect("healthy identity yields an observation permit");
-    assert_eq!(permit.purpose(), V3ProviderProbePurpose::PrecoolObservation);
-    assert!(store
-        .provider_precool_observation_permit_is_current(&permit)
-        .expect("current check"));
-    // No cooldown entry, no schedule, no auth hold is created by observation.
-    assert!(store
-        .provider_cooldown_probe_keys_due(1_000_000)
-        .expect("due keys")
-        .is_empty());
-    assert!(
-        store
-            .scheduling_projection_for_key_with_interface(
-                V3ProviderKeyRef::new("p", "k", "m"),
-                "responses",
-                1,
-                1,
-                100
-            )
-            .expect("projection")
-            .available
-    );
-    assert_eq!(
-        store
-            .scheduling_projection_for_key_with_interface(
-                V3ProviderKeyRef::new("p", "k", "m"),
-                "responses",
-                1,
-                1,
-                100
-            )
-            .expect("projection")
-            .score_milli,
-        100,
-        "observation must not change the score"
-    );
-    // A clean observation completion publishes only probe recovery. It cannot
-    // fabricate a business receipt, score change or cooldown.
-    assert_eq!(
-        store
-            .complete_provider_precool_observation_with_permit(&permit)
-            .expect("complete observation"),
-        V3ProviderPrecoolObservationOutcome::Completed
-    );
-    assert!(!store
-        .provider_precool_observation_permit_is_current(&permit)
-        .expect("permit closed"));
-    let after = store
-        .scheduling_projection_for_key_with_interface(
-            V3ProviderKeyRef::new("p", "k", "m"),
-            "responses",
-            1,
-            1,
-            101,
-        )
-        .expect("after projection");
-    assert!(after.available);
-    assert_eq!(after.score_milli, 100);
-    assert_eq!(after.score_generation, 0);
-    // A later real business success publishes its own normal +1 increment.
-    assert_eq!(
-        store
-            .record_provider_key_success_for_interface("p", "responses", "k", "m", 101)
-            .expect("success")
-            .score_generation,
-        1,
-        "one real success counts once"
-    );
-}
-
-#[test]
-fn precool_observation_is_mutually_exclusive_with_cooldown_and_across_purposes() {
-    let store = V3ProviderHealthStore::default();
-    assert!(store
-        .acquire_provider_precool_probe_for_interface("p", "responses", Some("k"), Some("m"))
-        .expect("first observation")
-        .is_some());
-    // Only one physical probe slot per complete identity.
-    assert!(store
-        .acquire_provider_precool_probe_for_interface("p", "responses", Some("k"), Some("m"))
-        .expect("second observation")
-        .is_none());
-    // A cooled identity cannot also open an observation, and vice versa.
-    let action = V3ProviderFailureAction::recoverable("transport");
-    for now_ms in 100..110 {
-        store
-            .record_provider_failure_action_for_interface(
-                "p",
-                "responses",
-                "k",
-                "m",
-                &action,
-                now_ms,
-            )
-            .expect("cool identity");
-    }
-    // The held observation keeps the physical slot, so the cooldown probe for
-    // the same complete identity cannot also claim it.
-    assert!(store
-        .acquire_provider_cooldown_probe_for_interface("p", "responses", Some("k"), Some("m"))
-        .expect("cooldown probe while observing")
-        .is_none());
-    assert!(store
-        .acquire_provider_precool_probe_for_interface("p", "responses", Some("k"), Some("m"))
-        .expect("observation during cooldown")
-        .is_none());
-    // A sibling interface never conflicts with the held observation.
-    assert!(store
-        .acquire_provider_precool_probe_for_interface("p", "chat", Some("k"), Some("m"))
-        .expect("sibling observation")
-        .is_some());
-}
-
-#[test]
-fn cancelled_precool_observation_releases_capacity_without_cooling() {
-    let store = V3ProviderHealthStore::default();
-    let permit = store
-        .acquire_provider_precool_probe_for_interface("p", "responses", Some("k"), Some("m"))
-        .expect("acquire observation")
-        .expect("permit");
-    store
-        .cancel_provider_cooldown_probe(&permit)
-        .expect("cancel observation");
-    assert!(!store
-        .provider_precool_observation_permit_is_current(&permit)
-        .expect("cancelled permit is not current"));
-    assert!(store
-        .provider_cooldown_probe_keys_due(1_000_000)
-        .expect("due keys")
-        .is_empty());
-    let projection = store
-        .scheduling_projection_for_key_with_interface(
-            V3ProviderKeyRef::new("p", "k", "m"),
-            "responses",
-            1,
-            1,
-            200,
-        )
-        .expect("projection after cancellation");
-    assert!(projection.available);
-    assert_eq!(projection.score_milli, 100);
-    // The released slot is immediately usable by a fresh owner.
-    assert!(store
-        .acquire_provider_precool_probe_for_interface("p", "responses", Some("k"), Some("m"))
-        .expect("reacquire")
-        .is_some());
-}
-
-#[test]
-fn precool_observation_sibling_independence_and_stale_generation_protection() {
-    let store = V3ProviderHealthStore::default();
-    let a = store
-        .acquire_provider_precool_probe_for_interface("p", "responses", Some("k"), Some("m"))
-        .expect("acquire a")
-        .expect("permit a");
-    let b = store
-        .acquire_provider_precool_probe_for_interface("p", "responses", Some("k"), Some("n"))
-        .expect("acquire b")
-        .expect("permit b");
-    assert!(store
-        .provider_precool_observation_permit_is_current(&a)
-        .expect("a current"));
-    assert!(store
-        .provider_precool_observation_permit_is_current(&b)
-        .expect("b current"));
-    // A real business success for A publishes a new availability generation and
-    // invalidates A's held observation, but B keeps its slot.
-    store
-        .record_provider_key_success_for_interface("p", "responses", "k", "m", 200)
-        .expect("success a");
-    assert!(!store
-        .provider_precool_observation_permit_is_current(&a)
-        .expect("a superseded by success"));
-    assert!(store
-        .provider_precool_observation_permit_is_current(&b)
-        .expect("b still current"));
-    // Late completion of A cannot publish recovery; B still closes cleanly.
-    assert_eq!(
-        store
-            .complete_provider_precool_observation_with_permit(&a)
-            .expect("complete stale a"),
-        V3ProviderPrecoolObservationOutcome::Superseded
-    );
-    assert_eq!(
-        store
-            .complete_provider_precool_observation_with_permit(&b)
-            .expect("complete b"),
-        V3ProviderPrecoolObservationOutcome::Completed
-    );
-    assert!(!store
-        .provider_precool_observation_permit_is_current(&b)
-        .expect("b closed"));
-}
-
-#[test]
-fn precool_observation_replacement_cannot_be_released_by_older_permit() {
-    let store = V3ProviderHealthStore::default();
-    let a = store
-        .acquire_provider_precool_probe_for_interface("p", "responses", Some("k"), Some("m"))
-        .expect("acquire a")
-        .expect("permit a");
-    // Cancel A; a fresh observation reuses the same identity.
-    store.cancel_provider_cooldown_probe(&a).expect("cancel a");
-    let b = store
-        .acquire_provider_precool_probe_for_interface("p", "responses", Some("k"), Some("m"))
-        .expect("acquire b")
-        .expect("permit b");
-    // The older permit is no longer authoritative and must not touch the slot.
-    assert_eq!(
-        store
-            .complete_provider_precool_observation_with_permit(&a)
-            .expect("complete stale a"),
-        V3ProviderPrecoolObservationOutcome::Superseded
-    );
-    assert!(store
-        .provider_precool_observation_permit_is_current(&b)
-        .expect("b still owns the slot"));
-    // Mixing purposes is rejected rather than fabricating recovery.
-    assert!(matches!(
-        store.complete_provider_cooldown_probe_success_with_permit(&b, 300),
-        Err(routecodex_v3_provider_responses::V3ProviderHealthError::ProbePurposeMismatch)
-    ));
-}
-
-#[test]
 fn configured_advisory_probe_keeps_cadence_but_not_the_committed_minimum() {
     // Advisory probe scheduling does not change the shared lock. It only keeps
-    // failed recovery probes at their base cadence.
+    // failed recovery trials at their base cadence.
     let manifest = compile_v3_config_05_manifest(
         parse_v3_config_02_authoring(
             r#"
@@ -2344,13 +2183,23 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
     );
     assert_eq!(failed.cooldown_until_ms, Some(3_600_109));
 
-    let failed_probe = store
-        .acquire_provider_cooldown_probe_if_due("p", Some("k"), Some("m"), 5_109)
-        .expect("first advisory probe")
-        .expect("first advisory probe permit");
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(
+        failed_trial,
+    ) = store
+        .acquire_provider_business_recovery_trial_for_interface(
+            "p",
+            "default",
+            Some("k"),
+            Some("m"),
+            3_600_109,
+        )
+        .expect("first advisory trial")
+    else {
+        panic!("expected business recovery trial at minimum expiry");
+    };
     store
-        .complete_provider_cooldown_probe_failure_with_permit(&failed_probe, 5_109)
-        .expect("advisory probe failure");
+        .complete_provider_cooldown_probe_failure_with_permit(&failed_trial, 3_600_109)
+        .expect("advisory trial failure");
     assert_eq!(
         store
             .provider_cooldown_probe_next_deadline_ms_for_interface(
@@ -2360,30 +2209,23 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
                 Some("m")
             )
             .unwrap(),
-        Some(5_109)
+        Some(3_605_109)
     );
     assert!(
         store
-            .provider_cooldown_probe_keys_due(10_109)
+            .provider_cooldown_probe_keys_due(3_605_109)
             .expect("advisory probe due")
             .iter()
             .any(|(provider, alias, model)| provider == "p"
                 && alias.as_deref() == Some("k")
                 && model.as_deref() == Some("m")),
-        "a failed advisory probe keeps the base cadence"
+        "a failed advisory trial keeps the base cadence"
     );
 
-    let current = store
-        .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
-        .expect("current probe")
-        .expect("current probe permit");
-    assert!(!store
-        .complete_provider_cooldown_probe_success_if_current_with_permit(&current, 3_600_110)
-        .expect("current probe success"));
-    complete_http_trial(&store, "default", "k", 3_600_110);
+    complete_http_trial(&store, "default", "k", 3_605_109);
     assert!(
         store
-            .scheduling_projection("p", "k", "m", 1, 1, 3_600_110)
+            .scheduling_projection("p", "k", "m", 1, 1, 3_605_109)
             .unwrap()
             .available,
         "only the business trial restores the exact identity"
@@ -2469,10 +2311,18 @@ fn committed_shared_episode_agrees_in_every_projection() {
         assert!(!store.cooldown_entries(time).is_empty());
     }
     complete_http_trial(&store, "default", "a", 9_000_000);
-    assert!(store
-        .acquire_provider_cooldown_probe("p", Some("a"), Some("m"))
-        .unwrap()
-        .is_none());
+    assert!(matches!(
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "default",
+                Some("a"),
+                Some("m"),
+                126
+            )
+            .unwrap(),
+        routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::NotRequired
+    ));
     assert!(
         store
             .scheduling_projection("p", "a", "m", 1, 1, 9_000_001)
@@ -2515,13 +2365,6 @@ fn a_429_during_an_outstanding_cooldown_preserves_the_committed_restriction() {
         "the expired non-429 episode is eligible for a business recovery trial"
     );
 
-    let permit = store
-        .acquire_provider_cooldown_probe("p", Some("a"), Some("m"))
-        .expect("current probe")
-        .expect("current probe permit");
-    assert!(!store
-        .complete_provider_cooldown_probe_success_if_current_with_permit(&permit, after_window)
-        .expect("current probe success"));
     complete_http_trial(&store, "default", "a", after_window);
     assert!(
         store

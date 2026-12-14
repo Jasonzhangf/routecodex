@@ -51,14 +51,12 @@ enum ForeignReceipt {
     Success,
     Failure,
     Cancel,
-    Diagnostic,
 }
 
-const RECEIPTS: [ForeignReceipt; 4] = [
+const RECEIPTS: [ForeignReceipt; 3] = [
     ForeignReceipt::Success,
     ForeignReceipt::Failure,
     ForeignReceipt::Cancel,
-    ForeignReceipt::Diagnostic,
 ];
 
 fn cool(store: &V3ProviderHealthStore) {
@@ -103,9 +101,6 @@ fn check_foreign_receipt(
             .complete_provider_cooldown_probe_failure_with_permit(foreign, TRIAL_AT)
             .unwrap(),
         ForeignReceipt::Cancel => store.cancel_provider_cooldown_probe(foreign).unwrap(),
-        ForeignReceipt::Diagnostic => assert!(!store
-            .complete_provider_cooldown_probe_success_if_current_with_permit(foreign, TRIAL_AT)
-            .unwrap()),
     }
     assert_eq!(snapshot(), before, "{operation:?}");
     assert!(matches!(
@@ -129,17 +124,10 @@ fn check_foreign_receipt(
 
 fn first_permit(
     store: &V3ProviderHealthStore,
-    operation: ForeignReceipt,
+    _operation: ForeignReceipt,
 ) -> V3ProviderHealthProbePermit {
     cool(store);
-    if matches!(operation, ForeignReceipt::Diagnostic) {
-        store
-            .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
-            .unwrap()
-            .unwrap()
-    } else {
-        acquire(store, TRIAL_AT)
-    }
+    acquire(store, TRIAL_AT)
 }
 
 #[test]
@@ -150,11 +138,9 @@ fn foreign_receipt_cannot_settle_an_independent_store() {
         let target = V3ProviderHealthStore::default();
         cool(&target);
         check_foreign_receipt(&target, &foreign, operation);
-        if !matches!(operation, ForeignReceipt::Diagnostic) {
-            assert!(source
-                .complete_provider_business_recovery_success_with_permit(&foreign, TRIAL_AT)
-                .unwrap());
-        }
+        assert!(source
+            .complete_provider_business_recovery_success_with_permit(&foreign, TRIAL_AT)
+            .unwrap());
     }
 }
 
@@ -260,7 +246,7 @@ fn http_403_streak_restarts_after_ordinary_and_owned_success_but_not_stale_succe
 }
 
 #[test]
-fn diagnostic_probe_is_not_a_business_trial() {
+fn expired_trial_cannot_settle_twice_and_restores_exact_identity() {
     let store = V3ProviderHealthStore::default();
     let action = forbidden();
     let fail = |at| {
@@ -272,18 +258,14 @@ fn diagnostic_probe_is_not_a_business_trial() {
         assert!(!fail(at).cooldown);
     }
     let at = fail(10).cooldown_until_ms.unwrap() + 60_000;
-    let permit = store
-        .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
-        .unwrap()
-        .unwrap();
-    assert!(!store
-        .complete_provider_cooldown_probe_success_if_current_with_permit(&permit, at)
-        .unwrap());
-    assert!(!store.cooldown_entries(at).is_empty());
     let trial = acquire(&store, at);
     assert!(store
         .complete_provider_business_recovery_success_with_permit(&trial, at)
         .unwrap());
+    assert!(!store
+        .complete_provider_business_recovery_success_with_permit(&trial, at + 1)
+        .unwrap());
+    assert!(store.cooldown_entries(at).is_empty());
     assert_eq!(fail(at + 1).failure_streak, 1);
 }
 

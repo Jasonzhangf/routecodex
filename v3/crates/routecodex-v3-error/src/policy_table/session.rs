@@ -4,7 +4,6 @@
 pub enum SessionEvidenceKind {
     ManualAuth,
     SessionFailure,
-    TransientBypass,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,7 +22,7 @@ pub enum SessionEvidenceAction {
 
 pub fn session_evidence_action(facts: SessionSuccessFacts) -> SessionEvidenceAction {
     use SessionEvidenceAction::{Clear, Retain};
-    use SessionEvidenceKind::{ManualAuth, SessionFailure, TransientBypass};
+    use SessionEvidenceKind::{ManualAuth, SessionFailure};
     type Row = (
         Option<SessionEvidenceKind>,
         (bool, Option<bool>, Option<bool>),
@@ -36,7 +35,6 @@ pub fn session_evidence_action(facts: SessionSuccessFacts) -> SessionEvidenceAct
         (None,                  (false, None,        None),        Retain),
         (None,                  (true,  Some(false), None),        Retain),
         (Some(ManualAuth),      (true,  Some(true),  None),        Retain),
-        (Some(TransientBypass), (true,  Some(true),  None),        Clear),
         (Some(SessionFailure),  (true,  Some(true),  Some(false)), Retain),
         (Some(SessionFailure),  (true,  Some(true),  Some(true)),  Clear),
     ];
@@ -55,8 +53,8 @@ pub fn session_evidence_action(facts: SessionSuccessFacts) -> SessionEvidenceAct
 
 #[test]
 fn every_session_evidence_combination_has_one_action() {
-    use SessionEvidenceKind::{ManualAuth, SessionFailure, TransientBypass};
-    for evidence in [ManualAuth, SessionFailure, TransientBypass] {
+    use SessionEvidenceKind::{ManualAuth, SessionFailure};
+    for evidence in [ManualAuth, SessionFailure] {
         for same_identity in [false, true] {
             for newer_success in [false, true] {
                 for same_session in [false, true] {

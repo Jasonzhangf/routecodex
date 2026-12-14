@@ -24,7 +24,7 @@ use crate::provider_cooldown_probe::{
     V3ProviderCooldownProbeKey, V3ProviderCooldownProbeState,
     V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS,
 };
-use crate::provider_identity::{V3ProviderIdentityRef, V3ProviderKeyRef};
+use crate::provider_identity::V3ProviderKeyRef;
 use persistence::{
     listener_scoped_state_suffix, persist_cooldown_state,
     provider_cooldown_state_path_for_listener, provider_cooldown_state_path_for_manifest,
@@ -91,7 +91,37 @@ impl Default for V3ProviderFailurePolicy {
     }
 }
 
-pub const V3_PROVIDER_TRANSIENT_BYPASS_MS: u64 = 30_000;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SessionFailureAction {
+    KeepHealthy,
+    EnterTimedCooldown,
+    EnterUntilRestartCooldown,
+}
+
+pub(super) type SessionFailureRow = (bool, Option<bool>, SessionFailureAction);
+
+// Threshold reached, until_restart, action.
+// @table:decisions object=SessionFailure module=provider-health
+#[rustfmt::skip]
+pub(super) const SESSION_FAILURE_RULES: &[SessionFailureRow] = &[
+    (false, None,        SessionFailureAction::KeepHealthy),
+    (true,  Some(false), SessionFailureAction::EnterTimedCooldown),
+    (true,  Some(true),  SessionFailureAction::EnterUntilRestartCooldown),
+];
+
+pub(super) fn decide_session_failure_action(
+    rows: &[SessionFailureRow],
+    threshold_reached: bool,
+    until_restart: bool,
+) -> Result<SessionFailureAction, table_fsm::DecisionError> {
+    table_fsm::decide_one(
+        rows,
+        |(reached, restart, _)| {
+            *reached == threshold_reached && restart.is_none_or(|value| value == until_restart)
+        },
+        |row| row.2,
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct V3ProviderFailureRecord {
@@ -289,13 +319,6 @@ pub(super) struct V3ProviderHealthState {
     cooldowns: BTreeMap<V3ProviderFailureSessionKey, V3ProviderCooldown>,
     auth_key_cooldowns: BTreeMap<V3ProviderCooldownProbeKey, V3ProviderCooldown>,
     provider_cooldown_probes: BTreeMap<V3ProviderCooldownProbeKey, V3ProviderCooldownProbeState>,
-    /// Ephemeral physical ownership of a pre-cool observation probe.
-    ///
-    /// This is a control resource for the single probe slot only: it creates no
-    /// cooldown entry, no schedule and no health classification, and it is
-    /// never persisted.
-    precool_observation_probes:
-        BTreeMap<V3ProviderCooldownProbeKey, crate::key_health::V3ProbeAcquisitionId>,
     adaptive_history: BTreeMap<V3ProviderCooldownProbeKey, V3ProviderAdaptiveHistory>,
 }
 
@@ -638,7 +661,6 @@ impl V3ProviderHealthStore {
                         cooldown_started_at_ms: blocked_until_ms,
                         active_probe: None,
                         probe_model_id: probe_key.model_id.clone(),
-                        rescue_probe_attempted: false,
                         advisory_probe: state
                             .failure_policies
                             .get(&key.provider_id)
@@ -716,6 +738,36 @@ impl V3ProviderHealthStore {
         now_ms: u64,
         matched_policy_id: Option<&str>,
         policy_override: Option<V3ProviderFailurePolicy>,
+    ) -> Result<V3ProviderFailureRecord, V3ProviderHealthError> {
+        self.record_provider_failure_in_session_with_rules(
+            failure_session_scope,
+            provider_id,
+            interface_id,
+            auth_alias,
+            model_id,
+            reason,
+            failure_fingerprint,
+            now_ms,
+            matched_policy_id,
+            policy_override,
+            SESSION_FAILURE_RULES,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_provider_failure_in_session_with_rules(
+        &self,
+        failure_session_scope: &V3ProviderFailureSessionScope,
+        provider_id: &str,
+        interface_id: &str,
+        auth_alias: Option<&str>,
+        model_id: Option<&str>,
+        reason: Option<&str>,
+        failure_fingerprint: Option<V3ProviderErrorFingerprint>,
+        now_ms: u64,
+        matched_policy_id: Option<&str>,
+        policy_override: Option<V3ProviderFailurePolicy>,
+        rules: &[SessionFailureRow],
     ) -> Result<V3ProviderFailureRecord, V3ProviderHealthError> {
         let provider_key = provider_key_label(provider_id, interface_id, auth_alias, model_id);
         let key = provider_failure_session_key_for_interface(
@@ -827,6 +879,28 @@ impl V3ProviderHealthStore {
                 reason: reason.map(str::to_string),
             });
         }
+        // 失败计数绑定完整 session + provider key；不同 session、不同 key
+        // 独立计数，不能互相污染。先完成规则表裁决，冲突或无匹配时不写入状态。
+        let prior_count = if expiry == runtime_projection::SessionExpiry::Reset {
+            0
+        } else {
+            state
+                .consecutive_failures
+                .get(&key)
+                .filter(|failure| failure.fingerprint == failure_fingerprint)
+                .map_or(0, |failure| failure.failure_count)
+        };
+        let failure_count = prior_count.saturating_add(1);
+        let action = decide_session_failure_action(
+            rules,
+            failure_count >= policy.failure_threshold,
+            policy.until_restart,
+        )
+        .map_err(|error| {
+            V3ProviderHealthError::Poisoned(format!(
+                "session failure rule table decision failed: {error:?}"
+            ))
+        })?;
         if expiry == runtime_projection::SessionExpiry::Reset {
             state.cooldowns.remove(&key);
             state.consecutive_failures.remove(&key);
@@ -852,24 +926,35 @@ impl V3ProviderHealthStore {
         }
         let failure_count = failure.failure_count;
         let record_reason = failure.reason.clone();
-        let mut cooldown_until_ms = None;
-        let mut record_state = "healthy".to_string();
-        // 失败计数绑定完整 session + provider key；不同 session、不同 key
-        // 独立计数，不能互相污染。
-        if failure_count >= policy.failure_threshold {
-            cooldown_until_ms = (!policy.until_restart)
-                .then(|| now_ms.saturating_add(provider_failure_cooldown_ms(failure_count, 0, 0)));
-            record_state = "cooldown".to_string();
-            let cooldown = V3ProviderCooldown {
-                evidence: SessionEvidenceKind::SessionFailure,
-                observed_ms: Some(now_ms),
-                reason: record_reason
-                    .clone()
-                    .unwrap_or_else(|| "provider_consecutive_failures".to_string()),
-                until_ms: cooldown_until_ms,
-            };
-            state.cooldowns.insert(key.clone(), cooldown);
-        }
+        let (record_state, cooldown_until_ms) = match action {
+            SessionFailureAction::KeepHealthy => ("healthy".to_string(), None),
+            SessionFailureAction::EnterTimedCooldown => {
+                let until_ms =
+                    now_ms.saturating_add(provider_failure_cooldown_ms(failure_count, 0, 0));
+                let cooldown = V3ProviderCooldown {
+                    evidence: SessionEvidenceKind::SessionFailure,
+                    observed_ms: Some(now_ms),
+                    reason: record_reason
+                        .clone()
+                        .unwrap_or_else(|| "provider_consecutive_failures".to_string()),
+                    until_ms: Some(until_ms),
+                };
+                state.cooldowns.insert(key.clone(), cooldown);
+                ("cooldown".to_string(), Some(until_ms))
+            }
+            SessionFailureAction::EnterUntilRestartCooldown => {
+                let cooldown = V3ProviderCooldown {
+                    evidence: SessionEvidenceKind::SessionFailure,
+                    observed_ms: Some(now_ms),
+                    reason: record_reason
+                        .clone()
+                        .unwrap_or_else(|| "provider_consecutive_failures".to_string()),
+                    until_ms: None,
+                };
+                state.cooldowns.insert(key.clone(), cooldown);
+                ("cooldown".to_string(), None)
+            }
+        };
         Ok(V3ProviderFailureRecord {
             scope_label,
             provider_key,
@@ -880,108 +965,7 @@ impl V3ProviderHealthStore {
         })
     }
 
-    /// session 级短期绕行（瞬态失败耗尽 3 次尝试后调用）：在当前 session
-    /// scope 内把 provider 短时（`V3_PROVIDER_TRANSIENT_BYPASS_MS`）标记为
-    /// 不可用，供 availability 查询绕开；不累计 consecutive_failures、
-    /// 不触发 15 分钟 cooldown（health-neutral），超时由
-    /// `remove_expired_session_state` 自动清理恢复。若已存在更长的真实
-    /// cooldown，保持不动（真实冷却优先）。
-    pub fn record_provider_transient_bypass_in_session(
-        &self,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        reason: Option<&str>,
-        now_ms: u64,
-    ) -> Result<V3ProviderFailureRecord, V3ProviderHealthError> {
-        self.record_provider_transient_bypass_in_session_for_interface(
-            failure_session_scope,
-            V3ProviderIdentityRef::new(provider_id, auth_alias, model_id),
-            "default",
-            reason,
-            now_ms,
-        )
-    }
-
-    pub fn record_provider_transient_bypass_in_session_for_interface(
-        &self,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        identity: V3ProviderIdentityRef<'_>,
-        interface_id: &str,
-        reason: Option<&str>,
-        now_ms: u64,
-    ) -> Result<V3ProviderFailureRecord, V3ProviderHealthError> {
-        let V3ProviderIdentityRef {
-            provider_id,
-            auth_alias,
-            model_id,
-        } = identity;
-        let provider_key = provider_key_label(provider_id, interface_id, auth_alias, model_id);
-        let key = provider_failure_session_key_for_interface(
-            failure_session_scope,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-        );
-        let scope_label = provider_failure_session_scope_label(&key);
-        let mut state = self
-            .state
-            .write()
-            .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
-        if table_fsm::member(&state.health_disabled, provider_id) {
-            return Ok(V3ProviderFailureRecord {
-                scope_label,
-                provider_key,
-                state: "health_disabled".to_string(),
-                failure_count: 0,
-                cooldown_until_ms: None,
-                reason: reason.map(str::to_string),
-            });
-        }
-        if let Some(cooldown) = state
-            .cooldowns
-            .get(&key)
-            .filter(|cooldown| cooldown.until_ms.is_none_or(|until| until > now_ms))
-        {
-            // 已有未过期冷却（真实 cooldown 或更早的 bypass）：保持现状。
-            let failure_count = state
-                .consecutive_failures
-                .get(&key)
-                .map_or(0, |failure| failure.failure_count);
-            return Ok(V3ProviderFailureRecord {
-                scope_label,
-                provider_key,
-                state: "cooldown".to_string(),
-                failure_count,
-                cooldown_until_ms: cooldown.until_ms,
-                reason: reason.map(str::to_string),
-            });
-        }
-        let until_ms = now_ms.saturating_add(V3_PROVIDER_TRANSIENT_BYPASS_MS);
-        state.cooldowns.insert(
-            key,
-            V3ProviderCooldown {
-                evidence: SessionEvidenceKind::TransientBypass,
-                observed_ms: Some(now_ms),
-                reason: reason
-                    .map(str::to_string)
-                    .unwrap_or_else(|| "provider_transient_exhausted".to_string()),
-                until_ms: Some(until_ms),
-            },
-        );
-        Ok(V3ProviderFailureRecord {
-            scope_label,
-            provider_key,
-            state: "transient_bypass".to_string(),
-            failure_count: 0,
-            cooldown_until_ms: Some(until_ms),
-            reason: reason.map(str::to_string),
-        })
-    }
-
-    /// A newer success clears this session's failures and matching temporary bypasses.
+    /// A newer success clears this session's failures.
     pub fn record_provider_success_in_session(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
@@ -1035,276 +1019,6 @@ impl V3ProviderHealthStore {
         persist_cooldown_state(state);
         self.publish_availability_change();
         Ok(())
-    }
-
-    /// post-commit SSE 流失败（流已开始却中断/malformed）直接写 provider 级
-    /// 冷却：这是强故障信号（响应已投影却断流），不等 session 计数达阈值。
-    /// 冷却到期后由后台 probe 复活；不累计 session 计数（流已开始，session
-    /// 计数语义由调用方另行处理）。
-    pub fn record_provider_stream_failure_in_provider_scope(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        // 冷却原因由调用方的 failure record 承载；这里只负责 provider 级
-        // 冷却与探针状态，不把原因写进共享探针状态。
-        _reason: &str,
-        now_ms: u64,
-    ) -> Result<(), V3ProviderHealthError> {
-        self.record_provider_stream_failure_in_provider_scope_for_interface(
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-            _reason,
-            now_ms,
-        )
-    }
-
-    pub fn record_provider_stream_failure_in_provider_scope_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        _reason: &str,
-        now_ms: u64,
-    ) -> Result<(), V3ProviderHealthError> {
-        let mut state = self
-            .state
-            .write()
-            .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
-        if table_fsm::member(&state.health_disabled, provider_id) {
-            return Ok(());
-        }
-        let policy = state
-            .failure_policies
-            .get(provider_id)
-            .copied()
-            .unwrap_or_default();
-        let history_key = provider_cooldown_probe_key_for_interface(
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-        );
-        let (failure_streak, attempts, failures) = {
-            let history = state.adaptive_history.entry(history_key).or_default();
-            history.attempts = history.attempts.saturating_add(1);
-            history.failures = history.failures.saturating_add(1);
-            history.failure_streak = history.failure_streak.saturating_add(1);
-            (history.failure_streak, history.attempts, history.failures)
-        };
-        let cooldown_until_ms = (!policy.until_restart).then(|| {
-            now_ms.saturating_add(provider_failure_cooldown_ms(
-                failure_streak,
-                attempts,
-                failures,
-            ))
-        });
-        if let Some(until_ms) = cooldown_until_ms {
-            upsert_provider_cooldown_probe(
-                &mut state,
-                provider_id,
-                interface_id,
-                auth_alias,
-                model_id,
-                now_ms,
-                until_ms,
-            );
-        }
-        persist_cooldown_state(state);
-        Ok(())
-    }
-
-    /// provider 级冷却（跨 session 共享）的独立探针状态：冷却期内与
-    /// 待探期内 provider 不可达业务请求；冷却到期不自动恢复，后台探针
-    /// 通过才清除并恢复可达。与 `V3ProviderGlobalSubscriptionHealthStore`
-    /// 物理隔离，订阅探针状态不得混入 provider 级冷却决策。
-    pub fn record_provider_cooldown_failure(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        reason: &str,
-        now_ms: u64,
-        cooldown_ms: u64,
-    ) -> Result<(), V3ProviderHealthError> {
-        self.record_provider_cooldown_failure_for_interface(
-            V3ProviderIdentityRef::new(provider_id, auth_alias, model_id),
-            "default",
-            reason,
-            now_ms,
-            cooldown_ms,
-        )
-    }
-
-    pub fn record_provider_cooldown_failure_for_interface(
-        &self,
-        identity: V3ProviderIdentityRef<'_>,
-        interface_id: &str,
-        reason: &str,
-        now_ms: u64,
-        cooldown_ms: u64,
-    ) -> Result<(), V3ProviderHealthError> {
-        let V3ProviderIdentityRef {
-            provider_id,
-            auth_alias,
-            model_id,
-        } = identity;
-        let blocked_until_ms = now_ms.saturating_add(cooldown_ms.max(1));
-        let mut state = self
-            .state
-            .write()
-            .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
-        if table_fsm::member(&state.health_disabled, provider_id) {
-            return Ok(());
-        }
-        upsert_provider_cooldown_probe(
-            &mut state,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            now_ms,
-            blocked_until_ms,
-        );
-        persist_cooldown_state(state);
-        let _ = reason;
-        Ok(())
-    }
-
-    /// Acquire the only scheduled provider-health probe permit.
-    pub fn acquire_provider_cooldown_probe(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-    ) -> Result<Option<V3ProviderHealthProbePermit>, V3ProviderHealthError> {
-        self.acquire_provider_cooldown_probe_for_interface(
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-        )
-    }
-
-    pub fn acquire_provider_cooldown_probe_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-    ) -> Result<Option<V3ProviderHealthProbePermit>, V3ProviderHealthError> {
-        self.acquire_provider_cooldown_probe_at_for_interface(
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            None,
-        )
-    }
-
-    pub fn acquire_provider_cooldown_rescue_probe(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-    ) -> Result<Option<V3ProviderHealthProbePermit>, V3ProviderHealthError> {
-        self.acquire_provider_cooldown_rescue_probe_for_interface(
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-        )
-    }
-
-    pub fn acquire_provider_cooldown_rescue_probe_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-    ) -> Result<Option<V3ProviderHealthProbePermit>, V3ProviderHealthError> {
-        self.acquire_provider_cooldown_rescue_probe_impl_for_interface(
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-        )
-    }
-
-    pub fn complete_provider_cooldown_probe_success_with_permit(
-        &self,
-        permit: &V3ProviderHealthProbePermit,
-        now_ms: u64,
-    ) -> Result<(), V3ProviderHealthError> {
-        self.complete_provider_cooldown_probe_success_if_current_with_permit(permit, now_ms)
-            .map(|_| ())
-    }
-
-    /// Return the qualified recovery decision from the same locked transition.
-    /// Runtime must not infer it from a later availability projection.
-    pub fn complete_provider_cooldown_probe_success_if_current_with_permit(
-        &self,
-        permit: &V3ProviderHealthProbePermit,
-        now_ms: u64,
-    ) -> Result<bool, V3ProviderHealthError> {
-        self.complete_provider_cooldown_probe_success_impl(
-            permit.provider_id(),
-            permit.interface_id(),
-            permit.auth_alias(),
-            permit.model_id(),
-            now_ms,
-            Some(permit),
-        )
-    }
-
-    fn complete_provider_cooldown_probe_success_impl(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        now_ms: u64,
-        permit: Option<&V3ProviderHealthProbePermit>,
-    ) -> Result<bool, V3ProviderHealthError> {
-        if permit.is_some_and(|permit| permit.purpose() != V3ProviderProbePurpose::CooldownRecovery)
-        {
-            // A pre-cool observation must close through its own qualified path:
-            // this cooldown completion would fabricate recovery/score.
-            return Err(V3ProviderHealthError::ProbePurposeMismatch);
-        }
-        let mut state = self
-            .state
-            .write()
-            .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
-        if let Some(permit) = permit {
-            if !probe_schedule::release_probe_acquisition(&mut state, permit) {
-                return Ok(false);
-            }
-        }
-        let key = resolve_provider_cooldown_probe_key_for_interface(
-            &state.provider_cooldown_probes,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-        );
-        if !runtime_projection::allows_episode_settlement(&state, &key, permit) {
-            return Ok(false);
-        }
-        let recovered = complete_provider_probe_success_at_generation(
-            &mut state,
-            &key,
-            now_ms,
-            permit.map(V3ProviderHealthProbePermit::expected_generation),
-            runtime_projection::SuccessSource::CooldownProbe,
-        )
-        .map_err(V3ProviderHealthError::Poisoned)?;
-        persist_cooldown_state(state);
-        self.publish_availability_change();
-        Ok(recovered)
     }
 
     /// Settle one owned business-recovery trial with the Runtime-sealed
@@ -1410,11 +1124,8 @@ impl V3ProviderHealthStore {
         now_ms: u64,
         permit: Option<&V3ProviderHealthProbePermit>,
     ) -> Result<(), V3ProviderHealthError> {
-        if permit
-            .is_some_and(|permit| permit.purpose() == V3ProviderProbePurpose::PrecoolObservation)
+        if permit.is_some_and(|permit| permit.purpose() != V3ProviderProbePurpose::BusinessRecovery)
         {
-            // A pre-cool observation failure must stay with Runtime's pending
-            // action; this path would reschedule a non-existent cooldown.
             return Err(V3ProviderHealthError::ProbePurposeMismatch);
         }
         let mut state = self
@@ -1939,7 +1650,7 @@ impl V3ProviderHealthStore {
         interface_id: &str,
         priority: i32,
         base_weight: u32,
-        _now_ms: u64,
+        now_ms: u64,
     ) -> Result<V3ProviderSchedulingProjection, String> {
         let V3ProviderKeyRef {
             provider_id,
@@ -1961,23 +1672,14 @@ impl V3ProviderHealthStore {
             .get(&key)
             .map(|history| (history.score_milli.min(150), history.score_generation))
             .unwrap_or((100, 0));
-        let auth_key = provider_cooldown_probe_key_for_interface(
+        let availability = global_availability_projection(
+            &state,
             provider_id,
             interface_id,
             Some(auth_alias),
-            None,
+            Some(model_id),
+            now_ms,
         );
-        let auth_key_cooldown = state
-            .auth_key_cooldowns
-            .get(&auth_key)
-            .is_some_and(|cooldown| cooldown.until_ms.is_none_or(|until| until > _now_ms));
-        let auth_key_probe = key_blocks_availability(&state, &auth_key, _now_ms);
-        // score 是同一 configured priority bucket 内的调度权重，不是可用性。
-        // 低优先级 key 在一次 -5 后可能已经 score=0，但只有连击达到阈值后
-        // 创建的 cooldown/probe 状态才允许把候选从 Target selection 中移除。
-        let available = !key_blocks_availability(&state, &key, _now_ms)
-            && !auth_key_cooldown
-            && !auth_key_probe;
         Ok(V3ProviderSchedulingProjection {
             provider_id: provider_id.to_string(),
             interface_id: interface_id.to_string(),
@@ -1989,12 +1691,8 @@ impl V3ProviderHealthStore {
             base_weight,
             effective_weight_milli: u64::from(base_weight.max(1))
                 .saturating_mul(u64::from(score_milli.max(1))),
-            available,
-            blocked_scopes: if available {
-                Vec::new()
-            } else {
-                vec!["provider_key_health_cooldown".to_string()]
-            },
+            available: availability.available,
+            blocked_scopes: availability.blocked_scopes,
             score_generation,
         })
     }
@@ -2635,7 +2333,7 @@ use runtime_projection::{
     complete_provider_probe_success_at_generation, has_expired_session_state,
     key_blocks_availability, key_health_projection, provider_failure_session_key_for_interface,
     provider_failure_session_scope_label, provider_key_label, record_adaptive_success,
-    record_health_delta, remove_expired_session_state, upsert_provider_cooldown_probe,
+    record_health_delta, remove_expired_session_state,
     upsert_provider_cooldown_probe_with_interval,
 };
 

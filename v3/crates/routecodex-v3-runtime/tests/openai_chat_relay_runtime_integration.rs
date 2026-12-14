@@ -2403,17 +2403,20 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_and_recovers_via_
     let seed_now_ms = probe_now_ms()
         .saturating_sub(cooldown_ms)
         .saturating_add(1_000);
-    provider_health
-        .store()
-        .record_provider_cooldown_failure(
-            &primary,
-            Some(&primary),
-            Some("chat-wire-model"),
-            "controlled network outage",
-            seed_now_ms,
-            cooldown_ms,
-        )
-        .expect("test provider must enter cooldown");
+    let outage_action =
+        routecodex_v3_error::V3ProviderFailureAction::recoverable("controlled network outage");
+    for _ in 0..10 {
+        provider_health
+            .store()
+            .record_provider_failure_action(
+                &primary,
+                &primary,
+                "chat-wire-model",
+                &outage_action,
+                seed_now_ms,
+            )
+            .expect("test provider must enter cooldown");
+    }
     let seeded = provider_health.store().availability(
         &primary,
         Some(&primary),
@@ -2531,8 +2534,20 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_and_recovers_via_
         .provider_cooldown_probe_next_deadline_ms(&primary, Some(&primary), Some("chat-wire-model"))
         .expect("probe deadline readable")
         .expect("cooldown retains its recovery deadline");
+    let cooldown_until_ms = provider_health
+        .store()
+        .cooldown_until_ms_for_key_with_interface(
+            routecodex_v3_provider_responses::V3ProviderKeyRef::new(
+                &primary,
+                &primary,
+                "chat-wire-model",
+            ),
+            "default",
+        )
+        .unwrap_or(seed_now_ms.saturating_add(cooldown_ms));
     let now = probe_now_ms();
-    tokio::time::sleep(Duration::from_millis(deadline.saturating_sub(now) + 50)).await;
+    let wait_until = deadline.max(cooldown_until_ms);
+    tokio::time::sleep(Duration::from_millis(wait_until.saturating_sub(now) + 50)).await;
 
     transport
         .fail_primary
@@ -2566,11 +2581,10 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_and_recovers_via_
     .expect("a trial-ready provider must not hang a fresh request")
     .expect("a trial-ready provider must serve the fresh request");
     let captures = transport.captures.lock().unwrap();
-    assert_eq!(captures.len(), 4);
-    assert_eq!(captures[2].0, secondary);
-    assert_eq!(captures[3].0, primary);
-    assert_eq!(captures[3].1, format!("{base_url}/chat/completions"));
-    assert_eq!(captures[3].2["model"], "chat-wire-model");
+    assert_eq!(captures.len(), 3);
+    assert_eq!(captures[2].0, primary);
+    assert_eq!(captures[2].1, format!("{base_url}/chat/completions"));
+    assert_eq!(captures[2].2["model"], "chat-wire-model");
     drop(captures);
     assert_eq!(recovered.status, 200);
     assert!(recovered.error_chain.is_none());
@@ -2611,17 +2625,20 @@ async fn openai_chat_provider_business_recovery_trial_reselects_and_connects_pro
         V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest);
     let cooldown_ms = routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS;
     let seed_now_ms = probe_now_ms().saturating_sub(cooldown_ms);
-    provider_health
-        .store()
-        .record_provider_cooldown_failure(
-            scope,
-            Some(scope),
-            Some("chat-wire-model"),
-            "controlled network outage",
-            seed_now_ms,
-            cooldown_ms,
-        )
-        .expect("test provider must enter cooldown");
+    let outage_action =
+        routecodex_v3_error::V3ProviderFailureAction::recoverable("controlled network outage");
+    for _ in 0..10 {
+        provider_health
+            .store()
+            .record_provider_failure_action(
+                scope,
+                scope,
+                "chat-wire-model",
+                &outage_action,
+                seed_now_ms,
+            )
+            .expect("test provider must enter cooldown");
+    }
     let transport = JsonTransport {
         captured_url: Mutex::new(None),
         captured_body: Mutex::new(None),

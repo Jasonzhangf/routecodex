@@ -278,16 +278,18 @@ async fn contended_trial(path: Path) {
     store
         .record_provider_key_success("controlled", "A", "wire", NOW - 5000)
         .unwrap();
-    store
-        .record_provider_cooldown_failure(
-            "controlled",
-            Some("A"),
-            Some("wire"),
-            "trial",
-            NOW - 3_600_001,
-            3_600_000,
-        )
-        .unwrap();
+    let trial_action = routecodex_v3_error::V3ProviderFailureAction::recoverable("trial");
+    for _ in 0..10 {
+        store
+            .record_provider_failure_action(
+                "controlled",
+                "A",
+                "wire",
+                &trial_action,
+                NOW - 3_600_001,
+            )
+            .unwrap();
+    }
     // NotProviderHealth is Provider's side-effect-free projection branch.
     let observation = build_v3_provider_failure_action_from_v3_error_02(
         &build_v3_error_02_classified_from_v3_error_01(build_v3_error_01_source_raised(

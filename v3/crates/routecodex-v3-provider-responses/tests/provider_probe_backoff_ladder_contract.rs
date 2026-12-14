@@ -101,13 +101,18 @@ fn first_probe_is_due_at_five_seconds_and_success_restores_at_expiry() {
             )
             .available
     );
-    let permit = store
-        .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-        .unwrap()
-        .expect("due exact identity probe must be acquirable");
-    assert!(!store
-        .complete_provider_cooldown_probe_success_if_current_with_permit(&permit, first_due)
-        .unwrap());
+    assert!(matches!(
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "provider-a",
+                "default",
+                Some("key-a"),
+                Some("model-a"),
+                first_due,
+            )
+            .unwrap(),
+        Contended
+    ));
     let expiry = blocked_at + MINIMUM;
     assert!(
         !store

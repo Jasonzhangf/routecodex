@@ -91,9 +91,6 @@ fn upsert_manual_probe_cooldown(
                 .map_or(now_ms, |probe| probe.cooldown_started_at_ms),
             active_probe: existing.as_ref().and_then(|probe| probe.active_probe),
             probe_model_id: model_id.map(str::to_string),
-            rescue_probe_attempted: existing
-                .as_ref()
-                .is_some_and(|probe| probe.rescue_probe_attempted),
             advisory_probe: existing.as_ref().is_some_and(|probe| probe.advisory_probe),
             manual_hold: true,
         },
@@ -788,7 +785,7 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
         store
             .add_cooldown_entry("p", Some("k"), Some("m"), "probe", 10_000, 1_000)
             .unwrap();
-        let trial_permit = match store
+        let _trial_permit = match store
             .acquire_provider_business_recovery_trial_for_interface(
                 "p",
                 "default",
@@ -835,14 +832,6 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
                         "invalid_kind"
                     )
                     .unwrap());
-                // CooldownRecovery check against an active BusinessRecovery permit must reject with zero writes.
-                assert!(matches!(
-                    store.complete_provider_cooldown_probe_success_if_current_with_permit(
-                        &trial_permit,
-                        11_000
-                    ),
-                    Err(V3ProviderHealthError::ProbePurposeMismatch)
-                ));
             })
             .await;
     }

@@ -439,17 +439,15 @@ fn late_failure_of_already_cooled_identity_does_not_shadow_recovery_owner() {
         "late-inflight",
     )
     .unwrap();
-    health
-        .store
-        .record_provider_cooldown_failure(
-            "primary",
-            Some("key1"),
-            Some("gpt-test"),
-            "first qualified observation committed cooldown",
-            100,
-            5000,
-        )
-        .unwrap();
+    let action = routecodex_v3_error::V3ProviderFailureAction::recoverable(
+        "first qualified observation committed cooldown",
+    );
+    for offset in 0..10 {
+        health
+            .store
+            .record_provider_failure_action("primary", "key1", "gpt-test", &action, 100 + offset)
+            .unwrap();
+    }
     let record = health
         .record_provider_failure_record_with_policy(
             None,
@@ -464,23 +462,38 @@ fn late_failure_of_already_cooled_identity_does_not_shadow_recovery_owner() {
             502,
             Some("provider_transport_error"),
             "late in-flight transport failure",
-            101,
+            110,
         )
         .unwrap();
     assert_eq!(record.state, "cooldown");
-    let permit = health
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
+        health
+            .store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "primary",
+                "default",
+                Some("key1"),
+                Some("gpt-test"),
+                3_600_110,
+            )
+            .unwrap()
+    else {
+        panic!("expected business recovery trial at minimum expiry");
+    };
+    assert!(health
         .store
-        .acquire_provider_cooldown_probe("primary", Some("key1"), Some("gpt-test"))
-        .unwrap()
-        .unwrap();
-    health
-        .store
-        .complete_provider_cooldown_probe_success_with_permit(&permit, 6000)
-        .unwrap();
+        .complete_provider_business_recovery_success_with_permit(&permit, 3_600_110)
+        .unwrap());
     assert!(
         health
             .session_bound_availability(&scope)
-            .availability_for_interface("primary", "default", Some("key1"), Some("gpt-test"), 6001)
+            .availability_for_interface(
+                "primary",
+                "default",
+                Some("key1"),
+                Some("gpt-test"),
+                3_600_111
+            )
             .available,
         "qualified recovery must not remain hidden behind a late precool entry"
     );
@@ -619,17 +632,20 @@ fn active_dispatch_does_not_reject_revival_for_a_request_excluded_healthy_provid
         .iter()
         .find(|c| c.provider_id == "first")
         .unwrap();
-    health
-        .store()
-        .record_provider_cooldown_failure(
-            "first",
-            Some(&first.auth_alias),
-            Some(&first.model_id),
-            "automatic cooldown",
-            100,
-            5_000,
-        )
-        .unwrap();
+    let auto_cooldown_action =
+        routecodex_v3_error::V3ProviderFailureAction::recoverable("automatic cooldown");
+    for _ in 0..10 {
+        health
+            .store()
+            .record_provider_failure_action(
+                "first",
+                &first.auth_alias,
+                &first.model_id,
+                &auto_cooldown_action,
+                100,
+            )
+            .unwrap();
+    }
     let selected = select_v3_target_with_session_then_global(
         &V3TargetInterpreter::default(),
         expanded.clone(),
@@ -936,17 +952,20 @@ fn active_dispatch_observes_health_changes_after_selection_without_spending_a_se
     )
     .unwrap());
     healthy.cancel();
-    health
-        .store()
-        .record_provider_cooldown_failure(
-            &candidate.provider_id,
-            Some(&candidate.auth_alias),
-            Some(&candidate.model_id),
-            "health changed after planning",
-            2,
-            5000,
-        )
-        .unwrap();
+    let changed_action =
+        routecodex_v3_error::V3ProviderFailureAction::recoverable("health changed after planning");
+    for _ in 0..10 {
+        health
+            .store()
+            .record_provider_failure_action(
+                &candidate.provider_id,
+                &candidate.auth_alias,
+                &candidate.model_id,
+                &changed_action,
+                2,
+            )
+            .unwrap();
+    }
     let mut episode = V3ActiveKeyEpisode::new(selection);
     assert!(!prepare_selected_dispatch(
         &selected,
@@ -1121,17 +1140,21 @@ fn cancelled_business_recovery_trial_releases_single_flight_ownership() {
     let manifest = global_pool_alive_manifest("cancelled_recovery_trial");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
     let now_ms = v3_relay_provider_policy_now_epoch_ms().unwrap();
-    health
-        .store
-        .record_provider_cooldown_failure(
-            "first",
-            Some("key1"),
-            Some("gpt-test"),
-            "pending business trial",
-            now_ms.saturating_sub(routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS),
-            routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS,
-        )
-        .expect("provider cooldown setup");
+    let pending_action =
+        routecodex_v3_error::V3ProviderFailureAction::recoverable("pending business trial");
+    let seed_now_ms = now_ms.saturating_sub(routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS);
+    for _ in 0..10 {
+        health
+            .store
+            .record_provider_failure_action(
+                "first",
+                "key1",
+                "gpt-test",
+                &pending_action,
+                seed_now_ms,
+            )
+            .expect("provider cooldown setup");
+    }
     let first_control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     assert!(first_control
         .acquire_business_recovery_trial(
@@ -1312,15 +1335,24 @@ fn recovered_primary_failback_is_not_starved_by_backup_successes() {
             .record_provider_key_success("first", "key1", "gpt-test", now_ms)
             .expect("stable backup success");
     }
-    let permit = health
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
+        health
+            .store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "second",
+                "default",
+                Some("key1"),
+                Some("gpt-test"),
+                3_600_111,
+            )
+            .expect("business trial acquisition")
+    else {
+        panic!("blocked primary business trial permit");
+    };
+    assert!(health
         .store
-        .acquire_provider_cooldown_probe("second", Some("key1"), Some("gpt-test"))
-        .expect("probe permit acquisition")
-        .expect("blocked primary probe permit");
-    health
-        .store
-        .complete_provider_cooldown_probe_success_with_permit(&permit, 3_600_111)
-        .expect("semantic probe recovery");
+        .complete_provider_business_recovery_success_with_permit(&permit, 3_600_111)
+        .expect("semantic business trial recovery"));
 
     let selected = resolve_target_for_scope(
         &manifest,
@@ -1482,18 +1514,16 @@ fn target_resolution_exhausts_until_a_provider_is_trial_ready() {
     let session = test_provider_failure_scope(scope, scope, "session-all-cooldown")
         .expect("failure session scope");
     let now = 2_000_000;
+    let seed_action = routecodex_v3_error::V3ProviderFailureAction::recoverable(
+        "seed exact global cooldown for target selection",
+    );
     for provider_id in ["first", "second"] {
-        health
-            .store
-            .record_provider_cooldown_failure(
-                provider_id,
-                Some("key1"),
-                Some("gpt-test"),
-                "seed exact global cooldown for target selection",
-                now,
-                60 * 60_000,
-            )
-            .expect("target selection must use the real global cooldown owner");
+        for _ in 0..10 {
+            health
+                .store
+                .record_provider_failure_action(provider_id, "key1", "gpt-test", &seed_action, now)
+                .expect("target selection must use the real global cooldown owner");
+        }
     }
 
     let pending = resolve_target_for_scope(&manifest, scope, &health, &session, now + 10);
@@ -1513,23 +1543,31 @@ fn target_resolution_exhausts_until_a_provider_is_trial_ready() {
 }
 
 #[test]
-fn session_transient_bypass_is_not_labeled_as_global_probe_pending() {
+fn session_cooldown_is_not_labeled_as_global_probe_pending() {
     let scope = "session_transient_bypass";
     let manifest = global_pool_alive_manifest(scope);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
     let session =
         test_provider_failure_scope(scope, scope, "session-only").expect("failure session scope");
+    let policy = routecodex_v3_provider_responses::V3ProviderFailurePolicy {
+        failure_threshold: 1,
+        cooldown_scope: routecodex_v3_provider_responses::V3ProviderFailureCooldownScope::Session,
+        ..Default::default()
+    };
     health
         .store()
-        .record_provider_transient_bypass_in_session(
+        .record_provider_failure_in_session_with_policy_for_interface(
             &session,
             "first",
+            "default",
             Some("key1"),
             Some("gpt-test"),
-            Some("transient session bypass"),
+            Some("session cooldown"),
+            None,
             2_000_000,
+            Some(policy),
         )
-        .expect("session transient bypass should be recorded");
+        .expect("session cooldown should be recorded");
 
     let session_availability = health.session_bound_availability(&session);
     let reader = V3SessionGlobalSchedulingReader {

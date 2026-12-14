@@ -1,8 +1,4 @@
 use super::*;
-use std::ops::RangeInclusive;
-
-const RATE_LIMIT_BURST_THRESHOLD: u32 = 10;
-const RATE_LIMIT_WINDOW_MS: u64 = 120_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RateLimitAction {
@@ -12,36 +8,66 @@ enum RateLimitAction {
     StartBusinessRecovery,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RateLimitCountBucket {
+    Any,
+    BelowThreshold,
+    AtThreshold,
+    AboveThreshold,
+    AtOrAboveThreshold,
+}
+
+impl RateLimitCountBucket {
+    fn matches(self, count: u32, burst_threshold: u32) -> bool {
+        match self {
+            Self::Any => count >= 1,
+            Self::BelowThreshold => count >= 1 && count < burst_threshold,
+            Self::AtThreshold => count == burst_threshold,
+            Self::AboveThreshold => count > burst_threshold,
+            Self::AtOrAboveThreshold => count >= burst_threshold,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RateLimitSpanBucket {
+    Any,
+    WithinWindow,
+    BeyondWindow,
+}
+
+impl RateLimitSpanBucket {
+    fn matches(self, elapsed_ms: u64, window_ms: u64) -> bool {
+        match self {
+            Self::Any => true,
+            Self::WithinWindow => elapsed_ms <= window_ms,
+            Self::BeyondWindow => elapsed_ms > window_ms,
+        }
+    }
+}
+
 type RateLimitFacts = (
-    RangeInclusive<u32>,
-    RangeInclusive<u64>,
+    RateLimitCountBucket,
+    RateLimitSpanBucket,
     Option<bool>,
     Option<bool>,
 );
 type RateLimitRow = (bool, RateLimitFacts, RateLimitAction);
 
-const ANY_COUNT: RangeInclusive<u32> = 1..=u32::MAX;
-const EARLY: RangeInclusive<u32> = 1..=RATE_LIMIT_BURST_THRESHOLD - 1;
-const AT: RangeInclusive<u32> = RATE_LIMIT_BURST_THRESHOLD..=RATE_LIMIT_BURST_THRESHOLD;
-const AFTER: RangeInclusive<u32> = RATE_LIMIT_BURST_THRESHOLD + 1..=u32::MAX;
-const AT_OR_AFTER: RangeInclusive<u32> = RATE_LIMIT_BURST_THRESHOLD..=u32::MAX;
-const ANY_SPAN: RangeInclusive<u64> = 0..=u64::MAX;
-const WITHIN: RangeInclusive<u64> = 0..=RATE_LIMIT_WINDOW_MS;
-const BEYOND: RangeInclusive<u64> = RATE_LIMIT_WINDOW_MS + 1..=u64::MAX;
-
 // Stale, prospective count, first-to-last span, probe active, short timer active, action.
 // @table:decisions object=RateLimitEpisode module=provider-health
 #[rustfmt::skip]
 const RATE_LIMIT_RULES: &[RateLimitRow] = &[
-    (true,  (ANY_COUNT,   ANY_SPAN, None,        None),        RateLimitAction::IgnoreStale),
-    (false, (ANY_COUNT,   ANY_SPAN, Some(true),  None),        RateLimitAction::CountOnly),
-    (false, (EARLY,       ANY_SPAN, Some(false), None),        RateLimitAction::CountOnly),
-    (false, (AT,          BEYOND,   Some(false), None),        RateLimitAction::CountOnly),
-    (false, (AFTER,       BEYOND,   Some(false), None),        RateLimitAction::StartBusinessRecovery),
-    (false, (AT_OR_AFTER, WITHIN,   Some(false), Some(true)),  RateLimitAction::CountOnly),
-    (false, (AT_OR_AFTER, WITHIN,   Some(false), Some(false)), RateLimitAction::StartShortTimer),
+    (true,  (RateLimitCountBucket::Any,               RateLimitSpanBucket::Any,          None,        None),        RateLimitAction::IgnoreStale),
+    (false, (RateLimitCountBucket::Any,               RateLimitSpanBucket::Any,          Some(true),  None),        RateLimitAction::CountOnly),
+    (false, (RateLimitCountBucket::BelowThreshold,    RateLimitSpanBucket::Any,          Some(false), None),        RateLimitAction::CountOnly),
+    (false, (RateLimitCountBucket::AtThreshold,       RateLimitSpanBucket::BeyondWindow, Some(false), None),        RateLimitAction::CountOnly),
+    (false, (RateLimitCountBucket::AboveThreshold,    RateLimitSpanBucket::BeyondWindow, Some(false), None),        RateLimitAction::StartBusinessRecovery),
+    (false, (RateLimitCountBucket::AtOrAboveThreshold,RateLimitSpanBucket::WithinWindow, Some(false), Some(true)),  RateLimitAction::CountOnly),
+    (false, (RateLimitCountBucket::AtOrAboveThreshold,RateLimitSpanBucket::WithinWindow, Some(false), Some(false)), RateLimitAction::StartShortTimer),
 ];
 
+#[allow(clippy::too_many_arguments)]
 fn decide_rate_limit_action(
     rows: &[RateLimitRow],
     stale: bool,
@@ -49,13 +75,15 @@ fn decide_rate_limit_action(
     elapsed_ms: u64,
     probe_cooldown_active: bool,
     timer_active: bool,
+    burst_threshold: u32,
+    window_ms: u64,
 ) -> Result<RateLimitAction, table_fsm::DecisionError> {
     table_fsm::decide_one(
         rows,
         |(old, (counts, span, probe, timer), _)| {
             *old == stale
-                && counts.contains(&count)
-                && span.contains(&elapsed_ms)
+                && counts.matches(count, burst_threshold)
+                && span.matches(elapsed_ms, window_ms)
                 && probe.is_none_or(|active| active == probe_cooldown_active)
                 && timer.is_none_or(|active| active == timer_active)
         },
@@ -86,6 +114,7 @@ impl V3ProviderRateLimitEpisode {
         probe_cooldown_active: bool,
     ) -> bool {
         use RateLimitAction::*;
+        let health_policy = routecodex_v3_config::internal::v3_internal_health_policy();
         // Older persisted episodes may have timestamps without any real 429.
         let (first, latest) = if self.real_429_count == 0 {
             (now_ms, now_ms)
@@ -106,14 +135,15 @@ impl V3ProviderRateLimitEpisode {
             elapsed_ms,
             probe_cooldown_active,
             timer_active,
+            health_policy.rate_limit_burst_threshold,
+            health_policy.rate_limit_window_ms,
         )
         .expect("429 observation must select exactly one action");
         let start_recovery = match action {
             IgnoreStale => return false,
             CountOnly => false,
             StartShortTimer => {
-                let duration_ms = routecodex_v3_config::internal::v3_internal_health_policy()
-                    .rate_limit_short_cooldown_ms;
+                let duration_ms = health_policy.rate_limit_short_cooldown_ms;
                 self.short_cooldown_until_ms = Some(latest.saturating_add(duration_ms));
                 false
             }
@@ -195,9 +225,19 @@ fn rate_limit_table_mutation_controls_behavior_and_conflict_rejects_without_writ
 
     // Overlapping/duplicate rule conflict is rejected by AppSDK table engine before any write.
     let mut ambiguous_rules = RATE_LIMIT_RULES.to_vec();
-    ambiguous_rules.push(RATE_LIMIT_RULES[6].clone());
+    ambiguous_rules.push(RATE_LIMIT_RULES[6]);
+    let health_policy = routecodex_v3_config::internal::v3_internal_health_policy();
     assert_eq!(
-        decide_rate_limit_action(&ambiguous_rules, false, 10, 120_000, false, false),
+        decide_rate_limit_action(
+            &ambiguous_rules,
+            false,
+            10,
+            120_000,
+            false,
+            false,
+            health_policy.rate_limit_burst_threshold,
+            health_policy.rate_limit_window_ms,
+        ),
         Err(table_fsm::DecisionError::Ambiguous)
     );
 

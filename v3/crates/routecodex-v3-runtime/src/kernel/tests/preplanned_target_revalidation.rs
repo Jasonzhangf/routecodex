@@ -18,16 +18,24 @@ fn unavailable_protocol_admission_fixture(
     let session = test_failure_session_scope_for(routing_group, "all-unavailable");
     let now =
         crate::provider_failure_runtime_policy::v3_relay_provider_policy_now_epoch_ms().unwrap();
+    let session_policy = routecodex_v3_provider_responses::V3ProviderFailurePolicy {
+        failure_threshold: 1,
+        cooldown_scope: routecodex_v3_provider_responses::V3ProviderFailureCooldownScope::Session,
+        ..Default::default()
+    };
     for provider in ["first", "second"] {
         health
             .store()
-            .record_provider_transient_bypass_in_session(
+            .record_provider_failure_in_session_with_policy_for_interface(
                 &session,
                 provider,
+                "default",
                 Some("key"),
                 Some("test"),
                 Some("controlled unavailable identity"),
+                None,
                 now,
+                Some(session_policy),
             )
             .unwrap();
     }

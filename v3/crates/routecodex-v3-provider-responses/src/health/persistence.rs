@@ -910,26 +910,27 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", key = "k", p
             ..V3ProviderHealthStore::default()
         };
 
-        store
-            .record_provider_cooldown_failure(
+        let action = routecodex_v3_error::V3ProviderFailureAction::recoverable("first failure");
+        for _ in 0..10 {
+            store
+                .record_provider_failure_action("provider-a", "key-a", "model-a", &action, 100)
+                .expect("first health mutation");
+        }
+        assert!(store
+            .remove_cooldown_entry_for_interface(
                 "provider-a",
+                "default",
                 Some("key-a"),
                 Some("model-a"),
-                "first failure",
-                100,
-                60_000,
+                "probe",
             )
-            .expect("first health mutation");
-        store
-            .record_provider_cooldown_failure(
-                "provider-a",
-                Some("key-a"),
-                Some("model-a"),
-                "newer failure",
-                200,
-                120_000,
-            )
-            .expect("newer health mutation");
+            .expect("clear first cooldown before newer episode"));
+        let newer = routecodex_v3_error::V3ProviderFailureAction::recoverable("newer failure");
+        for _ in 0..10 {
+            store
+                .record_provider_failure_action("provider-a", "key-a", "model-a", &newer, 200)
+                .expect("newer health mutation");
+        }
         store
             .flush_persistence()
             .expect("flush receipt must follow the latest snapshot");
@@ -945,7 +946,7 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", key = "k", p
             entries[0].0.failure_class,
             V3ProviderCooldownFailureClass::Semantic
         );
-        assert_eq!(entries[0].1, 120_200);
+        assert_eq!(entries[0].1, 3_600_200);
         assert_eq!(entries[0].2, 5_200);
         assert_eq!(store.persistence_alarm(), None);
     }
@@ -978,16 +979,13 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", key = "k", p
             ..V3ProviderHealthStore::default()
         };
 
-        store
-            .record_provider_cooldown_failure(
-                "provider-a",
-                Some("key-a"),
-                Some("model-a"),
-                "semantic provider failure",
-                200,
-                120_000,
-            )
-            .expect("record semantic cooldown");
+        let action =
+            routecodex_v3_error::V3ProviderFailureAction::recoverable("semantic provider failure");
+        for _ in 0..10 {
+            store
+                .record_provider_failure_action("provider-a", "key-a", "model-a", &action, 200)
+                .expect("record semantic cooldown");
+        }
         store
             .flush_persistence()
             .expect("flush mixed failure classes");
@@ -1027,16 +1025,12 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", key = "k", p
             ..V3ProviderHealthStore::default()
         };
 
-        store
-            .record_provider_cooldown_failure(
-                "provider-a",
-                Some("key-a"),
-                Some("model-a"),
-                "provider failure",
-                100,
-                60_000,
-            )
-            .expect("health truth must commit independently of persistence");
+        let action = routecodex_v3_error::V3ProviderFailureAction::recoverable("provider failure");
+        for _ in 0..10 {
+            store
+                .record_provider_failure_action("provider-a", "key-a", "model-a", &action, 100)
+                .expect("health truth must commit independently of persistence");
+        }
         assert!(
             !store
                 .availability("provider-a", Some("key-a"), Some("model-a"), 101)
