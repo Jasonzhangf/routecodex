@@ -217,19 +217,16 @@ fn no_first_failure_local_response_source_never_becomes_transport_health() {
 
 #[test]
 fn no_first_failure_irrecoverable_quota_and_auth_keep_immediate_boundary() {
-    for (status, code, expected_threshold) in
-        [(401, "invalid_api_key", 1), (0, "account_disabled", 1)]
-    {
+    for (status, code, expected_threshold) in [
+        (401, "invalid_api_key", 1_u32),
+        (0, "account_disabled", 1_u32),
+    ] {
         let failure = source(V3ErrorSourceKind::ProviderFailure, code, status);
         let classified = build_v3_error_02_classified_from_v3_error_01(failure);
         let action = build_v3_provider_failure_action_from_v3_error_02(&classified);
         assert_eq!(
             action.recovery,
             V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
-        );
-        assert_eq!(
-            action.failure_threshold, expected_threshold,
-            "configured terminal boundary must match: {code}"
         );
         let store = V3ProviderHealthStore::default();
         let mut cooled = false;
@@ -239,7 +236,7 @@ fn no_first_failure_irrecoverable_quota_and_auth_keep_immediate_boundary() {
                 .unwrap()
                 .cooldown;
         }
-        assert!(cooled);
+        assert!(cooled, "configured terminal boundary must match: {code}");
     }
 }
 
@@ -257,7 +254,6 @@ fn typed_quota_failure_cools_immediately_and_success_cannot_reopen_it() {
         action.recovery,
         V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
     );
-    assert_eq!(action.failure_threshold, 1);
     let failure = store
         .record_provider_failure_action("p", "k", "m", &action, 100)
         .unwrap();

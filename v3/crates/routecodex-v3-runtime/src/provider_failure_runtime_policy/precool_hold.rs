@@ -85,12 +85,9 @@ impl V3ProviderFailureRuntimeHealth {
             );
         }
         let mut late_action = action.clone();
-        if let Some(policy) = policy {
+        if policy.is_some() {
             late_action = V3ProviderFailureAction::recoverable("provider_failure");
             late_action.failure_fingerprint = action.failure_fingerprint.clone();
-            late_action.failure_threshold = policy.failure_threshold;
-            late_action.cooldown_ms = policy.cooldown_ms;
-            late_action.long_probe_backoff = policy.long_probe_backoff;
         }
         if let Some(cooled) = self
             .store

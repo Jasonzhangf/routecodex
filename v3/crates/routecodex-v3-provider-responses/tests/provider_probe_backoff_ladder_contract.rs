@@ -336,8 +336,7 @@ fn check_ladder(
 #[test]
 fn long_policy_probe_is_capped_at_thirty_minutes() {
     let store = V3ProviderHealthStore::default();
-    let mut action = V3ProviderFailureAction::recoverable("provider_http_503");
-    action.long_probe_backoff = true;
+    let action = V3ProviderFailureAction::recoverable("provider_http_503");
     let identity = ("provider-a", "key-a", "model-a");
     let blocked_at = reach_threshold(&store, identity, 1, &action);
     check_ladder(&store, identity, blocked_at, &LADDER_MS);

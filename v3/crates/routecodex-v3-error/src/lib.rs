@@ -1,7 +1,14 @@
 mod error_table;
-pub mod identity_policy;
 pub mod policy_table;
-pub use identity_policy::*;
+
+/// Request-local recovery selected before settling a candidate failure.
+/// Executing the action belongs to Provider, never to this pure policy module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum V3AttemptRecoveryAction {
+    None,
+    StripUnsupportedOptionalParameter { path: String },
+    RefreshOAuth,
+}
 
 use routecodex_v3_debug::V3Debug01NodeEventRegistered;
 use serde::Serialize;
@@ -368,8 +375,6 @@ pub struct V3Error02Classified {
     flow: error_table::Flow,
     pub class: &'static str,
     pub terminal_state: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub provider_global_cooldown_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_global_semantic_signature: Option<String>,
 }
@@ -877,30 +882,16 @@ pub fn build_v3_error_02_classified_from_v3_error_01(
 
 pub fn try_build_v3_error_02_classified_from_v3_error_01(
     source: V3Error01SourceRaised,
-    provider_global_policy: Option<(Option<u64>, String)>,
+    provider_global_semantic_signature: Option<String>,
 ) -> Result<V3Error02Classified, &'static str> {
     let (class, flow) = error_table::classify(&source)?;
-    let (cooldown, provider_global_semantic_signature) = provider_global_policy.unzip();
     Ok(V3Error02Classified {
         class,
         terminal_state: error_table::terminal_state(flow),
         flow,
         source,
-        provider_global_cooldown_ms: cooldown.flatten(),
         provider_global_semantic_signature,
     })
-}
-
-pub fn build_v3_error_02_classified_from_v3_error_01_with_provider_global_policy(
-    source: V3Error01SourceRaised,
-    cooldown_ms: Option<u64>,
-    semantic_signature: String,
-) -> V3Error02Classified {
-    try_build_v3_error_02_classified_from_v3_error_01(
-        source,
-        Some((cooldown_ms, semantic_signature)),
-    )
-    .unwrap_or_else(|message| panic!("{message}"))
 }
 
 /// Returns whether provider request/response processing carries an exact
@@ -1348,9 +1339,8 @@ pub use sse_disposition::{v3_sse_post_commit_disposition, V3SsePostCommitDisposi
 pub use subscription::{
     build_v3_provider_failure_action_from_v3_error_02, build_v3_provider_global_error_fingerprint,
     build_v3_provider_global_error_fingerprint_from_classified,
-    build_v3_provider_global_failure_policy, v3_irrecoverable_provider_http_body_code,
-    V3ProviderErrorFingerprint, V3ProviderFailureAction, V3ProviderHealthScope,
-    V3ProviderRecoveryKind,
+    v3_irrecoverable_provider_http_body_code, V3ProviderErrorFingerprint, V3ProviderFailureAction,
+    V3ProviderHealthScope, V3ProviderRecoveryKind,
 };
 
 /// Provider compat payload boundary violation: provider request or response

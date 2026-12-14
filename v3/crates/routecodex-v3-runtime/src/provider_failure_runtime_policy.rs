@@ -2535,14 +2535,21 @@ pub(crate) fn provider_failure_policy_from_error_policy_directive(
     else {
         return Ok(None);
     };
+    let default_threshold = if action.recovery
+        == routecodex_v3_provider_responses::V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
+    {
+        1
+    } else {
+        routecodex_v3_config::internal::v3_internal_health_policy().recoverable_streak_threshold
+    };
     match scope {
         V3ProviderErrorActionScope::AuthKey | V3ProviderErrorActionScope::ProviderModel => {
             Ok(Some(V3ProviderFailurePolicy {
-                failure_threshold: step_threshold.unwrap_or(action.failure_threshold),
+                failure_threshold: step_threshold.unwrap_or(default_threshold),
                 cooldown_ms: duration_ms.unwrap_or(1),
                 probe_interval_ms: 5_000,
                 max_probe_interval_ms: None,
-                long_probe_backoff: action.long_probe_backoff,
+                long_probe_backoff: false,
                 until_restart: until_restart.unwrap_or(false),
                 advisory_probe: false,
                 cooldown_scope: V3ProviderFailureCooldownScope::ProviderKeyModel,

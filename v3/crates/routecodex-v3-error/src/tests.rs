@@ -392,3 +392,16 @@ fn provider_terminal_keeps_raw_header_bytes_without_utf8_projection() {
     assert_eq!(witness.status(), 429);
     assert!(witness.body().is_empty());
 }
+
+#[test]
+fn p5_ws3_recovery_actions_preserve_optional_parameter_path() {
+    let action = V3AttemptRecoveryAction::StripUnsupportedOptionalParameter {
+        path: "reasoning.effort".to_string(),
+    };
+    assert_eq!(action.clone(), action);
+    assert_ne!(action, V3AttemptRecoveryAction::RefreshOAuth);
+    assert_ne!(
+        V3AttemptRecoveryAction::None,
+        V3AttemptRecoveryAction::RefreshOAuth
+    );
+}

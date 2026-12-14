@@ -87,7 +87,6 @@ fn classified_global_429_burst_expires_and_auth_is_immediate() {
         action_401.recovery,
         V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
     );
-    assert_eq!(action_401.failure_threshold, 1);
     assert!(
         unrecoverable_health
             .store()
