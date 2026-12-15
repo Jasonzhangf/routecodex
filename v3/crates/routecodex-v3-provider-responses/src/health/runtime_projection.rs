@@ -279,7 +279,8 @@ pub(super) fn remove_expired_session_state(state: &mut V3ProviderHealthState, no
         state.consecutive_failures.remove(&key);
     }
     // provider 级冷却探针状态独立于 session 冷却：冷却期、待探期、探针
-    // 执行中都保留，只有 `complete_provider_cooldown_probe_success` 清除。
+    // 执行中都保留，只有 `complete_provider_business_recovery_success_with_permit` /
+    // `complete_provider_business_recovery_success_in_session` 清除。
     state.provider_cooldown_probes.retain(|_, probe_state| {
         probe_state.active_probe.is_some()
             || probe_state.next_probe_at_ms.is_some()
