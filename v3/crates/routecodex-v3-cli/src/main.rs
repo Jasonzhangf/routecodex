@@ -26,6 +26,10 @@ enum Command {
         #[command(subcommand)]
         command: ConfigCommand,
     },
+    Inspect {
+        #[arg(long, default_value_t = false)]
+        pretty: bool,
+    },
     Start {
         #[arg(short, long)]
         config: Option<String>,
@@ -94,6 +98,10 @@ enum ConfigCommand {
     Check {
         #[arg(short, long)]
         config: Option<String>,
+    },
+    Inspect {
+        #[arg(long, default_value_t = false)]
+        pretty: bool,
     },
 }
 
@@ -190,6 +198,18 @@ async fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                 manifest.version,
                 manifest.servers.len()
             );
+        }
+        Command::Inspect { pretty }
+        | Command::Config {
+            command: ConfigCommand::Inspect { pretty },
+        } => {
+            let report = routecodex_v3_server::v3_dagpipe_inspect_report()?;
+            let encoded = if pretty {
+                serde_json::to_string_pretty(&report)?
+            } else {
+                serde_json::to_string(&report)?
+            };
+            println!("{encoded}");
         }
         Command::Init {
             config,

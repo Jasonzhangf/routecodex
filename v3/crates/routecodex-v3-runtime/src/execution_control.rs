@@ -229,10 +229,16 @@ impl V3RequestExecutionControl {
     }
 
     pub(crate) fn record_dispatched_provider_failure(&self, provider_id: &str) {
-        self.dispatched_failed_providers
+        let mut excluded = self
+            .dispatched_failed_providers
             .lock()
-            .expect("dispatched failed providers custody")
-            .insert(provider_id.to_string());
+            .expect("dispatched failed providers custody");
+        let post_count = excluded
+            .len()
+            .saturating_add(usize::from(!excluded.contains(provider_id)));
+        routecodex_v3_config::ontology::check_request_excluded_provider_count(post_count)
+            .expect("RequestExecution -excludes_provider-> Provider cardinality 0..*");
+        excluded.insert(provider_id.to_string());
     }
 
     pub(crate) fn dispatched_failed_providers(&self) -> std::collections::BTreeSet<String> {
@@ -388,7 +394,10 @@ impl V3RequestExecutionControl {
                         "business recovery ownership is unavailable".into(),
                     )
                 })?;
-                if trial.is_some() {
+                let post_trials = usize::from(trial.is_some()).saturating_add(1);
+                if routecodex_v3_config::ontology::check_cooldown_trial_permit_count(post_trials)
+                    .is_err()
+                {
                     return Err(V3AttemptStoreError::InvalidAttemptState(
                         "business recovery ownership was already installed for this request".into(),
                     ));
@@ -520,7 +529,9 @@ impl V3RequestExecutionControl {
     /// Consume one refill execution slot. Returns true only when a slot was
     /// available (used < max) and was incremented atomically.
     pub(crate) fn try_admit_refill(&self, max_consecutive_refills: u32) -> bool {
-        if max_consecutive_refills == 0 {
+        if max_consecutive_refills == 0
+            || routecodex_v3_config::ontology::check_request_refill_budget_count(1).is_err()
+        {
             return false;
         }
         self.attempt_budget

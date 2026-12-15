@@ -53,6 +53,8 @@ for (const chipRunnerRel of [
   'v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/provider_request.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/response.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/plan_mode_fsm.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/refill_fsm.rs',
 ]) {
   const chipRunnerSource = fs.readFileSync(path.join(root, chipRunnerRel), 'utf8');
   if (/\bdefine_graph_callback_operator!\b/u.test(chipRunnerSource)) {
@@ -61,6 +63,35 @@ for (const chipRunnerRel of [
   if (/\bArc\s*<\s*Mutex\s*<\s*Option\b/u.test(chipRunnerSource)) {
     failures.push(`${chipRunnerRel}: same-process chip runners must not use Arc<Mutex<Option<...>>> side-channel slots`);
   }
+}
+const fsmLibRel = 'v3/crates/routecodex-v3-fsm/src/lib.rs';
+const fsmLibSource = fs.readFileSync(path.join(root, fsmLibRel), 'utf8');
+if (/\bstruct\s+TableFsmDriver\b/u.test(fsmLibSource)) {
+  failures.push(`${fsmLibRel}: retired stateful out-of-graph TableFsmDriver shell must stay physically deleted`);
+}
+const requiredOntologyWriteGuards = [
+  ['v3/crates/routecodex-v3-provider-responses/src/health/probe_schedule.rs', 'check_cooldown_trial_permit_count'],
+  ['v3/crates/routecodex-v3-provider-responses/src/health.rs', 'check_health_cooldown_episode_count'],
+  ['v3/crates/routecodex-v3-runtime/src/operation_runner/lifecycle.rs', 'check_request_active_attempt_count'],
+  ['v3/crates/routecodex-v3-runtime/src/operation_runner/lifecycle.rs', 'check_attempt_error_settlement_count'],
+  ['v3/crates/routecodex-v3-runtime/src/operation_runner/refill_fsm.rs', 'check_request_refill_budget_count'],
+  ['v3/crates/routecodex-v3-runtime/src/execution_control.rs', 'check_request_excluded_provider_count'],
+];
+for (const [guardRel, guardFn] of requiredOntologyWriteGuards) {
+  const guardSource = fs.readFileSync(path.join(root, guardRel), 'utf8');
+  if (!new RegExp(`\\b${guardFn}\\s*\\(`, 'u').test(guardSource)) {
+    failures.push(`${guardRel}: missing production Ontology write-time cardinality guard ${guardFn}`);
+  }
+}
+const serverRouterRel = 'v3/crates/routecodex-v3-server/src/lib.rs';
+const serverRouterSource = fs.readFileSync(path.join(root, serverRouterRel), 'utf8');
+if (!serverRouterSource.includes('/_routecodex/dagpipe/inspect')) {
+  failures.push(`${serverRouterRel}: server listener router must expose loopback /_routecodex/dagpipe/inspect endpoint`);
+}
+const cliMainRel = 'v3/crates/routecodex-v3-cli/src/main.rs';
+const cliMainSource = fs.readFileSync(path.join(root, cliMainRel), 'utf8');
+if (!/\bv3_dagpipe_inspect_report\s*\(/u.test(cliMainSource)) {
+  failures.push(`${cliMainRel}: rccv3 CLI must expose v3_dagpipe_inspect_report() via public inspect subcommand`);
 }
 
 // Err01 single-entry gate: production Runtime and Server code must raise Error01 sources

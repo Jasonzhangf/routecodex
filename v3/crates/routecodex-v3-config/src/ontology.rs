@@ -263,6 +263,16 @@ pub fn check_request_excluded_provider_count(post_count: usize) -> Result<(), &'
     .check_count(post_count)
 }
 
+pub fn check_attempt_error_settlement_count(post_count: usize) -> Result<(), &'static str> {
+    bind_v3_relation(
+        "ProviderAttempt",
+        "settles_error",
+        "ErrorSettlement",
+        "downward",
+    )?
+    .check_count(post_count)
+}
+
 pub enum OntologyVerifyState {
     Request,
     Loaded(&'static Ontology<'static>),
@@ -300,7 +310,11 @@ fn chip_verify_critical_relations(
             .map_err(str::to_owned)?;
     }
     check_cooldown_trial_permit_count(1).map_err(str::to_owned)?;
+    check_health_cooldown_episode_count(1).map_err(str::to_owned)?;
     check_request_active_attempt_count(1).map_err(str::to_owned)?;
+    check_request_refill_budget_count(1).map_err(str::to_owned)?;
+    check_request_excluded_provider_count(2).map_err(str::to_owned)?;
+    check_attempt_error_settlement_count(1).map_err(str::to_owned)?;
     Ok(Continue(OntologyVerifyState::RelationsVerified {
         objects: OBJECTS.len(),
         relations: RELATIONS.len(),
@@ -395,6 +409,44 @@ pub fn v3_ontology_inspect_snapshot() -> Result<Value, String> {
             "cardinality": r.cardinality,
             "direction": r.direction,
         })).collect::<Vec<_>>(),
+        "write_guards": [
+            {
+                "guard": "check_cooldown_trial_permit_count",
+                "relation": "CooldownEpisode -allows_trial-> RecoveryTrialPermit",
+                "cardinality": "0..1",
+                "authority": "routecodex-v3-provider-responses::health::probe_schedule",
+            },
+            {
+                "guard": "check_health_cooldown_episode_count",
+                "relation": "HealthIdentity -enters_cooldown-> CooldownEpisode",
+                "cardinality": "0..1",
+                "authority": "routecodex-v3-provider-responses::health::record_provider_failure_action_impl",
+            },
+            {
+                "guard": "check_request_active_attempt_count",
+                "relation": "RequestExecution -active_attempt-> ProviderAttempt",
+                "cardinality": "0..1",
+                "authority": "routecodex-v3-runtime::operation_runner::V3MetadataCenterControl::begin_attempt",
+            },
+            {
+                "guard": "check_attempt_error_settlement_count",
+                "relation": "ProviderAttempt -settles_error-> ErrorSettlement",
+                "cardinality": "0..1",
+                "authority": "routecodex-v3-runtime::operation_runner::V3MetadataCenterControl::settle_attempt_error",
+            },
+            {
+                "guard": "check_request_refill_budget_count",
+                "relation": "RequestExecution -consumes_refill-> RefillBudget",
+                "cardinality": "0..1",
+                "authority": "routecodex-v3-runtime::operation_runner::refill_fsm::evaluate_refill_round",
+            },
+            {
+                "guard": "check_request_excluded_provider_count",
+                "relation": "RequestExecution -excludes_provider-> Provider",
+                "cardinality": "0..*",
+                "authority": "routecodex-v3-runtime::execution_control::V3RequestExecutionControl::record_dispatched_provider_failure",
+            },
+        ],
         "verify_graph": {
             "id": chain.graph().id,
             "version": chain.graph().version,
@@ -421,12 +473,37 @@ mod tests {
             Err("ONTOLOGY_CARDINALITY_MISMATCH")
         );
 
+        assert_eq!(check_health_cooldown_episode_count(0), Ok(()));
+        assert_eq!(check_health_cooldown_episode_count(1), Ok(()));
+        assert_eq!(
+            check_health_cooldown_episode_count(2),
+            Err("ONTOLOGY_CARDINALITY_MISMATCH")
+        );
+
         assert_eq!(check_request_active_attempt_count(0), Ok(()));
         assert_eq!(check_request_active_attempt_count(1), Ok(()));
         assert_eq!(
             check_request_active_attempt_count(2),
             Err("ONTOLOGY_CARDINALITY_MISMATCH")
         );
+
+        assert_eq!(check_request_refill_budget_count(0), Ok(()));
+        assert_eq!(check_request_refill_budget_count(1), Ok(()));
+        assert_eq!(
+            check_request_refill_budget_count(2),
+            Err("ONTOLOGY_CARDINALITY_MISMATCH")
+        );
+
+        assert_eq!(check_attempt_error_settlement_count(0), Ok(()));
+        assert_eq!(check_attempt_error_settlement_count(1), Ok(()));
+        assert_eq!(
+            check_attempt_error_settlement_count(2),
+            Err("ONTOLOGY_CARDINALITY_MISMATCH")
+        );
+
+        for excluded in 0..=4 {
+            assert_eq!(check_request_excluded_provider_count(excluded), Ok(()));
+        }
     }
 
     #[test]

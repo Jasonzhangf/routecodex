@@ -378,6 +378,8 @@ pub fn v3_dagpipe_inspect_report() -> Result<Value, OperationRunnerError> {
         describe_chain(decision_slice.graph(), &|id| decision_slice.effect(id)),
     ];
     native_chains.extend(native_request_response_chain_descriptors()?);
+    native_chains.push(super::execution_mode_policy_chain_descriptor()?);
+    native_chains.push(super::refill_continuation_policy_chain_descriptor()?);
     Ok(json!({
         "sdk": "pipeline_runtime@0.4.0",
         "ontology": ontology,
@@ -568,7 +570,11 @@ mod tests {
         let report = v3_dagpipe_inspect_report().expect("dagpipe inspect report must succeed");
         assert_eq!(report["sdk"], "pipeline_runtime@0.4.0");
         assert_eq!(report["ontology"]["receipt"]["status"], "ok");
-        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 6);
+        assert_eq!(
+            report["ontology"]["write_guards"].as_array().unwrap().len(),
+            6
+        );
+        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 8);
         assert_eq!(report["native_chip_chains"][0]["id"], "v3.error.settle");
         assert_eq!(
             report["native_chip_chains"][0]["chips"][3]["effect"],
@@ -585,6 +591,14 @@ mod tests {
         assert_eq!(
             report["native_chip_chains"][5]["id"],
             "v3.operation_runner.response.relay"
+        );
+        assert_eq!(
+            report["native_chip_chains"][6]["id"],
+            "v3.operation_runner.policy.execution_mode"
+        );
+        assert_eq!(
+            report["native_chip_chains"][7]["id"],
+            "v3.operation_runner.policy.refill_continuation"
         );
     }
 }

@@ -20,7 +20,7 @@ import {
   sep,
 } from 'node:path';
 import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const MAX_DEBUG_BYTES = 2147483648;
 const CLEANUP_FAILURE_EXIT = 86;
@@ -33,6 +33,14 @@ const UNVERIFIABLE_LIVE_LOCK_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 const DEFAULT_V3_TEST_THREAD_STACK_BYTES = '8388608';
 const v3Root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifestPath = join(v3Root, 'Cargo.toml');
+const fsmWorkspacePackageSpec = `path+${pathToFileURL(join(v3Root, 'crates', 'routecodex-v3-fsm')).href}#appsdk-table-engine`;
+
+function normalizeWorkspacePackageSpec(spec) {
+  if (spec === 'appsdk-table-engine' || spec === 'routecodex-v3-fsm') {
+    return fsmWorkspacePackageSpec;
+  }
+  return spec;
+}
 const suppliedCargoTargetDir = process.env.CARGO_TARGET_DIR;
 const suppliedTargetRoot = suppliedCargoTargetDir
   ? (isAbsolute(suppliedCargoTargetDir)
@@ -113,6 +121,19 @@ function buildCargoArgs(args) {
   const ownedCargoOptions = [];
   for (let index = 0; index < cargoOptions.length; index += 1) {
     const argument = cargoOptions[index];
+    if (argument === '-p' || argument === '--package') {
+      const suppliedPackage = cargoOptions[index + 1];
+      if (!suppliedPackage) throw new Error(`${argument} requires a value`);
+      ownedCargoOptions.push(argument, normalizeWorkspacePackageSpec(suppliedPackage));
+      index += 1;
+      continue;
+    }
+    if (argument.startsWith('--package=')) {
+      ownedCargoOptions.push(
+        `--package=${normalizeWorkspacePackageSpec(argument.slice('--package='.length))}`,
+      );
+      continue;
+    }
     if (argument !== '--manifest-path') {
       ownedCargoOptions.push(argument);
       continue;

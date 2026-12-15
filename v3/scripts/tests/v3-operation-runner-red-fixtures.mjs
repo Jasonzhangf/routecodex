@@ -36,6 +36,15 @@ const files = [
   'v3/crates/routecodex-v3-runtime/src/operation_runner/provider_request.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/response.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/lifecycle.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/plan_mode_fsm.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/refill_fsm.rs',
+  'v3/crates/routecodex-v3-runtime/src/execution_control.rs',
+  'v3/crates/routecodex-v3-fsm/src/lib.rs',
+  'v3/crates/routecodex-v3-provider-responses/src/health.rs',
+  'v3/crates/routecodex-v3-provider-responses/src/health/probe_schedule.rs',
+  'v3/crates/routecodex-v3-server/src/lib.rs',
+  'v3/crates/routecodex-v3-cli/src/main.rs',
 ];
 
 const mutations = [
@@ -63,6 +72,35 @@ const mutations = [
       fs.writeFileSync(file, `${source}\n// regression fixture: Arc<Mutex<Option<u8>>>\n`);
     },
     expect: /error decisions must not use Arc<Mutex<Option<\.\.\.>>> side-channel slots between chips/u,
+  },
+  {
+    name: 'table-fsm-driver-reintroduced',
+    mutate(tmp) {
+      const file = path.join(tmp, 'v3/crates/routecodex-v3-fsm/src/lib.rs');
+      const source = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, `${source}
+pub struct TableFsmDriver;
+`);
+    },
+    expect: /retired stateful out-of-graph TableFsmDriver shell must stay physically deleted/u,
+  },
+  {
+    name: 'ontology-write-guard-bypassed',
+    mutate(tmp) {
+      const file = path.join(tmp, 'v3/crates/routecodex-v3-provider-responses/src/health.rs');
+      const source = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, source.replace('check_health_cooldown_episode_count(', 'bypassed_cooldown_guard('));
+    },
+    expect: /missing production Ontology write-time cardinality guard check_health_cooldown_episode_count/u,
+  },
+  {
+    name: 'public-dagpipe-inspect-entry-removed',
+    mutate(tmp) {
+      const file = path.join(tmp, 'v3/crates/routecodex-v3-server/src/lib.rs');
+      const source = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, source.replace('/_routecodex/dagpipe/inspect', '/_routecodex/retired'));
+    },
+    expect: /server listener router must expose loopback \/_routecodex\/dagpipe\/inspect endpoint/u,
   },
   {
     name: 'request-ingress-reintroduces-mutex-side-channel-slot',

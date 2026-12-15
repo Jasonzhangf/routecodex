@@ -66,6 +66,25 @@ pub(crate) async fn routing_topology(
 }
 
 /// feature_id: v3.server_internal_observability_projection
+/// GET /_routecodex/dagpipe/inspect — returns compiled Ontology, native bind_chips chains, and canonical DAG graphs.
+pub(crate) async fn dagpipe_inspect(
+    State(state): State<Arc<V3ListenerState>>,
+    ConnectInfo(remote): ConnectInfo<SocketAddr>,
+) -> Response {
+    if let Some(response) = loopback_guard(&state, "/_routecodex/dagpipe/inspect", remote) {
+        return response;
+    }
+    match routecodex_v3_runtime::v3_dagpipe_inspect_report() {
+        Ok(report) => Json(report).into_response(),
+        Err(error) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": error.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+/// feature_id: v3.server_internal_observability_projection
 /// GET /_routecodex/health/cooldown-pool — returns current cooldown entries for this listener.
 pub(crate) async fn cooldown_pool(
     State(state): State<Arc<V3ListenerState>>,

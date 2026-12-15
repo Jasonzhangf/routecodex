@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 
 mod error_decision;
 pub use routecodex_v3_config::table_fsm;
-pub use table_fsm::{TableFsmDriver, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
+pub use table_fsm::{TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
 pub(crate) mod field_walker;
 mod lifecycle;
 pub use lifecycle::{
@@ -24,6 +24,7 @@ pub(crate) mod provider_request;
 pub(crate) use operators::err01_execution_count_for_test;
 pub(crate) mod plan_execution;
 mod plan_mode_fsm;
+pub(crate) use plan_mode_fsm::execution_mode_policy_chain_descriptor;
 pub use plan_mode_fsm::{
     apply_execution_mode_transition, enabled_execution_mode_operations,
     evaluate_execution_mode_transition, resolve_execution_mode_plan, V3ExecutionModeEnabledOp,
@@ -32,6 +33,7 @@ pub use plan_mode_fsm::{
 };
 mod precompiled;
 mod refill_fsm;
+pub(crate) use refill_fsm::refill_continuation_policy_chain_descriptor;
 pub use refill_fsm::{
     apply_refill_transition, enabled_refill_operations, evaluate_refill_round,
     evaluate_refill_transition, V3RefillChainState, V3RefillEnabledOp, V3RefillOp,
