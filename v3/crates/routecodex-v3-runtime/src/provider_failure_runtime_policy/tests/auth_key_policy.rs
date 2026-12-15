@@ -118,21 +118,32 @@ async fn runtime_policy_blocks_account_errors_immediately_and_recoverable_after_
             .store()
             .scheduling_projection("primary", "key1", "gpt-test", 100, 1, 99)
             .expect("initial health projection");
+        let failure_source = build_v3_error_01_source_raised_external(
+            V3ErrorSourceKind::ProviderFailure,
+            "V3ProviderRespInbound01Raw",
+            "provider_http_error",
+            "account failure",
+            V3ExternalErrorLink {
+                kind: V3ExternalErrorKind::Provider,
+                status: Some(status),
+                code: Some("provider_http_error".to_string()),
+                provider_id: Some("primary".to_string()),
+                upstream_request_id: None,
+                message: Some("account failure".to_string()),
+            },
+        );
         for index in 0..threshold {
             let record = health
-                .record_provider_failure_record_with_policy(
-                    None,
-                    &manifest,
+                .record_provider_failure_record_from_source_with_policy_for_interface(
+                    Some(&manifest),
                     &session,
                     "primary",
+                    "default",
                     Some("responses"),
                     Some("key1"),
                     Some("gpt-test"),
-                    Some("account failure"),
-                    "V3ProviderRespInbound01Raw",
+                    &failure_source,
                     status,
-                    Some("provider_http_error"),
-                    "account failure",
                     100 + index,
                 )
                 .expect(
@@ -171,21 +182,32 @@ async fn runtime_policy_blocks_account_errors_immediately_and_recoverable_after_
         .store()
         .scheduling_projection("primary", "key1", "gpt-test", 100, 1, 199)
         .expect("initial health projection");
+    let ordinary_source = build_v3_error_01_source_raised_external(
+        V3ErrorSourceKind::ProviderFailure,
+        "V3ProviderRespInbound01Raw",
+        "provider_http_error",
+        "ordinary failure",
+        V3ExternalErrorLink {
+            kind: V3ExternalErrorKind::Provider,
+            status: Some(500),
+            code: Some("provider_http_error".to_string()),
+            provider_id: Some("primary".to_string()),
+            upstream_request_id: None,
+            message: Some("ordinary failure".to_string()),
+        },
+    );
     for index in 0..10 {
         let record = other_health
-            .record_provider_failure_record_with_policy(
-                None,
-                &manifest,
+            .record_provider_failure_record_from_source_with_policy_for_interface(
+                Some(&manifest),
                 &session,
                 "primary",
+                "default",
                 Some("responses"),
                 Some("key1"),
                 Some("gpt-test"),
-                Some("ordinary failure"),
-                "V3ProviderRespInbound01Raw",
+                &ordinary_source,
                 500,
-                Some("provider_http_error"),
-                "ordinary failure",
                 200 + index as u64,
             )
             .expect("ordinary provider policy failure must remain distinct from a Source01 fault");
@@ -565,22 +587,35 @@ action = { kind = "periodic_recovery", reason_code = "provider_response_body_dec
     )
     .expect("failure session scope");
 
+    let decode_msg = "provider cc-anthropic response body failed: error decoding response body";
+    let decode_source = build_v3_error_01_source_raised_external(
+        V3ErrorSourceKind::ProviderFailure,
+        "V3ProviderRespInbound01Raw",
+        "provider_runtime_error",
+        decode_msg,
+        V3ExternalErrorLink {
+            kind: V3ExternalErrorKind::Transport,
+            status: None,
+            code: Some("provider_runtime_error".to_string()),
+            provider_id: Some("cc-anthropic".to_string()),
+            upstream_request_id: None,
+            message: Some(decode_msg.to_string()),
+        },
+    );
+    let _ = policy;
     for attempt in 0..10 {
         let now_ms = 100 + attempt as u64;
         let record = health
-            .record_provider_failure_record_with_policy(
-                Some(policy),
-                &manifest,
+            .record_provider_failure_record_from_source_with_policy_for_interface(
+                Some(&manifest),
                 &session,
                 "cc-anthropic",
+                "default",
                 Some("anthropic"),
                 Some("key1"),
                 Some("opus-5"),
-                Some("error decoding response body"),
-                "V3ProviderRespInbound01Raw",
+                &decode_source,
                 502,
-                Some("provider_runtime_error"),
-                "provider cc-anthropic response body failed: error decoding response body",
                 now_ms,
             )
             .expect("Anthropic body decode failure must be recorded");

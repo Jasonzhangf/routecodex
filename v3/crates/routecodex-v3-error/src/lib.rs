@@ -1253,12 +1253,6 @@ pub use active_keys::{
     V3ActiveKeyRecoveryAction,
 };
 mod sse_disposition;
-/// Consecutive real failures required by the shared recoverable provider
-/// health policy.
-pub const V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD: u32 = 10;
-
-/// Fixed minimum exclusion committed by the shared provider health policy.
-pub const V3_PROVIDER_HEALTH_COOLDOWN_MS: u64 = 60 * 60_000;
 
 mod subscription;
 #[cfg(test)]

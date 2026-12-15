@@ -325,7 +325,9 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
         }
     }
 
-    let ready_now = 20_000 + routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS + 1;
+    let ready_now = 20_000
+        + routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms
+        + 1;
     let first_trial =
         acquire_business_trial(&manifest, &health, "first", "key1", "gpt-test", ready_now);
     let second_trial =

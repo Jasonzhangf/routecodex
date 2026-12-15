@@ -38,8 +38,7 @@ use routecodex_v3_error::policy_table::session::{
 };
 use routecodex_v3_error::{
     V3ProviderErrorFingerprint, V3ProviderFailureAction, V3ProviderFailureSessionScope,
-    V3ProviderHealthScope, V3ProviderRecoveryKind, V3_PROVIDER_HEALTH_COOLDOWN_MS,
-    V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD,
+    V3ProviderHealthScope, V3ProviderRecoveryKind,
 };
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -79,7 +78,8 @@ pub struct V3ProviderFailurePolicy {
 impl Default for V3ProviderFailurePolicy {
     fn default() -> Self {
         Self {
-            failure_threshold: V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD,
+            failure_threshold: routecodex_v3_config::internal::v3_internal_health_policy()
+                .recoverable_streak_threshold,
             cooldown_ms: 5_000,
             probe_interval_ms: V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS,
             max_probe_interval_ms: None,
@@ -352,7 +352,8 @@ impl Default for V3ProviderAdaptiveHistory {
             failures: 0,
             recovery_ewma_ms: None,
             probe_failure_count: 0,
-            score_milli: 100,
+            score_milli: routecodex_v3_config::internal::v3_internal_health_policy()
+                .initial_score_milli,
             failure_streak: 0,
             http_403_streak: 0,
             failure_fingerprint: None,
@@ -1371,7 +1372,7 @@ impl V3ProviderHealthStore {
                 .as_ref()
                 .map(|fingerprint| fingerprint.http_status),
             matched_policy,
-            V3_PROVIDER_HEALTH_COOLDOWN_MS,
+            routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms,
         );
         if !rule.updates_history {
             return Ok(Some((key_health_projection(&state, &key, now_ms), None)));
@@ -1667,11 +1668,17 @@ impl V3ProviderHealthStore {
             .state
             .read()
             .map_err(|error| format!("provider health state poisoned: {error}"))?;
+        let health_policy = routecodex_v3_config::internal::v3_internal_health_policy();
         let (score_milli, score_generation) = state
             .adaptive_history
             .get(&key)
-            .map(|history| (history.score_milli.min(150), history.score_generation))
-            .unwrap_or((100, 0));
+            .map(|history| {
+                (
+                    history.score_milli.min(health_policy.score_clamp_milli[1]),
+                    history.score_generation,
+                )
+            })
+            .unwrap_or((health_policy.initial_score_milli, 0));
         let availability = global_availability_projection(
             &state,
             provider_id,
@@ -2199,8 +2206,9 @@ fn default_failure_policy_from_manifest(
     manifest: &V3Config05ManifestPublished,
 ) -> V3ProviderFailurePolicy {
     use V3ProviderDispositionStepManifest::Cooldown;
-    let Some(Cooldown { duration_ms, .. }) =
-        table_fsm::ordered(&manifest.error.provider_error_default_path, |step| {
+    let health_policy = routecodex_v3_config::internal::v3_internal_health_policy();
+    let (cooldown_ms, until_restart) =
+        match table_fsm::ordered(&manifest.error.provider_error_default_path, |step| {
             matches!(
                 step,
                 Cooldown {
@@ -2211,16 +2219,18 @@ fn default_failure_policy_from_manifest(
                     ..
                 }
             )
-        })
-    else {
-        panic!("compiled provider error default path must contain cooldown");
-    };
-    let (cooldown_ms, until_restart) = match duration_ms {
-        Some(ms) => ((*ms).max(1), false),
-        None => (1, true),
-    };
+        }) {
+            Some(Cooldown {
+                duration_ms: Some(ms),
+                ..
+            }) => ((*ms).max(1), false),
+            Some(Cooldown {
+                duration_ms: None, ..
+            }) => (1, true),
+            _ => (health_policy.recoverable_cooldown_ms.max(1), false),
+        };
     V3ProviderFailurePolicy {
-        failure_threshold: V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD,
+        failure_threshold: health_policy.recoverable_streak_threshold,
         cooldown_ms,
         probe_interval_ms: V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS,
         max_probe_interval_ms: None,

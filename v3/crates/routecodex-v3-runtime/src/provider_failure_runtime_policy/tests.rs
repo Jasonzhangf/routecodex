@@ -448,20 +448,31 @@ fn late_failure_of_already_cooled_identity_does_not_shadow_recovery_owner() {
             .record_provider_failure_action("primary", "key1", "gpt-test", &action, 100 + offset)
             .unwrap();
     }
+    let source = build_v3_error_01_source_raised_external(
+        V3ErrorSourceKind::ProviderFailure,
+        "V3ProviderResp14Raw",
+        "provider_transport_error",
+        "late in-flight transport failure",
+        V3ExternalErrorLink {
+            kind: V3ExternalErrorKind::Transport,
+            status: None,
+            code: Some("provider_transport_error".to_string()),
+            provider_id: Some("primary".to_string()),
+            upstream_request_id: None,
+            message: Some("late in-flight transport failure".to_string()),
+        },
+    );
     let record = health
-        .record_provider_failure_record_with_policy(
-            None,
-            &manifest,
+        .record_provider_failure_record_from_source_with_policy_for_interface(
+            Some(&manifest),
             &scope,
             "primary",
+            "default",
             Some("responses"),
             Some("key1"),
             Some("gpt-test"),
-            Some("late in-flight transport failure"),
-            "V3ProviderResp14Raw",
+            &source,
             502,
-            Some("provider_transport_error"),
-            "late in-flight transport failure",
             110,
         )
         .unwrap();
@@ -1142,7 +1153,9 @@ fn cancelled_business_recovery_trial_releases_single_flight_ownership() {
     let now_ms = v3_relay_provider_policy_now_epoch_ms().unwrap();
     let pending_action =
         routecodex_v3_error::V3ProviderFailureAction::recoverable("pending business trial");
-    let seed_now_ms = now_ms.saturating_sub(routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS);
+    let seed_now_ms = now_ms.saturating_sub(
+        routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms,
+    );
     for _ in 0..10 {
         health
             .store
@@ -1463,22 +1476,33 @@ async fn runtime_policy_maps_account_and_recoverable_http_classes_to_global_heal
     )
     .expect("failure session scope");
     // Generic provider rejection counts once and remains below the threshold.
+    let rejection_source = build_v3_error_01_source_raised_external(
+        V3ErrorSourceKind::ProviderFailure,
+        "V3ProviderReqOutbound09TransportRequest",
+        "provider_http_error",
+        "request rejected",
+        V3ExternalErrorLink {
+            kind: V3ExternalErrorKind::Provider,
+            status: Some(400),
+            code: Some("provider_http_error".to_string()),
+            provider_id: Some("first".to_string()),
+            upstream_request_id: None,
+            message: Some("request rejected".to_string()),
+        },
+    );
     for attempt in 0..2 {
         let now_ms = 20_000 + attempt as u64;
         let record = health
-            .record_provider_failure_record_with_policy(
-                None,
-                &manifest,
+            .record_provider_failure_record_from_source_with_policy_for_interface(
+                Some(&manifest),
                 &scope,
                 "first",
+                "default",
                 Some("responses"),
                 Some("key1"),
                 Some("gpt-test"),
-                Some("request-shaped failure"),
-                "V3ProviderReqOutbound09TransportRequest",
+                &rejection_source,
                 400,
-                Some("provider_http_error"),
-                "request rejected",
                 now_ms,
             )
             .expect("ordinary provider policy failure must remain distinct from a Source01 fault");

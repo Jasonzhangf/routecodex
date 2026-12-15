@@ -8452,7 +8452,7 @@ chains:
   - step_id: v3-provider-global-probe-05
     from_node: V3ProviderFailureRuntimeHealth
     to_node: V3ProviderHealthStore
-    caller_symbol: V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy_for_interface
+    caller_symbol: V3ProviderFailureRuntimeHealth::record_provider_failure_record_from_classified_with_policy_for_interface
     caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
     callee_symbol: V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface
     callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
@@ -10089,9 +10089,9 @@ chains:
       file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
       node: error_err01_source_raised
     health_consumers:
-    - symbol: record_provider_failure_record_with_policy_for_interface
+    - symbol: record_provider_failure_record_from_classified_with_policy_for_interface
       file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
-      nodes: [error_err01_source_raised, error_err02_classified]
+      nodes: [error_err02_classified]
       preserves: exact_status_Some_and_failure_fingerprint
     - symbol: record_provider_failure_record_from_source_for_interface
       file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
