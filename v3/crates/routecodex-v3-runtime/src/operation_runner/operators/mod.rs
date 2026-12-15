@@ -16,7 +16,8 @@ mod err03_target_local_action;
 mod err04_target_exhaustion;
 
 pub(super) use capture_client_json::CaptureClientJsonOperator;
-pub(crate) use err01_source_raised::{run_v3_err01_source_raised_operator, V3Err01SourceInput};
+pub(crate) use err01_source_raised::run_v3_err01_source_raised_operator;
+pub use err01_source_raised::V3Err01SourceInput;
 pub(crate) use err02_classified::run_v3_err02_classified_operator;
 #[cfg(test)]
 mod err05_execution_decision;

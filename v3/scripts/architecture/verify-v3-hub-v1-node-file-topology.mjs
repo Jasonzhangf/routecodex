@@ -127,14 +127,14 @@ function fnDefinitionFiles(symbol) {
 }
 
 function operatorDefinitionFiles(symbol) {
-  return filesMatching(new RegExp(`define_graph_callback_operator!\\(\\s*${escapeRegExp(symbol)}\\s*,`));
+  return typeDefinitionFiles(symbol);
 }
 
 function symbolDefinitionFiles(symbol) {
   const raw = String(symbol ?? '');
   const base = raw.split('::')[0];
   if (!base) return [];
-  if (raw.includes('::')) return [...typeDefinitionFiles(base), ...operatorDefinitionFiles(base)];
+  if (raw.includes('::')) return [...new Set([...typeDefinitionFiles(base), ...operatorDefinitionFiles(base)])];
   const fnDefs = fnDefinitionFiles(base);
   return fnDefs.length ? fnDefs : typeDefinitionFiles(base);
 }

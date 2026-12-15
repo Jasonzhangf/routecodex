@@ -165,3 +165,39 @@ fn cli_without_explicit_config_or_home_fails_fast() {
         .unwrap()
         .contains("HOME is required to resolve config.toml"));
 }
+
+#[test]
+fn inspect_command_outputs_ontology_and_native_chip_chains_json() {
+    let binary = env!("CARGO_BIN_EXE_rccv3");
+    for args in [&["inspect"][..], &["config", "inspect", "--pretty"][..]] {
+        let output = Command::new(binary).args(args).output().unwrap();
+        assert!(
+            output.status.success(),
+            "rccv3 {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["sdk"], "pipeline_runtime@0.4.0");
+        assert_eq!(report["ontology"]["receipt"]["status"], "ok");
+        assert_eq!(report["ontology"]["objects"].as_array().unwrap().len(), 12);
+        assert_eq!(
+            report["ontology"]["relations"].as_array().unwrap().len(),
+            12
+        );
+        assert_eq!(
+            report["ontology"]["write_guards"].as_array().unwrap().len(),
+            6
+        );
+        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 8);
+        for graph_key in ["request", "response", "error"] {
+            assert!(
+                !report["canonical_operation_graphs"][graph_key]
+                    .as_array()
+                    .unwrap()
+                    .is_empty(),
+                "missing canonical graph nodes for {graph_key}"
+            );
+        }
+    }
+}

@@ -4,8 +4,7 @@
 //! - Operation enablement (`TableFsmSpec::enabled_operations`)
 //! - Zero-side-effect transition evaluation (`TableFsmSpec::evaluate`)
 //! - Deterministic state folding (`TableFsmSpec::apply`)
-//! - Declarative guard-list evaluation (`eval_guards`)
-//! - Thin stateful driver (`TableFsmDriver`).
+//! - Declarative guard-list evaluation (`eval_deny_guards`).
 
 use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
@@ -196,94 +195,6 @@ impl<S: Copy, O: Copy + PartialEq + Debug, C, P> TableFsmSpec<S, O, C, P> {
         }
         ordered(self.rules, |rule| (rule.guard)(state, ctx).is_ok())
             .map(|rule| (rule.plan)(state, ctx))
-    }
-}
-
-pub struct TableFsmDriver<S: 'static, O: 'static, C: 'static, P: 'static> {
-    spec: &'static TableFsmSpec<S, O, C, P>,
-    ctx: C,
-    state: S,
-    trace: Vec<&'static str>,
-    trace_label: Option<fn(O) -> Option<&'static str>>,
-}
-
-impl<
-        S: Copy + Debug + 'static,
-        O: Copy + PartialEq + Debug + 'static,
-        C: Clone + Debug + 'static,
-        P: 'static,
-    > Debug for TableFsmDriver<S, O, C, P>
-{
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TableFsmDriver")
-            .field("ctx", &self.ctx)
-            .field("state", &self.state)
-            .field("trace", &self.trace)
-            .finish()
-    }
-}
-
-impl<S: Copy + 'static, O: Copy + PartialEq + Debug + 'static, C: Clone + 'static, P: 'static> Clone
-    for TableFsmDriver<S, O, C, P>
-{
-    fn clone(&self) -> Self {
-        Self {
-            spec: self.spec,
-            ctx: self.ctx.clone(),
-            state: self.state,
-            trace: self.trace.clone(),
-            trace_label: self.trace_label,
-        }
-    }
-}
-
-impl<S: Copy + 'static, O: Copy + PartialEq + Debug + 'static, C: 'static, P: 'static>
-    TableFsmDriver<S, O, C, P>
-{
-    pub fn new(
-        spec: &'static TableFsmSpec<S, O, C, P>,
-        initial_state: S,
-        ctx: C,
-        trace_label: Option<fn(O) -> Option<&'static str>>,
-    ) -> Self {
-        Self {
-            spec,
-            ctx,
-            state: initial_state,
-            trace: Vec::new(),
-            trace_label,
-        }
-    }
-
-    pub fn ctx(&self) -> &C {
-        &self.ctx
-    }
-
-    pub fn state(&self) -> S {
-        self.state
-    }
-
-    pub fn trace(&self) -> &[&'static str] {
-        &self.trace
-    }
-
-    pub fn advance(&mut self, op: O) -> Result<S, String> {
-        let plan = self.spec.evaluate(self.state, op, &self.ctx)?;
-        self.state = self.spec.apply(self.state, &plan);
-        if let Some(label_fn) = self.trace_label {
-            if let Some(stage) = label_fn(op) {
-                self.trace.push(stage);
-            }
-        }
-        Ok(self.state)
-    }
-
-    pub fn mark_terminal(&mut self, terminal_op: O) {
-        if !(self.spec.is_terminal)(self.state) {
-            if let Ok(plan) = self.spec.evaluate(self.state, terminal_op, &self.ctx) {
-                self.state = self.spec.apply(self.state, &plan);
-            }
-        }
     }
 }
 

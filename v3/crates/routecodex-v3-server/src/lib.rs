@@ -43,6 +43,7 @@ pub(crate) use live_snapshot_projections::*;
 pub(crate) use metadata_center::*;
 use request_id::{format_v3_tm, V3AllocatedRequestIdentity, V3RequestIdCounter};
 pub use restart_handoff::*;
+pub use routecodex_v3_runtime::v3_dagpipe_inspect_report;
 pub(crate) use routecodex_v3_runtime::V3RequestPurpose;
 pub(crate) use scope_metadata::*;
 use websocket::responses_websocket_endpoint;
@@ -1434,6 +1435,10 @@ fn build_v3_listener_router(state: V3ListenerState) -> Router {
         .route(
             "/_routecodex/routing/topology",
             get(webui_observability_endpoints::routing_topology),
+        )
+        .route(
+            "/_routecodex/dagpipe/inspect",
+            get(webui_observability_endpoints::dagpipe_inspect),
         )
         .route(
             "/_routecodex/health/cooldown-pool",

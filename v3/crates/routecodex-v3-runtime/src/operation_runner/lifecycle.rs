@@ -108,6 +108,8 @@ pub struct V3MetadataCenterControl {
     request_resources: BTreeSet<V3RequestScopedResource>,
     attempt_id: Option<String>,
     attempt_resources: BTreeSet<V3AttemptScopedResource>,
+    attempt_error_settled: bool,
+    refill_budget_claimed: bool,
 }
 
 impl V3MetadataCenterControl {
@@ -125,6 +127,8 @@ impl V3MetadataCenterControl {
             ]),
             attempt_id: None,
             attempt_resources: BTreeSet::new(),
+            attempt_error_settled: false,
+            refill_budget_claimed: false,
         })
     }
 
@@ -153,6 +157,8 @@ impl V3MetadataCenterControl {
             request_resources,
             attempt_id: None,
             attempt_resources: BTreeSet::new(),
+            attempt_error_settled: false,
+            refill_budget_claimed: false,
         })
     }
 
@@ -174,7 +180,10 @@ impl V3MetadataCenterControl {
         &mut self,
         attempt_id: impl Into<String>,
     ) -> Result<(), OperationRunnerError> {
-        if self.attempt_id.is_some() {
+        let post_active_attempts = usize::from(self.attempt_id.is_some()) + 1;
+        if routecodex_v3_config::ontology::check_request_active_attempt_count(post_active_attempts)
+            .is_err()
+        {
             return Err(OperationRunnerError::new(
                 "an attempt is already active for this request invocation",
             ));
@@ -184,6 +193,7 @@ impl V3MetadataCenterControl {
             return Err(OperationRunnerError::new("attempt id must not be empty"));
         }
         self.attempt_id = Some(attempt_id);
+        self.attempt_error_settled = false;
         self.attempt_resources = BTreeSet::from([
             V3AttemptScopedResource::AttemptProjectionContext,
             V3AttemptScopedResource::AttemptDeclarationMap,
@@ -194,6 +204,31 @@ impl V3MetadataCenterControl {
         Ok(())
     }
 
+    pub fn settle_attempt_error(&mut self) -> Result<(), OperationRunnerError> {
+        let post_settlements = usize::from(self.attempt_error_settled).saturating_add(1);
+        if routecodex_v3_config::ontology::check_attempt_error_settlement_count(post_settlements)
+            .is_err()
+        {
+            return Err(OperationRunnerError::new(
+                "active attempt has already settled an error decision",
+            ));
+        }
+        self.attempt_error_settled = true;
+        Ok(())
+    }
+
+    pub fn claim_refill_budget(&mut self) -> Result<(), OperationRunnerError> {
+        let post_budgets = usize::from(self.refill_budget_claimed).saturating_add(1);
+        if routecodex_v3_config::ontology::check_request_refill_budget_count(post_budgets).is_err()
+        {
+            return Err(OperationRunnerError::new(
+                "request invocation has already claimed its refill budget",
+            ));
+        }
+        self.refill_budget_claimed = true;
+        Ok(())
+    }
+
     pub fn cleanup_attempt(
         &mut self,
         reason: V3AttemptCleanupReason,
@@ -201,6 +236,7 @@ impl V3MetadataCenterControl {
         let attempt_id = self.attempt_id.take().ok_or_else(|| {
             OperationRunnerError::new("attempt cleanup requires an active attempt")
         })?;
+        self.attempt_error_settled = false;
         let released = std::mem::take(&mut self.attempt_resources)
             .into_iter()
             .collect();
@@ -319,5 +355,43 @@ mod tests {
         )
         .expect_err("retry must not resurrect with a partial request scope");
         assert!(error.message.contains("preserved inverse"), "{error}");
+    }
+
+    #[test]
+    fn attempt_error_settlement_and_refill_budget_enforce_single_flight_cardinalities() {
+        let mut control = V3MetadataCenterControl::begin_client_entry(origin(
+            V3RequestOriginKind::ClientEntry,
+            "invocation-cardinality",
+        ))
+        .unwrap();
+        control.begin_attempt("attempt-1").unwrap();
+        control.settle_attempt_error().unwrap();
+        let duplicate_settle = control
+            .settle_attempt_error()
+            .expect_err("same attempt cannot settle two error decisions");
+        assert!(
+            duplicate_settle
+                .message
+                .contains("already settled an error decision"),
+            "{duplicate_settle}"
+        );
+        control
+            .cleanup_attempt(V3AttemptCleanupReason::RetryLaunch)
+            .unwrap();
+        control.begin_attempt("attempt-2").unwrap();
+        control
+            .settle_attempt_error()
+            .expect("next attempt starts with a fresh 0..1 error settlement slot");
+
+        control.claim_refill_budget().unwrap();
+        let duplicate_refill = control
+            .claim_refill_budget()
+            .expect_err("request invocation cannot claim two distinct refill budgets");
+        assert!(
+            duplicate_refill
+                .message
+                .contains("already claimed its refill budget"),
+            "{duplicate_refill}"
+        );
     }
 }

@@ -229,6 +229,7 @@ fn check_cargo_packages(files: &[&Entry]) -> Result<bool> {
         |detail: String| format!("required V3 Rust owner evidence unavailable; {detail}");
     let metadata = output(cargo().args([
         "metadata",
+        "--no-deps",
         "--locked",
         "--format-version",
         "1",
@@ -249,20 +250,27 @@ fn check_cargo_packages(files: &[&Entry]) -> Result<bool> {
         .iter()
         .filter_map(|package| {
             let manifest = Path::new(package["manifest_path"].as_str()?);
-            Some((manifest.parent()?, package["name"].as_str()?))
+            let name = package["name"].as_str()?;
+            let spec = package["id"]
+                .as_str()
+                .filter(|id| !id.contains(' '))
+                .unwrap_or(name);
+            Some((manifest.parent()?, name, spec))
         })
         .collect();
 
     let root = env::current_dir().map_err(|e| e.to_string())?;
     let mut affected = BTreeSet::new();
+    let mut specs = BTreeSet::new();
     for file in files {
         let path: PathBuf = root.join(&file.path);
-        if let Some((_, name)) = roots
+        if let Some((_, name, spec)) = roots
             .iter()
-            .filter(|(dir, _)| path.starts_with(dir))
-            .max_by_key(|(dir, _)| dir.components().count())
+            .filter(|(dir, _, _)| path.starts_with(dir))
+            .max_by_key(|(dir, _, _)| dir.components().count())
         {
             affected.insert(*name);
+            specs.insert(*spec);
         } else if !file.deleted {
             return Err(owner_error(format!(
                 "file(s) are not owned by a V3 Cargo package: {}",
@@ -270,13 +278,13 @@ fn check_cargo_packages(files: &[&Entry]) -> Result<bool> {
             )));
         }
     }
-    if affected.is_empty() {
+    if specs.is_empty() {
         return Ok(false);
     }
     let mut command = cargo();
     command.args(["check", "--locked", "--manifest-path", "v3/Cargo.toml"]);
-    for name in &affected {
-        command.args(["-p", name]);
+    for spec in &specs {
+        command.args(["-p", spec]);
     }
     let status = command
         .status()

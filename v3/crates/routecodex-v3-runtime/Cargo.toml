@@ -33,7 +33,8 @@ sha2.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml.workspace = true
 toml.workspace = true
-pipeline_runtime = { git = "https://github.com/Jasonzhangf/DAGpipe.git", rev = "4760ac484516407f9dde36d2381ad1027b15c7e0" }
+appsdk-chip-compiler = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "c78e563a9585b92b9e939cf144fdfd437fb9449d" }
+pipeline_runtime = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "c78e563a9585b92b9e939cf144fdfd437fb9449d" }
 routecodex-v3-sse = { path = "../routecodex-v3-sse" }
 thiserror.workspace = true
 tokio.workspace = true

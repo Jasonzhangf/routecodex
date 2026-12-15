@@ -62,6 +62,8 @@ fn upsert_manual_probe_cooldown(
         .as_ref()
         .and_then(|probe| probe.next_probe_at_ms)
         .map_or(until_ms, |existing_next| existing_next.max(until_ms));
+    routecodex_v3_config::ontology::check_health_cooldown_episode_count(1)
+        .expect("HealthIdentity -enters_cooldown-> CooldownEpisode cardinality 0..1");
     state.provider_cooldown_probes.insert(
         key,
         V3ProviderCooldownProbeState {

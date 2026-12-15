@@ -10,14 +10,7 @@ use std::sync::OnceLock;
 
 mod error_decision;
 pub use routecodex_v3_config::table_fsm;
-pub use table_fsm::{TableFsmDriver, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
-mod error_pipeline_fsm;
-pub use error_pipeline_fsm::{
-    apply_error_pipeline_transition, enabled_error_pipeline_operations,
-    evaluate_error_pipeline_transition, V3ErrorPipelineDriver, V3ErrorPipelineEnabledOp,
-    V3ErrorPipelineOp, V3ErrorPipelineOpContext, V3ErrorPipelineSlice, V3ErrorPipelineState,
-    V3ErrorPipelineTransitionPlan,
-};
+pub use table_fsm::{TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
 pub(crate) mod field_walker;
 mod lifecycle;
 pub use lifecycle::{
@@ -31,6 +24,7 @@ pub(crate) mod provider_request;
 pub(crate) use operators::err01_execution_count_for_test;
 pub(crate) mod plan_execution;
 mod plan_mode_fsm;
+pub(crate) use plan_mode_fsm::execution_mode_policy_chain_descriptor;
 pub use plan_mode_fsm::{
     apply_execution_mode_transition, enabled_execution_mode_operations,
     evaluate_execution_mode_transition, resolve_execution_mode_plan, V3ExecutionModeEnabledOp,
@@ -39,6 +33,7 @@ pub use plan_mode_fsm::{
 };
 mod precompiled;
 mod refill_fsm;
+pub(crate) use refill_fsm::refill_continuation_policy_chain_descriptor;
 pub use refill_fsm::{
     apply_refill_transition, enabled_refill_operations, evaluate_refill_round,
     evaluate_refill_transition, V3RefillChainState, V3RefillEnabledOp, V3RefillOp,
@@ -55,93 +50,27 @@ pub use request_fsm::{
 };
 mod request_ingress;
 pub(crate) use request_ingress::{run_v3_relay_request_ingress, V3RelayRequestIngressError};
-mod request_pipeline_fsm;
-pub use request_pipeline_fsm::{
-    apply_request_pipeline_transition, enabled_request_pipeline_operations,
-    evaluate_request_pipeline_transition, V3RequestPipelineDriver, V3RequestPipelineEnabledOp,
-    V3RequestPipelineOp, V3RequestPipelineOpContext, V3RequestPipelineSlice,
-    V3RequestPipelineState, V3RequestPipelineTransitionPlan,
-};
 mod resolve_target;
 pub(crate) mod response;
-mod response_pipeline_fsm;
 pub(crate) use error_decision::{
     run_v3_error_02_to_05_decision_operators, run_v3_error_06_terminal_projection_operator,
 };
+pub use error_decision::{
+    run_v3_error_settle_chip_chain, run_v3_error_settle_from_raw_input, v3_dagpipe_inspect_report,
+    V3ErrorSettleContext, V3ErrorSettleOutcome,
+};
 use operators::CaptureClientJsonOperator;
+pub use operators::V3Err01SourceInput;
 pub(crate) use operators::{
     execute_v3_operation_runner_error_err06_client_projected, run_v3_err01_source_raised_operator,
-    run_v3_err02_classified_operator, V3Err01SourceInput,
+    run_v3_err02_classified_operator,
 };
-pub use response_pipeline_fsm::{
-    apply_response_pipeline_transition, enabled_response_pipeline_operations,
-    evaluate_response_pipeline_transition, V3ResponsePipelineDriver, V3ResponsePipelineEnabledOp,
-    V3ResponsePipelineOp, V3ResponsePipelineOpContext, V3ResponsePipelineRoute,
-    V3ResponsePipelineState, V3ResponsePipelineTransitionPlan,
-};
-macro_rules! define_graph_callback_operator {
-    ($name:ident, $operator_name:expr) => {
-        $crate::operation_runner::define_graph_callback_operator!($name, $operator_name, Object);
-    };
-    ($name:ident, $operator_name:expr, $input:ident) => {
-        pub(crate) struct $name<F> {
-            callback: std::sync::Mutex<Option<F>>,
-        }
-
-        impl<F> $name<F> {
-            pub(crate) fn new(callback: F) -> Self {
-                Self {
-                    callback: std::sync::Mutex::new(Some(callback)),
-                }
-            }
-        }
-
-        impl<F> pipeline_runtime::Operator for $name<F>
-        where
-            F: FnOnce(serde_json::Value) -> Result<serde_json::Value, String> + Send,
-        {
-            fn name(&self) -> &'static str {
-                $operator_name
-            }
-
-            fn version(&self) -> &'static str {
-                "1"
-            }
-
-            fn input_type(&self) -> pipeline_runtime::ValueType {
-                pipeline_runtime::ValueType::$input
-            }
-
-            fn output_type(&self) -> pipeline_runtime::ValueType {
-                pipeline_runtime::ValueType::Object
-            }
-
-            fn execute(
-                &self,
-                payload: serde_json::Value,
-                _: &pipeline_runtime::OperatorContext,
-            ) -> Result<serde_json::Value, String> {
-                let callback = self
-                    .callback
-                    .lock()
-                    .map_err(|_| format!("{} operator lock poisoned", $operator_name))?
-                    .take()
-                    .ok_or_else(|| format!("{} operator already consumed", $operator_name))?;
-                callback(payload)
-            }
-        }
-    };
-}
-pub(crate) use define_graph_callback_operator;
 #[cfg(feature = "test-hooks")]
 pub use precompiled::v3_test_error_operator_executions;
 pub use precompiled::{
     compiled_graph_node_ids, initialize as initialize_v3_operation_runner_graphs,
     precompiled_node_ids, run_precompiled_request_graph, run_precompiled_response_graph,
     V3OperationGraph,
-};
-pub(crate) use precompiled::{
-    run_precompiled_normalized_response_graph, run_precompiled_response_projection_graph,
 };
 pub(crate) use request_ingress::{
     normalize_v3_direct_request, run_v3_direct_request_ingress, V3DirectRequestIngressError,
@@ -631,6 +560,20 @@ pub(crate) fn capture_refill_client_json(
     let captured =
         execute_v3_operation_runner_request_capture_client_json_with_origin(payload, &origin)?;
     Ok((captured, origin.origin_kind))
+}
+
+pub(crate) fn validate_response_stage_input(
+    node_id: &'static str,
+    input: &Value,
+) -> Result<(), String> {
+    precompiled::validate_prepared_node_input(V3OperationGraph::Response, node_id, input)
+}
+
+pub(crate) fn validate_response_stage_output(
+    node_id: &'static str,
+    output: &Value,
+) -> Result<(), String> {
+    precompiled::validate_prepared_node_output(V3OperationGraph::Response, node_id, output)
 }
 
 #[cfg(test)]

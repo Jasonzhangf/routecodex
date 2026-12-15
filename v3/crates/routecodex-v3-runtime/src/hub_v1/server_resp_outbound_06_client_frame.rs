@@ -8,12 +8,13 @@ use routecodex_v3_sse::{
 };
 use serde_json::Value;
 
-const OPERATOR_NAME: &str = "routecodex.v3.operation.frame_committed_client_response";
+pub(crate) struct FrameCommittedClientResponseJsonOperator<F>(pub(crate) F);
 
-crate::operation_runner::define_graph_callback_operator!(
-    FrameCommittedClientResponseJsonOperator,
-    OPERATOR_NAME
-);
+impl<F> FrameCommittedClientResponseJsonOperator<F> {
+    pub(crate) const fn new(step: F) -> Self {
+        Self(step)
+    }
+}
 
 pub(crate) fn execute_v3_operation_runner_response_frame_committed_client_sse<F>(
     client_semantic_response: Value,

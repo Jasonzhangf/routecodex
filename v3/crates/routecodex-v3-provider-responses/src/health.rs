@@ -1489,6 +1489,10 @@ impl V3ProviderHealthStore {
             active_streak,
             &rule,
         ) {
+            routecodex_v3_config::ontology::check_health_cooldown_episode_count(
+                usize::from(probe_cooldown_active).saturating_add(1),
+            )
+            .map_err(str::to_string)?;
             let interval = configured_max_probe_interval_ms
                 .map(|maximum| V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS.min(maximum))
                 .unwrap_or(V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS)

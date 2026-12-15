@@ -85,10 +85,13 @@ pub(crate) fn scrub_v3_provider_model_identity_instructions_from_typed_sse(
     Ok(())
 }
 
-crate::operation_runner::define_graph_callback_operator!(
-    GovernChatResponseGraphOperator,
-    "routecodex.v3.operation.govern_chat_response"
-);
+pub(crate) struct GovernChatResponseGraphOperator<F>(pub(crate) F);
+
+impl<F> GovernChatResponseGraphOperator<F> {
+    pub(crate) const fn new(step: F) -> Self {
+        Self(step)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct V3ToolThinkingFields {

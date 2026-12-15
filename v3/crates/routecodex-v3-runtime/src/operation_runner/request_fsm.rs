@@ -637,6 +637,7 @@ impl V3RequestExecutionDriver {
             } => (cleanup_reason, Some(finalize_reason)),
             _ => return Err(OperationRunnerError::new("unexpected request error plan")),
         };
+        self.control.settle_attempt_error()?;
         self.attempt_cleanups
             .push(self.control.cleanup_attempt(cleanup_reason)?);
         if let Some(reason) = finalize_reason {

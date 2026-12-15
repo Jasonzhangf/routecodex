@@ -1,6 +1,7 @@
-const OPERATOR_NAME: &str = "routecodex.v3.operation.inverse_project_client_response";
+pub(crate) struct InverseProjectClientResponseOperator<F>(pub(crate) F);
 
-crate::operation_runner::define_graph_callback_operator!(
-    InverseProjectClientResponseOperator,
-    OPERATOR_NAME
-);
+impl<F> InverseProjectClientResponseOperator<F> {
+    pub(crate) const fn new(step: F) -> Self {
+        Self(step)
+    }
+}

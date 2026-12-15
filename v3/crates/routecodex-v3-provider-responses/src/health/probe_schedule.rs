@@ -43,7 +43,9 @@ impl V3ProviderHealthStore {
         {
             return Ok(V3ProviderBusinessRecoveryAcquisition::NotRequired);
         }
-        if probe_state.active_probe.is_some()
+        let post_trial_permits = usize::from(probe_state.active_probe.is_some()) + 1;
+        if routecodex_v3_config::ontology::check_cooldown_trial_permit_count(post_trial_permits)
+            .is_err()
             || probe_state
                 .blocked_until_ms
                 .is_some_and(|deadline| deadline > now_ms)

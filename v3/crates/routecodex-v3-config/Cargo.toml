@@ -11,6 +11,8 @@ workspace = true
 [dependencies]
 chrono.workspace = true
 chrono-tz.workspace = true
+appsdk-chip-compiler = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "c78e563a9585b92b9e939cf144fdfd437fb9449d" }
+pipeline_runtime = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "c78e563a9585b92b9e939cf144fdfd437fb9449d" }
 routecodex-v3-fsm = { package = "appsdk-table-engine", path = "../routecodex-v3-fsm" }
 routecodex-v3-oauth = { path = "../routecodex-v3-oauth" }
 serde.workspace = true

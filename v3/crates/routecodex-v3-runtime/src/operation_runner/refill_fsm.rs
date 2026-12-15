@@ -1,8 +1,15 @@
-//! Pure zero-IO FSM operator for Bounded Refill Chain execution,
-//! driven by `table_fsm::TableFsmSpec`.
+//! Pure zero-IO policy operator for Bounded Refill Chain execution,
+//! driven by `table_fsm::TableFsmSpec`, Ontology write-time budget cardinality,
+//! and a native `pipeline_runtime::ontology::bind_chips` chain.
 
-use super::table_fsm::{eval_deny_guards, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
+use super::table_fsm::{
+    eval_deny_guards, DenyGuard, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
+};
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use routecodex_v3_config::ontology::describe_chip_inspection;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -42,33 +49,109 @@ pub enum V3RefillTransitionPlan {
     DeliverFinal,
 }
 
-const REFILL_CONTINUATION_DENY_GUARDS: &[(fn(&V3RefillOpContext) -> bool, &'static str)] = &[
+type RefillDenyGuard = DenyGuard<V3RefillOpContext>;
+
+fn deny_refill_immediate_delivery(ctx: &V3RefillOpContext) -> bool {
+    ctx.deliver_immediately
+}
+
+fn deny_refill_incomplete_response(ctx: &V3RefillOpContext) -> bool {
+    !ctx.response_completed
+}
+
+fn deny_refill_governed_tool_calls(ctx: &V3RefillOpContext) -> bool {
+    ctx.has_tool_calls
+}
+
+fn deny_refill_source_summary(ctx: &V3RefillOpContext) -> bool {
+    ctx.has_source_summary
+}
+
+fn deny_refill_budget_exhausted(ctx: &V3RefillOpContext) -> bool {
+    ctx.refill_used >= ctx.max_consecutive_refills
+}
+
+fn deny_refill_missing_finalized_snapshot(ctx: &V3RefillOpContext) -> bool {
+    !ctx.has_finalized_response
+}
+
+fn deny_refill_expired_deadline(ctx: &V3RefillOpContext) -> bool {
+    !ctx.deadline_active
+}
+
+const REFILL_CONTINUATION_DENY_GUARDS: &[RefillDenyGuard] = &[
     (
-        |c| c.deliver_immediately,
+        deny_refill_immediate_delivery,
         "current round requires immediate delivery",
     ),
     (
-        |c| !c.response_completed,
+        deny_refill_incomplete_response,
         "refill requires a completed provider response",
     ),
     (
-        |c| c.has_tool_calls,
+        deny_refill_governed_tool_calls,
         "response contains governed tool calls",
     ),
     (
-        |c| c.has_source_summary,
+        deny_refill_source_summary,
         "response contains source-explicit summary",
     ),
     (
-        |c| c.refill_used >= c.max_consecutive_refills,
+        deny_refill_budget_exhausted,
         "bounded consecutive refill budget exhausted",
     ),
     (
-        |c| !c.has_finalized_response,
+        deny_refill_missing_finalized_snapshot,
         "continuation requires a finalized response snapshot",
     ),
-    (|c| !c.deadline_active, "request residence deadline expired"),
+    (
+        deny_refill_expired_deadline,
+        "request residence deadline expired",
+    ),
 ];
+
+fn is_refill_terminal(state: V3RefillChainState) -> bool {
+    matches!(state, V3RefillChainState::Delivered)
+}
+
+fn guard_request_continuation(
+    _state: V3RefillChainState,
+    ctx: &V3RefillOpContext,
+) -> Result<(), String> {
+    eval_deny_guards(ctx, REFILL_CONTINUATION_DENY_GUARDS)
+}
+
+fn plan_request_continuation(
+    _state: V3RefillChainState,
+    ctx: &V3RefillOpContext,
+) -> V3RefillTransitionPlan {
+    V3RefillTransitionPlan::ContinueRefill {
+        next_used: ctx.refill_used.saturating_add(1),
+    }
+}
+
+fn guard_deliver_final(_state: V3RefillChainState, _ctx: &V3RefillOpContext) -> Result<(), String> {
+    Ok(())
+}
+
+fn plan_deliver_final(
+    _state: V3RefillChainState,
+    _ctx: &V3RefillOpContext,
+) -> V3RefillTransitionPlan {
+    V3RefillTransitionPlan::DeliverFinal
+}
+
+fn fold_refill_plan(
+    _state: V3RefillChainState,
+    plan: &V3RefillTransitionPlan,
+) -> V3RefillChainState {
+    match *plan {
+        V3RefillTransitionPlan::ContinueRefill { next_used } => {
+            V3RefillChainState::RefillRound { used: next_used }
+        }
+        V3RefillTransitionPlan::DeliverFinal => V3RefillChainState::Delivered,
+    }
+}
 
 const REFILL_FSM: TableFsmSpec<
     V3RefillChainState,
@@ -76,29 +159,75 @@ const REFILL_FSM: TableFsmSpec<
     V3RefillOpContext,
     V3RefillTransitionPlan,
 > = TableFsmSpec {
-    is_terminal: |s| matches!(s, V3RefillChainState::Delivered),
+    is_terminal: is_refill_terminal,
     terminal_reason: "refill chain is already delivered",
     rules: &[
         TableFsmOpRule {
             op: V3RefillOp::RequestContinuation,
-            guard: |_, c| eval_deny_guards(c, REFILL_CONTINUATION_DENY_GUARDS),
-            plan: |_, c| V3RefillTransitionPlan::ContinueRefill {
-                next_used: c.refill_used.saturating_add(1),
-            },
+            guard: guard_request_continuation,
+            plan: plan_request_continuation,
         },
         TableFsmOpRule {
             op: V3RefillOp::DeliverFinal,
-            guard: |_, _| Ok(()),
-            plan: |_, _| V3RefillTransitionPlan::DeliverFinal,
+            guard: guard_deliver_final,
+            plan: plan_deliver_final,
         },
     ],
-    apply: |_, plan| match *plan {
-        V3RefillTransitionPlan::ContinueRefill { next_used } => {
-            V3RefillChainState::RefillRound { used: next_used }
-        }
-        V3RefillTransitionPlan::DeliverFinal => V3RefillChainState::Delivered,
-    },
+    apply: fold_refill_plan,
 };
+
+struct RefillRoundInputPort(V3RefillChainState);
+struct BudgetVerifiedRefillRoundPort(V3RefillChainState);
+
+fn chip_check_refill_budget_cardinality(
+    ctx: &V3RefillOpContext,
+    RefillRoundInputPort(round_state): RefillRoundInputPort,
+) -> Result<BudgetVerifiedRefillRoundPort, String> {
+    let active_budgets = usize::from(ctx.max_consecutive_refills > 0);
+    routecodex_v3_config::ontology::check_request_refill_budget_count(active_budgets)
+        .map_err(str::to_owned)?;
+    Ok(BudgetVerifiedRefillRoundPort(round_state))
+}
+
+fn chip_evaluate_refill_table_transition(
+    ctx: &V3RefillOpContext,
+    BudgetVerifiedRefillRoundPort(round_state): BudgetVerifiedRefillRoundPort,
+) -> Result<V3RefillTransitionPlan, String> {
+    Ok(
+        evaluate_refill_transition(round_state, V3RefillOp::RequestContinuation, ctx)
+            .unwrap_or(V3RefillTransitionPlan::DeliverFinal),
+    )
+}
+
+#[compile_chips(typed)]
+fn refill_continuation_policy_circuit(
+) -> impl CompositeChip<V3RefillOpContext, RefillRoundInputPort, V3RefillTransitionPlan> {
+    StaticChain::bind_chips(
+        "v3.operation_runner.policy.refill_continuation",
+        "refill-round-context",
+        "refill-transition-plan",
+        [
+            Chip::new(
+                "check_refill_budget_cardinality",
+                "refill-round-context",
+                "refill-budget-verified",
+                Effect::Read,
+                chip_check_refill_budget_cardinality,
+            ),
+            Chip::new(
+                "evaluate_refill_table_transition",
+                "refill-budget-verified",
+                "refill-transition-plan",
+                Effect::Pure,
+                chip_evaluate_refill_table_transition,
+            ),
+        ],
+    )
+}
+
+pub(crate) fn refill_continuation_policy_chain_descriptor() -> Value {
+    describe_chip_inspection(&refill_continuation_policy_circuit().inspect())
+}
 
 pub fn enabled_refill_operations(
     state: V3RefillChainState,
@@ -126,7 +255,8 @@ pub fn evaluate_refill_round(
     state: V3RefillChainState,
     ctx: &V3RefillOpContext,
 ) -> V3RefillTransitionPlan {
-    evaluate_refill_transition(state, V3RefillOp::RequestContinuation, ctx)
+    refill_continuation_policy_circuit()
+        .run(ctx, RefillRoundInputPort(state))
         .unwrap_or(V3RefillTransitionPlan::DeliverFinal)
 }
 
@@ -166,6 +296,14 @@ mod tests {
         assert_eq!(plan2, V3RefillTransitionPlan::DeliverFinal);
         state = apply_refill_transition(state, &plan2);
         assert_eq!(state, V3RefillChainState::Delivered);
+
+        let descriptor = refill_continuation_policy_chain_descriptor();
+        assert_eq!(descriptor["execution"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            descriptor["id"],
+            "v3.operation_runner.policy.refill_continuation"
+        );
+        assert_eq!(descriptor["chips"].as_array().unwrap().len(), 2);
     }
 
     #[test]

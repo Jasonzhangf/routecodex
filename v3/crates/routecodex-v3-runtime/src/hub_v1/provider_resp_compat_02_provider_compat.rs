@@ -10,12 +10,13 @@ use provider_compat_core::{restore_response_compat, CompatRestorePlan};
 use serde_json::Value;
 use std::sync::Arc;
 
-const OPERATOR_NAME: &str = "routecodex.v3.operation.adjust_provider_private_response";
+pub(crate) struct AdjustProviderPrivateResponseGraphOperator<F>(pub(crate) F);
 
-crate::operation_runner::define_graph_callback_operator!(
-    AdjustProviderPrivateResponseGraphOperator,
-    OPERATOR_NAME
-);
+impl<F> AdjustProviderPrivateResponseGraphOperator<F> {
+    pub(crate) const fn new(step: F) -> Self {
+        Self(step)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderRespCompat02ProviderCompat {

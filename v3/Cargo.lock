@@ -77,6 +77,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 
 [[package]]
+name = "appsdk-chip-compiler"
+version = "0.1.0"
+source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=c78e563a9585b92b9e939cf144fdfd437fb9449d#c78e563a9585b92b9e939cf144fdfd437fb9449d"
+dependencies = [
+ "pipeline_runtime",
+ "quote",
+ "syn",
+]
+
+[[package]]
 name = "appsdk-swift"
 version = "1.0.0"
 dependencies = [
@@ -933,9 +943,10 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
 name = "pipeline_runtime"
-version = "0.1.0"
-source = "git+https://github.com/Jasonzhangf/DAGpipe.git?rev=4760ac484516407f9dde36d2381ad1027b15c7e0#4760ac484516407f9dde36d2381ad1027b15c7e0"
+version = "0.4.0"
+source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=c78e563a9585b92b9e939cf144fdfd437fb9449d#c78e563a9585b92b9e939cf144fdfd437fb9449d"
 dependencies = [
+ "appsdk-table-engine 0.1.0 (git+https://github.com/Jasonzhangf/routecodex.git?rev=ae45194cbfd7a55b6878e9078e9730a4e0630902)",
  "serde",
  "serde_json",
 ]
@@ -1265,9 +1276,11 @@ dependencies = [
 name = "routecodex-v3-config"
 version = "0.1.0"
 dependencies = [
+ "appsdk-chip-compiler",
  "appsdk-table-engine 0.1.0",
  "chrono",
  "chrono-tz",
+ "pipeline_runtime",
  "routecodex-v3-oauth",
  "rustix",
  "serde",
@@ -1408,6 +1421,7 @@ dependencies = [
 name = "routecodex-v3-runtime"
 version = "0.1.0"
 dependencies = [
+ "appsdk-chip-compiler",
  "async-trait",
  "bytes",
  "futures-util",

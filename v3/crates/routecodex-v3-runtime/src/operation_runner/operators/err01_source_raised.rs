@@ -8,7 +8,7 @@ use routecodex_v3_error::{
 };
 use serde_json::Value;
 
-pub(crate) enum V3Err01SourceInput {
+pub enum V3Err01SourceInput {
     Plain,
     Internal(V3InternalErrorCode),
     ClientFrameStore(V3AttemptStoreError),
