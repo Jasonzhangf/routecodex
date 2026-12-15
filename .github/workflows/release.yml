@@ -52,7 +52,7 @@ jobs:
         run: node v3/scripts/prepare-v3-previous-release-fixture.mjs
 
       - name: Install pinned DAGPipe graph CLI
-        run: cargo install --git https://github.com/Jasonzhangf/appsdk.git --rev ade9028721b0482885c81ec1706033751b50e2e6 --locked pipeline_runtime
+        run: cargo install --git https://github.com/Jasonzhangf/appsdk.git --rev c78e563a9585b92b9e939cf144fdfd437fb9449d --locked pipeline_runtime
 
       - name: Repo sanity (no root junk)
         run: node scripts/ci/repo-sanity.mjs

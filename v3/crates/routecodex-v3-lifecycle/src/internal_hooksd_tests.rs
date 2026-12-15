@@ -1037,12 +1037,15 @@ async fn internal_hooksd_failure_reads_bind_receipt_after_owned_group_stops() {
             "{FAKE_BIND_RECEIPT_RUBY}
 require \"socket\"
 require \"json\"
-socket = UNIXServer.new(ARGV[0])
+socket = nil
 trap(\"TERM\") do
-  write_bind_receipt(ARGV[0])
-  socket.close
+  if socket
+    write_bind_receipt(ARGV[0])
+    socket.close
+  end
   exit 0
 end
+socket = UNIXServer.new(ARGV[0])
 sleep
 "
         ),

@@ -3,12 +3,14 @@ use super::operators::{
     V3Err01SourceInput,
 };
 use super::precompiled::{
-    native_request_response_chain_descriptors, precompiled_error_02_to_05_chain,
+    native_request_response_chain_descriptors, precompiled_error_02_to_05_circuit,
     run_direct_typed_error_stage, run_precompiled_error_02_to_05,
     V3PrecompiledErrorDecisionContext,
 };
 use super::{compiled_graph_node_ids, OperationRunnerError, V3OperationGraph};
-use pipeline_runtime::ontology::{bind_chips, Chip, CompiledChain, Effect};
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use routecodex_v3_config::ontology::describe_chip_inspection;
 use routecodex_v3_error::{
     build_v3_error_03_target_local_action_from_v3_error_02,
     build_v3_error_04_target_exhaustion_decision_with_provider_availability,
@@ -20,7 +22,6 @@ use routecodex_v3_error::{
 };
 use serde_json::{json, Value};
 use std::ops::ControlFlow::{self, Break, Continue};
-use std::sync::OnceLock;
 
 #[derive(Clone, Copy)]
 pub(super) enum ErrorStage {
@@ -136,7 +137,7 @@ enum V3ErrorSettleState {
 }
 
 type V3ErrorSettleChain =
-    CompiledChain<V3ErrorSettleContext, V3ErrorSettleState, V3ErrorSettleOutcome, 6>;
+    StaticChain<V3ErrorSettleContext, V3ErrorSettleState, V3ErrorSettleOutcome, 6>;
 
 fn chip_settle_err01_raise_source(
     _: &V3ErrorSettleContext,
@@ -260,71 +261,64 @@ fn chip_settle_err06_project_terminal(
     }))
 }
 
-fn v3_error_settle_chain() -> Result<&'static V3ErrorSettleChain, OperationRunnerError> {
-    static CHAIN: OnceLock<Result<V3ErrorSettleChain, OperationRunnerError>> = OnceLock::new();
-    CHAIN
-        .get_or_init(|| {
-            bind_chips(
-                "v3.error.settle",
+#[compile_chips]
+fn v3_error_settle_chain() -> V3ErrorSettleChain {
+    StaticChain::bind_chips(
+        "v3.error.settle",
+        "source-failure",
+        "internal-error-outcome",
+        [
+            Chip::new(
+                "error_err01_source_raised",
                 "source-failure",
+                "error-source",
+                Effect::Read,
+                chip_settle_err01_raise_source,
+            ),
+            Chip::new(
+                "error_err02_classified",
+                "error-source",
+                "error-classified",
+                Effect::Pure,
+                chip_settle_err02_classify,
+            ),
+            Chip::new(
+                "error_err03_target_local_action",
+                "error-classified",
+                "error-target-local-action",
+                Effect::Pure,
+                chip_settle_err03_local_action,
+            ),
+            Chip::new(
+                "error_err04_target_exhaustion",
+                "error-target-local-action",
+                "error-target-exhaustion",
+                Effect::Read,
+                chip_settle_err04_exhaustion,
+            ),
+            Chip::new(
+                "error_err05_execution_decision",
+                "error-target-exhaustion",
+                "error-execution-decision",
+                Effect::Pure,
+                chip_settle_err05_decision,
+            ),
+            Chip::new(
+                "error_err06_client_projected",
+                "error-execution-decision",
                 "internal-error-outcome",
-                [
-                    Chip::new(
-                        "error_err01_source_raised",
-                        "source-failure",
-                        "error-source",
-                        Effect::Pure,
-                        chip_settle_err01_raise_source,
-                    ),
-                    Chip::new(
-                        "error_err02_classified",
-                        "error-source",
-                        "error-classified",
-                        Effect::Pure,
-                        chip_settle_err02_classify,
-                    ),
-                    Chip::new(
-                        "error_err03_target_local_action",
-                        "error-classified",
-                        "error-target-local-action",
-                        Effect::Pure,
-                        chip_settle_err03_local_action,
-                    ),
-                    Chip::new(
-                        "error_err04_target_exhaustion",
-                        "error-target-local-action",
-                        "error-target-exhaustion",
-                        Effect::Read,
-                        chip_settle_err04_exhaustion,
-                    ),
-                    Chip::new(
-                        "error_err05_execution_decision",
-                        "error-target-exhaustion",
-                        "error-execution-decision",
-                        Effect::Pure,
-                        chip_settle_err05_decision,
-                    ),
-                    Chip::new(
-                        "error_err06_client_projected",
-                        "error-execution-decision",
-                        "internal-error-outcome",
-                        Effect::Pure,
-                        chip_settle_err06_project_terminal,
-                    ),
-                ],
-            )
-            .map_err(OperationRunnerError::from)
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+                Effect::Pure,
+                chip_settle_err06_project_terminal,
+            ),
+        ],
+    )
 }
 
 pub fn run_v3_error_settle_chip_chain(
     ctx: &V3ErrorSettleContext,
     source: V3Error01SourceRaised,
 ) -> Result<V3ErrorSettleOutcome, OperationRunnerError> {
-    let _ = chip_settle_err01_raise_source;
-    v3_error_settle_chain()?
+    v3_error_settle_chain()
         .run(ctx, V3ErrorSettleState::SourceRaised(source))
         .map_err(OperationRunnerError::new)
 }
@@ -337,7 +331,7 @@ pub fn run_v3_error_settle_from_raw_input(
     message: impl Into<String>,
     input: V3Err01SourceInput,
 ) -> Result<V3ErrorSettleOutcome, OperationRunnerError> {
-    v3_error_settle_chain()?
+    v3_error_settle_chain()
         .run(
             ctx,
             V3ErrorSettleState::RaiseInput {
@@ -354,32 +348,15 @@ pub fn run_v3_error_settle_from_raw_input(
 pub fn v3_dagpipe_inspect_report() -> Result<Value, OperationRunnerError> {
     let ontology = routecodex_v3_config::ontology::v3_ontology_inspect_snapshot()
         .map_err(OperationRunnerError::new)?;
-    let settle = v3_error_settle_chain()?;
-    let decision_slice = precompiled_error_02_to_05_chain()?;
-    let describe_chain = |graph: &pipeline_runtime::Graph,
-                          effect_of: &dyn Fn(&str) -> Option<Effect>| {
-        let topology = pipeline_runtime::graph_topology(graph)
-            .map(|plan| plan.waves)
-            .unwrap_or_default();
-        json!({
-            "id": graph.id,
-            "version": graph.version,
-            "waves": topology,
-            "chips": graph.nodes.iter().map(|node| json!({
-                "id": node.id,
-                "inputs": node.inputs,
-                "output": node.output.id,
-                "effect": format!("{:?}", effect_of(&node.id).unwrap_or(Effect::Pure)),
-            })).collect::<Vec<_>>(),
-        })
-    };
+    let settle = v3_error_settle_chain();
+    let decision_slice = precompiled_error_02_to_05_circuit();
     let mut native_chains = vec![
-        describe_chain(settle.graph(), &|id| settle.effect(id)),
-        describe_chain(decision_slice.graph(), &|id| decision_slice.effect(id)),
+        describe_chip_inspection(&settle.inspect()),
+        describe_chip_inspection(&decision_slice.inspect()),
     ];
     native_chains.extend(native_request_response_chain_descriptors()?);
-    native_chains.push(super::execution_mode_policy_chain_descriptor()?);
-    native_chains.push(super::refill_continuation_policy_chain_descriptor()?);
+    native_chains.push(super::execution_mode_policy_chain_descriptor());
+    native_chains.push(super::refill_continuation_policy_chain_descriptor());
     Ok(json!({
         "sdk": "pipeline_runtime@0.4.0",
         "ontology": ontology,

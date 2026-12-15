@@ -22,8 +22,6 @@ const RESPONSE_GRAPH_INPUT_ARC: &str = "provider-raw";
 const RESPONSE_GRAPH_OUTPUT_ARC: &str = "client-frame-candidate";
 const ERROR_GRAPH_INPUT_ARC: &str = "source-failure";
 const ERROR_GRAPH_OUTPUT_ARC: &str = "internal-error-outcome";
-const ERROR_SOURCE_ARC: &str = "error-source";
-const ERROR_DECISION_ARC: &str = "error-execution-decision";
 const OPERATOR_NAMES: &[&str] = &[
     "routecodex.v3.error.err01_source_raised",
     "routecodex.v3.error.err02_classified",
@@ -611,65 +609,30 @@ pub(super) struct V3PrecompiledErrorDecisionContext {
     ) -> routecodex_v3_error::V3Error05ExecutionDecision,
 }
 
-pub(super) enum V3PrecompiledErrorDecisionState {
-    Source(routecodex_v3_error::V3Error01SourceRaised),
-    Classified(routecodex_v3_error::V3Error02Classified),
-    LocalAction(routecodex_v3_error::V3Error03TargetLocalAction),
-    Exhaustion(routecodex_v3_error::V3Error04TargetExhaustionDecision),
-}
-
-type V3PrecompiledErrorDecisionChain = pipeline_runtime::ontology::CompiledChain<
-    V3PrecompiledErrorDecisionContext,
-    V3PrecompiledErrorDecisionState,
-    (Value, routecodex_v3_error::V3Error05ExecutionDecision),
-    4,
->;
-
 fn chip_precompiled_err02_classify(
     ctx: &V3PrecompiledErrorDecisionContext,
-    state: V3PrecompiledErrorDecisionState,
-) -> Result<
-    std::ops::ControlFlow<
-        (Value, routecodex_v3_error::V3Error05ExecutionDecision),
-        V3PrecompiledErrorDecisionState,
-    >,
-    String,
-> {
-    let V3PrecompiledErrorDecisionState::Source(source) = state else {
-        return Err("ERROR_DECISION_CHIP_INVALID_STEP_ORDER".into());
-    };
+    source: routecodex_v3_error::V3Error01SourceRaised,
+) -> Result<routecodex_v3_error::V3Error02Classified, String> {
     let prepared = precompiled_runner()
         .map_err(|error| error.to_string())?
         .nodes
         .get(&(V3OperationGraph::Error, "error_err02_classified".to_owned()))
         .ok_or_else(|| "unknown error node error_err02_classified".to_owned())?;
-    if !value_type_accepts(&prepared.input_type, &ctx.source_projection) {
-        return Err(format!(
-            "graph input ARC `{}` violates schema",
-            prepared.input_arc
-        ));
-    }
+    pipeline_runtime::ontology::gate::require(
+        value_type_accepts(&prepared.input_type, &ctx.source_projection),
+        "ERROR_SOURCE_SCHEMA_MISMATCH",
+    )
+    .map_err(|_| format!("graph input ARC `{}` violates schema", prepared.input_arc))?;
     let classified = (ctx.classify)(source)?;
     #[cfg(feature = "test-hooks")]
     record_error_completion("error_err02_classified");
-    Ok(std::ops::ControlFlow::Continue(
-        V3PrecompiledErrorDecisionState::Classified(classified),
-    ))
+    Ok(classified)
 }
 
 fn chip_precompiled_err03_local_action(
     ctx: &V3PrecompiledErrorDecisionContext,
-    state: V3PrecompiledErrorDecisionState,
-) -> Result<
-    std::ops::ControlFlow<
-        (Value, routecodex_v3_error::V3Error05ExecutionDecision),
-        V3PrecompiledErrorDecisionState,
-    >,
-    String,
-> {
-    let V3PrecompiledErrorDecisionState::Classified(classified) = state else {
-        return Err("ERROR_DECISION_CHIP_INVALID_STEP_ORDER".into());
-    };
+    classified: routecodex_v3_error::V3Error02Classified,
+) -> Result<routecodex_v3_error::V3Error03TargetLocalAction, String> {
     let local = (ctx.local_action)(
         classified,
         ctx.scope.clone(),
@@ -677,24 +640,13 @@ fn chip_precompiled_err03_local_action(
     );
     #[cfg(feature = "test-hooks")]
     record_error_completion("error_err03_target_local_action");
-    Ok(std::ops::ControlFlow::Continue(
-        V3PrecompiledErrorDecisionState::LocalAction(local),
-    ))
+    Ok(local)
 }
 
 fn chip_precompiled_err04_exhaustion(
     ctx: &V3PrecompiledErrorDecisionContext,
-    state: V3PrecompiledErrorDecisionState,
-) -> Result<
-    std::ops::ControlFlow<
-        (Value, routecodex_v3_error::V3Error05ExecutionDecision),
-        V3PrecompiledErrorDecisionState,
-    >,
-    String,
-> {
-    let V3PrecompiledErrorDecisionState::LocalAction(local) = state else {
-        return Err("ERROR_DECISION_CHIP_INVALID_STEP_ORDER".into());
-    };
+    local: routecodex_v3_error::V3Error03TargetLocalAction,
+) -> Result<routecodex_v3_error::V3Error04TargetExhaustionDecision, String> {
     let exhaustion = (ctx.exhaustion)(
         local,
         ctx.route_pool_remaining_after_exclusion,
@@ -702,24 +654,13 @@ fn chip_precompiled_err04_exhaustion(
     );
     #[cfg(feature = "test-hooks")]
     record_error_completion("error_err04_target_exhaustion");
-    Ok(std::ops::ControlFlow::Continue(
-        V3PrecompiledErrorDecisionState::Exhaustion(exhaustion),
-    ))
+    Ok(exhaustion)
 }
 
 fn chip_precompiled_err05_decision(
     ctx: &V3PrecompiledErrorDecisionContext,
-    state: V3PrecompiledErrorDecisionState,
-) -> Result<
-    std::ops::ControlFlow<
-        (Value, routecodex_v3_error::V3Error05ExecutionDecision),
-        V3PrecompiledErrorDecisionState,
-    >,
-    String,
-> {
-    let V3PrecompiledErrorDecisionState::Exhaustion(exhaustion) = state else {
-        return Err("ERROR_DECISION_CHIP_INVALID_STEP_ORDER".into());
-    };
+    exhaustion: routecodex_v3_error::V3Error04TargetExhaustionDecision,
+) -> Result<(Value, routecodex_v3_error::V3Error05ExecutionDecision), String> {
     let decision = (ctx.decide)(exhaustion);
     let projection = serde_json::to_value(&decision).map_err(|error| error.to_string())?;
     let prepared = precompiled_runner()
@@ -730,72 +671,72 @@ fn chip_precompiled_err05_decision(
             "error_err05_execution_decision".to_owned(),
         ))
         .ok_or_else(|| "unknown error node error_err05_execution_decision".to_owned())?;
-    if !value_type_accepts(&prepared.output_type, &projection) {
-        return Err(format!(
+    pipeline_runtime::ontology::gate::require(
+        value_type_accepts(&prepared.output_type, &projection),
+        "ERROR_DECISION_SCHEMA_MISMATCH",
+    )
+    .map_err(|_| {
+        format!(
             "operator `{}` output violates ARC `{}` schema",
             prepared.name, prepared.output_arc
-        ));
-    }
+        )
+    })?;
     #[cfg(feature = "test-hooks")]
     record_error_completion("error_err05_execution_decision");
-    Ok(std::ops::ControlFlow::Break((projection, decision)))
+    Ok((projection, decision))
 }
 
-pub(super) fn precompiled_error_02_to_05_chain(
-) -> Result<&'static V3PrecompiledErrorDecisionChain, OperationRunnerError> {
-    use pipeline_runtime::ontology::{bind_chips, Chip, Effect};
-    static CHAIN: OnceLock<Result<V3PrecompiledErrorDecisionChain, OperationRunnerError>> =
-        OnceLock::new();
-    CHAIN
-        .get_or_init(|| {
-            bind_chips(
-                "v3.operation_runner.error.error_err02_to_error_err05",
-                ERROR_SOURCE_ARC,
-                ERROR_DECISION_ARC,
-                [
-                    Chip::new(
-                        "error_err02_classified",
-                        "error-source",
-                        "error-classified",
-                        Effect::Pure,
-                        chip_precompiled_err02_classify,
-                    ),
-                    Chip::new(
-                        "error_err03_target_local_action",
-                        "error-classified",
-                        "error-target-local-action",
-                        Effect::Pure,
-                        chip_precompiled_err03_local_action,
-                    ),
-                    Chip::new(
-                        "error_err04_target_exhaustion",
-                        "error-target-local-action",
-                        "error-target-exhaustion",
-                        Effect::Read,
-                        chip_precompiled_err04_exhaustion,
-                    ),
-                    Chip::new(
-                        "error_err05_execution_decision",
-                        "error-target-exhaustion",
-                        "error-execution-decision",
-                        Effect::Pure,
-                        chip_precompiled_err05_decision,
-                    ),
-                ],
-            )
-            .map_err(OperationRunnerError::from)
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+#[appsdk_chip_compiler::compile_chips(typed)]
+pub(super) fn precompiled_error_02_to_05_circuit() -> impl pipeline_runtime::ontology::CompositeChip<
+    V3PrecompiledErrorDecisionContext,
+    routecodex_v3_error::V3Error01SourceRaised,
+    (Value, routecodex_v3_error::V3Error05ExecutionDecision),
+> {
+    pipeline_runtime::ontology::StaticChain::bind_chips(
+        "v3.operation_runner.error.error_err02_to_error_err05",
+        "error-source",
+        "error-execution-decision",
+        [
+            pipeline_runtime::ontology::Chip::new(
+                "error_err02_classified",
+                "error-source",
+                "error-classified",
+                pipeline_runtime::ontology::Effect::Read,
+                chip_precompiled_err02_classify,
+            ),
+            pipeline_runtime::ontology::Chip::new(
+                "error_err03_target_local_action",
+                "error-classified",
+                "error-target-local-action",
+                pipeline_runtime::ontology::Effect::Pure,
+                chip_precompiled_err03_local_action,
+            ),
+            pipeline_runtime::ontology::Chip::new(
+                "error_err04_target_exhaustion",
+                "error-target-local-action",
+                "error-target-exhaustion",
+                pipeline_runtime::ontology::Effect::Read,
+                chip_precompiled_err04_exhaustion,
+            ),
+            pipeline_runtime::ontology::Chip::new(
+                "error_err05_execution_decision",
+                "error-target-exhaustion",
+                "error-execution-decision",
+                pipeline_runtime::ontology::Effect::Read,
+                chip_precompiled_err05_decision,
+            ),
+        ],
+    )
 }
 
 pub(super) fn run_precompiled_error_02_to_05(
     ctx: &V3PrecompiledErrorDecisionContext,
     source: routecodex_v3_error::V3Error01SourceRaised,
 ) -> Result<(Value, routecodex_v3_error::V3Error05ExecutionDecision), OperationRunnerError> {
+    use pipeline_runtime::ontology::CompositeChip;
     precompiled_runner()?;
-    precompiled_error_02_to_05_chain()?
-        .run(ctx, V3PrecompiledErrorDecisionState::Source(source))
+    precompiled_error_02_to_05_circuit()
+        .run(ctx, source)
         .map_err(OperationRunnerError::new)
 }
 
@@ -1086,6 +1027,38 @@ where
     Ok(Break(Ok((resolved_payload, out))))
 }
 
+pub(crate) type StatelessChipStep<S, O> = fn(&(), S) -> Result<std::ops::ControlFlow<O, S>, String>;
+
+fn bind_request_ingress_chain<S, O>(
+    step_normalize: StatelessChipStep<S, O>,
+    step_resolve: StatelessChipStep<S, O>,
+) -> Result<pipeline_runtime::ontology::CompiledChain<(), S, O, 2>, pipeline_runtime::CompileError>
+{
+    use pipeline_runtime::ontology::{Chip, Effect, FixedChips};
+    static SLOT: FixedChips<2> = FixedChips::new();
+    SLOT.bind_chips(
+        "v3.operation_runner.request.ingress",
+        super::CLIENT_JSON_ARC,
+        REQUEST_INGRESS_OUTPUT_ARC,
+        [
+            Chip::new(
+                "normalize_request_losslessly",
+                super::CLIENT_JSON_ARC,
+                "canonical-request",
+                Effect::Pure,
+                step_normalize,
+            ),
+            Chip::new(
+                "resolve_target",
+                "canonical-request",
+                REQUEST_INGRESS_OUTPUT_ARC,
+                Effect::Read,
+                step_resolve,
+            ),
+        ],
+    )
+}
+
 pub(super) fn run_precompiled_request_ingress<N, Out, Err, FNorm, FRes>(
     input: Value,
     normalize: FNorm,
@@ -1096,27 +1069,9 @@ where
     FNorm: FnOnce(Value) -> Result<(Value, N), Err>,
     FRes: FnOnce(Value, N) -> Result<(Value, Out), Err>,
 {
-    use pipeline_runtime::ontology::{bind_chips, Chip, Effect};
-    let chain = bind_chips(
-        "v3.operation_runner.request.ingress",
-        super::CLIENT_JSON_ARC,
-        REQUEST_INGRESS_OUTPUT_ARC,
-        [
-            Chip::new(
-                "normalize_request_losslessly",
-                super::CLIENT_JSON_ARC,
-                "canonical-request",
-                Effect::Pure,
-                chip_request_ingress_normalize,
-            ),
-            Chip::new(
-                "resolve_target",
-                "canonical-request",
-                REQUEST_INGRESS_OUTPUT_ARC,
-                Effect::Read,
-                chip_request_ingress_resolve,
-            ),
-        ],
+    let chain = bind_request_ingress_chain(
+        chip_request_ingress_normalize::<N, Out, Err, FNorm, FRes>,
+        chip_request_ingress_resolve::<N, Out, Err, FNorm, FRes>,
     )
     .map_err(|err| {
         map_runner_err(
@@ -1240,6 +1195,36 @@ where
     Ok(Break(Ok((governed_body, governed))))
 }
 
+fn bind_request_planning_chain<S, O>(
+    step_plan: StatelessChipStep<S, O>,
+    step_govern: StatelessChipStep<S, O>,
+) -> Result<pipeline_runtime::ontology::CompiledChain<(), S, O, 2>, pipeline_runtime::CompileError>
+{
+    use pipeline_runtime::ontology::{Chip, Effect, FixedChips};
+    static SLOT: FixedChips<2> = FixedChips::new();
+    SLOT.bind_chips(
+        "v3.operation_runner.request.planning",
+        REQUEST_INGRESS_OUTPUT_ARC,
+        "governed-request",
+        [
+            Chip::new(
+                "plan_execution",
+                REQUEST_INGRESS_OUTPUT_ARC,
+                "execution-planned-request",
+                Effect::Write,
+                step_plan,
+            ),
+            Chip::new(
+                "govern_chat_request",
+                "execution-planned-request",
+                "governed-request",
+                Effect::Pure,
+                step_govern,
+            ),
+        ],
+    )
+}
+
 pub(super) fn run_precompiled_request_planning<P, T, E, FPlan, FGov, FMapErr>(
     input: Value,
     plan: FPlan,
@@ -1251,27 +1236,9 @@ where
     FGov: FnOnce(Value, P) -> Result<(Value, T), E>,
     FMapErr: Fn(String) -> E + Copy,
 {
-    use pipeline_runtime::ontology::{bind_chips, Chip, Effect};
-    let chain = bind_chips(
-        "v3.operation_runner.request.planning",
-        REQUEST_INGRESS_OUTPUT_ARC,
-        "governed-request",
-        [
-            Chip::new(
-                "plan_execution",
-                REQUEST_INGRESS_OUTPUT_ARC,
-                "execution-planned-request",
-                Effect::Read,
-                chip_request_planning_plan,
-            ),
-            Chip::new(
-                "govern_chat_request",
-                "execution-planned-request",
-                "governed-request",
-                Effect::Pure,
-                chip_request_planning_govern,
-            ),
-        ],
+    let chain = bind_request_planning_chain(
+        chip_request_planning_plan::<P, T, E, FPlan, FGov, FMapErr>,
+        chip_request_planning_govern::<P, T, E, FPlan, FGov, FMapErr>,
     )
     .map_err(|err| runner_error(err.to_string()))?;
     let initial = RequestPlanningChipState::Start {
@@ -1571,17 +1538,16 @@ where
     }))
 }
 
-pub(crate) fn run_precompiled_request_outbound<P, C, W, T, E>(
-    input: Value,
-    project: impl FnOnce(Value) -> Result<(Value, P), E>,
-    compat: impl FnOnce(Value, P) -> Result<(Value, C), E>,
-    encode: impl FnOnce(Value, C) -> Result<(Value, W), E>,
-    construct: impl FnOnce(Value, W) -> Result<(Value, T), E>,
-    runner_error: impl Fn(String) -> E + Copy,
-    trace: Option<&mut Vec<&'static str>>,
-) -> Result<(Value, T), E> {
-    use pipeline_runtime::ontology::{bind_chips, Chip, Effect};
-    let chain = bind_chips(
+fn bind_request_outbound_chain<S, O>(
+    step_project: StatelessChipStep<S, O>,
+    step_compat: StatelessChipStep<S, O>,
+    step_encode: StatelessChipStep<S, O>,
+    step_construct: StatelessChipStep<S, O>,
+) -> Result<pipeline_runtime::ontology::CompiledChain<(), S, O, 4>, pipeline_runtime::CompileError>
+{
+    use pipeline_runtime::ontology::{Chip, Effect, FixedChips};
+    static SLOT: FixedChips<4> = FixedChips::new();
+    SLOT.bind_chips(
         REQUEST_OUTBOUND_GRAPH_ID,
         "governed-request",
         REQUEST_GRAPH_OUTPUT_ARC,
@@ -1591,42 +1557,78 @@ pub(crate) fn run_precompiled_request_outbound<P, C, W, T, E>(
                 "governed-request",
                 "standard-provider-request",
                 Effect::Pure,
-                chip_outbound_project,
+                step_project,
             ),
             Chip::new(
                 "adjust_provider_private_request",
                 "standard-provider-request",
                 "provider-compatible-request",
-                Effect::Pure,
-                chip_outbound_compat,
+                Effect::Write,
+                step_compat,
             ),
             Chip::new(
                 "encode_provider_wire",
                 "provider-compatible-request",
                 "provider-wire",
                 Effect::Pure,
-                chip_outbound_encode,
+                step_encode,
             ),
             Chip::new(
                 "construct_transport_request",
                 "provider-wire",
                 REQUEST_GRAPH_OUTPUT_ARC,
                 Effect::Read,
-                chip_outbound_construct,
+                step_construct,
             ),
         ],
     )
-    .map_err(|err| runner_error(err.to_string()))?;
-    let initial = RequestOutboundChipState::Governed {
-        body: input,
-        project,
-        compat,
-        encode,
-        construct,
-        runner_error,
-        completed_trace: Vec::with_capacity(5),
-    };
-    let outcome = chain.run(&(), initial).map_err(runner_error)?;
+}
+
+pub(crate) fn run_precompiled_request_outbound<P, C, W, T, E>(
+    input: Value,
+    project: impl FnOnce(Value) -> Result<(Value, P), E>,
+    compat: impl FnOnce(Value, P) -> Result<(Value, C), E>,
+    encode: impl FnOnce(Value, C) -> Result<(Value, W), E>,
+    construct: impl FnOnce(Value, W) -> Result<(Value, T), E>,
+    runner_error: impl Fn(String) -> E + Copy,
+    trace: Option<&mut Vec<&'static str>>,
+) -> Result<(Value, T), E> {
+    fn invoke_outbound_with_types<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>(
+        input: Value,
+        project: FProj,
+        compat: FCompat,
+        encode: FEnc,
+        construct: FConst,
+        runner_error: FMapErr,
+    ) -> Result<RequestOutboundChipOutcome<T, E>, E>
+    where
+        FProj: FnOnce(Value) -> Result<(Value, P), E>,
+        FCompat: FnOnce(Value, P) -> Result<(Value, C), E>,
+        FEnc: FnOnce(Value, C) -> Result<(Value, W), E>,
+        FConst: FnOnce(Value, W) -> Result<(Value, T), E>,
+        FMapErr: Fn(String) -> E + Copy,
+    {
+        let chain = bind_request_outbound_chain(
+            chip_outbound_project::<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>,
+            chip_outbound_compat::<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>,
+            chip_outbound_encode::<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>,
+            chip_outbound_construct::<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>,
+        )
+        .map_err(|err| runner_error(err.to_string()))?;
+        let initial = RequestOutboundChipState::Governed {
+            body: input,
+            project,
+            compat,
+            encode,
+            construct,
+            runner_error,
+            completed_trace: Vec::with_capacity(5),
+        };
+        chain.run(&(), initial).map_err(runner_error)
+    }
+    let outcome =
+        invoke_outbound_with_types(input, project, compat, encode, construct, runner_error)?;
+
     if let Some(trace) = trace {
         trace.extend(outcome.completed_trace);
     }
@@ -1640,114 +1642,17 @@ pub fn run_precompiled_response_graph(
     precompiled_runner()?.run_whole_graph(V3OperationGraph::Response, input, operators)
 }
 
-fn chip_noop(_: &(), _: ()) -> Result<std::ops::ControlFlow<(), ()>, String> {
-    Ok(std::ops::ControlFlow::Continue(()))
-}
-
-fn chip_term(_: &(), _: ()) -> Result<std::ops::ControlFlow<(), ()>, String> {
-    Ok(std::ops::ControlFlow::Break(()))
-}
-
-pub(super) fn native_request_response_chain_descriptors(
-) -> Result<Vec<serde_json::Value>, OperationRunnerError> {
-    use pipeline_runtime::ontology::{bind_chips, Chip, Effect};
-    let describe = |graph: &pipeline_runtime::Graph, effect_of: &dyn Fn(&str) -> Option<Effect>| {
-        let waves = pipeline_runtime::graph_topology(graph)
-            .map(|plan| plan.waves)
-            .unwrap_or_default();
-        serde_json::json!({
-            "id": graph.id,
-            "version": graph.version,
-            "waves": waves,
-            "chips": graph.nodes.iter().map(|node| serde_json::json!({
-                "id": node.id,
-                "inputs": node.inputs,
-                "output": node.output.id,
-                "effect": format!("{:?}", effect_of(&node.id).unwrap_or(Effect::Pure)),
-            })).collect::<Vec<_>>(),
-        })
-    };
-    let ingress = bind_chips(
-        "v3.operation_runner.request.ingress",
-        super::CLIENT_JSON_ARC,
-        REQUEST_INGRESS_OUTPUT_ARC,
-        [
-            Chip::new(
-                "normalize_request_losslessly",
-                super::CLIENT_JSON_ARC,
-                "canonical-request",
-                Effect::Pure,
-                chip_noop,
-            ),
-            Chip::new(
-                "resolve_target",
-                "canonical-request",
-                REQUEST_INGRESS_OUTPUT_ARC,
-                Effect::Read,
-                chip_term,
-            ),
-        ],
-    )
-    .map_err(OperationRunnerError::from)?;
-    let planning = bind_chips(
-        "v3.operation_runner.request.planning",
-        REQUEST_INGRESS_OUTPUT_ARC,
-        "governed-request",
-        [
-            Chip::new(
-                "plan_execution",
-                REQUEST_INGRESS_OUTPUT_ARC,
-                "execution-planned-request",
-                Effect::Read,
-                chip_noop,
-            ),
-            Chip::new(
-                "govern_chat_request",
-                "execution-planned-request",
-                "governed-request",
-                Effect::Pure,
-                chip_term,
-            ),
-        ],
-    )
-    .map_err(OperationRunnerError::from)?;
-    let outbound = bind_chips(
-        REQUEST_OUTBOUND_GRAPH_ID,
-        "governed-request",
-        REQUEST_GRAPH_OUTPUT_ARC,
-        [
-            Chip::new(
-                "project_standard_provider_request",
-                "governed-request",
-                "standard-provider-request",
-                Effect::Pure,
-                chip_noop,
-            ),
-            Chip::new(
-                "adjust_provider_private_request",
-                "standard-provider-request",
-                "provider-compatible-request",
-                Effect::Pure,
-                chip_noop,
-            ),
-            Chip::new(
-                "encode_provider_wire",
-                "provider-compatible-request",
-                "provider-wire",
-                Effect::Pure,
-                chip_noop,
-            ),
-            Chip::new(
-                "construct_transport_request",
-                "provider-wire",
-                REQUEST_GRAPH_OUTPUT_ARC,
-                Effect::Read,
-                chip_term,
-            ),
-        ],
-    )
-    .map_err(OperationRunnerError::from)?;
-    let response_relay = bind_chips(
+pub(crate) fn bind_relay_response_chain<S, O>(
+    step_compat: StatelessChipStep<S, O>,
+    step_normalize: StatelessChipStep<S, O>,
+    step_govern: StatelessChipStep<S, O>,
+    step_project: StatelessChipStep<S, O>,
+    step_frame: StatelessChipStep<S, O>,
+) -> Result<pipeline_runtime::ontology::CompiledChain<(), S, O, 5>, pipeline_runtime::CompileError>
+{
+    use pipeline_runtime::ontology::{Chip, Effect, FixedChips};
+    static SLOT: FixedChips<5> = FixedChips::new();
+    SLOT.bind_chips(
         "v3.operation_runner.response.relay",
         RESPONSE_GRAPH_INPUT_ARC,
         RESPONSE_GRAPH_OUTPUT_ARC,
@@ -1757,44 +1662,76 @@ pub(super) fn native_request_response_chain_descriptors(
                 RESPONSE_GRAPH_INPUT_ARC,
                 "provider-compatible-response",
                 Effect::Pure,
-                chip_noop,
+                step_compat,
             ),
             Chip::new(
                 "normalize_provider_response",
                 "provider-compatible-response",
                 "canonical-response",
                 Effect::Pure,
-                chip_noop,
+                step_normalize,
             ),
             Chip::new(
                 "govern_chat_response",
                 "canonical-response",
                 "governed-response",
                 Effect::Pure,
-                chip_noop,
+                step_govern,
             ),
             Chip::new(
                 "inverse_project_client_response",
                 "governed-response",
                 "client-semantic-response",
                 Effect::Pure,
-                chip_noop,
+                step_project,
             ),
             Chip::new(
                 "frame_committed_client_response",
                 "client-semantic-response",
                 RESPONSE_GRAPH_OUTPUT_ARC,
                 Effect::Pure,
-                chip_term,
+                step_frame,
             ),
         ],
     )
+}
+
+fn fixed_layout_probe_continue(_: &(), _: ()) -> Result<std::ops::ControlFlow<(), ()>, String> {
+    Ok(std::ops::ControlFlow::Continue(()))
+}
+
+fn fixed_layout_probe_break(_: &(), _: ()) -> Result<std::ops::ControlFlow<(), ()>, String> {
+    Ok(std::ops::ControlFlow::Break(()))
+}
+
+pub(super) fn native_request_response_chain_descriptors(
+) -> Result<Vec<serde_json::Value>, OperationRunnerError> {
+    use routecodex_v3_config::ontology::describe_chip_inspection;
+    let ingress = bind_request_ingress_chain(fixed_layout_probe_continue, fixed_layout_probe_break)
+        .map_err(OperationRunnerError::from)?;
+    let planning =
+        bind_request_planning_chain(fixed_layout_probe_continue, fixed_layout_probe_break)
+            .map_err(OperationRunnerError::from)?;
+    let outbound = bind_request_outbound_chain(
+        fixed_layout_probe_continue,
+        fixed_layout_probe_continue,
+        fixed_layout_probe_continue,
+        fixed_layout_probe_break,
+    )
+    .map_err(OperationRunnerError::from)?;
+    let response_relay = bind_relay_response_chain(
+        fixed_layout_probe_continue,
+        fixed_layout_probe_continue,
+        fixed_layout_probe_continue,
+        fixed_layout_probe_continue,
+        fixed_layout_probe_break,
+    )
     .map_err(OperationRunnerError::from)?;
     Ok(vec![
-        describe(ingress.graph(), &|id| ingress.effect(id)),
-        describe(planning.graph(), &|id| planning.effect(id)),
-        describe(outbound.graph(), &|id| outbound.effect(id)),
-        describe(response_relay.graph(), &|id| response_relay.effect(id)),
+        describe_chip_inspection(&ingress.inspect()),
+        describe_chip_inspection(&planning.inspect()),
+        describe_chip_inspection(&outbound.inspect()),
+        describe_chip_inspection(&response_relay.inspect()),
     ])
 }
 
@@ -1852,5 +1789,58 @@ mod tests {
                 "frame_committed_client_response",
             ],
         );
+    }
+
+    #[test]
+    fn fixed_chip_slots_share_compiled_topology_across_invocations() {
+        let ing1 =
+            bind_request_ingress_chain(fixed_layout_probe_continue, fixed_layout_probe_break)
+                .unwrap();
+        let ing2 =
+            bind_request_ingress_chain(fixed_layout_probe_continue, fixed_layout_probe_break)
+                .unwrap();
+        assert!(std::ptr::eq(ing1.graph(), ing2.graph()));
+
+        let plan1 =
+            bind_request_planning_chain(fixed_layout_probe_continue, fixed_layout_probe_break)
+                .unwrap();
+        let plan2 =
+            bind_request_planning_chain(fixed_layout_probe_continue, fixed_layout_probe_break)
+                .unwrap();
+        assert!(std::ptr::eq(plan1.graph(), plan2.graph()));
+
+        let out1 = bind_request_outbound_chain(
+            fixed_layout_probe_continue,
+            fixed_layout_probe_continue,
+            fixed_layout_probe_continue,
+            fixed_layout_probe_break,
+        )
+        .unwrap();
+        let out2 = bind_request_outbound_chain(
+            fixed_layout_probe_continue,
+            fixed_layout_probe_continue,
+            fixed_layout_probe_continue,
+            fixed_layout_probe_break,
+        )
+        .unwrap();
+        assert!(std::ptr::eq(out1.graph(), out2.graph()));
+
+        let resp1 = bind_relay_response_chain(
+            fixed_layout_probe_continue,
+            fixed_layout_probe_continue,
+            fixed_layout_probe_continue,
+            fixed_layout_probe_continue,
+            fixed_layout_probe_break,
+        )
+        .unwrap();
+        let resp2 = bind_relay_response_chain(
+            fixed_layout_probe_continue,
+            fixed_layout_probe_continue,
+            fixed_layout_probe_continue,
+            fixed_layout_probe_continue,
+            fixed_layout_probe_break,
+        )
+        .unwrap();
+        assert!(std::ptr::eq(resp1.graph(), resp2.graph()));
     }
 }

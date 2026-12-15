@@ -5,14 +5,13 @@
 use super::table_fsm::{
     eval_deny_guards, ordered, DenyGuard, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
 };
-use super::OperationRunnerError;
 use crate::hub_v1::V3HubProviderWireProtocol;
 use crate::nodes::V3Execution11ProtocolDecisionMode;
-use pipeline_runtime::ontology::{bind_chips, Chip, CompiledChain, Effect};
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use routecodex_v3_config::ontology::describe_chip_inspection;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use std::ops::ControlFlow::{self, Break, Continue};
-use std::sync::OnceLock;
+use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -266,97 +265,64 @@ const EXECUTION_MODE_RESOLUTION_RULES: &[ExecutionModeResolutionRule] = &[
     },
 ];
 
-enum ExecutionModePolicyChipState {
-    Request,
-    RuleSelected(&'static ExecutionModeResolutionRule),
-}
+struct ExecutionModePolicyInput;
+struct MatchedExecutionModeRulePort(&'static ExecutionModeResolutionRule);
 
 type ExecutionModeOutcome = Result<V3Execution11ProtocolDecisionMode, V3ExecutionModeRejection>;
-type ExecutionModePolicyChain = CompiledChain<
-    V3ExecutionModePlanContext,
-    ExecutionModePolicyChipState,
-    ExecutionModeOutcome,
-    2,
->;
 
 fn chip_match_execution_mode_rule(
     ctx: &V3ExecutionModePlanContext,
-    state: ExecutionModePolicyChipState,
-) -> Result<ControlFlow<ExecutionModeOutcome, ExecutionModePolicyChipState>, String> {
-    let ExecutionModePolicyChipState::Request = state else {
-        return Err("EXECUTION_MODE_POLICY_INVALID_STEP_ORDER".into());
-    };
+    _: ExecutionModePolicyInput,
+) -> Result<MatchedExecutionModeRulePort, String> {
     let rule = ordered(EXECUTION_MODE_RESOLUTION_RULES, |row| (row.matches)(ctx))
         .ok_or_else(|| "EXECUTION_MODE_POLICY_NO_MATCHING_RULE".to_string())?;
-    Ok(Continue(ExecutionModePolicyChipState::RuleSelected(rule)))
+    Ok(MatchedExecutionModeRulePort(rule))
 }
 
 fn chip_commit_execution_mode_decision(
     ctx: &V3ExecutionModePlanContext,
-    state: ExecutionModePolicyChipState,
-) -> Result<ControlFlow<ExecutionModeOutcome, ExecutionModePolicyChipState>, String> {
-    let ExecutionModePolicyChipState::RuleSelected(rule) = state else {
-        return Err("EXECUTION_MODE_POLICY_INVALID_STEP_ORDER".into());
-    };
+    MatchedExecutionModeRulePort(rule): MatchedExecutionModeRulePort,
+) -> Result<ExecutionModeOutcome, String> {
     if let Some((_, mode)) = ordered(rule.candidates, |(op, _)| {
         evaluate_execution_mode_transition(V3ExecutionModePlanState::Unplanned, *op, ctx).is_ok()
     }) {
-        return Ok(Break(Ok(*mode)));
+        return Ok(Ok(*mode));
     }
-    Ok(Break(Err(V3ExecutionModeRejection {
+    Ok(Err(V3ExecutionModeRejection {
         code: rule.rejection_code,
         message: (rule.rejection_message)(ctx),
-    })))
-}
-
-fn v3_execution_mode_policy_chain() -> Result<&'static ExecutionModePolicyChain, String> {
-    static CHAIN: OnceLock<Result<ExecutionModePolicyChain, String>> = OnceLock::new();
-    CHAIN
-        .get_or_init(|| {
-            bind_chips(
-                "v3.operation_runner.policy.execution_mode",
-                "execution-mode-context",
-                "execution-mode-decision",
-                [
-                    Chip::new(
-                        "match_execution_mode_rule",
-                        "execution-mode-context",
-                        "matched-execution-mode-rule",
-                        Effect::Pure,
-                        chip_match_execution_mode_rule,
-                    ),
-                    Chip::new(
-                        "commit_execution_mode_decision",
-                        "matched-execution-mode-rule",
-                        "execution-mode-decision",
-                        Effect::Pure,
-                        chip_commit_execution_mode_decision,
-                    ),
-                ],
-            )
-            .map_err(|error| error.to_string())
-        })
-        .as_ref()
-        .map_err(Clone::clone)
-}
-
-pub(crate) fn execution_mode_policy_chain_descriptor() -> Result<Value, OperationRunnerError> {
-    let chain = v3_execution_mode_policy_chain().map_err(OperationRunnerError::new)?;
-    let graph = chain.graph();
-    let waves = pipeline_runtime::graph_topology(graph)
-        .map(|plan| plan.waves)
-        .unwrap_or_default();
-    Ok(json!({
-        "id": graph.id,
-        "version": graph.version,
-        "waves": waves,
-        "chips": graph.nodes.iter().map(|node| json!({
-            "id": node.id,
-            "inputs": node.inputs,
-            "output": node.output.id,
-            "effect": format!("{:?}", chain.effect(&node.id).unwrap_or(Effect::Pure)),
-        })).collect::<Vec<_>>(),
     }))
+}
+
+#[compile_chips(typed)]
+fn execution_mode_policy_circuit(
+) -> impl CompositeChip<V3ExecutionModePlanContext, ExecutionModePolicyInput, ExecutionModeOutcome>
+{
+    StaticChain::bind_chips(
+        "v3.operation_runner.policy.execution_mode",
+        "execution-mode-context",
+        "execution-mode-decision",
+        [
+            Chip::new(
+                "match_execution_mode_rule",
+                "execution-mode-context",
+                "matched-execution-mode-rule",
+                Effect::Pure,
+                chip_match_execution_mode_rule,
+            ),
+            Chip::new(
+                "commit_execution_mode_decision",
+                "matched-execution-mode-rule",
+                "execution-mode-decision",
+                Effect::Pure,
+                chip_commit_execution_mode_decision,
+            ),
+        ],
+    )
+}
+
+pub(crate) fn execution_mode_policy_chain_descriptor() -> Value {
+    describe_chip_inspection(&execution_mode_policy_circuit().inspect())
 }
 
 pub fn enabled_execution_mode_operations(
@@ -384,12 +350,8 @@ pub fn apply_execution_mode_transition(
 pub fn resolve_execution_mode_plan(
     ctx: &V3ExecutionModePlanContext,
 ) -> Result<V3Execution11ProtocolDecisionMode, V3ExecutionModeRejection> {
-    let chain = v3_execution_mode_policy_chain().map_err(|message| V3ExecutionModeRejection {
-        code: "execution_mode_policy_compile_failed",
-        message,
-    })?;
-    chain
-        .run(ctx, ExecutionModePolicyChipState::Request)
+    execution_mode_policy_circuit()
+        .run(ctx, ExecutionModePolicyInput)
         .map_err(|message| V3ExecutionModeRejection {
             code: "execution_mode_policy_runtime_failed",
             message,
@@ -422,7 +384,8 @@ mod tests {
             resolve_execution_mode_plan(&relay_only_ctx).unwrap(),
             V3Execution11ProtocolDecisionMode::HubRelay
         );
-        let descriptor = execution_mode_policy_chain_descriptor().unwrap();
+        let descriptor = execution_mode_policy_chain_descriptor();
+        assert_eq!(descriptor["execution"].as_array().unwrap().len(), 2);
         assert_eq!(
             descriptor["id"],
             "v3.operation_runner.policy.execution_mode"

@@ -1,11 +1,13 @@
 //! Canonical code-state Ontology for RouteCodex V3 control-plane objects,
 //! authority stores, and write-time cardinality invariants (`pipeline_runtime 0.4.0`).
 
+use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{
-    bind_chips, BoundRelation, Chip, CompiledChain, Effect, ObjectRule, Ontology, RelationRule,
+    gate, BoundRelation, Chip, CompositeChip, Effect, Inspection, ObjectRule, Ontology,
+    RelationRule, StaticChain,
 };
 use serde_json::{json, Value};
-use std::ops::ControlFlow::{self, Break, Continue};
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 // @table:objects module=routecodex-v3
@@ -254,13 +256,16 @@ pub fn check_request_refill_budget_count(post_count: usize) -> Result<(), &'stat
 }
 
 pub fn check_request_excluded_provider_count(post_count: usize) -> Result<(), &'static str> {
-    bind_v3_relation(
+    let bound = bind_v3_relation(
         "RequestExecution",
         "excludes_provider",
         "Provider",
         "downward",
-    )?
-    .check_count(post_count)
+    )?;
+    if bound.needs_count() {
+        bound.check_count(post_count)?;
+    }
+    Ok(())
 }
 
 pub fn check_attempt_error_settlement_count(post_count: usize) -> Result<(), &'static str> {
@@ -273,32 +278,25 @@ pub fn check_attempt_error_settlement_count(post_count: usize) -> Result<(), &'s
     .check_count(post_count)
 }
 
-pub enum OntologyVerifyState {
-    Request,
-    Loaded(&'static Ontology<'static>),
-    RelationsVerified { objects: usize, relations: usize },
+#[derive(Clone, Copy, Debug)]
+pub struct OntologyVerifyInput;
+struct LoadedOntologyPort(&'static Ontology<'static>);
+struct VerifiedOntologyRelationsPort {
+    objects: usize,
+    relations: usize,
 }
 
-type OntologyVerifyChain = CompiledChain<(), OntologyVerifyState, Value, 3>;
-
-fn chip_load_ontology(
-    _: &(),
-    state: OntologyVerifyState,
-) -> Result<ControlFlow<Value, OntologyVerifyState>, String> {
-    let OntologyVerifyState::Request = state else {
-        return Err("ONTOLOGY_VERIFY_INVALID_STEP_ORDER".into());
-    };
+fn chip_load_ontology(_: &(), _: OntologyVerifyInput) -> Result<LoadedOntologyPort, String> {
     let model = v3_ontology().map_err(str::to_owned)?;
-    Ok(Continue(OntologyVerifyState::Loaded(model)))
+    Ok(LoadedOntologyPort(model))
 }
 
 fn chip_verify_critical_relations(
     _: &(),
-    state: OntologyVerifyState,
-) -> Result<ControlFlow<Value, OntologyVerifyState>, String> {
-    let OntologyVerifyState::Loaded(model) = state else {
-        return Err("ONTOLOGY_VERIFY_INVALID_STEP_ORDER".into());
-    };
+    LoadedOntologyPort(model): LoadedOntologyPort,
+) -> Result<VerifiedOntologyRelationsPort, String> {
+    gate::require(!OBJECTS.is_empty(), "ONTOLOGY_OBJECTS_EMPTY").map_err(str::to_owned)?;
+    gate::require(!RELATIONS.is_empty(), "ONTOLOGY_RELATIONS_EMPTY").map_err(str::to_owned)?;
     for rule in OBJECTS {
         model.object(rule.object).map_err(str::to_owned)?;
     }
@@ -315,83 +313,90 @@ fn chip_verify_critical_relations(
     check_request_refill_budget_count(1).map_err(str::to_owned)?;
     check_request_excluded_provider_count(2).map_err(str::to_owned)?;
     check_attempt_error_settlement_count(1).map_err(str::to_owned)?;
-    Ok(Continue(OntologyVerifyState::RelationsVerified {
+    Ok(VerifiedOntologyRelationsPort {
         objects: OBJECTS.len(),
         relations: RELATIONS.len(),
-    }))
+    })
 }
 
 fn chip_emit_ontology_summary(
     _: &(),
-    state: OntologyVerifyState,
-) -> Result<ControlFlow<Value, OntologyVerifyState>, String> {
-    let OntologyVerifyState::RelationsVerified { objects, relations } = state else {
-        return Err("ONTOLOGY_VERIFY_INVALID_STEP_ORDER".into());
-    };
-    Ok(Break(json!({
+    verified: VerifiedOntologyRelationsPort,
+) -> Result<Value, String> {
+    Ok(json!({
         "status": "ok",
         "graph_id": "routecodex.v3.ontology.verify",
-        "objects": objects,
-        "relations": relations,
-    })))
+        "objects": verified.objects,
+        "relations": verified.relations,
+    }))
 }
 
-pub fn v3_ontology_verify_chain() -> Result<&'static OntologyVerifyChain, String> {
-    static CHAIN: OnceLock<Result<OntologyVerifyChain, String>> = OnceLock::new();
-    CHAIN
-        .get_or_init(|| {
-            bind_chips(
-                "routecodex.v3.ontology.verify",
+#[compile_chips(typed)]
+pub fn v3_ontology_verify_circuit() -> impl CompositeChip<(), OntologyVerifyInput, Value> {
+    StaticChain::bind_chips(
+        "routecodex.v3.ontology.verify",
+        "verify-request",
+        "verify-receipt",
+        [
+            Chip::new(
+                "load_ontology_tables",
                 "verify-request",
+                "ontology-loaded",
+                Effect::Read,
+                chip_load_ontology,
+            ),
+            Chip::new(
+                "verify_critical_relations",
+                "ontology-loaded",
+                "relations-verified",
+                Effect::Read,
+                chip_verify_critical_relations,
+            ),
+            Chip::new(
+                "emit_ontology_summary",
+                "relations-verified",
                 "verify-receipt",
-                [
-                    Chip::new(
-                        "load_ontology_tables",
-                        "verify-request",
-                        "ontology-loaded",
-                        Effect::Pure,
-                        chip_load_ontology,
-                    ),
-                    Chip::new(
-                        "verify_critical_relations",
-                        "ontology-loaded",
-                        "relations-verified",
-                        Effect::Pure,
-                        chip_verify_critical_relations,
-                    ),
-                    Chip::new(
-                        "emit_ontology_summary",
-                        "relations-verified",
-                        "verify-receipt",
-                        Effect::Pure,
-                        chip_emit_ontology_summary,
-                    ),
-                ],
-            )
-            .map_err(|error| error.to_string())
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+                Effect::Pure,
+                chip_emit_ontology_summary,
+            ),
+        ],
+    )
+}
+
+pub fn describe_chip_inspection(inspection: &Inspection) -> Value {
+    let waves = pipeline_runtime::graph_topology(&inspection.graph)
+        .map(|plan| plan.waves)
+        .unwrap_or_default();
+    let effect_by_chip: BTreeMap<&str, Effect> = inspection
+        .execution
+        .iter()
+        .filter_map(|step| step.effect.map(|eff| (step.chip.as_str(), eff)))
+        .collect();
+    json!({
+        "id": inspection.graph.id,
+        "version": inspection.graph.version,
+        "waves": waves,
+        "execution": inspection.execution.iter().map(|step| json!({
+            "chip": step.chip,
+            "effect": format!("{:?}", step.effect.unwrap_or(Effect::Pure)),
+        })).collect::<Vec<_>>(),
+        "chips": inspection.graph.nodes.iter().map(|node| json!({
+            "id": node.id,
+            "inputs": node.inputs,
+            "output": node.output.id,
+            "effect": format!("{:?}", effect_by_chip.get(node.id.as_str()).copied().unwrap_or(Effect::Pure)),
+        })).collect::<Vec<_>>(),
+    })
 }
 
 pub fn run_v3_ontology_verify() -> Result<Value, String> {
-    v3_ontology_verify_chain()?.run(&(), OntologyVerifyState::Request)
+    v3_ontology_verify_circuit().run(&(), OntologyVerifyInput)
 }
 
 pub fn v3_ontology_inspect_snapshot() -> Result<Value, String> {
-    let chain = v3_ontology_verify_chain()?;
-    let receipt = chain.run(&(), OntologyVerifyState::Request)?;
-    let chip_effects: Vec<Value> = chain
-        .graph()
-        .nodes
-        .iter()
-        .map(|node| {
-            json!({
-                "id": node.id,
-                "effect": format!("{:?}", chain.effect(&node.id).unwrap_or(Effect::Pure)),
-            })
-        })
-        .collect();
+    let circuit = v3_ontology_verify_circuit();
+    let receipt = circuit.run(&(), OntologyVerifyInput)?;
+    let verify_graph = describe_chip_inspection(&circuit.inspect());
     Ok(json!({
         "receipt": receipt,
         "objects": OBJECTS.iter().map(|o| json!({
@@ -447,11 +452,7 @@ pub fn v3_ontology_inspect_snapshot() -> Result<Value, String> {
                 "authority": "routecodex-v3-runtime::execution_control::V3RequestExecutionControl::record_dispatched_provider_failure",
             },
         ],
-        "verify_graph": {
-            "id": chain.graph().id,
-            "version": chain.graph().version,
-            "chips": chip_effects,
-        },
+        "verify_graph": verify_graph,
     }))
 }
 
@@ -504,6 +505,11 @@ mod tests {
         for excluded in 0..=4 {
             assert_eq!(check_request_excluded_provider_count(excluded), Ok(()));
         }
+        let inspection = v3_ontology_verify_circuit().inspect();
+        assert_eq!(inspection.execution.len(), 3);
+        assert_eq!(inspection.execution[0].chip, "load_ontology_tables");
+        assert_eq!(inspection.execution[1].chip, "verify_critical_relations");
+        assert_eq!(inspection.execution[2].chip, "emit_ontology_summary");
     }
 
     #[test]

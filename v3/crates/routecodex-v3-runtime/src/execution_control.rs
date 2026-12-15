@@ -233,9 +233,20 @@ impl V3RequestExecutionControl {
             .dispatched_failed_providers
             .lock()
             .expect("dispatched failed providers custody");
-        let post_count = excluded
-            .len()
-            .saturating_add(usize::from(!excluded.contains(provider_id)));
+        let bound = routecodex_v3_config::ontology::bind_v3_relation(
+            "RequestExecution",
+            "excludes_provider",
+            "Provider",
+            "downward",
+        )
+        .expect("RequestExecution -excludes_provider-> Provider relation must exist");
+        let post_count = if bound.needs_count() {
+            excluded
+                .len()
+                .saturating_add(usize::from(!excluded.contains(provider_id)))
+        } else {
+            0
+        };
         routecodex_v3_config::ontology::check_request_excluded_provider_count(post_count)
             .expect("RequestExecution -excludes_provider-> Provider cardinality 0..*");
         excluded.insert(provider_id.to_string());

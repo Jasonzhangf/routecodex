@@ -1184,7 +1184,6 @@ where
     FProj: FnOnce(Value) -> Result<Value, E>,
     FFrame: FnOnce(Value) -> Result<Value, String>,
 {
-    use pipeline_runtime::ontology::{bind_chips, Chip, Effect};
     let compat_step =
         super::provider_resp_compat_02_provider_compat::AdjustProviderPrivateResponseGraphOperator::new(
             super::provider_resp_compat_02_provider_compat::build_provider_resp_compat_02_from_v3_provider_resp_inbound_01 as RelayCompatFn,
@@ -1246,47 +1245,12 @@ where
         }
     };
 
-    let chain = bind_chips(
-        "v3.operation_runner.response.relay",
-        "provider-raw",
-        "client-frame-candidate",
-        [
-            Chip::new(
-                "adjust_provider_private_response",
-                "provider-raw",
-                "provider-compatible-response",
-                Effect::Pure,
-                chip_relay_resp01_compat,
-            ),
-            Chip::new(
-                "normalize_provider_response",
-                "provider-compatible-response",
-                "canonical-response",
-                Effect::Pure,
-                chip_relay_resp02_normalize,
-            ),
-            Chip::new(
-                "govern_chat_response",
-                "canonical-response",
-                "governed-response",
-                Effect::Pure,
-                chip_relay_resp03_govern,
-            ),
-            Chip::new(
-                "inverse_project_client_response",
-                "governed-response",
-                "client-semantic-response",
-                Effect::Pure,
-                chip_relay_resp05_project,
-            ),
-            Chip::new(
-                "frame_committed_client_response",
-                "client-semantic-response",
-                "client-frame-candidate",
-                Effect::Pure,
-                chip_relay_resp06_frame,
-            ),
-        ],
+    let chain = crate::operation_runner::response::bind_relay_response_chain(
+        chip_relay_resp01_compat::<E, FNorm, FGov, FProj, FFrame>,
+        chip_relay_resp02_normalize::<E, FNorm, FGov, FProj, FFrame>,
+        chip_relay_resp03_govern::<E, FNorm, FGov, FProj, FFrame>,
+        chip_relay_resp05_project::<E, FNorm, FGov, FProj, FFrame>,
+        chip_relay_resp06_frame::<E, FNorm, FGov, FProj, FFrame>,
     )
     .map_err(|err| map_runner_err(err.to_string()))?;
 

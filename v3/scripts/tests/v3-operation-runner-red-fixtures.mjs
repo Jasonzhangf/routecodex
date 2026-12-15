@@ -43,6 +43,7 @@ const files = [
   'v3/crates/routecodex-v3-fsm/src/lib.rs',
   'v3/crates/routecodex-v3-provider-responses/src/health.rs',
   'v3/crates/routecodex-v3-provider-responses/src/health/probe_schedule.rs',
+  'v3/crates/routecodex-v3-config/src/ontology.rs',
   'v3/crates/routecodex-v3-server/src/lib.rs',
   'v3/crates/routecodex-v3-cli/src/main.rs',
 ];
@@ -101,6 +102,15 @@ pub struct TableFsmDriver;
       fs.writeFileSync(file, source.replace('/_routecodex/dagpipe/inspect', '/_routecodex/retired'));
     },
     expect: /server listener router must expose loopback \/_routecodex\/dagpipe\/inspect endpoint/u,
+  },
+  {
+    name: 'chip-spec-compile-chips-attribute-removed',
+    mutate(tmp) {
+      const file = path.join(tmp, 'v3/crates/routecodex-v3-runtime/src/operation_runner/plan_mode_fsm.rs');
+      const source = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, source.replace('#[compile_chips(typed)]', '// removed compile_chips'));
+    },
+    expect: /static chip circuits must compile at build time via #\[compile_chips\]/u,
   },
   {
     name: 'request-ingress-reintroduces-mutex-side-channel-slot',

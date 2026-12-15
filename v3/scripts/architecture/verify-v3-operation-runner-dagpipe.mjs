@@ -93,6 +93,21 @@ const cliMainSource = fs.readFileSync(path.join(root, cliMainRel), 'utf8');
 if (!/\bv3_dagpipe_inspect_report\s*\(/u.test(cliMainSource)) {
   failures.push(`${cliMainRel}: rccv3 CLI must expose v3_dagpipe_inspect_report() via public inspect subcommand`);
 }
+for (const compileChipRel of [
+  'v3/crates/routecodex-v3-config/src/ontology.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/precompiled.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/plan_mode_fsm.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/refill_fsm.rs',
+]) {
+  const compileChipSource = fs.readFileSync(path.join(root, compileChipRel), 'utf8');
+  if (!/#\[(?:appsdk_chip_compiler::)?compile_chips\b/u.test(compileChipSource)) {
+    failures.push(`${compileChipRel}: static chip circuits must compile at build time via #[compile_chips]`);
+  }
+  if (/\bontology::bind_chips\s*\(|(?<!StaticChain::)(?<!SLOT\.)\bbind_chips\s*\(/u.test(compileChipSource)) {
+    failures.push(`${compileChipRel}: fixed chip circuits must use StaticChain::bind_chips or FixedChips::bind_chips rather than raw dynamic bind_chips`);
+  }
+}
 
 // Err01 single-entry gate: production Runtime and Server code must raise Error01 sources
 // through the Err01 operator slice (`run_v3_err01_source_raised_operator`, or
