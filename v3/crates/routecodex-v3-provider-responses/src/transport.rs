@@ -83,8 +83,10 @@ const ANTHROPIC_PROVIDER_HEADER_NAMES: &[&str] = &[
     "x-stainless-timeout",
 ];
 const V3_PROVIDER_HTTP_READ_TIMEOUT_SECS: u64 = 900;
-const V3_PROVIDER_HTTP_POOL_IDLE_TIMEOUT_SECS: u64 = 30;
-const V3_PROVIDER_HTTP_TCP_KEEPALIVE_SECS: u64 = 30;
+const V3_PROVIDER_HTTP_POOL_IDLE_TIMEOUT_SECS: u64 = 15;
+const V3_PROVIDER_HTTP_TCP_KEEPALIVE_SECS: u64 = 15;
+const V3_PROVIDER_HTTP_TCP_KEEPALIVE_INTERVAL_SECS: u64 = 10;
+const V3_PROVIDER_HTTP_TCP_KEEPALIVE_RETRIES: u32 = 3;
 const V3_PROVIDER_REDIRECT_LIMIT: usize = 10;
 const V3_RESPONSES_WEBSOCKET_PROTOCOL_AGGREGATION_OWNER: &str =
     "V3ProviderResponsesWebSocketSession -> V3ProviderResp14Raw";
@@ -1004,6 +1006,10 @@ fn build_v3_provider_http_client(
         .read_timeout(timeout)
         .pool_idle_timeout(Duration::from_secs(V3_PROVIDER_HTTP_POOL_IDLE_TIMEOUT_SECS))
         .tcp_keepalive(Duration::from_secs(V3_PROVIDER_HTTP_TCP_KEEPALIVE_SECS))
+        .tcp_keepalive_interval(Duration::from_secs(
+            V3_PROVIDER_HTTP_TCP_KEEPALIVE_INTERVAL_SECS,
+        ))
+        .tcp_keepalive_retries(V3_PROVIDER_HTTP_TCP_KEEPALIVE_RETRIES)
         .redirect(redirect)
         .build()
         .expect("valid V3 provider HTTP client configuration")
@@ -2304,6 +2310,10 @@ fn shared_discovery_http_client() -> &'static reqwest::Client {
         reqwest::Client::builder()
             .pool_idle_timeout(Duration::from_secs(V3_PROVIDER_HTTP_POOL_IDLE_TIMEOUT_SECS))
             .tcp_keepalive(Duration::from_secs(V3_PROVIDER_HTTP_TCP_KEEPALIVE_SECS))
+            .tcp_keepalive_interval(Duration::from_secs(
+                V3_PROVIDER_HTTP_TCP_KEEPALIVE_INTERVAL_SECS,
+            ))
+            .tcp_keepalive_retries(V3_PROVIDER_HTTP_TCP_KEEPALIVE_RETRIES)
             .build()
             .expect("valid V3 model discovery HTTP client configuration")
     })

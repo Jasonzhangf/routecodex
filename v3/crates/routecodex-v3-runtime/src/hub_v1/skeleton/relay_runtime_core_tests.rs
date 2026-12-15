@@ -202,6 +202,23 @@ fn shared_relay_header_wait_timeout_keeps_health_neutral_hang_code() {
     );
 }
 
+#[test]
+fn shared_relay_transport_eof_preserves_provider_transport_error_code() {
+    let failure = provider_runtime_failure(
+        V3ProviderError::Transport {
+            request_id: "req-transport-eof".to_string(),
+            provider_id: "omniai".to_string(),
+            reason: "error sending request for url (https://sub.omniai.cc/v1/responses): client error (SendRequest): connection error: peer closed connection without sending TLS close_notify: https://docs.rs/rustls/latest/rustls/manual/_03_howto/index.html#unexpected-eof".to_string(),
+        },
+        "omniai",
+    );
+
+    assert_eq!(
+        crate::hub_v1::relay_runtime_shared::failure_error_type(&failure).as_deref(),
+        Some("provider_transport_error")
+    );
+}
+
 /// 35aa0d1：openai_chat relay 收到真实上游 HTTP 400 时，外部分类必须来自该
 /// HTTP status（provider_http_400），不能改用响应体里的 error.type；body 原样保留。
 #[test]

@@ -89,6 +89,7 @@ pub(crate) fn is_health_neutral_request_compat_failure(
         body_read_failure,
         false,
         false,
+        false,
     )
     .expect("provider health decision table must have one winning rule")
     .request_local
@@ -1597,6 +1598,7 @@ pub(crate) struct V3SharedProviderFailureHealthInput<'a> {
     pub(crate) error_type: Option<&'a str>,
     pub(crate) body_read_failure: bool,
     pub(crate) is_response_processing_failure: bool,
+    pub(crate) has_matched_cooldown_policy: bool,
     pub(crate) session_turn_limit_rejected: bool,
     pub(crate) cancel_recovery_trial: bool,
     pub(crate) decision: &'a V3Error05ExecutionDecision,
@@ -1638,6 +1640,7 @@ pub(crate) enum ProviderHealthRuleKey {
     BodyReadFailure,
     HttpStatus(u16),
     Stage(&'static str),
+    MatchedCooldownPolicy,
     ErrorType(&'static str),
     Ordinary,
 }
@@ -1781,6 +1784,9 @@ const PROVIDER_HEALTH_DECISION_TABLE: &[ProviderHealthDecisionRule] = &[
     ProviderHealthDecisionRule::neutral(50, ProviderHealthRuleKey::Stage("ProviderReqCompat06ProviderCompat"), 0),
     ProviderHealthDecisionRule::neutral(51, ProviderHealthRuleKey::Stage("ProviderReqCompat06ProviderCompat"), 1),
     ProviderHealthDecisionRule::neutral(52, ProviderHealthRuleKey::Stage("ProviderReqCompat06ProviderCompat"), 2),
+    ProviderHealthDecisionRule::chargeable(55, ProviderHealthRuleKey::MatchedCooldownPolicy, 0),
+    ProviderHealthDecisionRule::chargeable(56, ProviderHealthRuleKey::MatchedCooldownPolicy, 1),
+    ProviderHealthDecisionRule::chargeable(57, ProviderHealthRuleKey::MatchedCooldownPolicy, 2),
     ProviderHealthDecisionRule::neutral(60, ProviderHealthRuleKey::ErrorType("provider_request_compat_error"), 0),
     ProviderHealthDecisionRule::neutral(61, ProviderHealthRuleKey::ErrorType("provider_request_compat_error"), 1),
     ProviderHealthDecisionRule::neutral(62, ProviderHealthRuleKey::ErrorType("provider_request_compat_error"), 2),
@@ -1813,6 +1819,7 @@ fn resolve_provider_health_decision(
     session_turn_limit_rejected: bool,
     is_response_processing_failure: bool,
     body_read_failure: bool,
+    has_matched_cooldown_policy: bool,
     reselect_health_affecting: bool,
     trial_failed: bool,
 ) -> Result<ProviderHealthDecisionRule, String> {
@@ -1823,6 +1830,7 @@ fn resolve_provider_health_decision(
             ProviderHealthRuleKey::BodyReadFailure => body_read_failure,
             ProviderHealthRuleKey::HttpStatus(status) => provider_http_status == Some(status),
             ProviderHealthRuleKey::Stage(stage) => stage == source_stage,
+            ProviderHealthRuleKey::MatchedCooldownPolicy => has_matched_cooldown_policy,
             ProviderHealthRuleKey::ErrorType(kind) => Some(kind) == error_type,
             ProviderHealthRuleKey::Ordinary => true,
         };
@@ -1875,6 +1883,7 @@ fn settle_v3_provider_failure_health_precheck_with_rules(
         input.session_turn_limit_rejected,
         input.is_response_processing_failure,
         input.body_read_failure,
+        input.has_matched_cooldown_policy,
         reselect_health_affecting,
         false,
     )?;
@@ -1904,6 +1913,7 @@ fn settle_v3_provider_failure_health_precheck_with_rules(
             input.session_turn_limit_rejected,
             input.is_response_processing_failure,
             input.body_read_failure,
+            input.has_matched_cooldown_policy,
             reselect_health_affecting,
             true,
         )?
@@ -2236,6 +2246,32 @@ pub(crate) fn settle_v3_provider_failure_outer(
         message,
     })?;
     let candidate_key = v3_relay_provider_candidate_key(&input.selected.candidate);
+    let effective_matched_policy = input.matched_policy.or_else(|| {
+        if input.is_real_http_failure {
+            None
+        } else {
+            input.manifest.and_then(|manifest| {
+                find_matching_provider_error_policy(
+                    manifest,
+                    input.failure_session_scope.routing_group(),
+                    &input.selected.candidate.provider_id,
+                    Some(&input.selected.candidate.provider_type),
+                    Some(&input.selected.candidate.model_id),
+                    input.status,
+                    input.error_type.or(Some(attempt_source.code.as_str())),
+                    &attempt_source.message,
+                )
+            })
+        }
+    });
+    let has_matched_cooldown_policy = effective_matched_policy.is_some_and(|directive| {
+        directive.path.iter().any(|step| {
+            matches!(
+                step,
+                routecodex_v3_config::V3ProviderDispositionStepManifest::Cooldown { .. }
+            )
+        })
+    });
     let precheck =
         settle_v3_provider_failure_health_precheck(&V3SharedProviderFailureHealthInput {
             provider_health: input.provider_health,
@@ -2248,6 +2284,7 @@ pub(crate) fn settle_v3_provider_failure_outer(
             error_type: input.error_type,
             body_read_failure: input.body_read_failure,
             is_response_processing_failure,
+            has_matched_cooldown_policy,
             session_turn_limit_rejected,
             cancel_recovery_trial: session_turn_limit_rejected || input.frame_failure,
             decision: &decision,
@@ -2277,7 +2314,7 @@ pub(crate) fn settle_v3_provider_failure_outer(
                 .provider_health
                 .record_provider_failure_record_from_classified_with_policy_for_interface(
                     input.manifest,
-                    input.matched_policy,
+                    effective_matched_policy,
                     input.failure_session_scope,
                     &c.provider_id,
                     &c.interface_id,

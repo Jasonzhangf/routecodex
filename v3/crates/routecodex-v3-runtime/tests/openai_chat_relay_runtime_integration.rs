@@ -568,10 +568,11 @@ async fn partial_client_disconnect_is_health_neutral_and_never_reselects() {
 }
 
 /// Counterexample for the typed cancellation handoff. The same partial frame
-/// followed by an untyped transport error must cool the primary candidate and
-/// reselect the eligible secondary. The transport-stage diagnostics also prove
-/// the partial frame was observed as business content: without that observation
-/// the collector would classify the failure on the response-body lane instead.
+/// followed by an untyped transport failure stays health-neutral and reselects
+/// the eligible secondary (contrasting with typed `ClientDisconnect`, which
+/// never reselects). The transport-stage diagnostics also prove the partial
+/// frame was observed as business content: without that observation the
+/// collector would classify the failure on the response-body lane instead.
 #[tokio::test]
 async fn partial_content_with_untyped_disconnect_cools_and_reselects_counterexample() {
     use futures_util::StreamExt;
@@ -632,14 +633,19 @@ async fn partial_content_with_untyped_disconnect_cools_and_reselects_counterexam
         diagnostic.source_stage, "V3ProviderReqOutbound09TransportRequest",
         "the partial frame must be observed as business content before the untyped failure"
     );
-    // One ordinary non-429 failure remains below the declared cooldown threshold.
+    // Transport failures stay health-neutral and switch directly without
+    // incrementing provider failure count or triggering cooldown.
     assert_eq!(
-        failure.health_state, "provider_failure_observed",
-        "an untyped disconnect after partial content is recorded below threshold"
+        failure.health_state, "request_local_provider_compat",
+        "an untyped transport disconnect after partial content must stay health-neutral"
+    );
+    assert_eq!(
+        failure.failure_count, 0,
+        "an untyped transport disconnect must not increment provider failure_count"
     );
     assert_eq!(
         failure.cooldown_until_ms, None,
-        "an untyped disconnect after partial content must not immediately cool the failed primary"
+        "an untyped disconnect after partial content must not cool the failed primary"
     );
     let secondary_availability = provider_health.store().availability(
         secondary.as_str(),
