@@ -38,9 +38,29 @@ if (/\bdefine_graph_callback_operator!\s*\(/u.test(errorDecisionSource)) {
 if (/\bArc\s*<\s*Mutex\s*<\s*Option\b/u.test(errorDecisionSource)) {
   failures.push(`${errorDecisionRel}: error decisions must not use Arc<Mutex<Option<...>>> side-channel slots between chips`);
 }
-const retiredErrorFsmRel = 'v3/crates/routecodex-v3-runtime/src/operation_runner/error_pipeline_fsm.rs';
-if (fs.existsSync(path.join(root, retiredErrorFsmRel))) {
-  failures.push(`${retiredErrorFsmRel}: out-of-graph duplicate error step-sequence FSM must stay physically deleted`);
+for (const retiredFsmRel of [
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/error_pipeline_fsm.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/request_pipeline_fsm.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/response_pipeline_fsm.rs',
+]) {
+  if (fs.existsSync(path.join(root, retiredFsmRel))) {
+    failures.push(`${retiredFsmRel}: out-of-graph duplicate step-sequence FSM must stay physically deleted`);
+  }
+}
+for (const chipRunnerRel of [
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/mod.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/precompiled.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/provider_request.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/response.rs',
+]) {
+  const chipRunnerSource = fs.readFileSync(path.join(root, chipRunnerRel), 'utf8');
+  if (/\bdefine_graph_callback_operator!\b/u.test(chipRunnerSource)) {
+    failures.push(`${chipRunnerRel}: callback-operator wrapper macro must stay physically deleted in favor of native bind_chips chains`);
+  }
+  if (/\bArc\s*<\s*Mutex\s*<\s*Option\b/u.test(chipRunnerSource)) {
+    failures.push(`${chipRunnerRel}: same-process chip runners must not use Arc<Mutex<Option<...>>> side-channel slots`);
+  }
 }
 
 // Err01 single-entry gate: production Runtime and Server code must raise Error01 sources

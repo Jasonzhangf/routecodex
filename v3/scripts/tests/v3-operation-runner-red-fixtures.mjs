@@ -30,7 +30,11 @@ const files = [
   'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_protocol_codec.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_anthropic_codec.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_gemini_codec.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/mod.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/precompiled.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/provider_request.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/response.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs',
 ];
 
@@ -59,6 +63,25 @@ const mutations = [
       fs.writeFileSync(file, `${source}\n// regression fixture: Arc<Mutex<Option<u8>>>\n`);
     },
     expect: /error decisions must not use Arc<Mutex<Option<\.\.\.>>> side-channel slots between chips/u,
+  },
+  {
+    name: 'request-ingress-reintroduces-mutex-side-channel-slot',
+    mutate(tmp) {
+      const file = path.join(tmp, 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_ingress.rs');
+      const source = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, `${source}\n// regression fixture: Arc<Mutex<Option<u8>>>\n`);
+    },
+    expect: /same-process chip runners must not use Arc<Mutex<Option<\.\.\.>>> side-channel slots/u,
+  },
+  {
+    name: 'retired-request-pipeline-fsm-resurrected',
+    mutate(tmp) {
+      fs.writeFileSync(
+        path.join(tmp, 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_pipeline_fsm.rs'),
+        '// resurrected duplicate FSM\n',
+      );
+    },
+    expect: /request_pipeline_fsm\.rs: out-of-graph duplicate step-sequence FSM must stay physically deleted/u,
   },
   {
     name: 'err01-direct-constructor-bypass',

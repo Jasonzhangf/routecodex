@@ -3,7 +3,8 @@ use super::operators::{
     V3Err01SourceInput,
 };
 use super::precompiled::{
-    precompiled_error_02_to_05_chain, run_direct_typed_error_stage, run_precompiled_error_02_to_05,
+    native_request_response_chain_descriptors, precompiled_error_02_to_05_chain,
+    run_direct_typed_error_stage, run_precompiled_error_02_to_05,
     V3PrecompiledErrorDecisionContext,
 };
 use super::{compiled_graph_node_ids, OperationRunnerError, V3OperationGraph};
@@ -141,20 +142,27 @@ fn chip_settle_err01_raise_source(
     _: &V3ErrorSettleContext,
     state: V3ErrorSettleState,
 ) -> Result<ControlFlow<V3ErrorSettleOutcome, V3ErrorSettleState>, String> {
-    let V3ErrorSettleState::RaiseInput {
-        source_kind,
-        source_stage,
-        code,
-        message,
-        input,
-    } = state
-    else {
-        return Err("V3_ERROR_SETTLE_INVALID_STEP_ORDER".into());
-    };
-    let (_, source) =
-        run_v3_err01_source_raised_operator(source_kind, source_stage, code, message, input)
+    match state {
+        V3ErrorSettleState::SourceRaised(_) => Ok(Continue(state)),
+        V3ErrorSettleState::RaiseInput {
+            source_kind,
+            source_stage,
+            code,
+            message,
+            input,
+        } => {
+            let (_, source) = run_v3_err01_source_raised_operator(
+                source_kind,
+                source_stage,
+                code,
+                message,
+                input,
+            )
             .map_err(|error| error.to_string())?;
-    Ok(Continue(V3ErrorSettleState::SourceRaised(source)))
+            Ok(Continue(V3ErrorSettleState::SourceRaised(source)))
+        }
+        _ => Err("V3_ERROR_SETTLE_INVALID_STEP_ORDER".into()),
+    }
 }
 
 fn chip_settle_err02_classify(
@@ -365,13 +373,15 @@ pub fn v3_dagpipe_inspect_report() -> Result<Value, OperationRunnerError> {
             })).collect::<Vec<_>>(),
         })
     };
+    let mut native_chains = vec![
+        describe_chain(settle.graph(), &|id| settle.effect(id)),
+        describe_chain(decision_slice.graph(), &|id| decision_slice.effect(id)),
+    ];
+    native_chains.extend(native_request_response_chain_descriptors()?);
     Ok(json!({
         "sdk": "pipeline_runtime@0.4.0",
         "ontology": ontology,
-        "native_chip_chains": [
-            describe_chain(settle.graph(), &|id| settle.effect(id)),
-            describe_chain(decision_slice.graph(), &|id| decision_slice.effect(id)),
-        ],
+        "native_chip_chains": native_chains,
         "canonical_operation_graphs": {
             "request": compiled_graph_node_ids(V3OperationGraph::Request)?,
             "response": compiled_graph_node_ids(V3OperationGraph::Response)?,
@@ -558,10 +568,23 @@ mod tests {
         let report = v3_dagpipe_inspect_report().expect("dagpipe inspect report must succeed");
         assert_eq!(report["sdk"], "pipeline_runtime@0.4.0");
         assert_eq!(report["ontology"]["receipt"]["status"], "ok");
+        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 6);
         assert_eq!(report["native_chip_chains"][0]["id"], "v3.error.settle");
         assert_eq!(
             report["native_chip_chains"][0]["chips"][3]["effect"],
             "Read"
+        );
+        assert_eq!(
+            report["native_chip_chains"][2]["id"],
+            "v3.operation_runner.request.ingress"
+        );
+        assert_eq!(
+            report["native_chip_chains"][4]["id"],
+            "v3.operation_runner.request.outbound"
+        );
+        assert_eq!(
+            report["native_chip_chains"][5]["id"],
+            "v3.operation_runner.response.relay"
         );
     }
 }

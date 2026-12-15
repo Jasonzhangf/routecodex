@@ -1,12 +1,4 @@
-use super::{
-    precompiled::run_typed_precompiled_node, OperationRunnerError, V3OperationGraph,
-    V3ResponsePipelineDriver, V3ResponsePipelineOp, V3ResponsePipelineRoute,
-};
-use crate::hub_v1::{
-    AdjustProviderPrivateResponseGraphOperator, FrameCommittedClientResponseJsonOperator,
-    GovernChatResponseGraphOperator, InverseProjectClientResponseOperator,
-};
-use pipeline_runtime::Operator;
+use super::{precompiled::run_direct_typed_graph_stage, V3OperationGraph};
 use serde_json::Value;
 
 #[cfg(feature = "test-hooks")]
@@ -24,30 +16,7 @@ pub fn v3_test_set_response_frame_fault(response_id: &str, enabled: bool) {
     }
 }
 
-pub(crate) fn run_routed_response_graph(
-    route: V3ResponsePipelineRoute,
-    input: Value,
-    operators: Vec<Box<dyn Operator>>,
-) -> Result<Value, OperationRunnerError> {
-    match route {
-        V3ResponsePipelineRoute::FullJson => {
-            super::run_precompiled_response_graph(input, operators)
-        }
-        V3ResponsePipelineRoute::NormalizedJson => {
-            super::run_precompiled_normalized_response_graph(input, operators)
-        }
-        V3ResponsePipelineRoute::FullDeferredFrame => {
-            super::run_precompiled_response_projection_graph(input, operators, true)
-        }
-        V3ResponsePipelineRoute::NormalizedDeferredFrame => {
-            super::run_precompiled_response_projection_graph(input, operators, false)
-        }
-        V3ResponsePipelineRoute::DirectSingleStage => Err(OperationRunnerError::new(
-            "DirectSingleStage route must execute via ResponseStage::run",
-        )),
-    }
-}
-
+#[derive(Clone, Copy)]
 pub(crate) enum ResponseStage {
     Compat,
     Govern,
@@ -56,29 +25,21 @@ pub(crate) enum ResponseStage {
 }
 
 impl ResponseStage {
-    fn pipeline_op(&self) -> V3ResponsePipelineOp {
+    const fn node_id(self) -> &'static str {
         match self {
-            Self::Compat => V3ResponsePipelineOp::AdjustCompat,
-            Self::Govern => V3ResponsePipelineOp::Govern,
-            Self::Project => V3ResponsePipelineOp::Project,
-            Self::Frame => V3ResponsePipelineOp::Frame,
+            Self::Compat => "adjust_provider_private_response",
+            Self::Govern => "govern_chat_response",
+            Self::Project => "inverse_project_client_response",
+            Self::Frame => "frame_committed_client_response",
         }
     }
 
     pub(crate) fn run<T, E>(
         self,
         input: Value,
-        operation: impl FnOnce(Value) -> Result<(Value, T), E> + Send + 'static,
+        operation: impl FnOnce(Value) -> Result<(Value, T), E>,
         runner_error: impl FnOnce(String) -> E,
-    ) -> Result<(Value, T), E>
-    where
-        T: Send + 'static,
-        E: Send + 'static,
-    {
-        let mut driver = V3ResponsePipelineDriver::new(V3ResponsePipelineRoute::DirectSingleStage);
-        if let Err(reason) = driver.advance(self.pipeline_op()) {
-            return Err(runner_error(reason));
-        }
+    ) -> Result<(Value, T), E> {
         #[cfg(feature = "test-hooks")]
         let input = if matches!(self, Self::Frame)
             && input
@@ -91,35 +52,13 @@ impl ResponseStage {
         } else {
             input
         };
-        let result = run_typed_precompiled_node(
+        run_direct_typed_graph_stage(
             V3OperationGraph::Response,
+            self.node_id(),
             input,
             None,
-            None,
             operation,
-            |callback| match self {
-                Self::Compat => (
-                    "adjust_provider_private_response",
-                    Box::new(AdjustProviderPrivateResponseGraphOperator::new(callback)),
-                ),
-                Self::Govern => (
-                    "govern_chat_response",
-                    Box::new(GovernChatResponseGraphOperator::new(callback)),
-                ),
-                Self::Frame => (
-                    "frame_committed_client_response",
-                    Box::new(FrameCommittedClientResponseJsonOperator::new(callback)),
-                ),
-                Self::Project => (
-                    "inverse_project_client_response",
-                    Box::new(InverseProjectClientResponseOperator::new(callback)),
-                ),
-            },
             runner_error,
-        );
-        if result.is_err() {
-            driver.mark_failed();
-        }
-        result
+        )
     }
 }
