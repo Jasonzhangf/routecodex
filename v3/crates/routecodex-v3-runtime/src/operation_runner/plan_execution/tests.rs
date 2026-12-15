@@ -403,7 +403,9 @@ fn cooldown_only_exhaustion_returns_without_waiting_for_probes() {
     let failure =
         routecodex_v3_provider_responses::V3ProviderFailureAction::recoverable("transport");
     for id in provider_ids {
-        for _ in 0..routecodex_v3_error::V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD {
+        for _ in 0..routecodex_v3_config::internal::v3_internal_health_policy()
+            .recoverable_streak_threshold
+        {
             health
                 .record_provider_key_failure_action(
                     id,
@@ -476,7 +478,9 @@ fn held_preceding_probe_does_not_block_healthy_candidate_selection() {
         crate::provider_failure_runtime_policy::v3_relay_provider_policy_now_epoch_ms().unwrap();
     let failure =
         routecodex_v3_provider_responses::V3ProviderFailureAction::recoverable("transport");
-    for _ in 0..routecodex_v3_error::V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD {
+    for _ in
+        0..routecodex_v3_config::internal::v3_internal_health_policy().recoverable_streak_threshold
+    {
         health
             .record_provider_key_failure_action(
                 "r05_held_cooled",
@@ -487,7 +491,8 @@ fn held_preceding_probe_does_not_block_healthy_candidate_selection() {
             )
             .unwrap();
     }
-    let trial_now_ms = now_ms + routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS;
+    let trial_now_ms = now_ms
+        + routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms;
     let trial_control =
         crate::execution_control::V3RequestExecutionControl::from_manifest(&manifest, "test")
             .unwrap();

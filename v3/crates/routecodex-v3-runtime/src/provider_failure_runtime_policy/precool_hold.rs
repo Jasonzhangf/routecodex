@@ -21,7 +21,6 @@ impl V3ProviderFailureRuntimeHealth {
         observed_http_failure: bool,
         matched_policy_id: Option<&str>,
         policy: Option<V3ProviderFailurePolicy>,
-        _minimum_delay_ms: u64,
     ) -> Result<V3ProviderFailureRecord, String> {
         let provider_key = v3_relay_provider_candidate_key_parts(
             provider_id,

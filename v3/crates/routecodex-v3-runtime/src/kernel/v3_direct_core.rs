@@ -969,6 +969,10 @@ where
             manifest.debug.projection_drop_log_file.clone(),
             client_original_body.clone(),
         );
+        let deterministic_sample =
+            crate::provider_failure_runtime_policy::v3_relay_provider_target_selection_sample(
+                C::request_id(&standardized),
+            );
         macro_rules! run_direct_core_failure_policy {
             (@eval $source:expr, $status:expr, $witness:expr, $dispatched:expr) => {
                 match run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
@@ -979,6 +983,7 @@ where
                         recovery_control: Some(&request_execution_control),
                         availability: &availability,
                         expanded: expanded.as_ref(),
+                        deterministic_sample,
                     },
                     C::policy_target(&policy),
                     $source,
@@ -1513,10 +1518,15 @@ where
                     } else {
                         source
                     };
+                    let failure_status = source
+                        .external_error
+                        .as_ref()
+                        .and_then(|error| error.provider_http_status())
+                        .unwrap_or(502);
                     run_direct_core_failure_policy!(
                         settle:
                         source: source,
-                        status: 502,
+                        status: failure_status,
                         transport: "json",
                         witness: last_external_http.as_ref().filter(|_| dispatched),
                         dispatched: dispatched,

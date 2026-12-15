@@ -25,6 +25,7 @@ fn issue2f2ab62_internal_defaults_compile_with_supported_error_semantics() {
             if reason_code == "provider_failure"
     ));
     let health_policy = routecodex_v3_config::internal::v3_internal_health_policy();
+    assert_eq!(health_policy.initial_score_milli, 100);
     assert_eq!(health_policy.http_403_streak_threshold, 10);
     assert_eq!(health_policy.auth_quota_cooldown_ms, 3_600_000);
     assert_eq!(health_policy.auth_quota_score_delta_milli, -20);
@@ -37,28 +38,6 @@ fn issue2f2ab62_internal_defaults_compile_with_supported_error_semantics() {
     assert_eq!(health_policy.rate_limit_429_score_delta_milli, -30);
     assert_eq!(health_policy.success_recovery_delta_milli, 25);
     assert_eq!(health_policy.score_clamp_milli, [10, 150]);
-}
-
-#[test]
-fn provider_http_403_overrides_auth_body_classification() {
-    use routecodex_v3_config::internal::{
-        classify_v3_internal_provider_error, V3InternalErrorCategory,
-    };
-    for (status, expected) in [
-        (401, V3InternalErrorCategory::Unrecoverable),
-        (402, V3InternalErrorCategory::Unrecoverable),
-        (403, V3InternalErrorCategory::Recoverable),
-    ] {
-        assert_eq!(
-            classify_v3_internal_provider_error(
-                "V3ProviderRespInbound01Raw",
-                status,
-                "provider_auth_failure"
-            ),
-            expected,
-            "status={status}"
-        );
-    }
 }
 
 #[test]

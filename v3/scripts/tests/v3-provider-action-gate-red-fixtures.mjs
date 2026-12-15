@@ -20,7 +20,6 @@ const copied = [
   'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/precool_hold.rs',
   'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs',
   'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/events.rs',
-  'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/configured.rs',
   'v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs',

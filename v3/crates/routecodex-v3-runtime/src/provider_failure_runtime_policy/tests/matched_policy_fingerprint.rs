@@ -53,25 +53,37 @@ public_code = "E_MATCHED_CLASS"
         .iter()
         .find(|policy| policy.policy_id == "no_status_match")
         .expect("matched-policy fixture must expose its directive");
+    let _ = policy;
     // 400 无全局分类指纹：两类不同的 provider 本地错误都只能靠 source.code
     // 区分。指纹必须保留 typed 证据，但不得把同一身份的连续计数拆开。
     let classes = ["invalid_request_a", "invalid_request_b"];
     for index in 0..10 {
         let class = classes[index % classes.len()];
+        let source = build_v3_error_01_source_raised_external(
+            V3ErrorSourceKind::ProviderFailure,
+            "V3ProviderRespInbound01Raw",
+            class,
+            "matched class failure",
+            V3ExternalErrorLink {
+                kind: V3ExternalErrorKind::Provider,
+                status: Some(200),
+                code: Some(class.to_string()),
+                provider_id: Some("first".to_string()),
+                upstream_request_id: None,
+                message: Some("matched class failure".to_string()),
+            },
+        );
         let record = health
-            .record_provider_failure_record_with_policy(
-                Some(policy),
-                &manifest,
+            .record_provider_failure_record_from_source_with_policy_for_interface(
+                Some(&manifest),
                 &scope_handle,
                 "first",
+                "default",
                 Some("responses"),
                 Some("key1"),
                 Some("gpt-test"),
-                Some("matched policy failure"),
-                "V3ProviderRespInbound01Raw",
-                400,
-                Some(class),
-                "matched class failure",
+                &source,
+                200,
                 100 + index as u64,
             )
             .expect("ordinary provider policy failure must remain distinct from a Source01 fault");

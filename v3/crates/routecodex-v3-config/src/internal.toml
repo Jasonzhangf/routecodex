@@ -186,13 +186,6 @@ port = 8777
   error_samples_only = true
   error_sample_skip_statuses = [401, 402, 403, 429, 503]
 
-[error_handling]
-  transient_stages = ["provider.sse_decode", "provider.sse_stream", "provider.transport_transient", "V3ProviderResp14Raw", "V3ProviderRespInbound01Raw", "V3ProviderReqOutbound09TransportRequest", "V3Transport13ResponsesHttpRequest"]
-  # 403 与 429 分别独立计数，其他可恢复 HTTP 失败共享计数。
-  recoverable_http_statuses = [403, 429, 500, 502, 503]
-  # 只有 typed irrecoverable 账户/计费类首次即冷却。
-  unrecoverable_http_statuses = [401, 402]
-
 # WebUI observability persistence guard: one persisted row must stay bounded.
 [observability]
   max_record_bytes = 104857600
@@ -200,6 +193,7 @@ port = 8777
 max_consecutive_refills = 1
 
 [health_policy]
+initial_score_milli = 100
 http_403_streak_threshold = 10
 auth_quota_cooldown_ms = 3600000
 auth_quota_score_delta_milli = -20

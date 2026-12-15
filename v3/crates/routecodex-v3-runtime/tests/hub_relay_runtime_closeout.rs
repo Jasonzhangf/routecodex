@@ -2989,7 +2989,8 @@ fn provider_key_failure_uses_aggressive_probe_ladder_and_recovers() {
         .provider_cooldown_probe_keys_due(6_000)
         .unwrap()
         .contains(&exact_key));
-    let expired_at = 1_000 + routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS;
+    let expired_at =
+        1_000 + routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms;
     let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
         store
             .acquire_provider_business_recovery_trial_for_interface(

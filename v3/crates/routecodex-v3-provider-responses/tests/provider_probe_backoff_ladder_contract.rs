@@ -1,17 +1,20 @@
 //! A committed business cooldown lasts one hour. Its initial cadence cannot
 //! shorten that minimum. Only owned business trials advance recovery.
-use routecodex_v3_error::{
-    V3ProviderFailureAction, V3ProviderFailureSessionScope, V3_PROVIDER_HEALTH_COOLDOWN_MS,
-    V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD,
-};
+use routecodex_v3_config::internal::v3_internal_health_policy;
+use routecodex_v3_error::{V3ProviderFailureAction, V3ProviderFailureSessionScope};
 use routecodex_v3_provider_responses::{
     V3ProviderAvailabilityReader,
     V3ProviderBusinessRecoveryAcquisition::{Acquired, Contended},
     V3ProviderHealthProbePermit, V3ProviderHealthStore,
 };
 
-const THRESHOLD: u64 = V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD as u64;
-const MINIMUM: u64 = V3_PROVIDER_HEALTH_COOLDOWN_MS;
+fn threshold() -> u64 {
+    u64::from(v3_internal_health_policy().recoverable_streak_threshold)
+}
+
+fn minimum_cooldown_ms() -> u64 {
+    v3_internal_health_policy().recoverable_cooldown_ms
+}
 
 const LADDER_MS: [u64; 7] = [
     5_000,     // first probe after block (probe failure count 0)
@@ -54,7 +57,7 @@ fn reach_threshold(
     action: &V3ProviderFailureAction,
 ) -> u64 {
     let (provider, key, model) = identity;
-    let blocked_at = started_at + THRESHOLD - 1;
+    let blocked_at = started_at + threshold() - 1;
     for now_ms in started_at..=blocked_at {
         let health = store
             .record_provider_failure_action(provider, key, model, action, now_ms)
@@ -113,7 +116,7 @@ fn first_probe_is_due_at_five_seconds_and_success_restores_at_expiry() {
             .unwrap(),
         Contended
     ));
-    let expiry = blocked_at + MINIMUM;
+    let expiry = blocked_at + minimum_cooldown_ms();
     assert!(
         !store
             .availability("provider-a", Some("key-a"), Some("model-a"), expiry - 1)
@@ -146,8 +149,8 @@ fn consecutive_failures_commit_independent_provider_key_deadlines() {
         .iter()
         .find(|entry| entry.provider_id == "provider-slow")
         .and_then(|entry| entry.until_ms);
-    assert_eq!(fast_until, Some(fast + MINIMUM));
-    assert_eq!(slow_until, Some(slow + MINIMUM));
+    assert_eq!(fast_until, Some(fast + minimum_cooldown_ms()));
+    assert_eq!(slow_until, Some(slow + minimum_cooldown_ms()));
 }
 
 #[test]
@@ -155,7 +158,7 @@ fn successful_recovery_restarts_the_business_streak_and_probe_cadence() {
     let store = V3ProviderHealthStore::default();
     let action = V3ProviderFailureAction::recoverable("provider_http_502");
     let blocked_at = reach_threshold(&store, ("provider-a", "key", "model"), 100, &action);
-    let expiry = blocked_at + MINIMUM;
+    let expiry = blocked_at + minimum_cooldown_ms();
     assert_eq!(
         store
             .cooldown_entries(blocked_at)
@@ -217,7 +220,7 @@ fn qualifying_probe_recovers_exact_model_without_clearing_sibling_probe() {
     let action = V3ProviderFailureAction::recoverable("provider_http_500");
     let blocked_at = reach_threshold(&store, ("provider-a", "key-a", "model-a"), 1, &action);
     reach_threshold(&store, ("provider-a", "key-a", "model-c"), 1, &action);
-    let expiry = blocked_at + MINIMUM;
+    let expiry = blocked_at + minimum_cooldown_ms();
     let permit = acquire_trial(&store, ("provider-a", "key-a", "model-a"), expiry);
     assert!(store
         .complete_provider_business_recovery_success_with_permit(&permit, expiry)
@@ -255,16 +258,17 @@ fn qualifying_probe_recovers_exact_model_without_clearing_sibling_probe() {
 fn model_success_resets_exact_identity_consecutive_failures() {
     let store = V3ProviderHealthStore::default();
     let action = V3ProviderFailureAction::recoverable("provider_http_500");
-    for now_ms in 1..THRESHOLD {
+    let threshold = threshold();
+    for now_ms in 1..threshold {
         store
             .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
             .unwrap();
     }
     store
-        .record_provider_key_success("provider-a", "key-a", "model-a", THRESHOLD)
+        .record_provider_key_success("provider-a", "key-a", "model-a", threshold)
         .expect("model success");
     let next = store
-        .record_provider_failure_action("provider-a", "key-a", "model-a", &action, THRESHOLD + 1)
+        .record_provider_failure_action("provider-a", "key-a", "model-a", &action, threshold + 1)
         .unwrap();
     assert!(next.available);
     assert_eq!(next.failure_streak, 1);
@@ -312,7 +316,7 @@ fn check_ladder(
             1,
             "step {index} must be due at {due_at} (delta {delta})"
         );
-        now_ms = due_at.max(blocked_at + MINIMUM);
+        now_ms = due_at.max(blocked_at + minimum_cooldown_ms());
         assert!(matches!(
             store
                 .acquire_provider_business_recovery_trial_for_interface(

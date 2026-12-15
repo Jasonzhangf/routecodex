@@ -49,6 +49,7 @@ pub(crate) struct V3DirectProviderFailurePolicyContext<
     pub(crate) recovery_control: Option<&'ctx crate::execution_control::V3RequestExecutionControl>,
     pub(crate) availability: &'ctx R,
     pub(crate) expanded: Option<&'ctx routecodex_v3_target::V3Target09CandidateSetExpanded>,
+    pub(crate) deterministic_sample: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -603,7 +604,7 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
     let message_owned = source.message.clone();
     let fallback_source = source.clone();
     use crate::provider_failure_runtime_policy::{
-        settle_v3_provider_failure_outer, V3OuterFailureSettlementError, V3OuterHealthMutationMode,
+        settle_v3_provider_failure_outer, V3OuterFailureSettlementError,
         V3SharedOuterFailureSettlementInput,
     };
     let settled = settle_v3_provider_failure_outer(V3SharedOuterFailureSettlementInput {
@@ -616,22 +617,23 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
         recovery_control: context.recovery_control,
         selected,
         active_keys,
-        deterministic_sample: 0,
+        deterministic_sample: context.deterministic_sample,
         source_stage,
         status,
         error_type: error_type_owned.as_deref(),
         message: &message_owned,
-        health_mutation_mode: V3OuterHealthMutationMode::DirectFromClassifiedSource,
+        matched_policy: None,
+        health_error_code_override: None,
         attempt_source: source,
         normalize_active_key_dispatched: has_episode.then_some(dispatched),
         observe_stream_rotation_failure: dispatched,
-        is_real_http_failure: true,
+        is_real_http_failure: provider_http_status
+            .is_some_and(|http_status| http_status == status && (400..=599).contains(&http_status)),
         provider_http_status,
         witness,
         body_read_failure: false,
         transport_timed_out: timed_out,
         frame_failure,
-        split_default_pool_exhaustion: false,
         require_terminal_or_reselect: true,
         record_error_chain_trace: true,
         failure_now_ms,

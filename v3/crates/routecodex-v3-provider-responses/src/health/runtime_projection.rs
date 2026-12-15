@@ -121,7 +121,10 @@ pub(super) fn key_health_projection(
         interface_id: key.interface_id.clone(),
         auth_alias: key.auth_alias.clone().unwrap_or_default(),
         model_id: key.model_id.clone().unwrap_or_default(),
-        score_milli: history.map_or(100, |history| history.score_milli),
+        score_milli: history.map_or(
+            routecodex_v3_config::internal::v3_internal_health_policy().initial_score_milli,
+            |history| history.score_milli,
+        ),
         failure_streak: history.map_or(0, |history| {
             history.failure_streak.max(history.http_403_streak).max(
                 history
@@ -453,7 +456,8 @@ pub(super) fn complete_provider_probe_success_at_generation(
     record_adaptive_success(state, key, now_ms);
     if let Some(history) = state.adaptive_history.get_mut(key) {
         settle_success_counts(history, source);
-        history.score_milli = 100;
+        history.score_milli =
+            routecodex_v3_config::internal::v3_internal_health_policy().initial_score_milli;
         history.last_success_at_ms = Some(now_ms);
         history.score_generation = history.score_generation.saturating_add(1);
     }

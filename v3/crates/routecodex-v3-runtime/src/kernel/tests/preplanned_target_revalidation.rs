@@ -128,7 +128,7 @@ async fn direct_kernel_revalidates_preplanned_target_against_session_alternative
     .expect("initial protocol plan");
     assert_eq!(plan.decision.target.candidate.provider_id, "first");
 
-    for _ in 0..routecodex_v3_error::V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD {
+    for _ in 0..routecodex_v3_config::internal::v3_internal_health_policy().recoverable_streak_threshold {
         provider_health
             .record_provider_failure_record(
                 &session,

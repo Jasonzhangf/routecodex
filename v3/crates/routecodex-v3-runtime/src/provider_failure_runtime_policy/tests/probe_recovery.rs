@@ -6,7 +6,9 @@ fn cancelled_business_recovery_trial_releases_exact_generation() {
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
     let now_ms = v3_relay_provider_policy_now_epoch_ms().unwrap();
     let seed_action = routecodex_v3_error::V3ProviderFailureAction::recoverable("test cooldown");
-    let seed_now_ms = now_ms.saturating_sub(routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS);
+    let seed_now_ms = now_ms.saturating_sub(
+        routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms,
+    );
     for _ in 0..10 {
         health
             .store

@@ -2399,7 +2399,8 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_and_recovers_via_
     std::env::set_var("V3_OPENAI_CHAT_SECONDARY_KEY", "secondary-test-key");
     let provider_health =
         V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest);
-    let cooldown_ms = routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS;
+    let cooldown_ms =
+        routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms;
     let seed_now_ms = probe_now_ms()
         .saturating_sub(cooldown_ms)
         .saturating_add(1_000);
@@ -2623,7 +2624,8 @@ async fn openai_chat_provider_business_recovery_trial_reselects_and_connects_pro
     std::env::set_var("ROUTECODEX_V3_POOL_PROBE_TEST_KEY", "routecodex-test-key");
     let provider_health =
         V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest);
-    let cooldown_ms = routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS;
+    let cooldown_ms =
+        routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms;
     let seed_now_ms = probe_now_ms().saturating_sub(cooldown_ms);
     let outage_action =
         routecodex_v3_error::V3ProviderFailureAction::recoverable("controlled network outage");

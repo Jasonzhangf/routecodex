@@ -1,13 +1,12 @@
-use crate::operation_runner::V3Err01SourceInput;
 use crate::provider_failure_runtime_policy::{
-    configured_retry_backoff_ms, provider_failure_policy_from_error_policy_directive,
-    raise_v3_source_via_err01, relay_error_operator_fault, v3_relay_provider_policy_now_epoch_ms,
-    V3ProviderFailureRuntimeHealth, V3RelayErrorOperatorFault, V3SessionGlobalAvailabilityReader,
+    provider_failure_policy_from_error_policy_directive, relay_error_operator_fault,
+    v3_relay_provider_policy_now_epoch_ms, V3ProviderFailureRuntimeHealth,
+    V3RelayErrorOperatorFault, V3SessionGlobalAvailabilityReader,
 };
 use routecodex_v3_config::{V3Config05ManifestPublished, V3ProviderErrorActionPolicyManifest};
 use routecodex_v3_error::{
-    build_v3_provider_failure_action_from_v3_error_02, V3Error01SourceRaised, V3ErrorSourceKind,
-    V3ExternalErrorKind, V3ExternalErrorLink, V3ProviderFailureSessionScope,
+    build_v3_provider_failure_action_from_v3_error_02, V3Error01SourceRaised, V3ExternalErrorKind,
+    V3ProviderFailureSessionScope,
 };
 use routecodex_v3_provider_responses::{
     V3ProviderFailureAction, V3ProviderFailureCooldownScope, V3ProviderFailurePolicy,
@@ -321,6 +320,7 @@ impl V3ProviderFailureRuntimeHealth {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn record_provider_failure_record_from_source_for_interface(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
@@ -345,6 +345,7 @@ impl V3ProviderFailureRuntimeHealth {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_provider_failure_record_from_source_with_policy_for_interface(
         &self,
@@ -367,6 +368,37 @@ impl V3ProviderFailureRuntimeHealth {
             None,
         )
         .map_err(|error| error.to_string())?;
+        self.record_provider_failure_record_from_classified_with_policy_for_interface(
+            manifest,
+            None,
+            failure_session_scope,
+            provider_id,
+            interface_id,
+            provider_type,
+            auth_alias,
+            model_id,
+            &classified,
+            policy_status,
+            now_ms,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn record_provider_failure_record_from_classified_with_policy_for_interface(
+        &self,
+        manifest: Option<&V3Config05ManifestPublished>,
+        matched_policy_directive: Option<&V3ProviderErrorActionPolicyManifest>,
+        failure_session_scope: &V3ProviderFailureSessionScope,
+        provider_id: &str,
+        interface_id: &str,
+        provider_type: Option<&str>,
+        auth_alias: Option<&str>,
+        model_id: Option<&str>,
+        classified: &routecodex_v3_error::V3Error02Classified,
+        policy_status: u16,
+        now_ms: u64,
+    ) -> Result<V3ProviderFailureRecord, String> {
+        let source = &classified.source;
         let provider_http_status = source
             .external_error
             .as_ref()
@@ -377,20 +409,23 @@ impl V3ProviderFailureRuntimeHealth {
                 )
             })
             .and_then(|error| error.status);
-        let status = provider_http_status.unwrap_or(0);
-        let action = build_v3_provider_failure_action_from_v3_error_02(&classified);
-        let matched_directive = if provider_http_status.is_none() {
-            manifest.and_then(|manifest| {
-                crate::provider_failure_runtime_policy::find_matching_provider_error_policy(
-                    manifest,
-                    failure_session_scope.routing_group(),
-                    provider_id,
-                    provider_type,
-                    model_id,
-                    policy_status,
-                    Some(&source.code),
-                    &source.message,
-                )
+        let observed_http_failure =
+            provider_http_status.is_some_and(|status| (400..=599).contains(&status));
+        let action = build_v3_provider_failure_action_from_v3_error_02(classified);
+        let matched_directive = if !observed_http_failure {
+            matched_policy_directive.or_else(|| {
+                manifest.and_then(|manifest| {
+                    crate::provider_failure_runtime_policy::find_matching_provider_error_policy(
+                        manifest,
+                        failure_session_scope.routing_group(),
+                        provider_id,
+                        provider_type,
+                        model_id,
+                        policy_status,
+                        Some(&source.code),
+                        &source.message,
+                    )
+                })
             })
         } else {
             None
@@ -398,10 +433,7 @@ impl V3ProviderFailureRuntimeHealth {
         let matched_rule_id = matched_cooldown_threshold_policy_id(matched_directive);
         let policy = matched_directive
             .map(|directive| {
-                crate::provider_failure_runtime_policy::provider_failure_policy_from_error_policy_directive(
-                    directive,
-                    &action,
-                )
+                provider_failure_policy_from_error_policy_directive(directive, &action)
             })
             .transpose()?
             .flatten();
@@ -414,10 +446,9 @@ impl V3ProviderFailureRuntimeHealth {
             Some(&source.message),
             now_ms,
             &action,
-            (400..=599).contains(&status),
+            observed_http_failure,
             matched_rule_id,
             policy,
-            0,
         )
     }
 
@@ -483,122 +514,6 @@ impl V3ProviderFailureRuntimeHealth {
                 }),
             )
             .map_err(|error| error.to_string())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn record_provider_failure_record_with_policy(
-        &self,
-        matched_policy_directive: Option<&V3ProviderErrorActionPolicyManifest>,
-        _manifest: &V3Config05ManifestPublished,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        _provider_type: Option<&str>,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        reason: Option<&str>,
-        source_stage: &'static str,
-        status: u16,
-        error_type: Option<&str>,
-        message: &str,
-        now_ms: u64,
-    ) -> Result<V3ProviderFailureRecord, Result<String, V3RelayErrorOperatorFault>> {
-        self.record_provider_failure_record_with_policy_for_interface(
-            matched_policy_directive,
-            _manifest,
-            failure_session_scope,
-            provider_id,
-            "default",
-            _provider_type,
-            auth_alias,
-            model_id,
-            reason,
-            source_stage,
-            status,
-            error_type,
-            message,
-            now_ms,
-        )
-    }
-
-    pub(crate) fn record_provider_failure_record_with_policy_for_interface(
-        &self,
-        matched_policy_directive: Option<&V3ProviderErrorActionPolicyManifest>,
-        _manifest: &V3Config05ManifestPublished,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        interface_id: &str,
-        _provider_type: Option<&str>,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        reason: Option<&str>,
-        source_stage: &'static str,
-        status: u16,
-        error_type: Option<&str>,
-        message: &str,
-        now_ms: u64,
-    ) -> Result<V3ProviderFailureRecord, Result<String, V3RelayErrorOperatorFault>> {
-        let code = error_type.unwrap_or("provider_failure").to_string();
-        let (source_projection, source) = raise_v3_source_via_err01(
-            V3ErrorSourceKind::ProviderFailure,
-            source_stage,
-            code.clone(),
-            message,
-            V3Err01SourceInput::External(V3ExternalErrorLink {
-                kind: V3ExternalErrorKind::Provider,
-                status: Some(status),
-                code: Some(code),
-                provider_id: Some(provider_id.to_string()),
-                upstream_request_id: None,
-                message: Some(message.to_string()),
-            }),
-        )
-        .map_err(Err)?;
-        let classified =
-            classify_v3_provider_health_source_via_err02(source_projection, source).map_err(Err)?;
-        let failure_action = build_v3_provider_failure_action_from_v3_error_02(&classified);
-        if let Some(policy) = matched_policy_directive
-            .map(|policy| {
-                provider_failure_policy_from_error_policy_directive(policy, &failure_action)
-            })
-            .transpose()
-            .map_err(Ok)?
-            .flatten()
-        {
-            let matched_rule_id = matched_cooldown_threshold_policy_id(matched_policy_directive);
-            return self
-                .defer_provider_health_action(
-                    failure_session_scope,
-                    provider_id,
-                    interface_id,
-                    auth_alias,
-                    model_id,
-                    reason,
-                    now_ms,
-                    &failure_action,
-                    false,
-                    matched_rule_id,
-                    Some(policy),
-                    configured_retry_backoff_ms(matched_policy_directive, 0),
-                )
-                .map_err(Ok);
-        }
-        // This path handles policy input without a captured HTTP witness.
-        // Genuine wire failures use the original typed source.
-        self.defer_provider_health_action(
-            failure_session_scope,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            reason,
-            now_ms,
-            &failure_action,
-            false,
-            None,
-            None,
-            configured_retry_backoff_ms(matched_policy_directive, 0),
-        )
-        .map_err(Ok)
     }
 
     #[cfg(test)]

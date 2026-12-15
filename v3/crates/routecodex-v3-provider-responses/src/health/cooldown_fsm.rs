@@ -506,7 +506,9 @@ fn episode_plan_from_rules(
                 && rate.is_none_or(|v| v == rate_limit)
                 && threshold.is_none_or(|v| v == (streak >= rule.failure_threshold))
                 && long.is_none_or(|v| {
-                    v == (rule.cooldown_duration_ms >= super::V3_PROVIDER_HEALTH_COOLDOWN_MS)
+                    v == (rule.cooldown_duration_ms
+                        >= routecodex_v3_config::internal::v3_internal_health_policy()
+                            .recoverable_cooldown_ms)
                 })
         },
         |row| row.5,

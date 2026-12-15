@@ -887,7 +887,9 @@ fn direct_protocol_plan_uses_exact_identity_cooldown_across_sessions() {
     let session_b = test_failure_session_scope_for(routing_group, "session-b");
     let now = 1_000_000;
 
-    for offset in 0..routecodex_v3_error::V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD {
+    let recoverable_threshold =
+        routecodex_v3_config::internal::v3_internal_health_policy().recoverable_streak_threshold;
+    for offset in 0..recoverable_threshold {
         provider_health
             .store()
             .record_provider_failure_in_session_with_policy_for_interface(
@@ -900,8 +902,7 @@ fn direct_protocol_plan_uses_exact_identity_cooldown_across_sessions() {
                 None,
                 now + u64::from(offset),
                 Some(V3ProviderFailurePolicy {
-                    failure_threshold:
-                        routecodex_v3_error::V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD,
+                    failure_threshold: recoverable_threshold,
                     cooldown_ms: 3_600_000,
                     probe_interval_ms: 900_000,
                     max_probe_interval_ms: None,

@@ -720,7 +720,6 @@ features:
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs
   - v3/crates/routecodex-v3-runtime/src/provider_error_policy_matching.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/configured.rs
   - v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs
   - v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err01_source_raised.rs
   - v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err02_classified.rs
@@ -830,7 +829,8 @@ features:
   - build_v3_error_06_client_projected_from_v3_error_05
   - V3ProviderFailureRuntimeHealth::record_provider_failure_record
   - V3ProviderFailureRuntimeHealth::record_provider_failure_record_for_interface
-  - V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy_for_interface
+  - V3ProviderFailureRuntimeHealth::record_provider_failure_record_from_classified_with_policy_for_interface
+  - V3ProviderFailureRuntimeHealth::record_provider_failure_record_from_source_with_policy_for_interface
   - V3ProviderFailureRuntimeHealth::record_provider_success_in_failure_scope
   - V3ProviderFailureRuntimeHealth::session_bound_availability
   - V3ProviderSessionAvailabilityReader::availability
@@ -1149,7 +1149,6 @@ features:
   - v3/crates/routecodex-v3-runtime/src/nodes.rs
   - v3/crates/routecodex-v3-runtime/src/route_policy.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/configured.rs
   - v3/crates/routecodex-v3-server/src/lib.rs
   resource_bindings:
   - v3.config.published_manifest
@@ -5007,7 +5006,7 @@ features:
   - build_v3_error_01_source_raised_external
   - V3ProviderFailureRuntimeHealth::record_provider_global_health_for_classified_error
   - V3ProviderFailureRuntimeHealth::record_post_commit_provider_stream_failure_from_source
-  - V3ProviderFailureRuntimeHealth::record_provider_failure_record_with_policy_for_interface
+  - V3ProviderFailureRuntimeHealth::record_provider_failure_record_from_classified_with_policy_for_interface
   - V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface
   - V3ProviderHealthStore::record_provider_key_success
   - V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface
@@ -5183,7 +5182,6 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/shared_parts/mod.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/configured.rs
   resource_bindings:
   - v3.response.provider_raw
   - v3.error.source
@@ -5240,7 +5238,6 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime_sse.rs
   - v3/crates/routecodex-v3-runtime/src/shared_parts/mod.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/configured.rs
   - v3/crates/routecodex-v3-runtime/tests
   - docs/architecture
   - docs/goals/v3-provider-response-error-policy-test-design.md
@@ -5622,7 +5619,7 @@ features:
   - v3.provider.scheduling_projection
   entry_symbols:
   - build_v3_provider_failure_action_from_v3_error_02
-  - V3_PROVIDER_RECOVERABLE_FAILURE_THRESHOLD
+  - v3_internal_health_policy
   - V3ProviderHealthStore::record_provider_failure_action
   - V3ProviderHealthStore::record_provider_key_success
   - V3ProviderHealthStore::complete_probe_success
