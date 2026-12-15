@@ -369,6 +369,57 @@
         "v3/crates/routecodex-v3-runtime/tests/provider_action_gate_session_isolation_contract.rs",
         "v3/crates/routecodex-v3-provider-responses/src/health/legacy_api.rs"
       ]
+    },
+    {
+      "id": "v3-wave3-dead-shadow-and-probe-ablation",
+      "description": "Retired Wave 3 dead shadows, cooldown_rescue/configured files, probe-rescue shadows, and [error_handling] config remain absent",
+      "mustNotExist": [
+        "v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/cooldown_rescue.rs",
+        "v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/tests/responses_probe_terminal.rs",
+        "v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/configured.rs"
+      ],
+      "assertions": [
+        {
+          "files": [
+            "v3/crates/routecodex-v3-target/src/lib.rs",
+            "v3/crates/routecodex-v3-target/src/scheduler_fsm.rs",
+            "v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs",
+            "v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs"
+          ],
+          "mustNotContain": [
+            "V3_MAX_CANDIDATE_ATTEMPTS_PER_REQUEST",
+            "record_candidate_attempt_failure",
+            "V3OuterHealthMutationMode",
+            "split_default_pool_exhaustion"
+          ]
+        },
+        {
+          "files": [
+            "v3/crates/routecodex-v3-provider-responses/src/health.rs",
+            "v3/crates/routecodex-v3-provider-responses/src/health/probe_schedule.rs"
+          ],
+          "mustNotContain": [
+            "record_provider_transient_bypass_in_session",
+            "acquire_provider_cooldown_rescue_probe",
+            "acquire_provider_precool_probe_for_interface"
+          ]
+        },
+        {
+          "file": "v3/crates/routecodex-v3-config/src/internal.rs",
+          "mustNotContain": [
+            "classify_v3_internal_provider_error",
+            "v3_internal_error_handling"
+          ]
+        },
+        {
+          "file": "v3/crates/routecodex-v3-config/src/internal.toml",
+          "mustNotContain": [
+            "classify_v3_internal_provider_error",
+            "v3_internal_error_handling",
+            "[error_handling]"
+          ]
+        }
+      ]
     }
   ]
 }
