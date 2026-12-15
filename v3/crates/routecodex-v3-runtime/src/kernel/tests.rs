@@ -1309,9 +1309,9 @@ async fn direct_provider_failure_thresholds_cover_400_and_401_classes() {
 
     for (status, code, threshold) in [
         (400u16, "provider_http_400", 10u32),
-        (401, "provider_http_401", 1),
-        (402, "provider_http_402", 1),
-        (403, "account_disabled", 10),
+        (401, "provider_http_401", 5),
+        (402, "provider_http_402", 5),
+        (403, "account_disabled", 5),
     ] {
         let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
         let session =

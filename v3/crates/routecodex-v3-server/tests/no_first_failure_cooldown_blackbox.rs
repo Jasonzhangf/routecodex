@@ -510,9 +510,9 @@ async fn final_provider_auth_and_rate_limit_are_health_neutral_public_http() {
         .unwrap();
         let base = format!("http://{}", handle.listeners[0].addr);
         for (kind, status, code, count) in [
-            ("auth", 401, "invalid_api_key", 1),
-            ("billing", 402, "billing_disabled", 1),
-            ("forbidden-quota", 403, "insufficient_quota", 10),
+            ("auth", 401, "invalid_api_key", 5),
+            ("billing", 402, "billing_disabled", 5),
+            ("forbidden-quota", 403, "insufficient_quota", 5),
             ("fail", 429, "rate_limit_error", 11),
         ] {
             for index in 1..=count {
@@ -559,7 +559,7 @@ async fn no_first_failure_cooldown_public_http() {
 
     for phase in 0..3 {
         // The held 403 completes after success and starts the third streak.
-        let attempts = if phase == 2 { 8 } else { 9 };
+        let attempts = if phase == 2 { 3 } else { 4 };
         for attempt in 1..=attempts {
             let marker = format!("health-test:forbidden-{phase}-{attempt}");
             request(&client, &base, "main", &marker).await;
@@ -628,14 +628,14 @@ async fn no_first_failure_cooldown_public_http() {
     let control = "health-test:success-before-threshold";
     request(&client, &base, "main", control).await;
     receipt(&state, control).await;
-    for attempt in 1..=9 {
+    for attempt in 1..=4 {
         let marker = format!("health-test:forbidden-after-success-{attempt}");
         request(&client, &base, "main", &marker).await;
         receipt(&state, &marker).await;
         fallback_receipt(&state, &marker).await;
         assert_identities(pool(&client, &base).await, &[]);
     }
-    let marker = "health-test:forbidden-2-10";
+    let marker = "health-test:forbidden-2-5";
     request(&client, &base, "main", marker).await;
     receipt(&state, marker).await;
     fallback_receipt(&state, marker).await;
@@ -741,13 +741,13 @@ async fn no_first_failure_cooldown_public_http() {
     receipt(&state, "health-test:after-server-failure").await;
     assert_identities(pool(&client, &base).await, &[]);
 
-    {
-        let marker = "health-test:auth-terminal-1";
+    for attempt in 1..=5 {
+        let marker = format!("health-test:auth-terminal-{attempt}");
         request_with_input(
             &client,
             &base,
             "independent",
-            marker,
+            &marker,
             json!([{
                 "type": "message",
                 "role": "user",
@@ -767,9 +767,12 @@ async fn no_first_failure_cooldown_public_http() {
                 .get(&format!("independent:{marker}")),
             Some(&1)
         );
-        fallback_receipt(&state, marker).await;
+        fallback_receipt(&state, &marker).await;
         let expected = [("independent", "default", "independent", "main")];
-        assert_identities(pool(&client, &base).await, &expected);
+        assert_identities(
+            pool(&client, &base).await,
+            if attempt == 5 { &expected } else { &[] },
+        );
     }
 
     handle.shutdown().await;
@@ -789,7 +792,7 @@ async fn relay_http_400_breaks_forbidden_streak_without_cooling() {
             .unwrap();
     let base = format!("http://{}", handle.listeners[0].addr);
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    for attempt in 1..=9 {
+    for attempt in 1..=4 {
         let marker = format!("health-test:forbidden-before-invalid-{attempt}");
         request(&client, &base, "main", &marker).await;
         receipt(&state, &marker).await;
@@ -805,7 +808,7 @@ async fn relay_http_400_breaks_forbidden_streak_without_cooling() {
         fallback_receipt(&state, marker).await;
         assert_identities(pool(&client, &base).await, &[]);
     }
-    for attempt in 2..=9 {
+    for attempt in 2..=4 {
         let marker = format!("health-test:forbidden-after-invalid-{attempt}");
         request(&client, &base, "main", &marker).await;
         receipt(&state, &marker).await;
@@ -820,7 +823,7 @@ async fn relay_http_400_breaks_forbidden_streak_without_cooling() {
     }
     request(&client, &base, "main", "health-test:success-after-invalid").await;
     receipt(&state, "health-test:success-after-invalid").await;
-    for attempt in 1..=10 {
+    for attempt in 1..=5 {
         let code = ["invalid", "quota", "permission"][(attempt - 1) % 3];
         let marker = format!("health-test:forbidden-{code}-{attempt}");
         request(&client, &base, "main", &marker).await;
@@ -829,7 +832,7 @@ async fn relay_http_400_breaks_forbidden_streak_without_cooling() {
         let expected = [("primary", "default", alias.as_str(), "main")];
         assert_identities(
             pool(&client, &base).await,
-            if attempt == 10 { &expected } else { &[] },
+            if attempt == 5 { &expected } else { &[] },
         );
     }
     handle.shutdown().await;

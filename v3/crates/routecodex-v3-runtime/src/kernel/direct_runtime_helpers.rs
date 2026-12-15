@@ -597,10 +597,14 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
             .and_then(|link| link.code.as_deref())
             == Some("PROVIDER_RESPONSE_SSE_INTER_EVENT_TIMEOUT");
     let source_stage = source.source_stage;
-    let error_type_owned = source
-        .external_error
-        .as_ref()
-        .and_then(|error| error.code.clone());
+    let error_type_owned = if !source.code.is_empty() {
+        Some(source.code.clone())
+    } else {
+        source
+            .external_error
+            .as_ref()
+            .and_then(|error| error.code.clone())
+    };
     let message_owned = source.message.clone();
     let fallback_source = source.clone();
     use crate::provider_failure_runtime_policy::{

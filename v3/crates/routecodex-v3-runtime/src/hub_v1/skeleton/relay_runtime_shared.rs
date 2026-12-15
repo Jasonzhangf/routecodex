@@ -1086,6 +1086,9 @@ pub fn provider_runtime_failure(
         {
             V3_TRANSIENT_TRANSPORT_HANG_CODE.to_string()
         }
+        V3ProviderError::Transport { .. }
+        | V3ProviderError::WebSocketTransport { .. }
+        | V3ProviderError::ResponseBodyUnreadable { .. } => "provider_transport_error".to_string(),
         // SSE 已经完成 provider response inbound 的协议判定；把这个语义错误码
         // 保留下游，健康策略才能把它和 transport hang 区分开。不能降成通用
         // provider_error，否则 relay 会按 transient 同 provider 重试后直接投影给客户端。

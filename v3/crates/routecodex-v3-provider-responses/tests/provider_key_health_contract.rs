@@ -1705,12 +1705,24 @@ fn recoverable_key_probe_is_single_flight_and_global_probe_is_not_duplicated() {
         class_code: "invalid_api_key".to_string(),
         failure_fingerprint: None,
     };
-    let blocked = store
-        .record_provider_failure_action("provider-b", "key-b", "model-b", &irrecoverable, 100)
-        .expect("irrecoverable failure");
-    assert_eq!(blocked.cooldown_until_ms, Some(3_600_100));
+    let mut blocked = None;
+    for offset in 0..5_u64 {
+        blocked = Some(
+            store
+                .record_provider_failure_action(
+                    "provider-b",
+                    "key-b",
+                    "model-b",
+                    &irrecoverable,
+                    100 + offset,
+                )
+                .expect("irrecoverable failure"),
+        );
+    }
+    let blocked = blocked.expect("fifth failure");
+    assert_eq!(blocked.cooldown_until_ms, Some(3_600_104));
     let globally_blocked = store
-        .scheduling_projection("provider-b", "key-b", "model-b", 1, 1, 100)
+        .scheduling_projection("provider-b", "key-b", "model-b", 1, 1, 104)
         .expect("global cooldown projection");
     assert!(!globally_blocked.available);
     assert!(matches!(
@@ -1720,7 +1732,7 @@ fn recoverable_key_probe_is_single_flight_and_global_probe_is_not_duplicated() {
                 "default",
                 Some("key-b"),
                 Some("model-b"),
-                100,
+                104,
             )
             .expect("global trial before minimum"),
         routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Contended
@@ -1731,7 +1743,7 @@ fn recoverable_key_probe_is_single_flight_and_global_probe_is_not_duplicated() {
         "default",
         "key-b",
         "model-b",
-        3_600_100,
+        3_600_104,
     );
     let globally_recovered = store
         .scheduling_projection("provider-b", "key-b", "model-b", 1, 1, 3_600_100)
@@ -1947,24 +1959,40 @@ fn score_and_cooldown_are_isolated_per_provider_key_and_model() {
 }
 
 #[test]
-fn confirmed_auth_failure_immediately_commits_an_hour_except_for_403() {
-    for (status, code) in [(401, "provider_http_401"), (402, "provider_http_402")] {
+fn confirmed_auth_and_403_failures_commit_an_hour_after_five_consecutive() {
+    for (status, code) in [
+        (401, "provider_http_401"),
+        (402, "provider_http_402"),
+        (403, "provider_http_403"),
+    ] {
         let store = V3ProviderHealthStore::default();
         let failure = real_http_provider_action(status, code);
-        let observed = store
-            .record_provider_failure_action("p", "k", "m", &failure, 1_000)
-            .unwrap();
-        assert_eq!(observed.cooldown_until_ms, Some(3_601_000), "{status}");
-        assert!(!observed.available);
-        complete_http_trial(&store, "default", "k", 3_601_000);
-        assert!(store.cooldown_entries(3_601_001).is_empty());
+        for attempt in 1..=5_u64 {
+            let now = 1_000 + attempt;
+            let observed = store
+                .record_provider_failure_action("p", "k", "m", &failure, now)
+                .unwrap();
+            if attempt < 5 {
+                assert_eq!(observed.cooldown_until_ms, None, "{status} #{attempt}");
+                assert!(observed.available, "{status} #{attempt}");
+            } else {
+                assert_eq!(
+                    observed.cooldown_until_ms,
+                    Some(now + 3_600_000),
+                    "{status}"
+                );
+                assert!(!observed.available);
+                complete_http_trial(&store, "default", "k", now + 3_600_000);
+                assert!(store.cooldown_entries(now + 3_600_001).is_empty());
+            }
+        }
     }
 }
 
 #[test]
 fn other_real_http_interrupts_consecutive_403_for_the_same_identity() {
     for other in [429, 500, 502] {
-        let limit = 10;
+        let limit = 5;
         let store = V3ProviderHealthStore::default();
         let failure = real_http_provider_action(403, "permission_denied");
         let mut now = 1_700_000_000_000;
@@ -2385,7 +2413,7 @@ fn policy_matched_streaks_and_generic_http_403_or_500_streaks_do_not_clobber_or_
         failure_fingerprint: build_v3_provider_global_error_fingerprint(403).unwrap(),
         ..V3ProviderFailureAction::recoverable("http_403")
     };
-    for step in 0..9_u64 {
+    for step in 0..4_u64 {
         let proj = store
             .record_provider_failure_action("p", "a", "m", &http_403, 1_000 + step)
             .unwrap();
@@ -2417,16 +2445,16 @@ fn policy_matched_streaks_and_generic_http_403_or_500_streaks_do_not_clobber_or_
         .unwrap();
     assert!(during_policy.available);
     assert_eq!(
-        during_policy.failure_streak, 9,
+        during_policy.failure_streak, 4,
         "policy failure must preserve generic HTTP 403 streak"
     );
 
-    let tenth_403 = store
+    let fifth_403 = store
         .record_provider_failure_action("p", "a", "m", &http_403, 1_030)
         .unwrap();
-    assert!(tenth_403.cooldown);
-    assert_eq!(tenth_403.failure_streak, 10);
-    assert_eq!(tenth_403.cooldown_until_ms, Some(3_601_030));
+    assert!(fifth_403.cooldown);
+    assert_eq!(fifth_403.failure_streak, 5);
+    assert_eq!(fifth_403.cooldown_until_ms, Some(3_601_030));
 
     // Conversely, policy streaks must never inflate generic failure_streak on an identity.
     let store2 = V3ProviderKeyHealthStore::default();

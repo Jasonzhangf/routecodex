@@ -255,12 +255,16 @@ async fn openai_chat_truncated_200_switches_without_cooling_other_identities() {
         .as_ref()
         .and_then(|observability| observability.provider_failure_events.first())
         .expect("the truncated primary attempt must publish its failure event");
-    // One ordinary non-429 failure remains below the declared cooldown threshold.
+    // Truncated HTTP 200 SSE transport failures stay health-neutral on the compat error path.
     // Its health effect stays bound to the exact failed identity; untried keys,
     // models, and providers stay routable.
     assert_eq!(
-        failure.health_state, "provider_failure_observed",
-        "a truncated HTTP 200 SSE body is recorded below threshold"
+        failure.health_state, "request_local_provider_compat",
+        "a truncated HTTP 200 SSE body must stay health-neutral"
+    );
+    assert_eq!(
+        failure.failure_count, 0,
+        "a truncated HTTP 200 SSE body must not increment failure streak"
     );
     assert_eq!(
         failure.cooldown_until_ms, None,

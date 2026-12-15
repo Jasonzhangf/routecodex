@@ -275,18 +275,30 @@ async fn assert_consecutive_errors(direct: bool) {
     assert!(quota_entries(&client, &base).await.is_empty());
     assert_eq!(business.load(SeqCst), 12);
     business_status.store(429, SeqCst);
-    assert!(quota_business(&client, &base, "controlled exhausted quota")
+    for index in 0..5 {
+        assert!(quota_business(
+            &client,
+            &base,
+            &format!("controlled exhausted quota-{index}")
+        )
         .await
         .contains("quota-window-fallback"));
+        if index < 4 {
+            assert!(
+                quota_entries(&client, &base).await.is_empty(),
+                "confirmed quota exhaustion below five must stay below cooldown threshold"
+            );
+        }
+    }
     let entries = quota_entries(&client, &base).await;
     assert_eq!(
         entries.len(),
         1,
-        "confirmed quota exhaustion must cool on the first real HTTP 429"
+        "confirmed quota exhaustion must cool on five consecutive real HTTP 429"
     );
     assert_eq!(entries[0]["provider_id"], identity["provider_id"]);
     assert_eq!(entries[0]["until_ms"], minimum_end + 3_600_000);
-    assert_eq!(business.load(SeqCst), 13);
+    assert_eq!(business.load(SeqCst), 17);
 
     let burst_start = minimum_end + 3_600_000;
     clock.0.store(burst_start, SeqCst);
@@ -297,7 +309,7 @@ async fn assert_consecutive_errors(direct: bool) {
             .contains("quota-window-primary")
     );
     assert!(quota_entries(&client, &base).await.is_empty());
-    assert_eq!(business.load(SeqCst), 14);
+    assert_eq!(business.load(SeqCst), 18);
     business_status.store(429, SeqCst);
     for index in 0..10 {
         if index == 9 {
@@ -308,7 +320,7 @@ async fn assert_consecutive_errors(direct: bool) {
                 .await
                 .contains("quota-window-fallback")
         );
-        assert_eq!(business.load(SeqCst), 15 + index);
+        assert_eq!(business.load(SeqCst), 19 + index);
         if index < 9 {
             assert!(quota_entries(&client, &base).await.is_empty());
         }
@@ -321,12 +333,12 @@ async fn assert_consecutive_errors(direct: bool) {
     assert!(quota_business(&client, &base, "before-short-expiry")
         .await
         .contains("quota-window-fallback"));
-    assert_eq!(business.load(SeqCst), 24);
+    assert_eq!(business.load(SeqCst), 28);
     clock.0.store(short_end, SeqCst);
     assert!(quota_business(&client, &base, "first-after-short-expiry")
         .await
         .contains("quota-window-fallback"));
-    assert_eq!(business.load(SeqCst), 25);
+    assert_eq!(business.load(SeqCst), 29);
     // The eleventh real 429 is now beyond the 120 second window.
     let slow_start = short_end + 3_600_000;
     let long_entries = quota_entries(&client, &base).await;
@@ -336,7 +348,7 @@ async fn assert_consecutive_errors(direct: bool) {
     assert!(quota_business(&client, &base, "before-long-expiry")
         .await
         .contains("quota-window-fallback"));
-    assert_eq!(business.load(SeqCst), 25);
+    assert_eq!(business.load(SeqCst), 29);
 
     clock.0.store(slow_start, SeqCst);
     business_status.store(200, SeqCst);
@@ -346,7 +358,7 @@ async fn assert_consecutive_errors(direct: bool) {
             .contains("quota-window-primary")
     );
     assert!(quota_entries(&client, &base).await.is_empty());
-    assert_eq!(business.load(SeqCst), 26);
+    assert_eq!(business.load(SeqCst), 30);
     business_status.store(429, SeqCst);
     for index in 0..11 {
         if index >= 9 {
@@ -355,7 +367,7 @@ async fn assert_consecutive_errors(direct: bool) {
         assert!(quota_business(&client, &base, &format!("slow-429-{index}"))
             .await
             .contains("quota-window-fallback"));
-        assert_eq!(business.load(SeqCst), 27 + index);
+        assert_eq!(business.load(SeqCst), 31 + index);
         if index < 10 {
             assert!(quota_entries(&client, &base).await.is_empty());
         }
@@ -372,7 +384,7 @@ async fn assert_consecutive_errors(direct: bool) {
     assert!(quota_business(&client, &base, "before-slow-expiry")
         .await
         .contains("quota-window-fallback"));
-    assert_eq!(business.load(SeqCst), 37);
+    assert_eq!(business.load(SeqCst), 41);
     clock.0.store(slow_end, SeqCst);
     let trial_ready = quota_entries(&client, &base).await;
     assert_eq!(
@@ -384,13 +396,20 @@ async fn assert_consecutive_errors(direct: bool) {
     assert!(quota_business(&client, &base, "successful-business-trial")
         .await
         .contains("quota-window-primary"));
-    assert_eq!(business.load(SeqCst), 38);
+    assert_eq!(business.load(SeqCst), 42);
     assert!(quota_entries(&client, &base).await.is_empty());
     business_status.store(402, SeqCst);
-    assert!(quota_business(&client, &base, "payment-required")
-        .await
-        .contains("quota-window-fallback"));
-    assert_eq!(business.load(SeqCst), 39);
+    for index in 0..5 {
+        assert!(
+            quota_business(&client, &base, &format!("payment-required-{index}"))
+                .await
+                .contains("quota-window-fallback")
+        );
+        if index < 4 {
+            assert!(quota_entries(&client, &base).await.is_empty());
+        }
+    }
+    assert_eq!(business.load(SeqCst), 47);
     let billing = quota_entries(&client, &base).await;
     assert_eq!(billing.len(), 1);
     assert_eq!(billing[0]["provider_id"], identity["provider_id"]);

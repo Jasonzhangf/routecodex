@@ -218,8 +218,8 @@ fn no_first_failure_local_response_source_never_becomes_transport_health() {
 #[test]
 fn no_first_failure_irrecoverable_quota_and_auth_keep_immediate_boundary() {
     for (status, code, expected_threshold) in [
-        (401, "invalid_api_key", 1_u32),
-        (0, "account_disabled", 1_u32),
+        (401, "invalid_api_key", 5_u32),
+        (0, "account_disabled", 5_u32),
     ] {
         let failure = source(V3ErrorSourceKind::ProviderFailure, code, status);
         let classified = build_v3_error_02_classified_from_v3_error_01(failure);
@@ -235,6 +235,7 @@ fn no_first_failure_irrecoverable_quota_and_auth_keep_immediate_boundary() {
                 .record_provider_failure_action("p", "k", "m", &action, 100 + u64::from(i))
                 .unwrap()
                 .cooldown;
+            assert_eq!(cooled, i + 1 == expected_threshold, "{code} #{i}");
         }
         assert!(cooled, "configured terminal boundary must match: {code}");
     }
@@ -254,11 +255,17 @@ fn typed_quota_failure_cools_immediately_and_success_cannot_reopen_it() {
         action.recovery,
         V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
     );
-    let failure = store
-        .record_provider_failure_action("p", "k", "m", &action, 100)
-        .unwrap();
+    let mut fifth = None;
+    for offset in 0..5_u64 {
+        let observed = store
+            .record_provider_failure_action("p", "k", "m", &action, 100 + offset)
+            .unwrap();
+        assert_eq!(observed.cooldown, offset == 4, "quota attempt #{offset}");
+        fifth = Some(observed);
+    }
+    let failure = fifth.unwrap();
     assert!(failure.cooldown);
-    assert_eq!(failure.cooldown_until_ms, Some(3_600_100));
+    assert_eq!(failure.cooldown_until_ms, Some(3_600_104));
     let success = store
         .record_provider_key_success("p", "k", "m", 106)
         .unwrap();

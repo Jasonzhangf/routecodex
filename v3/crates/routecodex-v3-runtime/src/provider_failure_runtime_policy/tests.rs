@@ -55,6 +55,7 @@ fn ordinary_health_policy_is_declared_and_conflicts_do_not_grant_a_decision() {
         error_type: Some("provider_http_error"),
         body_read_failure: false,
         is_response_processing_failure: false,
+        has_matched_cooldown_policy: false,
         session_turn_limit_rejected: false,
         cancel_recovery_trial: false,
         decision: &decision,
@@ -1389,14 +1390,13 @@ fn recovered_primary_failback_is_not_starved_by_backup_successes() {
 async fn runtime_policy_maps_account_and_recoverable_http_classes_to_global_health() {
     let mut manifest = global_pool_alive_manifest("global_status_policy");
     normalize_global_pool_priorities(&mut manifest);
-    // A confirmed authentication failure cools immediately. HTTP 403 uses
-    // its consecutive threshold even when the body reports a permission error.
+    // Confirmed account/auth failures and HTTP 403 share the 5-consecutive threshold.
     let cases = [
-        (401, "invalid_api_key", 1),
-        (402, "payment_required", 1),
-        (403, "permission_error", 10),
-        (403, "insufficient_quota", 10),
-        (429, "insufficient_quota", 1),
+        (401, "invalid_api_key", 5),
+        (402, "payment_required", 5),
+        (403, "permission_error", 5),
+        (403, "insufficient_quota", 5),
+        (429, "insufficient_quota", 5),
         (429, "provider_http_error", 10),
         (500, "provider_http_error", 10),
         (502, "provider_http_error", 10),
@@ -2821,7 +2821,7 @@ targets = [
     );
 
     // 2. Non-429 5-tuple identity isolation in the same session:
-    // cooling prov_a:default:key-a:model-a (e.g. immediate 401 auth failure) does NOT affect
+    // cooling prov_a:default:key-a:model-a (5 consecutive 401 auth failures) does NOT affect
     // key-b, model-b, alternate interface, or prov_b.
     let auth_src = build_v3_error_01_source_raised_external(
         V3ErrorSourceKind::ProviderFailure,
@@ -2837,23 +2837,26 @@ targets = [
             message: Some("invalid api key".to_string()),
         },
     );
-    health
-        .record_provider_failure_record_from_source_with_policy_for_interface(
-            Some(&manifest),
-            &scope_a,
-            "prov_a",
-            "default",
-            Some("responses"),
-            Some("key-a"),
-            Some("model-a"),
-            &auth_src,
-            401,
-            10_100,
-        )
-        .expect("record 401 auth failure");
+    for idx in 0..5u64 {
+        let rec = health
+            .record_provider_failure_record_from_source_with_policy_for_interface(
+                Some(&manifest),
+                &scope_a,
+                "prov_a",
+                "default",
+                Some("responses"),
+                Some("key-a"),
+                Some("model-a"),
+                &auth_src,
+                401,
+                10_100 + idx,
+            )
+            .expect("record 401 auth failure");
+        assert_eq!(rec.cooldown_until_ms.is_some(), idx == 4);
+    }
     assert!(
         !health
-            .availability_for_interface("prov_a", "default", Some("key-a"), Some("model-a"), 10_101)
+            .availability_for_interface("prov_a", "default", Some("key-a"), Some("model-a"), 10_105)
             .available
     );
     for (prov, iface, key, model) in [
@@ -2926,5 +2929,80 @@ targets = [
         health
             .availability_for_interface("prov_b", "default", Some("key-a"), Some("model-a"), 21_051)
             .available
+    );
+}
+
+#[test]
+fn transport_error_stays_health_neutral_unless_matched_cooldown_policy_applies() {
+    let manifest = target_resolution_manifest("transport_health_table");
+    let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
+    let V3RelayProviderTargetResolution::Selected(selected) =
+        resolve_target(&manifest, "transport_health_table", &health)
+    else {
+        panic!("expected primary target selection");
+    };
+    let source = build_v3_error_01_source_raised_external(
+        V3ErrorSourceKind::ProviderFailure,
+        "V3Transport13ResponsesHttpRequest",
+        "provider_transport_error",
+        "peer closed connection without sending TLS close_notify",
+        V3ExternalErrorLink {
+            kind: V3ExternalErrorKind::Transport,
+            status: None,
+            code: Some("TRANSPORT_ERROR".to_string()),
+            provider_id: Some("primary".to_string()),
+            upstream_request_id: None,
+            message: Some("peer closed connection without sending TLS close_notify".to_string()),
+        },
+    );
+    let decision = routecodex_v3_error::V3ErrorHandlingCenter::decide_provider(
+        routecodex_v3_error::V3ErrorHandlingCenterInput {
+            source,
+            action_scope: routecodex_v3_error::V3ErrorActionScope::ProviderKeyModel {
+                provider_id: "primary".to_string(),
+                auth_alias: "key1".to_string(),
+                model_id: "gpt-test".to_string(),
+            },
+            candidates_remaining: 1,
+            source_status: Some(502),
+        },
+        false,
+    );
+
+    let neutral_input = V3SharedProviderFailureHealthInput {
+        provider_health: &health,
+        recovery_control: None,
+        selected: &selected,
+        candidate_key: "primary:default:key1:gpt-test",
+        source_kind: &V3ErrorSourceKind::ProviderFailure,
+        provider_http_status: None,
+        source_stage: "V3Transport13ResponsesHttpRequest",
+        error_type: Some("provider_transport_error"),
+        body_read_failure: false,
+        is_response_processing_failure: false,
+        has_matched_cooldown_policy: false,
+        session_turn_limit_rejected: false,
+        cancel_recovery_trial: false,
+        decision: &decision,
+        reason: Some("peer closed connection without sending TLS close_notify"),
+        failure_now_ms: 1_000,
+    };
+    let neutral_out = settle_v3_provider_failure_health_precheck(&neutral_input)
+        .expect("neutral transport decision");
+    let record = neutral_out
+        .record
+        .expect("unmatched provider_transport_error must remain health-neutral");
+    assert_eq!(record.failure_count, 0);
+    assert_eq!(record.cooldown_until_ms, None);
+
+    let policy_input = V3SharedProviderFailureHealthInput {
+        has_matched_cooldown_policy: true,
+        ..neutral_input
+    };
+    let policy_out = settle_v3_provider_failure_health_precheck(&policy_input)
+        .expect("matched cooldown policy transport decision");
+    assert!(
+        policy_out.record.is_none(),
+        "explicit matched cooldown policy must authorize health failure recording"
     );
 }

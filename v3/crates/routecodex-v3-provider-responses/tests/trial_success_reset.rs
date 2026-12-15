@@ -44,7 +44,7 @@ fn acquire(store: &V3ProviderHealthStore, at: u64) -> V3ProviderHealthProbePermi
     permit
 }
 
-const TRIAL_AT: u64 = 3_600_010;
+const TRIAL_AT: u64 = 3_600_005;
 
 #[derive(Debug, Clone, Copy)]
 enum ForeignReceipt {
@@ -61,11 +61,11 @@ const RECEIPTS: [ForeignReceipt; 3] = [
 
 fn cool(store: &V3ProviderHealthStore) {
     let action = forbidden();
-    for at in 1..=10 {
+    for at in 1..=5 {
         let state = store
             .record_provider_failure_action("p", "k", "m", &action, at)
             .unwrap();
-        assert_eq!(state.cooldown_until_ms, (at == 10).then_some(TRIAL_AT));
+        assert_eq!(state.cooldown_until_ms, (at == 5).then_some(TRIAL_AT));
     }
 }
 
@@ -198,17 +198,17 @@ fn http_403_streak_restarts_after_ordinary_and_owned_success_but_not_stale_succe
                 .record_provider_failure_action("p", "k", "m", &action, at)
                 .unwrap()
         };
-        for at in 1..9 {
+        for at in 1..4 {
             assert!(!fail(at).cooldown);
         }
-        let ninth = fail(9);
-        assert!(!ninth.cooldown);
-        let before = if owned { fail(10) } else { ninth };
+        let fourth = fail(4);
+        assert!(!fourth.cooldown);
+        let before = if owned { fail(5) } else { fourth };
         let at = if owned {
-            assert_eq!(before.cooldown_until_ms, Some(3_600_010));
-            3_600_010
+            assert_eq!(before.cooldown_until_ms, Some(3_600_005));
+            3_600_005
         } else {
-            10
+            5
         };
         let stale = if owned {
             let permit = acquire(&store, at);
@@ -254,10 +254,10 @@ fn expired_trial_cannot_settle_twice_and_restores_exact_identity() {
             .record_provider_failure_action("p", "k", "m", &action, at)
             .unwrap()
     };
-    for at in 1..10 {
+    for at in 1..5 {
         assert!(!fail(at).cooldown);
     }
-    let at = fail(10).cooldown_until_ms.unwrap() + 60_000;
+    let at = fail(5).cooldown_until_ms.unwrap() + 60_000;
     let trial = acquire(&store, at);
     assert!(store
         .complete_provider_business_recovery_success_with_permit(&trial, at)

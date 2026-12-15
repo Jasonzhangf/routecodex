@@ -68,9 +68,9 @@ async fn issue231_stale_probe_witness(outcome: StaleProbeOutcome) {
     let endpoint = format!("{base}/v1/responses");
     let client = reqwest::Client::new();
 
-    // 1. The first confirmed authentication failure cools the preferred identity.
-    {
-        let first = client
+    // 1. Five consecutive confirmed authentication failures cool the preferred identity.
+    for attempt in 0..5 {
+        let initial = client
             .post(&endpoint)
             .json(&json!({
                 "model": "wire-test",
@@ -80,12 +80,18 @@ async fn issue231_stale_probe_witness(outcome: StaleProbeOutcome) {
             .send()
             .await
             .unwrap();
-        assert_eq!(first.status(), 200);
-        let first_body: Value = first.json().await.unwrap();
-        assert_eq!(first_body["output_text"], HEALTHY_PAYLOAD);
+        assert_eq!(initial.status(), 200);
+        let initial_body: Value = initial.json().await.unwrap();
+        assert_eq!(initial_body["output_text"], HEALTHY_PAYLOAD);
+        if attempt < 4 {
+            assert!(
+                cooled_probe_entry(&cooldown_pool(&client, &base).await).is_none(),
+                "auth failures below five must stay below cooldown threshold"
+            );
+        }
     }
     let committed = cooled_probe_entry(&cooldown_pool(&client, &base).await)
-        .expect("the first confirmed auth failure must commit the exact cooldown")
+        .expect("five consecutive confirmed auth failures must commit the exact cooldown")
         .clone();
     assert_eq!(committed["state"], "blocked");
 
@@ -224,7 +230,7 @@ async fn issue231_stale_probe_witness(outcome: StaleProbeOutcome) {
     let after_stale_body: Value = after_stale.json().await.unwrap();
     assert_eq!(after_stale_body["output_text"], HEALTHY_PAYLOAD);
     assert!(
-        cooled_peer.captures.lock().await.len() == 2,
+        cooled_peer.captures.lock().await.len() == 6,
         "the retained newer cooldown must keep a fresh request away from cooled"
     );
 

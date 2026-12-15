@@ -126,12 +126,16 @@ pub(super) fn key_health_projection(
             |history| history.score_milli,
         ),
         failure_streak: history.map_or(0, |history| {
-            history.failure_streak.max(history.http_403_streak).max(
-                history
-                    .rate_limit_episode
-                    .as_ref()
-                    .map_or(0, |e| e.real_429_count),
-            )
+            history
+                .failure_streak
+                .max(history.http_403_streak)
+                .max(history.auth_quota_streak)
+                .max(
+                    history
+                        .rate_limit_episode
+                        .as_ref()
+                        .map_or(0, |e| e.real_429_count),
+                )
         }),
         success_streak: history.map_or(0, |history| history.success_streak),
         cooldown,
@@ -389,6 +393,7 @@ pub(super) fn settle_success_counts(
     history.failure_fingerprint = None;
     if let AllFailures = reset {
         history.http_403_streak = 0;
+        history.auth_quota_streak = 0;
         history.policy_streaks.clear();
     }
     history.success_streak = match success {

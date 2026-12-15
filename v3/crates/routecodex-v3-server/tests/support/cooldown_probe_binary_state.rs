@@ -197,7 +197,7 @@ async fn assert_terminal_trial_remains_routable(mode: EntryMode) {
                     success_release: Arc::new(Semaphore::new(0)),
                     refusal_status: 401,
                     late_business_failure: false,
-                    refuse_limit: 1,
+                    refuse_limit: 5,
                 }),
         )
         .await
@@ -221,7 +221,7 @@ async fn assert_terminal_trial_remains_routable(mode: EntryMode) {
         .build()
         .unwrap();
 
-    {
+    for _ in 0..5 {
         assert!(business(&client, &managed).await.contains("spare-secret"));
         assert_eq!(
             rx.try_recv().unwrap(),
@@ -236,7 +236,7 @@ async fn assert_terminal_trial_remains_routable(mode: EntryMode) {
         .await
         .into_iter()
         .find(|entry| entry["provider_id"] == "primary")
-        .expect("the first primary 401 must create its cooldown");
+        .expect("five consecutive primary 401s must create its cooldown");
     let until = cooldown["until_ms"].as_u64().unwrap();
     clock.0.store(until + 10_000, Ordering::SeqCst);
 
@@ -1060,7 +1060,7 @@ async fn direct_failure_hands_off_an_expired_trial_to_relay_once() {
                     success_release: Arc::new(Semaphore::new(0)),
                     refusal_status: 401,
                     late_business_failure: false,
-                    refuse_limit: 1,
+                    refuse_limit: 5,
                 }),
         )
         .await
@@ -1210,7 +1210,9 @@ async fn recovery_with_observation_race(
         success_release: success_release.clone(),
         refusal_status,
         late_business_failure,
-        refuse_limit: if in_flight_success && refusal_status != 401 {
+        refuse_limit: if refusal_status == 401 {
+            5
+        } else if in_flight_success {
             3
         } else {
             1
@@ -1297,10 +1299,17 @@ targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test
         }
         assert_eq!(*failures.lock().await, 3);
     } else if in_flight_success {
-        assert!(business(&client, &managed).await.contains("spare-secret"));
+        for _ in 0..3 {
+            assert!(business(&client, &managed).await.contains("spare-secret"));
+        }
         let (a, b) = tokio::join!(business(&client, &managed), business(&client, &managed));
         assert!(a.contains("spare-secret") && b.contains("spare-secret"));
-        assert_eq!(*failures.lock().await, 1);
+        assert_eq!(*failures.lock().await, 5);
+    } else if refusal_status == 401 {
+        for _ in 0..5 {
+            assert!(business(&client, &managed).await.contains("spare-secret"));
+        }
+        assert_eq!(*failures.lock().await, 5);
     } else {
         assert!(business(&client, &managed).await.contains("spare-secret"));
         assert_eq!(*failures.lock().await, 1);

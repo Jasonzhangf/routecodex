@@ -490,8 +490,8 @@ async fn direct_transport_failure_without_response_records_exact_identity_observ
         "{failure:?}"
     );
     assert_eq!(
-        failure.health_state, "last_candidate_terminal",
-        "the final eligible response-less transport failure must stay health-neutral as last_candidate_terminal: {failure:?}"
+        failure.health_state, "request_local_provider_compat",
+        "the final eligible response-less transport failure must stay health-neutral: {failure:?}"
     );
     assert_eq!(failure.failure_count, 0);
     assert_eq!(failure.cooldown_until_ms, None);
@@ -573,8 +573,12 @@ async fn direct_reselect_can_handoff_to_relay_target_after_provider_failure() {
         .iter()
         .any(|candidate| candidate.provider_id == "chat"));
     assert_eq!(handoff.provider_failure_events.len(), 1);
-    assert_eq!(handoff.provider_failure_events[0].health_state, "provider_failure_observed",
-        "recoverable failure is recorded by the exact health owner without a cooldown below threshold");
+    assert_eq!(
+        handoff.provider_failure_events[0].health_state, "request_local_provider_compat",
+        "transport failure must stay health-neutral without incrementing cooldown"
+    );
+    assert_eq!(handoff.provider_failure_events[0].failure_count, 0);
+    assert_eq!(handoff.provider_failure_events[0].cooldown_until_ms, None);
     assert_eq!(
         transport.sends.load(Ordering::SeqCst),
         1,
