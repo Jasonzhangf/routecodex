@@ -38,7 +38,6 @@ pub struct V3ProviderCooldownProbeState {
     pub cooldown_started_at_ms: u64,
     pub(crate) active_probe: Option<crate::key_health::V3ProbeAcquisitionId>,
     pub probe_model_id: Option<String>,
-    pub rescue_probe_attempted: bool,
     /// Advisory recovery probe (per-provider `health.advisory_probe`). A
     /// scheduled or in-flight probe is never an availability decision: only the
     /// real `blocked_until_ms` window may exclude the identity, and probe

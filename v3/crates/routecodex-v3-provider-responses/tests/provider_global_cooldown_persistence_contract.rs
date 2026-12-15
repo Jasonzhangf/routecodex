@@ -70,12 +70,15 @@ fn health_disabled_provider_ignores_persisted_cooldown_and_never_writes_one() {
         "routecodex-health-disabled-fresh-cooldown-{}.json",
         std::process::id()
     ));
-    let store =
+    let fresh_store =
         V3ProviderHealthStore::from_manifest_with_persistence_path(&manifest, fresh_path.clone());
-    store
-        .record_provider_cooldown_failure("p", Some("k"), Some("m"), "timeout", 3_000, 900_000)
-        .unwrap();
-    store
+    let timeout_action = routecodex_v3_error::V3ProviderFailureAction::recoverable("timeout");
+    for offset in 0..10 {
+        fresh_store
+            .record_provider_failure_action("p", "k", "m", &timeout_action, 3_000 + offset)
+            .unwrap();
+    }
+    fresh_store
         .flush_persistence()
         .expect("disabled provider persistence flush must succeed");
     assert!(
@@ -115,16 +118,29 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
         std::process::id()
     ));
     let first = V3ProviderHealthStore::from_manifest_with_persistence_path(&manifest, path.clone());
-    first
-        .record_provider_cooldown_failure("p", Some("k"), Some("m"), "quota", 1_000, 10)
-        .unwrap();
-    let abandoned = first
-        .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
+    let quota_action = routecodex_v3_error::V3ProviderFailureAction::recoverable("quota");
+    for offset in 0..10 {
+        first
+            .record_provider_failure_action("p", "k", "m", &quota_action, 1_000 + offset)
+            .unwrap();
+    }
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(
+        abandoned,
+    ) = first
+        .acquire_provider_business_recovery_trial_for_interface(
+            "p",
+            "default",
+            Some("k"),
+            Some("m"),
+            3_601_009,
+        )
         .unwrap()
-        .unwrap();
+    else {
+        panic!("expired cooldown must acquire business trial");
+    };
     assert_eq!(
         first
-            .cooldown_entries(1_000)
+            .cooldown_entries(3_601_009)
             .iter()
             .find(|entry| entry.kind == "probe")
             .unwrap()
@@ -145,10 +161,10 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
             .availability("p", Some("k"), Some("m"), 2_000)
             .available
     );
-    let projection = reader.availability("p", Some("k"), Some("m"), 6_000);
+    let projection = reader.availability("p", Some("k"), Some("m"), 3_601_009);
     assert_ne!(
         restored
-            .cooldown_entries(2_000)
+            .cooldown_entries(3_601_009)
             .iter()
             .find(|entry| entry.kind == "probe")
             .unwrap()
@@ -161,44 +177,66 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
         .blocked_scopes
         .contains(&"provider_cooldown_probe_pending".to_string()));
 
-    let startup_probe = restored
-        .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(
+        startup_trial,
+    ) = restored
+        .acquire_provider_business_recovery_trial_for_interface(
+            "p",
+            "default",
+            Some("k"),
+            Some("m"),
+            3_601_009,
+        )
         .unwrap()
-        .expect("restored cooldown must expose a startup probe");
+    else {
+        panic!("restored expired cooldown must expose a business trial");
+    };
     restored
-        .complete_provider_cooldown_probe_failure_with_permit(&startup_probe, 2_001)
+        .complete_provider_cooldown_probe_failure_with_permit(&startup_trial, 3_601_009)
         .unwrap();
     assert!(
         !reader
-            .availability("p", Some("k"), Some("m"), 2_002)
+            .availability("p", Some("k"), Some("m"), 3_601_010)
             .available
     );
 
     assert_eq!(
-        restored.provider_cooldown_probe_keys_due(62_001).unwrap(),
+        restored
+            .provider_cooldown_probe_keys_due(3_611_009)
+            .unwrap(),
         vec![("p".into(), Some("k".into()), Some("m".into()))]
     );
-    let recovery_probe = restored
-        .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(
+        recovery_trial,
+    ) = restored
+        .acquire_provider_business_recovery_trial_for_interface(
+            "p",
+            "default",
+            Some("k"),
+            Some("m"),
+            3_611_009,
+        )
         .unwrap()
-        .expect("failed startup probe must remain retryable");
-    restored
-        .complete_provider_cooldown_probe_success_with_permit(&recovery_probe, 62_002)
-        .unwrap();
+    else {
+        panic!("failed trial must remain retryable");
+    };
+    assert!(restored
+        .complete_provider_business_recovery_success_with_permit(&recovery_trial, 3_611_010)
+        .unwrap());
     assert!(
         reader
-            .availability("p", Some("k"), Some("m"), 62_003)
+            .availability("p", Some("k"), Some("m"), 3_611_011)
             .available
     );
     restored
         .flush_persistence()
-        .expect("successful probe must remove the durable semantic cooldown");
+        .expect("successful trial must remove the durable semantic cooldown");
     let reloaded = V3ProviderHealthStore::from_manifest_with_persistence_path(&manifest, path);
     assert!(
         V3ProviderSessionAvailabilityReader::new(reloaded, scope)
-            .availability("p", Some("k"), Some("m"), 62_004)
+            .availability("p", Some("k"), Some("m"), 3_611_012)
             .available,
-        "successful probe must not resurrect after restart"
+        "successful trial must not resurrect after restart"
     );
 }
 
@@ -230,22 +268,34 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
         std::process::id()
     ));
     let store = V3ProviderHealthStore::from_manifest_with_persistence_path(&manifest, path);
+    let action = routecodex_v3_error::V3ProviderFailureAction::recoverable("timeout");
+    for offset in 0..10 {
+        store
+            .record_provider_failure_action("p", "k", "m", &action, 1_000 + offset)
+            .unwrap();
+    }
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "default",
+                Some("k"),
+                Some("m"),
+                3_601_009,
+            )
+            .unwrap()
+    else {
+        panic!("expired cooldown must acquire business trial");
+    };
     store
-        .record_provider_cooldown_failure("p", Some("k"), Some("m"), "timeout", 1_000, 1)
-        .unwrap();
-    let permit = store
-        .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
-        .unwrap()
-        .unwrap();
-    store
-        .complete_provider_cooldown_probe_failure_with_permit(&permit, 2_000)
+        .complete_provider_cooldown_probe_failure_with_permit(&permit, 3_601_009)
         .unwrap();
     assert!(store
-        .provider_cooldown_probe_keys_due(11_999)
+        .provider_cooldown_probe_keys_due(3_611_008)
         .unwrap()
         .is_empty());
     assert_eq!(
-        store.provider_cooldown_probe_keys_due(12_000).unwrap(),
+        store.provider_cooldown_probe_keys_due(3_611_009).unwrap(),
         vec![("p".into(), Some("k".into()), Some("m".into()))]
     );
 }
@@ -293,20 +343,29 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
         .unwrap();
 
     let restored = V3ProviderHealthStore::from_manifest_with_persistence_path(&manifest, path);
-    let permit = restored
-        .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
-        .unwrap()
-        .expect("persisted long-policy cooldown must expose a startup probe");
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
+        restored
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "default",
+                Some("k"),
+                Some("m"),
+                61_000,
+            )
+            .unwrap()
+    else {
+        panic!("persisted long-policy cooldown must expose a business trial");
+    };
     assert_eq!(permit.provider_id(), "p");
     restored
-        .complete_provider_cooldown_probe_failure_with_permit(&permit, 2_001)
+        .complete_provider_cooldown_probe_failure_with_permit(&permit, 61_000)
         .unwrap();
     assert!(restored
-        .provider_cooldown_probe_keys_due(11_999)
+        .provider_cooldown_probe_keys_due(70_999)
         .unwrap()
         .is_empty());
     assert!(restored
-        .provider_cooldown_probe_keys_due(12_001)
+        .provider_cooldown_probe_keys_due(71_000)
         .unwrap()
         .contains(&("p".into(), Some("k".into()), Some("m".into()))));
 }
@@ -355,41 +414,68 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
         .unwrap();
 
     let restored = V3ProviderHealthStore::from_manifest_with_persistence_path(&manifest, path);
-    let permit = restored
-        .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
-        .unwrap()
-        .expect("restored cooldown must expose a startup probe");
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
+        restored
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "default",
+                Some("k"),
+                Some("m"),
+                61_000,
+            )
+            .unwrap()
+    else {
+        panic!("restored cooldown must expose a business trial");
+    };
     restored
-        .complete_provider_cooldown_probe_failure_with_permit(&permit, 2_001)
+        .complete_provider_cooldown_probe_failure_with_permit(&permit, 61_000)
         .unwrap();
     assert!(restored
-        .provider_cooldown_probe_keys_due(11_999)
+        .provider_cooldown_probe_keys_due(70_999)
         .unwrap()
         .is_empty());
     assert!(restored
-        .provider_cooldown_probe_keys_due(12_001)
+        .provider_cooldown_probe_keys_due(71_000)
         .unwrap()
         .contains(&("p".into(), Some("k".into()), Some("m".into()))));
-    let second = restored
-        .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
-        .unwrap()
-        .expect("second probe permit");
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(second) =
+        restored
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "default",
+                Some("k"),
+                Some("m"),
+                71_000,
+            )
+            .unwrap()
+    else {
+        panic!("second trial permit");
+    };
     restored
-        .complete_provider_cooldown_probe_failure_with_permit(&second, 32_001)
+        .complete_provider_cooldown_probe_failure_with_permit(&second, 71_000)
         .unwrap();
-    let third = restored
-        .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
-        .unwrap()
-        .expect("third probe permit");
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(third) =
+        restored
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "default",
+                Some("k"),
+                Some("m"),
+                101_000,
+            )
+            .unwrap()
+    else {
+        panic!("third trial permit");
+    };
     restored
-        .complete_provider_cooldown_probe_failure_with_permit(&third, 92_001)
+        .complete_provider_cooldown_probe_failure_with_permit(&third, 101_000)
         .unwrap();
     assert!(restored
-        .provider_cooldown_probe_keys_due(152_000)
+        .provider_cooldown_probe_keys_due(160_999)
         .unwrap()
         .is_empty());
     assert!(restored
-        .provider_cooldown_probe_keys_due(152_001)
+        .provider_cooldown_probe_keys_due(161_000)
         .unwrap()
         .contains(&("p".into(), Some("k".into()), Some("m".into()))));
 }
@@ -466,10 +552,18 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
         vec![("p".into(), Some("k".into()), Some("m".into()))],
         "restart preserves the minimum before recovery becomes eligible"
     );
-    assert!(restored
-        .acquire_provider_cooldown_probe("p", Some("k"), Some("m"))
-        .unwrap()
-        .is_some());
+    assert!(matches!(
+        restored
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "default",
+                Some("k"),
+                Some("m"),
+                30 * 60_000 + 1_000,
+            )
+            .unwrap(),
+        routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(_)
+    ));
 }
 
 #[test]

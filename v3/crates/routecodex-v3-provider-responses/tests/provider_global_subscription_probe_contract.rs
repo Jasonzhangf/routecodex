@@ -137,13 +137,18 @@ fn cooldown_expiry_only_makes_probe_due_and_success_probe_restores() {
             )
             .available
     );
-    let permit = store
-        .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-        .unwrap()
-        .unwrap();
-    assert!(!store
-        .complete_provider_cooldown_probe_success_if_current_with_permit(&permit, 3_600_010)
-        .unwrap());
+    assert!(matches!(
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "provider-a",
+                "default",
+                Some("key-a"),
+                Some("model-a"),
+                first_due,
+            )
+            .unwrap(),
+        routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Contended
+    ));
     let trial = acquire_trial(&store, 3_600_010);
     assert!(store
         .complete_provider_business_recovery_success_with_permit(&trial, 3_600_010)
@@ -236,31 +241,13 @@ fn failed_probe_keeps_blocked_and_stretches_next_deadline() {
     let store = V3ProviderHealthStore::default();
     fail_n(&store, "session-a", "model-a", 1, 10);
     let first_due = 5_010;
-    let permit = store
-        .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-        .unwrap()
-        .unwrap();
-    store
-        .complete_provider_cooldown_probe_failure_with_permit(&permit, first_due)
-        .unwrap();
-    assert!(
-        !store
-            .availability_for_session(
-                &scope("session-a"),
-                "provider-a",
-                Some("key-a"),
-                Some("model-a"),
-                first_due + 1,
-            )
-            .available
-    );
     assert_eq!(
         store
             .provider_cooldown_probe_keys_due(first_due)
             .unwrap()
             .len(),
         1,
-        "manual diagnostic failure cannot defer automatic business recovery"
+        "probe due cadence must be visible before the one-hour minimum"
     );
     let blocked = store
         .cooldown_entries(3_600_009)
@@ -279,6 +266,17 @@ fn failed_probe_keeps_blocked_and_stretches_next_deadline() {
     store
         .complete_provider_cooldown_probe_failure_with_permit(&trial, first_trial)
         .unwrap();
+    assert!(
+        !store
+            .availability_for_session(
+                &scope("session-a"),
+                "provider-a",
+                Some("key-a"),
+                Some("model-a"),
+                first_trial + 1,
+            )
+            .available
+    );
     assert!(store
         .provider_cooldown_probe_keys_due(first_trial + 10_000 - 1)
         .unwrap()
@@ -296,12 +294,17 @@ fn failed_probe_keeps_blocked_and_stretches_next_deadline() {
 fn probe_acquisition_is_single_flight() {
     let store = V3ProviderHealthStore::default();
     fail_n(&store, "session-a", "model-a", 1, 10);
-    assert!(store
-        .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-        .unwrap()
-        .is_some());
-    assert!(!store
-        .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("model-a"))
-        .unwrap()
-        .is_some());
+    let _trial = acquire_trial(&store, 3_600_010);
+    assert!(matches!(
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "provider-a",
+                "default",
+                Some("key-a"),
+                Some("model-a"),
+                3_600_010,
+            )
+            .unwrap(),
+        routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Contended
+    ));
 }

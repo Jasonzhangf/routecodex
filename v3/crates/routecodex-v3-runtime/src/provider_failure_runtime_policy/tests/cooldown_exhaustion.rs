@@ -308,26 +308,28 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
         2
     );
 
+    let cool_action =
+        routecodex_v3_error::V3ProviderFailureAction::recoverable("preceding tier is cooled");
     for provider_id in ["first", "second"] {
-        for _ in 0..3 {
+        for _ in 0..10 {
             health
                 .store
-                .record_provider_cooldown_failure(
+                .record_provider_failure_action(
                     provider_id,
-                    Some("key1"),
-                    Some("gpt-test"),
-                    "preceding tier is cooled",
+                    "key1",
+                    "gpt-test",
+                    &cool_action,
                     20_000,
-                    100_000,
                 )
                 .expect("preceding candidate cooldown");
         }
     }
 
+    let ready_now = 20_000 + routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS + 1;
     let first_trial =
-        acquire_business_trial(&manifest, &health, "first", "key1", "gpt-test", 120_001);
+        acquire_business_trial(&manifest, &health, "first", "key1", "gpt-test", ready_now);
     let second_trial =
-        acquire_business_trial(&manifest, &health, "second", "key1", "gpt-test", 120_001);
+        acquire_business_trial(&manifest, &health, "second", "key1", "gpt-test", ready_now);
 
     let direct = crate::provider_failure_runtime_policy::select_v3_target_with_session_then_global(
         &V3TargetInterpreter::default(),
@@ -336,7 +338,7 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
         &health.session_bound_availability(&failure_session_scope),
         &health,
         None,
-        120_001,
+        ready_now,
         0,
         None,
     )
@@ -352,7 +354,7 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
             &failure_session_scope,
             &health,
             &BTreeSet::new(),
-            120_001,
+            ready_now,
             0,
             true,
             None,
@@ -374,14 +376,14 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
                 "default",
                 "key1",
                 "gpt-test",
-                120_001,
+                ready_now,
                 true,
             )
             .expect("settle pre-existing business recovery trial");
         assert!(
             !health
                 .store
-                .availability(provider_id, Some("key1"), Some("gpt-test"), 120_001)
+                .availability(provider_id, Some("key1"), Some("gpt-test"), ready_now)
                 .available,
             "skipping a trial in flight must preserve the preceding candidate cooldown"
         );
@@ -471,17 +473,20 @@ async fn later_tier_selection_does_not_wait_for_probe_transport_admission() {
             direct_provider_model: Some(("second".to_string(), "gpt-test".to_string())),
         },
     );
-    health
-        .store
-        .record_provider_cooldown_failure(
-            first_provider,
-            Some("key1"),
-            Some("gpt-test"),
-            "preceding tier is cooled",
-            20_000,
-            100_000,
-        )
-        .expect("first provider cooldown");
+    let cool_action =
+        routecodex_v3_error::V3ProviderFailureAction::recoverable("preceding tier is cooled");
+    for _ in 0..10 {
+        health
+            .store
+            .record_provider_failure_action(
+                &first_provider,
+                "key1",
+                "gpt-test",
+                &cool_action,
+                20_000,
+            )
+            .expect("first provider cooldown");
+    }
 
     let first_key = format!("{first_provider}:key1");
     let _active_in_flight =

@@ -44,12 +44,43 @@ fn acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b()
         store
             .record_provider_failure_action_for_interface("p", "alternate", "k", "m", &action, 109)
             .unwrap();
-        let a = store
-            .acquire_provider_cooldown_probe_for_interface("p", "alternate", Some("k"), Some("m"))
-            .unwrap()
-            .unwrap();
+        let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(a) =
+            store
+                .acquire_provider_business_recovery_trial_for_interface(
+                    "p",
+                    "alternate",
+                    Some("k"),
+                    Some("m"),
+                    3_600_109,
+                )
+                .unwrap()
+        else {
+            panic!("expired cooldown must yield business trial A");
+        };
+        assert!(store
+            .remove_cooldown_entry_for_interface("p", "alternate", Some("k"), Some("m"), "probe")
+            .unwrap());
+        for _ in 0..10 {
+            store
+                .record_provider_failure_action_for_interface(
+                    "p",
+                    "alternate",
+                    "k",
+                    "m",
+                    &action,
+                    3_600_200,
+                )
+                .unwrap();
+        }
         let newer = store
-            .record_provider_failure_action_for_interface("p", "alternate", "k", "m", &action, 200)
+            .record_provider_failure_action_for_interface(
+                "p",
+                "alternate",
+                "k",
+                "m",
+                &action,
+                3_600_200,
+            )
             .unwrap();
         assert!(newer.score_generation > a.expected_generation());
         store.cancel_provider_cooldown_probe(&a).unwrap();
@@ -62,41 +93,55 @@ fn acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b()
             )
             .unwrap()
             .unwrap();
-        assert_eq!(due, 5_109);
-        assert!(store
-            .acquire_provider_cooldown_probe_if_due_for_interface(
-                "p",
-                "alternate",
-                Some("k"),
-                Some("m"),
-                due - 1
-            )
-            .unwrap()
-            .is_none());
-        let b = store
-            .acquire_provider_cooldown_probe_if_due_for_interface(
-                "p",
-                "alternate",
-                Some("k"),
-                Some("m"),
-                due,
-            )
-            .unwrap()
-            .unwrap();
+        assert_eq!(due, 3_605_200);
+        let ready_at = 7_200_200;
+        assert!(matches!(
+            store
+                .acquire_provider_business_recovery_trial_for_interface(
+                    "p",
+                    "alternate",
+                    Some("k"),
+                    Some("m"),
+                    ready_at - 1
+                )
+                .unwrap(),
+            routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Contended
+        ));
+        let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(b) =
+            store
+                .acquire_provider_business_recovery_trial_for_interface(
+                    "p",
+                    "alternate",
+                    Some("k"),
+                    Some("m"),
+                    ready_at,
+                )
+                .unwrap()
+        else {
+            panic!("expired cooldown must yield business trial B");
+        };
         match late {
             "cancel" => store.cancel_provider_cooldown_probe(&a).unwrap(),
-            "success" => store
-                .complete_provider_cooldown_probe_success_with_permit(&a, due)
-                .unwrap(),
+            "success" => assert!(!store
+                .complete_provider_business_recovery_success_with_permit(&a, ready_at)
+                .unwrap()),
             "failure" => store
-                .complete_provider_cooldown_probe_failure_with_permit(&a, due)
+                .complete_provider_cooldown_probe_failure_with_permit(&a, ready_at)
                 .unwrap(),
             _ => unreachable!(),
         }
-        assert!(store
-            .acquire_provider_cooldown_probe_for_interface("p", "alternate", Some("k"), Some("m"))
-            .unwrap()
-            .is_none());
+        assert!(matches!(
+            store
+                .acquire_provider_business_recovery_trial_for_interface(
+                    "p",
+                    "alternate",
+                    Some("k"),
+                    Some("m"),
+                    ready_at
+                )
+                .unwrap(),
+            routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Contended
+        ));
         assert_eq!(
             store
                 .scheduling_projection_for_key_with_interface(
@@ -104,14 +149,14 @@ fn acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b()
                     "alternate",
                     1,
                     1,
-                    due
+                    ready_at
                 )
                 .unwrap()
                 .score_generation,
             newer.score_generation
         );
         store
-            .complete_provider_cooldown_probe_failure_with_permit(&b, due)
+            .complete_provider_cooldown_probe_failure_with_permit(&b, ready_at)
             .unwrap();
         assert_eq!(
             store
@@ -122,45 +167,39 @@ fn acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b()
                     Some("m")
                 )
                 .unwrap(),
-            Some(due),
-            "diagnostics cannot move business recovery cadence"
+            Some(ready_at + 10_000),
+            "failed business trial must advance recovery cadence"
         );
-        let c = store
-            .acquire_provider_cooldown_probe_if_due_for_interface(
-                "p",
-                "alternate",
-                Some("k"),
-                Some("m"),
-                due + 10_000,
-            )
-            .unwrap()
-            .unwrap();
+        let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(c) =
+            store
+                .acquire_provider_business_recovery_trial_for_interface(
+                    "p",
+                    "alternate",
+                    Some("k"),
+                    Some("m"),
+                    ready_at + 10_000,
+                )
+                .unwrap()
+        else {
+            panic!("due retry must yield business trial C");
+        };
         // A failed probe does not advance health generation: B cannot release C either.
         assert_eq!(b.expected_generation(), c.expected_generation());
         store.cancel_provider_cooldown_probe(&b).unwrap();
+        assert!(matches!(
+            store
+                .acquire_provider_business_recovery_trial_for_interface(
+                    "p",
+                    "alternate",
+                    Some("k"),
+                    Some("m"),
+                    ready_at + 10_000
+                )
+                .unwrap(),
+            routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Contended
+        ));
         assert!(store
-            .acquire_provider_cooldown_probe_for_interface("p", "alternate", Some("k"), Some("m"))
-            .unwrap()
-            .is_none());
-        assert!(!store
-            .complete_provider_cooldown_probe_success_if_current_with_permit(&c, 3_600_109)
-            .unwrap());
-        let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(
-            trial,
-        ) = store
-            .acquire_provider_business_recovery_trial_for_interface(
-                "p",
-                "alternate",
-                Some("k"),
-                Some("m"),
-                3_600_109,
-            )
-            .unwrap()
-        else {
-            panic!("diagnostic success must not consume the recovery episode");
-        };
-        assert!(store
-            .complete_provider_business_recovery_success_with_permit(&trial, 3_600_109)
+            .complete_provider_business_recovery_success_with_permit(&c, ready_at + 10_000)
             .unwrap());
         assert!(
             store
@@ -169,7 +208,7 @@ fn acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b()
                     "alternate",
                     1,
                     1,
-                    3_600_109
+                    ready_at + 10_000
                 )
                 .unwrap()
                 .available
@@ -315,13 +354,18 @@ fn a_late_429_preserves_committed_cooldown_until_current_probe() {
     assert!(store
         .complete_provider_business_recovery_success_with_permit(&trial, at)
         .unwrap());
-    assert!(
+    assert!(matches!(
         store
-            .acquire_provider_cooldown_probe("p", Some("a"), Some("m"))
-            .unwrap()
-            .is_none(),
-        "resurrected identity clears pending cooldown probe"
-    );
+            .acquire_provider_business_recovery_trial_for_interface(
+                "p",
+                "default",
+                Some("a"),
+                Some("m"),
+                at,
+            )
+            .unwrap(),
+        routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::NotRequired
+    ));
     assert!(
         store
             .scheduling_projection("p", "a", "m", 1, 1, at)
@@ -333,28 +377,33 @@ fn a_late_429_preserves_committed_cooldown_until_current_probe() {
 #[test]
 fn failed_cooldown_probe_does_not_mutate_transport_health_history() {
     let store = V3ProviderHealthStore::default();
-    store
-        .record_provider_cooldown_failure(
-            "provider-a",
-            Some("key-a"),
-            Some("gpt-5.5"),
-            "transport failure",
-            100,
-            900_000,
-        )
-        .expect("record provider failure");
+    let action = real_http_failure_action(500, "provider_http_500");
+    for now_ms in 100..110 {
+        store
+            .record_provider_failure_action("provider-a", "key-a", "gpt-5.5", &action, now_ms)
+            .expect("record provider failure");
+    }
     let before = store
-        .scheduling_projection("provider-a", "key-a", "gpt-5.5", 1, 1, 100)
+        .scheduling_projection("provider-a", "key-a", "gpt-5.5", 1, 1, 110)
         .expect("health projection before probe");
-    let permit = store
-        .acquire_provider_cooldown_probe("provider-a", Some("key-a"), Some("gpt-5.5"))
-        .expect("acquire probe")
-        .expect("probe permit");
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "provider-a",
+                "default",
+                Some("key-a"),
+                Some("gpt-5.5"),
+                3_600_109,
+            )
+            .expect("acquire trial")
+    else {
+        panic!("expected business recovery trial");
+    };
     store
-        .complete_provider_cooldown_probe_failure_with_permit(&permit, 200)
+        .complete_provider_cooldown_probe_failure_with_permit(&permit, 3_600_200)
         .expect("complete probe failure");
     let after = store
-        .scheduling_projection("provider-a", "key-a", "gpt-5.5", 1, 1, 200)
+        .scheduling_projection("provider-a", "key-a", "gpt-5.5", 1, 1, 3_600_200)
         .expect("health projection after probe");
     assert_eq!(after.score_milli, before.score_milli);
     assert_eq!(after.score_generation, before.score_generation);

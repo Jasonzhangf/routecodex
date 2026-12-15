@@ -2398,21 +2398,6 @@ async fn responses_relay_shared_health_keeps_subthreshold_provider_routable() {
     assert_eq!(first_event.health_state, "provider_failure_observed");
     assert!(first_event.cooldown_until_ms.is_none());
 
-    let observation = provider_health
-        .store()
-        .acquire_provider_precool_probe_for_interface(
-            "limited",
-            "default",
-            Some("key1"),
-            Some("gpt-5.5"),
-        )
-        .unwrap()
-        .expect("a routable identity can have a background reachability probe");
-    provider_health
-        .store()
-        .complete_provider_precool_observation_with_permit(&observation)
-        .unwrap();
-
     for turn in 1..=3 {
         let output = execute_v3_responses_relay_runtime_with_health_and_retry_policy(
             &manifest,
@@ -2972,15 +2957,12 @@ fn provider_key_failure_uses_aggressive_probe_ladder_and_recovers() {
     )
     .expect("test provider failure session scope");
 
-    store
-        .record_provider_stream_failure_in_provider_scope(
-            "limited",
-            Some("key1"),
-            Some("gpt-5.5"),
-            "controlled failure",
-            1_000,
-        )
-        .unwrap();
+    let action = routecodex_v3_error::V3ProviderFailureAction::recoverable("controlled failure");
+    for _ in 0..10 {
+        store
+            .record_provider_failure_action("limited", "key1", "gpt-5.5", &action, 1_000)
+            .unwrap();
+    }
     assert!(
         !store
             .availability_for_session(
@@ -3007,45 +2989,73 @@ fn provider_key_failure_uses_aggressive_probe_ladder_and_recovers() {
         .provider_cooldown_probe_keys_due(6_000)
         .unwrap()
         .contains(&exact_key));
-    let permit = store
-        .acquire_provider_cooldown_probe("limited", Some("key1"), Some("gpt-5.5"))
-        .unwrap()
-        .unwrap();
+    let expired_at = 1_000 + routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS;
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "limited",
+                "default",
+                Some("key1"),
+                Some("gpt-5.5"),
+                expired_at,
+            )
+            .unwrap()
+    else {
+        panic!("expected business recovery trial at expiry");
+    };
     store
-        .complete_provider_cooldown_probe_failure_with_permit(&permit, 6_000)
+        .complete_provider_cooldown_probe_failure_with_permit(&permit, expired_at)
         .unwrap();
     assert!(store
-        .provider_cooldown_probe_keys_due(15_999)
+        .provider_cooldown_probe_keys_due(expired_at + 9_999)
         .unwrap()
         .is_empty());
     assert!(store
-        .provider_cooldown_probe_keys_due(16_000)
+        .provider_cooldown_probe_keys_due(expired_at + 10_000)
         .unwrap()
         .contains(&exact_key));
 
-    let permit = store
-        .acquire_provider_cooldown_probe("limited", Some("key1"), Some("gpt-5.5"))
-        .unwrap()
-        .unwrap();
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "limited",
+                "default",
+                Some("key1"),
+                Some("gpt-5.5"),
+                expired_at + 10_000,
+            )
+            .unwrap()
+    else {
+        panic!("expected business recovery trial at 10s step");
+    };
     store
-        .complete_provider_cooldown_probe_failure_with_permit(&permit, 16_000)
+        .complete_provider_cooldown_probe_failure_with_permit(&permit, expired_at + 10_000)
         .unwrap();
     assert!(store
-        .provider_cooldown_probe_keys_due(45_999)
+        .provider_cooldown_probe_keys_due(expired_at + 39_999)
         .unwrap()
         .is_empty());
     assert!(store
-        .provider_cooldown_probe_keys_due(46_000)
+        .provider_cooldown_probe_keys_due(expired_at + 40_000)
         .unwrap()
         .contains(&exact_key));
 
-    let permit = store
-        .acquire_provider_cooldown_probe("limited", Some("key1"), Some("gpt-5.5"))
-        .unwrap()
-        .unwrap();
-    store
-        .complete_provider_cooldown_probe_success_with_permit(&permit, 46_000)
-        .unwrap();
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "limited",
+                "default",
+                Some("key1"),
+                Some("gpt-5.5"),
+                expired_at + 40_000,
+            )
+            .unwrap()
+    else {
+        panic!("expected business recovery trial at 30s step");
+    };
+    assert!(store
+        .complete_provider_business_recovery_success_with_permit(&permit, expired_at + 40_000)
+        .unwrap());
     assert!(
         store
             .availability_for_session(
@@ -3053,22 +3063,27 @@ fn provider_key_failure_uses_aggressive_probe_ladder_and_recovers() {
                 "limited",
                 Some("key1"),
                 Some("gpt-5.5"),
-                46_001,
+                expired_at + 40_001,
             )
             .available
     );
 
-    store
-        .record_provider_stream_failure_in_provider_scope(
-            "limited",
-            Some("key1"),
-            Some("gpt-5.5"),
-            "fast recovery failed again",
-            50_000,
-        )
-        .unwrap();
+    let re_fail_at = expired_at + 50_000;
+    for _ in 0..10 {
+        store
+            .record_provider_failure_action(
+                "limited",
+                "key1",
+                "gpt-5.5",
+                &routecodex_v3_error::V3ProviderFailureAction::recoverable(
+                    "fast recovery failed again",
+                ),
+                re_fail_at,
+            )
+            .unwrap();
+    }
     assert!(store
-        .provider_cooldown_probe_keys_due(55_000)
+        .provider_cooldown_probe_keys_due(re_fail_at + 5_000)
         .unwrap()
         .contains(&exact_key));
 }

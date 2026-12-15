@@ -325,32 +325,6 @@ pub(super) fn provider_failure_session_key_for_interface(
     }
 }
 
-pub(super) fn upsert_provider_cooldown_probe(
-    state: &mut V3ProviderHealthState,
-    provider_id: &str,
-    interface_id: &str,
-    auth_alias: Option<&str>,
-    model_id: Option<&str>,
-    now_ms: u64,
-    blocked_until_ms: u64,
-) {
-    upsert_provider_cooldown_probe_with_interval(
-        state,
-        provider_id,
-        interface_id,
-        auth_alias,
-        model_id,
-        now_ms,
-        blocked_until_ms,
-        V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS,
-        false,
-        state
-            .failure_policies
-            .get(provider_id)
-            .is_some_and(|policy| policy.advisory_probe),
-    );
-}
-
 pub(super) fn record_adaptive_success(
     state: &mut V3ProviderHealthState,
     key: &V3ProviderCooldownProbeKey,
@@ -375,7 +349,6 @@ pub(super) enum SuccessSource {
     PartialIdentity,
     OrdinaryBusiness,
     BusinessTrial,
-    CooldownProbe,
 }
 
 pub(super) fn settle_success_counts(
@@ -397,14 +370,12 @@ pub(super) fn settle_success_counts(
     }
     use StreakReset::*;
     use SuccessStreak::*;
-    // A diagnostic probe does not establish a matching business success.
     // @table:decisions object=ProviderSuccessCounts module=provider-health
     #[rustfmt::skip]
     const RULES: &[(SuccessSource, (StreakReset, SuccessStreak))] = &[
         (PartialIdentity,  (GeneralFailures, Preserve)),
         (OrdinaryBusiness, (AllFailures, Increment)),
         (BusinessTrial,    (AllFailures, Restart)),
-        (CooldownProbe,    (GeneralFailures, Restart)),
     ];
     let (reset, success) = decide(RULES, Mode::Unique, |row| row.0 == source, |row| Ok(row.1))
         .expect("each provider success source requires one counter plan")[0];
@@ -441,12 +412,8 @@ pub(super) fn allows_episode_settlement(
     // @table:decisions object=ProviderEpisodeSettlement module=provider-health
     const RULES: &[(Option<V3ProviderProbePurpose>, bool, bool)] = &[
         (None, true, false),
-        (Some(CooldownRecovery), true, false),
-        (Some(PrecoolObservation), true, false),
         (Some(BusinessRecovery), true, true),
         (None, false, true),
-        (Some(CooldownRecovery), false, true),
-        (Some(PrecoolObservation), false, false),
         (Some(BusinessRecovery), false, true),
     ];
     table_fsm::decide_one(
@@ -540,8 +507,6 @@ pub(super) fn upsert_provider_cooldown_probe_with_interval(
     let blocked_until_ms = existing_blocked_until_ms
         .map(|existing| existing.max(blocked_until_ms))
         .unwrap_or(blocked_until_ms);
-    let rescue_probe_attempted =
-        existing.is_some_and(|probe_state| probe_state.rescue_probe_attempted);
     state.provider_cooldown_probes.insert(
         provider_cooldown_probe_key_for_interface(provider_id, interface_id, auth_alias, model_id),
         V3ProviderCooldownProbeState {
@@ -562,7 +527,6 @@ pub(super) fn upsert_provider_cooldown_probe_with_interval(
             cooldown_started_at_ms: now_ms,
             active_probe,
             probe_model_id: model_id.map(str::to_string),
-            rescue_probe_attempted,
             advisory_probe,
             manual_hold: false,
         },

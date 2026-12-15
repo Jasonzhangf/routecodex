@@ -5,17 +5,20 @@ fn cancelled_business_recovery_trial_releases_exact_generation() {
     let manifest = target_resolution_manifest("unpolled_trial_guard");
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
     let now_ms = v3_relay_provider_policy_now_epoch_ms().unwrap();
-    health
-        .store
-        .record_provider_cooldown_failure(
-            "primary",
-            Some("key1"),
-            Some("gpt-test"),
-            "test cooldown",
-            now_ms.saturating_sub(routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS),
-            routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS,
-        )
-        .unwrap();
+    let seed_action = routecodex_v3_error::V3ProviderFailureAction::recoverable("test cooldown");
+    let seed_now_ms = now_ms.saturating_sub(routecodex_v3_error::V3_PROVIDER_HEALTH_COOLDOWN_MS);
+    for _ in 0..10 {
+        health
+            .store
+            .record_provider_failure_action(
+                "primary",
+                "key1",
+                "gpt-test",
+                &seed_action,
+                seed_now_ms,
+            )
+            .unwrap();
+    }
     let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     assert!(control
         .acquire_business_recovery_trial(

@@ -53,14 +53,9 @@ pub struct V3ProviderHealthProbePermit {
 /// itself authorizes a cooldown or score change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3ProviderProbePurpose {
-    /// Recovery probe for an identity already visible in the cooldown pool.
-    CooldownRecovery,
     /// Exclusive ownership of an expired cooldown by one genuine business
     /// request. Only that request's governed success may clear the episode.
     BusinessRecovery,
-    /// Observation probe for a healthy/held identity before any cooling
-    /// decision. It shares the same physical slot but holds no cooldown entry.
-    PrecoolObservation,
 }
 
 /// Result of trying to attach a real business attempt to an expired cooldown.
@@ -69,18 +64,6 @@ pub enum V3ProviderBusinessRecoveryAcquisition {
     NotRequired,
     Acquired(V3ProviderHealthProbePermit),
     Contended,
-}
-
-/// Typed result of closing one owned pre-cool observation probe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3ProviderPrecoolObservationOutcome {
-    /// The permit was still the authoritative owner for its health
-    /// generation. The observation is closed without fabricating a business
-    /// receipt, score change or cooldown.
-    Completed,
-    /// The permit no longer owned the slot or its health generation had moved.
-    /// Nothing was recorded.
-    Superseded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,25 +85,6 @@ impl V3ProbeAcquisitionId {
 }
 
 impl V3ProviderHealthProbePermit {
-    pub(crate) fn new(
-        provider_id: String,
-        interface_id: String,
-        auth_alias: Option<String>,
-        model_id: Option<String>,
-        expected_generation: u64,
-        acquisition_id: V3ProbeAcquisitionId,
-    ) -> Self {
-        Self::new_with_purpose(
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            expected_generation,
-            acquisition_id,
-            V3ProviderProbePurpose::CooldownRecovery,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_with_purpose(
         provider_id: String,

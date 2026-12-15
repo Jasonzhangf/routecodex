@@ -100,6 +100,8 @@ pub struct V3InternalHealthPolicy {
     pub success_recovery_delta_milli: i32,
     pub score_clamp_milli: [u32; 2],
     pub rate_limit_short_cooldown_ms: u64,
+    pub rate_limit_burst_threshold: u32,
+    pub rate_limit_window_ms: u64,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -440,6 +442,8 @@ fn validate_internal_config(config: &InternalConfig) {
     assert!(health.recoverable_streak_threshold > 0);
     assert!(health.auth_quota_cooldown_ms > 0);
     assert!(health.rate_limit_short_cooldown_ms > 0);
+    assert!(health.rate_limit_burst_threshold > 0);
+    assert!(health.rate_limit_window_ms > 0);
     assert!(health.rate_limit_short_cooldown_ms < health.recoverable_cooldown_ms);
     assert!(health.auth_quota_score_delta_milli < 0);
     assert!(health.recoverable_score_delta_milli < 0);
@@ -688,10 +692,20 @@ mod tests {
         invalid_rate_limit_delta
             .health_policy
             .rate_limit_429_score_delta_milli = -10;
+        let mut invalid_burst_threshold: InternalConfig =
+            toml::from_str(INTERNAL_CONFIG_TOML).expect("embedded internal.toml must parse");
+        invalid_burst_threshold
+            .health_policy
+            .rate_limit_burst_threshold = 0;
+        let mut invalid_rate_limit_window: InternalConfig =
+            toml::from_str(INTERNAL_CONFIG_TOML).expect("embedded internal.toml must parse");
+        invalid_rate_limit_window.health_policy.rate_limit_window_ms = 0;
         for invalid in [
             invalid_auth_delta,
             invalid_recoverable_delta,
             invalid_rate_limit_delta,
+            invalid_burst_threshold,
+            invalid_rate_limit_window,
         ] {
             assert!(
                 std::panic::catch_unwind(|| validate_internal_config(&invalid)).is_err(),

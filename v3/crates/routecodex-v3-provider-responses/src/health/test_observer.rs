@@ -34,10 +34,6 @@ struct V3ProviderHealthDecisionSnapshot {
         crate::provider_cooldown_probe::V3ProviderCooldownProbeKey,
         crate::provider_cooldown_probe::V3ProviderCooldownProbeState,
     >,
-    precool_observation_probes: std::collections::BTreeMap<
-        crate::provider_cooldown_probe::V3ProviderCooldownProbeKey,
-        crate::key_health::V3ProbeAcquisitionId,
-    >,
     adaptive_history: std::collections::BTreeMap<
         crate::provider_cooldown_probe::V3ProviderCooldownProbeKey,
         super::V3ProviderAdaptiveHistory,
@@ -67,7 +63,6 @@ fn snapshot(store: &V3ProviderHealthStore) -> V3ProviderHealthStoreSnapshot {
             cooldowns,
             auth_key_cooldowns,
             provider_cooldown_probes,
-            precool_observation_probes,
             adaptive_history,
         } = &*state;
         (
@@ -79,7 +74,6 @@ fn snapshot(store: &V3ProviderHealthStore) -> V3ProviderHealthStoreSnapshot {
                 cooldowns: cooldowns.clone(),
                 auth_key_cooldowns: auth_key_cooldowns.clone(),
                 provider_cooldown_probes: provider_cooldown_probes.clone(),
-                precool_observation_probes: precool_observation_probes.clone(),
                 adaptive_history: adaptive_history.clone(),
             },
             persistence.is_some(),
@@ -113,8 +107,6 @@ fn differing_component(
         Some("auth_key_cooldowns")
     } else if left.provider_cooldown_probes != right.provider_cooldown_probes {
         Some("provider_cooldown_probes")
-    } else if left.precool_observation_probes != right.precool_observation_probes {
-        Some("precool_observation_probes")
     } else if left.adaptive_history != right.adaptive_history {
         Some("adaptive_history")
     } else if before.availability_generation != after.availability_generation {
