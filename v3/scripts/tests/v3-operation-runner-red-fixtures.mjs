@@ -52,6 +52,15 @@ const mutations = [
     expect: /production decisions must execute the compiled Err02–Err05 slice/u,
   },
   {
+    name: 'error-decisions-reintroduce-mutex-side-channel-slot',
+    mutate(tmp) {
+      const file = path.join(tmp, 'v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs');
+      const source = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, `${source}\n// regression fixture: Arc<Mutex<Option<u8>>>\n`);
+    },
+    expect: /error decisions must not use Arc<Mutex<Option<\.\.\.>>> side-channel slots between chips/u,
+  },
+  {
     name: 'err01-direct-constructor-bypass',
     mutate(tmp) {
       fs.writeFileSync(

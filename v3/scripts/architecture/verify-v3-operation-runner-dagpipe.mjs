@@ -32,6 +32,16 @@ const errorDecisionSource = fs.readFileSync(path.join(root, errorDecisionRel), '
 if (!/\brun_precompiled_error_02_to_05\s*\(/u.test(errorDecisionSource)) {
   failures.push(`${errorDecisionRel}: production decisions must execute the compiled Err02–Err05 slice`);
 }
+if (/\bdefine_graph_callback_operator!\s*\(/u.test(errorDecisionSource)) {
+  failures.push(`${errorDecisionRel}: error decisions must use native typed bind_chips chains without callback-operator wrappers`);
+}
+if (/\bArc\s*<\s*Mutex\s*<\s*Option\b/u.test(errorDecisionSource)) {
+  failures.push(`${errorDecisionRel}: error decisions must not use Arc<Mutex<Option<...>>> side-channel slots between chips`);
+}
+const retiredErrorFsmRel = 'v3/crates/routecodex-v3-runtime/src/operation_runner/error_pipeline_fsm.rs';
+if (fs.existsSync(path.join(root, retiredErrorFsmRel))) {
+  failures.push(`${retiredErrorFsmRel}: out-of-graph duplicate error step-sequence FSM must stay physically deleted`);
+}
 
 // Err01 single-entry gate: production Runtime and Server code must raise Error01 sources
 // through the Err01 operator slice (`run_v3_err01_source_raised_operator`, or

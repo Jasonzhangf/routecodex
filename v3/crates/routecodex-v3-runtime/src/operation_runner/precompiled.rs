@@ -172,7 +172,6 @@ struct PreparedOperationRunner {
     response_projection: CompiledGraph,
     normalized_response_projection: CompiledGraph,
     error: CompiledGraph,
-    error_decision: CompiledGraph,
     slots: BTreeMap<(String, String), Arc<ScopedOperatorSlot>>,
     nodes: HashMap<(V3OperationGraph, String), PreparedNode>,
 }
@@ -336,17 +335,6 @@ impl PreparedOperationRunner {
             &BTreeSet::new(),
         )?;
         let error = pipeline_runtime::compile(error_graph.clone(), &registry, &BTreeSet::new())?;
-        let error_decision = pipeline_runtime::compile(
-            prepare_graph_range(
-                &error_graph,
-                error.node_ids(),
-                "error_err02_classified",
-                Some("error_err05_execution_decision"),
-                &format!("{}.error_err02_to_error_err05", error_graph.id),
-            )?,
-            &registry,
-            &BTreeSet::new(),
-        )?;
 
         Ok(Self {
             request,
@@ -358,7 +346,6 @@ impl PreparedOperationRunner {
             response_projection,
             normalized_response_projection,
             error,
-            error_decision,
             slots,
             nodes,
         })
@@ -684,20 +671,247 @@ pub fn run_precompiled_request_graph(
     precompiled_runner()?.run_whole_graph(V3OperationGraph::Request, input, operators)
 }
 
+pub(super) struct V3PrecompiledErrorDecisionContext {
+    pub source_projection: Value,
+    pub scope: routecodex_v3_error::V3ErrorActionScope,
+    pub route_pool_remaining_after_exclusion: usize,
+    pub default_pool_available: bool,
+    pub classify: fn(
+        routecodex_v3_error::V3Error01SourceRaised,
+    ) -> Result<routecodex_v3_error::V3Error02Classified, String>,
+    pub local_action: fn(
+        routecodex_v3_error::V3Error02Classified,
+        routecodex_v3_error::V3ErrorActionScope,
+        usize,
+    ) -> routecodex_v3_error::V3Error03TargetLocalAction,
+    pub exhaustion: fn(
+        routecodex_v3_error::V3Error03TargetLocalAction,
+        usize,
+        bool,
+    ) -> routecodex_v3_error::V3Error04TargetExhaustionDecision,
+    pub decide: fn(
+        routecodex_v3_error::V3Error04TargetExhaustionDecision,
+    ) -> routecodex_v3_error::V3Error05ExecutionDecision,
+}
+
+pub(super) enum V3PrecompiledErrorDecisionState {
+    Source(routecodex_v3_error::V3Error01SourceRaised),
+    Classified(routecodex_v3_error::V3Error02Classified),
+    LocalAction(routecodex_v3_error::V3Error03TargetLocalAction),
+    Exhaustion(routecodex_v3_error::V3Error04TargetExhaustionDecision),
+}
+
+type V3PrecompiledErrorDecisionChain = pipeline_runtime::ontology::CompiledChain<
+    V3PrecompiledErrorDecisionContext,
+    V3PrecompiledErrorDecisionState,
+    (Value, routecodex_v3_error::V3Error05ExecutionDecision),
+    4,
+>;
+
+fn chip_precompiled_err02_classify(
+    ctx: &V3PrecompiledErrorDecisionContext,
+    state: V3PrecompiledErrorDecisionState,
+) -> Result<
+    std::ops::ControlFlow<
+        (Value, routecodex_v3_error::V3Error05ExecutionDecision),
+        V3PrecompiledErrorDecisionState,
+    >,
+    String,
+> {
+    let V3PrecompiledErrorDecisionState::Source(source) = state else {
+        return Err("ERROR_DECISION_CHIP_INVALID_STEP_ORDER".into());
+    };
+    let prepared = precompiled_runner()
+        .map_err(|error| error.to_string())?
+        .nodes
+        .get(&(V3OperationGraph::Error, "error_err02_classified".to_owned()))
+        .ok_or_else(|| "unknown error node error_err02_classified".to_owned())?;
+    if !value_type_accepts(&prepared.input_type, &ctx.source_projection) {
+        return Err(format!(
+            "graph input ARC `{}` violates schema",
+            prepared.input_arc
+        ));
+    }
+    let classified = (ctx.classify)(source)?;
+    #[cfg(feature = "test-hooks")]
+    record_error_completion("error_err02_classified");
+    Ok(std::ops::ControlFlow::Continue(
+        V3PrecompiledErrorDecisionState::Classified(classified),
+    ))
+}
+
+fn chip_precompiled_err03_local_action(
+    ctx: &V3PrecompiledErrorDecisionContext,
+    state: V3PrecompiledErrorDecisionState,
+) -> Result<
+    std::ops::ControlFlow<
+        (Value, routecodex_v3_error::V3Error05ExecutionDecision),
+        V3PrecompiledErrorDecisionState,
+    >,
+    String,
+> {
+    let V3PrecompiledErrorDecisionState::Classified(classified) = state else {
+        return Err("ERROR_DECISION_CHIP_INVALID_STEP_ORDER".into());
+    };
+    let local = (ctx.local_action)(
+        classified,
+        ctx.scope.clone(),
+        ctx.route_pool_remaining_after_exclusion,
+    );
+    #[cfg(feature = "test-hooks")]
+    record_error_completion("error_err03_target_local_action");
+    Ok(std::ops::ControlFlow::Continue(
+        V3PrecompiledErrorDecisionState::LocalAction(local),
+    ))
+}
+
+fn chip_precompiled_err04_exhaustion(
+    ctx: &V3PrecompiledErrorDecisionContext,
+    state: V3PrecompiledErrorDecisionState,
+) -> Result<
+    std::ops::ControlFlow<
+        (Value, routecodex_v3_error::V3Error05ExecutionDecision),
+        V3PrecompiledErrorDecisionState,
+    >,
+    String,
+> {
+    let V3PrecompiledErrorDecisionState::LocalAction(local) = state else {
+        return Err("ERROR_DECISION_CHIP_INVALID_STEP_ORDER".into());
+    };
+    let exhaustion = (ctx.exhaustion)(
+        local,
+        ctx.route_pool_remaining_after_exclusion,
+        ctx.default_pool_available,
+    );
+    #[cfg(feature = "test-hooks")]
+    record_error_completion("error_err04_target_exhaustion");
+    Ok(std::ops::ControlFlow::Continue(
+        V3PrecompiledErrorDecisionState::Exhaustion(exhaustion),
+    ))
+}
+
+fn chip_precompiled_err05_decision(
+    ctx: &V3PrecompiledErrorDecisionContext,
+    state: V3PrecompiledErrorDecisionState,
+) -> Result<
+    std::ops::ControlFlow<
+        (Value, routecodex_v3_error::V3Error05ExecutionDecision),
+        V3PrecompiledErrorDecisionState,
+    >,
+    String,
+> {
+    let V3PrecompiledErrorDecisionState::Exhaustion(exhaustion) = state else {
+        return Err("ERROR_DECISION_CHIP_INVALID_STEP_ORDER".into());
+    };
+    let decision = (ctx.decide)(exhaustion);
+    let projection = serde_json::to_value(&decision).map_err(|error| error.to_string())?;
+    let prepared = precompiled_runner()
+        .map_err(|error| error.to_string())?
+        .nodes
+        .get(&(
+            V3OperationGraph::Error,
+            "error_err05_execution_decision".to_owned(),
+        ))
+        .ok_or_else(|| "unknown error node error_err05_execution_decision".to_owned())?;
+    if !value_type_accepts(&prepared.output_type, &projection) {
+        return Err(format!(
+            "operator `{}` output violates ARC `{}` schema",
+            prepared.name, prepared.output_arc
+        ));
+    }
+    #[cfg(feature = "test-hooks")]
+    record_error_completion("error_err05_execution_decision");
+    Ok(std::ops::ControlFlow::Break((projection, decision)))
+}
+
+pub(super) fn precompiled_error_02_to_05_chain(
+) -> Result<&'static V3PrecompiledErrorDecisionChain, OperationRunnerError> {
+    use pipeline_runtime::ontology::{bind_chips, Chip, Effect};
+    static CHAIN: OnceLock<Result<V3PrecompiledErrorDecisionChain, OperationRunnerError>> =
+        OnceLock::new();
+    CHAIN
+        .get_or_init(|| {
+            bind_chips(
+                "v3.operation_runner.error.error_err02_to_error_err05",
+                ERROR_SOURCE_ARC,
+                ERROR_DECISION_ARC,
+                [
+                    Chip::new(
+                        "error_err02_classified",
+                        "error-source",
+                        "error-classified",
+                        Effect::Pure,
+                        chip_precompiled_err02_classify,
+                    ),
+                    Chip::new(
+                        "error_err03_target_local_action",
+                        "error-classified",
+                        "error-target-local-action",
+                        Effect::Pure,
+                        chip_precompiled_err03_local_action,
+                    ),
+                    Chip::new(
+                        "error_err04_target_exhaustion",
+                        "error-target-local-action",
+                        "error-target-exhaustion",
+                        Effect::Read,
+                        chip_precompiled_err04_exhaustion,
+                    ),
+                    Chip::new(
+                        "error_err05_execution_decision",
+                        "error-target-exhaustion",
+                        "error-execution-decision",
+                        Effect::Pure,
+                        chip_precompiled_err05_decision,
+                    ),
+                ],
+            )
+            .map_err(OperationRunnerError::from)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 pub(super) fn run_precompiled_error_02_to_05(
-    source: Value,
-    operators: Vec<Box<dyn Operator>>,
-) -> Result<Value, OperationRunnerError> {
-    let runner = precompiled_runner()?;
-    runner.run_graph(
-        V3OperationGraph::Error,
-        &runner.error_decision,
-        (ERROR_SOURCE_ARC, ERROR_DECISION_ARC),
-        source,
-        operators,
-        None,
-        None,
-    )
+    ctx: &V3PrecompiledErrorDecisionContext,
+    source: routecodex_v3_error::V3Error01SourceRaised,
+) -> Result<(Value, routecodex_v3_error::V3Error05ExecutionDecision), OperationRunnerError> {
+    precompiled_runner()?;
+    precompiled_error_02_to_05_chain()?
+        .run(ctx, V3PrecompiledErrorDecisionState::Source(source))
+        .map_err(OperationRunnerError::new)
+}
+
+pub(super) fn run_direct_typed_error_stage<T>(
+    node_id: &'static str,
+    input: Value,
+    operation: impl FnOnce(Value) -> Result<(Value, T), OperationRunnerError>,
+) -> Result<(Value, T), OperationRunnerError> {
+    let prepared = precompiled_runner()?
+        .nodes
+        .get(&(V3OperationGraph::Error, node_id.to_owned()))
+        .ok_or_else(|| OperationRunnerError::new(format!("unknown error node {node_id}")))?;
+    if !prepared.selector_free {
+        return Err(OperationRunnerError::new(format!(
+            "operation node `{node_id}` must declare an empty selector and whole-value iteration"
+        )));
+    }
+    if !value_type_accepts(&prepared.input_type, &input) {
+        return Err(OperationRunnerError::new(format!(
+            "graph input ARC `{}` violates schema",
+            prepared.input_arc
+        )));
+    }
+    let (output, typed) = operation(input)?;
+    if !value_type_accepts(&prepared.output_type, &output) {
+        return Err(OperationRunnerError::new(format!(
+            "operator `{}` output violates ARC `{}` schema",
+            prepared.name, prepared.output_arc
+        )));
+    }
+    #[cfg(feature = "test-hooks")]
+    record_error_completion(node_id);
+    Ok((output, typed))
 }
 
 #[cfg(feature = "test-hooks")]
@@ -705,7 +919,7 @@ static ERROR_COMPLETIONS: [std::sync::atomic::AtomicU64; 6] =
     [const { std::sync::atomic::AtomicU64::new(0) }; 6];
 
 #[cfg(feature = "test-hooks")]
-fn record_error_completion(node_id: &str) {
+pub(super) fn record_error_completion(node_id: &str) {
     if let Some(index) = [
         "error_err01_source_raised",
         "error_err02_classified",

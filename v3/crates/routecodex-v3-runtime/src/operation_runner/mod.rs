@@ -11,13 +11,6 @@ use std::sync::OnceLock;
 mod error_decision;
 pub use routecodex_v3_config::table_fsm;
 pub use table_fsm::{TableFsmDriver, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
-mod error_pipeline_fsm;
-pub use error_pipeline_fsm::{
-    apply_error_pipeline_transition, enabled_error_pipeline_operations,
-    evaluate_error_pipeline_transition, V3ErrorPipelineDriver, V3ErrorPipelineEnabledOp,
-    V3ErrorPipelineOp, V3ErrorPipelineOpContext, V3ErrorPipelineSlice, V3ErrorPipelineState,
-    V3ErrorPipelineTransitionPlan,
-};
 pub(crate) mod field_walker;
 mod lifecycle;
 pub use lifecycle::{
@@ -68,10 +61,15 @@ mod response_pipeline_fsm;
 pub(crate) use error_decision::{
     run_v3_error_02_to_05_decision_operators, run_v3_error_06_terminal_projection_operator,
 };
+pub use error_decision::{
+    run_v3_error_settle_chip_chain, run_v3_error_settle_from_raw_input, v3_dagpipe_inspect_report,
+    V3ErrorSettleContext, V3ErrorSettleOutcome,
+};
 use operators::CaptureClientJsonOperator;
+pub use operators::V3Err01SourceInput;
 pub(crate) use operators::{
     execute_v3_operation_runner_error_err06_client_projected, run_v3_err01_source_raised_operator,
-    run_v3_err02_classified_operator, V3Err01SourceInput,
+    run_v3_err02_classified_operator,
 };
 pub use response_pipeline_fsm::{
     apply_response_pipeline_transition, enabled_response_pipeline_operations,

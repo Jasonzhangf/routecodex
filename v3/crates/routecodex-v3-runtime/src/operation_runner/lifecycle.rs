@@ -174,7 +174,10 @@ impl V3MetadataCenterControl {
         &mut self,
         attempt_id: impl Into<String>,
     ) -> Result<(), OperationRunnerError> {
-        if self.attempt_id.is_some() {
+        let post_active_attempts = usize::from(self.attempt_id.is_some()) + 1;
+        if routecodex_v3_config::ontology::check_request_active_attempt_count(post_active_attempts)
+            .is_err()
+        {
             return Err(OperationRunnerError::new(
                 "an attempt is already active for this request invocation",
             ));

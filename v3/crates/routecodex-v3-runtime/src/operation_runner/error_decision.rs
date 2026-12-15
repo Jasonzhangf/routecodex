@@ -1,158 +1,57 @@
-use super::define_graph_callback_operator;
-use super::operators::execute_v3_operation_runner_error_err06_client_projected;
-use super::precompiled::{
-    run_precompiled_error_02_to_05, run_typed_precompiled_node, NodeCallback,
+use super::operators::{
+    execute_v3_operation_runner_error_err06_client_projected, run_v3_err01_source_raised_operator,
+    V3Err01SourceInput,
 };
-use super::{OperationRunnerError, V3OperationGraph};
-use pipeline_runtime::Operator;
+use super::precompiled::{
+    precompiled_error_02_to_05_chain, run_direct_typed_error_stage, run_precompiled_error_02_to_05,
+    V3PrecompiledErrorDecisionContext,
+};
+use super::{compiled_graph_node_ids, OperationRunnerError, V3OperationGraph};
+use pipeline_runtime::ontology::{bind_chips, Chip, CompiledChain, Effect};
 use routecodex_v3_error::{
     build_v3_error_03_target_local_action_from_v3_error_02,
     build_v3_error_04_target_exhaustion_decision_with_provider_availability,
     build_v3_error_05_execution_decision_from_v3_error_04,
-    try_build_v3_error_02_classified_from_v3_error_01, V3Error01SourceRaised,
-    V3Error05ExecutionDecision, V3Error06ClientProjected, V3ErrorActionScope,
+    build_v3_error_06_client_projected_from_v3_error_05,
+    try_build_v3_error_02_classified_from_v3_error_01, V3Error01SourceRaised, V3Error02Classified,
+    V3Error03TargetLocalAction, V3Error04TargetExhaustionDecision, V3Error05ExecutionDecision,
+    V3Error05TerminalDecision, V3Error06ClientProjected, V3ErrorActionScope, V3ErrorSourceKind,
 };
-use serde_json::Value;
-use std::sync::{Arc, Mutex};
-
-define_graph_callback_operator!(
-    RaiseSourceOperator,
-    "routecodex.v3.error.err01_source_raised"
-);
-define_graph_callback_operator!(
-    ClassifySourceOperator,
-    "routecodex.v3.error.err02_classified"
-);
-define_graph_callback_operator!(
-    TargetLocalActionOperator,
-    "routecodex.v3.error.err03_target_local_action"
-);
-define_graph_callback_operator!(
-    TargetExhaustionOperator,
-    "routecodex.v3.error.err04_target_exhaustion"
-);
-define_graph_callback_operator!(
-    ExecutionDecisionOperator,
-    "routecodex.v3.error.err05_execution_decision"
-);
-define_graph_callback_operator!(
-    TerminalOutcomeOperator,
-    "routecodex.v3.error.err06_client_projected"
-);
+use serde_json::{json, Value};
+use std::ops::ControlFlow::{self, Break, Continue};
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy)]
 pub(super) enum ErrorStage {
     Source,
     Classify,
-    LocalAction,
+    #[cfg(test)]
     Exhaustion,
+    #[cfg(test)]
     Decision,
     Terminal,
 }
 
 impl ErrorStage {
-    fn pipeline_op(self) -> super::V3ErrorPipelineOp {
+    const fn node_id(self) -> &'static str {
         match self {
-            Self::Source => super::V3ErrorPipelineOp::RaiseSource,
-            Self::Classify => super::V3ErrorPipelineOp::Classify,
-            Self::LocalAction => super::V3ErrorPipelineOp::ResolveLocalAction,
-            Self::Exhaustion => super::V3ErrorPipelineOp::EvaluateExhaustion,
-            Self::Decision => super::V3ErrorPipelineOp::EmitDecision,
-            Self::Terminal => super::V3ErrorPipelineOp::ProjectTerminal,
+            Self::Source => "error_err01_source_raised",
+            Self::Classify => "error_err02_classified",
+            #[cfg(test)]
+            Self::Exhaustion => "error_err04_target_exhaustion",
+            #[cfg(test)]
+            Self::Decision => "error_err05_execution_decision",
+            Self::Terminal => "error_err06_client_projected",
         }
     }
 
-    pub(super) fn run<T: Send + 'static>(
+    pub(super) fn run<T>(
         self,
         input: Value,
-        operation: impl FnOnce(Value) -> Result<(Value, T), OperationRunnerError> + Send + 'static,
+        operation: impl FnOnce(Value) -> Result<(Value, T), OperationRunnerError>,
     ) -> Result<(Value, T), OperationRunnerError> {
-        let mut driver =
-            super::V3ErrorPipelineDriver::new(super::V3ErrorPipelineSlice::SingleStage);
-        driver
-            .advance(self.pipeline_op())
-            .map_err(OperationRunnerError::new)?;
-        let result = run_typed_precompiled_node(
-            V3OperationGraph::Error,
-            input,
-            None,
-            None,
-            operation,
-            |callback| self.bind(callback),
-            OperationRunnerError::new,
-        );
-        if result.is_err() {
-            driver.mark_faulted();
-        }
-        result
+        run_direct_typed_error_stage(self.node_id(), input, operation)
     }
-
-    fn bind(self, callback: NodeCallback) -> (&'static str, Box<dyn Operator>) {
-        match self {
-            Self::Source => (
-                "error_err01_source_raised",
-                Box::new(RaiseSourceOperator::new(callback)),
-            ),
-            Self::Classify => (
-                "error_err02_classified",
-                Box::new(ClassifySourceOperator::new(callback)),
-            ),
-            Self::LocalAction => (
-                "error_err03_target_local_action",
-                Box::new(TargetLocalActionOperator::new(callback)),
-            ),
-            Self::Exhaustion => (
-                "error_err04_target_exhaustion",
-                Box::new(TargetExhaustionOperator::new(callback)),
-            ),
-            Self::Decision => (
-                "error_err05_execution_decision",
-                Box::new(ExecutionDecisionOperator::new(callback)),
-            ),
-            Self::Terminal => (
-                "error_err06_client_projected",
-                Box::new(TerminalOutcomeOperator::new(callback)),
-            ),
-        }
-    }
-}
-
-type ErrorStageOutput<T> = Arc<Mutex<Option<T>>>;
-
-fn bind_decision_stage<T: serde::Serialize + Send + 'static>(
-    stage: ErrorStage,
-    fsm: &Arc<Mutex<super::V3ErrorPipelineDriver>>,
-    failure: &ErrorStageOutput<OperationRunnerError>,
-    operation: impl FnOnce() -> Result<T, OperationRunnerError> + Send + 'static,
-) -> (Box<dyn Operator>, ErrorStageOutput<T>) {
-    let fsm = Arc::clone(fsm);
-    let failure = Arc::clone(failure);
-    let output = Arc::new(Mutex::new(None));
-    let slot = Arc::clone(&output);
-    let op = stage.pipeline_op();
-    let (_, operator) = stage.bind(Box::new(move |_diagnostic_input| match operation() {
-        Ok(typed) => {
-            fsm.lock().map_err(|error| error.to_string())?.advance(op)?;
-            let projection = serde_json::to_value(&typed).map_err(|error| error.to_string())?;
-            *slot.lock().map_err(|error| error.to_string())? = Some(typed);
-            Ok(projection)
-        }
-        Err(error) => {
-            if let Ok(mut guard) = fsm.lock() {
-                guard.mark_faulted();
-            }
-            *failure.lock().map_err(|error| error.to_string())? = Some(error);
-            Err("typed error stage failed".to_owned())
-        }
-    }));
-    (operator, output)
-}
-
-fn take_decision_output<T>(slot: ErrorStageOutput<T>) -> Result<T, OperationRunnerError> {
-    slot.lock()
-        .map_err(|error| OperationRunnerError::new(error.to_string()))?
-        .take()
-        .ok_or_else(|| OperationRunnerError::new("Error graph omitted its typed stage output"))
 }
 
 pub(crate) fn run_v3_error_02_to_05_decision_operators(
@@ -162,62 +61,27 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators(
     route_pool_remaining_after_exclusion: usize,
     default_pool_available: bool,
 ) -> Result<(Value, V3Error05ExecutionDecision), OperationRunnerError> {
-    let failure = Arc::new(Mutex::new(None));
-    let fsm = Arc::new(Mutex::new(super::V3ErrorPipelineDriver::new(
-        super::V3ErrorPipelineSlice::Decision02To05,
-    )));
-    let (classify, classified) =
-        bind_decision_stage(ErrorStage::Classify, &fsm, &failure, move || {
-            try_build_v3_error_02_classified_from_v3_error_01(source, None)
-                .map_err(OperationRunnerError::new)
-        });
-    let (local_action, local) =
-        bind_decision_stage(ErrorStage::LocalAction, &fsm, &failure, move || {
-            Ok(build_v3_error_03_target_local_action_from_v3_error_02(
-                take_decision_output(classified)?,
-                scope,
-                route_pool_remaining_after_exclusion,
-            ))
-        });
-    let (exhaustion, exhausted) =
-        bind_decision_stage(ErrorStage::Exhaustion, &fsm, &failure, move || {
-            Ok(
-                build_v3_error_04_target_exhaustion_decision_with_provider_availability(
-                    take_decision_output(local)?,
-                    route_pool_remaining_after_exclusion,
-                    default_pool_available,
-                ),
-            )
-        });
-    let (decide, decision) = bind_decision_stage(ErrorStage::Decision, &fsm, &failure, move || {
-        Ok(build_v3_error_05_execution_decision_from_v3_error_04(
-            take_decision_output(exhausted)?,
-        ))
-    });
-    let result = run_precompiled_error_02_to_05(
+    let context = V3PrecompiledErrorDecisionContext {
         source_projection,
-        vec![classify, local_action, exhaustion, decide],
-    );
-    if let Some(error) = failure
-        .lock()
-        .map_err(|error| OperationRunnerError::new(error.to_string()))?
-        .take()
-    {
-        if let Ok(mut guard) = fsm.lock() {
-            guard.mark_faulted();
-        }
-        return Err(error);
-    }
-    let projection = match result {
-        Ok(projection) => projection,
-        Err(error) => {
-            if let Ok(mut guard) = fsm.lock() {
-                guard.mark_faulted();
-            }
-            return Err(error);
-        }
+        scope,
+        route_pool_remaining_after_exclusion,
+        default_pool_available,
+        classify: |source| {
+            try_build_v3_error_02_classified_from_v3_error_01(source, None).map_err(str::to_owned)
+        },
+        local_action: |classified, scope, remaining| {
+            build_v3_error_03_target_local_action_from_v3_error_02(classified, scope, remaining)
+        },
+        exhaustion: |local, remaining, default_available| {
+            build_v3_error_04_target_exhaustion_decision_with_provider_availability(
+                local,
+                remaining,
+                default_available,
+            )
+        },
+        decide: |exhaustion| build_v3_error_05_execution_decision_from_v3_error_04(exhaustion),
     };
-    Ok((projection, take_decision_output(decision)?))
+    run_precompiled_error_02_to_05(&context, source)
 }
 
 pub(crate) fn run_v3_error_06_terminal_projection_operator(
@@ -231,17 +95,295 @@ pub(crate) fn run_v3_error_06_terminal_projection_operator(
         .map(Some)
 }
 
+#[derive(Clone, Debug)]
+pub struct V3ErrorSettleContext {
+    pub scope: V3ErrorActionScope,
+    pub route_pool_remaining_after_exclusion: usize,
+    pub default_pool_available: bool,
+    pub provider_global_semantic_signature: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum V3ErrorSettleOutcome {
+    Reselect {
+        decision_projection: Value,
+        decision: V3Error05ExecutionDecision,
+    },
+    TerminalProjected {
+        decision_projection: Value,
+        projection: Value,
+        projected: V3Error06ClientProjected,
+    },
+}
+
+enum V3ErrorSettleState {
+    RaiseInput {
+        source_kind: V3ErrorSourceKind,
+        source_stage: &'static str,
+        code: String,
+        message: String,
+        input: V3Err01SourceInput,
+    },
+    SourceRaised(V3Error01SourceRaised),
+    Classified(V3Error02Classified),
+    LocalAction(V3Error03TargetLocalAction),
+    Exhaustion(V3Error04TargetExhaustionDecision),
+    TerminalReady {
+        decision_projection: Value,
+        terminal: V3Error05TerminalDecision,
+    },
+}
+
+type V3ErrorSettleChain =
+    CompiledChain<V3ErrorSettleContext, V3ErrorSettleState, V3ErrorSettleOutcome, 6>;
+
+fn chip_settle_err01_raise_source(
+    _: &V3ErrorSettleContext,
+    state: V3ErrorSettleState,
+) -> Result<ControlFlow<V3ErrorSettleOutcome, V3ErrorSettleState>, String> {
+    let V3ErrorSettleState::RaiseInput {
+        source_kind,
+        source_stage,
+        code,
+        message,
+        input,
+    } = state
+    else {
+        return Err("V3_ERROR_SETTLE_INVALID_STEP_ORDER".into());
+    };
+    let (_, source) =
+        run_v3_err01_source_raised_operator(source_kind, source_stage, code, message, input)
+            .map_err(|error| error.to_string())?;
+    Ok(Continue(V3ErrorSettleState::SourceRaised(source)))
+}
+
+fn chip_settle_err02_classify(
+    ctx: &V3ErrorSettleContext,
+    state: V3ErrorSettleState,
+) -> Result<ControlFlow<V3ErrorSettleOutcome, V3ErrorSettleState>, String> {
+    let V3ErrorSettleState::SourceRaised(source) = state else {
+        return Err("V3_ERROR_SETTLE_INVALID_STEP_ORDER".into());
+    };
+    let classified = try_build_v3_error_02_classified_from_v3_error_01(
+        source,
+        ctx.provider_global_semantic_signature.clone(),
+    )?;
+    #[cfg(feature = "test-hooks")]
+    super::precompiled::record_error_completion("error_err02_classified");
+    Ok(Continue(V3ErrorSettleState::Classified(classified)))
+}
+
+fn chip_settle_err03_local_action(
+    ctx: &V3ErrorSettleContext,
+    state: V3ErrorSettleState,
+) -> Result<ControlFlow<V3ErrorSettleOutcome, V3ErrorSettleState>, String> {
+    let V3ErrorSettleState::Classified(classified) = state else {
+        return Err("V3_ERROR_SETTLE_INVALID_STEP_ORDER".into());
+    };
+    let local = build_v3_error_03_target_local_action_from_v3_error_02(
+        classified,
+        ctx.scope.clone(),
+        ctx.route_pool_remaining_after_exclusion,
+    );
+    #[cfg(feature = "test-hooks")]
+    super::precompiled::record_error_completion("error_err03_target_local_action");
+    Ok(Continue(V3ErrorSettleState::LocalAction(local)))
+}
+
+fn chip_settle_err04_exhaustion(
+    ctx: &V3ErrorSettleContext,
+    state: V3ErrorSettleState,
+) -> Result<ControlFlow<V3ErrorSettleOutcome, V3ErrorSettleState>, String> {
+    let V3ErrorSettleState::LocalAction(local) = state else {
+        return Err("V3_ERROR_SETTLE_INVALID_STEP_ORDER".into());
+    };
+    let exhaustion = build_v3_error_04_target_exhaustion_decision_with_provider_availability(
+        local,
+        ctx.route_pool_remaining_after_exclusion,
+        ctx.default_pool_available,
+    );
+    #[cfg(feature = "test-hooks")]
+    super::precompiled::record_error_completion("error_err04_target_exhaustion");
+    Ok(Continue(V3ErrorSettleState::Exhaustion(exhaustion)))
+}
+
+fn chip_settle_err05_decision(
+    _: &V3ErrorSettleContext,
+    state: V3ErrorSettleState,
+) -> Result<ControlFlow<V3ErrorSettleOutcome, V3ErrorSettleState>, String> {
+    let V3ErrorSettleState::Exhaustion(exhaustion) = state else {
+        return Err("V3_ERROR_SETTLE_INVALID_STEP_ORDER".into());
+    };
+    let decision = build_v3_error_05_execution_decision_from_v3_error_04(exhaustion);
+    let decision_projection = serde_json::to_value(&decision).map_err(|error| error.to_string())?;
+    #[cfg(feature = "test-hooks")]
+    super::precompiled::record_error_completion("error_err05_execution_decision");
+    match decision.clone().try_into_terminal() {
+        Ok(terminal) => Ok(Continue(V3ErrorSettleState::TerminalReady {
+            decision_projection,
+            terminal,
+        })),
+        Err(_) => Ok(Break(V3ErrorSettleOutcome::Reselect {
+            decision_projection,
+            decision,
+        })),
+    }
+}
+
+fn chip_settle_err06_project_terminal(
+    _: &V3ErrorSettleContext,
+    state: V3ErrorSettleState,
+) -> Result<ControlFlow<V3ErrorSettleOutcome, V3ErrorSettleState>, String> {
+    let V3ErrorSettleState::TerminalReady {
+        decision_projection,
+        terminal,
+    } = state
+    else {
+        return Err("V3_ERROR_SETTLE_INVALID_STEP_ORDER".into());
+    };
+    let projected = build_v3_error_06_client_projected_from_v3_error_05(terminal);
+    let projection = serde_json::to_value(&projected).map_err(|error| error.to_string())?;
+    #[cfg(feature = "test-hooks")]
+    super::precompiled::record_error_completion("error_err06_client_projected");
+    Ok(Break(V3ErrorSettleOutcome::TerminalProjected {
+        decision_projection,
+        projection,
+        projected,
+    }))
+}
+
+fn v3_error_settle_chain() -> Result<&'static V3ErrorSettleChain, OperationRunnerError> {
+    static CHAIN: OnceLock<Result<V3ErrorSettleChain, OperationRunnerError>> = OnceLock::new();
+    CHAIN
+        .get_or_init(|| {
+            bind_chips(
+                "v3.error.settle",
+                "source-failure",
+                "internal-error-outcome",
+                [
+                    Chip::new(
+                        "error_err01_source_raised",
+                        "source-failure",
+                        "error-source",
+                        Effect::Pure,
+                        chip_settle_err01_raise_source,
+                    ),
+                    Chip::new(
+                        "error_err02_classified",
+                        "error-source",
+                        "error-classified",
+                        Effect::Pure,
+                        chip_settle_err02_classify,
+                    ),
+                    Chip::new(
+                        "error_err03_target_local_action",
+                        "error-classified",
+                        "error-target-local-action",
+                        Effect::Pure,
+                        chip_settle_err03_local_action,
+                    ),
+                    Chip::new(
+                        "error_err04_target_exhaustion",
+                        "error-target-local-action",
+                        "error-target-exhaustion",
+                        Effect::Read,
+                        chip_settle_err04_exhaustion,
+                    ),
+                    Chip::new(
+                        "error_err05_execution_decision",
+                        "error-target-exhaustion",
+                        "error-execution-decision",
+                        Effect::Pure,
+                        chip_settle_err05_decision,
+                    ),
+                    Chip::new(
+                        "error_err06_client_projected",
+                        "error-execution-decision",
+                        "internal-error-outcome",
+                        Effect::Pure,
+                        chip_settle_err06_project_terminal,
+                    ),
+                ],
+            )
+            .map_err(OperationRunnerError::from)
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+pub fn run_v3_error_settle_chip_chain(
+    ctx: &V3ErrorSettleContext,
+    source: V3Error01SourceRaised,
+) -> Result<V3ErrorSettleOutcome, OperationRunnerError> {
+    let _ = chip_settle_err01_raise_source;
+    v3_error_settle_chain()?
+        .run(ctx, V3ErrorSettleState::SourceRaised(source))
+        .map_err(OperationRunnerError::new)
+}
+
+pub fn run_v3_error_settle_from_raw_input(
+    ctx: &V3ErrorSettleContext,
+    source_kind: V3ErrorSourceKind,
+    source_stage: &'static str,
+    code: impl Into<String>,
+    message: impl Into<String>,
+    input: V3Err01SourceInput,
+) -> Result<V3ErrorSettleOutcome, OperationRunnerError> {
+    v3_error_settle_chain()?
+        .run(
+            ctx,
+            V3ErrorSettleState::RaiseInput {
+                source_kind,
+                source_stage,
+                code: code.into(),
+                message: message.into(),
+                input,
+            },
+        )
+        .map_err(OperationRunnerError::new)
+}
+
+pub fn v3_dagpipe_inspect_report() -> Result<Value, OperationRunnerError> {
+    let ontology = routecodex_v3_config::ontology::v3_ontology_inspect_snapshot()
+        .map_err(OperationRunnerError::new)?;
+    let settle = v3_error_settle_chain()?;
+    let decision_slice = precompiled_error_02_to_05_chain()?;
+    let describe_chain = |graph: &pipeline_runtime::Graph,
+                          effect_of: &dyn Fn(&str) -> Option<Effect>| {
+        let topology = pipeline_runtime::graph_topology(graph)
+            .map(|plan| plan.waves)
+            .unwrap_or_default();
+        json!({
+            "id": graph.id,
+            "version": graph.version,
+            "waves": topology,
+            "chips": graph.nodes.iter().map(|node| json!({
+                "id": node.id,
+                "inputs": node.inputs,
+                "output": node.output.id,
+                "effect": format!("{:?}", effect_of(&node.id).unwrap_or(Effect::Pure)),
+            })).collect::<Vec<_>>(),
+        })
+    };
+    Ok(json!({
+        "sdk": "pipeline_runtime@0.4.0",
+        "ontology": ontology,
+        "native_chip_chains": [
+            describe_chain(settle.graph(), &|id| settle.effect(id)),
+            describe_chain(decision_slice.graph(), &|id| decision_slice.effect(id)),
+        ],
+        "canonical_operation_graphs": {
+            "request": compiled_graph_node_ids(V3OperationGraph::Request)?,
+            "response": compiled_graph_node_ids(V3OperationGraph::Response)?,
+            "error": compiled_graph_node_ids(V3OperationGraph::Error)?,
+        }
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::operation_runner::operators::{
-        run_v3_err01_source_raised_operator, V3Err01SourceInput,
-    };
-    use routecodex_v3_error::{
-        V3Error05ExecutionAction, V3ErrorActionScope, V3ErrorSourceKind, V3ExternalErrorKind,
-        V3ExternalErrorLink,
-    };
-    use serde_json::json;
+    use routecodex_v3_error::{V3Error05ExecutionAction, V3ExternalErrorKind, V3ExternalErrorLink};
 
     fn provider_source() -> (Value, V3Error01SourceRaised) {
         run_v3_err01_source_raised_operator(
@@ -370,6 +512,56 @@ mod tests {
         assert_eq!(
             error.message,
             "graph input ARC `error-source` violates schema"
+        );
+    }
+
+    #[test]
+    fn settle_chip_chain_breaks_at_err05_on_reselect_and_reaches_err06_on_terminal() {
+        let reselect_ctx = V3ErrorSettleContext {
+            scope: provider_scope(),
+            route_pool_remaining_after_exclusion: 1,
+            default_pool_available: false,
+            provider_global_semantic_signature: None,
+        };
+        let reselect = run_v3_error_settle_from_raw_input(
+            &reselect_ctx,
+            V3ErrorSourceKind::ProviderFailure,
+            "V3ProviderRespInbound01Raw",
+            "provider_transport_failure",
+            "provider transport failed",
+            V3Err01SourceInput::Plain,
+        )
+        .expect("6-chip settle chain must break cleanly on Reselect");
+        assert!(matches!(reselect, V3ErrorSettleOutcome::Reselect { .. }));
+
+        let terminal_ctx = V3ErrorSettleContext {
+            route_pool_remaining_after_exclusion: 0,
+            ..reselect_ctx
+        };
+        let terminal = run_v3_error_settle_from_raw_input(
+            &terminal_ctx,
+            V3ErrorSourceKind::ProviderFailure,
+            "V3ProviderRespInbound01Raw",
+            "provider_transport_failure",
+            "provider transport failed",
+            V3Err01SourceInput::Plain,
+        )
+        .expect("6-chip settle chain must continue into Err06 on terminal exhaustion");
+        let V3ErrorSettleOutcome::TerminalProjected { projected, .. } = terminal else {
+            panic!("exhausted pool must reach Err06 terminal projection");
+        };
+        assert_eq!(projected.status, 502);
+    }
+
+    #[test]
+    fn dagpipe_inspect_report_exports_ontology_and_native_chip_effects() {
+        let report = v3_dagpipe_inspect_report().expect("dagpipe inspect report must succeed");
+        assert_eq!(report["sdk"], "pipeline_runtime@0.4.0");
+        assert_eq!(report["ontology"]["receipt"]["status"], "ok");
+        assert_eq!(report["native_chip_chains"][0]["id"], "v3.error.settle");
+        assert_eq!(
+            report["native_chip_chains"][0]["chips"][3]["effect"],
+            "Read"
         );
     }
 }
