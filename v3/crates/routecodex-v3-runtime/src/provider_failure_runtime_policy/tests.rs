@@ -1390,14 +1390,13 @@ fn recovered_primary_failback_is_not_starved_by_backup_successes() {
 async fn runtime_policy_maps_account_and_recoverable_http_classes_to_global_health() {
     let mut manifest = global_pool_alive_manifest("global_status_policy");
     normalize_global_pool_priorities(&mut manifest);
-    // A confirmed authentication failure cools immediately. HTTP 403 uses
-    // its consecutive threshold even when the body reports a permission error.
+    // Confirmed account/auth failures and HTTP 403 share the 5-consecutive threshold.
     let cases = [
-        (401, "invalid_api_key", 1),
-        (402, "payment_required", 1),
-        (403, "permission_error", 10),
-        (403, "insufficient_quota", 10),
-        (429, "insufficient_quota", 1),
+        (401, "invalid_api_key", 5),
+        (402, "payment_required", 5),
+        (403, "permission_error", 5),
+        (403, "insufficient_quota", 5),
+        (429, "insufficient_quota", 5),
         (429, "provider_http_error", 10),
         (500, "provider_http_error", 10),
         (502, "provider_http_error", 10),
@@ -2822,7 +2821,7 @@ targets = [
     );
 
     // 2. Non-429 5-tuple identity isolation in the same session:
-    // cooling prov_a:default:key-a:model-a (e.g. immediate 401 auth failure) does NOT affect
+    // cooling prov_a:default:key-a:model-a (5 consecutive 401 auth failures) does NOT affect
     // key-b, model-b, alternate interface, or prov_b.
     let auth_src = build_v3_error_01_source_raised_external(
         V3ErrorSourceKind::ProviderFailure,
@@ -2838,23 +2837,26 @@ targets = [
             message: Some("invalid api key".to_string()),
         },
     );
-    health
-        .record_provider_failure_record_from_source_with_policy_for_interface(
-            Some(&manifest),
-            &scope_a,
-            "prov_a",
-            "default",
-            Some("responses"),
-            Some("key-a"),
-            Some("model-a"),
-            &auth_src,
-            401,
-            10_100,
-        )
-        .expect("record 401 auth failure");
+    for idx in 0..5u64 {
+        let rec = health
+            .record_provider_failure_record_from_source_with_policy_for_interface(
+                Some(&manifest),
+                &scope_a,
+                "prov_a",
+                "default",
+                Some("responses"),
+                Some("key-a"),
+                Some("model-a"),
+                &auth_src,
+                401,
+                10_100 + idx,
+            )
+            .expect("record 401 auth failure");
+        assert_eq!(rec.cooldown_until_ms.is_some(), idx == 4);
+    }
     assert!(
         !health
-            .availability_for_interface("prov_a", "default", Some("key-a"), Some("model-a"), 10_101)
+            .availability_for_interface("prov_a", "default", Some("key-a"), Some("model-a"), 10_105)
             .available
     );
     for (prov, iface, key, model) in [

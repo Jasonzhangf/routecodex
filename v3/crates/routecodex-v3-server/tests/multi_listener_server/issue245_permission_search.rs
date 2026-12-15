@@ -220,7 +220,26 @@ async fn issue245_witness(stream: bool) {
         .build()
         .unwrap();
 
-    // The first confirmed permission error cools A and reselects B inside search.
+    // Five consecutive confirmed permission errors cool A and reselect B inside search.
+    for attempt in 0..4 {
+        let warmup = search_request(
+            &format!("ISSUE245_PERMISSION_DENIED_WARMUP_{attempt}"),
+            stream,
+        );
+        assert_eq!(route_pool(&client, &base, &warmup).await, "search");
+        let warmup_response = successful_response(&client, &base, &warmup).await;
+        capture(&mut receiver, PROVIDER_A).await;
+        capture(&mut receiver, PROVIDER_B).await;
+        assert!(warmup_response["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == "function_call"));
+        assert!(
+            find_entry(&cooldown_pool(&client, &base).await, PROVIDER_A).is_none(),
+            "permission failures below five must stay below cooldown threshold"
+        );
+    }
     let mut request = search_request("ISSUE245_PERMISSION_DENIED_TURN1", stream);
     assert_eq!(route_pool(&client, &base, &request).await, "search");
     let first = successful_response(&client, &base, &request).await;
@@ -274,8 +293,8 @@ async fn issue245_witness(stream: bool) {
         && message["content"] == result));
 
     let pool = cooldown_pool(&client, &base).await;
-    let entry =
-        find_entry(&pool, PROVIDER_A).expect("the first confirmed permission failure must cool A");
+    let entry = find_entry(&pool, PROVIDER_A)
+        .expect("five consecutive confirmed permission failures must cool A");
     assert_eq!(entry["state"], "blocked");
     assert_eq!(entry["kind"], "probe");
     assert_eq!(entry["interface_id"], "default");

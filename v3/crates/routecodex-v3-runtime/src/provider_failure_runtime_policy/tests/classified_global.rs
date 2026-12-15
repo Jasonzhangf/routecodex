@@ -93,50 +93,60 @@ fn classified_global_429_burst_expires_and_auth_is_immediate() {
             .availability_for_session(&scope, "first", Some("key1"), Some("gpt-test"), 10_004)
             .available
     );
-    unrecoverable_health
-        .record_provider_global_health_for_classified_error(
+    for offset in 0..5_u64 {
+        unrecoverable_health
+            .record_provider_global_health_for_classified_error(
+                &scope,
+                "first",
+                "default",
+                Some("key1"),
+                Some("gpt-test"),
+                &classified_401,
+                10_005 + offset,
+            )
+            .expect("classified 401 failure should record");
+        let obs = unrecoverable_health.store().availability_for_session(
             &scope,
             "first",
-            "default",
             Some("key1"),
             Some("gpt-test"),
-            &classified_401,
-            10_005,
-        )
-        .expect("classified first 401 failure should record");
-    let first_401 = unrecoverable_health.store().availability_for_session(
-        &scope,
-        "first",
-        Some("key1"),
-        Some("gpt-test"),
-        10_005,
-    );
-    assert!(
-        !first_401.available,
-        "401 must be blocked after its first provider failure: {first_401:?}"
-    );
+            10_005 + offset,
+        );
+        assert_eq!(
+            obs.available,
+            offset < 4,
+            "401 must remain available before 5th consecutive failure and block at 5th: {obs:?}"
+        );
+    }
 
     let payment_health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
     let classified_402 =
         classified_provider_error("V3ProviderRespInbound01Raw", "payment_required", 402);
-    payment_health
-        .record_provider_global_health_for_classified_error(
+    for offset in 0..5_u64 {
+        payment_health
+            .record_provider_global_health_for_classified_error(
+                &scope,
+                "first",
+                "default",
+                Some("key1"),
+                Some("gpt-test"),
+                &classified_402,
+                20_004 + offset,
+            )
+            .expect("classified 402 failure should record");
+        let obs = payment_health.store().availability_for_session(
             &scope,
             "first",
-            "default",
             Some("key1"),
             Some("gpt-test"),
-            &classified_402,
-            20_004,
-        )
-        .expect("classified 402 failure should record");
-    assert!(
-        !payment_health
-            .store()
-            .availability_for_session(&scope, "first", Some("key1"), Some("gpt-test"), 20_004)
-            .available,
-        "402 must reach global health and cool after its first failure"
-    );
+            20_004 + offset,
+        );
+        assert_eq!(
+            obs.available,
+            offset < 4,
+            "402 must cool after its fifth consecutive failure"
+        );
+    }
 }
 
 fn classified_provider_error(

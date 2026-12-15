@@ -417,7 +417,7 @@ fn resolve_provider_failure_health_rule_from_rules<'a>(
             updates_history: false,
         },
         HealthParameters::ImmediateAuth => V3HealthFailureRule {
-            failure_threshold: 1,
+            failure_threshold: policy.auth_quota_streak_threshold,
             cooldown_duration_ms: policy.auth_quota_cooldown_ms,
             score_delta_milli: policy.auth_quota_score_delta_milli,
             streak_mode: V3HealthFailureStreakMode::ImmediateAuth,
@@ -762,13 +762,13 @@ mod tests {
     }
 
     #[test]
-    fn only_http_403_waits_for_ten_consecutive_authorization_failures() {
+    fn account_auth_and_403_wait_for_five_consecutive_failures_and_interrupt_on_other_errors() {
         let base_ms = 1_700_000_000_000u64;
         for (status, code, threshold) in [
-            (401, "provider_http_401", 1),
-            (402, "provider_http_402", 1),
-            (403, "provider_http_403", 10),
-            (403, "permission_error", 10),
+            (401, "provider_http_401", 5),
+            (402, "provider_http_402", 5),
+            (403, "provider_http_403", 5),
+            (403, "permission_error", 5),
         ] {
             let store = crate::V3ProviderHealthStore::default();
             for count in 1..=threshold {
@@ -790,6 +790,65 @@ mod tests {
                 );
             }
         }
+
+        // 4x HTTP 500 + 1x HTTP 401 must stay at streak=1 without 1h cooldown.
+        let interrupted_by_500 = crate::V3ProviderHealthStore::default();
+        for offset in 1..=4u64 {
+            let p = interrupted_by_500
+                .record_provider_failure_action_for_interface(
+                    "p3",
+                    "resp",
+                    "k1",
+                    "m1",
+                    &test_action(500, "provider_http_500"),
+                    base_ms + offset,
+                )
+                .unwrap();
+            assert_eq!(p.cooldown_until_ms, None);
+        }
+        let after_500 = interrupted_by_500
+            .record_provider_failure_action_for_interface(
+                "p3",
+                "resp",
+                "k1",
+                "m1",
+                &test_action(401, "provider_http_401"),
+                base_ms + 5,
+            )
+            .unwrap();
+        assert_eq!(after_500.failure_streak, 1);
+        assert_eq!(after_500.cooldown_until_ms, None);
+
+        // 4x HTTP 401 + 1x business success + 1x HTTP 401 must reset and not cool down.
+        let interrupted_by_success = crate::V3ProviderHealthStore::default();
+        for offset in 1..=4u64 {
+            let p = interrupted_by_success
+                .record_provider_failure_action_for_interface(
+                    "p3",
+                    "resp",
+                    "k1",
+                    "m1",
+                    &test_action(401, "provider_http_401"),
+                    base_ms + offset,
+                )
+                .unwrap();
+            assert_eq!(p.cooldown_until_ms, None);
+        }
+        interrupted_by_success
+            .record_provider_key_success_for_interface("p3", "resp", "k1", "m1", base_ms + 5)
+            .unwrap();
+        let after_success = interrupted_by_success
+            .record_provider_failure_action_for_interface(
+                "p3",
+                "resp",
+                "k1",
+                "m1",
+                &test_action(401, "provider_http_401"),
+                base_ms + 6,
+            )
+            .unwrap();
+        assert_eq!(after_success.failure_streak, 1);
+        assert_eq!(after_success.cooldown_until_ms, None);
     }
 
     #[test]
@@ -825,7 +884,7 @@ mod tests {
             mutated_rule.streak_mode,
             V3HealthFailureStreakMode::ImmediateAuth
         );
-        assert_eq!(mutated_rule.failure_threshold, 1);
+        assert_eq!(mutated_rule.failure_threshold, 5);
         assert_eq!(mutated_rule.score_delta_milli, -20);
 
         // 2. Mutate ProviderEpisodeStart table row and verify ambiguous conflict rejection.

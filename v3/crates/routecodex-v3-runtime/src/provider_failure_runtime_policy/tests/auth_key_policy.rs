@@ -106,7 +106,7 @@ fn account_http_source(status: u16) -> V3Error01SourceRaised {
 async fn runtime_policy_blocks_account_errors_immediately_and_recoverable_after_threshold() {
     let _guard = PRECOOL_OBSERVATION_TEST_LOCK.lock().await;
     let manifest = account_threshold_manifest();
-    for (status, threshold) in [(401, 1), (402, 1), (403, 10)] {
+    for (status, threshold) in [(401, 5), (402, 5), (403, 5)] {
         let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
         let session = test_provider_failure_scope(
             "account_threshold",
@@ -247,7 +247,22 @@ async fn account_http_401_policy_blocks_auth_key_on_first_failure_in_runtime_bri
     )
     .expect("matched 401 policy");
 
-    let first = health
+    for attempt in 1..=4 {
+        let observed = health
+            .record_provider_failure_record_from_source(
+                &session,
+                "primary",
+                Some("key1"),
+                Some("gpt-test"),
+                &account_http_source(401),
+                100,
+            )
+            .expect("the bridge must accept HTTP 401 source");
+        assert_eq!(observed.state, "provider_failure_observed");
+        assert_eq!(observed.failure_count, attempt);
+        assert_eq!(observed.cooldown_until_ms, None);
+    }
+    let fifth = health
         .record_provider_failure_record_from_source(
             &session,
             "primary",
@@ -256,10 +271,10 @@ async fn account_http_401_policy_blocks_auth_key_on_first_failure_in_runtime_bri
             &account_http_source(401),
             100,
         )
-        .expect("the bridge must accept the first HTTP 401 source");
-    assert_eq!(first.state, "cooldown");
-    assert_eq!(first.failure_count, 1);
-    assert_eq!(first.cooldown_until_ms, Some(3_600_100));
+        .expect("the bridge must accept the fifth HTTP 401 source");
+    assert_eq!(fifth.state, "cooldown");
+    assert_eq!(fifth.failure_count, 5);
+    assert_eq!(fifth.cooldown_until_ms, Some(3_600_100));
     assert!(
         !health
             .store()
@@ -387,7 +402,7 @@ async fn account_http_403_policy_blocks_auth_key_on_tenth_failure_in_runtime_bri
     )
     .expect("matched 403 policy");
 
-    for attempt in 1..=9 {
+    for attempt in 1..=4 {
         let record = health
             .record_provider_failure_record_from_source(
                 &session,
@@ -412,7 +427,7 @@ async fn account_http_403_policy_blocks_auth_key_on_tenth_failure_in_runtime_bri
         )
         .expect("the bridge must accept the captured HTTP 403 source");
     assert_eq!(record.state, "cooldown");
-    assert_eq!(record.failure_count, 10);
+    assert_eq!(record.failure_count, 5);
     assert_eq!(record.cooldown_until_ms, Some(3_600_100));
     assert_eq!(
         observed_cooldown_until_ms(
@@ -484,7 +499,7 @@ async fn matching_success_and_http_403_publish_only_complete_health_transitions(
     };
 
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
-    for count in 1..=9 {
+    for count in 1..=4 {
         assert_eq!(
             failure(&health, 100 + u64::from(count)).failure_count,
             count
@@ -498,7 +513,7 @@ async fn matching_success_and_http_403_publish_only_complete_health_transitions(
         before + 1,
         "success publishes one state; the former split reset exposed an intermediate state"
     );
-    for count in 1..=9 {
+    for count in 1..=4 {
         assert_eq!(
             failure(&health, 210 + u64::from(count)).failure_count,
             count

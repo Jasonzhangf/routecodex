@@ -333,6 +333,7 @@ struct V3ProviderAdaptiveHistory {
     score_milli: u32,
     failure_streak: u32,
     http_403_streak: u32,
+    auth_quota_streak: u32,
     /// The last failure fingerprint is diagnostic evidence only. The shared
     /// failure streak is keyed by the complete provider identity.
     failure_fingerprint: Option<V3ProviderErrorFingerprint>,
@@ -356,6 +357,7 @@ impl Default for V3ProviderAdaptiveHistory {
                 .initial_score_milli,
             failure_streak: 0,
             http_403_streak: 0,
+            auth_quota_streak: 0,
             failure_fingerprint: None,
             policy_streaks: BTreeMap::new(),
             success_streak: 0,
@@ -469,11 +471,13 @@ impl V3ProviderHealthStore {
         let mut state = self.state.write().map_err(|error| error.to_string())?;
         if let Some(history) = state.adaptive_history.get_mut(&key) {
             if let Some(episode) = history.rate_limit_episode.as_mut() {
-                if episode.failure_streak_is_http_403 {
+                if episode.failure_streak_is_http_403 || episode.failure_streak_is_auth_quota {
                     history.http_403_streak = 0;
+                    history.auth_quota_streak = 0;
                     history.failure_fingerprint = None;
                     episode.failure_count = 0;
                     episode.failure_streak_is_http_403 = false;
+                    episode.failure_streak_is_auth_quota = false;
                     persist_cooldown_state(state);
                 }
             }
@@ -686,6 +690,8 @@ impl V3ProviderHealthStore {
                 let history = state.adaptive_history.entry(key).or_default();
                 if episode.failure_streak_is_http_403 {
                     history.http_403_streak = episode.failure_count;
+                } else if episode.failure_streak_is_auth_quota {
+                    history.auth_quota_streak = episode.failure_count;
                 } else {
                     history.failure_streak = episode.failure_count;
                 }
@@ -1418,20 +1424,23 @@ impl V3ProviderHealthStore {
             cooldown_fsm::V3HealthFailureStreakMode::Http403 => {
                 history.policy_streaks.clear();
                 history.failure_streak = 0;
+                history.auth_quota_streak = 0;
                 history.http_403_streak = history.http_403_streak.saturating_add(1);
                 history.failure_fingerprint = action.failure_fingerprint.clone();
                 active_streak = history.http_403_streak;
             }
             cooldown_fsm::V3HealthFailureStreakMode::ImmediateAuth => {
                 history.policy_streaks.clear();
+                history.failure_streak = 0;
                 history.http_403_streak = 0;
-                history.failure_streak = 1;
+                history.auth_quota_streak = history.auth_quota_streak.saturating_add(1);
                 history.failure_fingerprint = action.failure_fingerprint.clone();
-                active_streak = history.failure_streak;
+                active_streak = history.auth_quota_streak;
             }
             cooldown_fsm::V3HealthFailureStreakMode::GenericRecoverable => {
                 history.policy_streaks.clear();
                 history.http_403_streak = 0;
+                history.auth_quota_streak = 0;
                 history.failure_streak = history.failure_streak.saturating_add(1);
                 history.failure_fingerprint = action.failure_fingerprint.clone();
                 active_streak = history.failure_streak;
@@ -1440,6 +1449,7 @@ impl V3ProviderHealthStore {
                 // Ordinary 429 interrupts authentication failures. The shared
                 // recoverable count and the independent 429 window survive.
                 history.http_403_streak = 0;
+                history.auth_quota_streak = 0;
                 if history.failure_streak == 0 {
                     history.failure_fingerprint = None;
                 }
@@ -1461,11 +1471,14 @@ impl V3ProviderHealthStore {
             episode.failure_count = active_streak;
             episode.failure_streak_is_http_403 =
                 rule.streak_mode == cooldown_fsm::V3HealthFailureStreakMode::Http403;
+            episode.failure_streak_is_auth_quota =
+                rule.streak_mode == cooldown_fsm::V3HealthFailureStreakMode::ImmediateAuth;
         }
         episode.last_failure_at_ms = Some(now_ms);
         let rate_limit = (rule.streak_mode == cooldown_fsm::V3HealthFailureStreakMode::RateLimit)
             .then(|| {
                 episode.failure_streak_is_http_403 = false;
+                episode.failure_streak_is_auth_quota = false;
                 episode.failure_count = history.failure_streak;
                 episode.observe_http_429(now_ms, history.last_success_at_ms, probe_cooldown_active)
             });

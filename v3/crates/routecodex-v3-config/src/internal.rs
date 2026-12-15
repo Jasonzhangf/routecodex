@@ -65,6 +65,7 @@ pub fn v3_internal_user_config_authoring() -> crate::V3Config02AuthoringParsed {
 pub struct V3InternalHealthPolicy {
     pub initial_score_milli: u32,
     pub http_403_streak_threshold: u32,
+    pub auth_quota_streak_threshold: u32,
     pub auth_quota_cooldown_ms: u64,
     pub auth_quota_score_delta_milli: i32,
     pub recoverable_streak_threshold: u32,
@@ -367,6 +368,7 @@ fn validate_internal_config(config: &InternalConfig) {
     }
     let health = &config.health_policy;
     assert!(health.http_403_streak_threshold > 0);
+    assert!(health.auth_quota_streak_threshold > 0);
     assert!(health.recoverable_streak_threshold > 0);
     assert!(health.auth_quota_cooldown_ms > 0);
     assert!(health.rate_limit_short_cooldown_ms > 0);

@@ -699,19 +699,29 @@ targets = [
             },
         )
         .await;
-        entry.script("A", &[Outcome::Account(429, "insufficient_quota")]);
-        let first = text(&entry.request("quota-first").await);
+        entry.script("A", &[Outcome::Account(429, "insufficient_quota"); 5]);
+        let mut first_outputs = Vec::new();
+        for idx in 0..4 {
+            first_outputs.push(text(&entry.request(&format!("quota-{idx}")).await));
+        }
+        let initial_release = entry.release("A").await;
+        assert_eq!(
+            initial_release["released"], true,
+            "fourth consecutive failure enters queue hold before fifth-failure health cooldown"
+        );
+        first_outputs.push(text(&entry.request("quota-4").await));
         let before = entry.queue().await;
         let release = entry.release("A").await;
         let after = entry.queue().await;
         let second = text(&entry.request("quota-next").await);
         let calls = entry.calls();
         entry.stop().await;
-        assert_eq!((first.as_str(), second.as_str()), ("C", "B"));
+        assert_eq!(first_outputs, vec!["C"; 5]);
+        assert_eq!(second.as_str(), "B");
         assert_eq!(
             calls,
-            ["A", "C", "B"],
-            "confirmed quota immediately cools A"
+            ["A", "C", "A", "C", "A", "C", "A", "C", "A", "C", "B"],
+            "fifth consecutive confirmed quota cools A"
         );
         assert_eq!(before["pools"][0]["strategy"], "active_queue");
         assert_eq!(
