@@ -9,7 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+appsdk-chip-compiler.workspace = true
 axum = { workspace = true, features = ["ws"] }
+pipeline_runtime.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 hyper.workspace = true

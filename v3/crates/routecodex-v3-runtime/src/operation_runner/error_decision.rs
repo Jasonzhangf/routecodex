@@ -357,6 +357,21 @@ pub fn v3_dagpipe_inspect_report() -> Result<Value, OperationRunnerError> {
     native_chains.extend(native_request_response_chain_descriptors()?);
     native_chains.push(super::execution_mode_policy_chain_descriptor());
     native_chains.push(super::refill_continuation_policy_chain_descriptor());
+    native_chains
+        .push(routecodex_v3_protocols::sealed_harvest::v3_protocol_harvest_chain_descriptor());
+    native_chains
+        .push(routecodex_v3_protocols::sealed_harvest::v3_protocol_wire_encode_chain_descriptor());
+    native_chains.push(routecodex_v3_virtual_router::v3_route_classify_and_hit_chain_descriptor());
+    native_chains.push(routecodex_v3_target::v3_target_select_and_lease_key_chain_descriptor());
+    native_chains.push(
+        routecodex_v3_provider_responses::v3_health_record_and_schedule_probe_chain_descriptor(),
+    );
+    native_chains.push(routecodex_v3_config::v3_config_user_project_chain_descriptor());
+    native_chains.push(routecodex_v3_config::v3_config_publish_manifest_chain_descriptor());
+    native_chains.push(routecodex_v3_config::v3_oauth_resolve_bearer_chain_descriptor());
+    native_chains.push(describe_chip_inspection(
+        &routecodex_v3_hooks::v3_hooks_intent_delivery_chain().inspect(),
+    ));
     Ok(json!({
         "sdk": "pipeline_runtime@0.4.0",
         "ontology": ontology,
@@ -551,7 +566,7 @@ mod tests {
             report["ontology"]["write_guards"].as_array().unwrap().len(),
             6
         );
-        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 8);
+        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 17);
         assert_eq!(report["native_chip_chains"][0]["id"], "v3.error.settle");
         assert_eq!(
             report["native_chip_chains"][0]["chips"][3]["effect"],

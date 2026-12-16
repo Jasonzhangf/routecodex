@@ -14,6 +14,7 @@ pub use declaration::{
 pub use error::V3OAuthError;
 pub use resolver::{
     refresh_oauth_after_unauthorized_with_client, resolve_oauth_access_token_with_client,
-    resolve_oauth_with_client, V3OAuthCredentialGeneration, V3OAuthRefreshClient,
-    V3OAuthResolution,
+    resolve_oauth_with_client, v3_oauth_resolve_bearer_circuit, V3OAuthBearerDecision,
+    V3OAuthCredentialGeneration, V3OAuthDecisionColdPolicy, V3OAuthDecisionFacts,
+    V3OAuthRefreshClient, V3OAuthResolution,
 };

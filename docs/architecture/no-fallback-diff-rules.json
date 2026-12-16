@@ -1704,6 +1704,16 @@
       "ruleId": "fallback-keyword",
       "pathContains": "src/utils/local-connect-host.ts",
       "textContains": "no-fallback policy"
+    },
+    {
+      "ruleId": "degrade-keyword",
+      "pathContains": "v3/crates/routecodex-v3-target/src/select_chip.rs",
+      "textContains": "Degraded"
+    },
+    {
+      "ruleId": "degrade-keyword",
+      "pathContains": "v3/crates/routecodex-v3-target/src/select_chip.rs",
+      "textContains": "\"degraded\""
     }
   ]
 }

@@ -13,21 +13,26 @@ use std::sync::{Arc, Mutex};
 
 mod active_keys;
 pub use active_keys::*;
-mod active_keys_fsm;
-pub use active_keys_fsm::*;
 mod affinity;
 pub use affinity::*;
 mod account_rotation;
 pub use account_rotation::V3ProviderAccountSelection;
-mod scheduler_fsm;
-pub use scheduler_fsm::{
-    apply_target_scheduler_transition, authorize_dispatch, enabled_target_scheduler_operations,
+pub mod select_chip;
+pub use select_chip::{
+    apply_active_key_transition, apply_target_scheduler_transition, authorize_dispatch,
+    derive_active_key_member_state, enabled_active_key_operations,
+    enabled_target_scheduler_operations, evaluate_active_key_transition,
     evaluate_target_scheduler_transition, resolve_bucket_selection_action,
     resolve_candidate_eligibility, resolve_cooldown_revival_decision,
-    V3CandidateEligibilityVerdict, V3CandidateLiveFacts, V3CooldownRevivalDecision,
-    V3DispatchAuthorization, V3HealthBlockKind, V3ScopedFactState, V3TargetSchedulerEnabledOp,
-    V3TargetSchedulerOp, V3TargetSchedulerOpContext, V3TargetSchedulerState,
-    V3TargetSchedulerTransitionPlan, V3TargetSelectionStrategy,
+    v3_target_select_and_lease_key_chain_descriptor, v3_target_select_and_lease_key_circuit,
+    V3ActiveKeyEnabledOp, V3ActiveKeyMemberOp, V3ActiveKeyMemberState, V3ActiveKeyOpContext,
+    V3ActiveKeyTransitionPlan, V3BucketAdjudicatedPort, V3CandidateEligibilityVerdict,
+    V3CandidateHotSnapshot, V3CandidateLiveFacts, V3CandidateSelectedPort,
+    V3ColdTargetCandidateRow, V3CooldownRevivalDecision, V3DispatchAuthorization,
+    V3HealthBlockKind, V3ScopedFactState, V3TargetSchedulerEnabledOp, V3TargetSchedulerOp,
+    V3TargetSchedulerOpContext, V3TargetSchedulerState, V3TargetSchedulerTransitionPlan,
+    V3TargetSelectColdTable, V3TargetSelectHotInput, V3TargetSelectLeaseOutcome,
+    V3TargetSelectionStrategy, V3_ACTIVE_KEY_FAILURE_THRESHOLD,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -285,7 +290,7 @@ pub fn classify_health_block_kind(
     projection: &V3ProviderSchedulingProjection,
     cooldown_until_ms: Option<u64>,
 ) -> V3HealthBlockKind {
-    scheduler_fsm::resolve_health_block(
+    select_chip::resolve_health_block(
         projection.available,
         false,
         &projection.blocked_scopes,
@@ -518,7 +523,7 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
         scheduling.scheduling_cooldown_until_ms_for_interface(key_ref, interface_id);
     let is_manual_hold =
         scheduling.scheduling_is_manual_hold_for_interface(key_ref, interface_id, now_ms);
-    let health_block_kind = scheduler_fsm::resolve_health_block(
+    let health_block_kind = select_chip::resolve_health_block(
         projection.available,
         is_manual_hold,
         &projection.blocked_scopes,
@@ -582,7 +587,7 @@ impl V3TargetInterpreter {
         let normal_alternative = eligible.iter().any(|entry| {
             entry.projection.available && entry.candidate.active_key_identity() != identity
         });
-        scheduler_fsm::authorize_dispatch(
+        select_chip::authorize_dispatch(
             selected.selected_via_auto_cooldown_revival,
             current_health,
             normal_alternative,
@@ -758,7 +763,7 @@ impl V3TargetInterpreter {
                 &candidate.interface_id,
             );
             let permission =
-                scheduler_fsm::revival_permission(admitted_count, has_normal, manual_entry);
+                select_chip::revival_permission(admitted_count, has_normal, manual_entry);
             match resolve_cooldown_revival_decision(
                 base_verdict,
                 facts.health_block_kind,
@@ -1252,7 +1257,7 @@ impl V3TargetInterpreter {
     ) -> bool {
         candidate_count == 1
             && matches!(
-                scheduler_fsm::resolve_health_block(false, false, blocked_scopes, None),
+                select_chip::resolve_health_block(false, false, blocked_scopes, None),
                 V3HealthBlockKind::RevivableAutoCooldown { .. }
             )
     }

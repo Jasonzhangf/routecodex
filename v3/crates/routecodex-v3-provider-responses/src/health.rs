@@ -1,13 +1,17 @@
-mod cooldown_fsm;
+pub mod health_chip;
 mod manual;
 mod persistence;
 mod probe_schedule;
 mod rate_limit;
 
-pub use cooldown_fsm::{
+pub use health_chip::{
     apply_cooldown_transition, derive_probe_cooldown_state, enabled_cooldown_operations,
-    evaluate_cooldown_transition, V3CooldownEnabledOp, V3CooldownEntryKind,
+    evaluate_cooldown_transition, v3_health_record_and_schedule_probe_chain_descriptor,
+    v3_health_record_and_schedule_probe_circuit, V3CooldownEnabledOp, V3CooldownEntryKind,
     V3CooldownLifecycleState, V3CooldownOp, V3CooldownOpContext, V3CooldownTransitionPlan,
+    V3EpisodePlan, V3HealthColdTable, V3HealthFoldedPort, V3HealthHotEvent, V3HealthRecordHotInput,
+    V3HealthRuleResolvedPort, V3HealthScheduleDecision, V3HealthStreakKind, V3MatchedPolicyHot,
+    MAX_PROBE_INTERVAL_MS,
 };
 pub use manual::V3_COOLDOWN_MANUAL_MAX_MS;
 
@@ -15,9 +19,6 @@ use crate::global_cooldown::{V3ProviderCooldownFailureClass, V3ProviderRateLimit
 use crate::key_health::{
     V3ProviderHealthProbePermit, V3ProviderKeyHealthProjection, V3ProviderProbePurpose,
     V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
-};
-use crate::probe_backoff::{
-    long_probe_backoff_ms, probe_backoff_ms, provider_failure_cooldown_ms, MAX_PROBE_INTERVAL_MS,
 };
 use crate::provider_cooldown_probe::{
     provider_cooldown_probe_key_for_interface, resolve_provider_cooldown_probe_key_for_interface,
@@ -30,6 +31,7 @@ use persistence::{
     provider_cooldown_state_path_for_listener, provider_cooldown_state_path_for_manifest,
     start_provider_health_persistence, V3ProviderHealthPersistenceWriter,
 };
+use pipeline_runtime::ontology::CompositeChip;
 use routecodex_v3_config::{
     table_fsm, V3Config05ManifestPublished, V3ProviderDispositionStepManifest,
 };
@@ -936,8 +938,13 @@ impl V3ProviderHealthStore {
         let (record_state, cooldown_until_ms) = match action {
             SessionFailureAction::KeepHealthy => ("healthy".to_string(), None),
             SessionFailureAction::EnterTimedCooldown => {
-                let until_ms =
-                    now_ms.saturating_add(provider_failure_cooldown_ms(failure_count, 0, 0));
+                let cold = V3HealthColdTable::from_internal_policy(
+                    routecodex_v3_config::internal::v3_internal_health_policy(),
+                    V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS,
+                );
+                let until_ms = now_ms.saturating_add(
+                    health_chip::provider_failure_cooldown_with_cold(&cold, failure_count, 0, 0),
+                );
                 let cooldown = V3ProviderCooldown {
                     evidence: SessionEvidenceKind::SessionFailure,
                     observed_ms: Some(now_ms),
@@ -1179,38 +1186,43 @@ impl V3ProviderHealthStore {
                 return Ok(());
             }
         }
-        let next_probe_failure_count = if advisory_probe {
-            existing_probe.probe_failure_count
-        } else {
-            existing_probe.probe_failure_count.saturating_add(1)
-        };
-        // A cooldown probe is control-plane recovery traffic, not a provider
-        // transport attempt. Keep its failure counter on the probe state and
-        // preserve the transport history used by candidate scheduling.
         let (observed_attempts, observed_failures) = state
             .adaptive_history
             .get(&key)
             .map(|history| (history.attempts, history.failures))
             .unwrap_or_default();
-        // The ladder stays observable; a configured fast-recovery provider
-        // only caps how long any step may wait.
-        let ladder_interval = if long_probe_backoff {
-            long_probe_backoff_ms(next_probe_failure_count)
-        } else {
-            probe_backoff_ms(next_probe_failure_count)
-        };
-        let next_interval = max_probe_interval_ms
-            .map(|maximum| ladder_interval.min(maximum))
-            .unwrap_or(ladder_interval);
+        let cold = V3HealthColdTable::from_internal_policy(
+            routecodex_v3_config::internal::v3_internal_health_policy(),
+            V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS,
+        );
+        let schedule = v3_health_record_and_schedule_probe_circuit()
+            .run(
+                &cold,
+                V3HealthRecordHotInput {
+                    event: V3HealthHotEvent::ProbeFailureComplete {
+                        advisory_probe,
+                        long_probe_backoff,
+                    },
+                    current_streak_for_mode: 0,
+                    observed_attempts,
+                    observed_failures,
+                    probe_failure_count: existing_probe.probe_failure_count,
+                    probe_cooldown_active: true,
+                    existing_not_before_ms: existing_probe.blocked_until_ms,
+                    max_probe_interval_ms,
+                    now_ms,
+                },
+            )
+            .expect("health.record_and_schedule_probe pure circuit");
         let Some(probe_state) = state.provider_cooldown_probes.get_mut(&key) else {
             return Ok(());
         };
         probe_state.active_probe = None;
-        probe_state.probe_failure_count = next_probe_failure_count;
+        probe_state.probe_failure_count = schedule.next_probe_failure_count;
         probe_state.observed_attempts = observed_attempts;
         probe_state.observed_failures = observed_failures;
-        probe_state.probe_interval_ms = next_interval;
-        probe_state.next_probe_at_ms = Some(now_ms.saturating_add(probe_state.probe_interval_ms));
+        probe_state.probe_interval_ms = schedule.probe_interval_ms;
+        probe_state.next_probe_at_ms = schedule.next_probe_at_ms;
         // Keep the rescue generation single-flight after a failed rescue. The
         // scheduled probe cadence above is the recovery path; allowing every
         // exhausted request to re-open the same failed generation creates a
@@ -1370,27 +1382,24 @@ impl V3ProviderHealthStore {
         {
             return Ok(None);
         }
-        let rule = cooldown_fsm::resolve_provider_failure_health_rule(
-            action.recovery,
-            action.scope,
-            action
-                .failure_fingerprint
-                .as_ref()
-                .map(|fingerprint| fingerprint.http_status),
-            matched_policy,
-            routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms,
+        let internal_policy = routecodex_v3_config::internal::v3_internal_health_policy();
+        let cold = V3HealthColdTable::from_internal_policy(
+            internal_policy,
+            V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS,
         );
-        if !rule.updates_history {
-            return Ok(Some((key_health_projection(&state, &key, now_ms), None)));
-        }
+        let http_status = action
+            .failure_fingerprint
+            .as_ref()
+            .map(|fingerprint| fingerprint.http_status);
+        let matched_hot = matched_policy.map(|m| V3MatchedPolicyHot {
+            policy_slot: 0,
+            failure_threshold: m.failure_threshold,
+            cooldown_ms: m.cooldown_ms,
+        });
         let configured_max_probe_interval_ms = state
             .failure_policies
             .get(provider_id)
             .and_then(|policy| policy.max_probe_interval_ms);
-        // Advisory probe is a per-provider configuration, so it applies to every
-        // failure action for that provider. Callers only carry the typed
-        // classification; the store is the single owner that stamps configured
-        // policy onto the probe state it creates.
         let advisory_probe = state
             .failure_policies
             .get(provider_id)
@@ -1403,104 +1412,152 @@ impl V3ProviderHealthStore {
                     || probe.next_probe_at_ms.is_some()
                     || probe.active_probe.is_some()
             });
+
+        // Probe rule classification first via pure circuit to check updates_history
+        // and determine which streak counter applies.
+        let circuit = v3_health_record_and_schedule_probe_circuit();
+        let pre_decision = circuit
+            .run(
+                &cold,
+                V3HealthRecordHotInput {
+                    event: V3HealthHotEvent::FailureAction {
+                        recovery: action.recovery,
+                        scope: action.scope,
+                        http_status,
+                        matched_policy: matched_hot,
+                        default_cooldown_ms: internal_policy.recoverable_cooldown_ms,
+                        rate_limit_triggered: None,
+                    },
+                    current_streak_for_mode: 0,
+                    observed_attempts: 0,
+                    observed_failures: 0,
+                    probe_failure_count: 0,
+                    probe_cooldown_active,
+                    existing_not_before_ms: None,
+                    max_probe_interval_ms: configured_max_probe_interval_ms,
+                    now_ms,
+                },
+            )
+            .expect("health.record_and_schedule_probe pure classification");
+        if !pre_decision.updates_history {
+            return Ok(Some((key_health_projection(&state, &key, now_ms), None)));
+        }
+
         let history = state.adaptive_history.entry(key.clone()).or_default();
-        record_health_delta(history, rule.score_delta_milli);
+        let prior_streak = match pre_decision.streak_kind {
+            V3HealthStreakKind::PolicySlot(_) => matched_policy
+                .and_then(|m| history.policy_streaks.get(m.policy_id).copied())
+                .unwrap_or(0),
+            V3HealthStreakKind::Http403 => history.http_403_streak,
+            V3HealthStreakKind::ImmediateAuth => history.auth_quota_streak,
+            V3HealthStreakKind::GenericRecoverable => history.failure_streak,
+            V3HealthStreakKind::RateLimit | V3HealthStreakKind::None => 0,
+        };
+        let prior_attempts = history.attempts;
+        let prior_failures = history.failures;
+        let last_success_at_ms = history.last_success_at_ms;
+        record_health_delta(history, pre_decision.score_delta_milli);
         history.success_streak = 0;
-        let mut active_streak = 0u32;
-        match rule.streak_mode {
-            cooldown_fsm::V3HealthFailureStreakMode::PolicyRule(policy_id) => {
-                // Each matched provider error policy owns an uninterrupted consecutive
-                // streak without clearing or relabeling generic HTTP/403 streaks.
-                let next = history
-                    .policy_streaks
-                    .get(policy_id)
-                    .copied()
-                    .unwrap_or(0)
-                    .saturating_add(1);
+
+        match pre_decision.streak_kind {
+            V3HealthStreakKind::PolicySlot(_) => {
+                let policy_id = matched_policy.expect("policy rule matched").policy_id;
+                let next = prior_streak.saturating_add(1);
                 history.policy_streaks.retain(|id, _| id == policy_id);
                 history.policy_streaks.insert(policy_id.to_string(), next);
-                active_streak = next;
             }
-            cooldown_fsm::V3HealthFailureStreakMode::Http403 => {
+            V3HealthStreakKind::Http403 => {
                 history.policy_streaks.clear();
                 history.failure_streak = 0;
                 history.auth_quota_streak = 0;
-                history.http_403_streak = history.http_403_streak.saturating_add(1);
+                history.http_403_streak = prior_streak.saturating_add(1);
                 history.failure_fingerprint = action.failure_fingerprint.clone();
-                active_streak = history.http_403_streak;
             }
-            cooldown_fsm::V3HealthFailureStreakMode::ImmediateAuth => {
+            V3HealthStreakKind::ImmediateAuth => {
                 history.policy_streaks.clear();
                 history.failure_streak = 0;
                 history.http_403_streak = 0;
-                history.auth_quota_streak = history.auth_quota_streak.saturating_add(1);
+                history.auth_quota_streak = prior_streak.saturating_add(1);
                 history.failure_fingerprint = action.failure_fingerprint.clone();
-                active_streak = history.auth_quota_streak;
             }
-            cooldown_fsm::V3HealthFailureStreakMode::GenericRecoverable => {
+            V3HealthStreakKind::GenericRecoverable => {
                 history.policy_streaks.clear();
                 history.http_403_streak = 0;
                 history.auth_quota_streak = 0;
-                history.failure_streak = history.failure_streak.saturating_add(1);
+                history.failure_streak = prior_streak.saturating_add(1);
                 history.failure_fingerprint = action.failure_fingerprint.clone();
-                active_streak = history.failure_streak;
             }
-            cooldown_fsm::V3HealthFailureStreakMode::RateLimit => {
-                // Ordinary 429 interrupts authentication failures. The shared
-                // recoverable count and the independent 429 window survive.
+            V3HealthStreakKind::RateLimit => {
                 history.http_403_streak = 0;
                 history.auth_quota_streak = 0;
                 if history.failure_streak == 0 {
                     history.failure_fingerprint = None;
                 }
             }
-            cooldown_fsm::V3HealthFailureStreakMode::None => {}
+            V3HealthStreakKind::None => {}
         }
-        history.attempts = history.attempts.saturating_add(1);
-        history.failures = history.failures.saturating_add(1);
+        let saved_failure_streak = history.failure_streak;
+        history.attempts = prior_attempts.saturating_add(1);
+        history.failures = prior_failures.saturating_add(1);
         history.score_generation = history.score_generation.saturating_add(1);
+
         let episode = history
             .rate_limit_episode
             .get_or_insert_with(Default::default);
+        let existing_not_before = episode.not_before_ms;
+        let rate_limit = (pre_decision.streak_kind == V3HealthStreakKind::RateLimit).then(|| {
+            episode.failure_streak_is_http_403 = false;
+            episode.failure_streak_is_auth_quota = false;
+            episode.failure_count = saved_failure_streak;
+            episode.observe_http_429(now_ms, last_success_at_ms, probe_cooldown_active)
+        });
+
+        let decision = circuit
+            .run(
+                &cold,
+                V3HealthRecordHotInput {
+                    event: V3HealthHotEvent::FailureAction {
+                        recovery: action.recovery,
+                        scope: action.scope,
+                        http_status,
+                        matched_policy: matched_hot,
+                        default_cooldown_ms: internal_policy.recoverable_cooldown_ms,
+                        rate_limit_triggered: rate_limit,
+                    },
+                    current_streak_for_mode: prior_streak,
+                    observed_attempts: prior_attempts,
+                    observed_failures: prior_failures,
+                    probe_failure_count: 0,
+                    probe_cooldown_active,
+                    existing_not_before_ms: existing_not_before,
+                    max_probe_interval_ms: configured_max_probe_interval_ms,
+                    now_ms,
+                },
+            )
+            .expect("health.record_and_schedule_probe pure schedule");
+
         if matches!(
-            rule.streak_mode,
-            cooldown_fsm::V3HealthFailureStreakMode::Http403
-                | cooldown_fsm::V3HealthFailureStreakMode::ImmediateAuth
-                | cooldown_fsm::V3HealthFailureStreakMode::GenericRecoverable
+            decision.streak_kind,
+            V3HealthStreakKind::Http403
+                | V3HealthStreakKind::ImmediateAuth
+                | V3HealthStreakKind::GenericRecoverable
         ) {
-            episode.failure_count = active_streak;
+            episode.failure_count = decision.next_active_streak;
             episode.failure_streak_is_http_403 =
-                rule.streak_mode == cooldown_fsm::V3HealthFailureStreakMode::Http403;
+                decision.streak_kind == V3HealthStreakKind::Http403;
             episode.failure_streak_is_auth_quota =
-                rule.streak_mode == cooldown_fsm::V3HealthFailureStreakMode::ImmediateAuth;
+                decision.streak_kind == V3HealthStreakKind::ImmediateAuth;
         }
         episode.last_failure_at_ms = Some(now_ms);
-        let rate_limit = (rule.streak_mode == cooldown_fsm::V3HealthFailureStreakMode::RateLimit)
-            .then(|| {
-                episode.failure_streak_is_http_403 = false;
-                episode.failure_streak_is_auth_quota = false;
-                episode.failure_count = history.failure_streak;
-                episode.observe_http_429(now_ms, history.last_success_at_ms, probe_cooldown_active)
-            });
-        if let cooldown_fsm::EpisodePlan::Start { business_trial } = cooldown_fsm::episode_plan(
-            action.scope,
-            probe_cooldown_active,
-            rate_limit,
-            active_streak,
-            &rule,
-        ) {
+
+        if let V3EpisodePlan::Start { business_trial } = decision.episode_plan {
             routecodex_v3_config::ontology::check_health_cooldown_episode_count(
                 usize::from(probe_cooldown_active).saturating_add(1),
             )
             .map_err(str::to_string)?;
-            let interval = configured_max_probe_interval_ms
-                .map(|maximum| V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS.min(maximum))
-                .unwrap_or(V3_PROVIDER_COOLDOWN_PROBE_INTERVAL_MS)
-                .min(rule.cooldown_duration_ms);
-            let blocked_until_ms = episode
-                .not_before_ms
-                .unwrap_or(0)
-                .max(now_ms.saturating_add(rule.cooldown_duration_ms));
+            let blocked_until_ms = decision
+                .blocked_until_ms
+                .expect("Start episode plan carries blocked_until_ms");
             episode.not_before_ms = Some(blocked_until_ms);
             episode.probe_required = business_trial;
             episode.short_cooldown_until_ms = None;
@@ -1512,16 +1569,14 @@ impl V3ProviderHealthStore {
                 Some(model_id),
                 now_ms,
                 blocked_until_ms,
-                interval,
+                decision.probe_interval_ms,
                 false,
                 advisory_probe,
             );
         }
-        let active_policy_streak = matches!(
-            rule.streak_mode,
-            cooldown_fsm::V3HealthFailureStreakMode::PolicyRule(_)
-        )
-        .then_some(active_streak);
+        let active_policy_streak =
+            matches!(decision.streak_kind, V3HealthStreakKind::PolicySlot(_))
+                .then_some(decision.next_active_streak);
         let projection = key_health_projection(&state, &key, now_ms);
         persist_cooldown_state(state);
         self.publish_availability_change();

@@ -18,8 +18,10 @@ pub use policy::{
     V3RoutePolicyEvaluationError, V3RouteTurnObservation,
 };
 pub use route::{
-    classify_route, RouteClassification, RouteClassifierInput, V3CurrentTurnRouteFacts,
-    DEFAULT_ROUTE, ROUTE_PRIORITY,
+    classify_route, classify_route_with_table, RouteClassification, RouteClassifierInput,
+    V3CurrentTurnRouteFacts, V3RouteClassifierColdTable, V3RouteSignalPredicate,
+    V3RouteSignalRuleRow, V3RouteTurnFactsHot, DEFAULT_ROUTE, DEFAULT_ROUTE_CLASSIFIER_COLD_TABLE,
+    DEFAULT_ROUTE_SIGNAL_RULES, DEFAULT_TOOL_CATEGORY_VOCABULARY, ROUTE_PRIORITY,
 };
 
 pub use tools::{classify_tool_call, RouteToolCallClassification};

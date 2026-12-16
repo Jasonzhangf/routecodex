@@ -86,54 +86,107 @@ pub fn enabled_sse_transport_operations(
     SSE_TRANSPORT_FSM.enabled_operations(state, &())
 }
 
+#[derive(Clone, Copy)]
+enum TransportEventKind {
+    WriteBlocked,
+    Drain,
+    WriteAccepted,
+    TerminalClose,
+}
+
+fn classify_transport_event_kind(event: &SseTransportLifecycleEvent) -> TransportEventKind {
+    match event {
+        SseTransportLifecycleEvent::DownstreamWriteBlocked => TransportEventKind::WriteBlocked,
+        SseTransportLifecycleEvent::DownstreamDrain => TransportEventKind::Drain,
+        SseTransportLifecycleEvent::DownstreamWriteAccepted => TransportEventKind::WriteAccepted,
+        SseTransportLifecycleEvent::UpstreamEof
+        | SseTransportLifecycleEvent::Abort
+        | SseTransportLifecycleEvent::Timeout(_)
+        | SseTransportLifecycleEvent::UpstreamReadFailed(_)
+        | SseTransportLifecycleEvent::DownstreamWriteFailed(_) => TransportEventKind::TerminalClose,
+    }
+}
+
+fn terminal_close_result(event: SseTransportLifecycleEvent) -> Result<(), SseTransportError> {
+    match event {
+        SseTransportLifecycleEvent::UpstreamEof => Ok(()),
+        SseTransportLifecycleEvent::Abort => Err(SseTransportError::Aborted),
+        SseTransportLifecycleEvent::Timeout(timeout) => Err(SseTransportError::Timeout { timeout }),
+        SseTransportLifecycleEvent::UpstreamReadFailed(message) => {
+            Err(SseTransportError::UpstreamRead { message })
+        }
+        SseTransportLifecycleEvent::DownstreamWriteFailed(message) => {
+            Err(SseTransportError::DownstreamWrite { message })
+        }
+        _ => Ok(()),
+    }
+}
+
+// @table:decisions object=SseTransportEvent module=sse
+const SSE_TRANSPORT_EVENT_RULES: &[(
+    TransportEventKind,
+    Option<SseTransportLifecycleState>,
+    V3SseTransportOp,
+)] = &[
+    (
+        TransportEventKind::WriteBlocked,
+        Some(SseTransportLifecycleState::Flowing),
+        V3SseTransportOp::PauseUpstream,
+    ),
+    (
+        TransportEventKind::WriteBlocked,
+        Some(SseTransportLifecycleState::Paused),
+        V3SseTransportOp::AcceptDownstreamWrite,
+    ),
+    (
+        TransportEventKind::Drain,
+        Some(SseTransportLifecycleState::Paused),
+        V3SseTransportOp::ResumeUpstream,
+    ),
+    (
+        TransportEventKind::Drain,
+        Some(SseTransportLifecycleState::Flowing),
+        V3SseTransportOp::AcceptDownstreamWrite,
+    ),
+    (
+        TransportEventKind::WriteAccepted,
+        None,
+        V3SseTransportOp::AcceptDownstreamWrite,
+    ),
+    (
+        TransportEventKind::TerminalClose,
+        None,
+        V3SseTransportOp::Close,
+    ),
+];
+
 pub fn evaluate_sse_transport_event(
     state: SseTransportLifecycleState,
     event: SseTransportLifecycleEvent,
 ) -> Result<V3SseTransportTransitionPlan, String> {
-    if state == SseTransportLifecycleState::Closed {
-        return Err("sse transport lifecycle is already closed".to_string());
-    }
-    Ok(match event {
-        SseTransportLifecycleEvent::DownstreamWriteBlocked
-            if state == SseTransportLifecycleState::Flowing =>
-        {
-            V3SseTransportTransitionPlan::PauseUpstream {
-                next_state: SseTransportLifecycleState::Paused,
-            }
-        }
-        SseTransportLifecycleEvent::DownstreamDrain
-            if state == SseTransportLifecycleState::Paused =>
-        {
-            V3SseTransportTransitionPlan::ResumeUpstream {
-                next_state: SseTransportLifecycleState::Flowing,
-            }
-        }
-        SseTransportLifecycleEvent::DownstreamWriteAccepted
-        | SseTransportLifecycleEvent::DownstreamWriteBlocked
-        | SseTransportLifecycleEvent::DownstreamDrain => {
-            V3SseTransportTransitionPlan::KeepRunning { next_state: state }
-        }
-        SseTransportLifecycleEvent::UpstreamEof => {
-            V3SseTransportTransitionPlan::CloseAndRelease { result: Ok(()) }
-        }
-        SseTransportLifecycleEvent::Abort => V3SseTransportTransitionPlan::CloseAndRelease {
-            result: Err(SseTransportError::Aborted),
+    let kind = classify_transport_event_kind(&event);
+    let (_, _, op) = routecodex_v3_fsm::decide_one(
+        SSE_TRANSPORT_EVENT_RULES,
+        |(rule_kind, req_state, _)| {
+            *rule_kind as u8 == kind as u8 && req_state.is_none_or(|expected| expected == state)
         },
-        SseTransportLifecycleEvent::Timeout(timeout) => {
-            V3SseTransportTransitionPlan::CloseAndRelease {
-                result: Err(SseTransportError::Timeout { timeout }),
-            }
+        |row| *row,
+    )
+    .map_err(|_| "sse transport lifecycle is already closed".to_string())?;
+    let next_state = SSE_TRANSPORT_FSM.evaluate(state, op, &())?;
+    Ok(match op {
+        V3SseTransportOp::PauseUpstream => {
+            V3SseTransportTransitionPlan::PauseUpstream { next_state }
         }
-        SseTransportLifecycleEvent::UpstreamReadFailed(message) => {
-            V3SseTransportTransitionPlan::CloseAndRelease {
-                result: Err(SseTransportError::UpstreamRead { message }),
-            }
+        V3SseTransportOp::ResumeUpstream => {
+            V3SseTransportTransitionPlan::ResumeUpstream { next_state }
         }
-        SseTransportLifecycleEvent::DownstreamWriteFailed(message) => {
-            V3SseTransportTransitionPlan::CloseAndRelease {
-                result: Err(SseTransportError::DownstreamWrite { message }),
-            }
+        V3SseTransportOp::AcceptDownstreamWrite => {
+            V3SseTransportTransitionPlan::KeepRunning { next_state }
         }
+        V3SseTransportOp::Close => V3SseTransportTransitionPlan::CloseAndRelease {
+            result: terminal_close_result(event),
+        },
     })
 }
 

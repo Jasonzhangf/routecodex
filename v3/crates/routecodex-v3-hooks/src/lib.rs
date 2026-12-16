@@ -972,22 +972,28 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
         &mut self,
         intent: MessageIntent,
     ) -> Result<DispatchOutcome, SidecarDispatchError> {
-        if let Some(existing) = self.intents.get(&intent.intent_id) {
-            if existing.intent != intent {
-                return Err(SidecarDispatchError::IntentConflict(
-                    intent.intent_id.clone(),
-                ));
+        let existing_snapshot = self.intents.get(&intent.intent_id).cloned();
+        let admission = v3_hooks_intent_delivery_chain()
+            .run(
+                &(),
+                V3HooksIntentDeliveryState::DedupCheck {
+                    intent: intent.clone(),
+                    existing: existing_snapshot,
+                },
+            )
+            .map_err(|msg| SidecarDispatchError::AppServer(AppServerError::Transport(msg)))?;
+        match admission {
+            V3HooksIntentDeliveryPlan::RejectConflict(id) => {
+                return Err(SidecarDispatchError::IntentConflict(id));
             }
-            if let Some(outcome) = &existing.outcome {
-                return Ok(outcome.clone());
+            V3HooksIntentDeliveryPlan::ReplayOutcome(outcome) => return Ok(outcome),
+            V3HooksIntentDeliveryPlan::RejectPriorIncomplete(message) => {
+                return Err(SidecarDispatchError::AppServer(AppServerError::Transport(
+                    message,
+                )));
             }
-            let error = existing
-                .error
-                .clone()
-                .unwrap_or_else(|| "previous intent attempt was not completed".to_string());
-            return Err(SidecarDispatchError::AppServer(AppServerError::Transport(
-                error,
-            )));
+            V3HooksIntentDeliveryPlan::AdmitPending => {}
+            _ => unreachable!("dedup stage emits only admission outcomes"),
         }
         self.intents.insert(
             intent.intent_id.clone(),
@@ -1016,46 +1022,51 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
                 let _ = self.persist_state();
                 SidecarDispatchError::AppServer(error)
             })?;
-        if status.input_active
-            || (matches!(status.state, SessionState::Working | SessionState::Stopping)
-                && intent.send_mode == SendMode::IdleOnly)
-        {
-            let outcome = DispatchOutcome::Deferred {
-                target: intent.target.clone(),
-                reason: "target working or input-active with idle_only mode".to_string(),
-            };
-            self.record_outcome(
-                &intent.intent_id,
-                PersistedIntentPhase::Deferred,
-                outcome.clone(),
-            );
-            self.persist_state()?;
-            return Ok(outcome);
+        let gate_plan = v3_hooks_intent_delivery_chain()
+            .run(
+                &(),
+                V3HooksIntentDeliveryState::ReadinessGate {
+                    intent: intent.clone(),
+                    status,
+                    attempt_result: None,
+                },
+            )
+            .map_err(|msg| SidecarDispatchError::AppServer(AppServerError::Transport(msg)))?;
+        match gate_plan {
+            V3HooksIntentDeliveryPlan::DeferIdleOnly { outcome } => {
+                self.record_outcome(
+                    &intent.intent_id,
+                    PersistedIntentPhase::Deferred,
+                    outcome.clone(),
+                );
+                self.persist_state()?;
+                return Ok(outcome);
+            }
+            V3HooksIntentDeliveryPlan::FailSession(error) => {
+                self.record_failed(&intent.intent_id, error.to_string());
+                self.persist_state()?;
+                return Err(SidecarDispatchError::AppServer(error));
+            }
+            V3HooksIntentDeliveryPlan::ProceedToSend => {}
+            _ => unreachable!("readiness gate emits only gate plans"),
         }
-        if status.state == SessionState::Unknown {
-            let error = AppServerError::UnknownSession(intent.target.session_id.clone());
-            self.record_failed(&intent.intent_id, error.to_string());
-            self.persist_state()?;
-            return Err(SidecarDispatchError::AppServer(error));
-        }
-        if status.state == SessionState::Disconnected {
-            let error = AppServerError::Disconnected(intent.target.session_id.clone());
-            self.record_failed(&intent.intent_id, error.to_string());
-            self.persist_state()?;
-            return Err(SidecarDispatchError::AppServer(error));
-        }
-        match self.transport.send_message_with_baseline(&intent) {
-            Ok(attempt) => {
-                let outcome = DispatchOutcome::Sent(attempt.delivery.clone());
+        let attempt_res = self.transport.send_message_with_baseline(&intent);
+        let settle_plan = v3_hooks_intent_delivery_chain()
+            .run(
+                &(),
+                V3HooksIntentDeliveryState::SettleTransport {
+                    intent_id: intent.intent_id.clone(),
+                    attempt_result: attempt_res,
+                },
+            )
+            .map_err(|msg| SidecarDispatchError::AppServer(AppServerError::Transport(msg)))?;
+        match settle_plan {
+            V3HooksIntentDeliveryPlan::CommitSent { attempt, outcome } => {
                 self.record_sent_attempt(&intent.intent_id, attempt);
                 self.persist_state()?;
                 Ok(outcome)
             }
-            Err(error @ AppServerError::TransportTimeout(_)) => {
-                let outcome = DispatchOutcome::UnknownDelivery {
-                    intent_id: intent.intent_id.clone(),
-                    reason: error.to_string(),
-                };
+            V3HooksIntentDeliveryPlan::CommitUnknownDelivery { outcome } => {
                 self.record_outcome(
                     &intent.intent_id,
                     PersistedIntentPhase::UnknownDelivery,
@@ -1064,11 +1075,12 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
                 self.persist_state()?;
                 Ok(outcome)
             }
-            Err(error) => {
+            V3HooksIntentDeliveryPlan::FailSession(error) => {
                 self.record_failed(&intent.intent_id, error.to_string());
                 self.persist_state()?;
                 Err(SidecarDispatchError::AppServer(error))
             }
+            _ => unreachable!("settle stage emits only terminal transport plans"),
         }
     }
 
@@ -1170,6 +1182,184 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
             record.error = Some(error);
         }
     }
+}
+
+pub enum V3HooksIntentDeliveryState {
+    DedupCheck {
+        intent: MessageIntent,
+        existing: Option<PersistedIntentRecord>,
+    },
+    ReadinessGate {
+        intent: MessageIntent,
+        status: SessionStatus,
+        attempt_result: Option<Result<SendAttemptEvidence, AppServerError>>,
+    },
+    SettleTransport {
+        intent_id: String,
+        attempt_result: Result<SendAttemptEvidence, AppServerError>,
+    },
+}
+
+pub enum V3HooksIntentDeliveryPlan {
+    RejectConflict(String),
+    ReplayOutcome(DispatchOutcome),
+    RejectPriorIncomplete(String),
+    AdmitPending,
+    DeferIdleOnly {
+        outcome: DispatchOutcome,
+    },
+    ProceedToSend,
+    CommitSent {
+        attempt: SendAttemptEvidence,
+        outcome: DispatchOutcome,
+    },
+    CommitUnknownDelivery {
+        outcome: DispatchOutcome,
+    },
+    FailSession(AppServerError),
+}
+
+type V3HooksIntentDeliveryChain = pipeline_runtime::ontology::StaticChain<
+    (),
+    V3HooksIntentDeliveryState,
+    V3HooksIntentDeliveryPlan,
+    3,
+>;
+
+fn chip_hooks_dedup_or_admit(
+    _: &(),
+    state: V3HooksIntentDeliveryState,
+) -> Result<std::ops::ControlFlow<V3HooksIntentDeliveryPlan, V3HooksIntentDeliveryState>, String> {
+    use std::ops::ControlFlow::{Break, Continue};
+    let V3HooksIntentDeliveryState::DedupCheck { intent, existing } = state else {
+        return Ok(Continue(state));
+    };
+    if let Some(existing) = existing {
+        if existing.intent != intent {
+            return Ok(Break(V3HooksIntentDeliveryPlan::RejectConflict(
+                intent.intent_id,
+            )));
+        }
+        if let Some(outcome) = existing.outcome {
+            return Ok(Break(V3HooksIntentDeliveryPlan::ReplayOutcome(outcome)));
+        }
+        let error = existing
+            .error
+            .unwrap_or_else(|| "previous intent attempt was not completed".to_string());
+        return Ok(Break(V3HooksIntentDeliveryPlan::RejectPriorIncomplete(
+            error,
+        )));
+    }
+    Ok(Break(V3HooksIntentDeliveryPlan::AdmitPending))
+}
+
+fn chip_hooks_gate_session_readiness(
+    _: &(),
+    state: V3HooksIntentDeliveryState,
+) -> Result<std::ops::ControlFlow<V3HooksIntentDeliveryPlan, V3HooksIntentDeliveryState>, String> {
+    use std::ops::ControlFlow::{Break, Continue};
+    let V3HooksIntentDeliveryState::ReadinessGate {
+        intent,
+        status,
+        attempt_result,
+    } = state
+    else {
+        return Ok(Continue(state));
+    };
+    if status.input_active
+        || (matches!(status.state, SessionState::Working | SessionState::Stopping)
+            && intent.send_mode == SendMode::IdleOnly)
+    {
+        return Ok(Break(V3HooksIntentDeliveryPlan::DeferIdleOnly {
+            outcome: DispatchOutcome::Deferred {
+                target: intent.target,
+                reason: "target working or input-active with idle_only mode".to_string(),
+            },
+        }));
+    }
+    if status.state == SessionState::Unknown {
+        return Ok(Break(V3HooksIntentDeliveryPlan::FailSession(
+            AppServerError::UnknownSession(intent.target.session_id),
+        )));
+    }
+    if status.state == SessionState::Disconnected {
+        return Ok(Break(V3HooksIntentDeliveryPlan::FailSession(
+            AppServerError::Disconnected(intent.target.session_id),
+        )));
+    }
+    match attempt_result {
+        Some(attempt_result) => Ok(Continue(V3HooksIntentDeliveryState::SettleTransport {
+            intent_id: intent.intent_id,
+            attempt_result,
+        })),
+        None => Ok(Break(V3HooksIntentDeliveryPlan::ProceedToSend)),
+    }
+}
+
+fn chip_hooks_settle_send_attempt(
+    _: &(),
+    state: V3HooksIntentDeliveryState,
+) -> Result<std::ops::ControlFlow<V3HooksIntentDeliveryPlan, V3HooksIntentDeliveryState>, String> {
+    use std::ops::ControlFlow::Break;
+    let V3HooksIntentDeliveryState::SettleTransport {
+        intent_id,
+        attempt_result,
+    } = state
+    else {
+        return Err("V3_HOOKS_DELIVERY_INVALID_SETTLE_STEP".into());
+    };
+    match attempt_result {
+        Ok(attempt) => {
+            let outcome = DispatchOutcome::Sent(attempt.delivery.clone());
+            Ok(Break(V3HooksIntentDeliveryPlan::CommitSent {
+                attempt,
+                outcome,
+            }))
+        }
+        Err(error @ AppServerError::TransportTimeout(_)) => {
+            let outcome = DispatchOutcome::UnknownDelivery {
+                intent_id,
+                reason: error.to_string(),
+            };
+            Ok(Break(V3HooksIntentDeliveryPlan::CommitUnknownDelivery {
+                outcome,
+            }))
+        }
+        Err(error) => Ok(Break(V3HooksIntentDeliveryPlan::FailSession(error))),
+    }
+}
+
+#[appsdk_chip_compiler::compile_chips]
+pub fn v3_hooks_intent_delivery_chain() -> V3HooksIntentDeliveryChain {
+    use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
+    StaticChain::bind_chips(
+        "routecodex.v3.hooks.intent_delivery",
+        "hooks-intent-delivery-input",
+        "hooks-intent-delivery-plan",
+        [
+            Chip::new(
+                "dedup_or_admit_intent",
+                "hooks-intent-delivery-input",
+                "hooks-intent-admitted",
+                Effect::Pure,
+                chip_hooks_dedup_or_admit,
+            ),
+            Chip::new(
+                "gate_target_session_readiness",
+                "hooks-intent-admitted",
+                "hooks-session-ready",
+                Effect::Pure,
+                chip_hooks_gate_session_readiness,
+            ),
+            Chip::new(
+                "settle_send_attempt_outcome",
+                "hooks-session-ready",
+                "hooks-intent-delivery-plan",
+                Effect::Pure,
+                chip_hooks_settle_send_attempt,
+            ),
+        ],
+    )
 }
 
 fn upsert_delivery_evidence(record: &mut PersistedIntentRecord, evidence: DeliveryEvidenceRecord) {

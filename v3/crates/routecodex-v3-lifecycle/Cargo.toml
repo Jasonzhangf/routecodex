@@ -9,6 +9,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+appsdk-chip-compiler.workspace = true
+pipeline_runtime.workspace = true
 routecodex-v3-config = { path = "../routecodex-v3-config" }
 routecodex-v3-server = { path = "../routecodex-v3-server" }
 routecodex-v3-runtime = { path = "../routecodex-v3-runtime" }

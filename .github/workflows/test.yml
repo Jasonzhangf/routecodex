@@ -163,10 +163,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/pipeline_runtime
-          key: ${{ runner.os }}-dagpipe-c78e563a9585b92b9e939cf144fdfd437fb9449d
+          key: ${{ runner.os }}-dagpipe-420ed345925886d3db3c3016a2935824fc226fb3
       - name: Install pinned DAGPipe graph CLI
         if: ${{ !cancelled() && (needs.scope.outputs.v3_dagpipe == 'true' || needs.scope.outputs.full_ci == 'true') && steps.cache_dagpipe.outputs.cache-hit != 'true' }}
-        run: cargo install --git https://github.com/Jasonzhangf/appsdk.git --rev c78e563a9585b92b9e939cf144fdfd437fb9449d --locked pipeline_runtime
+        run: cargo install --git https://github.com/Jasonzhangf/appsdk.git --rev 420ed345925886d3db3c3016a2935824fc226fb3 --locked pipeline_runtime
       - name: V3 DAGPipe graph governance
         if: ${{ !cancelled() && (needs.scope.outputs.v3_dagpipe == 'true' || needs.scope.outputs.full_ci == 'true') }}
         run: |

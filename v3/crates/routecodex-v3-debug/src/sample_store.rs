@@ -342,16 +342,13 @@ impl V3CodexSampleStore {
     }
 
     fn should_persist(&self, force: bool, status: Option<u16>) -> bool {
-        if !force {
-            return self.enabled && !self.error_samples_only;
-        }
-        !status.is_some_and(|status| {
-            routecodex_v3_config::table_fsm::select(
-                routecodex_v3_config::internal::v3_error_sample_skip_statuses(),
-                |skipped| *skipped == status,
-            )
-            .is_some()
-        })
+        decide_sample_persist_admission(
+            self.enabled,
+            self.error_samples_only,
+            force,
+            status,
+            routecodex_v3_config::internal::v3_error_sample_skip_statuses(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -663,6 +660,38 @@ impl V3CodexSampleStore {
             Err(_) => unreachable!("sample persistence barriers use the queued send path"),
         }
     }
+}
+
+// @table:decisions object=CodexSamplePersistAdmission module=debug
+const SAMPLE_PERSIST_ADMISSION_RULES: &[(bool, Option<bool>, Option<bool>, Option<bool>, bool)] = &[
+    (false, Some(false), None, None, false),
+    (false, Some(true), Some(true), None, false),
+    (false, Some(true), Some(false), None, true),
+    (true, None, None, Some(true), false),
+    (true, None, None, Some(false), true),
+];
+
+pub fn decide_sample_persist_admission(
+    enabled: bool,
+    error_samples_only: bool,
+    force: bool,
+    status: Option<u16>,
+    skip_statuses: &[u16],
+) -> bool {
+    let skipped = status.is_some_and(|code| {
+        routecodex_v3_config::table_fsm::select(skip_statuses, |s| *s == code).is_some()
+    });
+    routecodex_v3_config::table_fsm::decide_one(
+        SAMPLE_PERSIST_ADMISSION_RULES,
+        |(req_force, req_enabled, req_err_only, req_skipped, _)| {
+            *req_force == force
+                && req_enabled.is_none_or(|v| v == enabled)
+                && req_err_only.is_none_or(|v| v == error_samples_only)
+                && req_skipped.is_none_or(|v| v == skipped)
+        },
+        |(_, _, _, _, admit)| *admit,
+    )
+    .expect("sample persist admission table is exhaustive")
 }
 
 fn serialized_v3_codex_sample_payload_size(payload: &Value) -> serde_json::Result<u64> {

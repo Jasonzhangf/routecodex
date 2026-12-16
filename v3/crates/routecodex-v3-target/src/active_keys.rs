@@ -1,6 +1,6 @@
 //! Active key selection control. Provider health and business payloads have no
 //! ownership here. Callers supply already eligible identities from one bucket.
-use super::active_keys_fsm::{
+use super::select_chip::{
     derive_active_key_member_state, enabled_active_key_operations, evaluate_active_key_transition,
     V3ActiveKeyEnabledOp, V3ActiveKeyMemberOp, V3ActiveKeyOpContext, V3ActiveKeyTransitionPlan,
     V3_ACTIVE_KEY_FAILURE_THRESHOLD,

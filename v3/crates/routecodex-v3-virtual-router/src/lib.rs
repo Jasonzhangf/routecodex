@@ -8,11 +8,14 @@ use routecodex_v3_route_classifier::DEFAULT_ROUTE;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
-mod router_fsm;
-pub use router_fsm::{
+pub mod route_chip;
+pub use route_chip::{
     apply_virtual_router_transition, enabled_virtual_router_operations,
-    evaluate_virtual_router_transition, resolve_virtual_router_pool_path, V3VirtualRouterEnabledOp,
-    V3VirtualRouterOp, V3VirtualRouterOpContext, V3VirtualRouterPoolPath, V3VirtualRouterState,
+    evaluate_virtual_router_transition, resolve_virtual_router_pool_path,
+    v3_route_classify_and_hit_chain_descriptor, v3_route_classify_and_hit_circuit, V3ColdPoolRow,
+    V3ColdPoolTargetRow, V3RouteClassifiedPort, V3RouteClassifyAndHitColdTable, V3RouteHitDecision,
+    V3RouteHitHotInput, V3RouteTiersResolvedPort, V3VirtualRouterEnabledOp, V3VirtualRouterOp,
+    V3VirtualRouterOpContext, V3VirtualRouterPoolPath, V3VirtualRouterState,
     V3VirtualRouterTransitionPlan,
 };
 
@@ -289,7 +292,7 @@ impl V3VirtualRouter {
             V3VirtualRouterPoolPath::ClassifiedPool => resolve_classified_pool_plan(
                 manifest,
                 classified,
-                router_fsm::classified_tiers(&router_ctx),
+                route_chip::classified_tiers(&router_ctx),
             ),
         }
     }
@@ -406,7 +409,7 @@ fn resolve_compaction_pool_plan(
 fn resolve_classified_pool_plan(
     manifest: &V3Config05ManifestPublished,
     classified: V3Router05RequestClassified,
-    tier_plan: &[router_fsm::ClassifiedTier],
+    tier_plan: &[route_chip::V3ClassifiedTierSpec],
 ) -> Result<V3Router06RoutePoolResolved, V3VirtualRouterError> {
     let group = manifest
         .route_groups
@@ -439,12 +442,17 @@ fn resolve_classified_pool_plan(
     let mut tiers = Vec::with_capacity(tier_plan.len());
     for tier in tier_plan {
         let pool = match tier {
-            router_fsm::ClassifiedTier::Default => Some(default_pool),
-            router_fsm::ClassifiedTier::FirstNonDefault { signal } => matching_map(
+            route_chip::V3ClassifiedTierSpec::Default => Some(default_pool),
+            route_chip::V3ClassifiedTierSpec::FirstNonDefault { signal_slot } => matching_map(
                 &classified.facts.route_classification.candidates,
                 |candidate| {
+                    let required_signal = signal_slot.and_then(|slot| {
+                        routecodex_v3_route_classifier::ROUTE_PRIORITY
+                            .get(slot as usize)
+                            .copied()
+                    });
                     if candidate == DEFAULT_ROUTE
-                        || signal.is_some_and(|required| required != candidate)
+                        || required_signal.is_some_and(|required| required != candidate)
                     {
                         return None;
                     }

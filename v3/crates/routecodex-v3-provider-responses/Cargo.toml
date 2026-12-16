@@ -12,7 +12,9 @@ workspace = true
 test-health-observer = []
 
 [dependencies]
+appsdk-chip-compiler.workspace = true
 async-trait.workspace = true
+pipeline_runtime.workspace = true
 base64.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
