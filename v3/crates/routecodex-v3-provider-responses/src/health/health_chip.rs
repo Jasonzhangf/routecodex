@@ -138,6 +138,9 @@ const COOLDOWN_OPERATOR_TABLE: TableFsmSpec<
                     Err("manual cooldown only supports auth_key or probe".into())
                 }
                 (None, _) => Err("manual cooldown kind must be auth_key or probe".into()),
+                (Some(V3CooldownEntryKind::AuthKey | V3CooldownEntryKind::Probe), None) => {
+                    Err("manual cooldown requires duration_ms".into())
+                }
                 (Some(V3CooldownEntryKind::AuthKey | V3CooldownEntryKind::Probe), Some(ms))
                     if ms == 0 || ms > V3_COOLDOWN_MANUAL_MAX_MS =>
                 {
@@ -145,7 +148,9 @@ const COOLDOWN_OPERATOR_TABLE: TableFsmSpec<
                         "duration_ms must be within 1..={V3_COOLDOWN_MANUAL_MAX_MS}"
                     ))
                 }
-                (Some(V3CooldownEntryKind::AuthKey | V3CooldownEntryKind::Probe), _) => Ok(()),
+                (Some(V3CooldownEntryKind::AuthKey | V3CooldownEntryKind::Probe), Some(_)) => {
+                    Ok(())
+                }
             },
             plan: |_, c| {
                 let kind = c.kind.expect("guarded");
@@ -156,7 +161,7 @@ const COOLDOWN_OPERATOR_TABLE: TableFsmSpec<
                 };
                 V3CooldownTransitionPlan::AddCooldown {
                     kind,
-                    duration_ms: c.duration_ms.unwrap_or(0),
+                    duration_ms: c.duration_ms.expect("guarded"),
                     next_state,
                 }
             },
@@ -230,11 +235,7 @@ pub fn evaluate_cooldown_transition(
     op: V3CooldownOp,
     ctx: &V3CooldownOpContext,
 ) -> Result<V3CooldownTransitionPlan, String> {
-    let plan = COOLDOWN_OPERATOR_TABLE.evaluate(state, op, ctx)?;
-    if matches!(op, V3CooldownOp::Add) && ctx.duration_ms.is_none() {
-        return Err("manual cooldown requires duration_ms".to_string());
-    }
-    Ok(plan)
+    COOLDOWN_OPERATOR_TABLE.evaluate(state, op, ctx)
 }
 
 pub fn apply_cooldown_transition(
@@ -411,6 +412,27 @@ pub struct V3HealthColdTable {
     pub failure_rate_steps: &'static [(u64, usize)],
     pub parameter_rules: &'static [V3HealthParameterRuleRow],
     pub episode_plan_rules: &'static [V3EpisodePlanRuleRow],
+}
+
+impl Default for V3HealthColdTable {
+    fn default() -> Self {
+        Self {
+            recoverable_streak_threshold: 3,
+            recoverable_cooldown_ms: 3_600_000,
+            recoverable_score_delta_milli: -150,
+            rate_limit_429_score_delta_milli: -50,
+            http_403_streak_threshold: 2,
+            auth_quota_streak_threshold: 1,
+            auth_quota_cooldown_ms: 3_600_000,
+            auth_quota_score_delta_milli: -500,
+            default_probe_interval_ms: 5_000,
+            min_attempts_for_rate_step: 3,
+            failure_ladder_ms: DEFAULT_FAILURE_LADDER_MS,
+            failure_rate_steps: DEFAULT_FAILURE_RATE_STEPS,
+            parameter_rules: DEFAULT_HEALTH_PARAMETER_RULES,
+            episode_plan_rules: DEFAULT_EPISODE_PLAN_RULES,
+        }
+    }
 }
 
 impl V3HealthColdTable {
@@ -988,6 +1010,31 @@ mod tests {
         assert_eq!(
             apply_cooldown_transition(state, &release),
             V3CooldownLifecycleState::Routable
+        );
+
+        let missing_duration_ctx = V3CooldownOpContext {
+            kind: Some(V3CooldownEntryKind::Probe),
+            has_auth_alias: true,
+            has_model_id: true,
+            duration_ms: None,
+        };
+        let add_err = evaluate_cooldown_transition(
+            V3CooldownLifecycleState::Routable,
+            V3CooldownOp::Add,
+            &missing_duration_ctx,
+        )
+        .expect_err("Add without duration_ms must be denied by COOLDOWN_OPERATOR_TABLE guard");
+        assert_eq!(add_err, "manual cooldown requires duration_ms");
+        let enabled_ops =
+            enabled_cooldown_operations(V3CooldownLifecycleState::Routable, &missing_duration_ctx);
+        let add_entry = enabled_ops
+            .iter()
+            .find(|item| item.op == V3CooldownOp::Add)
+            .expect("Add op listed");
+        assert!(!add_entry.enabled);
+        assert_eq!(
+            add_entry.reason.as_deref(),
+            Some("manual cooldown requires duration_ms")
         );
     }
 }

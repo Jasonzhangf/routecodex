@@ -78,9 +78,16 @@ impl V3ProbeAcquisitionId {
     }
 
     pub(crate) fn next_number(last: &AtomicU64) -> Result<u64, V3ProviderHealthError> {
-        last.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .map(|previous| previous + 1)
-            .map_err(|_| V3ProviderHealthError::ProbeAcquisitionExhausted)
+        let mut current = last.load(Ordering::Relaxed);
+        loop {
+            let next = current
+                .checked_add(1)
+                .ok_or(V3ProviderHealthError::ProbeAcquisitionExhausted)?;
+            match last.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => return Ok(next),
+                Err(observed) => current = observed,
+            }
+        }
     }
 }
 

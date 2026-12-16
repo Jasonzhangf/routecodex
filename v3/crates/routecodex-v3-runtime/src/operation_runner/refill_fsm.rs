@@ -176,32 +176,62 @@ const REFILL_FSM: TableFsmSpec<
     apply: fold_refill_plan,
 };
 
-struct RefillRoundInputPort(V3RefillChainState);
-struct BudgetVerifiedRefillRoundPort(V3RefillChainState);
+type RefillTableFsm =
+    TableFsmSpec<V3RefillChainState, V3RefillOp, V3RefillOpContext, V3RefillTransitionPlan>;
+
+struct RefillPolicyColdTable {
+    fsm: &'static RefillTableFsm,
+}
+
+const DEFAULT_REFILL_POLICY_COLD_TABLE: RefillPolicyColdTable =
+    RefillPolicyColdTable { fsm: &REFILL_FSM };
+
+#[derive(Debug, Clone, Copy)]
+struct RefillRoundInputPort {
+    round_state: V3RefillChainState,
+    ctx: V3RefillOpContext,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct BudgetVerifiedRefillRoundPort {
+    round_state: V3RefillChainState,
+    ctx: V3RefillOpContext,
+}
+
+const _: () = assert!(std::mem::size_of::<RefillRoundInputPort>() <= 128);
+const _: () = assert!(std::mem::size_of::<BudgetVerifiedRefillRoundPort>() <= 128);
+const _: () = assert!(std::mem::size_of::<V3RefillTransitionPlan>() <= 128);
 
 fn chip_check_refill_budget_cardinality(
-    ctx: &V3RefillOpContext,
-    RefillRoundInputPort(round_state): RefillRoundInputPort,
+    _cold: &RefillPolicyColdTable,
+    input: RefillRoundInputPort,
 ) -> Result<BudgetVerifiedRefillRoundPort, String> {
-    let active_budgets = usize::from(ctx.max_consecutive_refills > 0);
+    let active_budgets = usize::from(input.ctx.max_consecutive_refills > 0);
     routecodex_v3_config::ontology::check_request_refill_budget_count(active_budgets)
         .map_err(str::to_owned)?;
-    Ok(BudgetVerifiedRefillRoundPort(round_state))
+    Ok(BudgetVerifiedRefillRoundPort {
+        round_state: input.round_state,
+        ctx: input.ctx,
+    })
 }
 
 fn chip_evaluate_refill_table_transition(
-    ctx: &V3RefillOpContext,
-    BudgetVerifiedRefillRoundPort(round_state): BudgetVerifiedRefillRoundPort,
+    cold: &RefillPolicyColdTable,
+    verified: BudgetVerifiedRefillRoundPort,
 ) -> Result<V3RefillTransitionPlan, String> {
-    Ok(
-        evaluate_refill_transition(round_state, V3RefillOp::RequestContinuation, ctx)
-            .unwrap_or(V3RefillTransitionPlan::DeliverFinal),
-    )
+    Ok(cold
+        .fsm
+        .evaluate(
+            verified.round_state,
+            V3RefillOp::RequestContinuation,
+            &verified.ctx,
+        )
+        .unwrap_or(V3RefillTransitionPlan::DeliverFinal))
 }
 
 #[compile_chips(typed)]
 fn refill_continuation_policy_circuit(
-) -> impl CompositeChip<V3RefillOpContext, RefillRoundInputPort, V3RefillTransitionPlan> {
+) -> impl CompositeChip<RefillPolicyColdTable, RefillRoundInputPort, V3RefillTransitionPlan> {
     StaticChain::bind_chips(
         "v3.operation_runner.policy.refill_continuation",
         "refill-round-context",
@@ -256,7 +286,13 @@ pub fn evaluate_refill_round(
     ctx: &V3RefillOpContext,
 ) -> V3RefillTransitionPlan {
     refill_continuation_policy_circuit()
-        .run(ctx, RefillRoundInputPort(state))
+        .run(
+            &DEFAULT_REFILL_POLICY_COLD_TABLE,
+            RefillRoundInputPort {
+                round_state: state,
+                ctx: *ctx,
+            },
+        )
         .unwrap_or(V3RefillTransitionPlan::DeliverFinal)
 }
 

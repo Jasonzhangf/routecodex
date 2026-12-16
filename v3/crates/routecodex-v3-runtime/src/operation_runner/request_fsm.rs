@@ -404,7 +404,28 @@ const FINALIZE_ATTEMPT_CLEANUP_TABLE: &[(V3RequestFinalizeReason, V3AttemptClean
     ),
 ];
 
-struct RequestExecutionPolicyContext {
+type FinalizeCleanupRow = (V3RequestFinalizeReason, V3AttemptCleanupReason);
+type RequestErrorStepFn = fn(
+    Option<&V3Error05ExecutionAction>,
+    bool,
+    Option<V3RequestFinalizeReason>,
+) -> RequestErrorStep;
+
+struct RequestExecutionPolicyColdTable {
+    transition_rules: &'static [RequestExecutionTransitionRow],
+    error_step_fn: RequestErrorStepFn,
+    cleanup_rules: &'static [FinalizeCleanupRow],
+}
+
+const DEFAULT_REQUEST_EXECUTION_COLD_TABLE: RequestExecutionPolicyColdTable =
+    RequestExecutionPolicyColdTable {
+        transition_rules: REQUEST_EXECUTION_TRANSITION_TABLE,
+        error_step_fn: request_error_step,
+        cleanup_rules: FINALIZE_ATTEMPT_CLEANUP_TABLE,
+    };
+
+#[derive(Clone)]
+struct RequestExecutionPolicyHotInput {
     state: V3RequestExecutionState,
     op: V3RequestExecutionOp,
     error_action: Option<V3Error05ExecutionAction>,
@@ -413,9 +434,8 @@ struct RequestExecutionPolicyContext {
     next_attempt_ordinal: Option<u32>,
 }
 
-struct RequestExecutionPolicyInput;
-
 struct MatchedRequestExecutionRulePort {
+    hot: RequestExecutionPolicyHotInput,
     template: RequestPlanTemplate,
     resolved_error_step: Option<(
         V3RequestErrorStepDirective,
@@ -428,20 +448,21 @@ struct RequestExecutionPolicyOutcome {
     plan: V3RequestExecutionTransitionPlan,
 }
 
+const _: () = assert!(std::mem::size_of::<RequestExecutionPolicyHotInput>() <= 128);
+const _: () = assert!(std::mem::size_of::<MatchedRequestExecutionRulePort>() <= 128);
+const _: () = assert!(std::mem::size_of::<RequestExecutionPolicyOutcome>() <= 128);
+
 fn chip_match_request_execution_rule(
-    ctx: &RequestExecutionPolicyContext,
-    _: RequestExecutionPolicyInput,
+    cold: &RequestExecutionPolicyColdTable,
+    hot: RequestExecutionPolicyHotInput,
 ) -> Result<MatchedRequestExecutionRulePort, String> {
-    if ctx.state.is_finalized() {
+    if hot.state.is_finalized() {
         return Err("request execution is already finalized".to_string());
     }
-    let &(_, allowed, ingress_deny, default_deny, req, template) = super::table_fsm::decide_one(
-        REQUEST_EXECUTION_TRANSITION_TABLE,
-        |row| row.0 == ctx.op,
-        |row| row,
-    )
-    .map_err(|_| "missing request execution transition rule".to_string())?;
-    let tag = ctx.state.state_tag();
+    let &(_, allowed, ingress_deny, default_deny, req, template) =
+        super::table_fsm::decide_one(cold.transition_rules, |row| row.0 == hot.op, |row| row)
+            .map_err(|_| "missing request execution transition rule".to_string())?;
+    let tag = hot.state.state_tag();
     if !allowed.contains(&tag) {
         let reason = match (tag, ingress_deny) {
             (RequestStateTag::Ingress, Some(reason)) => reason,
@@ -452,34 +473,36 @@ fn chip_match_request_execution_rule(
     let resolved_error_step = match req {
         RequestContextRequirement::None => None,
         RequestContextRequirement::ErrorStep => Some(
-            request_error_step(
-                ctx.error_action.as_ref(),
-                ctx.qualified_http,
-                ctx.finalize_reason,
+            (cold.error_step_fn)(
+                hot.error_action.as_ref(),
+                hot.qualified_http,
+                hot.finalize_reason,
             )
             .map_err(str::to_owned)?,
         ),
         RequestContextRequirement::ExplicitFinalizeReason => {
-            if ctx.finalize_reason.is_none() {
+            if hot.finalize_reason.is_none() {
                 return Err("finalize requires an explicit V3RequestFinalizeReason".to_string());
             }
             None
         }
     };
     Ok(MatchedRequestExecutionRulePort {
+        hot,
         template,
         resolved_error_step,
     })
 }
 
 fn chip_project_request_execution_plan(
-    ctx: &RequestExecutionPolicyContext,
+    cold: &RequestExecutionPolicyColdTable,
     MatchedRequestExecutionRulePort {
+        hot,
         template,
         resolved_error_step,
     }: MatchedRequestExecutionRulePort,
 ) -> Result<RequestExecutionPolicyOutcome, String> {
-    let active = ctx.state.active_attempt_ordinal();
+    let active = hot.state.active_attempt_ordinal();
     let (directive, plan) = match template {
         RequestPlanTemplate::PlanExecution => {
             (None, V3RequestExecutionTransitionPlan::PlanExecution)
@@ -487,7 +510,7 @@ fn chip_project_request_execution_plan(
         RequestPlanTemplate::BeginAttempt => (
             None,
             V3RequestExecutionTransitionPlan::BeginAttempt {
-                attempt_ordinal: ctx.next_attempt_ordinal.unwrap_or(1).max(1),
+                attempt_ordinal: hot.next_attempt_ordinal.unwrap_or(1).max(1),
             },
         ),
         RequestPlanTemplate::BufferResponse => (
@@ -517,20 +540,25 @@ fn chip_project_request_execution_plan(
             None,
             V3RequestExecutionTransitionPlan::HandoffToRelay {
                 cleanup_attempt: active.map(|_| V3AttemptCleanupReason::RetryLaunch),
-                finalize_reason: ctx
+                finalize_reason: hot
                     .finalize_reason
                     .unwrap_or(V3RequestFinalizeReason::UnqualifiedTerminal),
             },
         ),
         RequestPlanTemplate::Finalize => {
-            let finalize_reason = ctx.finalize_reason.ok_or_else(|| {
+            let finalize_reason = hot.finalize_reason.ok_or_else(|| {
                 "finalize requires an explicit V3RequestFinalizeReason".to_string()
             })?;
+            let cleanup_reason = super::table_fsm::decide_one(
+                cold.cleanup_rules,
+                |(r, _)| *r == finalize_reason,
+                |(_, c)| *c,
+            )
+            .map_err(|_| "missing finalize cleanup rule".to_string())?;
             (
                 None,
                 V3RequestExecutionTransitionPlan::Finalize {
-                    cleanup_attempt: active
-                        .map(|_| attempt_cleanup_reason_for_finalize(finalize_reason)),
+                    cleanup_attempt: active.map(|_| cleanup_reason),
                     finalize_reason,
                 },
             )
@@ -541,8 +569,8 @@ fn chip_project_request_execution_plan(
 
 #[appsdk_chip_compiler::compile_chips(typed)]
 fn request_execution_policy_circuit() -> impl pipeline_runtime::ontology::CompositeChip<
-    RequestExecutionPolicyContext,
-    RequestExecutionPolicyInput,
+    RequestExecutionPolicyColdTable,
+    RequestExecutionPolicyHotInput,
     RequestExecutionPolicyOutcome,
 > {
     pipeline_runtime::ontology::StaticChain::bind_chips(
@@ -587,7 +615,7 @@ pub fn evaluate_request_error_step(
     String,
 > {
     use pipeline_runtime::ontology::CompositeChip;
-    let policy_ctx = RequestExecutionPolicyContext {
+    let hot = RequestExecutionPolicyHotInput {
         state,
         op: V3RequestExecutionOp::ApplyErrorDecision,
         error_action: Some(action.clone()),
@@ -595,7 +623,7 @@ pub fn evaluate_request_error_step(
         finalize_reason: None,
         next_attempt_ordinal: None,
     };
-    let out = request_execution_policy_circuit().run(&policy_ctx, RequestExecutionPolicyInput)?;
+    let out = request_execution_policy_circuit().run(&DEFAULT_REQUEST_EXECUTION_COLD_TABLE, hot)?;
     let directive = out
         .directive
         .ok_or_else(|| "missing request error directive".to_string())?;
@@ -631,7 +659,7 @@ pub fn evaluate_request_execution_transition(
     ctx: &V3RequestExecutionOpContext,
 ) -> Result<V3RequestExecutionTransitionPlan, String> {
     use pipeline_runtime::ontology::CompositeChip;
-    let policy_ctx = RequestExecutionPolicyContext {
+    let hot = RequestExecutionPolicyHotInput {
         state,
         op,
         error_action: ctx.error_action.clone(),
@@ -640,7 +668,7 @@ pub fn evaluate_request_execution_transition(
         next_attempt_ordinal: ctx.next_attempt_ordinal,
     };
     request_execution_policy_circuit()
-        .run(&policy_ctx, RequestExecutionPolicyInput)
+        .run(&DEFAULT_REQUEST_EXECUTION_COLD_TABLE, hot)
         .map(|out| out.plan)
 }
 

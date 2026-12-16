@@ -172,10 +172,17 @@ pub const DEFAULT_ACTIVE_KEY_DELIVERY_RULES: &[V3ActiveKeyDeliveryRuleRow] = &[
     (true, Some(V3ActiveKeyFailureAction::Tail), plan_active_tail),
 ];
 
+#[derive(Clone, Copy)]
+struct ActiveKeyEvalCtx {
+    op_ctx: V3ActiveKeyOpContext,
+    success_rules: &'static [V3ActiveKeySuccessRuleRow],
+    delivery_rules: &'static [V3ActiveKeyDeliveryRuleRow],
+}
+
 const ACTIVE_KEY_MEMBER_TABLE: TableFsmSpec<
     V3ActiveKeyMemberState,
     V3ActiveKeyMemberOp,
-    V3ActiveKeyOpContext,
+    ActiveKeyEvalCtx,
     V3ActiveKeyTransitionPlan,
 > = TableFsmSpec {
     is_terminal: |_| false,
@@ -194,7 +201,8 @@ const ACTIVE_KEY_MEMBER_TABLE: TableFsmSpec<
         },
         TableFsmOpRule {
             op: V3ActiveKeyMemberOp::RecordSuccess,
-            guard: |s, c| {
+            guard: |s, eval| {
+                let c = &eval.op_ctx;
                 if matches!(s, V3ActiveKeyMemberState::Unconfigured) {
                     Err("active key member is not configured in this scope".into())
                 } else if matches!(s, V3ActiveKeyMemberState::Held) {
@@ -207,12 +215,13 @@ const ACTIVE_KEY_MEMBER_TABLE: TableFsmSpec<
                     Ok(())
                 }
             },
-            plan: |_, c| {
+            plan: |_, eval| {
+                let c = &eval.op_ctx;
                 let current = c
                     .binding_revision
                     .is_some_and(|r| r <= c.selection_revision);
                 decide_one(
-                    DEFAULT_ACTIVE_KEY_SUCCESS_RULES,
+                    eval.success_rules,
                     |(sticky, fresh, _)| {
                         *sticky == c.sticky && fresh.is_none_or(|value| value == current)
                     },
@@ -223,7 +232,8 @@ const ACTIVE_KEY_MEMBER_TABLE: TableFsmSpec<
         },
         TableFsmOpRule {
             op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
-            guard: |s, c| {
+            guard: |s, eval| {
+                let c = &eval.op_ctx;
                 if matches!(s, V3ActiveKeyMemberState::Unconfigured) {
                     Err("active key member is not configured in this scope".into())
                 } else if c.stale {
@@ -234,10 +244,11 @@ const ACTIVE_KEY_MEMBER_TABLE: TableFsmSpec<
                     Ok(())
                 }
             },
-            plan: |s, c| {
+            plan: |s, eval| {
+                let c = &eval.op_ctx;
                 let next_failures = s.consecutive_failures().saturating_add(1);
                 decide_one(
-                    DEFAULT_ACTIVE_KEY_DELIVERY_RULES,
+                    eval.delivery_rules,
                     |(reached, action, _)| {
                         *reached == (next_failures >= c.failure_threshold.max(1))
                             && action.is_none_or(|a| a == c.on_failure)
@@ -278,11 +289,45 @@ const ACTIVE_KEY_MEMBER_TABLE: TableFsmSpec<
     },
 };
 
+pub fn enabled_active_key_operations_with_rules(
+    success_rules: &'static [V3ActiveKeySuccessRuleRow],
+    delivery_rules: &'static [V3ActiveKeyDeliveryRuleRow],
+    state: V3ActiveKeyMemberState,
+    ctx: &V3ActiveKeyOpContext,
+) -> Vec<V3ActiveKeyEnabledOp> {
+    let eval = ActiveKeyEvalCtx {
+        op_ctx: *ctx,
+        success_rules,
+        delivery_rules,
+    };
+    ACTIVE_KEY_MEMBER_TABLE.enabled_operations(state, &eval)
+}
+
 pub fn enabled_active_key_operations(
     state: V3ActiveKeyMemberState,
     ctx: &V3ActiveKeyOpContext,
 ) -> Vec<V3ActiveKeyEnabledOp> {
-    ACTIVE_KEY_MEMBER_TABLE.enabled_operations(state, ctx)
+    enabled_active_key_operations_with_rules(
+        DEFAULT_ACTIVE_KEY_SUCCESS_RULES,
+        DEFAULT_ACTIVE_KEY_DELIVERY_RULES,
+        state,
+        ctx,
+    )
+}
+
+pub fn evaluate_active_key_transition_with_rules(
+    success_rules: &'static [V3ActiveKeySuccessRuleRow],
+    delivery_rules: &'static [V3ActiveKeyDeliveryRuleRow],
+    state: V3ActiveKeyMemberState,
+    op: V3ActiveKeyMemberOp,
+    ctx: &V3ActiveKeyOpContext,
+) -> Result<V3ActiveKeyTransitionPlan, String> {
+    let eval = ActiveKeyEvalCtx {
+        op_ctx: *ctx,
+        success_rules,
+        delivery_rules,
+    };
+    ACTIVE_KEY_MEMBER_TABLE.evaluate(state, op, &eval)
 }
 
 pub fn evaluate_active_key_transition(
@@ -290,7 +335,13 @@ pub fn evaluate_active_key_transition(
     op: V3ActiveKeyMemberOp,
     ctx: &V3ActiveKeyOpContext,
 ) -> Result<V3ActiveKeyTransitionPlan, String> {
-    ACTIVE_KEY_MEMBER_TABLE.evaluate(state, op, ctx)
+    evaluate_active_key_transition_with_rules(
+        DEFAULT_ACTIVE_KEY_SUCCESS_RULES,
+        DEFAULT_ACTIVE_KEY_DELIVERY_RULES,
+        state,
+        op,
+        ctx,
+    )
 }
 
 pub fn apply_active_key_transition(
@@ -470,35 +521,59 @@ pub fn resolve_bucket_selection_action(
     resolve_bucket_selection_action_with_rules(DEFAULT_BUCKET_STRATEGY_RULES, state, ctx)
 }
 
+fn evaluate_bucket_strategy_row(
+    state: V3TargetSchedulerState,
+    row: &V3BucketStrategyRuleRow,
+    ctx: &V3TargetSchedulerOpContext,
+) -> Result<V3TargetSchedulerTransitionPlan, &'static str> {
+    if !matches!(state, V3TargetSchedulerState::ScanningBuckets) {
+        return Err("scheduler already reached terminal state");
+    }
+    if bucket_row_matches(row, ctx) {
+        Ok(row.plan)
+    } else {
+        Err(row.deny_reason)
+    }
+}
+
+pub fn enabled_target_scheduler_operations_with_rules(
+    rules: &[V3BucketStrategyRuleRow],
+    state: V3TargetSchedulerState,
+    ctx: &V3TargetSchedulerOpContext,
+) -> Vec<V3TargetSchedulerEnabledOp> {
+    rules
+        .iter()
+        .map(|row| match evaluate_bucket_strategy_row(state, row, ctx) {
+            Ok(_) => TableFsmEnabledOp {
+                op: row.op,
+                enabled: true,
+                reason: None,
+            },
+            Err(reason) => TableFsmEnabledOp {
+                op: row.op,
+                enabled: false,
+                reason: Some(reason.to_string()),
+            },
+        })
+        .collect()
+}
+
 pub fn enabled_target_scheduler_operations(
     state: V3TargetSchedulerState,
     ctx: &V3TargetSchedulerOpContext,
 ) -> Vec<V3TargetSchedulerEnabledOp> {
-    let terminal = !matches!(state, V3TargetSchedulerState::ScanningBuckets);
-    DEFAULT_BUCKET_STRATEGY_RULES
-        .iter()
-        .map(|row| {
-            if terminal {
-                TableFsmEnabledOp {
-                    op: row.op,
-                    enabled: false,
-                    reason: Some("scheduler already reached terminal state".to_string()),
-                }
-            } else if bucket_row_matches(row, ctx) {
-                TableFsmEnabledOp {
-                    op: row.op,
-                    enabled: true,
-                    reason: None,
-                }
-            } else {
-                TableFsmEnabledOp {
-                    op: row.op,
-                    enabled: false,
-                    reason: Some(row.deny_reason.to_string()),
-                }
-            }
-        })
-        .collect()
+    enabled_target_scheduler_operations_with_rules(DEFAULT_BUCKET_STRATEGY_RULES, state, ctx)
+}
+
+pub fn evaluate_target_scheduler_transition_with_rules(
+    rules: &[V3BucketStrategyRuleRow],
+    state: V3TargetSchedulerState,
+    op: V3TargetSchedulerOp,
+    ctx: &V3TargetSchedulerOpContext,
+) -> Result<V3TargetSchedulerTransitionPlan, String> {
+    let row =
+        ordered(rules, |r| r.op == op).ok_or_else(|| "unknown scheduler operation".to_string())?;
+    evaluate_bucket_strategy_row(state, row, ctx).map_err(str::to_owned)
 }
 
 pub fn evaluate_target_scheduler_transition(
@@ -506,19 +581,7 @@ pub fn evaluate_target_scheduler_transition(
     op: V3TargetSchedulerOp,
     ctx: &V3TargetSchedulerOpContext,
 ) -> Result<V3TargetSchedulerTransitionPlan, String> {
-    if !matches!(state, V3TargetSchedulerState::ScanningBuckets) {
-        return Err("scheduler already reached terminal state".to_string());
-    }
-    let row = ordered(DEFAULT_BUCKET_STRATEGY_RULES, |r| r.op == op)
-        .ok_or_else(|| "unknown scheduler operation".to_string())?;
-    if !ctx.has_bucket && row.has_bucket {
-        return Err("no eligible bucket remaining".to_string());
-    }
-    if bucket_row_matches(row, ctx) {
-        Ok(row.plan)
-    } else {
-        Err(row.deny_reason.to_string())
-    }
+    evaluate_target_scheduler_transition_with_rules(DEFAULT_BUCKET_STRATEGY_RULES, state, op, ctx)
 }
 
 pub fn apply_target_scheduler_transition(
@@ -585,18 +648,20 @@ pub const DEFAULT_HEALTH_BLOCK_RULES: &[V3HealthBlockRuleRow] = &[
     (false, (Some(false), Some(false)), HARD_HEALTH_BLOCK),
 ];
 
-pub(super) fn resolve_health_block(
+pub fn resolve_health_block_with_rules(
+    automatic_cooldown_scopes: &[&str],
+    health_block_rules: &[V3HealthBlockRuleRow],
     available: bool,
     manual: bool,
     scopes: &[String],
     deadline: Option<u64>,
 ) -> V3HealthBlockKind {
     let automatic = !scopes.is_empty()
-        && scopes.iter().all(|scope| {
-            ordered(DEFAULT_AUTOMATIC_COOLDOWN_SCOPES, |name| *name == scope).is_some()
-        });
+        && scopes
+            .iter()
+            .all(|scope| ordered(automatic_cooldown_scopes, |name| *name == scope).is_some());
     decide_one(
-        DEFAULT_HEALTH_BLOCK_RULES,
+        health_block_rules,
         |(held, (ready, auto_only), _)| {
             *held == manual
                 && ready.is_none_or(|r| r == available)
@@ -605,6 +670,22 @@ pub(super) fn resolve_health_block(
         |row| (row.2)(deadline.unwrap_or(0)),
     )
     .expect("one health block classification")
+}
+
+pub(super) fn resolve_health_block(
+    available: bool,
+    manual: bool,
+    scopes: &[String],
+    deadline: Option<u64>,
+) -> V3HealthBlockKind {
+    resolve_health_block_with_rules(
+        DEFAULT_AUTOMATIC_COOLDOWN_SCOPES,
+        DEFAULT_HEALTH_BLOCK_RULES,
+        available,
+        manual,
+        scopes,
+        deadline,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -787,15 +868,29 @@ pub const DEFAULT_DISPATCH_AUTH_RULES: &[V3DispatchAuthRuleRow] = &[
     ),
 ];
 
+pub fn authorize_dispatch_with_rules(
+    rules: &[V3DispatchAuthRuleRow],
+    selected_via_revival: bool,
+    current_health: Option<bool>,
+    normal_alternative: bool,
+) -> Result<V3DispatchAuthorization, DecisionError> {
+    decide_one(
+        rules,
+        |(matches, _)| matches((selected_via_revival, current_health, normal_alternative)),
+        |row| row.1,
+    )
+}
+
 pub fn authorize_dispatch(
     selected_via_revival: bool,
     current_health: Option<bool>,
     normal_alternative: bool,
 ) -> V3DispatchAuthorization {
-    decide_one(
+    authorize_dispatch_with_rules(
         DEFAULT_DISPATCH_AUTH_RULES,
-        |(matches, _)| matches((selected_via_revival, current_health, normal_alternative)),
-        |row| row.1,
+        selected_via_revival,
+        current_health,
+        normal_alternative,
     )
     .expect("one dispatch authorization per observed occurrence")
 }
@@ -823,19 +918,33 @@ pub const DEFAULT_REVIVAL_PERMISSION_RULES: &[V3RevivalPermissionRuleRow] = &[
     (false, (Some(false), Some(false)), REVIVAL_REVIVE),
 ];
 
-pub(super) fn revival_permission(
+pub fn revival_permission_with_rules(
+    rules: &[V3RevivalPermissionRuleRow],
     admitted_count: usize,
     has_normal: bool,
     manual_entry: bool,
-) -> V3RevivalPermission {
+) -> Result<V3RevivalPermission, DecisionError> {
     decide_one(
-        DEFAULT_REVIVAL_PERMISSION_RULES,
+        rules,
         |(single, (normal, manual), _)| {
             *single == (admitted_count == 1)
                 && normal.is_none_or(|value| value == has_normal)
                 && manual.is_none_or(|value| value == manual_entry)
         },
         |row| row.2,
+    )
+}
+
+pub(super) fn revival_permission(
+    admitted_count: usize,
+    has_normal: bool,
+    manual_entry: bool,
+) -> V3RevivalPermission {
+    revival_permission_with_rules(
+        DEFAULT_REVIVAL_PERMISSION_RULES,
+        admitted_count,
+        has_normal,
+        manual_entry,
     )
     .expect("one cooldown selection permission")
 }
@@ -949,6 +1058,10 @@ pub struct V3ColdTargetCandidateRow {
 
 #[derive(Debug, Clone)]
 pub struct V3TargetSelectColdTable {
+    pub active_key_success_rules: &'static [V3ActiveKeySuccessRuleRow],
+    pub active_key_delivery_rules: &'static [V3ActiveKeyDeliveryRuleRow],
+    pub automatic_cooldown_scopes: &'static [&'static str],
+    pub health_block_rules: &'static [V3HealthBlockRuleRow],
     pub eligibility_rules: &'static [V3CandidateEligibilityRuleRow],
     pub revival_permission_rules: &'static [V3RevivalPermissionRuleRow],
     pub revival_decision_rules: &'static [V3RevivalDecisionRuleRow],
@@ -960,6 +1073,10 @@ pub struct V3TargetSelectColdTable {
 impl Default for V3TargetSelectColdTable {
     fn default() -> Self {
         Self {
+            active_key_success_rules: DEFAULT_ACTIVE_KEY_SUCCESS_RULES,
+            active_key_delivery_rules: DEFAULT_ACTIVE_KEY_DELIVERY_RULES,
+            automatic_cooldown_scopes: DEFAULT_AUTOMATIC_COOLDOWN_SCOPES,
+            health_block_rules: DEFAULT_HEALTH_BLOCK_RULES,
             eligibility_rules: DEFAULT_CANDIDATE_ELIGIBILITY_RULES,
             revival_permission_rules: DEFAULT_REVIVAL_PERMISSION_RULES,
             revival_decision_rules: DEFAULT_REVIVAL_DECISION_RULES,
@@ -1052,14 +1169,11 @@ fn chip_adjudicate_bucket_eligibility(
     cold: &V3TargetSelectColdTable,
     hot: V3TargetSelectHotInput,
 ) -> Result<V3BucketAdjudicatedPort, String> {
-    let permission = decide_one(
+    let permission = revival_permission_with_rules(
         cold.revival_permission_rules,
-        |(single, (normal, manual), _)| {
-            *single == (hot.admitted_pool_count == 1)
-                && normal.is_none_or(|v| v == hot.has_normal_in_pool)
-                && manual.is_none_or(|v| v == hot.manual_entry)
-        },
-        |row| row.2,
+        usize::from(hot.admitted_pool_count),
+        hot.has_normal_in_pool,
+        hot.manual_entry,
     )
     .map_err(|_| "revival permission table ambiguous or incomplete".to_string())?;
 
@@ -1136,7 +1250,9 @@ fn chip_select_bucket_strategy_and_candidate(
         port.active_queue_head_idx,
     )
     .filter(|&slot| {
-        evaluate_active_key_transition(
+        evaluate_active_key_transition_with_rules(
+            cold.active_key_success_rules,
+            cold.active_key_delivery_rules,
             port.bucket_snapshots[slot].active_member_state,
             V3ActiveKeyMemberOp::Select,
             &V3ActiveKeyOpContext::default(),
@@ -1278,22 +1394,19 @@ fn chip_lease_key_and_authorize_dispatch(
         V3TargetSchedulerTransitionPlan::ExhaustTarget => Ok(V3TargetSelectLeaseOutcome::Exhausted),
         V3TargetSchedulerTransitionPlan::SelectCandidate { strategy } => {
             if selected.is_active_pool {
-                evaluate_active_key_transition(
+                evaluate_active_key_transition_with_rules(
+                    cold.active_key_success_rules,
+                    cold.active_key_delivery_rules,
                     selected.active_member_state,
                     V3ActiveKeyMemberOp::Select,
                     &V3ActiveKeyOpContext::default(),
                 )?;
             }
-            let dispatch_authorization = decide_one(
+            let dispatch_authorization = authorize_dispatch_with_rules(
                 cold.dispatch_auth_rules,
-                |(matches, _)| {
-                    matches((
-                        selected.via_revival,
-                        selected.current_health_ok,
-                        selected.has_normal_alternative,
-                    ))
-                },
-                |row| row.1,
+                selected.via_revival,
+                selected.current_health_ok,
+                selected.has_normal_alternative,
             )
             .map_err(|_| "dispatch authorization table ambiguous".to_string())?;
             Ok(V3TargetSelectLeaseOutcome::SelectedAndLeased {
@@ -1508,5 +1621,66 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn active_key_and_scheduler_transitions_honor_swapped_cold_rules_and_agree_on_deny_reasons() {
+        static ALWAYS_TAIL_DELIVERY: &[V3ActiveKeyDeliveryRuleRow] = &[
+            (false, None, plan_active_increment),
+            (true, None, plan_active_tail),
+        ];
+        let ctx = V3ActiveKeyOpContext {
+            episode_dispatch_active: true,
+            stale: false,
+            on_failure: V3ActiveKeyFailureAction::Hold,
+            failure_threshold: 1,
+            ..V3ActiveKeyOpContext::default()
+        };
+        let default_plan = evaluate_active_key_transition_with_rules(
+            DEFAULT_ACTIVE_KEY_SUCCESS_RULES,
+            DEFAULT_ACTIVE_KEY_DELIVERY_RULES,
+            V3ActiveKeyMemberState::Active,
+            V3ActiveKeyMemberOp::RecordDeliveryFailure,
+            &ctx,
+        )
+        .unwrap();
+        let swapped_plan = evaluate_active_key_transition_with_rules(
+            DEFAULT_ACTIVE_KEY_SUCCESS_RULES,
+            ALWAYS_TAIL_DELIVERY,
+            V3ActiveKeyMemberState::Active,
+            V3ActiveKeyMemberOp::RecordDeliveryFailure,
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(
+            apply_active_key_transition(V3ActiveKeyMemberState::Active, &default_plan),
+            V3ActiveKeyMemberState::Held
+        );
+        assert_eq!(
+            apply_active_key_transition(V3ActiveKeyMemberState::Active, &swapped_plan),
+            V3ActiveKeyMemberState::Active
+        );
+
+        let empty_bucket_ctx = V3TargetSchedulerOpContext {
+            has_bucket: false,
+            is_active_pool: true,
+            ..V3TargetSchedulerOpContext::default()
+        };
+        let eval_err = evaluate_target_scheduler_transition(
+            V3TargetSchedulerState::ScanningBuckets,
+            V3TargetSchedulerOp::SelectActiveKey,
+            &empty_bucket_ctx,
+        )
+        .unwrap_err();
+        let enabled = enabled_target_scheduler_operations(
+            V3TargetSchedulerState::ScanningBuckets,
+            &empty_bucket_ctx,
+        );
+        let select_entry = enabled
+            .iter()
+            .find(|item| item.op == V3TargetSchedulerOp::SelectActiveKey)
+            .unwrap();
+        assert!(!select_entry.enabled);
+        assert_eq!(select_entry.reason.as_deref(), Some(eval_err.as_str()));
     }
 }

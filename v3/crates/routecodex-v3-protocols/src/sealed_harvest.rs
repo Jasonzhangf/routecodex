@@ -6,17 +6,16 @@
 //! with zero duplicate harvest state machine, zero synthetic SSE wrapping for
 //! `json_response`, and strict Fail-Closed error propagation.
 
-use crate::sealed_wasm_host::{
-    V3SealedWasmBufferPolicy, V3SealedWasmChipInstance, V3SealedWasmError,
-};
+use crate::sealed_wasm_host::{V3SealedWasmChipPool, V3SealedWasmError};
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use routecodex_v3_config::ontology::describe_chip_inspection;
 use routecodex_v3_sse::{SseField, SseTransportIn03ValidatedFrameStream};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Mutex, OnceLock};
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
 use thiserror::Error;
 
 pub const SEALED_SSE_DECODE_CHIP_ID: &str = "inference-sse-decode-chip";
@@ -24,7 +23,7 @@ pub const SEALED_SSE_DECODE_CHIP_VERSION: &str = "0.2.0";
 pub const SEALED_WIRE_ENCODE_CHIP_ID: &str = "inference-wire-encode-chip";
 pub const SEALED_WIRE_ENCODE_CHIP_VERSION: &str = "0.1.0";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum V3SealedDecodeProtocol {
     #[serde(rename = "anthropic")]
     Anthropic,
@@ -34,7 +33,7 @@ pub enum V3SealedDecodeProtocol {
     CodexResponses,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum V3SealedDecodeErrorMode {
     #[default]
@@ -58,7 +57,7 @@ fn default_sse_tail_window() -> usize {
     3
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct V3SealedSseDecodePolicyTable {
     pub protocol: V3SealedDecodeProtocol,
@@ -126,32 +125,38 @@ pub struct V3SealedDecodedToolCall {
     pub arguments: BTreeMap<String, Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct V3SealedDecodedUsage {
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_input_tokens: Option<u64>,
-    pub total_tokens: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct V3SealedDecodedTiming {
     pub model: String,
+    #[serde(default)]
     pub duration_ms: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_token_ms: Option<u64>,
+    #[serde(default)]
     pub output_tokens: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens_per_sec: Option<f64>,
+    #[serde(default)]
     pub estimated: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_input_tokens: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_hit_rate: Option<f64>,
 }
 
@@ -232,42 +237,32 @@ pub enum V3ProtocolHarvestError {
     },
 }
 
-struct PreparedDecodeRequestPort(V3SealedSseDecodeRequest);
+struct PreparedDecodeRequestPort(Result<V3SealedSseDecodeRequest, V3ProtocolHarvestError>);
 struct RawDecodedOutcomePort {
     outcome: V3SealedDecodeOutcome,
     zero_page_growth: bool,
     elapsed_ns: u64,
 }
 
-fn resident_decode_pool() -> &'static Mutex<HashMap<Vec<u8>, V3SealedWasmChipInstance>> {
-    static POOL: OnceLock<Mutex<HashMap<Vec<u8>, V3SealedWasmChipInstance>>> = OnceLock::new();
-    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+fn resident_decode_pool() -> &'static V3SealedWasmChipPool<V3SealedSseDecodePolicyTable> {
+    static POOL: OnceLock<V3SealedWasmChipPool<V3SealedSseDecodePolicyTable>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        V3SealedWasmChipPool::with_default_bounds(
+            SEALED_SSE_DECODE_CHIP_ID,
+            SEALED_SSE_DECODE_CHIP_VERSION,
+        )
+    })
 }
 
 fn eval_resident_sse_decode(
     policy: &V3SealedSseDecodePolicyTable,
     request: &V3SealedSseDecodeRequest,
 ) -> Result<RawDecodedOutcomePort, V3ProtocolHarvestError> {
-    let table_bytes = serde_json::to_vec(policy)
-        .map_err(|error| V3ProtocolHarvestError::OutcomeDeserialize(error.to_string()))?;
     let input_bytes = serde_json::to_vec(request)
         .map_err(|error| V3ProtocolHarvestError::OutcomeDeserialize(error.to_string()))?;
-    let mut guard = resident_decode_pool()
-        .lock()
-        .expect("resident sealed sse decode pool lock");
-    if !guard.contains_key(&table_bytes) {
-        let instance = V3SealedWasmChipInstance::load_from_sealed_catalog(
-            SEALED_SSE_DECODE_CHIP_ID,
-            SEALED_SSE_DECODE_CHIP_VERSION,
-            &table_bytes,
-            V3SealedWasmBufferPolicy::default(),
-        )?;
-        guard.insert(table_bytes.clone(), instance);
-    }
-    let instance = guard
-        .get_mut(&table_bytes)
-        .expect("resident instance just initialized");
-    let receipt = instance.eval_bytes(&input_bytes)?;
+    let receipt = resident_decode_pool().eval_with_cold(policy, &input_bytes, |cold| {
+        serde_json::to_vec(cold).map_err(|error| error.to_string())
+    })?;
     let outcome: V3SealedDecodeOutcome = serde_json::from_slice(&receipt.payload)
         .map_err(|error| V3ProtocolHarvestError::OutcomeDeserialize(error.to_string()))?;
     Ok(RawDecodedOutcomePort {
@@ -286,7 +281,9 @@ fn chip_prepare_harvest_request(
             let mut lines = Vec::with_capacity(frames.len());
             for frame in &frames {
                 if !frame.frame().raw_utf8_valid() {
-                    return Err(V3ProtocolHarvestError::InvalidFrameUtf8.to_string());
+                    return Ok(PreparedDecodeRequestPort(Err(
+                        V3ProtocolHarvestError::InvalidFrameUtf8,
+                    )));
                 }
                 let mut data_parts = Vec::new();
                 for field in frame.frame().fields() {
@@ -320,7 +317,7 @@ fn chip_prepare_harvest_request(
         }
         V3ProtocolHarvestPayload::DirectJsonResponse(value) => (None, Some(value)),
     };
-    Ok(PreparedDecodeRequestPort(V3SealedSseDecodeRequest {
+    Ok(PreparedDecodeRequestPort(Ok(V3SealedSseDecodeRequest {
         model: input.model,
         sse_data_lines,
         json_response,
@@ -328,7 +325,7 @@ fn chip_prepare_harvest_request(
         duration_ms: input.duration_ms,
         first_token_ms: input.first_token_ms,
         preserve_chunk_boundaries: input.preserve_chunk_boundaries,
-    }))
+    })))
 }
 
 type HarvestCircuitResult = Result<V3HarvestedStepEnvelope, V3ProtocolHarvestError>;
@@ -336,9 +333,11 @@ struct EvaluatedDecodePort(Result<RawDecodedOutcomePort, V3ProtocolHarvestError>
 
 fn chip_eval_sealed_sse_decode(
     cold: &V3SealedSseDecodePolicyTable,
-    PreparedDecodeRequestPort(req): PreparedDecodeRequestPort,
+    PreparedDecodeRequestPort(prepared): PreparedDecodeRequestPort,
 ) -> Result<EvaluatedDecodePort, String> {
-    Ok(EvaluatedDecodePort(eval_resident_sse_decode(cold, &req)))
+    Ok(EvaluatedDecodePort(
+        prepared.and_then(|req| eval_resident_sse_decode(cold, &req)),
+    ))
 }
 
 fn chip_seal_harvested_step(
@@ -408,13 +407,7 @@ pub fn run_v3_protocol_harvest_and_seal(
 ) -> Result<V3HarvestedStepEnvelope, V3ProtocolHarvestError> {
     v3_protocol_harvest_and_seal_circuit()
         .run(policy, input)
-        .map_err(|message| {
-            if message == V3ProtocolHarvestError::InvalidFrameUtf8.to_string() {
-                V3ProtocolHarvestError::InvalidFrameUtf8
-            } else {
-                V3ProtocolHarvestError::OutcomeDeserialize(message)
-            }
-        })?
+        .map_err(V3ProtocolHarvestError::OutcomeDeserialize)?
 }
 
 pub fn v3_protocol_harvest_chain_descriptor() -> Value {
@@ -431,7 +424,7 @@ fn default_anthropic_version() -> String {
     "2023-06-01".to_string()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum V3SealedWireProtocol {
     #[serde(rename = "anthropic")]
     Anthropic,
@@ -441,28 +434,28 @@ pub enum V3SealedWireProtocol {
     CodexResponses,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct V3SealedThinkingBudgetRule {
     pub effort: String,
     pub budget_tokens: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct V3SealedReasoningEffortRule {
     pub effort: String,
     pub wire_effort: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct V3SealedModelPatternRule {
     pub substring_lower: String,
     pub allow: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct V3SealedWireEncodePolicyTable {
     pub protocol: V3SealedWireProtocol,
@@ -588,22 +581,52 @@ pub struct V3SealedWireEncodeRequest {
     pub extra_params: Option<BTreeMap<String, Value>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct V3SealedEncodedWireEnvelope {
     pub protocol: V3SealedWireProtocol,
     pub url: String,
     pub headers: Vec<(String, String)>,
-    pub body: Value,
+    pub body: Box<RawValue>,
     pub stream: bool,
     pub wire_to_internal_tools: BTreeMap<String, String>,
     pub breakpoint_count: u8,
     pub system_block_count: u8,
 }
 
-fn resident_encode_pool() -> &'static Mutex<HashMap<Vec<u8>, V3SealedWasmChipInstance>> {
-    static POOL: OnceLock<Mutex<HashMap<Vec<u8>, V3SealedWasmChipInstance>>> = OnceLock::new();
-    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+impl V3SealedEncodedWireEnvelope {
+    pub fn body_json_str(&self) -> &str {
+        self.body.get()
+    }
+
+    pub fn body_bytes(&self) -> &[u8] {
+        self.body.get().as_bytes()
+    }
+}
+
+impl PartialEq for V3SealedEncodedWireEnvelope {
+    fn eq(&self, other: &Self) -> bool {
+        self.protocol == other.protocol
+            && self.url == other.url
+            && self.headers == other.headers
+            && self.body.get() == other.body.get()
+            && self.stream == other.stream
+            && self.wire_to_internal_tools == other.wire_to_internal_tools
+            && self.breakpoint_count == other.breakpoint_count
+            && self.system_block_count == other.system_block_count
+    }
+}
+
+impl Eq for V3SealedEncodedWireEnvelope {}
+
+fn resident_encode_pool() -> &'static V3SealedWasmChipPool<V3SealedWireEncodePolicyTable> {
+    static POOL: OnceLock<V3SealedWasmChipPool<V3SealedWireEncodePolicyTable>> = OnceLock::new();
+    POOL.get_or_init(|| {
+        V3SealedWasmChipPool::with_default_bounds(
+            SEALED_WIRE_ENCODE_CHIP_ID,
+            SEALED_WIRE_ENCODE_CHIP_VERSION,
+        )
+    })
 }
 
 struct SerializedWireInputPort(Vec<u8>);
@@ -622,27 +645,9 @@ fn chip_eval_sealed_wire_encode(
     cold: &V3SealedWireEncodePolicyTable,
     SerializedWireInputPort(input_bytes): SerializedWireInputPort,
 ) -> Result<WireEncodeCircuitResult, String> {
-    let table_bytes = serde_json::to_vec(cold).map_err(|error| error.to_string())?;
-    let mut guard = resident_encode_pool()
-        .lock()
-        .expect("resident sealed wire encode pool lock");
-    if !guard.contains_key(&table_bytes) {
-        match V3SealedWasmChipInstance::load_from_sealed_catalog(
-            SEALED_WIRE_ENCODE_CHIP_ID,
-            SEALED_WIRE_ENCODE_CHIP_VERSION,
-            &table_bytes,
-            V3SealedWasmBufferPolicy::default(),
-        ) {
-            Ok(instance) => {
-                guard.insert(table_bytes.clone(), instance);
-            }
-            Err(error) => return Ok(Err(error)),
-        }
-    }
-    let instance = guard
-        .get_mut(&table_bytes)
-        .expect("resident wire encode instance present");
-    let receipt = match instance.eval_bytes(&input_bytes) {
+    let receipt = match resident_encode_pool().eval_with_cold(cold, &input_bytes, |table| {
+        serde_json::to_vec(table).map_err(|error| error.to_string())
+    }) {
         Ok(receipt) => receipt,
         Err(error) => return Ok(Err(error)),
     };
@@ -698,7 +703,10 @@ pub fn v3_protocol_wire_encode_chain_descriptor() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sealed_wasm_host::{resolve_sealed_wasm_artifact_path, V3WasmAbiErrorCode};
+    use crate::sealed_wasm_host::{
+        resolve_sealed_wasm_artifact_path, V3SealedWasmBufferPolicy, V3SealedWasmChipInstance,
+        V3WasmAbiErrorCode,
+    };
     use routecodex_v3_sse::{
         build_v3_sse_transport_in_01_raw_chunk, SseIncrementalDecoder, SseTransportLimits,
     };
@@ -978,6 +986,8 @@ mod tests {
             SEALED_SSE_DECODE_CHIP_VERSION,
             &table_bytes,
             V3SealedWasmBufferPolicy {
+                initial_input_cap: 4 * 1024,
+                max_input_cap: 64 * 1024,
                 initial_output_cap: 16 * 1024,
                 max_output_cap: 16 * 1024,
                 allow_output_growth: false,
@@ -1005,5 +1015,198 @@ mod tests {
             assert!(receipt.zero_page_growth());
         }
         assert_eq!(instance.current_memory_pages(), initial_pages);
+        assert_eq!(instance.input_buffer_capacity(), 4 * 1024);
+    }
+
+    #[test]
+    fn decoded_usage_accepts_omitted_total_tokens_and_input_tokens() {
+        let omit_total: V3SealedDecodedUsage =
+            serde_json::from_str(r#"{"inputTokens":18,"outputTokens":7}"#).unwrap();
+        assert_eq!(omit_total.input_tokens, Some(18));
+        assert_eq!(omit_total.output_tokens, Some(7));
+        assert_eq!(omit_total.cached_input_tokens, None);
+        assert_eq!(omit_total.total_tokens, None);
+
+        let omit_input_and_total: V3SealedDecodedUsage =
+            serde_json::from_str(r#"{"outputTokens":11}"#).unwrap();
+        assert_eq!(omit_input_and_total.input_tokens, None);
+        assert_eq!(omit_input_and_total.output_tokens, Some(11));
+        assert_eq!(omit_input_and_total.total_tokens, None);
+
+        let policy = V3SealedSseDecodePolicyTable::for_protocol(V3SealedDecodeProtocol::Anthropic);
+        let delta_only_sse = vec![
+            r#"{"type":"message_start","message":{"id":"m_partial"}}"#.to_string(),
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#
+                .to_string(),
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial usage ok"}}"#
+                .to_string(),
+            r#"{"type":"content_block_stop","index":0}"#.to_string(),
+            r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}"#
+                .to_string(),
+            r#"{"type":"message_stop"}"#.to_string(),
+        ];
+        let harvested = run_v3_protocol_harvest_and_seal(
+            &policy,
+            V3ProtocolHarvestInput {
+                model: "claude-sonnet-4-5".to_string(),
+                payload: V3ProtocolHarvestPayload::SseDataLines(delta_only_sse),
+                wire_to_internal_tools: BTreeMap::new(),
+                duration_ms: 120,
+                first_token_ms: Some(20),
+                preserve_chunk_boundaries: Some(false),
+            },
+        )
+        .expect("omitted input_tokens/total_tokens must not trigger OutcomeDeserialize");
+        assert_eq!(harvested.step.text, "partial usage ok");
+        if let Some(usage) = &harvested.step.usage {
+            assert_eq!(usage.output_tokens, Some(5));
+        }
+    }
+
+    #[test]
+    fn wire_encode_preserves_raw_json_body_and_invalid_utf8_frame_propagates_typed_error() {
+        let policy = V3SealedWireEncodePolicyTable {
+            protocol: V3SealedWireProtocol::Responses,
+            default_base_url: "https://api.openai.com".to_string(),
+            default_instructions: String::new(),
+            default_max_tokens: 4096,
+            anthropic_version: "2023-06-01".to_string(),
+            static_headers: Vec::new(),
+            session_header_names: Vec::new(),
+            sticky_turn_state_header: None,
+            system_split_markers: Vec::new(),
+            volatile_prefix_markers: Vec::new(),
+            ephemeral_tail_markers: Vec::new(),
+            anthropic_thinking_budgets: Vec::new(),
+            anthropic_thinking_model_patterns: Vec::new(),
+            responses_reasoning_rules: Vec::new(),
+            responses_reasoning_model_patterns: Vec::new(),
+            encode_wire_tool_names: true,
+        };
+        let encoded = run_v3_protocol_wire_encode_sealed(
+            &policy,
+            V3SealedWireEncodeRequest {
+                base_url: "https://api.openai.com".to_string(),
+                model: "gpt-5".to_string(),
+                stream: true,
+                max_tokens: 1024,
+                reasoning_effort: None,
+                static_prefix: None,
+                messages: vec![V3SealedWireMessage {
+                    role: V3SealedWireRole::User,
+                    content: "ping".to_string(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                    images: Vec::new(),
+                }],
+                tools: Vec::new(),
+                transient_nudge: None,
+                cache_key: None,
+                session_id: None,
+                previous_response_id: None,
+                turn_state: None,
+                instructions: None,
+                extra_headers: BTreeMap::new(),
+                extra_params: None,
+            },
+        )
+        .expect("responses wire encode");
+        let raw = encoded.body_json_str();
+        assert!(raw.starts_with('{') && raw.ends_with('}'));
+        assert!(raw.contains("\"gpt-5\""));
+        assert_eq!(encoded.body_bytes(), raw.as_bytes());
+
+        let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
+        let bad_frames = decoder
+            .push(build_v3_sse_transport_in_01_raw_chunk(
+                b"data: \xff\xfe\n\n",
+            ))
+            .unwrap();
+        let decode_policy =
+            V3SealedSseDecodePolicyTable::for_protocol(V3SealedDecodeProtocol::Responses);
+        let err = run_v3_protocol_harvest_and_seal(
+            &decode_policy,
+            V3ProtocolHarvestInput {
+                model: "gpt-5".to_string(),
+                payload: V3ProtocolHarvestPayload::ValidatedSseFrames(bad_frames),
+                wire_to_internal_tools: BTreeMap::new(),
+                duration_ms: 10,
+                first_token_ms: None,
+                preserve_chunk_boundaries: None,
+            },
+        )
+        .expect_err("invalid UTF-8 frame must fail closed");
+        assert_eq!(err, V3ProtocolHarvestError::InvalidFrameUtf8);
+    }
+
+    #[test]
+    fn wasm_chip_pool_serializes_cold_table_once_bounds_tables_and_runs_concurrently() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let pool = Arc::new(V3SealedWasmChipPool::<V3SealedSseDecodePolicyTable>::new(
+            SEALED_SSE_DECODE_CHIP_ID,
+            SEALED_SSE_DECODE_CHIP_VERSION,
+            V3SealedWasmBufferPolicy::default(),
+            2,
+            2,
+        ));
+        let serialize_calls = Arc::new(AtomicUsize::new(0));
+        let base_policy =
+            V3SealedSseDecodePolicyTable::for_protocol(V3SealedDecodeProtocol::Responses);
+        let hot_bytes = serde_json::to_vec(&V3SealedSseDecodeRequest {
+            model: "gpt-5".to_string(),
+            sse_data_lines: None,
+            json_response: Some(json!({
+                "id": "r_pool",
+                "status": "completed",
+                "output": [{"type": "message", "content": [{"type": "output_text", "text": "pooled"}]}],
+                "usage": {"input_tokens": 3, "output_tokens": 2}
+            })),
+            wire_to_internal_tools: BTreeMap::new(),
+            duration_ms: 25,
+            first_token_ms: None,
+            preserve_chunk_boundaries: Some(false),
+        })
+        .unwrap();
+
+        let mut handles = Vec::new();
+        for _ in 0..6 {
+            let pool_ref = Arc::clone(&pool);
+            let policy_ref = base_policy.clone();
+            let input_ref = hot_bytes.clone();
+            let counter_ref = Arc::clone(&serialize_calls);
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..10 {
+                    let receipt = pool_ref
+                        .eval_with_cold(&policy_ref, &input_ref, |cold| {
+                            counter_ref.fetch_add(1, Ordering::SeqCst);
+                            serde_json::to_vec(cold).map_err(|e| e.to_string())
+                        })
+                        .expect("concurrent pooled WASM evaluation");
+                    assert!(receipt.zero_page_growth());
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker thread panicked");
+        }
+        assert_eq!(
+            serialize_calls.load(Ordering::SeqCst),
+            1,
+            "cold policy table must be serialized strictly once across 60 concurrent evaluations"
+        );
+        assert!(pool.idle_instance_count(&base_policy) <= 2);
+
+        for window in [4usize, 5, 6] {
+            let mut p = base_policy.clone();
+            p.sse_tail_window = window;
+            let _ = pool
+                .eval_with_cold(&p, &hot_bytes, |cold| {
+                    serde_json::to_vec(cold).map_err(|e| e.to_string())
+                })
+                .unwrap();
+        }
+        assert_eq!(pool.cached_table_count(), 2);
     }
 }

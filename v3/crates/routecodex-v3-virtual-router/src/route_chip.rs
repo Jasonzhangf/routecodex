@@ -185,10 +185,33 @@ pub(crate) fn classified_tiers(ctx: &V3VirtualRouterOpContext) -> &'static [V3Cl
         .expect("every image fact pair has one classified tier plan")
 }
 
+#[derive(Clone, Copy)]
+struct RouterStageEvalCtx {
+    op_ctx: V3VirtualRouterOpContext,
+    pool_path_rules: &'static [V3PoolPathDecisionRow],
+}
+
+fn guard_router_pool_path(
+    state: V3VirtualRouterState,
+    eval: &RouterStageEvalCtx,
+    expected: V3VirtualRouterPoolPath,
+    deny_reason: &'static str,
+) -> Result<(), String> {
+    if !matches!(state, V3VirtualRouterState::Classified) {
+        return Err(deny_reason.to_string());
+    }
+    let resolved = resolve_pool_path_with_rules(eval.pool_path_rules, &eval.op_ctx)?;
+    if resolved == expected {
+        Ok(())
+    } else {
+        Err(deny_reason.to_string())
+    }
+}
+
 const ROUTER_STAGE_TABLE: TableFsmSpec<
     V3VirtualRouterState,
     V3VirtualRouterOp,
-    V3VirtualRouterOpContext,
+    RouterStageEvalCtx,
     V3VirtualRouterTransitionPlan,
 > = TableFsmSpec {
     is_terminal: |_| false,
@@ -207,15 +230,13 @@ const ROUTER_STAGE_TABLE: TableFsmSpec<
         },
         TableFsmOpRule {
             op: V3VirtualRouterOp::SelectRoutePolicyPool,
-            guard: |s, c| {
-                if matches!(s, V3VirtualRouterState::Classified)
-                    && resolve_virtual_router_pool_path(c)
-                        == V3VirtualRouterPoolPath::RoutePolicyPool
-                {
-                    Ok(())
-                } else {
-                    Err("route policy pool not selected by cold table".into())
-                }
+            guard: |s, eval| {
+                guard_router_pool_path(
+                    s,
+                    eval,
+                    V3VirtualRouterPoolPath::RoutePolicyPool,
+                    "route policy pool not selected by cold table",
+                )
             },
             plan: |_, _| V3VirtualRouterTransitionPlan::ResolvePool {
                 path: V3VirtualRouterPoolPath::RoutePolicyPool,
@@ -223,15 +244,13 @@ const ROUTER_STAGE_TABLE: TableFsmSpec<
         },
         TableFsmOpRule {
             op: V3VirtualRouterOp::SelectCompactionPool,
-            guard: |s, c| {
-                if matches!(s, V3VirtualRouterState::Classified)
-                    && resolve_virtual_router_pool_path(c)
-                        == V3VirtualRouterPoolPath::CompactionPool
-                {
-                    Ok(())
-                } else {
-                    Err("compaction pool not selected by cold table".into())
-                }
+            guard: |s, eval| {
+                guard_router_pool_path(
+                    s,
+                    eval,
+                    V3VirtualRouterPoolPath::CompactionPool,
+                    "compaction pool not selected by cold table",
+                )
             },
             plan: |_, _| V3VirtualRouterTransitionPlan::ResolvePool {
                 path: V3VirtualRouterPoolPath::CompactionPool,
@@ -239,15 +258,13 @@ const ROUTER_STAGE_TABLE: TableFsmSpec<
         },
         TableFsmOpRule {
             op: V3VirtualRouterOp::SelectDirectModelPool,
-            guard: |s, c| {
-                if matches!(s, V3VirtualRouterState::Classified)
-                    && resolve_virtual_router_pool_path(c)
-                        == V3VirtualRouterPoolPath::DirectModelPool
-                {
-                    Ok(())
-                } else {
-                    Err("direct model pool not selected by cold table".into())
-                }
+            guard: |s, eval| {
+                guard_router_pool_path(
+                    s,
+                    eval,
+                    V3VirtualRouterPoolPath::DirectModelPool,
+                    "direct model pool not selected by cold table",
+                )
             },
             plan: |_, _| V3VirtualRouterTransitionPlan::ResolvePool {
                 path: V3VirtualRouterPoolPath::DirectModelPool,
@@ -255,15 +272,13 @@ const ROUTER_STAGE_TABLE: TableFsmSpec<
         },
         TableFsmOpRule {
             op: V3VirtualRouterOp::SelectClassifiedPool,
-            guard: |s, c| {
-                if matches!(s, V3VirtualRouterState::Classified)
-                    && resolve_virtual_router_pool_path(c)
-                        == V3VirtualRouterPoolPath::ClassifiedPool
-                {
-                    Ok(())
-                } else {
-                    Err("classified pool not selected by cold table".into())
-                }
+            guard: |s, eval| {
+                guard_router_pool_path(
+                    s,
+                    eval,
+                    V3VirtualRouterPoolPath::ClassifiedPool,
+                    "classified pool not selected by cold table",
+                )
             },
             plan: |_, _| V3VirtualRouterTransitionPlan::ResolvePool {
                 path: V3VirtualRouterPoolPath::ClassifiedPool,
@@ -290,11 +305,36 @@ const ROUTER_STAGE_TABLE: TableFsmSpec<
     },
 };
 
+pub fn enabled_virtual_router_operations_with_rules(
+    pool_path_rules: &'static [V3PoolPathDecisionRow],
+    state: V3VirtualRouterState,
+    ctx: &V3VirtualRouterOpContext,
+) -> Vec<V3VirtualRouterEnabledOp> {
+    let eval = RouterStageEvalCtx {
+        op_ctx: *ctx,
+        pool_path_rules,
+    };
+    ROUTER_STAGE_TABLE.enabled_operations(state, &eval)
+}
+
 pub fn enabled_virtual_router_operations(
     state: V3VirtualRouterState,
     ctx: &V3VirtualRouterOpContext,
 ) -> Vec<V3VirtualRouterEnabledOp> {
-    ROUTER_STAGE_TABLE.enabled_operations(state, ctx)
+    enabled_virtual_router_operations_with_rules(DEFAULT_POOL_PATH_RULES, state, ctx)
+}
+
+pub fn evaluate_virtual_router_transition_with_rules(
+    pool_path_rules: &'static [V3PoolPathDecisionRow],
+    state: V3VirtualRouterState,
+    op: V3VirtualRouterOp,
+    ctx: &V3VirtualRouterOpContext,
+) -> Result<V3VirtualRouterTransitionPlan, String> {
+    let eval = RouterStageEvalCtx {
+        op_ctx: *ctx,
+        pool_path_rules,
+    };
+    ROUTER_STAGE_TABLE.evaluate(state, op, &eval)
 }
 
 pub fn evaluate_virtual_router_transition(
@@ -302,7 +342,7 @@ pub fn evaluate_virtual_router_transition(
     op: V3VirtualRouterOp,
     ctx: &V3VirtualRouterOpContext,
 ) -> Result<V3VirtualRouterTransitionPlan, String> {
-    ROUTER_STAGE_TABLE.evaluate(state, op, ctx)
+    evaluate_virtual_router_transition_with_rules(DEFAULT_POOL_PATH_RULES, state, op, ctx)
 }
 
 pub fn apply_virtual_router_transition(
@@ -910,5 +950,37 @@ mod tests {
         assert_eq!(hit_a.primary_pool_idx, Some(1));
         assert_eq!(hit_a.primary_target_idx, 1);
         assert_eq!(hit_b.primary_pool_idx, Some(0));
+
+        static FORCE_CLASSIFIED_POOL_RULES: &[V3PoolPathDecisionRow] = &[V3PoolPathDecisionRow {
+            require_compaction: None,
+            require_no_images_for_policy: false,
+            require_route_policy_pool: None,
+            require_direct_model_match: None,
+            path: V3VirtualRouterPoolPath::ClassifiedPool,
+        }];
+        let direct_ctx = V3VirtualRouterOpContext {
+            has_direct_model_match: true,
+            ..V3VirtualRouterOpContext::default()
+        };
+        assert!(evaluate_virtual_router_transition(
+            V3VirtualRouterState::Classified,
+            V3VirtualRouterOp::SelectDirectModelPool,
+            &direct_ctx,
+        )
+        .is_ok());
+        assert!(evaluate_virtual_router_transition_with_rules(
+            FORCE_CLASSIFIED_POOL_RULES,
+            V3VirtualRouterState::Classified,
+            V3VirtualRouterOp::SelectDirectModelPool,
+            &direct_ctx,
+        )
+        .is_err());
+        assert!(evaluate_virtual_router_transition_with_rules(
+            FORCE_CLASSIFIED_POOL_RULES,
+            V3VirtualRouterState::Classified,
+            V3VirtualRouterOp::SelectClassifiedPool,
+            &direct_ctx,
+        )
+        .is_ok());
     }
 }
