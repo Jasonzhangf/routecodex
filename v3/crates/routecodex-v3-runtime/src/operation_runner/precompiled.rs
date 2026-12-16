@@ -1,12 +1,11 @@
-use super::{OperationRunnerError, V3RequestOriginKind, REQUEST_GRAPH_JSON};
+use super::{OperationRunnerError, REQUEST_GRAPH_JSON};
 use pipeline_runtime::{
-    ArcId, Cancellation, CompiledGraph, Event, Graph, Identity, Operator, OperatorContext,
-    Registry, Runtime, ValueType,
+    ArcId, CompiledGraph, Graph, Operator, OperatorContext, Registry, ValueType,
 };
 use routecodex_v3_config::table_fsm;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::OnceLock;
 
 const RESPONSE_GRAPH_JSON: &str = include_str!(
     "../../../../../docs/architecture/dagpipe/v3.operation_runner.response.graph.json"
@@ -14,14 +13,11 @@ const RESPONSE_GRAPH_JSON: &str = include_str!(
 const ERROR_GRAPH_JSON: &str =
     include_str!("../../../../../docs/architecture/dagpipe/v3.operation_runner.error.graph.json");
 
-const REQUEST_GRAPH_INPUT_ARC: &str = "source-request";
 const REQUEST_GRAPH_OUTPUT_ARC: &str = "transport-request";
 const REQUEST_INGRESS_OUTPUT_ARC: &str = "target-resolved-request";
 const REQUEST_OUTBOUND_GRAPH_ID: &str = "v3.operation_runner.request.outbound";
 const RESPONSE_GRAPH_INPUT_ARC: &str = "provider-raw";
 const RESPONSE_GRAPH_OUTPUT_ARC: &str = "client-frame-candidate";
-const ERROR_GRAPH_INPUT_ARC: &str = "source-failure";
-const ERROR_GRAPH_OUTPUT_ARC: &str = "internal-error-outcome";
 const OPERATOR_NAMES: &[&str] = &[
     "routecodex.v3.error.err01_source_raised",
     "routecodex.v3.error.err02_classified",
@@ -64,7 +60,6 @@ impl V3OperationGraph {
 
 struct PreparedNode {
     name: &'static str,
-    operator_version: &'static str,
     input_type: ValueType,
     output_type: ValueType,
     input_arc: ArcId,
@@ -72,59 +67,15 @@ struct PreparedNode {
     selector_free: bool,
 }
 
-struct ScopedOperatorSlot {
+#[derive(Clone)]
+struct CanonicalOperatorSchemaWitness {
     name: &'static str,
     version: &'static str,
     input_type: ValueType,
     output_type: ValueType,
-    operators: Mutex<HashMap<String, Box<dyn Operator>>>,
 }
 
-impl ScopedOperatorSlot {
-    fn new(
-        name: &'static str,
-        version: &'static str,
-        input_type: ValueType,
-        output_type: ValueType,
-    ) -> Self {
-        Self {
-            name,
-            version,
-            input_type,
-            output_type,
-            operators: Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn bind(
-        &self,
-        execution_id: &str,
-        operator: Box<dyn Operator>,
-    ) -> Result<(), OperationRunnerError> {
-        if operator.name() != self.name || operator.version() != self.version {
-            return Err(OperationRunnerError::new(format!(
-                "prepared node expects operator `{}@{}`, got `{}@{}`",
-                self.name,
-                self.version,
-                operator.name(),
-                operator.version()
-            )));
-        }
-        self.operators
-            .lock()
-            .map_err(|_| OperationRunnerError::new("prepared operator binding is poisoned"))?
-            .insert(execution_id.to_string(), operator);
-        Ok(())
-    }
-
-    fn clear(&self, execution_id: &str) {
-        if let Ok(mut operators) = self.operators.lock() {
-            operators.remove(execution_id);
-        }
-    }
-}
-
-impl Operator for ScopedOperatorSlot {
+impl Operator for CanonicalOperatorSchemaWitness {
     fn name(&self) -> &'static str {
         self.name
     }
@@ -141,19 +92,11 @@ impl Operator for ScopedOperatorSlot {
         self.output_type.clone()
     }
 
-    fn execute(&self, input: Value, context: &OperatorContext) -> Result<Value, String> {
-        let operator = self
-            .operators
-            .lock()
-            .map_err(|_| "prepared operator binding is poisoned".to_string())?
-            .remove(&context.identity.execution_id)
-            .ok_or_else(|| {
-                format!(
-                    "prepared operator `{}@{}` has no live binding for execution `{}`",
-                    self.name, self.version, context.identity.execution_id
-                )
-            })?;
-        operator.execute(input, context)
+    fn execute(&self, _input: Value, _context: &OperatorContext) -> Result<Value, String> {
+        Err(format!(
+            "canonical operator `{}@{}` executes exclusively via typed chip circuits",
+            self.name, self.version
+        ))
     }
 }
 
@@ -161,21 +104,7 @@ struct PreparedOperationRunner {
     request: CompiledGraph,
     response: CompiledGraph,
     error: CompiledGraph,
-    slots: BTreeMap<(String, String), Arc<ScopedOperatorSlot>>,
     nodes: HashMap<(V3OperationGraph, String), PreparedNode>,
-}
-
-struct BoundSlots {
-    execution_id: String,
-    slots: Vec<Arc<ScopedOperatorSlot>>,
-}
-
-impl Drop for BoundSlots {
-    fn drop(&mut self) {
-        for slot in &self.slots {
-            slot.clear(&self.execution_id);
-        }
-    }
 }
 
 impl PreparedOperationRunner {
@@ -184,7 +113,8 @@ impl PreparedOperationRunner {
         let response_graph = pipeline_runtime::parse_graph_json(RESPONSE_GRAPH_JSON)?;
         let error_graph = pipeline_runtime::parse_graph_json(ERROR_GRAPH_JSON)?;
 
-        let mut slots = BTreeMap::<(String, String), Arc<ScopedOperatorSlot>>::new();
+        let mut witnesses =
+            BTreeMap::<(&'static str, &'static str), CanonicalOperatorSchemaWitness>::new();
         let mut nodes = HashMap::new();
         for (kind, graph) in [
             (V3OperationGraph::Request, &request_graph),
@@ -208,28 +138,33 @@ impl PreparedOperationRunner {
                         ))
                     })?
                     .clone();
-                let key = (node.operator.clone(), node.operator_version.clone());
-                let slot = match slots.get(&key) {
-                    Some(slot) => Arc::clone(slot),
-                    None => Arc::new(ScopedOperatorSlot::new(
-                        operator_name(&node.operator)?,
-                        operator_version(&node.operator_version)?,
-                        input_type.clone(),
-                        node.output.schema.clone(),
-                    )),
-                };
-                if slot.input_type != input_type || slot.output_type != node.output.schema {
-                    return Err(OperationRunnerError::new(format!(
-                        "operator `{}@{}` has incompatible graph ARC schemas",
-                        node.operator, node.operator_version
-                    )));
+                let name = operator_name(&node.operator)?;
+                let version = operator_version(&node.operator_version)?;
+                let key = (name, version);
+                if let Some(existing) = witnesses.get(&key) {
+                    if existing.input_type != input_type
+                        || existing.output_type != node.output.schema
+                    {
+                        return Err(OperationRunnerError::new(format!(
+                            "operator `{}@{}` has incompatible graph ARC schemas",
+                            node.operator, node.operator_version
+                        )));
+                    }
+                } else {
+                    witnesses.insert(
+                        key,
+                        CanonicalOperatorSchemaWitness {
+                            name,
+                            version,
+                            input_type: input_type.clone(),
+                            output_type: node.output.schema.clone(),
+                        },
+                    );
                 }
-                slots.entry(key).or_insert(slot);
                 nodes.insert(
                     (kind, node.id.clone()),
                     PreparedNode {
-                        name: operator_name(&node.operator)?,
-                        operator_version: operator_version(&node.operator_version)?,
+                        name,
                         input_type,
                         output_type: node.output.schema.clone(),
                         input_arc: node.inputs[0].clone(),
@@ -247,8 +182,8 @@ impl PreparedOperationRunner {
         }
 
         let mut registry = Registry::default();
-        for slot in slots.values() {
-            registry.register(ArcOperator(Arc::clone(slot)))?;
+        for witness in witnesses.into_values() {
+            registry.register(witness)?;
         }
 
         let request = pipeline_runtime::compile(request_graph, &registry, &BTreeSet::new())?;
@@ -259,173 +194,8 @@ impl PreparedOperationRunner {
             request,
             response,
             error,
-            slots,
             nodes,
         })
-    }
-
-    fn node_id_for_operator(
-        &self,
-        kind: V3OperationGraph,
-        name: &str,
-        version: &str,
-    ) -> Option<String> {
-        self.nodes.iter().find_map(|((node_kind, node_id), node)| {
-            (*node_kind == kind && node.name == name && node.operator_version == version)
-                .then(|| node_id.clone())
-        })
-    }
-
-    /// Runs one complete canonical graph in a single Runtime::run invocation.
-    ///
-    /// Every node must be bound to exactly one operator. Typed control that a
-    /// later node needs is carried by the operator instances themselves (for
-    /// example through shared Arc<Mutex<..>> slots), so the caller never
-    /// returns to the outer Rust loop between graph nodes.
-    fn run_whole_graph(
-        &self,
-        kind: V3OperationGraph,
-        input: Value,
-        operators: Vec<Box<dyn Operator>>,
-    ) -> Result<Value, OperationRunnerError> {
-        let (graph, input_arc, output_arc) = match kind {
-            V3OperationGraph::Request => (
-                &self.request,
-                REQUEST_GRAPH_INPUT_ARC,
-                REQUEST_GRAPH_OUTPUT_ARC,
-            ),
-            V3OperationGraph::Response => (
-                &self.response,
-                RESPONSE_GRAPH_INPUT_ARC,
-                RESPONSE_GRAPH_OUTPUT_ARC,
-            ),
-            V3OperationGraph::Error => (&self.error, ERROR_GRAPH_INPUT_ARC, ERROR_GRAPH_OUTPUT_ARC),
-        };
-        self.run_graph(
-            kind,
-            graph,
-            (input_arc, output_arc),
-            input,
-            operators,
-            None,
-            None,
-        )
-    }
-
-    fn run_graph(
-        &self,
-        kind: V3OperationGraph,
-        graph: &CompiledGraph,
-        (input_arc, output_arc): (&str, &str),
-        input: Value,
-        operators: Vec<Box<dyn Operator>>,
-        origin_kind: Option<V3RequestOriginKind>,
-        observe: Option<&mut dyn FnMut(&[Event])>,
-    ) -> Result<Value, OperationRunnerError> {
-        let execution_id = next_execution_id(kind, graph.id());
-        let mut bound_slots = BoundSlots {
-            execution_id: execution_id.clone(),
-            slots: Vec::new(),
-        };
-        let mut bound_nodes = BTreeSet::new();
-        for operator in operators {
-            let name = operator.name();
-            let version = operator.version();
-            let node_id = self
-                .node_id_for_operator(kind, name, version)
-                .ok_or_else(|| {
-                    OperationRunnerError::new(format!(
-                        "operator {name}@{version} is not a canonical {} graph node",
-                        kind.label()
-                    ))
-                })?;
-            if !bound_nodes.insert(node_id.clone()) {
-                return Err(OperationRunnerError::new(format!(
-                    "{} graph node {node_id} received more than one operator binding",
-                    kind.label()
-                )));
-            }
-            let node = self.nodes.get(&(kind, node_id.clone())).ok_or_else(|| {
-                OperationRunnerError::new(format!("unknown canonical node {node_id}"))
-            })?;
-            let slot = self
-                .slots
-                .get(&(node.name.to_string(), node.operator_version.to_string()))
-                .ok_or_else(|| {
-                    OperationRunnerError::new(format!(
-                        "precompiled graph omitted operator `{}@{}`",
-                        node.name, node.operator_version
-                    ))
-                })?;
-            slot.bind(&execution_id, operator)?;
-            bound_slots.slots.push(Arc::clone(slot));
-        }
-        let expected: BTreeSet<String> = graph.node_ids().map(str::to_string).collect();
-        if bound_nodes != expected {
-            let missing = expected
-                .difference(&bound_nodes)
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(OperationRunnerError::new(format!(
-                "{} graph is missing operator bindings for nodes: {missing}",
-                kind.label()
-            )));
-        }
-        let identity = graph_identity(graph.id(), graph.version(), execution_id, origin_kind);
-        let result = Runtime::new(BTreeSet::new()).run(
-            graph,
-            identity,
-            HashMap::from([(input_arc.to_string(), input)]),
-            &Cancellation::default(),
-        );
-        #[cfg(feature = "test-hooks")]
-        if kind == V3OperationGraph::Error {
-            record_error_completions(match &result {
-                Ok(result) => &result.journal,
-                Err(failure) => &failure.journal,
-            });
-        }
-        if let Some(observe) = observe {
-            observe(match &result {
-                Ok(result) => &result.journal,
-                Err(failure) => &failure.journal,
-            });
-        }
-        result?
-            .outputs
-            .remove(output_arc)
-            .map(|output| output.payload)
-            .ok_or_else(|| {
-                OperationRunnerError::new(format!(
-                    "{} graph did not produce sink {output_arc}",
-                    kind.label()
-                ))
-            })
-    }
-}
-
-struct ArcOperator(Arc<ScopedOperatorSlot>);
-
-impl Operator for ArcOperator {
-    fn name(&self) -> &'static str {
-        self.0.name()
-    }
-
-    fn version(&self) -> &'static str {
-        self.0.version()
-    }
-
-    fn input_type(&self) -> ValueType {
-        self.0.input_type()
-    }
-
-    fn output_type(&self) -> ValueType {
-        self.0.output_type()
-    }
-
-    fn execute(&self, input: Value, context: &OperatorContext) -> Result<Value, String> {
-        self.0.execute(input, context)
     }
 }
 
@@ -544,32 +314,6 @@ fn operator_version(version: &str) -> Result<&'static str, OperationRunnerError>
     }
 }
 
-fn graph_identity(
-    graph_id: &str,
-    graph_version: &str,
-    execution_id: String,
-    origin_kind: Option<V3RequestOriginKind>,
-) -> Identity {
-    Identity {
-        project_id: "routecodex-v3".to_string(),
-        graph_id: graph_id.to_string(),
-        graph_version: graph_version.to_string(),
-        execution_id,
-        attempt_id: origin_kind
-            .map_or("operation-slice", V3RequestOriginKind::as_str)
-            .to_owned(),
-    }
-}
-
-fn next_execution_id(kind: V3OperationGraph, node_id: &str) -> String {
-    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    format!(
-        "{}-{node_id}-{}",
-        kind.label(),
-        SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    )
-}
-
 fn precompiled_runner() -> Result<&'static PreparedOperationRunner, OperationRunnerError> {
     static RUNNER: OnceLock<Result<PreparedOperationRunner, OperationRunnerError>> =
         OnceLock::new();
@@ -577,13 +321,6 @@ fn precompiled_runner() -> Result<&'static PreparedOperationRunner, OperationRun
         .get_or_init(PreparedOperationRunner::compile)
         .as_ref()
         .map_err(Clone::clone)
-}
-
-pub fn run_precompiled_request_graph(
-    input: Value,
-    operators: Vec<Box<dyn Operator>>,
-) -> Result<Value, OperationRunnerError> {
-    precompiled_runner()?.run_whole_graph(V3OperationGraph::Request, input, operators)
 }
 
 pub(super) struct V3PrecompiledErrorDecisionContext {
@@ -790,16 +527,6 @@ pub(super) fn record_error_completion(node_id: &str) {
     .position(|stage| *stage == node_id)
     {
         ERROR_COMPLETIONS[index].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-#[cfg(feature = "test-hooks")]
-fn record_error_completions(journal: &[Event]) {
-    for event in journal {
-        let Event::NodeCompleted { node_id, .. } = event else {
-            continue;
-        };
-        record_error_completion(node_id);
     }
 }
 
@@ -1633,13 +1360,6 @@ pub(crate) fn run_precompiled_request_outbound<P, C, W, T, E>(
         trace.extend(outcome.completed_trace);
     }
     outcome.result
-}
-
-pub fn run_precompiled_response_graph(
-    input: Value,
-    operators: Vec<Box<dyn Operator>>,
-) -> Result<Value, OperationRunnerError> {
-    precompiled_runner()?.run_whole_graph(V3OperationGraph::Response, input, operators)
 }
 
 pub(crate) fn bind_relay_response_chain<S, O>(

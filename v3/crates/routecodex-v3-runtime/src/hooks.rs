@@ -1096,179 +1096,396 @@ fn chat_direct_provider_transport_hook(
     )
 }
 
-pub(crate) fn build_v3_provider_error_source(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderFailureClass {
+    InvalidRequestPayload,
+    ModelBindingMismatch,
+    LocalRuntimeConfigOrAuth,
+    RequestNotSent,
+    InternalTransportRequest,
+    InternalTransportResponse,
+    ConcurrencyBusy,
+    ClientDisconnect,
+    ExternalHttpStatus,
+    ExternalTransport,
+    ExternalResponseBodyUnreadable,
+    ExternalWebSocketProtocol,
+    ExternalWebSocketApplicationEvent,
+    ExternalUnexpectedContentType,
+    ExternalResponseBody,
+    ExternalMalformedSse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderFailureStageRule {
+    Caller,
+    Fixed(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderFailureCodeRule {
+    Static(&'static str),
+    HttpIrrecoverableOrStatus,
+    WebSocketEventOrStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderFailureWireCodeRule {
+    Fixed(&'static str),
+    HttpStatus,
+    WebSocketEventOrHttpStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProviderFailureAttachmentRule {
+    Plain,
+    StageInternal,
+    External(V3ExternalErrorKind, ProviderFailureWireCodeRule),
+}
+
+type ProviderFailureMappingRow = (
+    ProviderFailureClass,
+    V3ErrorSourceKind,
+    ProviderFailureStageRule,
+    ProviderFailureCodeRule,
+    ProviderFailureCodeRule,
+    ProviderFailureAttachmentRule,
+);
+
+// @table:decisions object=StageInternalErrorCode module=runtime
+const STAGE_INTERNAL_ERROR_CODE_TABLE: &[(&str, V3InternalErrorCode)] = &[
+    (
+        "V3Provider12ResponsesWirePayload",
+        V3InternalErrorCode::V3Provider12ResponsesWirePayload,
+    ),
+    (
+        "V3Transport13ResponsesHttpRequest",
+        V3InternalErrorCode::V3Transport13ResponsesHttpRequest,
+    ),
+    (
+        "V3ProviderResp14Raw",
+        V3InternalErrorCode::V3ProviderResp14Raw,
+    ),
+];
+
+fn internal_error_code_for_stage(stage: &str) -> V3InternalErrorCode {
+    routecodex_v3_config::table_fsm::select(STAGE_INTERNAL_ERROR_CODE_TABLE, |(s, _)| *s == stage)
+        .map_or(V3InternalErrorCode::V3StaticHookRegistry, |(_, code)| *code)
+}
+
+// @table:decisions object=ProviderFailureMapping module=runtime
+const PROVIDER_FAILURE_MAPPING_TABLE: &[ProviderFailureMappingRow] = &[
+    (
+        ProviderFailureClass::InvalidRequestPayload,
+        V3ErrorSourceKind::InvalidRequest,
+        ProviderFailureStageRule::Caller,
+        ProviderFailureCodeRule::Static("invalid_provider_request_payload"),
+        ProviderFailureCodeRule::Static("provider_responses_error"),
+        ProviderFailureAttachmentRule::Plain,
+    ),
+    (
+        ProviderFailureClass::ModelBindingMismatch,
+        V3ErrorSourceKind::RuntimeFailure,
+        ProviderFailureStageRule::Caller,
+        ProviderFailureCodeRule::Static("provider_model_binding_mismatch"),
+        ProviderFailureCodeRule::Static("provider_responses_error"),
+        ProviderFailureAttachmentRule::StageInternal,
+    ),
+    (
+        ProviderFailureClass::LocalRuntimeConfigOrAuth,
+        V3ErrorSourceKind::RuntimeFailure,
+        ProviderFailureStageRule::Caller,
+        ProviderFailureCodeRule::Static("provider_local_runtime_error"),
+        ProviderFailureCodeRule::Static("provider_responses_error"),
+        ProviderFailureAttachmentRule::StageInternal,
+    ),
+    (
+        ProviderFailureClass::RequestNotSent,
+        V3ErrorSourceKind::RuntimeFailure,
+        ProviderFailureStageRule::Caller,
+        ProviderFailureCodeRule::Static("provider_local_runtime_error"),
+        ProviderFailureCodeRule::Static("provider_not_sent"),
+        ProviderFailureAttachmentRule::StageInternal,
+    ),
+    (
+        ProviderFailureClass::InternalTransportRequest,
+        V3ErrorSourceKind::RuntimeFailure,
+        ProviderFailureStageRule::Fixed("V3Transport13ResponsesHttpRequest"),
+        ProviderFailureCodeRule::Static("provider_internal_transport_error"),
+        ProviderFailureCodeRule::Static("provider_responses_error"),
+        ProviderFailureAttachmentRule::StageInternal,
+    ),
+    (
+        ProviderFailureClass::InternalTransportResponse,
+        V3ErrorSourceKind::RuntimeFailure,
+        ProviderFailureStageRule::Fixed("V3ProviderResp14Raw"),
+        ProviderFailureCodeRule::Static("provider_internal_transport_error"),
+        ProviderFailureCodeRule::Static("provider_responses_error"),
+        ProviderFailureAttachmentRule::StageInternal,
+    ),
+    (
+        ProviderFailureClass::ConcurrencyBusy,
+        V3ErrorSourceKind::TargetPoolExhausted,
+        ProviderFailureStageRule::Caller,
+        ProviderFailureCodeRule::Static("provider_concurrency_busy"),
+        ProviderFailureCodeRule::Static("provider_responses_error"),
+        ProviderFailureAttachmentRule::Plain,
+    ),
+    (
+        ProviderFailureClass::ClientDisconnect,
+        V3ErrorSourceKind::ClientDisconnect,
+        ProviderFailureStageRule::Caller,
+        ProviderFailureCodeRule::Static("client_disconnect"),
+        ProviderFailureCodeRule::Static("provider_responses_error"),
+        ProviderFailureAttachmentRule::Plain,
+    ),
+    (
+        ProviderFailureClass::ExternalHttpStatus,
+        V3ErrorSourceKind::ProviderFailure,
+        ProviderFailureStageRule::Caller,
+        ProviderFailureCodeRule::HttpIrrecoverableOrStatus,
+        ProviderFailureCodeRule::HttpIrrecoverableOrStatus,
+        ProviderFailureAttachmentRule::External(
+            V3ExternalErrorKind::Provider,
+            ProviderFailureWireCodeRule::HttpStatus,
+        ),
+    ),
+    (
+        ProviderFailureClass::ExternalTransport,
+        V3ErrorSourceKind::ProviderFailure,
+        ProviderFailureStageRule::Caller,
+        ProviderFailureCodeRule::Static("provider_transport_error"),
+        ProviderFailureCodeRule::Static("provider_transport_error"),
+        ProviderFailureAttachmentRule::External(
+            V3ExternalErrorKind::Transport,
+            ProviderFailureWireCodeRule::Fixed("TRANSPORT_ERROR"),
+        ),
+    ),
+    (
+        ProviderFailureClass::ExternalResponseBodyUnreadable,
+        V3ErrorSourceKind::ProviderFailure,
+        ProviderFailureStageRule::Caller,
+        ProviderFailureCodeRule::Static("provider_transport_error"),
+        ProviderFailureCodeRule::Static("provider_transport_error"),
+        ProviderFailureAttachmentRule::External(
+            V3ExternalErrorKind::Transport,
+            ProviderFailureWireCodeRule::Fixed("TRANSPORT_ERROR"),
+        ),
+    ),
+    (
+        ProviderFailureClass::ExternalWebSocketProtocol,
+        V3ErrorSourceKind::ProviderFailure,
+        ProviderFailureStageRule::Caller,
+        ProviderFailureCodeRule::Static("provider_websocket_protocol_error"),
+        ProviderFailureCodeRule::Static("provider_websocket_protocol_error"),
+        ProviderFailureAttachmentRule::External(
+            V3ExternalErrorKind::Provider,
+            ProviderFailureWireCodeRule::Fixed("WEBSOCKET_PROTOCOL_ERROR"),
+        ),
+    ),
+    (
+        ProviderFailureClass::ExternalWebSocketApplicationEvent,
+        V3ErrorSourceKind::ProviderFailure,
+        ProviderFailureStageRule::Caller,
+        ProviderFailureCodeRule::WebSocketEventOrStatus,
+        ProviderFailureCodeRule::WebSocketEventOrStatus,
+        ProviderFailureAttachmentRule::External(
+            V3ExternalErrorKind::ProviderApplicationEvent,
+            ProviderFailureWireCodeRule::WebSocketEventOrHttpStatus,
+        ),
+    ),
+    (
+        ProviderFailureClass::ExternalUnexpectedContentType,
+        V3ErrorSourceKind::ProviderFailure,
+        ProviderFailureStageRule::Caller,
+        ProviderFailureCodeRule::Static("provider_content_type_unexpected"),
+        ProviderFailureCodeRule::Static("provider_content_type_unexpected"),
+        ProviderFailureAttachmentRule::External(
+            V3ExternalErrorKind::Provider,
+            ProviderFailureWireCodeRule::Fixed("UNEXPECTED_CONTENT_TYPE"),
+        ),
+    ),
+    (
+        ProviderFailureClass::ExternalResponseBody,
+        V3ErrorSourceKind::ProviderFailure,
+        ProviderFailureStageRule::Caller,
+        ProviderFailureCodeRule::Static("provider_response_body_error"),
+        ProviderFailureCodeRule::Static("provider_response_body_error"),
+        ProviderFailureAttachmentRule::External(
+            V3ExternalErrorKind::Provider,
+            ProviderFailureWireCodeRule::Fixed("PROVIDER_RESPONSE_BODY"),
+        ),
+    ),
+    (
+        ProviderFailureClass::ExternalMalformedSse,
+        V3ErrorSourceKind::ProviderFailure,
+        ProviderFailureStageRule::Caller,
+        ProviderFailureCodeRule::Static("provider_malformed_sse"),
+        ProviderFailureCodeRule::Static("provider_malformed_sse"),
+        ProviderFailureAttachmentRule::External(
+            V3ExternalErrorKind::Provider,
+            ProviderFailureWireCodeRule::Fixed("PROVIDER_MALFORMED_SSE"),
+        ),
+    ),
+];
+
+#[derive(Clone, Copy)]
+struct ProviderFailureMappingPolicy {
+    rows: &'static [ProviderFailureMappingRow],
+}
+
+struct ProviderFailureFacts {
+    caller_stage: &'static str,
+    class: ProviderFailureClass,
+    display_message: String,
+    provider_id: Option<String>,
+    http_status: Option<u16>,
+    event_code: Option<String>,
+    irrecoverable_http_code: Option<String>,
+    upstream_request_id: Option<String>,
+    external_detail_message: String,
+}
+
+impl ProviderFailureFacts {
+    fn local(
+        caller_stage: &'static str,
+        class: ProviderFailureClass,
+        msg: String,
+        provider_id: Option<String>,
+    ) -> Self {
+        Self {
+            caller_stage,
+            class,
+            external_detail_message: msg.clone(),
+            display_message: msg,
+            provider_id,
+            http_status: None,
+            event_code: None,
+            irrecoverable_http_code: None,
+            upstream_request_id: None,
+        }
+    }
+
+    fn external(
+        caller_stage: &'static str,
+        class: ProviderFailureClass,
+        msg: String,
+        provider_id: String,
+        detail: String,
+    ) -> Self {
+        Self {
+            caller_stage,
+            class,
+            display_message: msg,
+            provider_id: Some(provider_id),
+            http_status: None,
+            event_code: None,
+            irrecoverable_http_code: None,
+            upstream_request_id: None,
+            external_detail_message: detail,
+        }
+    }
+}
+
+enum ProviderFailurePlannedAttachment {
+    Plain,
+    Internal(V3InternalErrorCode),
+    External(V3ExternalErrorLink),
+}
+
+struct ProviderFailureMappedPlan {
+    source_kind: V3ErrorSourceKind,
+    effective_stage: &'static str,
+    direct_code: String,
+    external_code: String,
+    display_message: String,
+    attachment: ProviderFailurePlannedAttachment,
+}
+
+struct MatchedProviderFailurePort {
+    facts: ProviderFailureFacts,
+    row: &'static ProviderFailureMappingRow,
+}
+
+fn extract_provider_failure_facts(
     stage: &'static str,
-    error: V3ProviderError,
-) -> crate::shared_parts::V3DirectSourceError {
-    let message = error.to_string();
+    error: &V3ProviderError,
+) -> ProviderFailureFacts {
+    use routecodex_v3_provider_responses::V3ProviderInternalTransportLane as Lane;
+    use ProviderFailureClass as C;
+    let msg = error.to_string();
     match error {
         V3ProviderError::InvalidWireBody { .. }
         | V3ProviderError::InvalidStreamIntent { .. }
         | V3ProviderError::InvalidDataImage { .. }
         | V3ProviderError::NamespaceToolFlattenFailed { .. }
         | V3ProviderError::FunctionToolShapeFailed { .. } => {
-            crate::shared_parts::direct_plain_error(
-                V3ErrorSourceKind::InvalidRequest,
+            ProviderFailureFacts::local(stage, C::InvalidRequestPayload, msg, None)
+        }
+        V3ProviderError::ProviderModelBindingMismatch { provider_id, .. } => {
+            ProviderFailureFacts::local(
                 stage,
-                "invalid_provider_request_payload",
-                message,
+                C::ModelBindingMismatch,
+                msg,
+                Some(provider_id.clone()),
             )
         }
-        V3ProviderError::ProviderModelBindingMismatch { .. } => {
-            crate::shared_parts::direct_source_error(
-                V3ErrorSourceKind::RuntimeFailure,
-                stage,
-                "provider_model_binding_mismatch",
-                message,
-                crate::operation_runner::V3Err01SourceInput::Internal(
-                    internal_error_code_for_stage(stage),
-                ),
-            )
-        }
-        V3ProviderError::InvalidBaseUrl { .. }
-        | V3ProviderError::NotSent { .. }
-        | V3ProviderError::MissingAuthSecret { .. }
-        | V3ProviderError::AuthSecretRead { .. }
-        | V3ProviderError::OAuthCredential { .. } => crate::shared_parts::direct_source_error(
-            V3ErrorSourceKind::RuntimeFailure,
+        V3ProviderError::InvalidBaseUrl { provider_id, .. }
+        | V3ProviderError::MissingAuthSecret { provider_id, .. }
+        | V3ProviderError::AuthSecretRead { provider_id, .. }
+        | V3ProviderError::OAuthCredential { provider_id, .. } => ProviderFailureFacts::local(
             stage,
-            "provider_local_runtime_error",
-            message,
-            crate::operation_runner::V3Err01SourceInput::Internal(internal_error_code_for_stage(
-                stage,
-            )),
+            C::LocalRuntimeConfigOrAuth,
+            msg,
+            Some(provider_id.clone()),
         ),
-        V3ProviderError::InternalTransport { lane, .. } => {
-            let stage = match lane {
-                routecodex_v3_provider_responses::V3ProviderInternalTransportLane::Request => {
-                    "V3Transport13ResponsesHttpRequest"
-                }
-                routecodex_v3_provider_responses::V3ProviderInternalTransportLane::Response => {
-                    "V3ProviderResp14Raw"
-                }
+        V3ProviderError::NotSent { provider_id, .. } => {
+            ProviderFailureFacts::local(stage, C::RequestNotSent, msg, Some(provider_id.clone()))
+        }
+        V3ProviderError::InternalTransport {
+            provider_id, lane, ..
+        } => {
+            let class = match lane {
+                Lane::Request => C::InternalTransportRequest,
+                Lane::Response => C::InternalTransportResponse,
             };
-            crate::shared_parts::direct_source_error(
-                V3ErrorSourceKind::RuntimeFailure,
-                stage,
-                "provider_internal_transport_error",
-                message,
-                crate::operation_runner::V3Err01SourceInput::Internal(
-                    internal_error_code_for_stage(stage),
-                ),
-            )
+            ProviderFailureFacts::local(stage, class, msg, Some(provider_id.clone()))
         }
-        V3ProviderError::ConcurrencyBusy { .. } => crate::shared_parts::direct_plain_error(
-            V3ErrorSourceKind::TargetPoolExhausted,
-            stage,
-            "provider_concurrency_busy",
-            message,
-        ),
-        V3ProviderError::ClientDisconnect { .. } => crate::shared_parts::direct_plain_error(
-            V3ErrorSourceKind::ClientDisconnect,
-            stage,
-            "client_disconnect",
-            message,
-        ),
-        error => {
-            let external_error = external_link_for_provider_error(&error);
-            let code = source_code_for_external_provider_error(&error);
-            crate::shared_parts::direct_external_error(
-                V3ErrorSourceKind::ProviderFailure,
-                stage,
-                code,
-                message,
-                external_error,
-            )
+        V3ProviderError::ConcurrencyBusy { provider_id, .. } => {
+            ProviderFailureFacts::local(stage, C::ConcurrencyBusy, msg, Some(provider_id.clone()))
         }
-    }
-}
-
-pub(crate) fn source_code_for_external_provider_error(error: &V3ProviderError) -> String {
-    match error {
-        V3ProviderError::NotSent { .. } => "provider_not_sent".to_string(),
-        V3ProviderError::HttpStatus { response } if response.body_read_failure.is_none() => {
-            serde_json::from_slice::<serde_json::Value>(&response.body)
-                .ok()
-                .and_then(|body| {
-                    routecodex_v3_error::v3_irrecoverable_provider_http_body_code(&body)
-                        .map(str::to_owned)
+        V3ProviderError::ClientDisconnect { provider_id, .. } => {
+            ProviderFailureFacts::local(stage, C::ClientDisconnect, msg, Some(provider_id.clone()))
+        }
+        V3ProviderError::HttpStatus { response } => {
+            let irrecoverable_http_code = response
+                .body_read_failure
+                .is_none()
+                .then(|| {
+                    serde_json::from_slice::<serde_json::Value>(&response.body)
+                        .ok()
+                        .and_then(|body| {
+                            routecodex_v3_error::v3_irrecoverable_provider_http_body_code(&body)
+                                .map(str::to_owned)
+                        })
                 })
-                .unwrap_or_else(|| format!("provider_http_{}", response.status))
-        }
-        V3ProviderError::HttpStatus { response } => format!("provider_http_{}", response.status),
-        V3ProviderError::Transport { .. }
-        | V3ProviderError::WebSocketTransport { .. }
-        | V3ProviderError::ResponseBodyUnreadable { .. } => "provider_transport_error".to_string(),
-        V3ProviderError::WebSocketProtocol { .. } => {
-            "provider_websocket_protocol_error".to_string()
-        }
-        V3ProviderError::WebSocketProviderEvent { code, status, .. } => code
-            .clone()
-            .or_else(|| status.map(|value| format!("provider_http_{value}")))
-            .unwrap_or_else(|| "provider_websocket_event_error".to_string()),
-        V3ProviderError::UnexpectedContentType { .. } => {
-            "provider_content_type_unexpected".to_string()
-        }
-        V3ProviderError::ResponseBody { .. } => "provider_response_body_error".to_string(),
-        V3ProviderError::MalformedSse { .. } => "provider_malformed_sse".to_string(),
-        V3ProviderError::InvalidWireBody { .. }
-        | V3ProviderError::ProviderModelBindingMismatch { .. }
-        | V3ProviderError::InvalidStreamIntent { .. }
-        | V3ProviderError::InvalidDataImage { .. }
-        | V3ProviderError::InternalTransport { .. }
-        | V3ProviderError::InvalidBaseUrl { .. }
-        | V3ProviderError::MissingAuthSecret { .. }
-        | V3ProviderError::AuthSecretRead { .. }
-        | V3ProviderError::OAuthCredential { .. }
-        | V3ProviderError::NamespaceToolFlattenFailed { .. }
-        | V3ProviderError::FunctionToolShapeFailed { .. }
-        | V3ProviderError::ConcurrencyBusy { .. }
-        | V3ProviderError::ClientDisconnect { .. } => "provider_responses_error".to_string(),
-    }
-}
-
-fn internal_error_code_for_stage(stage: &str) -> V3InternalErrorCode {
-    match stage {
-        "V3Provider12ResponsesWirePayload" => V3InternalErrorCode::V3Provider12ResponsesWirePayload,
-        "V3Transport13ResponsesHttpRequest" => {
-            V3InternalErrorCode::V3Transport13ResponsesHttpRequest
-        }
-        "V3ProviderResp14Raw" => V3InternalErrorCode::V3ProviderResp14Raw,
-        _ => V3InternalErrorCode::V3StaticHookRegistry,
-    }
-}
-
-fn make_external_link(
-    kind: V3ExternalErrorKind,
-    status: Option<u16>,
-    code: Option<String>,
-    provider_id: Option<String>,
-    upstream_request_id: Option<String>,
-    message: String,
-) -> V3ExternalErrorLink {
-    V3ExternalErrorLink {
-        kind,
-        status,
-        code,
-        provider_id,
-        upstream_request_id,
-        message: Some(message),
-    }
-}
-
-fn external_link_for_provider_error(error: &V3ProviderError) -> V3ExternalErrorLink {
-    match error {
-        V3ProviderError::HttpStatus { response } => make_external_link(
-            V3ExternalErrorKind::Provider,
-            Some(response.status),
-            Some(format!("HTTP_{}", response.status)),
-            Some(response.provider_id.clone()),
-            upstream_request_id_from_headers(&response.headers),
-            crate::shared_parts::format_v3_provider_http_error_message(
+                .flatten();
+            let detail = crate::shared_parts::format_v3_provider_http_error_message(
                 response.status,
                 &response.body,
-            ),
-        ),
+            );
+            let mut facts = ProviderFailureFacts::external(
+                stage,
+                C::ExternalHttpStatus,
+                msg,
+                response.provider_id.clone(),
+                detail,
+            );
+            facts.http_status = Some(response.status);
+            facts.irrecoverable_http_code = irrecoverable_http_code;
+            facts.upstream_request_id = upstream_request_id_from_headers(&response.headers);
+            facts
+        }
         V3ProviderError::Transport {
             provider_id,
             reason,
@@ -1278,12 +1495,11 @@ fn external_link_for_provider_error(error: &V3ProviderError) -> V3ExternalErrorL
             provider_id,
             reason,
             ..
-        } => make_external_link(
-            V3ExternalErrorKind::Transport,
-            None,
-            Some("TRANSPORT_ERROR".to_string()),
-            Some(provider_id.clone()),
-            None,
+        } => ProviderFailureFacts::external(
+            stage,
+            C::ExternalTransport,
+            msg,
+            provider_id.clone(),
             reason.clone(),
         ),
         V3ProviderError::ResponseBodyUnreadable {
@@ -1291,24 +1507,26 @@ fn external_link_for_provider_error(error: &V3ProviderError) -> V3ExternalErrorL
             headers,
             reason,
             ..
-        } => make_external_link(
-            V3ExternalErrorKind::Transport,
-            None,
-            Some("TRANSPORT_ERROR".to_string()),
-            Some(provider_id.clone()),
-            upstream_request_id_from_headers(headers),
-            reason.clone(),
-        ),
+        } => {
+            let mut facts = ProviderFailureFacts::external(
+                stage,
+                C::ExternalResponseBodyUnreadable,
+                msg,
+                provider_id.clone(),
+                reason.clone(),
+            );
+            facts.upstream_request_id = upstream_request_id_from_headers(headers);
+            facts
+        }
         V3ProviderError::WebSocketProtocol {
             provider_id,
             reason,
             ..
-        } => make_external_link(
-            V3ExternalErrorKind::Provider,
-            None,
-            Some("WEBSOCKET_PROTOCOL_ERROR".to_string()),
-            Some(provider_id.clone()),
-            None,
+        } => ProviderFailureFacts::external(
+            stage,
+            C::ExternalWebSocketProtocol,
+            msg,
+            provider_id.clone(),
             reason.clone(),
         ),
         V3ProviderError::WebSocketProviderEvent {
@@ -1317,73 +1535,235 @@ fn external_link_for_provider_error(error: &V3ProviderError) -> V3ExternalErrorL
             code,
             message,
             ..
-        } => make_external_link(
-            V3ExternalErrorKind::ProviderApplicationEvent,
-            *status,
-            code.clone()
-                .or_else(|| status.map(|value| format!("HTTP_{value}"))),
-            Some(provider_id.clone()),
-            None,
-            message.clone(),
-        ),
+        } => {
+            let mut facts = ProviderFailureFacts::external(
+                stage,
+                C::ExternalWebSocketApplicationEvent,
+                msg,
+                provider_id.clone(),
+                message.clone(),
+            );
+            facts.http_status = *status;
+            facts.event_code = code.clone();
+            facts
+        }
         V3ProviderError::UnexpectedContentType {
             provider_id,
             expected,
             content_type,
             ..
-        } => make_external_link(
-            V3ExternalErrorKind::Provider,
-            None,
-            Some("UNEXPECTED_CONTENT_TYPE".to_string()),
-            Some(provider_id.clone()),
-            None,
-            format!("expected {expected} content-type, got {:?}", content_type),
-        ),
+        } => {
+            let detail = format!("expected {expected} content-type, got {content_type:?}");
+            ProviderFailureFacts::external(
+                stage,
+                C::ExternalUnexpectedContentType,
+                msg,
+                provider_id.clone(),
+                detail,
+            )
+        }
         V3ProviderError::ResponseBody {
             provider_id,
             reason,
             ..
-        } => make_external_link(
-            V3ExternalErrorKind::Provider,
-            None,
-            Some("PROVIDER_RESPONSE_BODY".to_string()),
-            Some(provider_id.clone()),
-            None,
+        } => ProviderFailureFacts::external(
+            stage,
+            C::ExternalResponseBody,
+            msg,
+            provider_id.clone(),
             reason.clone(),
         ),
         V3ProviderError::MalformedSse {
             provider_id,
             reason,
             ..
-        } => make_external_link(
-            V3ExternalErrorKind::Provider,
-            None,
-            Some("PROVIDER_MALFORMED_SSE".to_string()),
-            Some(provider_id.clone()),
-            None,
+        } => ProviderFailureFacts::external(
+            stage,
+            C::ExternalMalformedSse,
+            msg,
+            provider_id.clone(),
             reason.clone(),
         ),
-        V3ProviderError::OAuthCredential {
-            provider_id,
-            reason,
-            ..
-        } => make_external_link(
-            V3ExternalErrorKind::Provider,
-            None,
-            Some("PROVIDER_OAUTH_CREDENTIAL".to_string()),
-            Some(provider_id.clone()),
-            None,
-            reason.to_string(),
-        ),
-        _ => make_external_link(
-            V3ExternalErrorKind::Provider,
-            None,
-            Some("PROVIDER_RESPONSES_ERROR".to_string()),
-            None,
-            None,
-            error.to_string(),
-        ),
     }
+}
+
+fn resolve_source_code_rule(rule: ProviderFailureCodeRule, facts: &ProviderFailureFacts) -> String {
+    match rule {
+        ProviderFailureCodeRule::Static(code) => code.to_string(),
+        ProviderFailureCodeRule::HttpIrrecoverableOrStatus => facts
+            .irrecoverable_http_code
+            .clone()
+            .unwrap_or_else(|| format!("provider_http_{}", facts.http_status.unwrap_or(502))),
+        ProviderFailureCodeRule::WebSocketEventOrStatus => facts
+            .event_code
+            .clone()
+            .or_else(|| facts.http_status.map(|v| format!("provider_http_{v}")))
+            .unwrap_or_else(|| "provider_websocket_event_error".to_string()),
+    }
+}
+
+fn chip_validate_provider_failure_facts(
+    _ctx: &ProviderFailureMappingPolicy,
+    facts: ProviderFailureFacts,
+) -> Result<ProviderFailureFacts, String> {
+    pipeline_runtime::ontology::gate::require(
+        !facts.caller_stage.is_empty(),
+        "PROVIDER_FAILURE_STAGE_EMPTY",
+    )?;
+    Ok(facts)
+}
+
+fn chip_match_provider_failure_rule(
+    ctx: &ProviderFailureMappingPolicy,
+    facts: ProviderFailureFacts,
+) -> Result<MatchedProviderFailurePort, String> {
+    let row = routecodex_v3_config::table_fsm::decide_one(ctx.rows, |r| r.0 == facts.class, |r| r)
+        .map_err(|_| "PROVIDER_FAILURE_MAPPING_DECISION_ERROR".to_string())?;
+    Ok(MatchedProviderFailurePort { facts, row })
+}
+
+fn chip_project_provider_failure_plan(
+    _ctx: &ProviderFailureMappingPolicy,
+    MatchedProviderFailurePort { facts, row }: MatchedProviderFailurePort,
+) -> Result<ProviderFailureMappedPlan, String> {
+    let (_, source_kind, stage_rule, direct_rule, external_rule, ref attachment_rule) = *row;
+    let effective_stage = match stage_rule {
+        ProviderFailureStageRule::Caller => facts.caller_stage,
+        ProviderFailureStageRule::Fixed(fixed) => fixed,
+    };
+    let direct_code = resolve_source_code_rule(direct_rule, &facts);
+    let external_code = resolve_source_code_rule(external_rule, &facts);
+    let attachment = match attachment_rule {
+        ProviderFailureAttachmentRule::Plain => ProviderFailurePlannedAttachment::Plain,
+        ProviderFailureAttachmentRule::StageInternal => ProviderFailurePlannedAttachment::Internal(
+            internal_error_code_for_stage(effective_stage),
+        ),
+        ProviderFailureAttachmentRule::External(kind, wire_rule) => {
+            let (status, code) = match *wire_rule {
+                ProviderFailureWireCodeRule::Fixed(c) => (None, Some(c.to_string())),
+                ProviderFailureWireCodeRule::HttpStatus => (
+                    facts.http_status,
+                    facts.http_status.map(|s| format!("HTTP_{s}")),
+                ),
+                ProviderFailureWireCodeRule::WebSocketEventOrHttpStatus => (
+                    facts.http_status,
+                    facts
+                        .event_code
+                        .clone()
+                        .or_else(|| facts.http_status.map(|s| format!("HTTP_{s}"))),
+                ),
+            };
+            ProviderFailurePlannedAttachment::External(V3ExternalErrorLink {
+                kind: kind.clone(),
+                status,
+                code,
+                provider_id: facts.provider_id,
+                upstream_request_id: facts.upstream_request_id,
+                message: Some(facts.external_detail_message),
+            })
+        }
+    };
+    Ok(ProviderFailureMappedPlan {
+        source_kind,
+        effective_stage,
+        direct_code,
+        external_code,
+        display_message: facts.display_message,
+        attachment,
+    })
+}
+
+#[appsdk_chip_compiler::compile_chips(typed)]
+fn provider_failure_mapping_circuit() -> impl pipeline_runtime::ontology::CompositeChip<
+    ProviderFailureMappingPolicy,
+    ProviderFailureFacts,
+    ProviderFailureMappedPlan,
+> {
+    pipeline_runtime::ontology::StaticChain::bind_chips(
+        "v3.error.map_provider_failure",
+        "provider-failure-facts",
+        "provider-failure-source-plan",
+        [
+            pipeline_runtime::ontology::Chip::new(
+                "validate_provider_failure_facts",
+                "provider-failure-facts",
+                "validated-provider-failure-facts",
+                pipeline_runtime::ontology::Effect::Pure,
+                chip_validate_provider_failure_facts,
+            ),
+            pipeline_runtime::ontology::Chip::new(
+                "match_provider_failure_rule",
+                "validated-provider-failure-facts",
+                "matched-provider-failure-rule",
+                pipeline_runtime::ontology::Effect::Pure,
+                chip_match_provider_failure_rule,
+            ),
+            pipeline_runtime::ontology::Chip::new(
+                "project_provider_failure_plan",
+                "matched-provider-failure-rule",
+                "provider-failure-source-plan",
+                pipeline_runtime::ontology::Effect::Pure,
+                chip_project_provider_failure_plan,
+            ),
+        ],
+    )
+}
+
+pub(crate) fn provider_failure_mapping_chain_descriptor() -> Value {
+    use pipeline_runtime::ontology::CompositeChip;
+    routecodex_v3_config::ontology::describe_chip_inspection(
+        &provider_failure_mapping_circuit().inspect(),
+    )
+}
+
+fn run_provider_failure_mapping(
+    caller_stage: &'static str,
+    error: &V3ProviderError,
+) -> ProviderFailureMappedPlan {
+    use pipeline_runtime::ontology::CompositeChip;
+    let policy = ProviderFailureMappingPolicy {
+        rows: PROVIDER_FAILURE_MAPPING_TABLE,
+    };
+    provider_failure_mapping_circuit()
+        .run(&policy, extract_provider_failure_facts(caller_stage, error))
+        .expect("closed provider failure mapping table covers all V3ProviderError variants")
+}
+
+pub(crate) fn build_v3_provider_error_source(
+    stage: &'static str,
+    error: V3ProviderError,
+) -> crate::shared_parts::V3DirectSourceError {
+    let plan = run_provider_failure_mapping(stage, &error);
+    match plan.attachment {
+        ProviderFailurePlannedAttachment::Plain => crate::shared_parts::direct_plain_error(
+            plan.source_kind,
+            plan.effective_stage,
+            plan.direct_code,
+            plan.display_message,
+        ),
+        ProviderFailurePlannedAttachment::Internal(code) => {
+            crate::shared_parts::direct_source_error(
+                plan.source_kind,
+                plan.effective_stage,
+                plan.direct_code,
+                plan.display_message,
+                crate::operation_runner::V3Err01SourceInput::Internal(code),
+            )
+        }
+        ProviderFailurePlannedAttachment::External(ext) => {
+            crate::shared_parts::direct_external_error(
+                plan.source_kind,
+                plan.effective_stage,
+                plan.direct_code,
+                plan.display_message,
+                ext,
+            )
+        }
+    }
+}
+
+pub(crate) fn source_code_for_external_provider_error(error: &V3ProviderError) -> String {
+    run_provider_failure_mapping("V3ProviderResp14Raw", error).external_code
 }
 
 fn upstream_request_id_from_headers(

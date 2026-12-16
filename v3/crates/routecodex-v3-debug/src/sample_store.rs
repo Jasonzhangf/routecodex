@@ -662,8 +662,10 @@ impl V3CodexSampleStore {
     }
 }
 
+type SamplePersistAdmissionRule = (bool, Option<bool>, Option<bool>, Option<bool>, bool);
+
 // @table:decisions object=CodexSamplePersistAdmission module=debug
-const SAMPLE_PERSIST_ADMISSION_RULES: &[(bool, Option<bool>, Option<bool>, Option<bool>, bool)] = &[
+const SAMPLE_PERSIST_ADMISSION_RULES: &[SamplePersistAdmissionRule] = &[
     (false, Some(false), None, None, false),
     (false, Some(true), Some(true), None, false),
     (false, Some(true), Some(false), None, true),

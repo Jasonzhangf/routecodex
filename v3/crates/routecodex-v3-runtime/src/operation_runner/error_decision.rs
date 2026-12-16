@@ -357,6 +357,8 @@ pub fn v3_dagpipe_inspect_report() -> Result<Value, OperationRunnerError> {
     native_chains.extend(native_request_response_chain_descriptors()?);
     native_chains.push(super::execution_mode_policy_chain_descriptor());
     native_chains.push(super::refill_continuation_policy_chain_descriptor());
+    native_chains.push(super::request_execution_policy_chain_descriptor());
+    native_chains.push(crate::hooks::provider_failure_mapping_chain_descriptor());
     native_chains
         .push(routecodex_v3_protocols::sealed_harvest::v3_protocol_harvest_chain_descriptor());
     native_chains
@@ -566,7 +568,7 @@ mod tests {
             report["ontology"]["write_guards"].as_array().unwrap().len(),
             6
         );
-        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 17);
+        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 19);
         assert_eq!(report["native_chip_chains"][0]["id"], "v3.error.settle");
         assert_eq!(
             report["native_chip_chains"][0]["chips"][3]["effect"],
@@ -591,6 +593,14 @@ mod tests {
         assert_eq!(
             report["native_chip_chains"][7]["id"],
             "v3.operation_runner.policy.refill_continuation"
+        );
+        assert_eq!(
+            report["native_chip_chains"][8]["id"],
+            "v3.operation_runner.policy.request_execution"
+        );
+        assert_eq!(
+            report["native_chip_chains"][9]["id"],
+            "v3.error.map_provider_failure"
         );
     }
 }

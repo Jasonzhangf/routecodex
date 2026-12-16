@@ -722,12 +722,17 @@ fn chip_order_and_hit_target(
         }
     };
 
-    for tier_slot in 1..(resolved.tier_len as usize).min(4) {
+    for (tier_slot, next_cursor) in rr_next_cursors
+        .iter_mut()
+        .enumerate()
+        .take((resolved.tier_len as usize).min(4))
+        .skip(1)
+    {
         let pool_idx = resolved.tier_pool_indices[tier_slot];
         if let Some(pool) = cold.pools.get(pool_idx as usize) {
             if matches!(pool.strategy, V3SelectionStrategy::RoundRobin) && !pool.targets.is_empty()
             {
-                rr_next_cursors[tier_slot] = resolved.rr_cursors[tier_slot].wrapping_add(1);
+                *next_cursor = resolved.rr_cursors[tier_slot].wrapping_add(1);
             }
         }
     }
