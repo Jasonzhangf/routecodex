@@ -1,4 +1,8 @@
-use super::{persistence, V3ProviderHealthError, V3ProviderHealthState, V3ProviderHealthStore};
+use super::{
+    persistence, runtime_projection, V3ProviderHealthError, V3ProviderHealthState,
+    V3ProviderHealthStore,
+};
+use crate::global_cooldown::V3ProviderCorrelationKey;
 use crate::key_health::{
     V3ProbeAcquisitionId, V3ProviderBusinessRecoveryAcquisition, V3ProviderHealthProbePermit,
     V3ProviderProbePurpose,
@@ -26,12 +30,76 @@ impl V3ProviderHealthStore {
             .state
             .write()
             .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
+        if let (Some(alias), Some(model)) = (auth_alias, model_id) {
+            let corr_key = V3ProviderCorrelationKey {
+                provider_id: provider_id.to_string(),
+                interface_id: interface_id.to_string(),
+                model_id: model.to_string(),
+            };
+            let configured_count = state
+                .configured_provider_key_counts
+                .get(provider_id)
+                .copied()
+                .unwrap_or(0);
+            if let Some(corr) = state.provider_correlations.get(&corr_key) {
+                if corr.stage >= 1 {
+                    if corr.active_trial_acquisition_id.is_some()
+                        || corr.cooldown_until_ms.is_some_and(|d| d > now_ms)
+                        || corr.next_trial_at_ms.is_some_and(|d| d > now_ms)
+                    {
+                        return Ok(V3ProviderBusinessRecoveryAcquisition::Contended);
+                    }
+                    let all_keys_tested =
+                        configured_count > 0 && corr.tested_trial_keys.len() >= configured_count;
+                    if !all_keys_tested && corr.tested_trial_keys.iter().any(|k| k == alias) {
+                        return Ok(V3ProviderBusinessRecoveryAcquisition::Contended);
+                    }
+                    let acquisition_id = V3ProbeAcquisitionId::allocate()?;
+                    let expected_generation = state
+                        .adaptive_history
+                        .get(&provider_cooldown_probe_key_for_interface(
+                            provider_id,
+                            interface_id,
+                            Some(alias),
+                            Some(model),
+                        ))
+                        .map_or(0, |history| history.score_generation);
+                    let business_cooldown_until_ms = corr.cooldown_until_ms;
+                    let corr_mut = state
+                        .provider_correlations
+                        .get_mut(&corr_key)
+                        .expect("provider correlation must remain under write lock");
+                    if all_keys_tested {
+                        corr_mut.tested_trial_keys.clear();
+                    }
+                    corr_mut.active_trial_auth_alias = Some(alias.to_string());
+                    corr_mut.active_trial_acquisition_id = Some(acquisition_id.raw());
+                    persist_cooldown_state(state);
+                    let mut permit = V3ProviderHealthProbePermit::new_with_purpose(
+                        provider_id.to_string(),
+                        interface_id.to_string(),
+                        Some(alias.to_string()),
+                        Some(model.to_string()),
+                        expected_generation,
+                        acquisition_id,
+                        V3ProviderProbePurpose::BusinessRecovery,
+                    )
+                    .with_provider_correlation_trial();
+                    permit.business_cooldown_until_ms = business_cooldown_until_ms;
+                    return Ok(V3ProviderBusinessRecoveryAcquisition::Acquired(permit));
+                }
+            }
+        }
         let key = provider_cooldown_probe_key_for_interface(
             provider_id,
             interface_id,
             auth_alias,
             model_id,
         );
+        if runtime_projection::retire_expired_timer_cooldown_if_due(&mut state, &key, now_ms) {
+            persist_cooldown_state(state);
+            return Ok(V3ProviderBusinessRecoveryAcquisition::NotRequired);
+        }
         let Some(probe_state) = state.provider_cooldown_probes.get(&key) else {
             return Ok(V3ProviderBusinessRecoveryAcquisition::NotRequired);
         };
@@ -42,6 +110,18 @@ impl V3ProviderHealthStore {
                 == Some(crate::global_cooldown::V3ProviderCooldownFailureClass::RateLimit)
         {
             return Ok(V3ProviderBusinessRecoveryAcquisition::NotRequired);
+        }
+        if !probe_state.requires_business_trial {
+            return Ok(
+                if probe_state
+                    .blocked_until_ms
+                    .is_some_and(|deadline| deadline > now_ms)
+                {
+                    V3ProviderBusinessRecoveryAcquisition::Contended
+                } else {
+                    V3ProviderBusinessRecoveryAcquisition::NotRequired
+                },
+            );
         }
         let post_trial_permits = usize::from(probe_state.active_probe.is_some()) + 1;
         if routecodex_v3_config::ontology::check_cooldown_trial_permit_count(post_trial_permits)
@@ -109,7 +189,8 @@ impl V3ProviderHealthStore {
             .provider_cooldown_probes
             .iter()
             .filter(|(_, probe_state)| {
-                probe_state.active_probe.is_none()
+                probe_state.requires_business_trial
+                    && probe_state.active_probe.is_none()
                     && probe_state.blocked_until_ms.is_some()
                     && (startup
                         || probe_state
@@ -224,7 +305,7 @@ impl V3ProviderHealthStore {
         if !release_probe_acquisition(&mut state, permit) {
             return Ok(());
         }
-        drop(state);
+        persist_cooldown_state(state);
         self.publish_availability_change();
         Ok(())
     }
@@ -234,6 +315,25 @@ pub(super) fn release_probe_acquisition(
     state: &mut V3ProviderHealthState,
     permit: &V3ProviderHealthProbePermit,
 ) -> bool {
+    if permit.is_provider_correlation_trial() {
+        let Some(model_id) = permit.model_id() else {
+            return false;
+        };
+        let corr_key = V3ProviderCorrelationKey {
+            provider_id: permit.provider_id().to_string(),
+            interface_id: permit.interface_id().to_string(),
+            model_id: model_id.to_string(),
+        };
+        let Some(corr) = state.provider_correlations.get_mut(&corr_key) else {
+            return false;
+        };
+        if corr.active_trial_acquisition_id != Some(permit.acquisition_id.raw()) {
+            return false;
+        }
+        corr.active_trial_auth_alias = None;
+        corr.active_trial_acquisition_id = None;
+        return true;
+    }
     // Use the acquired key exactly; never resolve an old permit onto a new scope.
     let key = provider_cooldown_probe_key_for_interface(
         permit.provider_id(),

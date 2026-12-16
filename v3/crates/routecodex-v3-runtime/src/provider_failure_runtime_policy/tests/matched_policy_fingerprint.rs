@@ -57,7 +57,7 @@ public_code = "E_MATCHED_CLASS"
     // 400 无全局分类指纹：两类不同的 provider 本地错误都只能靠 source.code
     // 区分。指纹必须保留 typed 证据，但不得把同一身份的连续计数拆开。
     let classes = ["invalid_request_a", "invalid_request_b"];
-    for index in 0..10 {
+    for index in 0..5 {
         let class = classes[index % classes.len()];
         let source = build_v3_error_01_source_raised_external(
             V3ErrorSourceKind::ProviderFailure,
@@ -92,22 +92,67 @@ public_code = "E_MATCHED_CLASS"
             index as u32 + 1,
             "class {class} must count the actual failure once"
         );
-        assert_eq!(record.cooldown_until_ms, (index == 9).then_some(3_600_109));
+        assert_eq!(record.cooldown_until_ms, (index == 4).then_some(1_800_104));
     }
     assert!(
         !health
             .store()
-            .availability_for_session(&scope_handle, "first", Some("key1"), Some("gpt-test"), 101)
+            .availability_for_session(&scope_handle, "first", Some("key1"), Some("gpt-test"), 105)
             .available,
-        "ten mixed no-status observations on one identity must commit cooldown"
+        "five mixed no-status observations on one identity must commit stage 1 cooldown"
     );
+    assert!(
+        health
+            .store()
+            .availability_for_session(
+                &scope_handle,
+                "first",
+                Some("key1"),
+                Some("gpt-test"),
+                1_800_104,
+            )
+            .available,
+        "stage 1 30m timer cooldown must auto-recover at expiry"
+    );
+    for index in 0..5 {
+        let class = classes[index % classes.len()];
+        let source = build_v3_error_01_source_raised_external(
+            V3ErrorSourceKind::ProviderFailure,
+            "V3ProviderRespInbound01Raw",
+            class,
+            "matched class failure",
+            V3ExternalErrorLink {
+                kind: V3ExternalErrorKind::Provider,
+                status: Some(200),
+                code: Some(class.to_string()),
+                provider_id: Some("first".to_string()),
+                upstream_request_id: None,
+                message: Some("matched class failure".to_string()),
+            },
+        );
+        let record = health
+            .record_provider_failure_record_from_source_with_policy_for_interface(
+                Some(&manifest),
+                &scope_handle,
+                "first",
+                "default",
+                Some("responses"),
+                Some("key1"),
+                Some("gpt-test"),
+                &source,
+                200,
+                1_800_105 + index as u64,
+            )
+            .expect("stage 2 failure must record");
+        assert_eq!(record.cooldown_until_ms, (index == 4).then_some(5_400_109));
+    }
     assert_eq!(
         health
             .store()
             .provider_cooldown_probe_next_deadline_ms("first", Some("key1"), Some("gpt-test"))
             .expect("matched-policy probe deadline"),
-        Some(5_109),
-        "cooldown owns the first five-second probe cadence"
+        Some(1_805_109),
+        "stage 2 cooldown owns the first five-second probe cadence"
     );
     assert!(
         health

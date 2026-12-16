@@ -685,9 +685,12 @@ fn compile_providers(
         }
         let auth = compile_auth(&id, provider.auth)?;
         if let Some(rotation) = &provider.account_rotation {
-            if rotation.period_ms == Some(0) || rotation.members.is_empty() {
+            if rotation.period_ms == Some(0)
+                || rotation.active_size == Some(0)
+                || rotation.members.is_empty()
+            {
                 return Err(validation(format!(
-                    "provider {id} account_rotation requires members and a positive period_ms when set"
+                    "provider {id} account_rotation requires members and positive period_ms/active_size when set"
                 )));
             }
             let mut aliases = BTreeSet::new();

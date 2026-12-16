@@ -97,6 +97,34 @@ fn record_mixed_failures(
     projection.expect("at least one failure must be recorded")
 }
 
+fn record_mixed_failures_stage2(
+    store: &V3ProviderKeyHealthStore,
+    provider_id: &str,
+    interface_id: &str,
+    auth_alias: &str,
+    model_id: &str,
+    start_ms: u64,
+) -> V3ProviderKeyHealthProjection {
+    record_mixed_failures(
+        store,
+        provider_id,
+        interface_id,
+        auth_alias,
+        model_id,
+        start_ms,
+        5,
+    );
+    record_mixed_failures(
+        store,
+        provider_id,
+        interface_id,
+        auth_alias,
+        model_id,
+        start_ms + 1_800_005,
+        5,
+    )
+}
+
 #[test]
 fn recoverable_429_is_counted_for_exact_identity() {
     let store = V3ProviderKeyHealthStore::default();
@@ -299,14 +327,14 @@ fn two_429_observations_spanning_two_minutes_do_not_cool() {
 #[test]
 fn tenth_mixed_failure_commits_one_hour_and_requires_owned_business_trial() {
     let store = V3ProviderHealthStore::default();
-    let committed = record_mixed_failures(&store, "p", "responses", "k", "m", 1000, 10);
-    assert_eq!(committed.failure_streak, 10);
-    assert_eq!(committed.cooldown_until_ms, Some(3_601_009));
+    let committed = record_mixed_failures_stage2(&store, "p", "responses", "k", "m", 1000);
+    assert_eq!(committed.failure_streak, 5);
+    assert_eq!(committed.cooldown_until_ms, Some(5_401_009));
     store
-        .record_provider_key_success_for_interface("p", "responses", "k", "m", 3_601_010)
+        .record_provider_key_success_for_interface("p", "responses", "k", "m", 5_401_010)
         .unwrap();
-    assert!(!store.cooldown_entries(3_601_010).is_empty());
-    complete_http_trial(&store, "responses", "k", 3_601_010);
+    assert!(!store.cooldown_entries(5_401_010).is_empty());
+    complete_http_trial(&store, "responses", "k", 5_401_010);
     assert!(
         store
             .scheduling_projection_for_key_with_interface(
@@ -314,24 +342,24 @@ fn tenth_mixed_failure_commits_one_hour_and_requires_owned_business_trial() {
                 "responses",
                 1,
                 1,
-                3_601_010
+                5_401_010
             )
             .unwrap()
             .available,
         "the owned business trial clears the expired episode"
     );
-    assert!(store.cooldown_entries(3_601_010).is_empty());
+    assert!(store.cooldown_entries(5_401_010).is_empty());
 }
 
 #[test]
 fn early_qualified_success_cannot_shorten_429_minimum() {
     let store = V3ProviderHealthStore::default();
-    let cooled = record_mixed_failures(&store, "p", "responses", "k", "m", 1_000, 10);
-    assert_eq!(cooled.cooldown_until_ms, Some(3_601_009));
+    let cooled = record_mixed_failures_stage2(&store, "p", "responses", "k", "m", 1_000);
+    assert_eq!(cooled.cooldown_until_ms, Some(5_401_009));
 
     assert!(
         !store
-            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_601_008)
+            .availability_for_interface("p", "responses", Some("k"), Some("m"), 5_401_008)
             .available,
         "the minimum must remain exclusive until its boundary"
     );
@@ -342,7 +370,7 @@ fn early_qualified_success_cannot_shorten_429_minimum() {
             "responses",
             Some("k"),
             Some("m"),
-            3_601_009,
+            5_401_009,
         )
         .unwrap();
     assert!(matches!(
@@ -355,10 +383,10 @@ fn early_qualified_success_cannot_shorten_429_minimum() {
     {
         store.cancel_provider_cooldown_probe(&permit).unwrap();
     }
-    complete_http_trial(&store, "responses", "k", 3_601_009);
+    complete_http_trial(&store, "responses", "k", 5_401_009);
     assert!(
         store
-            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_601_009)
+            .availability_for_interface("p", "responses", Some("k"), Some("m"), 5_401_009)
             .available,
         "the owned business trial restores at the minimum boundary"
     );
@@ -371,7 +399,7 @@ fn probe_http_503_changes_only_probe_cadence() {
     };
 
     let store = V3ProviderHealthStore::default();
-    record_mixed_failures(&store, "p", "responses", "k", "m", 1_000, 10);
+    record_mixed_failures_stage2(&store, "p", "responses", "k", "m", 1_000);
     assert!(matches!(
         store
             .acquire_provider_business_recovery_trial_for_interface(
@@ -379,7 +407,7 @@ fn probe_http_503_changes_only_probe_cadence() {
                 "responses",
                 Some("k"),
                 Some("m"),
-                3_601_001,
+                5_401_001,
             )
             .unwrap(),
         Contended
@@ -397,7 +425,7 @@ fn probe_http_503_changes_only_probe_cadence() {
     );
     assert!(
         store
-            .availability_for_interface("p", "responses", Some("sibling"), Some("m"), 3_601_002)
+            .availability_for_interface("p", "responses", Some("sibling"), Some("m"), 5_401_002)
             .available,
         "a sibling identity is not affected"
     );
@@ -410,7 +438,7 @@ fn probe_http_503_changes_only_probe_cadence() {
                 Some("m")
             )
             .unwrap(),
-        Some(6_009)
+        Some(1_806_009)
     );
 
     // An owned BusinessRecovery trial failure at minimum expiry advances only the
@@ -421,14 +449,14 @@ fn probe_http_503_changes_only_probe_cadence() {
             "responses",
             Some("k"),
             Some("m"),
-            3_601_009,
+            5_401_009,
         )
         .unwrap()
     else {
         panic!("minimum expiry must allow one owned BusinessRecovery trial");
     };
     store
-        .complete_provider_cooldown_probe_failure_with_permit(&trial, 3_601_009)
+        .complete_provider_cooldown_probe_failure_with_permit(&trial, 5_401_009)
         .unwrap();
     assert_eq!(
         store
@@ -439,17 +467,17 @@ fn probe_http_503_changes_only_probe_cadence() {
                 Some("m")
             )
             .unwrap(),
-        Some(3_611_009)
+        Some(5_411_009)
     );
     assert!(
         !store
-            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_611_008)
+            .availability_for_interface("p", "responses", Some("k"), Some("m"), 5_411_008)
             .available
     );
-    complete_http_trial(&store, "responses", "k", 3_611_009);
+    complete_http_trial(&store, "responses", "k", 5_411_009);
     assert!(
         store
-            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_611_009)
+            .availability_for_interface("p", "responses", Some("k"), Some("m"), 5_411_009)
             .available
     );
 }
@@ -462,7 +490,7 @@ fn stale_probe_permit_cannot_clear_429_lock() {
 
     let store = V3ProviderHealthStore::default();
     let action_429 = real_http_429_action();
-    record_mixed_failures(&store, "p", "responses", "k", "m", 1_000, 10);
+    record_mixed_failures_stage2(&store, "p", "responses", "k", "m", 1_000);
 
     // A stale BusinessRecovery permit (cancelled & replaced by a newer owner, or
     // superseded by a newer 429) cannot complete, fail, or cancel the active trial.
@@ -472,7 +500,7 @@ fn stale_probe_permit_cannot_clear_429_lock() {
             "responses",
             Some("k"),
             Some("m"),
-            3_601_009,
+            5_401_009,
         )
         .unwrap()
     else {
@@ -485,7 +513,7 @@ fn stale_probe_permit_cannot_clear_429_lock() {
             "responses",
             Some("k"),
             Some("m"),
-            3_601_009,
+            5_401_009,
         )
         .unwrap()
     else {
@@ -498,14 +526,14 @@ fn stale_probe_permit_cannot_clear_429_lock() {
             "k",
             "m",
             &action_429,
-            3_601_009,
+            5_401_009,
         )
         .unwrap();
     assert!(!store
-        .complete_provider_business_recovery_success_with_permit(&stale_trial, 3_601_010)
+        .complete_provider_business_recovery_success_with_permit(&stale_trial, 5_401_010)
         .unwrap());
     store
-        .complete_provider_cooldown_probe_failure_with_permit(&stale_trial, 3_601_010)
+        .complete_provider_cooldown_probe_failure_with_permit(&stale_trial, 5_401_010)
         .unwrap();
     store.cancel_provider_cooldown_probe(&stale_trial).unwrap();
     assert!(matches!(
@@ -515,22 +543,22 @@ fn stale_probe_permit_cannot_clear_429_lock() {
                 "responses",
                 Some("k"),
                 Some("m"),
-                3_601_010,
+                5_401_010,
             )
             .unwrap(),
         Contended
     ));
     assert!(
         !store
-            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_601_010)
+            .availability_for_interface("p", "responses", Some("k"), Some("m"), 5_401_010)
             .available
     );
     assert!(store
-        .complete_provider_business_recovery_success_with_permit(&current_trial, 3_601_010)
+        .complete_provider_business_recovery_success_with_permit(&current_trial, 5_401_010)
         .unwrap());
     assert!(
         store
-            .availability_for_interface("p", "responses", Some("k"), Some("m"), 3_601_010)
+            .availability_for_interface("p", "responses", Some("k"), Some("m"), 5_401_010)
             .available,
         "only the current business trial clears the remaining lock"
     );
@@ -824,17 +852,17 @@ fn hs03_zero_score_does_not_independently_cool_exact_key() {
     }
 
     let action = V3ProviderFailureAction::recoverable("transport");
-    for now_ms in 103..112 {
+    for now_ms in 103..107 {
         store
             .record_provider_failure_action("p", "k", "m", &action, now_ms)
             .expect("shared threshold failure");
     }
     let committed = store
-        .record_provider_failure_action("p", "k", "m", &action, 112)
-        .expect("tenth shared failure");
+        .record_provider_failure_action("p", "k", "m", &action, 107)
+        .expect("fifth shared failure");
     assert!(committed.cooldown);
     assert!(!committed.available);
-    assert_eq!(committed.cooldown_until_ms, Some(3_600_112));
+    assert_eq!(committed.cooldown_until_ms, Some(1_800_107));
 }
 
 #[test]
@@ -925,23 +953,28 @@ fn recoverable_failure_cools_after_repeat_without_changing_score_contract() {
     assert_eq!(first.success_streak, 0);
     assert!(first.available);
     assert!(!first.cooldown);
-    for now_ms in 101..109 {
+    for now_ms in 101..104 {
         store
             .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
             .expect("shared threshold failure");
     }
     let first_committed = store
-        .record_provider_failure_action("provider-a", "key-a", "model-a", &action, 109)
-        .expect("tenth failure");
+        .record_provider_failure_action("provider-a", "key-a", "model-a", &action, 104)
+        .expect("fifth failure");
     assert!(first_committed.cooldown);
-    assert_eq!(first_committed.cooldown_until_ms, Some(3_600_109));
+    assert_eq!(first_committed.cooldown_until_ms, Some(1_800_104));
+    for now_ms in 1_800_105..1_800_110 {
+        store
+            .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
+            .expect("stage2 shared threshold failure");
+    }
     let first_probe = store
-        .provider_cooldown_probe_keys_due(5_108)
+        .provider_cooldown_probe_keys_due(1_805_108)
         .expect("probe due query");
     assert!(first_probe.is_empty(), "probe must wait for its cadence");
     assert_eq!(
         store
-            .provider_cooldown_probe_keys_due(5_109)
+            .provider_cooldown_probe_keys_due(1_805_109)
             .expect("probe due query"),
         vec![(
             "provider-a".into(),
@@ -956,7 +989,7 @@ fn recoverable_failure_cools_after_repeat_without_changing_score_contract() {
                 "default",
                 Some("key-a"),
                 Some("model-a"),
-                5_109,
+                1_805_109,
             )
             .unwrap(),
         routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Contended
@@ -967,10 +1000,10 @@ fn recoverable_failure_cools_after_repeat_without_changing_score_contract() {
         "default",
         "key-a",
         "model-a",
-        3_600_109,
+        5_400_109,
     );
     let second = store
-        .record_provider_failure_action("provider-a", "key-a", "model-a", &action, 3_600_110)
+        .record_provider_failure_action("provider-a", "key-a", "model-a", &action, 5_400_110)
         .expect("repeated failure");
     assert_eq!(second.score_milli, 95);
     assert!(second.available);
@@ -987,7 +1020,7 @@ fn dynamic_probe_ladder_starts_at_5s_after_the_first_cooldown() {
         cooldown_scope: V3ProviderFailureCooldownScope::ProviderKeyModel,
         ..Default::default()
     };
-    for now_ms in 100..109 {
+    for now_ms in 100..105 {
         store
             .record_provider_failure_in_session_with_policy_for_interface(
                 &session,
@@ -1002,27 +1035,29 @@ fn dynamic_probe_ladder_starts_at_5s_after_the_first_cooldown() {
             )
             .expect("same-key failure");
     }
-    store
-        .record_provider_failure_in_session_with_policy_for_interface(
-            &session,
-            "provider-a",
-            "default",
-            Some("key-a"),
-            Some("model-a"),
-            Some("transport"),
-            None,
-            109,
-            Some(policy),
-        )
-        .expect("tenth same-key failure");
+    for now_ms in 1_800_105..1_800_110 {
+        store
+            .record_provider_failure_in_session_with_policy_for_interface(
+                &session,
+                "provider-a",
+                "default",
+                Some("key-a"),
+                Some("model-a"),
+                Some("transport"),
+                None,
+                now_ms,
+                Some(policy),
+            )
+            .expect("stage2 same-key failure");
+    }
 
     assert!(store
-        .provider_cooldown_probe_keys_due(5_108)
+        .provider_cooldown_probe_keys_due(1_805_108)
         .expect("probe due query")
         .is_empty());
     assert_eq!(
         store
-            .provider_cooldown_probe_keys_due(5_109)
+            .provider_cooldown_probe_keys_due(1_805_109)
             .expect("probe due query"),
         vec![(
             "provider-a".into(),
@@ -1089,7 +1124,7 @@ fn mixed_recoverable_fingerprints_do_not_share_an_identity() {
             .is_empty(),
         "no exact identity cooldown probe may be scheduled before three same-fingerprint failures"
     );
-    for index in 0..7 {
+    for index in 0..2 {
         record("model-a", [500, 502, 503][index % 3], 200 + index as u64);
     }
     for (model_id, expected) in [("model-a", true), ("model-b", true), ("model-c", true)] {
@@ -1100,7 +1135,7 @@ fn mixed_recoverable_fingerprints_do_not_share_an_identity() {
                     "provider-a",
                     Some("key-a"),
                     Some(model_id),
-                    206,
+                    201,
                 )
                 .available,
             expected,
@@ -1316,18 +1351,23 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
 fn matching_business_success_resets_streak_but_not_committed_cooldown() {
     let store = V3ProviderKeyHealthStore::default();
     let action = V3ProviderFailureAction::recoverable("transport");
-    for now_ms in 100..110 {
+    for now_ms in 100..105 {
         store
             .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
             .expect("failure");
     }
+    for now_ms in 1_800_105..1_800_110 {
+        store
+            .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
+            .expect("stage2 failure");
+    }
 
     let late = store
-        .record_provider_key_success("provider-a", "key-a", "model-a", 120)
+        .record_provider_key_success("provider-a", "key-a", "model-a", 1_800_120)
         .expect("late ordinary success");
     assert!(!late.available);
     assert!(late.cooldown);
-    assert_eq!(late.failure_streak, 10);
+    assert_eq!(late.failure_streak, 5);
     assert_eq!(late.success_streak, 0);
     assert_eq!(late.score_milli, 50);
     complete_trial(
@@ -1336,7 +1376,7 @@ fn matching_business_success_resets_streak_but_not_committed_cooldown() {
         "default",
         "key-a",
         "model-a",
-        3_600_109,
+        5_400_109,
     );
 
     assert!(matches!(
@@ -1346,18 +1386,18 @@ fn matching_business_success_resets_streak_but_not_committed_cooldown() {
                 "default",
                 Some("key-a"),
                 Some("model-a"),
-                3_600_109,
+                5_400_109,
             )
             .unwrap(),
         routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::NotRequired
     ));
     let probe_recovered = store
-        .scheduling_projection("provider-a", "key-a", "model-a", 1, 1, 3_600_109)
+        .scheduling_projection("provider-a", "key-a", "model-a", 1, 1, 5_400_109)
         .expect("probe recovery projection");
     assert!(probe_recovered.available);
     assert_eq!(probe_recovered.score_milli, 100);
     let post_probe_success = store
-        .record_provider_key_success("provider-a", "key-a", "model-a", 3_600_110)
+        .record_provider_key_success("provider-a", "key-a", "model-a", 5_400_110)
         .expect("post-probe success");
     assert_eq!(post_probe_success.failure_streak, 0);
     assert_eq!(post_probe_success.success_streak, 2);
@@ -1435,16 +1475,16 @@ fn two_502_failures_enter_cooldown() {
         95
     );
 
-    for now_ms in 102..110 {
+    for now_ms in 102..105 {
         store
             .record_provider_failure_action("p", "k", "m", &action, now_ms)
             .expect("shared threshold failure");
     }
-    let tenth = store
-        .record_provider_failure_action("p", "k", "m", &action, 110)
-        .expect("tenth 502 failure");
-    assert!(tenth.cooldown);
-    assert_eq!(tenth.cooldown_until_ms, Some(3_600_110));
+    let fifth = store
+        .record_provider_failure_action("p", "k", "m", &action, 105)
+        .expect("fifth 502 failure");
+    assert!(fifth.cooldown);
+    assert_eq!(fifth.cooldown_until_ms, Some(1_800_105));
 }
 
 #[test]
@@ -1694,10 +1734,15 @@ fn cooldown_expiry_only_opens_probe_and_probe_failure_reschedules() {
 fn recoverable_key_probe_is_single_flight_and_global_probe_is_not_duplicated() {
     let store = V3ProviderKeyHealthStore::default();
     let recoverable = V3ProviderFailureAction::recoverable("transport");
-    for now_ms in 100..120 {
+    for now_ms in 100..105 {
         store
             .record_provider_failure_action("provider-a", "key-a", "model-a", &recoverable, now_ms)
             .expect("recoverable failure");
+    }
+    for now_ms in 1_800_105..1_800_120 {
+        store
+            .record_provider_failure_action("provider-a", "key-a", "model-a", &recoverable, now_ms)
+            .expect("stage2 recoverable failure");
     }
     let irrecoverable = V3ProviderFailureAction {
         recovery: V3ProviderRecoveryKind::IrrecoverableGlobalCooldown,
@@ -1720,7 +1765,7 @@ fn recoverable_key_probe_is_single_flight_and_global_probe_is_not_duplicated() {
         );
     }
     let blocked = blocked.expect("fifth failure");
-    assert_eq!(blocked.cooldown_until_ms, Some(3_600_104));
+    assert_eq!(blocked.cooldown_until_ms, Some(1_800_104));
     let globally_blocked = store
         .scheduling_projection("provider-b", "key-b", "model-b", 1, 1, 104)
         .expect("global cooldown projection");
@@ -1737,16 +1782,33 @@ fn recoverable_key_probe_is_single_flight_and_global_probe_is_not_duplicated() {
             .expect("global trial before minimum"),
         routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Contended
     ));
+    assert!(
+        store
+            .scheduling_projection("provider-b", "key-b", "model-b", 1, 1, 1_800_104)
+            .expect("stage1 expiry")
+            .available
+    );
+    for offset in 0..5_u64 {
+        store
+            .record_provider_failure_action(
+                "provider-b",
+                "key-b",
+                "model-b",
+                &irrecoverable,
+                1_800_105 + offset,
+            )
+            .expect("stage2 irrecoverable failure");
+    }
     complete_trial(
         &store,
         "provider-b",
         "default",
         "key-b",
         "model-b",
-        3_600_104,
+        5_400_109,
     );
     let globally_recovered = store
-        .scheduling_projection("provider-b", "key-b", "model-b", 1, 1, 3_600_100)
+        .scheduling_projection("provider-b", "key-b", "model-b", 1, 1, 5_400_109)
         .expect("global recovery projection");
     assert!(globally_recovered.available);
 
@@ -1768,7 +1830,7 @@ fn recoverable_key_probe_is_single_flight_and_global_probe_is_not_duplicated() {
                 "default",
                 Some("key-a"),
                 Some("model-a"),
-                3_600_119,
+                5_400_119,
             )
             .expect("trial acquisition")
     else {
@@ -1781,13 +1843,13 @@ fn recoverable_key_probe_is_single_flight_and_global_probe_is_not_duplicated() {
                 "default",
                 Some("key-a"),
                 Some("model-a"),
-                3_600_119,
+                5_400_119,
             )
             .expect("single-flight check"),
         routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Contended
     ));
     assert!(store
-        .complete_provider_business_recovery_success_with_permit(&permit, 3_600_119)
+        .complete_provider_business_recovery_success_with_permit(&permit, 5_400_119)
         .expect("trial success"));
 }
 
@@ -1795,10 +1857,15 @@ fn recoverable_key_probe_is_single_flight_and_global_probe_is_not_duplicated() {
 fn stale_probe_generation_cannot_clear_newer_failure_state() {
     let store = V3ProviderKeyHealthStore::default();
     let action = V3ProviderFailureAction::recoverable("transport");
-    for now_ms in 100..110 {
+    for now_ms in 100..105 {
         store
             .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
             .expect("failure");
+    }
+    for now_ms in 1_800_105..1_800_110 {
+        store
+            .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
+            .expect("stage2 failure");
     }
     let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
         store
@@ -1807,7 +1874,7 @@ fn stale_probe_generation_cannot_clear_newer_failure_state() {
                 "default",
                 Some("key-a"),
                 Some("model-a"),
-                3_600_109,
+                5_400_109,
             )
             .expect("trial acquisition")
     else {
@@ -1822,13 +1889,18 @@ fn stale_probe_generation_cannot_clear_newer_failure_state() {
             "probe",
         )
         .expect("reset prior episode"));
-    for now_ms in 200..210 {
+    for now_ms in 5_400_200..5_400_205 {
         store
             .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
-            .expect("newer failure");
+            .expect("newer stage1 failure");
+    }
+    for now_ms in 7_200_205..7_200_210 {
+        store
+            .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
+            .expect("newer stage2 failure");
     }
     assert!(!store
-        .complete_provider_business_recovery_success_with_permit(&permit, 3_600_209)
+        .complete_provider_business_recovery_success_with_permit(&permit, 10_800_209)
         .expect("stale trial completion is ignored without clearing newer state"));
     store
         .cancel_provider_cooldown_probe(&permit)
@@ -1840,7 +1912,7 @@ fn stale_probe_generation_cannot_clear_newer_failure_state() {
                 "default",
                 Some("key-a"),
                 Some("model-a"),
-                3_600_209,
+                10_800_209,
             )
             .expect("stale cancellation releases single-flight permit"),
         routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(_)
@@ -1851,10 +1923,15 @@ fn stale_probe_generation_cannot_clear_newer_failure_state() {
 fn stale_failed_probe_cannot_mutate_newer_failure_state() {
     let store = V3ProviderKeyHealthStore::default();
     let action = V3ProviderFailureAction::recoverable("transport");
-    for now_ms in 100..110 {
+    for now_ms in 100..105 {
         store
             .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
             .expect("failure");
+    }
+    for now_ms in 1_800_105..1_800_110 {
+        store
+            .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
+            .expect("stage2 failure");
     }
     let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
         store
@@ -1863,7 +1940,7 @@ fn stale_failed_probe_cannot_mutate_newer_failure_state() {
                 "default",
                 Some("key-a"),
                 Some("model-a"),
-                3_600_109,
+                5_400_109,
             )
             .expect("trial acquisition")
     else {
@@ -1879,20 +1956,27 @@ fn stale_failed_probe_cannot_mutate_newer_failure_state() {
         )
         .expect("reset prior episode"));
     let mut newer = None;
-    for now_ms in 200..210 {
+    for now_ms in 5_400_200..5_400_205 {
         newer = Some(
             store
                 .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
-                .expect("newer failure"),
+                .expect("newer stage1 failure"),
+        );
+    }
+    for now_ms in 7_200_205..7_200_210 {
+        newer = Some(
+            store
+                .record_provider_failure_action("provider-a", "key-a", "model-a", &action, now_ms)
+                .expect("newer stage2 failure"),
         );
     }
     let newer = newer.expect("newer projection");
 
     store
-        .complete_provider_cooldown_probe_failure_with_permit(&permit, 3_600_209)
+        .complete_provider_cooldown_probe_failure_with_permit(&permit, 10_800_209)
         .expect("stale failed-probe completion is ignored without mutating newer state");
     let after = store
-        .scheduling_projection("provider-a", "key-a", "model-a", 1, 1, 3_600_209)
+        .scheduling_projection("provider-a", "key-a", "model-a", 1, 1, 10_800_209)
         .expect("projection after stale failed probe");
     assert_eq!(after.score_milli, newer.score_milli);
     assert_eq!(after.score_generation, newer.score_generation);
@@ -1903,7 +1987,7 @@ fn stale_failed_probe_cannot_mutate_newer_failure_state() {
                 "default",
                 Some("key-a"),
                 Some("model-a"),
-                3_600_209,
+                10_800_209,
             )
             .expect("stale completion releases single-flight permit"),
         routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(_)
@@ -1978,12 +2062,35 @@ fn confirmed_auth_and_403_failures_commit_an_hour_after_five_consecutive() {
             } else {
                 assert_eq!(
                     observed.cooldown_until_ms,
-                    Some(now + 3_600_000),
-                    "{status}"
+                    Some(now + 1_800_000),
+                    "{status} Stage 1"
                 );
                 assert!(!observed.available);
-                complete_http_trial(&store, "default", "k", now + 3_600_000);
-                assert!(store.cooldown_entries(now + 3_600_001).is_empty());
+                assert!(
+                    store
+                        .availability("p", Some("k"), Some("m"), now + 1_800_000)
+                        .available
+                );
+                for stage2_offset in 1..=5_u64 {
+                    let s2 = store
+                        .record_provider_failure_action(
+                            "p",
+                            "k",
+                            "m",
+                            &failure,
+                            now + 1_800_000 + stage2_offset,
+                        )
+                        .unwrap();
+                    if stage2_offset == 5 {
+                        assert_eq!(
+                            s2.cooldown_until_ms,
+                            Some(now + 5_400_005),
+                            "{status} Stage 2"
+                        );
+                        complete_http_trial(&store, "default", "k", now + 5_400_005);
+                        assert!(store.cooldown_entries(now + 5_400_006).is_empty());
+                    }
+                }
             }
         }
     }
@@ -2049,8 +2156,8 @@ fn tenth_mixed_failure_only_commits_the_hour_for_non_429() {
         assert!(projection.available, "status={status}");
     }
 
-    record_mixed_failures(&store, "provider-a", "default", "key-a", "model-a", 200, 7);
-    let tenth = store
+    record_mixed_failures(&store, "provider-a", "default", "key-a", "model-a", 200, 2);
+    let fifth = store
         .record_provider_failure_action(
             "provider-a",
             "key-a",
@@ -2059,8 +2166,8 @@ fn tenth_mixed_failure_only_commits_the_hour_for_non_429() {
             207,
         )
         .unwrap();
-    assert_eq!(tenth.failure_streak, 9);
-    assert!(tenth.available);
+    assert_eq!(fifth.failure_streak, 4);
+    assert!(fifth.available);
     let committed = store
         .record_provider_failure_action(
             "provider-a",
@@ -2070,7 +2177,7 @@ fn tenth_mixed_failure_only_commits_the_hour_for_non_429() {
             207,
         )
         .unwrap();
-    assert_eq!(committed.failure_streak, 10);
+    assert_eq!(committed.failure_streak, 5);
     assert!(committed.cooldown);
     assert!(!committed.available);
 }
@@ -2196,20 +2303,25 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
         "health.advisory_probe must reach the runtime failure policy"
     );
     let action = V3ProviderFailureAction::recoverable("provider_failure");
-    for now_ms in 100..109 {
+    for now_ms in 100..105 {
+        store
+            .record_provider_failure_action("p", "k", "m", &action, now_ms)
+            .expect("stage1 business failure");
+    }
+    for now_ms in 1_800_105..1_800_109 {
         store
             .record_provider_failure_action("p", "k", "m", &action, now_ms)
             .expect("business failure");
     }
     let failed = store
-        .record_provider_failure_action("p", "k", "m", &action, 109)
-        .expect("tenth business failure");
+        .record_provider_failure_action("p", "k", "m", &action, 1_800_109)
+        .expect("stage2 business failure");
     assert!(failed.cooldown);
     assert!(
         !failed.available,
         "advisory cannot bypass the shared minimum"
     );
-    assert_eq!(failed.cooldown_until_ms, Some(3_600_109));
+    assert_eq!(failed.cooldown_until_ms, Some(5_400_109));
 
     let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(
         failed_trial,
@@ -2219,14 +2331,14 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
             "default",
             Some("k"),
             Some("m"),
-            3_600_109,
+            5_400_109,
         )
         .expect("first advisory trial")
     else {
         panic!("expected business recovery trial at minimum expiry");
     };
     store
-        .complete_provider_cooldown_probe_failure_with_permit(&failed_trial, 3_600_109)
+        .complete_provider_cooldown_probe_failure_with_permit(&failed_trial, 5_400_109)
         .expect("advisory trial failure");
     assert_eq!(
         store
@@ -2237,11 +2349,11 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
                 Some("m")
             )
             .unwrap(),
-        Some(3_605_109)
+        Some(5_405_109)
     );
     assert!(
         store
-            .provider_cooldown_probe_keys_due(3_605_109)
+            .provider_cooldown_probe_keys_due(5_405_109)
             .expect("advisory probe due")
             .iter()
             .any(|(provider, alias, model)| provider == "p"
@@ -2250,10 +2362,10 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
         "a failed advisory trial keeps the base cadence"
     );
 
-    complete_http_trial(&store, "default", "k", 3_605_109);
+    complete_http_trial(&store, "default", "k", 5_405_109);
     assert!(
         store
-            .scheduling_projection("p", "k", "m", 1, 1, 3_605_109)
+            .scheduling_projection("p", "k", "m", 1, 1, 5_405_109)
             .unwrap()
             .available,
         "only the business trial restores the exact identity"
@@ -2306,14 +2418,14 @@ fn a_later_non_rate_limit_failure_does_not_relabel_a_subthreshold_streak() {
 #[test]
 fn committed_shared_episode_agrees_in_every_projection() {
     let store = V3ProviderKeyHealthStore::default();
-    let held = record_mixed_failures(&store, "p", "default", "a", "m", 1_000, 10);
+    let held = record_mixed_failures_stage2(&store, "p", "default", "a", "m", 1_000);
     assert_eq!(
         held.cooldown_until_ms,
-        Some(3_601_009),
-        "the reported deadline must be the tenth failure plus one hour"
+        Some(5_401_009),
+        "the reported deadline must be the stage2 fifth failure plus one hour"
     );
     let scope = V3ProviderFailureSessionScope::new("s", "g", "session").unwrap();
-    for time in [3_601_010, 9_000_000] {
+    for time in [5_401_010, 9_000_000] {
         assert!(
             store
                 .scheduling_projection("p", "a", "m", 1, 1, time)
@@ -2367,24 +2479,24 @@ fn committed_shared_episode_agrees_in_every_projection() {
 #[test]
 fn a_429_during_an_outstanding_cooldown_preserves_the_committed_restriction() {
     let store = V3ProviderKeyHealthStore::default();
-    let committed = record_mixed_failures(&store, "p", "default", "a", "m", 1_000, 10);
+    let committed = record_mixed_failures_stage2(&store, "p", "default", "a", "m", 1_000);
     assert!(committed.cooldown);
-    assert_eq!(committed.cooldown_until_ms, Some(3_601_009));
+    assert_eq!(committed.cooldown_until_ms, Some(5_401_009));
 
     let rate_limit = real_http_429_action();
     store
-        .record_provider_failure_action("p", "a", "m", &rate_limit, 2_000)
+        .record_provider_failure_action("p", "a", "m", &rate_limit, 1_802_000)
         .expect("429 during the committed cooldown");
 
     // A later 429 cannot remove the existing committed lock.
     assert!(
         !store
-            .scheduling_projection("p", "a", "m", 1, 1, 2_000 + 59_999)
+            .scheduling_projection("p", "a", "m", 1, 1, 1_802_000 + 59_999)
             .expect("projection inside the rate-limit window")
             .available,
         "the committed restriction still owns availability"
     );
-    let after_window = 3_601_010;
+    let after_window = 5_401_010;
     assert!(
         store
             .scheduling_projection("p", "a", "m", 1, 1, after_window)
@@ -2454,7 +2566,7 @@ fn policy_matched_streaks_and_generic_http_403_or_500_streaks_do_not_clobber_or_
         .unwrap();
     assert!(fifth_403.cooldown);
     assert_eq!(fifth_403.failure_streak, 5);
-    assert_eq!(fifth_403.cooldown_until_ms, Some(3_601_030));
+    assert_eq!(fifth_403.cooldown_until_ms, Some(1_801_030));
 
     // Conversely, policy streaks must never inflate generic failure_streak on an identity.
     let store2 = V3ProviderKeyHealthStore::default();

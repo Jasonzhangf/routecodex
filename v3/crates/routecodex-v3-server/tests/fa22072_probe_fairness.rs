@@ -72,10 +72,17 @@ async fn fifth_due_identity_recovers_while_four_sibling_transports_remain_held()
             request(port, index, "genuine failure").await;
         }
     }
+    let stage2_now = now + 1_800_000;
+    clock.0.store(stage2_now, Ordering::SeqCst);
+    for index in 0..5 {
+        for _ in 0..5 {
+            request(port, index, "genuine failure").await;
+        }
+    }
     let before = pool(&base).await;
     assert_eq!(before["entries"].as_array().unwrap().len(), 5);
     // Advancing the health clock alone must not emit synthetic provider traffic.
-    clock.0.store(now + 3_600_000, Ordering::SeqCst);
+    clock.0.store(stage2_now + 3_600_000, Ordering::SeqCst);
     peer.ready.store(true, Ordering::SeqCst);
     let captures_before = peer.captures.lock().await.len();
     tokio::time::sleep(Duration::from_millis(100)).await;

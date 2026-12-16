@@ -589,8 +589,15 @@ fn selection_invalidation(
             (None, _) if !transport_is_offline => {
                 return Some(V3SelectionInvalidation::Unavailable);
             }
-            // Target uses the declared first account for a stateless preview.
-            (None, None) => &selected.candidate.auth_alias == initial_alias,
+            // Target uses the declared active window for a stateless preview.
+            (None, None) => expanded
+                .account_rotation_initial_windows
+                .get(&selected.candidate.provider_id)
+                .filter(|window| window.len() > 1)
+                .map_or_else(
+                    || &selected.candidate.auth_alias == initial_alias,
+                    |window| window.iter().any(|m| m == &selected.candidate.auth_alias),
+                ),
             _ => false,
         };
         if !current {
@@ -1603,6 +1610,7 @@ pub(crate) struct V3SharedProviderFailureHealthInput<'a> {
     pub(crate) cancel_recovery_trial: bool,
     pub(crate) decision: &'a V3Error05ExecutionDecision,
     pub(crate) reason: Option<&'a str>,
+    pub(crate) error_signature: Option<&'a str>,
     pub(crate) failure_now_ms: u64,
 }
 
@@ -1891,8 +1899,9 @@ fn settle_v3_provider_failure_health_precheck_with_rules(
         .recovery_control
         .filter(|_| !input.cancel_recovery_trial)
     {
-        Some(control) if !matches!(input.source_kind, V3ErrorSourceKind::ClientDisconnect) => {
-            input.provider_health.settle_business_recovery_failure(
+        Some(control) if !matches!(input.source_kind, V3ErrorSourceKind::ClientDisconnect) => input
+            .provider_health
+            .settle_business_recovery_failure_with_signature(
                 control,
                 &input.selected.candidate.provider_id,
                 &input.selected.candidate.interface_id,
@@ -1900,8 +1909,8 @@ fn settle_v3_provider_failure_health_precheck_with_rules(
                 &input.selected.candidate.model_id,
                 input.failure_now_ms,
                 initial.authorized,
-            )?
-        }
+                input.error_signature,
+            )?,
         _ => false,
     };
     let outcome = if trial_failed {
@@ -2272,6 +2281,21 @@ pub(crate) fn settle_v3_provider_failure_outer(
             )
         })
     });
+    let mut health_classified =
+        std::borrow::Cow::Borrowed(&decision.exhaustion.local_action.classified);
+    if let Some(code_override) = input
+        .health_error_code_override
+        .filter(|code| *code != health_classified.source.code)
+    {
+        let mut overridden = health_classified.into_owned();
+        overridden.source.code = code_override.to_owned();
+        health_classified = std::borrow::Cow::Owned(overridden);
+    }
+    let failure_action = routecodex_v3_error::build_v3_provider_failure_action_from_v3_error_02(
+        health_classified.as_ref(),
+    );
+    let correlation_signature =
+        routecodex_v3_provider_responses::provider_correlation_signature(&failure_action);
     let precheck =
         settle_v3_provider_failure_health_precheck(&V3SharedProviderFailureHealthInput {
             provider_health: input.provider_health,
@@ -2289,6 +2313,7 @@ pub(crate) fn settle_v3_provider_failure_outer(
             cancel_recovery_trial: session_turn_limit_rejected || input.frame_failure,
             decision: &decision,
             reason,
+            error_signature: Some(&correlation_signature),
             failure_now_ms: input.failure_now_ms,
         })
         .map_err(|message| V3OuterFailureSettlementError::RecoveryOrHealth {
@@ -2299,38 +2324,37 @@ pub(crate) fn settle_v3_provider_failure_outer(
     let c = &input.selected.candidate;
     let health_record = match precheck.record {
         Some(record) => record,
-        None => {
-            let mut health_classified =
-                std::borrow::Cow::Borrowed(&decision.exhaustion.local_action.classified);
-            if let Some(code_override) = input
-                .health_error_code_override
-                .filter(|code| *code != health_classified.source.code)
-            {
-                let mut overridden = health_classified.into_owned();
-                overridden.source.code = code_override.to_owned();
-                health_classified = std::borrow::Cow::Owned(overridden);
-            }
-            input
-                .provider_health
-                .record_provider_failure_record_from_classified_with_policy_for_interface(
-                    input.manifest,
-                    effective_matched_policy,
-                    input.failure_session_scope,
-                    &c.provider_id,
-                    &c.interface_id,
-                    Some(&c.provider_type),
-                    Some(&c.auth_alias),
-                    Some(&c.model_id),
-                    health_classified.as_ref(),
-                    input.status,
-                    input.failure_now_ms,
-                )
-                .map_err(|message| V3OuterFailureSettlementError::RecoveryOrHealth {
-                    stage: "V3ProviderHealthStateMutated",
-                    message,
-                })?
-        }
+        None => input
+            .provider_health
+            .record_provider_failure_record_from_classified_with_policy_for_interface(
+                input.manifest,
+                effective_matched_policy,
+                input.failure_session_scope,
+                &c.provider_id,
+                &c.interface_id,
+                Some(&c.provider_type),
+                Some(&c.auth_alias),
+                Some(&c.model_id),
+                health_classified.as_ref(),
+                input.status,
+                input.failure_now_ms,
+            )
+            .map_err(|message| V3OuterFailureSettlementError::RecoveryOrHealth {
+                stage: "V3ProviderHealthStateMutated",
+                message,
+            })?,
     };
+    if health_record.state == "cooldown"
+        && input
+            .selected
+            .account_rotation
+            .as_ref()
+            .is_some_and(|rot| rot.active_size() > 1)
+    {
+        if let Some(keys) = input.active_keys {
+            keys.evict_provider_account_to_tail(&c.provider_id, &c.auth_alias);
+        }
+    }
     let action_label = if reselect {
         "switch_provider"
     } else {

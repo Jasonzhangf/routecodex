@@ -159,7 +159,7 @@ async fn runtime_policy_blocks_account_errors_immediately_and_recoverable_after_
             );
             assert_eq!(
                 record.cooldown_until_ms,
-                (index + 1 == threshold).then_some(3_600_100 + index)
+                (index + 1 == threshold).then_some(1_800_100 + index)
             );
         }
         assert!(
@@ -196,7 +196,7 @@ async fn runtime_policy_blocks_account_errors_immediately_and_recoverable_after_
             message: Some("ordinary failure".to_string()),
         },
     );
-    for index in 0..10 {
+    for index in 0..5 {
         let record = other_health
             .record_provider_failure_record_from_source_with_policy_for_interface(
                 Some(&manifest),
@@ -212,7 +212,7 @@ async fn runtime_policy_blocks_account_errors_immediately_and_recoverable_after_
             )
             .expect("ordinary provider policy failure must remain distinct from a Source01 fault");
         assert_eq!(record.failure_count, index + 1);
-        assert_eq!(record.cooldown_until_ms, (index == 9).then_some(3_600_209));
+        assert_eq!(record.cooldown_until_ms, (index == 4).then_some(1_800_204));
     }
     assert!(
         !other_health
@@ -220,7 +220,7 @@ async fn runtime_policy_blocks_account_errors_immediately_and_recoverable_after_
             .scheduling_projection("primary", "key1", "gpt-test", 100, 1, 300)
             .expect("health projection")
             .available,
-        "ten committed observations must start the one-hour cooldown"
+        "five committed observations must start the stage 1 30-minute cooldown"
     );
 }
 
@@ -274,7 +274,7 @@ async fn account_http_401_policy_blocks_auth_key_on_first_failure_in_runtime_bri
         .expect("the bridge must accept the fifth HTTP 401 source");
     assert_eq!(fifth.state, "cooldown");
     assert_eq!(fifth.failure_count, 5);
-    assert_eq!(fifth.cooldown_until_ms, Some(3_600_100));
+    assert_eq!(fifth.cooldown_until_ms, Some(1_800_100));
     assert!(
         !health
             .store()
@@ -282,14 +282,6 @@ async fn account_http_401_policy_blocks_auth_key_on_first_failure_in_runtime_bri
             .expect("observed 401 scheduling projection")
             .available,
         "the policy bridge must expose the confirmed 401 block after observation"
-    );
-    assert_eq!(
-        health
-            .store()
-            .provider_cooldown_probe_next_deadline_ms("primary", Some("key1"), Some("gpt-test"),)
-            .expect("401 probe deadline"),
-        Some(5_100),
-        "the first probe remains scheduled five seconds after observation"
     );
     assert!(
         observed_cooldown_until_ms(
@@ -301,23 +293,7 @@ async fn account_http_401_policy_blocks_auth_key_on_first_failure_in_runtime_bri
             10_100,
         )
         .is_some(),
-        "the policy bridge must retain a committed cooldown for the exact identity"
-    );
-    assert!(health
-        .store()
-        .provider_cooldown_probe_keys_due(5_099)
-        .expect("probe not due before initial five seconds")
-        .is_empty());
-    assert_eq!(
-        health
-            .store()
-            .provider_cooldown_probe_keys_due(5_100)
-            .expect("probe interval query"),
-        vec![(
-            "primary".to_string(),
-            Some("key1".to_string()),
-            Some("gpt-test".to_string()),
-        )]
+        "the policy bridge must retain a committed stage 1 cooldown for the exact identity"
     );
     assert!(
         !health
@@ -343,12 +319,56 @@ async fn account_http_401_policy_blocks_auth_key_on_first_failure_in_runtime_bri
         "401 must leave another model available in the session"
     );
     assert!(
+        health
+            .store()
+            .scheduling_projection("primary", "key1", "gpt-test", 1, 1, 1_800_100)
+            .expect("stage 1 expiry scheduling projection")
+            .available,
+        "401 stage 1 timer cooldown must auto-recover on expiry"
+    );
+    for _ in 0..5 {
+        health
+            .record_provider_failure_record_from_source(
+                &session,
+                "primary",
+                Some("key1"),
+                Some("gpt-test"),
+                &account_http_source(401),
+                1_800_101,
+            )
+            .expect("stage 2 401 failure");
+    }
+    assert_eq!(
+        health
+            .store()
+            .provider_cooldown_probe_next_deadline_ms("primary", Some("key1"), Some("gpt-test"),)
+            .expect("401 stage 2 probe deadline"),
+        Some(1_805_101),
+        "stage 2 probe remains scheduled five seconds after observation"
+    );
+    assert!(health
+        .store()
+        .provider_cooldown_probe_keys_due(1_805_100)
+        .expect("probe not due before initial five seconds")
+        .is_empty());
+    assert_eq!(
+        health
+            .store()
+            .provider_cooldown_probe_keys_due(1_805_101)
+            .expect("probe interval query"),
+        vec![(
+            "primary".to_string(),
+            Some("key1".to_string()),
+            Some("gpt-test".to_string()),
+        )]
+    );
+    assert!(
         !health
             .store()
-            .scheduling_projection("primary", "key1", "gpt-test", 1, 1, 5_100)
+            .scheduling_projection("primary", "key1", "gpt-test", 1, 1, 1_805_101)
             .expect("before-first-auth-probe scheduling projection")
             .available,
-        "401 auth key must remain blocked while its recovery owner is pending"
+        "401 auth key stage 2 must remain blocked while its recovery owner is pending"
     );
 
     let availability = health.store().availability_for_session(
@@ -356,11 +376,11 @@ async fn account_http_401_policy_blocks_auth_key_on_first_failure_in_runtime_bri
         "primary",
         Some("key1"),
         Some("gpt-test"),
-        102,
+        1_800_102,
     );
     assert!(
         !availability.available,
-        "401 auth key must be blocked after one failure: {availability:?}"
+        "401 auth key stage 2 must be blocked: {availability:?}"
     );
     assert!(availability
         .blocked_scopes
@@ -369,7 +389,7 @@ async fn account_http_401_policy_blocks_auth_key_on_first_failure_in_runtime_bri
     assert_eq!(
         health
             .store()
-            .provider_cooldown_probe_keys_due(5_100)
+            .provider_cooldown_probe_keys_due(1_805_101)
             .expect("provider cooldown probe query"),
         vec![(
             "primary".to_string(),
@@ -428,7 +448,7 @@ async fn account_http_403_policy_blocks_auth_key_on_tenth_failure_in_runtime_bri
         .expect("the bridge must accept the captured HTTP 403 source");
     assert_eq!(record.state, "cooldown");
     assert_eq!(record.failure_count, 5);
-    assert_eq!(record.cooldown_until_ms, Some(3_600_100));
+    assert_eq!(record.cooldown_until_ms, Some(1_800_100));
     assert_eq!(
         observed_cooldown_until_ms(
             &health,
@@ -438,8 +458,8 @@ async fn account_http_403_policy_blocks_auth_key_on_tenth_failure_in_runtime_bri
             Some("gpt-test"),
             10_100,
         ),
-        Some(3_600_100),
-        "confirmed 403 must retain the exact one-hour cooldown"
+        Some(1_800_100),
+        "confirmed 403 must retain stage 1 30-minute timer cooldown"
     );
     assert_eq!(
         health
@@ -449,10 +469,22 @@ async fn account_http_403_policy_blocks_auth_key_on_tenth_failure_in_runtime_bri
             .available,
         false
     );
+    for _ in 0..5 {
+        health
+            .record_provider_failure_record_from_source(
+                &session,
+                "primary",
+                Some("key1"),
+                Some("gpt-test"),
+                &account_http_source(403),
+                1_800_101,
+            )
+            .expect("stage 2 403 source");
+    }
     assert_eq!(
         health
             .store()
-            .provider_cooldown_probe_keys_due(5_100)
+            .provider_cooldown_probe_keys_due(1_805_101)
             .expect("403 probe due query"),
         vec![(
             "primary".to_string(),
@@ -531,7 +563,7 @@ async fn matching_success_and_http_403_publish_only_complete_health_transitions(
         failing.join().unwrap()
     });
     match observed.failure_count {
-        10 => assert!(observed.cooldown_until_ms.is_some()),
+        5 => assert!(observed.cooldown_until_ms.is_some()),
         1 => {
             assert_eq!(observed.cooldown_until_ms, None);
             let next = failure(&health, 221);
@@ -618,7 +650,7 @@ action = { kind = "periodic_recovery", reason_code = "provider_response_body_dec
         },
     );
     let _ = policy;
-    for attempt in 0..10 {
+    for attempt in 0..5 {
         let now_ms = 100 + attempt as u64;
         let record = health
             .record_provider_failure_record_from_source_with_policy_for_interface(
@@ -637,7 +669,7 @@ action = { kind = "periodic_recovery", reason_code = "provider_response_body_dec
         assert_eq!(record.failure_count, attempt + 1);
         assert_eq!(
             record.cooldown_until_ms,
-            (attempt == 9).then_some(3_600_109)
+            (attempt == 4).then_some(1_800_104)
         );
     }
     for attempt in 0..2 {

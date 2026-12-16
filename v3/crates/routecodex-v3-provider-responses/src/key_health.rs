@@ -44,6 +44,7 @@ pub struct V3ProviderHealthProbePermit {
     purpose: V3ProviderProbePurpose,
     pub(crate) acquisition_id: V3ProbeAcquisitionId,
     pub(crate) business_cooldown_until_ms: Option<u64>,
+    pub(crate) provider_correlation_trial: bool,
 }
 
 /// Physical probe purpose for one owned acquisition.
@@ -70,6 +71,10 @@ pub enum V3ProviderBusinessRecoveryAcquisition {
 pub(crate) struct V3ProbeAcquisitionId(u64);
 
 impl V3ProbeAcquisitionId {
+    pub(crate) fn raw(self) -> u64 {
+        self.0
+    }
+
     /// Permits never leave this process. Every live store and every reopen
     /// shares one sequence, while the health lock still owns slot publication.
     pub(crate) fn allocate() -> Result<Self, V3ProviderHealthError> {
@@ -111,7 +116,17 @@ impl V3ProviderHealthProbePermit {
             purpose,
             acquisition_id,
             business_cooldown_until_ms: None,
+            provider_correlation_trial: false,
         }
+    }
+
+    pub(crate) fn with_provider_correlation_trial(mut self) -> Self {
+        self.provider_correlation_trial = true;
+        self
+    }
+
+    pub fn is_provider_correlation_trial(&self) -> bool {
+        self.provider_correlation_trial
     }
 
     pub fn provider_id(&self) -> &str {

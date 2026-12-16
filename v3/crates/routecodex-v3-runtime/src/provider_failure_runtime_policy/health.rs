@@ -115,7 +115,8 @@ impl V3ProviderFailureRuntimeHealth {
         )
     }
 
-    pub(crate) fn settle_business_recovery_failure(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn settle_business_recovery_failure_with_signature(
         &self,
         request_control: &crate::execution_control::V3RequestExecutionControl,
         provider_id: &str,
@@ -124,15 +125,17 @@ impl V3ProviderFailureRuntimeHealth {
         model_id: &str,
         now_ms: u64,
         has_alternative: bool,
+        error_signature: Option<&str>,
     ) -> Result<bool, String> {
         request_control
-            .settle_business_recovery_failure(
+            .settle_business_recovery_failure_with_signature(
                 provider_id,
                 interface_id,
                 auth_alias,
                 model_id,
                 self.observation_now_ms(now_ms),
                 has_alternative,
+                error_signature,
             )
             .map_err(|error| error.to_string())
     }

@@ -1,7 +1,7 @@
 use super::{V3ProviderHealthListenerScope, V3ProviderHealthState, V3ProviderHealthStore};
 use crate::global_cooldown::{
     V3ProviderCooldownCoordinator, V3ProviderCooldownFailureClass, V3ProviderCooldownKey,
-    V3ProviderRateLimitEpisode,
+    V3ProviderCorrelationKey, V3ProviderCorrelationState, V3ProviderRateLimitEpisode,
 };
 use routecodex_v3_config::V3Config05ManifestPublished;
 use std::fs;
@@ -20,12 +20,15 @@ const V3_PROVIDER_HEALTH_PERSISTENCE_QUEUE_CAPACITY: usize = 32;
 type V3ProviderCooldownPersistenceEntries = Vec<(V3ProviderCooldownKey, u64, u64)>;
 type V3ProviderRateLimitPersistenceEntries =
     Vec<(V3ProviderCooldownKey, V3ProviderRateLimitEpisode)>;
+type V3ProviderCorrelationPersistenceEntries =
+    Vec<(V3ProviderCorrelationKey, V3ProviderCorrelationState)>;
 
 #[derive(Debug)]
 enum V3ProviderHealthPersistenceCommand {
     Replace(
         V3ProviderCooldownPersistenceEntries,
         V3ProviderRateLimitPersistenceEntries,
+        V3ProviderCorrelationPersistenceEntries,
     ),
     Flush(mpsc::Sender<Result<(), String>>),
     #[cfg(any(test, feature = "test-health-observer"))]
@@ -94,6 +97,7 @@ struct V3ProviderHealthPersistenceTicket {
     writer: V3ProviderHealthPersistenceWriter,
     entries: V3ProviderCooldownPersistenceEntries,
     episodes: V3ProviderRateLimitPersistenceEntries,
+    correlations: V3ProviderCorrelationPersistenceEntries,
 }
 
 impl V3ProviderHealthPersistenceTicket {
@@ -102,11 +106,13 @@ impl V3ProviderHealthPersistenceTicket {
             writer: state.persistence.clone()?,
             entries: provider_cooldown_persistence_entries(state),
             episodes: provider_rate_limit_persistence_entries(state),
+            correlations: provider_correlation_persistence_entries(state),
         })
     }
 
     fn enqueue(self) {
-        self.writer.enqueue(self.entries, self.episodes);
+        self.writer
+            .enqueue(self.entries, self.episodes, self.correlations);
     }
 }
 
@@ -128,11 +134,16 @@ impl V3ProviderHealthPersistenceWriter {
         let work: Box<dyn FnOnce() + Send + 'static> = Box::new(move || {
             let mut persisted_entries = coordinator.persisted_entries();
             let mut persisted_episodes = coordinator.persisted_rate_limit_episodes();
+            let mut persisted_correlations = coordinator.persisted_provider_correlations();
             #[cfg(any(test, feature = "test-health-observer"))]
             let mut receipt_hold = None;
             while let Ok(command) = receiver.recv() {
                 match command {
-                    V3ProviderHealthPersistenceCommand::Replace(entries, episodes) => {
+                    V3ProviderHealthPersistenceCommand::Replace(
+                        entries,
+                        episodes,
+                        correlations,
+                    ) => {
                         let mut merged_entries = persisted_entries
                             .iter()
                             .filter(|(key, _, _)| {
@@ -147,16 +158,21 @@ impl V3ProviderHealthPersistenceWriter {
                             .cloned()
                             .collect::<Vec<_>>();
                         merged_entries.extend(entries);
-                        if merged_entries == persisted_entries && episodes == persisted_episodes {
+                        if merged_entries == persisted_entries
+                            && episodes == persisted_episodes
+                            && correlations == persisted_correlations
+                        {
                             continue;
                         }
-                        match coordinator.replace_entries_and_rate_limit_episodes(
+                        match coordinator.replace_entries_episodes_and_correlations(
                             merged_entries.clone(),
                             episodes.clone(),
+                            correlations.clone(),
                         ) {
                             Ok(()) => {
                                 persisted_entries = merged_entries;
                                 persisted_episodes = episodes;
+                                persisted_correlations = correlations;
                                 if let Ok(mut alarm) = writer_alarm.write() {
                                     *alarm = None;
                                 }
@@ -233,11 +249,14 @@ impl V3ProviderHealthPersistenceWriter {
         &self,
         entries: V3ProviderCooldownPersistenceEntries,
         episodes: V3ProviderRateLimitPersistenceEntries,
+        correlations: V3ProviderCorrelationPersistenceEntries,
     ) {
         if let Err(error) = self
             .sender
             .try_send(V3ProviderHealthPersistenceCommand::Replace(
-                entries, episodes,
+                entries,
+                episodes,
+                correlations,
             ))
         {
             set_persistence_alarm(
@@ -251,10 +270,13 @@ impl V3ProviderHealthPersistenceWriter {
         &self,
         entries: V3ProviderCooldownPersistenceEntries,
         episodes: V3ProviderRateLimitPersistenceEntries,
+        correlations: V3ProviderCorrelationPersistenceEntries,
     ) -> Result<(), String> {
         self.sender
             .send(V3ProviderHealthPersistenceCommand::Replace(
-                entries, episodes,
+                entries,
+                episodes,
+                correlations,
             ))
             .map_err(|error| format!("provider health persistence writer unavailable: {error}"))?;
         let (receipt_sender, receipt_receiver) = mpsc::channel();
@@ -306,6 +328,7 @@ pub(super) fn start_provider_health_persistence(
     V3ProviderHealthPersistenceWriter,
     V3ProviderCooldownPersistenceEntries,
     V3ProviderRateLimitPersistenceEntries,
+    V3ProviderCorrelationPersistenceEntries,
 )> {
     let path = persistence_path?;
     prune_stale_provider_cooldown_scope_files(&path, prune_scope_suffix.as_deref());
@@ -328,25 +351,34 @@ pub(super) fn start_provider_health_persistence(
                 )),
                 Vec::new(),
                 Vec::new(),
+                Vec::new(),
             ));
         }
     };
     if let Err(error) = coordinator.reset_probe_schedule_for_startup() {
         let entries = coordinator.persisted_entries();
         let episodes = coordinator.persisted_rate_limit_episodes();
+        let correlations = coordinator.persisted_provider_correlations();
         return Some((
             disabled_persistence_writer(format!(
                 "provider cooldown startup probe reset failed: {error}"
             )),
             entries,
             episodes,
+            correlations,
         ));
     }
     let entries = coordinator.persisted_entries();
     let episodes = coordinator.persisted_rate_limit_episodes();
+    let correlations = coordinator.persisted_provider_correlations();
     match V3ProviderHealthPersistenceWriter::start(coordinator) {
-        Ok(writer) => Some((writer, entries, episodes)),
-        Err(error) => Some((disabled_persistence_writer(error), entries, episodes)),
+        Ok(writer) => Some((writer, entries, episodes, correlations)),
+        Err(error) => Some((
+            disabled_persistence_writer(error),
+            entries,
+            episodes,
+            correlations,
+        )),
     }
 }
 
@@ -635,6 +667,21 @@ fn provider_rate_limit_persistence_entries(
         .collect()
 }
 
+fn provider_correlation_persistence_entries(
+    state: &V3ProviderHealthState,
+) -> V3ProviderCorrelationPersistenceEntries {
+    state
+        .provider_correlations
+        .iter()
+        .map(|(key, value)| {
+            let mut persisted = value.clone();
+            persisted.active_trial_auth_alias = None;
+            persisted.active_trial_acquisition_id = None;
+            (key.clone(), persisted)
+        })
+        .collect()
+}
+
 pub(super) fn persist_cooldown_state(state: RwLockWriteGuard<'_, V3ProviderHealthState>) {
     // Submission is nonblocking. Keep it under the state lock so concurrent
     // observations cannot enqueue a stale snapshot after a newer one.
@@ -653,7 +700,7 @@ impl V3ProviderHealthStore {
     }
 
     pub fn flush_persistence(&self) -> Result<(), String> {
-        let (writer, entries, episodes) = {
+        let (writer, entries, episodes, correlations) = {
             let state = self
                 .state
                 .read()
@@ -662,10 +709,11 @@ impl V3ProviderHealthStore {
                 state.persistence.clone(),
                 provider_cooldown_persistence_entries(&state),
                 provider_rate_limit_persistence_entries(&state),
+                provider_correlation_persistence_entries(&state),
             )
         };
         match writer {
-            Some(writer) => writer.flush_snapshot(entries, episodes),
+            Some(writer) => writer.flush_snapshot(entries, episodes, correlations),
             None => Ok(()),
         }
     }
@@ -685,6 +733,7 @@ impl V3ProviderHealthStore {
                 .try_send(V3ProviderHealthPersistenceCommand::Replace(
                     provider_cooldown_persistence_entries(&state),
                     provider_rate_limit_persistence_entries(&state),
+                    provider_correlation_persistence_entries(&state),
                 ))
                 .map_err(|error| {
                     format!("provider health persistence queue unavailable: {error}")
@@ -926,7 +975,7 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", key = "k", p
             )
             .expect("clear first cooldown before newer episode"));
         let newer = routecodex_v3_error::V3ProviderFailureAction::recoverable("newer failure");
-        for _ in 0..10 {
+        for _ in 0..5 {
             store
                 .record_provider_failure_action("provider-a", "key-a", "model-a", &newer, 200)
                 .expect("newer health mutation");
@@ -946,8 +995,8 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", key = "k", p
             entries[0].0.failure_class,
             V3ProviderCooldownFailureClass::Semantic
         );
-        assert_eq!(entries[0].1, 3_600_200);
-        assert_eq!(entries[0].2, 5_200);
+        assert_eq!(entries[0].1, 1_800_200);
+        assert_eq!(entries[0].2, 1_800_200);
         assert_eq!(store.persistence_alarm(), None);
     }
 
@@ -1054,7 +1103,7 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", key = "k", p
         std::fs::write(&path, contents).expect("write unsupported cooldown state");
         let _manifest = manifest("s", "127.0.0.1", 1);
 
-        let (writer, entries, _) = start_provider_health_persistence(Some(path.clone()), None)
+        let (writer, entries, _, _) = start_provider_health_persistence(Some(path.clone()), None)
             .expect("an unreadable cooldown state must not stop provider health persistence");
 
         assert!(
@@ -1074,8 +1123,10 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", key = "k", p
         );
         assert_eq!(std::fs::read(&path).expect("read original state"), contents);
 
-        writer.enqueue(Vec::new(), Vec::new());
-        assert!(writer.flush_snapshot(Vec::new(), Vec::new()).is_err());
+        writer.enqueue(Vec::new(), Vec::new(), Vec::new());
+        assert!(writer
+            .flush_snapshot(Vec::new(), Vec::new(), Vec::new())
+            .is_err());
         assert_eq!(std::fs::read(path).expect("read original state"), contents);
         assert_eq!(
             writer
@@ -1093,7 +1144,7 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", key = "k", p
         std::fs::write(&path, contents).expect("write corrupt cooldown state");
         let _manifest = manifest("s", "127.0.0.1", 1);
 
-        let (writer, entries, _) = start_provider_health_persistence(Some(path.clone()), None)
+        let (writer, entries, _, _) = start_provider_health_persistence(Some(path.clone()), None)
             .expect("a corrupt cooldown state must not stop provider health persistence");
 
         assert!(entries.is_empty());
@@ -1124,7 +1175,7 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", key = "k", p
         TEST_SPAWN_FAILURE
             .with(|failure| failure.set(Some("injected writer start failure".to_string())));
 
-        let (writer, entries, _) = start_provider_health_persistence(Some(path), None)
+        let (writer, entries, _, _) = start_provider_health_persistence(Some(path), None)
             .expect("spawn failure must keep provider health persistence available");
 
         assert_eq!(
@@ -1136,8 +1187,10 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", key = "k", p
             .alarm()
             .expect("disabled writer must retain the startup failure")
             .contains("provider health persistence writer start failed"));
-        writer.enqueue(Vec::new(), Vec::new());
-        assert!(writer.flush_snapshot(Vec::new(), Vec::new()).is_err());
+        writer.enqueue(Vec::new(), Vec::new(), Vec::new());
+        assert!(writer
+            .flush_snapshot(Vec::new(), Vec::new(), Vec::new())
+            .is_err());
         assert!(TEST_SPAWN_FAILURE.with(std::cell::Cell::take).is_none());
     }
 

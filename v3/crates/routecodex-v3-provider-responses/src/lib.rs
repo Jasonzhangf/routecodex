@@ -18,19 +18,21 @@ pub mod wire;
 pub use error::{V3ProviderError, V3ProviderHttpFailure, V3ProviderInternalTransportLane};
 pub use global_cooldown::{
     V3ProviderCooldownCoordinator, V3ProviderCooldownFailureClass, V3ProviderCooldownKey,
+    V3ProviderCorrelationKey, V3ProviderCorrelationState,
 };
 pub use health::{
-    apply_cooldown_transition, derive_probe_cooldown_state, enabled_cooldown_operations,
-    evaluate_cooldown_transition, v3_health_record_and_schedule_probe_chain_descriptor,
+    apply_cooldown_transition, decide_provider_correlation_action, derive_probe_cooldown_state,
+    enabled_cooldown_operations, evaluate_cooldown_transition, provider_correlation_signature,
+    v3_health_record_and_schedule_probe_chain_descriptor,
     v3_health_record_and_schedule_probe_circuit, V3CooldownEnabledOp, V3CooldownEntryKind,
     V3CooldownLifecycleState, V3CooldownOp, V3CooldownOpContext, V3CooldownTransitionPlan,
     V3EpisodePlan, V3HealthColdTable, V3HealthFoldedPort, V3HealthHotEvent, V3HealthRecordHotInput,
     V3HealthRuleResolvedPort, V3HealthScheduleDecision, V3HealthStreakKind, V3MatchedPolicyHot,
     V3ProviderAllAvailable, V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader,
-    V3ProviderAvailabilityRegistry, V3ProviderFailureCooldownScope, V3ProviderFailurePolicy,
-    V3ProviderFailureRecord, V3ProviderHealthError, V3ProviderHealthListenerScope,
-    V3ProviderHealthStore, V3ProviderMatchedPolicyRule, V3ProviderSessionAvailabilityReader,
-    V3_COOLDOWN_MANUAL_MAX_MS,
+    V3ProviderAvailabilityRegistry, V3ProviderCorrelationAction, V3ProviderFailureCooldownScope,
+    V3ProviderFailurePolicy, V3ProviderFailureRecord, V3ProviderHealthError,
+    V3ProviderHealthListenerScope, V3ProviderHealthStore, V3ProviderMatchedPolicyRule,
+    V3ProviderSessionAvailabilityReader, V3_COOLDOWN_MANUAL_MAX_MS,
 };
 pub use key_health::{
     V3ProviderBusinessRecoveryAcquisition, V3ProviderHealthProbePermit,

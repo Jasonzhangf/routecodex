@@ -44,7 +44,7 @@ fn acquire(store: &V3ProviderHealthStore, at: u64) -> V3ProviderHealthProbePermi
     permit
 }
 
-const TRIAL_AT: u64 = 3_600_005;
+const TRIAL_AT: u64 = 5_400_010;
 
 #[derive(Debug, Clone, Copy)]
 enum ForeignReceipt {
@@ -65,7 +65,14 @@ fn cool(store: &V3ProviderHealthStore) {
         let state = store
             .record_provider_failure_action("p", "k", "m", &action, at)
             .unwrap();
-        assert_eq!(state.cooldown_until_ms, (at == 5).then_some(TRIAL_AT));
+        assert_eq!(state.cooldown_until_ms, (at == 5).then_some(1_800_005));
+    }
+    for offset in 1..=5_u64 {
+        let at = 1_800_005 + offset;
+        let state = store
+            .record_provider_failure_action("p", "k", "m", &action, at)
+            .unwrap();
+        assert_eq!(state.cooldown_until_ms, (offset == 5).then_some(TRIAL_AT));
     }
 }
 
@@ -203,10 +210,18 @@ fn http_403_streak_restarts_after_ordinary_and_owned_success_but_not_stale_succe
         }
         let fourth = fail(4);
         assert!(!fourth.cooldown);
-        let before = if owned { fail(5) } else { fourth };
+        let before = if owned {
+            assert_eq!(fail(5).cooldown_until_ms, Some(1_800_005));
+            for offset in 1..=4_u64 {
+                assert!(!fail(1_800_005 + offset).cooldown);
+            }
+            fail(1_800_010)
+        } else {
+            fourth
+        };
         let at = if owned {
-            assert_eq!(before.cooldown_until_ms, Some(3_600_005));
-            3_600_005
+            assert_eq!(before.cooldown_until_ms, Some(TRIAL_AT));
+            TRIAL_AT
         } else {
             5
         };
@@ -257,7 +272,11 @@ fn expired_trial_cannot_settle_twice_and_restores_exact_identity() {
     for at in 1..5 {
         assert!(!fail(at).cooldown);
     }
-    let at = fail(5).cooldown_until_ms.unwrap() + 60_000;
+    assert_eq!(fail(5).cooldown_until_ms, Some(1_800_005));
+    for offset in 1..5 {
+        assert!(!fail(1_800_005 + offset).cooldown);
+    }
+    let at = fail(1_800_010).cooldown_until_ms.unwrap() + 60_000;
     let trial = acquire(&store, at);
     assert!(store
         .complete_provider_business_recovery_success_with_permit(&trial, at)

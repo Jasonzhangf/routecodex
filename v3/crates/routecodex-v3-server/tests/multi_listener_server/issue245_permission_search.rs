@@ -298,10 +298,33 @@ async fn issue245_witness(stream: bool) {
     assert_eq!(entry["state"], "blocked");
     assert_eq!(entry["kind"], "probe");
     assert_eq!(entry["interface_id"], "default");
-    let initial_deadline = entry["until_ms"].as_u64().unwrap();
-    assert_eq!(initial_deadline, now_ms + 3_600_000);
+    let stage1_deadline = entry["until_ms"].as_u64().unwrap();
+    assert_eq!(stage1_deadline, now_ms + 1_800_000);
     assert!(find_entry(&pool, PROVIDER_B).is_none());
     assert!(find_entry(&pool, "hosted").is_none());
+
+    // Advance past Stage 1 (30m timer) and accumulate 5 more failures to enter Stage 2 (1h business trial).
+    let stage2_now = now_ms + 1_800_000;
+    clock.0.store(stage2_now, Ordering::SeqCst);
+    for attempt in 0..5 {
+        let stage2_req = search_request(
+            &format!("ISSUE245_PERMISSION_DENIED_STAGE2_{attempt}"),
+            stream,
+        );
+        let stage2_resp = successful_response(&client, &base, &stage2_req).await;
+        capture(&mut receiver, PROVIDER_A).await;
+        capture(&mut receiver, PROVIDER_B).await;
+        assert!(stage2_resp["output"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == "function_call"));
+    }
+    let pool = cooldown_pool(&client, &base).await;
+    let entry = find_entry(&pool, PROVIDER_A)
+        .expect("five stage-2 confirmed permission failures must enter 1h trial cooldown");
+    let initial_deadline = entry["until_ms"].as_u64().unwrap();
+    assert_eq!(initial_deadline, stage2_now + 3_600_000);
     // The next eligible request is the recovery trial. It is a normal search
     // request, so A receives the complete paired history and returns the same
     // real permission error; B completes the request.

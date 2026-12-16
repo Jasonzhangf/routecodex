@@ -79,7 +79,7 @@ fn cool_exact_identity(
     now_ms: u64,
 ) {
     let action = V3ProviderFailureAction::recoverable("transport");
-    for offset in 0..10 {
+    for offset in 0..5 {
         store
             .record_provider_failure_action_for_interface(
                 provider_id,
@@ -88,6 +88,19 @@ fn cool_exact_identity(
                 model_id,
                 &action,
                 now_ms + offset,
+            )
+            .unwrap();
+    }
+    let stage2_start = now_ms + 1_800_005;
+    for offset in 0..5 {
+        store
+            .record_provider_failure_action_for_interface(
+                provider_id,
+                interface_id,
+                auth_alias,
+                model_id,
+                &action,
+                stage2_start + offset,
             )
             .unwrap();
     }
@@ -118,18 +131,18 @@ fn old_probe_outcomes_release_only_their_owner_and_preserve_stored_health() {
     for outcome in ["cancel", "success", "failure"] {
         let store = V3ProviderHealthStore::default();
         cool_exact_identity(&store, "p", "alternate", "k", "m", 100);
-        let a = acquire_business_trial(&store, "p", "alternate", Some("k"), Some("m"), 3_600_109)
+        let a = acquire_business_trial(&store, "p", "alternate", Some("k"), Some("m"), 5_400_109)
             .unwrap();
         assert!(store
             .remove_cooldown_entry_for_interface("p", "alternate", Some("k"), Some("m"), "probe")
             .unwrap());
         cool_exact_identity(&store, "p", "alternate", "k", "m", 200);
         assert!(
-            acquire_business_trial(&store, "p", "alternate", Some("k"), Some("m"), 3_600_200)
+            acquire_business_trial(&store, "p", "alternate", Some("k"), Some("m"), 5_400_200)
                 .is_none()
         );
         let before = probe_stored_snapshot(&store, &a);
-        finish_owned_probe(&store, &a, outcome, 3_600_300);
+        finish_owned_probe(&store, &a, outcome, 5_400_300);
         assert_eq!(
             before,
             probe_stored_snapshot(&store, &a),
@@ -169,11 +182,11 @@ fn late_probe_outcomes_cannot_release_replacement_or_sibling_owners() {
         ] {
             cool_exact_identity(&store, p, i, k, m, 100);
             siblings
-                .push(acquire_business_trial(&store, p, i, Some(k), Some(m), 3_600_109).unwrap());
+                .push(acquire_business_trial(&store, p, i, Some(k), Some(m), 5_400_109).unwrap());
         }
         let a = siblings.remove(0);
         store.cancel_provider_cooldown_probe(&a).unwrap();
-        let b = acquire_business_trial(&store, "p", "alternate", Some("k"), Some("m"), 3_600_109)
+        let b = acquire_business_trial(&store, "p", "alternate", Some("k"), Some("m"), 5_400_109)
             .unwrap();
         assert_eq!(a.expected_generation(), b.expected_generation());
         assert_ne!(a.acquisition_id, b.acquisition_id);
@@ -182,7 +195,7 @@ fn late_probe_outcomes_cannot_release_replacement_or_sibling_owners() {
             .iter()
             .map(|p| probe_stored_snapshot(&store, p))
             .collect();
-        finish_owned_probe(&store, &a, outcome, 3_600_300);
+        finish_owned_probe(&store, &a, outcome, 5_400_300);
         for (permit, snapshot) in siblings.iter().zip(snapshots) {
             assert_eq!(probe_stored_snapshot(&store, permit), snapshot);
             let state = store.state.read().unwrap();
@@ -225,20 +238,20 @@ fn probe_acquisition_is_not_reused_after_cooldown_removal() {
     let store = V3ProviderHealthStore::default();
     cool_exact_identity(&store, "p", "default", "k", "m", 100);
     let a =
-        acquire_business_trial(&store, "p", "default", Some("k"), Some("m"), 3_600_109).unwrap();
+        acquire_business_trial(&store, "p", "default", Some("k"), Some("m"), 5_400_109).unwrap();
     // Explicit administrative removal has its declared scope; it is not an
     // acquired-probe completion. Reinsert the same identity while A still exists.
     store
         .remove_cooldown_entry_for_interface("p", "default", Some("k"), Some("m"), "probe")
         .unwrap();
-    cool_exact_identity(&store, "p", "default", "k", "m", 3_600_200);
+    cool_exact_identity(&store, "p", "default", "k", "m", 5_400_200);
     let b =
-        acquire_business_trial(&store, "p", "default", Some("k"), Some("m"), 7_200_209).unwrap();
+        acquire_business_trial(&store, "p", "default", Some("k"), Some("m"), 10_800_209).unwrap();
     assert_ne!(a.acquisition_id, b.acquisition_id);
     for outcome in ["cancel", "success", "failure"] {
-        finish_owned_probe(&store, &a, outcome, 7_200_300);
+        finish_owned_probe(&store, &a, outcome, 10_800_300);
         assert!(
-            acquire_business_trial(&store, "p", "default", Some("k"), Some("m"), 7_200_300)
+            acquire_business_trial(&store, "p", "default", Some("k"), Some("m"), 10_800_300)
                 .is_none()
         );
     }
@@ -291,7 +304,7 @@ targets = [{ kind = "provider_model", provider = "enabled", model = "m", key = "
 #[test]
 fn ten_failures_cool_the_same_provider_key_across_sessions() {
     let store = V3ProviderHealthStore::default();
-    for index in 0..10 {
+    for index in 0..5 {
         let record = record_shared_failure(
             &store,
             if index % 2 == 0 {
@@ -304,10 +317,10 @@ fn ten_failures_cool_the_same_provider_key_across_sessions() {
         assert_eq!(record.failure_count, index as u32 + 1);
         assert_eq!(
             record.state,
-            if index == 9 { "cooldown" } else { "healthy" }
+            if index == 4 { "cooldown" } else { "healthy" }
         );
-        if index == 9 {
-            assert_eq!(record.cooldown_until_ms, Some(3_600_109));
+        if index == 4 {
+            assert_eq!(record.cooldown_until_ms, Some(1_800_104));
         }
     }
     assert!(
@@ -493,7 +506,30 @@ fn provider_key_model_policy_isolates_models_across_sessions() {
         .unwrap();
     assert_eq!(second.state, "healthy");
     assert_eq!(second.cooldown_until_ms, None);
-    for now_ms in 102..109 {
+    for now_ms in 102..105 {
+        let r = store
+            .record_provider_failure_in_session_with_policy_for_interface(
+                &session(if now_ms % 2 == 0 {
+                    "session-a"
+                } else {
+                    "session-b"
+                }),
+                "provider-a",
+                "default",
+                Some("key-a"),
+                Some("gpt-5.5"),
+                Some("HTTP_401"),
+                None,
+                now_ms,
+                Some(policy),
+            )
+            .unwrap();
+        if now_ms == 104 {
+            assert_eq!(r.state, "cooldown");
+            assert_eq!(r.cooldown_until_ms, Some(1_800_104));
+        }
+    }
+    for now_ms in 1_800_105..1_800_109 {
         store
             .record_provider_failure_in_session_with_policy_for_interface(
                 &session(if now_ms % 2 == 0 {
@@ -512,7 +548,7 @@ fn provider_key_model_policy_isolates_models_across_sessions() {
             )
             .unwrap();
     }
-    let tenth = store
+    let stage2_fifth = store
         .record_provider_failure_in_session_with_policy_for_interface(
             &session("session-b"),
             "provider-a",
@@ -521,14 +557,14 @@ fn provider_key_model_policy_isolates_models_across_sessions() {
             Some("gpt-5.5"),
             Some("HTTP_401"),
             None,
-            109,
+            1_800_109,
             Some(policy),
         )
         .unwrap();
-    assert_eq!(tenth.state, "cooldown");
-    assert_eq!(tenth.cooldown_until_ms, Some(3_600_109));
+    assert_eq!(stage2_fifth.state, "cooldown");
+    assert_eq!(stage2_fifth.cooldown_until_ms, Some(5_400_109));
     assert_eq!(
-        store.provider_cooldown_probe_keys_due(5_109).unwrap(),
+        store.provider_cooldown_probe_keys_due(1_805_109).unwrap(),
         vec![(
             "provider-a".to_string(),
             Some("key-a".to_string()),
@@ -539,7 +575,7 @@ fn provider_key_model_policy_isolates_models_across_sessions() {
         store
             .provider_cooldown_probe_next_deadline_ms("provider-a", Some("key-a"), Some("gpt-5.5"),)
             .unwrap(),
-        Some(5_109),
+        Some(1_805_109),
         "a model candidate must resolve the auth-key probe deadline"
     );
     assert!(
@@ -549,7 +585,7 @@ fn provider_key_model_policy_isolates_models_across_sessions() {
             "default",
             Some("key-a"),
             Some("gpt-5.5"),
-            5_109
+            1_805_109
         )
         .is_none(),
         "business trial must remain contended before the one-hour minimum"
@@ -560,7 +596,7 @@ fn provider_key_model_policy_isolates_models_across_sessions() {
         "default",
         Some("key-a"),
         Some("gpt-5.5"),
-        3_600_109,
+        5_400_109,
     )
     .expect("an expired exact identity cooldown must yield a business trial");
     assert_eq!(permit.auth_alias(), Some("key-a"));
@@ -577,7 +613,7 @@ fn provider_key_model_policy_isolates_models_across_sessions() {
         "an in-flight probe must not expose its expired due time as a retry deadline"
     );
     store
-        .complete_provider_cooldown_probe_failure_with_permit(&permit, 3_600_109)
+        .complete_provider_cooldown_probe_failure_with_permit(&permit, 5_400_109)
         .unwrap();
     assert!(
         !store
@@ -634,11 +670,11 @@ fn provider_key_model_policy_isolates_models_across_sessions() {
         "default",
         Some("key-a"),
         Some("gpt-5.5"),
-        3_610_109,
+        5_410_109,
     )
     .expect("a failed trial schedules the next exact-identity attempt");
     assert!(store
-        .complete_provider_business_recovery_success_with_permit(&permit, 3_610_109)
+        .complete_provider_business_recovery_success_with_permit(&permit, 5_410_109)
         .unwrap());
     assert!(
         store
@@ -647,7 +683,7 @@ fn provider_key_model_policy_isolates_models_across_sessions() {
                 "provider-a",
                 Some("key-a"),
                 Some("gpt-5.5"),
-                3_610_109,
+                5_410_109,
             )
             .available
     );
@@ -705,7 +741,7 @@ fn success_in_any_session_recovers_non_expired_manual_cooldown_or_keeps_business
             "provider-a",
             Some("key-a"),
             Some("gpt-5.5"),
-            105,
+            1_800_110,
         )
         .unwrap();
     assert!(
@@ -715,7 +751,7 @@ fn success_in_any_session_recovers_non_expired_manual_cooldown_or_keeps_business
                 "provider-a",
                 Some("key-a"),
                 Some("gpt-5.5"),
-                105,
+                1_800_110,
             )
             .available,
         "an unowned session success must preserve the committed cooldown"
@@ -726,11 +762,11 @@ fn success_in_any_session_recovers_non_expired_manual_cooldown_or_keeps_business
         "default",
         Some("key-a"),
         Some("gpt-5.5"),
-        3_600_109,
+        5_400_109,
     )
     .unwrap();
     assert!(store
-        .complete_provider_business_recovery_success_with_permit(&permit, 3_600_109)
+        .complete_provider_business_recovery_success_with_permit(&permit, 5_400_109)
         .unwrap());
     assert!(
         store
@@ -739,7 +775,7 @@ fn success_in_any_session_recovers_non_expired_manual_cooldown_or_keeps_business
                 "provider-a",
                 Some("key-a"),
                 Some("gpt-5.5"),
-                3_600_109,
+                5_400_109,
             )
             .available,
         "owned business trial success must recover provider cooldown"
@@ -793,7 +829,7 @@ fn cancelled_probe_releases_single_flight_for_the_same_generation() {
         "default",
         Some("key-a"),
         Some("gpt-5.5"),
-        3_600_109,
+        5_400_109,
     )
     .expect("blocked provider must acquire one trial");
     store.cancel_provider_cooldown_probe(&permit).unwrap();
@@ -804,7 +840,7 @@ fn cancelled_probe_releases_single_flight_for_the_same_generation() {
             "default",
             Some("key-a"),
             Some("gpt-5.5"),
-            3_600_109,
+            5_400_109,
         )
         .is_some(),
         "cancellation must release the single-flight permit"
@@ -821,7 +857,7 @@ async fn cancelled_probe_wakes_cooldown_exhaustion_waiter() {
         "default",
         Some("key-a"),
         Some("gpt-5.5"),
-        3_600_109,
+        5_400_109,
     )
     .expect("blocked provider must acquire one trial");
 
@@ -853,7 +889,7 @@ fn stale_probe_cancellation_cannot_release_a_replacement_owner() {
         "default",
         Some("key-a"),
         Some("gpt-5.5"),
-        3_600_109,
+        5_400_109,
     )
     .expect("blocked provider must acquire one trial");
     store.cancel_provider_cooldown_probe(&permit).unwrap();
@@ -863,7 +899,7 @@ fn stale_probe_cancellation_cannot_release_a_replacement_owner() {
         "default",
         Some("key-a"),
         Some("gpt-5.5"),
-        3_600_109,
+        5_400_109,
     )
     .unwrap();
     assert_eq!(
@@ -878,7 +914,7 @@ fn stale_probe_cancellation_cannot_release_a_replacement_owner() {
             "default",
             Some("key-a"),
             Some("gpt-5.5"),
-            3_600_109,
+            5_400_109,
         )
         .is_none(),
         "stale cancellation must not release a replacement probe at the same health generation"
@@ -890,7 +926,7 @@ fn cooldown_reupsert_preserves_in_flight_probe_single_flight() {
     let store = V3ProviderHealthStore::default();
     cool_exact_identity(&store, "provider-a", "default", "key-a", "gpt-5.5", 100);
     assert!(store
-        .provider_cooldown_probe_keys_due(5_109)
+        .provider_cooldown_probe_keys_due(1_805_109)
         .unwrap()
         .contains(&(
             "provider-a".to_string(),
@@ -904,7 +940,7 @@ fn cooldown_reupsert_preserves_in_flight_probe_single_flight() {
             "default",
             Some("key-a"),
             Some("gpt-5.5"),
-            3_600_109,
+            5_400_109,
         )
         .is_some(),
         "trial must be acquirable once"
@@ -917,12 +953,12 @@ fn cooldown_reupsert_preserves_in_flight_probe_single_flight() {
             "key-a",
             "gpt-5.5",
             &V3ProviderFailureAction::recoverable("concurrent failure"),
-            3_600_200,
+            5_400_200,
         )
         .unwrap();
     assert!(
         !store
-            .provider_cooldown_probe_keys_due(3_600_200 + 5_000 + 1)
+            .provider_cooldown_probe_keys_due(5_400_200 + 5_000 + 1)
             .unwrap()
             .contains(&(
                 "provider-a".to_string(),
@@ -948,7 +984,7 @@ fn cooldown_reupsert_preserves_in_flight_probe_single_flight() {
 #[test]
 fn failure_count_is_provider_key_scoped_for_default_policy() {
     let store = V3ProviderHealthStore::default();
-    for index in 0..10 {
+    for index in 0..5 {
         let session_id = if index % 2 == 0 {
             "session-a"
         } else {
@@ -969,7 +1005,7 @@ fn failure_count_is_provider_key_scoped_for_default_policy() {
             .unwrap();
         assert_eq!(
             record.state,
-            if index == 9 { "cooldown" } else { "healthy" }
+            if index == 4 { "cooldown" } else { "healthy" }
         );
         assert_eq!(record.failure_count, index as u32 + 1);
     }
@@ -1034,11 +1070,11 @@ fn real_success_resets_pre_cooldown_failure_window_for_declared_policy() {
         );
         assert_eq!(after_success.state, "healthy");
         assert_eq!(record(104).state, "healthy");
-        for now in 105..113 {
+        for now in 105..108 {
             let record = record(now);
             assert_eq!(
                 record.state,
-                if now == 112 { "cooldown" } else { "healthy" }
+                if now == 107 { "cooldown" } else { "healthy" }
             );
         }
     }
@@ -1311,5 +1347,224 @@ targets = [{ kind = "provider_model", provider = "enabled", model = "m", key = "
     assert!(auth_sched
         .blocked_scopes
         .contains(&"auth_key:enabled:k".to_string()));
+}
+
+#[test]
+fn tiered_stage1_to_stage2_and_success_reset_work_for_5xx_401_and_403() {
+    for action in [
+        V3ProviderFailureAction::recoverable("provider_http_503"),
+        {
+            let mut a = V3ProviderFailureAction::recoverable("provider_http_401");
+            a.recovery = V3ProviderRecoveryKind::IrrecoverableGlobalCooldown;
+            a.failure_fingerprint = Some(
+                V3ProviderErrorFingerprint::new("provider_http_401", "401", 401, "auth").unwrap(),
+            );
+            a
+        },
+        {
+            let mut a = V3ProviderFailureAction::recoverable("provider_http_403");
+            a.failure_fingerprint = Some(
+                V3ProviderErrorFingerprint::new("provider_http_403", "403", 403, "forbidden")
+                    .unwrap(),
+            );
+            a
+        },
+    ] {
+        let store = V3ProviderHealthStore::default();
+        for offset in 0..4 {
+            let p = store
+                .record_provider_failure_action("p", "k1", "m", &action, 100 + offset)
+                .unwrap();
+            assert!(!p.cooldown);
+        }
+        let stage1 = store
+            .record_provider_failure_action("p", "k1", "m", &action, 104)
+            .unwrap();
+        assert!(stage1.cooldown);
+        assert_eq!(stage1.cooldown_until_ms, Some(1_800_104));
+        assert!(
+            !store
+                .availability("p", Some("k1"), Some("m"), 1_800_103)
+                .available
+        );
+        assert!(
+            store
+                .availability("p", Some("k1"), Some("m"), 1_800_104)
+                .available
+        );
+        assert!(matches!(
+            store
+                .acquire_provider_business_recovery_trial_for_interface(
+                    "p",
+                    "default",
+                    Some("k1"),
+                    Some("m"),
+                    1_800_104
+                )
+                .unwrap(),
+            crate::V3ProviderBusinessRecoveryAcquisition::NotRequired
+        ));
+
+        for offset in 0..4 {
+            let p = store
+                .record_provider_failure_action("p", "k1", "m", &action, 1_800_200 + offset)
+                .unwrap();
+            assert!(!p.cooldown);
+        }
+        let stage2 = store
+            .record_provider_failure_action("p", "k1", "m", &action, 1_800_204)
+            .unwrap();
+        assert!(stage2.cooldown);
+        assert_eq!(stage2.cooldown_until_ms, Some(5_400_204));
+        let stage2_permit =
+            acquire_business_trial(&store, "p", "default", Some("k1"), Some("m"), 5_400_204)
+                .expect("Stage 2 must yield an exclusive business trial after 1h");
+        assert!(store
+            .complete_provider_business_recovery_success_with_permit(&stage2_permit, 6_000_000)
+            .unwrap());
+        for offset in 0..5 {
+            store
+                .record_provider_failure_action("p", "k1", "m", &action, 6_000_100 + offset)
+                .unwrap();
+        }
+        let reset_stage1 = store.availability("p", Some("k1"), Some("m"), 6_000_200);
+        assert!(!reset_stage1.available);
+        assert!(
+            store
+                .availability("p", Some("k1"), Some("m"), 7_800_104)
+                .available
+        );
+    }
+}
+
+#[test]
+fn three_key_provider_correlation_triggers_30m_then_rotates_one_fresh_key_to_1h() {
+    use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
+    let manifest = compile_v3_config_05_manifest(
+        parse_v3_config_02_authoring(
+            r#"
+version = 3
+[servers.s]
+bind = "127.0.0.1"
+port = 1
+routing_group = "g"
+[providers.xc]
+type = "responses"
+base_url = "http://xc.invalid/v1"
+default_model = "gpt-test"
+auth = { type = "api_key", entries = [
+  { alias = "k1", env = "K1" },
+  { alias = "k2", env = "K2" },
+  { alias = "k3", env = "K3" },
+  { alias = "k4", env = "K4" },
+  { alias = "k5", env = "K5" },
+] }
+[providers.xc.models."gpt-test"]
+[route_groups.g.pools.default]
+targets = [{ kind = "provider_model", provider = "xc", model = "gpt-test", priority = 1 }]
+"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let store = V3ProviderHealthStore::from_manifest_without_persistence(&manifest);
+    let mut action = V3ProviderFailureAction::recoverable("provider_http_503");
+    action.failure_fingerprint = Some(
+        V3ProviderErrorFingerprint::new("provider_http_503", "503", 503, "upstream_overloaded")
+            .unwrap(),
+    );
+
+    for (idx, alias) in ["k1", "k2", "k3"].iter().enumerate() {
+        for off in 0..5 {
+            store
+                .record_provider_failure_action(
+                    "xc",
+                    alias,
+                    "gpt-test",
+                    &action,
+                    1_000 + (idx as u64) * 10 + off,
+                )
+                .unwrap();
+        }
+    }
+    let k4_during = store.availability("xc", Some("k4"), Some("gpt-test"), 2_000);
+    assert!(!k4_during.available);
+    assert!(k4_during
+        .blocked_scopes
+        .contains(&"provider_correlation_cooldown".to_string()));
+    assert!(
+        !store
+            .availability("xc", Some("k5"), Some("gpt-test"), 2_000)
+            .available
+    );
+
+    assert!(
+        store
+            .availability("xc", Some("k4"), Some("gpt-test"), 1_801_024)
+            .available
+    );
+    assert!(
+        !store
+            .availability("xc", Some("k1"), Some("gpt-test"), 1_801_024)
+            .available
+    );
+
+    let permit_k4 = acquire_business_trial(
+        &store,
+        "xc",
+        "default",
+        Some("k4"),
+        Some("gpt-test"),
+        1_801_024,
+    )
+    .expect("fresh untested k4 should acquire provider correlation trial");
+    assert!(permit_k4.is_provider_correlation_trial());
+    assert!(
+        !store
+            .availability("xc", Some("k5"), Some("gpt-test"), 1_801_024)
+            .available
+    );
+
+    let sig = super::provider_correlation_signature(&action);
+    store
+        .complete_provider_cooldown_probe_failure_with_permit_and_signature(
+            &permit_k4,
+            Some(&sig),
+            1_801_030,
+        )
+        .unwrap();
+    assert!(
+        !store
+            .availability("xc", Some("k5"), Some("gpt-test"), 2_000_000)
+            .available
+    );
+
+    assert!(
+        !store
+            .availability("xc", Some("k4"), Some("gpt-test"), 5_401_030)
+            .available
+    );
+    assert!(
+        store
+            .availability("xc", Some("k5"), Some("gpt-test"), 5_401_030)
+            .available
+    );
+    let permit_k5 = acquire_business_trial(
+        &store,
+        "xc",
+        "default",
+        Some("k5"),
+        Some("gpt-test"),
+        5_401_030,
+    )
+    .expect("fresh untested k5 should acquire next provider correlation trial");
+    assert!(store
+        .complete_provider_business_recovery_success_with_permit(&permit_k5, 5_401_050)
+        .unwrap());
+    assert!(
+        store
+            .availability("xc", Some("k4"), Some("gpt-test"), 5_401_050)
+            .available
+    );
 }
 use crate::provider_identity::V3ProviderIdentityRef;

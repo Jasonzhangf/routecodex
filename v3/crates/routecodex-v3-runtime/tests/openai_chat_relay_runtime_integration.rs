@@ -2407,12 +2407,27 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_and_recovers_via_
         V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest);
     let cooldown_ms =
         routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms;
+    let stage1_ms =
+        routecodex_v3_config::internal::v3_internal_health_policy().tiered_stage1_cooldown_ms;
     let seed_now_ms = probe_now_ms()
         .saturating_sub(cooldown_ms)
         .saturating_add(1_000);
+    let stage1_seed_now_ms = seed_now_ms.saturating_sub(stage1_ms + 1);
     let outage_action =
         routecodex_v3_error::V3ProviderFailureAction::recoverable("controlled network outage");
-    for _ in 0..10 {
+    for _ in 0..5 {
+        provider_health
+            .store()
+            .record_provider_failure_action(
+                &primary,
+                &primary,
+                "chat-wire-model",
+                &outage_action,
+                stage1_seed_now_ms,
+            )
+            .expect("test provider must enter stage 1 cooldown");
+    }
+    for _ in 0..5 {
         provider_health
             .store()
             .record_provider_failure_action(
@@ -2422,7 +2437,7 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_and_recovers_via_
                 &outage_action,
                 seed_now_ms,
             )
-            .expect("test provider must enter cooldown");
+            .expect("test provider must enter stage 2 cooldown");
     }
     let seeded = provider_health.store().availability(
         &primary,

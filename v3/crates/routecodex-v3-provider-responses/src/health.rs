@@ -5,17 +5,21 @@ mod probe_schedule;
 mod rate_limit;
 
 pub use health_chip::{
-    apply_cooldown_transition, derive_probe_cooldown_state, enabled_cooldown_operations,
-    evaluate_cooldown_transition, v3_health_record_and_schedule_probe_chain_descriptor,
+    apply_cooldown_transition, decide_provider_correlation_action, derive_probe_cooldown_state,
+    enabled_cooldown_operations, evaluate_cooldown_transition,
+    v3_health_record_and_schedule_probe_chain_descriptor,
     v3_health_record_and_schedule_probe_circuit, V3CooldownEnabledOp, V3CooldownEntryKind,
     V3CooldownLifecycleState, V3CooldownOp, V3CooldownOpContext, V3CooldownTransitionPlan,
     V3EpisodePlan, V3HealthColdTable, V3HealthFoldedPort, V3HealthHotEvent, V3HealthRecordHotInput,
     V3HealthRuleResolvedPort, V3HealthScheduleDecision, V3HealthStreakKind, V3MatchedPolicyHot,
-    MAX_PROBE_INTERVAL_MS,
+    V3ProviderCorrelationAction, MAX_PROBE_INTERVAL_MS,
 };
 pub use manual::V3_COOLDOWN_MANUAL_MAX_MS;
 
-use crate::global_cooldown::{V3ProviderCooldownFailureClass, V3ProviderRateLimitEpisode};
+use crate::global_cooldown::{
+    V3ProviderCooldownFailureClass, V3ProviderCorrelationKey, V3ProviderCorrelationState,
+    V3ProviderRateLimitEpisode,
+};
 use crate::key_health::{
     V3ProviderHealthProbePermit, V3ProviderKeyHealthProjection, V3ProviderProbePurpose,
     V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
@@ -46,6 +50,16 @@ use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
+
+pub fn provider_correlation_signature(action: &V3ProviderFailureAction) -> String {
+    match action.failure_fingerprint.as_ref() {
+        Some(fp) => format!(
+            "{}:{}:{}:{}",
+            fp.http_status, fp.reason_code, fp.provider_code, fp.semantic_signature
+        ),
+        None => format!("class:{}", action.class_code),
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct V3ProviderAvailabilityProjection {
@@ -322,6 +336,8 @@ pub(super) struct V3ProviderHealthState {
     auth_key_cooldowns: BTreeMap<V3ProviderCooldownProbeKey, V3ProviderCooldown>,
     provider_cooldown_probes: BTreeMap<V3ProviderCooldownProbeKey, V3ProviderCooldownProbeState>,
     adaptive_history: BTreeMap<V3ProviderCooldownProbeKey, V3ProviderAdaptiveHistory>,
+    provider_correlations: BTreeMap<V3ProviderCorrelationKey, V3ProviderCorrelationState>,
+    configured_provider_key_counts: BTreeMap<String, usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -336,6 +352,8 @@ struct V3ProviderAdaptiveHistory {
     failure_streak: u32,
     http_403_streak: u32,
     auth_quota_streak: u32,
+    cooldown_stage: u8,
+    stage1_until_ms: Option<u64>,
     /// The last failure fingerprint is diagnostic evidence only. The shared
     /// failure streak is keyed by the complete provider identity.
     failure_fingerprint: Option<V3ProviderErrorFingerprint>,
@@ -360,6 +378,8 @@ impl Default for V3ProviderAdaptiveHistory {
             failure_streak: 0,
             http_403_streak: 0,
             auth_quota_streak: 0,
+            cooldown_stage: 0,
+            stage1_until_ms: None,
             failure_fingerprint: None,
             policy_streaks: BTreeMap::new(),
             success_streak: 0,
@@ -574,7 +594,12 @@ impl V3ProviderHealthStore {
             .collect();
         let mut health_disabled = BTreeSet::new();
         let mut failure_policies = BTreeMap::new();
+        let mut configured_provider_key_counts = BTreeMap::new();
         for provider in manifest.providers.values() {
+            if provider.enabled {
+                configured_provider_key_counts
+                    .insert(provider.id.clone(), provider.auth.entries.len());
+            }
             match provider.health.as_ref() {
                 Some(health) if !health.enabled => {
                     health_disabled.insert(provider.id.clone());
@@ -606,9 +631,10 @@ impl V3ProviderHealthStore {
             configured_disabled,
             health_disabled,
             failure_policies,
+            configured_provider_key_counts,
             ..V3ProviderHealthState::default()
         };
-        if let Some((writer, persisted_entries, episodes)) =
+        if let Some((writer, persisted_entries, episodes, correlations)) =
             start_provider_health_persistence(persistence_path, prune_scope_suffix)
         {
             for (key, blocked_until_ms, next_probe_at_ms) in persisted_entries {
@@ -673,8 +699,29 @@ impl V3ProviderHealthStore {
                             .get(&key.provider_id)
                             .is_some_and(|policy| policy.advisory_probe),
                         manual_hold: false,
+                        requires_business_trial: key.failure_class
+                            != V3ProviderCooldownFailureClass::RateLimit,
                     },
                 );
+            }
+            for (corr_key, mut corr_state) in correlations {
+                let Some(provider) = manifest.providers.get(&corr_key.provider_id) else {
+                    continue;
+                };
+                if !provider.enabled
+                    || table_fsm::member(&state.health_disabled, &corr_key.provider_id)
+                    || table_fsm::member(&state.configured_disabled, &corr_key.provider_id)
+                    || !provider
+                        .interfaces
+                        .get(&corr_key.interface_id)
+                        .is_some_and(|iface| iface.enabled)
+                    || !provider.models.contains_key(&corr_key.model_id)
+                {
+                    continue;
+                }
+                corr_state.active_trial_auth_alias = None;
+                corr_state.active_trial_acquisition_id = None;
+                state.provider_correlations.insert(corr_key, corr_state);
             }
             for (key, episode) in episodes {
                 if !persistence::manifest_contains_cooldown_key(manifest, &key)
@@ -1018,7 +1065,8 @@ impl V3ProviderHealthStore {
             model_id,
         );
         state.settle_session_evidence(&model_key, Some(failure_session_scope), now_ms);
-        if !runtime_projection::allows_episode_settlement(&state, &model_key, None) {
+        runtime_projection::retire_expired_timer_cooldown_if_due(&mut state, &model_key, now_ms);
+        if !runtime_projection::allows_episode_settlement(&state, &model_key, None, now_ms) {
             return Ok(());
         }
         record_adaptive_success(&mut state, &model_key, now_ms);
@@ -1065,12 +1113,36 @@ impl V3ProviderHealthStore {
             .state
             .write()
             .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
+        if permit.is_provider_correlation_trial() {
+            let Some(model_id) = permit.model_id() else {
+                return Ok(false);
+            };
+            let corr_key = V3ProviderCorrelationKey {
+                provider_id: permit.provider_id().to_string(),
+                interface_id: permit.interface_id().to_string(),
+                model_id: model_id.to_string(),
+            };
+            let Some(corr) = state.provider_correlations.get(&corr_key) else {
+                return Ok(false);
+            };
+            if corr.active_trial_acquisition_id != Some(permit.acquisition_id.raw()) {
+                return Ok(false);
+            }
+            state.provider_correlations.remove(&corr_key);
+            if permit.auth_alias().is_some() {
+                Self::record_key_success(&mut state, &key, now_ms);
+            }
+            state.settle_session_evidence(&key, scope, now_ms);
+            persist_cooldown_state(state);
+            self.publish_availability_change();
+            return Ok(true);
+        }
         let Some(probe) = state.provider_cooldown_probes.get(&key) else {
             return Ok(false);
         };
         if probe.active_probe != Some(permit.acquisition_id)
             || probe.blocked_until_ms != permit.business_cooldown_until_ms
-            || !runtime_projection::allows_episode_settlement(&state, &key, Some(permit))
+            || !runtime_projection::allows_episode_settlement(&state, &key, Some(permit), now_ms)
         {
             return Ok(false);
         }
@@ -1111,12 +1183,24 @@ impl V3ProviderHealthStore {
             model_id,
             now_ms,
             None,
+            None,
         )
     }
 
     pub fn complete_provider_cooldown_probe_failure_with_permit(
         &self,
         permit: &V3ProviderHealthProbePermit,
+        now_ms: u64,
+    ) -> Result<(), V3ProviderHealthError> {
+        self.complete_provider_cooldown_probe_failure_with_permit_and_signature(
+            permit, None, now_ms,
+        )
+    }
+
+    pub fn complete_provider_cooldown_probe_failure_with_permit_and_signature(
+        &self,
+        permit: &V3ProviderHealthProbePermit,
+        error_signature: Option<&str>,
         now_ms: u64,
     ) -> Result<(), V3ProviderHealthError> {
         self.complete_provider_cooldown_probe_failure_impl(
@@ -1126,9 +1210,11 @@ impl V3ProviderHealthStore {
             permit.model_id(),
             now_ms,
             Some(permit),
+            error_signature,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn complete_provider_cooldown_probe_failure_impl(
         &self,
         provider_id: &str,
@@ -1137,6 +1223,7 @@ impl V3ProviderHealthStore {
         model_id: Option<&str>,
         now_ms: u64,
         permit: Option<&V3ProviderHealthProbePermit>,
+        error_signature: Option<&str>,
     ) -> Result<(), V3ProviderHealthError> {
         if permit.is_some_and(|permit| permit.purpose() != V3ProviderProbePurpose::BusinessRecovery)
         {
@@ -1146,6 +1233,46 @@ impl V3ProviderHealthStore {
             .state
             .write()
             .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
+        if let Some(permit) = permit.filter(|p| p.is_provider_correlation_trial()) {
+            let Some(model) = permit.model_id() else {
+                return Ok(());
+            };
+            let corr_key = V3ProviderCorrelationKey {
+                provider_id: permit.provider_id().to_string(),
+                interface_id: permit.interface_id().to_string(),
+                model_id: model.to_string(),
+            };
+            let Some(existing_corr) = state.provider_correlations.get(&corr_key) else {
+                return Ok(());
+            };
+            if existing_corr.active_trial_acquisition_id != Some(permit.acquisition_id.raw()) {
+                return Ok(());
+            }
+            let same_signature = error_signature
+                .is_none_or(|sig| existing_corr.error_signature.as_deref() == Some(sig));
+            let duration_ms = routecodex_v3_config::internal::v3_internal_health_policy()
+                .provider_correlation_stage2_cooldown_ms;
+            if same_signature {
+                if let Some(corr) = state.provider_correlations.get_mut(&corr_key) {
+                    corr.active_trial_auth_alias = None;
+                    corr.active_trial_acquisition_id = None;
+                    if let Some(alias) = permit.auth_alias() {
+                        if !corr.tested_trial_keys.iter().any(|k| k == alias) {
+                            corr.tested_trial_keys.push(alias.to_string());
+                        }
+                    }
+                    corr.stage = 2;
+                    let until_ms = now_ms.saturating_add(duration_ms);
+                    corr.cooldown_until_ms = Some(until_ms);
+                    corr.next_trial_at_ms = Some(until_ms);
+                }
+            } else {
+                state.provider_correlations.remove(&corr_key);
+            }
+            persist_cooldown_state(state);
+            self.publish_availability_change();
+            return Ok(());
+        }
         if let Some(permit) = permit {
             if !probe_schedule::release_probe_acquisition(&mut state, permit) {
                 return Ok(());
@@ -1158,7 +1285,7 @@ impl V3ProviderHealthStore {
             auth_alias,
             model_id,
         );
-        if !runtime_projection::allows_episode_settlement(&state, &key, permit) {
+        if !runtime_projection::allows_episode_settlement(&state, &key, permit, now_ms) {
             return Ok(());
         }
         let Some(existing_probe) = state.provider_cooldown_probes.get(&key) else {
@@ -1211,6 +1338,7 @@ impl V3ProviderHealthStore {
                     existing_not_before_ms: existing_probe.blocked_until_ms,
                     max_probe_interval_ms,
                     now_ms,
+                    cooldown_stage: 0,
                 },
             )
             .expect("health.record_and_schedule_probe pure circuit");
@@ -1370,6 +1498,7 @@ impl V3ProviderHealthStore {
         if table_fsm::member(&state.health_disabled, provider_id) {
             return Ok(Some((key_health_projection(&state, &key, now_ms), None)));
         }
+        runtime_projection::retire_expired_timer_cooldown_if_due(&mut state, &key, now_ms);
         if only_if_cooled
             && !state
                 .provider_cooldown_probes
@@ -1436,6 +1565,7 @@ impl V3ProviderHealthStore {
                     existing_not_before_ms: None,
                     max_probe_interval_ms: configured_max_probe_interval_ms,
                     now_ms,
+                    cooldown_stage: 0,
                 },
             )
             .expect("health.record_and_schedule_probe pure classification");
@@ -1456,6 +1586,7 @@ impl V3ProviderHealthStore {
         let prior_attempts = history.attempts;
         let prior_failures = history.failures;
         let last_success_at_ms = history.last_success_at_ms;
+        let current_cooldown_stage = history.cooldown_stage;
         record_health_delta(history, pre_decision.score_delta_milli);
         history.success_streak = 0;
 
@@ -1532,6 +1663,7 @@ impl V3ProviderHealthStore {
                     existing_not_before_ms: existing_not_before,
                     max_probe_interval_ms: configured_max_probe_interval_ms,
                     now_ms,
+                    cooldown_stage: current_cooldown_stage,
                 },
             )
             .expect("health.record_and_schedule_probe pure schedule");
@@ -1561,6 +1693,10 @@ impl V3ProviderHealthStore {
             episode.not_before_ms = Some(blocked_until_ms);
             episode.probe_required = business_trial;
             episode.short_cooldown_until_ms = None;
+            let history = state.adaptive_history.entry(key.clone()).or_default();
+            history.cooldown_stage = decision.next_cooldown_stage;
+            history.stage1_until_ms =
+                (!business_trial && decision.next_cooldown_stage == 1).then_some(blocked_until_ms);
             upsert_provider_cooldown_probe_with_interval(
                 &mut state,
                 provider_id,
@@ -1573,6 +1709,89 @@ impl V3ProviderHealthStore {
                 false,
                 advisory_probe,
             );
+            let requires_trial =
+                business_trial || matches!(decision.streak_kind, V3HealthStreakKind::PolicySlot(_));
+            if let Some(probe) = state.provider_cooldown_probes.get_mut(&key) {
+                probe.requires_business_trial = requires_trial;
+                if !requires_trial {
+                    probe.next_probe_at_ms = Some(blocked_until_ms);
+                }
+            }
+            if matches!(
+                decision.streak_kind,
+                V3HealthStreakKind::Http403
+                    | V3HealthStreakKind::ImmediateAuth
+                    | V3HealthStreakKind::GenericRecoverable
+            ) {
+                let signature = provider_correlation_signature(action);
+                let corr_key = V3ProviderCorrelationKey {
+                    provider_id: provider_id.to_string(),
+                    interface_id: interface_id.to_string(),
+                    model_id: model_id.to_string(),
+                };
+                let corr = state
+                    .provider_correlations
+                    .entry(corr_key.clone())
+                    .or_default();
+                let same_signature = corr.error_signature.as_deref() == Some(signature.as_str());
+                let prospective_distinct = if same_signature {
+                    let already = corr.failed_keys.iter().any(|k| k == auth_alias);
+                    corr.failed_keys.len().saturating_add(usize::from(!already)) as u32
+                } else {
+                    1
+                };
+                match decide_provider_correlation_action(
+                    &cold,
+                    corr.stage,
+                    same_signature,
+                    prospective_distinct,
+                )
+                .map_err(|err| format!("provider correlation decision failed: {err:?}"))?
+                {
+                    V3ProviderCorrelationAction::ResetAndTrackFirst => {
+                        corr.error_signature = Some(signature);
+                        corr.failed_keys.clear();
+                        corr.failed_keys.push(auth_alias.to_string());
+                        corr.stage = 0;
+                        corr.cooldown_until_ms = None;
+                        corr.tested_trial_keys.clear();
+                        corr.next_trial_at_ms = None;
+                        corr.active_trial_auth_alias = None;
+                        corr.active_trial_acquisition_id = None;
+                    }
+                    V3ProviderCorrelationAction::Observe => {
+                        if !corr.failed_keys.iter().any(|k| k == auth_alias) {
+                            corr.failed_keys.push(auth_alias.to_string());
+                        }
+                    }
+                    V3ProviderCorrelationAction::EnterStage1 { duration_ms } => {
+                        if !corr.failed_keys.iter().any(|k| k == auth_alias) {
+                            corr.failed_keys.push(auth_alias.to_string());
+                        }
+                        corr.stage = 1;
+                        let until_ms = now_ms.saturating_add(duration_ms);
+                        corr.cooldown_until_ms = Some(until_ms);
+                        corr.next_trial_at_ms = Some(until_ms);
+                        corr.tested_trial_keys = corr.failed_keys.clone();
+                        corr.active_trial_auth_alias = None;
+                        corr.active_trial_acquisition_id = None;
+                    }
+                    V3ProviderCorrelationAction::EscalateOrRenewStage2 { duration_ms } => {
+                        if !corr.tested_trial_keys.iter().any(|k| k == auth_alias) {
+                            corr.tested_trial_keys.push(auth_alias.to_string());
+                        }
+                        corr.stage = 2;
+                        let until_ms = now_ms.saturating_add(duration_ms);
+                        corr.cooldown_until_ms = Some(until_ms);
+                        corr.next_trial_at_ms = Some(until_ms);
+                        corr.active_trial_auth_alias = None;
+                        corr.active_trial_acquisition_id = None;
+                    }
+                    V3ProviderCorrelationAction::ClearOnDifferentError => {
+                        state.provider_correlations.remove(&corr_key);
+                    }
+                }
+            }
         }
         let active_policy_streak =
             matches!(decision.streak_kind, V3HealthStreakKind::PolicySlot(_))
@@ -1618,7 +1837,8 @@ impl V3ProviderHealthStore {
             .write()
             .map_err(|error| format!("provider health state poisoned: {error}"))?;
         state.settle_session_evidence(&key, None, now_ms);
-        if !runtime_projection::allows_episode_settlement(&state, &key, None) {
+        runtime_projection::retire_expired_timer_cooldown_if_due(&mut state, &key, now_ms);
+        if !runtime_projection::allows_episode_settlement(&state, &key, None, now_ms) {
             return Ok(key_health_projection(&state, &key, now_ms));
         }
         let projection = Self::record_key_success(&mut state, &key, now_ms);
@@ -1646,6 +1866,17 @@ impl V3ProviderHealthStore {
         history.last_success_at_ms = Some(now_ms);
         history.score_generation = history.score_generation.saturating_add(1);
         history.rate_limit_episode = None;
+        history.cooldown_stage = 0;
+        history.stage1_until_ms = None;
+        if let Some(model_id) = key.model_id.as_deref() {
+            state
+                .provider_correlations
+                .remove(&V3ProviderCorrelationKey {
+                    provider_id: key.provider_id.clone(),
+                    interface_id: key.interface_id.clone(),
+                    model_id: model_id.to_string(),
+                });
+        }
         state.provider_cooldown_probes.remove(key);
         state.auth_key_cooldowns.remove(key);
         key_health_projection(state, key, now_ms)
@@ -2398,6 +2629,34 @@ fn global_availability_projection(
             "auth_key:{provider_id}:{}",
             auth_alias.unwrap_or("-")
         ));
+    }
+    if let Some(model_id) = model_id {
+        let corr_key = V3ProviderCorrelationKey {
+            provider_id: provider_id.to_string(),
+            interface_id: interface_id.to_string(),
+            model_id: model_id.to_string(),
+        };
+        if let Some(corr) = state.provider_correlations.get(&corr_key) {
+            if corr.stage >= 1 {
+                if corr.active_trial_acquisition_id.is_some()
+                    || corr.cooldown_until_ms.is_some_and(|u| u > now_ms)
+                    || corr.next_trial_at_ms.is_some_and(|u| u > now_ms)
+                {
+                    blocked_scopes.push("provider_correlation_cooldown".to_string());
+                } else if let Some(alias) = auth_alias {
+                    let configured_count = state
+                        .configured_provider_key_counts
+                        .get(provider_id)
+                        .copied()
+                        .unwrap_or(0);
+                    let all_keys_tested =
+                        configured_count > 0 && corr.tested_trial_keys.len() >= configured_count;
+                    if !all_keys_tested && corr.tested_trial_keys.iter().any(|k| k == alias) {
+                        blocked_scopes.push("provider_correlation_already_tested_key".to_string());
+                    }
+                }
+            }
+        }
     }
     V3ProviderAvailabilityProjection {
         provider_id: provider_id.to_string(),

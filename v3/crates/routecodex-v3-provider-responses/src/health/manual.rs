@@ -95,6 +95,7 @@ fn upsert_manual_probe_cooldown(
             probe_model_id: model_id.map(str::to_string),
             advisory_probe: existing.as_ref().is_some_and(|probe| probe.advisory_probe),
             manual_hold: true,
+            requires_business_trial: true,
         },
     );
     blocked_until_ms

@@ -60,6 +60,7 @@ fn ordinary_health_policy_is_declared_and_conflicts_do_not_grant_a_decision() {
         cancel_recovery_trial: false,
         decision: &decision,
         reason: Some("upstream 502"),
+        error_signature: None,
         failure_now_ms: 1_000,
     };
 
@@ -443,10 +444,22 @@ fn late_failure_of_already_cooled_identity_does_not_shadow_recovery_owner() {
     let action = routecodex_v3_error::V3ProviderFailureAction::recoverable(
         "first qualified observation committed cooldown",
     );
-    for offset in 0..10 {
+    for offset in 0..5 {
         health
             .store
             .record_provider_failure_action("primary", "key1", "gpt-test", &action, 100 + offset)
+            .unwrap();
+    }
+    for offset in 0..5 {
+        health
+            .store
+            .record_provider_failure_action(
+                "primary",
+                "key1",
+                "gpt-test",
+                &action,
+                1_800_105 + offset,
+            )
             .unwrap();
     }
     let source = build_v3_error_01_source_raised_external(
@@ -474,7 +487,7 @@ fn late_failure_of_already_cooled_identity_does_not_shadow_recovery_owner() {
             Some("gpt-test"),
             &source,
             502,
-            110,
+            1_800_110,
         )
         .unwrap();
     assert_eq!(record.state, "cooldown");
@@ -486,7 +499,7 @@ fn late_failure_of_already_cooled_identity_does_not_shadow_recovery_owner() {
                 "default",
                 Some("key1"),
                 Some("gpt-test"),
-                3_600_110,
+                5_400_110,
             )
             .unwrap()
     else {
@@ -494,7 +507,7 @@ fn late_failure_of_already_cooled_identity_does_not_shadow_recovery_owner() {
     };
     assert!(health
         .store
-        .complete_provider_business_recovery_success_with_permit(&permit, 3_600_110)
+        .complete_provider_business_recovery_success_with_permit(&permit, 5_400_110)
         .unwrap());
     assert!(
         health
@@ -504,7 +517,7 @@ fn late_failure_of_already_cooled_identity_does_not_shadow_recovery_owner() {
                 "default",
                 Some("key1"),
                 Some("gpt-test"),
-                3_600_111
+                5_400_111
             )
             .available,
         "qualified recovery must not remain hidden behind a late precool entry"
@@ -1154,10 +1167,27 @@ fn cancelled_business_recovery_trial_releases_single_flight_ownership() {
     let now_ms = v3_relay_provider_policy_now_epoch_ms().unwrap();
     let pending_action =
         routecodex_v3_error::V3ProviderFailureAction::recoverable("pending business trial");
+    let stage1_seed_ms = now_ms.saturating_sub(
+        routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms
+            + routecodex_v3_config::internal::v3_internal_health_policy().tiered_stage1_cooldown_ms
+            + 1,
+    );
+    for _ in 0..5 {
+        health
+            .store
+            .record_provider_failure_action(
+                "first",
+                "key1",
+                "gpt-test",
+                &pending_action,
+                stage1_seed_ms,
+            )
+            .expect("provider stage 1 cooldown setup");
+    }
     let seed_now_ms = now_ms.saturating_sub(
         routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms,
     );
-    for _ in 0..10 {
+    for _ in 0..5 {
         health
             .store
             .record_provider_failure_action(
@@ -1167,7 +1197,7 @@ fn cancelled_business_recovery_trial_releases_single_flight_ownership() {
                 &pending_action,
                 seed_now_ms,
             )
-            .expect("provider cooldown setup");
+            .expect("provider stage 2 cooldown setup");
     }
     let first_control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
     assert!(first_control
@@ -1331,11 +1361,17 @@ fn recovered_primary_failback_is_not_starved_by_backup_successes() {
     };
     assert_eq!(selected.candidate.provider_id, "second");
 
-    for now_ms in 101..111 {
+    for now_ms in 101..106 {
         health
             .store
             .record_provider_failure_action("second", "key1", "gpt-test", &failure, now_ms)
-            .expect("primary failure");
+            .expect("primary stage 1 failure");
+    }
+    for now_ms in 1_800_106..1_800_111 {
+        health
+            .store
+            .record_provider_failure_action("second", "key1", "gpt-test", &failure, now_ms)
+            .expect("primary stage 2 failure");
     }
     let selected = resolve_target(&manifest, "failback_liveness", &health);
     let V3RelayProviderTargetResolution::Selected(selected) = selected else {
@@ -1343,7 +1379,7 @@ fn recovered_primary_failback_is_not_starved_by_backup_successes() {
     };
     assert_eq!(selected.candidate.provider_id, "first");
 
-    for now_ms in 105..155 {
+    for now_ms in 1_800_115..1_800_165 {
         health
             .store
             .record_provider_key_success("first", "key1", "gpt-test", now_ms)
@@ -1357,7 +1393,7 @@ fn recovered_primary_failback_is_not_starved_by_backup_successes() {
                 "default",
                 Some("key1"),
                 Some("gpt-test"),
-                3_600_111,
+                5_400_111,
             )
             .expect("business trial acquisition")
     else {
@@ -1365,7 +1401,7 @@ fn recovered_primary_failback_is_not_starved_by_backup_successes() {
     };
     assert!(health
         .store
-        .complete_provider_business_recovery_success_with_permit(&permit, 3_600_111)
+        .complete_provider_business_recovery_success_with_permit(&permit, 5_400_111)
         .expect("semantic business trial recovery"));
 
     let selected = resolve_target_for_scope(
@@ -1378,7 +1414,7 @@ fn recovered_primary_failback_is_not_starved_by_backup_successes() {
             "target-resolution-session",
         )
         .expect("target resolution session scope"),
-        3_600_112,
+        5_400_112,
     );
     let V3RelayProviderTargetResolution::Selected(selected) = selected else {
         panic!("recovered primary must be selected");
@@ -1398,9 +1434,9 @@ async fn runtime_policy_maps_account_and_recoverable_http_classes_to_global_heal
         (403, "insufficient_quota", 5),
         (429, "insufficient_quota", 5),
         (429, "provider_http_error", 10),
-        (500, "provider_http_error", 10),
-        (502, "provider_http_error", 10),
-        (599, "provider_http_error", 10),
+        (500, "provider_http_error", 5),
+        (502, "provider_http_error", 5),
+        (599, "provider_http_error", 5),
     ];
     for (status, code, threshold) in cases {
         let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
@@ -1888,7 +1924,26 @@ fn post_commit_sse_failures_cool_provider_and_block_fresh_session() {
             &health, "primary", "key1", "gpt-test", 1, 1, 2_000_000,
         );
 
-    for _ in 0..10 {
+    let stage1_now_ms = v3_relay_provider_policy_now_epoch_ms()
+        .expect("current epoch")
+        .saturating_sub(
+            routecodex_v3_config::internal::v3_internal_health_policy().tiered_stage1_cooldown_ms
+                + 5_000,
+        );
+    let stage1_action = V3ProviderFailureAction::recoverable("stage 1 preseed");
+    for _ in 0..5 {
+        health
+            .store()
+            .record_provider_failure_action(
+                "primary",
+                "key1",
+                "gpt-test",
+                &stage1_action,
+                stage1_now_ms,
+            )
+            .expect("stage 1 setup");
+    }
+    for _ in 0..5 {
         health
             .record_post_commit_provider_stream_failure(
                 &failed_session,
@@ -2985,6 +3040,7 @@ fn transport_error_stays_health_neutral_unless_matched_cooldown_policy_applies()
         cancel_recovery_trial: false,
         decision: &decision,
         reason: Some("peer closed connection without sending TLS close_notify"),
+        error_signature: None,
         failure_now_ms: 1_000,
     };
     let neutral_out = settle_v3_provider_failure_health_precheck(&neutral_input)

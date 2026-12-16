@@ -603,11 +603,11 @@ targets = [
 
     {
         let mut markers = state.fail_markers.lock().await;
-        for i in 0..10 {
+        for i in 0..5 {
             markers.insert(format!("b:s02-cool-b-{i}"), 500);
         }
     }
-    for i in 0..10 {
+    for i in 0..5 {
         let resp = client
             .post(format!("{base}/v1/responses"))
             .json(&json!({"model": "m1", "input": format!("s02-cool-b-{i}"), "stream": false}))
@@ -646,8 +646,8 @@ targets = [
     assert_eq!(b_node["routable"], false);
     assert_eq!(b_node["blocked_reason"], "health_blocked");
     assert!(
-        b_node["cooldown_remaining_ms"].as_i64().unwrap_or(0) > 3_000_000,
-        "s02: B must be in 1h cooldown before revival test: {b_node:?}"
+        b_node["cooldown_remaining_ms"].as_i64().unwrap_or(0) > 1_500_000,
+        "s02: B must be in 30m stage 1 cooldown before revival test: {b_node:?}"
     );
 
     // Also hold C saturated so A and C are both saturated while B is in 1h cooldown
@@ -701,7 +701,7 @@ targets = [
         .unwrap();
     assert_eq!(b_after["routable"], false);
     assert_eq!(b_after["blocked_reason"], "health_blocked");
-    assert!(b_after["cooldown_remaining_ms"].as_u64().unwrap() > 3_000_000);
+    assert!(b_after["cooldown_remaining_ms"].as_u64().unwrap() > 1_500_000);
 
     state.hold_a_release.notify_waiters();
     let _ = holder.await.unwrap();
@@ -714,22 +714,65 @@ targets = [
     // Reopen the same listener with the real persisted episode and advance only
     // its observation clock. Expiry makes a trial possible, without clearing B.
     #[derive(Debug)]
-    struct TrialClock(u64);
+    struct TrialClock(std::sync::atomic::AtomicU64);
     impl routecodex_v3_runtime::V3ProviderHealthObservationClock for TrialClock {
         fn now_epoch_ms(&self) -> u64 {
-            self.0
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
         }
     }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
+    let trial_clock = Arc::new(TrialClock(std::sync::atomic::AtomicU64::new(
+        now + 1_800_001,
+    )));
     let server = routecodex_v3_server::spawn_v3_server_aggregate_with_health_observation_clock(
         manifest,
-        Arc::new(TrialClock(now + 3_600_001)),
+        trial_clock.clone(),
     )
     .await
     .unwrap();
+    // Hold A saturated while driving B past expired Stage 1 into Stage 2 (1h business trial).
+    let c_hold2 = client.clone();
+    let b_hold2 = base.clone();
+    let holder2 = tokio::spawn(async move {
+        c_hold2
+            .post(format!("{b_hold2}/v1/responses"))
+            .json(&json!({"model": "m1", "input": "hold-a:s02-stage2", "stream": false}))
+            .send()
+            .await
+            .unwrap()
+    });
+    assert!(
+        timeout(Duration::from_secs(5), state.hold_a_entered.notified())
+            .await
+            .is_ok(),
+        "stage 2 hold-a must enter"
+    );
+    {
+        let mut markers = state.fail_markers.lock().await;
+        for i in 0..5 {
+            markers.insert(format!("b:s02-cool-b-stage2-{i}"), 500);
+        }
+    }
+    for i in 0..5 {
+        let resp = client
+            .post(format!("{base}/v1/responses"))
+            .json(
+                &json!({"model": "m1", "input": format!("s02-cool-b-stage2-{i}"), "stream": false}),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+    state.hold_a_release.notify_waiters();
+    let _ = holder2.await.unwrap();
+    trial_clock.0.store(
+        now + 1_800_001 + 3_600_001,
+        std::sync::atomic::Ordering::SeqCst,
+    );
     let pool =
         || async {
             let response = client

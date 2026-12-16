@@ -30,8 +30,19 @@ fn issue2f2ab62_internal_defaults_compile_with_supported_error_semantics() {
     assert_eq!(health_policy.auth_quota_streak_threshold, 5);
     assert_eq!(health_policy.auth_quota_cooldown_ms, 3_600_000);
     assert_eq!(health_policy.auth_quota_score_delta_milli, -20);
-    assert_eq!(health_policy.recoverable_streak_threshold, 10);
+    assert_eq!(health_policy.recoverable_streak_threshold, 5);
     assert_eq!(health_policy.recoverable_cooldown_ms, 3_600_000);
+    assert_eq!(health_policy.tiered_stage1_cooldown_ms, 1_800_000);
+    assert_eq!(health_policy.tiered_stage2_cooldown_ms, 3_600_000);
+    assert_eq!(health_policy.provider_correlation_key_threshold, 3);
+    assert_eq!(
+        health_policy.provider_correlation_stage1_cooldown_ms,
+        1_800_000
+    );
+    assert_eq!(
+        health_policy.provider_correlation_stage2_cooldown_ms,
+        3_600_000
+    );
     assert_eq!(health_policy.recoverable_score_delta_milli, -5);
     assert_eq!(health_policy.rate_limit_short_cooldown_ms, 15_000);
     assert_eq!(health_policy.rate_limit_burst_threshold, 10);

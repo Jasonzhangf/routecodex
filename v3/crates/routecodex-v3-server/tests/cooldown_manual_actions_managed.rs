@@ -367,7 +367,7 @@ async fn recoverable_failure_reaches_tenth_and_business_trial_restores_it() {
         .unwrap();
     let base = managed.base.clone();
 
-    for index in 0..10 {
+    for index in 0..5 {
         let marker = format!("zero:fail-{index}");
         zero_success(&client, &base, "test", &marker).await;
         zero_receipt(
@@ -377,10 +377,10 @@ async fn recoverable_failure_reaches_tenth_and_business_trial_restores_it() {
             Some("Bearer controlled-secret"),
         )
         .await;
-        if index < 9 {
+        if index < 4 {
             assert!(
                 !zero_is_cooled(&client, &base).await,
-                "recoverable failure {} must remain below the tenth-failure threshold",
+                "recoverable failure {} must remain below the fifth-failure threshold",
                 index + 1
             );
         }
@@ -394,10 +394,51 @@ async fn recoverable_failure_reaches_tenth_and_business_trial_restores_it() {
         }
     })
     .await
-    .expect("the tenth recoverable failure must commit its exact declared cooldown");
+    .expect("the fifth recoverable failure must commit stage 1 cooldown");
+    let stage1_entries = pool_entries(&client, managed.pool_url()).await;
+    let stage1_exact = stage1_entries
+        .iter()
+        .find(|entry| {
+            entry["provider_id"] == json!("test")
+                && entry["auth_alias"] == json!("key")
+                && entry["model_id"] == json!("test")
+        })
+        .expect("stage 1 cooldown entry");
+    assert_eq!(stage1_exact["until_ms"].as_u64(), Some(now + 1_800_000));
+
+    // Expire Stage 1 and trigger five more failures to enter Stage 2 (1h exclusive business trial).
+    let stage2_now = now + 1_800_000;
+    clock.0.store(stage2_now, Ordering::SeqCst);
+    for index in 0..5 {
+        let marker = format!("zero:fail-stage2-{index}");
+        zero_success(&client, &base, "test", &marker).await;
+        zero_receipt(
+            &upstream,
+            &marker,
+            Some("test"),
+            Some("Bearer controlled-secret"),
+        )
+        .await;
+    }
+    timeout(Duration::from_secs(4), async {
+        loop {
+            let entries = pool_entries(&client, managed.pool_url()).await;
+            if entries.iter().any(|entry| {
+                entry["provider_id"] == json!("test")
+                    && entry["until_ms"]
+                        .as_u64()
+                        .is_some_and(|u| u > now + 1_800_000)
+            }) {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the fifth stage-2 recoverable failure must commit its one-hour cooldown");
     assert!(
         zero_is_cooled(&client, &base).await,
-        "ten real 503 responses must cool the exact identity while fallback succeeds"
+        "five stage-2 503 responses must cool the exact identity while fallback succeeds"
     );
     let entries = pool_entries(&client, managed.pool_url()).await;
     let exact = entries
@@ -411,7 +452,7 @@ async fn recoverable_failure_reaches_tenth_and_business_trial_restores_it() {
     let initial_deadline = exact["until_ms"]
         .as_u64()
         .expect("the committed cooldown must have a deadline");
-    assert_eq!(initial_deadline, now + 3_600_000);
+    assert_eq!(initial_deadline, stage2_now + 3_600_000);
 
     // The cooldown is bound to the exact identity; siblings stay out of the pool.
     let entries = pool_entries(&client, format!("{base}/_routecodex/health/cooldown-pool")).await;
@@ -506,7 +547,7 @@ async fn recoverable_failure_reaches_tenth_and_business_trial_restores_it() {
         "the committed cooldown must accept a trial action: {body}"
     );
 
-    clock.0.store(now + 60_000, Ordering::SeqCst);
+    clock.0.store(stage2_now + 60_000, Ordering::SeqCst);
     zero_success(&client, &base, "test", "zero:before-minimum").await;
     assert!(!upstream
         .business

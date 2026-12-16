@@ -52,6 +52,11 @@ fn fail_n(
     }
 }
 
+fn fail_stage2(store: &V3ProviderHealthStore, session_id: &str, model_id: &str, start_ms: u64) {
+    fail_n(store, session_id, model_id, start_ms, 5);
+    fail_n(store, session_id, model_id, start_ms + 1_800_005, 5);
+}
+
 #[test]
 fn default_failure_blocks_exact_key_model_across_sessions() {
     let store = V3ProviderHealthStore::default();
@@ -113,8 +118,8 @@ fn different_keys_and_models_do_not_combine() {
 #[test]
 fn cooldown_expiry_only_makes_probe_due_and_success_probe_restores() {
     let store = V3ProviderHealthStore::default();
-    fail_n(&store, "session-a", "model-a", 1, 10);
-    let first_due = 5_010;
+    fail_stage2(&store, "session-a", "model-a", 1);
+    let first_due = 1_805_010;
     assert!(store
         .provider_cooldown_probe_keys_due(first_due - 1)
         .unwrap()
@@ -149,9 +154,9 @@ fn cooldown_expiry_only_makes_probe_due_and_success_probe_restores() {
             .unwrap(),
         routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Contended
     ));
-    let trial = acquire_trial(&store, 3_600_010);
+    let trial = acquire_trial(&store, 5_400_010);
     assert!(store
-        .complete_provider_business_recovery_success_with_permit(&trial, 3_600_010)
+        .complete_provider_business_recovery_success_with_permit(&trial, 5_400_010)
         .unwrap());
     assert!(
         store
@@ -160,7 +165,7 @@ fn cooldown_expiry_only_makes_probe_due_and_success_probe_restores() {
                 "provider-a",
                 Some("key-a"),
                 Some("model-a"),
-                3_600_010,
+                5_400_010,
             )
             .available
     );
@@ -169,9 +174,9 @@ fn cooldown_expiry_only_makes_probe_due_and_success_probe_restores() {
 #[test]
 fn due_and_inflight_probes_stay_in_pool_until_exact_success() {
     let store = V3ProviderHealthStore::default();
-    fail_n(&store, "session-a", "model-a", 1, 10);
+    fail_stage2(&store, "session-a", "model-a", 1);
     let due = store
-        .cooldown_entries(2)
+        .cooldown_entries(1_800_012)
         .into_iter()
         .find(|entry| entry.kind == "probe")
         .unwrap()
@@ -222,15 +227,15 @@ fn due_and_inflight_probes_stay_in_pool_until_exact_success() {
         }
     }
     assert!(store
-        .complete_provider_business_recovery_success_with_permit(&permit.unwrap(), 3_600_010)
+        .complete_provider_business_recovery_success_with_permit(&permit.unwrap(), 5_400_010)
         .unwrap());
     assert!(store
-        .cooldown_entries(3_600_011)
+        .cooldown_entries(5_400_011)
         .iter()
         .all(|entry| entry.kind != "probe"));
     assert!(
         store
-            .scheduling_projection_for_key("provider-a", "key-a", "model-a", 1, 1, 3_600_011)
+            .scheduling_projection_for_key("provider-a", "key-a", "model-a", 1, 1, 5_400_011)
             .unwrap()
             .available
     );
@@ -239,8 +244,8 @@ fn due_and_inflight_probes_stay_in_pool_until_exact_success() {
 #[test]
 fn failed_probe_keeps_blocked_and_stretches_next_deadline() {
     let store = V3ProviderHealthStore::default();
-    fail_n(&store, "session-a", "model-a", 1, 10);
-    let first_due = 5_010;
+    fail_stage2(&store, "session-a", "model-a", 1);
+    let first_due = 1_805_010;
     assert_eq!(
         store
             .provider_cooldown_probe_keys_due(first_due)
@@ -250,18 +255,18 @@ fn failed_probe_keeps_blocked_and_stretches_next_deadline() {
         "probe due cadence must be visible before the one-hour minimum"
     );
     let blocked = store
-        .cooldown_entries(3_600_009)
+        .cooldown_entries(5_400_009)
         .into_iter()
         .find(|entry| entry.provider_id == "provider-a")
         .expect("provider-a cooldown entry");
-    assert_eq!(blocked.until_ms, Some(3_600_010));
+    assert_eq!(blocked.until_ms, Some(5_400_010));
     let waiting = store
-        .cooldown_entries(3_600_020)
+        .cooldown_entries(5_400_020)
         .into_iter()
         .find(|entry| entry.provider_id == "provider-a")
         .expect("provider-a cooldown entry");
     assert_eq!(waiting.until_ms, None);
-    let first_trial = 3_600_020;
+    let first_trial = 5_400_020;
     let trial = acquire_trial(&store, first_trial);
     store
         .complete_provider_cooldown_probe_failure_with_permit(&trial, first_trial)
@@ -293,8 +298,8 @@ fn failed_probe_keeps_blocked_and_stretches_next_deadline() {
 #[test]
 fn probe_acquisition_is_single_flight() {
     let store = V3ProviderHealthStore::default();
-    fail_n(&store, "session-a", "model-a", 1, 10);
-    let _trial = acquire_trial(&store, 3_600_010);
+    fail_stage2(&store, "session-a", "model-a", 1);
+    let _trial = acquire_trial(&store, 5_400_010);
     assert!(matches!(
         store
             .acquire_provider_business_recovery_trial_for_interface(
@@ -302,7 +307,7 @@ fn probe_acquisition_is_single_flight() {
                 "default",
                 Some("key-a"),
                 Some("model-a"),
-                3_600_010,
+                5_400_010,
             )
             .unwrap(),
         routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Contended

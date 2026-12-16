@@ -2958,9 +2958,16 @@ fn provider_key_failure_uses_aggressive_probe_ladder_and_recovers() {
     .expect("test provider failure session scope");
 
     let action = routecodex_v3_error::V3ProviderFailureAction::recoverable("controlled failure");
-    for _ in 0..10 {
+    for _ in 0..5 {
         store
             .record_provider_failure_action("limited", "key1", "gpt-5.5", &action, 1_000)
+            .unwrap();
+    }
+    let stage2_start_ms = 1_000
+        + routecodex_v3_config::internal::v3_internal_health_policy().tiered_stage1_cooldown_ms;
+    for _ in 0..5 {
+        store
+            .record_provider_failure_action("limited", "key1", "gpt-5.5", &action, stage2_start_ms)
             .unwrap();
     }
     assert!(
@@ -2970,13 +2977,18 @@ fn provider_key_failure_uses_aggressive_probe_ladder_and_recovers() {
                 "limited",
                 Some("key1"),
                 Some("gpt-5.5"),
-                5_999,
+                stage2_start_ms + 4_999,
             )
             .available
     );
     assert!(
         store
-            .availability("limited", Some("key1"), Some("other-model"), 5_999)
+            .availability(
+                "limited",
+                Some("key1"),
+                Some("other-model"),
+                stage2_start_ms + 4_999,
+            )
             .available
     );
 
@@ -2986,11 +2998,11 @@ fn provider_key_failure_uses_aggressive_probe_ladder_and_recovers() {
         Some("gpt-5.5".to_string()),
     );
     assert!(store
-        .provider_cooldown_probe_keys_due(6_000)
+        .provider_cooldown_probe_keys_due(stage2_start_ms + 5_000)
         .unwrap()
         .contains(&exact_key));
-    let expired_at =
-        1_000 + routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms;
+    let expired_at = stage2_start_ms
+        + routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms;
     let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
         store
             .acquire_provider_business_recovery_trial_for_interface(
@@ -3070,21 +3082,36 @@ fn provider_key_failure_uses_aggressive_probe_ladder_and_recovers() {
     );
 
     let re_fail_at = expired_at + 50_000;
-    for _ in 0..10 {
+    for _ in 0..5 {
         store
             .record_provider_failure_action(
                 "limited",
                 "key1",
                 "gpt-5.5",
                 &routecodex_v3_error::V3ProviderFailureAction::recoverable(
-                    "fast recovery failed again",
+                    "fast recovery stage 1 failed again",
                 ),
                 re_fail_at,
             )
             .unwrap();
     }
+    let re_fail_stage2 = re_fail_at
+        + routecodex_v3_config::internal::v3_internal_health_policy().tiered_stage1_cooldown_ms;
+    for _ in 0..5 {
+        store
+            .record_provider_failure_action(
+                "limited",
+                "key1",
+                "gpt-5.5",
+                &routecodex_v3_error::V3ProviderFailureAction::recoverable(
+                    "fast recovery stage 2 failed again",
+                ),
+                re_fail_stage2,
+            )
+            .unwrap();
+    }
     assert!(store
-        .provider_cooldown_probe_keys_due(re_fail_at + 5_000)
+        .provider_cooldown_probe_keys_due(re_fail_stage2 + 5_000)
         .unwrap()
         .contains(&exact_key));
 }

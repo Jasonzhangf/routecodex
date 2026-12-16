@@ -4795,3 +4795,224 @@ fn same_tier_sibling_switches_before_lower_tier_on_failure() {
     assert!(second.provider_id == "a" || second.provider_id == "b");
     assert_ne!(second.provider_id, "c");
 }
+
+#[test]
+fn sliding_active_window_spreads_five_sessions_even_sticky_and_evicts_to_tail_on_cooldown() {
+    let mut members_toml = Vec::new();
+    let mut entries_toml = Vec::new();
+    for i in 1..=26 {
+        let alias = format!("k{i}");
+        members_toml.push(format!("\"{alias}\""));
+        entries_toml.push(format!("{{ alias = \"{alias}\", env = \"KEY_{i}\" }}"));
+    }
+    let source = format!(
+        r#"
+version = 3
+[servers.s]
+bind = "127.0.0.1"
+port = 4000
+routing_group = "g"
+endpoints = ["responses"]
+[providers.p]
+type = "responses"
+base_url = "http://p.invalid/v1"
+default_model = "m"
+auth = {{ type = "api_key", entries = [{entries}] }}
+account_rotation = {{ members = [{members}], period_ms = 14400000, active_size = 5 }}
+[providers.p.models.m]
+wire_name = "m"
+capabilities = ["text"]
+[route_groups.g.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [{{ kind = "provider_model", provider = "p", model = "m", priority = 1 }}]
+"#,
+        entries = entries_toml.join(", "),
+        members = members_toml.join(", "),
+    );
+    let manifest = compile_v3_config_05_manifest(
+        parse_v3_config_02_authoring(&source).expect("sliding window authoring"),
+    )
+    .expect("sliding window manifest");
+    let target = V3TargetInterpreter::default();
+    let state = V3ActiveKeySelectionState::default();
+    state.configure_provider_accounts(&manifest.providers);
+    state.enable_route_affinity(V3RouteAffinityConfig::default());
+    let empty_identities = BTreeSet::new();
+    let empty_providers = BTreeSet::new();
+    let empty_compact = BTreeSet::new();
+    let scope = V3RequestFactScope {
+        excluded_provider_ids: &empty_providers,
+        undispatched_skipped_identities: &empty_identities,
+        blocked_compact_providers: &empty_compact,
+    };
+
+    let pick = |sid: &str, now_ms: u64| {
+        target
+            .select_available_with_health_and_request_scope(
+                expanded_with(&manifest, &target, now_ms),
+                &AlwaysHealthy,
+                now_ms,
+                0,
+                Some(&V3ActiveKeySelectionContext {
+                    listener_id: "s",
+                    session_id: Some(sid),
+                    state: &state,
+                    excluded: &empty_identities,
+                }),
+                &scope,
+            )
+            .expect("active window selection")
+    };
+
+    // Five concurrent sessions spread evenly 1-per-key across the initial 5-key window (k1..=k5).
+    let expected_window: BTreeSet<String> = (1..=5).map(|i| format!("k{i}")).collect();
+    let mut first_turn = Vec::new();
+    for i in 1..=5 {
+        let sid = format!("sess-{i}");
+        let selected = pick(&sid, 1_000);
+        assert!(expected_window.contains(&selected.candidate.auth_alias));
+        state.record_route_affinity_success(
+            "s",
+            "g",
+            "default",
+            &sid,
+            &selected.candidate.active_key_identity(),
+            1_000,
+        );
+        first_turn.push((sid, selected.candidate.auth_alias));
+    }
+    let assigned: BTreeSet<String> = first_turn.iter().map(|(_, alias)| alias.clone()).collect();
+    assert_eq!(
+        assigned, expected_window,
+        "five sessions must fill all five active keys evenly"
+    );
+
+    // Second turn: all five sessions remain sticky to their exact key.
+    for (sid, alias) in &first_turn {
+        assert_eq!(pick(sid, 1_500).candidate.auth_alias, *alias);
+    }
+
+    // Cooldown evicts sess-1's key to tail, promotes k6, and invalidates sess-1's sticky binding.
+    let evicted_alias = first_turn[0].1.clone();
+    assert!(state.evict_provider_account_to_tail("p", &evicted_alias));
+    let preview = state
+        .preview_provider_accounts(std::iter::once(&"p".to_string()), std::time::Instant::now());
+    assert!(preview["p"].contains("k6"));
+    assert!(!preview["p"].contains(&evicted_alias));
+
+    for (sid, alias) in &first_turn[1..] {
+        assert_eq!(
+            pick(sid, 2_000).candidate.auth_alias,
+            *alias,
+            "unaffected sessions must stay sticky after sibling cooldown eviction"
+        );
+    }
+    assert_eq!(
+        pick(&first_turn[0].0, 2_000).candidate.auth_alias,
+        "k6",
+        "session on evicted key must move to the promoted standby key with zero load"
+    );
+}
+
+#[test]
+fn sliding_active_window_rotates_expired_key_to_tail_on_begin_and_rebinds_session() {
+    let source = r#"
+version = 3
+[servers.s]
+bind = "127.0.0.1"
+port = 4000
+routing_group = "g"
+endpoints = ["responses"]
+[providers.p]
+type = "responses"
+base_url = "http://p.invalid/v1"
+default_model = "m"
+auth = { type = "api_key", entries = [
+  { alias = "k1", env = "K1" },
+  { alias = "k2", env = "K2" },
+  { alias = "k3", env = "K3" },
+  { alias = "k4", env = "K4" },
+] }
+account_rotation = { members = ["k1", "k2", "k3", "k4"], period_ms = 60000, active_size = 2 }
+[providers.p.models.m]
+wire_name = "m"
+capabilities = ["text"]
+[route_groups.g.pools.default]
+selection = { strategy = "priority" }
+targets = [{ kind = "provider_model", provider = "p", model = "m", priority = 1 }]
+"#;
+    let manifest = compile_v3_config_05_manifest(
+        parse_v3_config_02_authoring(&source).expect("period rotation authoring"),
+    )
+    .expect("period rotation manifest");
+    let target = V3TargetInterpreter::default();
+    let state = V3ActiveKeySelectionState::default();
+    state.configure_provider_accounts(&manifest.providers);
+    state.enable_route_affinity(V3RouteAffinityConfig::default());
+    let empty_identities = BTreeSet::new();
+    let empty_providers = BTreeSet::new();
+    let empty_compact = BTreeSet::new();
+    let scope = V3RequestFactScope {
+        excluded_provider_ids: &empty_providers,
+        undispatched_skipped_identities: &empty_identities,
+        blocked_compact_providers: &empty_compact,
+    };
+
+    let t0 = std::time::Instant::now();
+    let pick = |sid: &str, now_ms: u64| {
+        target
+            .select_available_with_health_and_request_scope(
+                expanded_with(&manifest, &target, now_ms),
+                &AlwaysHealthy,
+                now_ms,
+                0,
+                Some(&V3ActiveKeySelectionContext {
+                    listener_id: "s",
+                    session_id: Some(sid),
+                    state: &state,
+                    excluded: &empty_identities,
+                }),
+                &scope,
+            )
+            .expect("selection")
+    };
+
+    let sel1 = pick("s1", 1_000);
+    let a1 = sel1.candidate.auth_alias.clone();
+    assert!(state.begin_provider_account_dispatch(sel1.account_rotation.as_ref().unwrap(), t0));
+    state.record_route_affinity_success(
+        "s",
+        "g",
+        "default",
+        "s1",
+        &sel1.candidate.active_key_identity(),
+        1_000,
+    );
+
+    let sel2 = pick("s2", 21_000);
+    let a2 = sel2.candidate.auth_alias.clone();
+    assert_ne!(a1, a2);
+    assert!(state.begin_provider_account_dispatch(
+        sel2.account_rotation.as_ref().unwrap(),
+        t0 + std::time::Duration::from_secs(20),
+    ));
+    state.record_route_affinity_success(
+        "s",
+        "g",
+        "default",
+        "s2",
+        &sel2.candidate.active_key_identity(),
+        21_000,
+    );
+
+    // At t0 + 60s, a1 has expired while a2 still has 20s left. Begin dispatch for a2 rotates a1 to tail
+    // and invalidates s1's affinity while keeping s2 bound to a2.
+    let at_expiry = t0 + std::time::Duration::from_secs(60);
+    let preview = state.preview_provider_accounts(std::iter::once(&"p".to_string()), at_expiry);
+    let a2_rotated_sel = preview["p"].for_alias(&a2).expect("a2 remains active");
+    assert!(preview["p"].contains("k3"));
+    assert!(!preview["p"].contains(&a1));
+    assert!(state.begin_provider_account_dispatch(&a2_rotated_sel, at_expiry));
+    assert_eq!(pick("s1", 61_000).candidate.auth_alias, "k3");
+    assert_eq!(pick("s2", 61_000).candidate.auth_alias, a2);
+}

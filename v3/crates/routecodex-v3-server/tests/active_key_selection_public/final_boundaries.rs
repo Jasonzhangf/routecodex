@@ -279,7 +279,18 @@ async fn contended_trial(path: Path) {
         .record_provider_key_success("controlled", "A", "wire", NOW - 5000)
         .unwrap();
     let trial_action = routecodex_v3_error::V3ProviderFailureAction::recoverable("trial");
-    for _ in 0..10 {
+    for _ in 0..5 {
+        store
+            .record_provider_failure_action(
+                "controlled",
+                "A",
+                "wire",
+                &trial_action,
+                NOW - 3_600_001 - 1_800_001,
+            )
+            .unwrap();
+    }
+    for _ in 0..5 {
         store
             .record_provider_failure_action(
                 "controlled",
