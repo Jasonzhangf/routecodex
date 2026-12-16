@@ -26,6 +26,7 @@ fn compile_auth_validates_secret_file_key_at_config_time() {
         "p",
         authoring_with(V3ProviderAuthEntryAuthoringConfig {
             alias: "key1".to_string(),
+            enabled: None,
             env: None,
             token_file: None,
             api_key: None,
@@ -54,6 +55,7 @@ fn compile_auth_validates_secret_file_key_at_config_time() {
         "p",
         authoring_with(V3ProviderAuthEntryAuthoringConfig {
             alias: "key1".to_string(),
+            enabled: None,
             env: None,
             token_file: None,
             api_key: None,
@@ -78,6 +80,7 @@ fn compile_auth_validates_secret_file_key_at_config_time() {
         "p",
         authoring_with(V3ProviderAuthEntryAuthoringConfig {
             alias: "key1".to_string(),
+            enabled: None,
             env: None,
             token_file: None,
             api_key: None,
@@ -104,6 +107,7 @@ fn compile_auth_validates_secret_file_key_at_config_time() {
 fn compile_auth_rejects_round_robin_strategy() {
     let mut authoring = authoring_with(V3ProviderAuthEntryAuthoringConfig {
         alias: "key1".to_string(),
+        enabled: None,
         priority: None,
         weight: None,
         env: Some("PROVIDER_KEY".to_string()),
@@ -133,6 +137,7 @@ fn compile_auth_rejects_invalid_priority_and_weight() {
         "p",
         authoring_with(V3ProviderAuthEntryAuthoringConfig {
             alias: "key1".to_string(),
+            enabled: None,
             priority: Some(-1),
             weight: None,
             env: Some("PROVIDER_KEY".to_string()),
@@ -157,6 +162,7 @@ fn compile_auth_rejects_invalid_priority_and_weight() {
         "p",
         authoring_with(V3ProviderAuthEntryAuthoringConfig {
             alias: "key1".to_string(),
+            enabled: None,
             priority: None,
             weight: Some(0),
             env: Some("PROVIDER_KEY".to_string()),
@@ -192,6 +198,7 @@ fn oauth_entry(
 ) -> V3ProviderAuthEntryAuthoringConfig {
     V3ProviderAuthEntryAuthoringConfig {
         alias: "oauth-key".to_string(),
+        enabled: None,
         priority: None,
         weight: None,
         env: None,
@@ -421,4 +428,147 @@ oauth_store = { kind = "memory" }
     .unwrap();
     assert_eq!(parsed.auth_type, V3ProviderAuthType::OAuth);
     assert_eq!(parsed.entries.len(), 1);
+}
+
+#[test]
+fn compile_auth_excludes_disabled_entries_and_retains_enabled_entries() {
+    let manifest = compile_auth(
+        "p",
+        V3ProviderAuthAuthoringConfig {
+            auth_type: V3ProviderAuthType::ApiKey,
+            selection: V3SelectionPolicy::default(),
+            entries: vec![
+                V3ProviderAuthEntryAuthoringConfig {
+                    alias: "disabled-key".to_string(),
+                    enabled: Some(false),
+                    priority: None,
+                    weight: None,
+                    env: Some("DISABLED_KEY".to_string()),
+                    token_file: None,
+                    api_key: None,
+                    secret_file: None,
+                    secret_key: None,
+                    oauth_source: None,
+                    refresh_endpoint: None,
+                    client_id: None,
+                    refresh_before_seconds: None,
+                    oauth_store: None,
+                },
+                V3ProviderAuthEntryAuthoringConfig {
+                    alias: "default-enabled".to_string(),
+                    enabled: None,
+                    priority: None,
+                    weight: None,
+                    env: Some("DEFAULT_KEY".to_string()),
+                    token_file: None,
+                    api_key: None,
+                    secret_file: None,
+                    secret_key: None,
+                    oauth_source: None,
+                    refresh_endpoint: None,
+                    client_id: None,
+                    refresh_before_seconds: None,
+                    oauth_store: None,
+                },
+                V3ProviderAuthEntryAuthoringConfig {
+                    alias: "explicit-enabled".to_string(),
+                    enabled: Some(true),
+                    priority: None,
+                    weight: None,
+                    env: Some("EXPLICIT_KEY".to_string()),
+                    token_file: None,
+                    api_key: None,
+                    secret_file: None,
+                    secret_key: None,
+                    oauth_source: None,
+                    refresh_endpoint: None,
+                    client_id: None,
+                    refresh_before_seconds: None,
+                    oauth_store: None,
+                },
+            ],
+        },
+    )
+    .unwrap();
+    let aliases: Vec<&str> = manifest
+        .entries
+        .iter()
+        .map(|entry| entry.alias.as_str())
+        .collect();
+    assert_eq!(aliases, vec!["default-enabled", "explicit-enabled"]);
+}
+
+#[test]
+fn compile_auth_rejects_when_all_entries_are_disabled() {
+    let error = compile_auth(
+        "p",
+        authoring_with(V3ProviderAuthEntryAuthoringConfig {
+            alias: "disabled-only".to_string(),
+            enabled: Some(false),
+            priority: None,
+            weight: None,
+            env: Some("DISABLED_KEY".to_string()),
+            token_file: None,
+            api_key: None,
+            secret_file: None,
+            secret_key: None,
+            oauth_source: None,
+            refresh_endpoint: None,
+            client_id: None,
+            refresh_before_seconds: None,
+            oauth_store: None,
+        }),
+    )
+    .unwrap_err();
+    assert!(
+        error.to_string().contains("must enable at least one entry"),
+        "{error}"
+    );
+}
+
+#[test]
+fn compile_auth_still_rejects_duplicate_alias_when_one_is_disabled() {
+    let error = compile_auth(
+        "p",
+        V3ProviderAuthAuthoringConfig {
+            auth_type: V3ProviderAuthType::ApiKey,
+            selection: V3SelectionPolicy::default(),
+            entries: vec![
+                V3ProviderAuthEntryAuthoringConfig {
+                    alias: "dup".to_string(),
+                    enabled: Some(false),
+                    priority: None,
+                    weight: None,
+                    env: Some("KEY_A".to_string()),
+                    token_file: None,
+                    api_key: None,
+                    secret_file: None,
+                    secret_key: None,
+                    oauth_source: None,
+                    refresh_endpoint: None,
+                    client_id: None,
+                    refresh_before_seconds: None,
+                    oauth_store: None,
+                },
+                V3ProviderAuthEntryAuthoringConfig {
+                    alias: "dup".to_string(),
+                    enabled: Some(true),
+                    priority: None,
+                    weight: None,
+                    env: Some("KEY_B".to_string()),
+                    token_file: None,
+                    api_key: None,
+                    secret_file: None,
+                    secret_key: None,
+                    oauth_source: None,
+                    refresh_endpoint: None,
+                    client_id: None,
+                    refresh_before_seconds: None,
+                    oauth_store: None,
+                },
+            ],
+        },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("duplicate auth alias"), "{error}");
 }

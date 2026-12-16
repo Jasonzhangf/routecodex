@@ -268,6 +268,7 @@ fn compile_v2_auth(
                 .into_iter()
                 .map(|(alias, secret_key)| V2ProviderAuthEntry {
                     alias: Some(alias),
+                    enabled: None,
                     api_key: None,
                     env: None,
                     token_file: None,
@@ -278,6 +279,7 @@ fn compile_v2_auth(
         }
         (None, None) => vec![V2ProviderAuthEntry {
             alias: Some("key1".to_string()),
+            enabled: None,
             api_key,
             env,
             token_file,
@@ -305,6 +307,7 @@ fn compile_v2_auth(
         if let Some(env) = entry.env {
             v3_entries.push(V3ProviderAuthEntryAuthoringConfig {
                 alias,
+                enabled: entry.enabled,
                 priority: None,
                 weight: None,
                 env: Some(env),
@@ -340,6 +343,7 @@ fn compile_v2_auth(
             }
             v3_entries.push(V3ProviderAuthEntryAuthoringConfig {
                 alias,
+                enabled: entry.enabled,
                 priority: None,
                 weight: None,
                 env: None,
@@ -364,6 +368,7 @@ fn compile_v2_auth(
             }
             v3_entries.push(V3ProviderAuthEntryAuthoringConfig {
                 alias,
+                enabled: entry.enabled,
                 priority: None,
                 weight: None,
                 env: None,
@@ -391,6 +396,7 @@ fn compile_v2_auth(
         }
         v3_entries.push(V3ProviderAuthEntryAuthoringConfig {
             alias,
+            enabled: entry.enabled,
             priority: None,
             weight: None,
             env: None,
@@ -554,6 +560,8 @@ pub struct V2ProviderAuthConfig {
 #[serde(rename_all = "camelCase")]
 pub struct V2ProviderAuthEntry {
     pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     pub api_key: Option<String>,
     pub env: Option<String>,
     pub token_file: Option<String>,
