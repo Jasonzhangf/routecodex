@@ -119,9 +119,14 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
     ));
     let first = V3ProviderHealthStore::from_manifest_with_persistence_path(&manifest, path.clone());
     let quota_action = routecodex_v3_error::V3ProviderFailureAction::recoverable("quota");
-    for offset in 0..10 {
+    for offset in 0..5 {
         first
             .record_provider_failure_action("p", "k", "m", &quota_action, 1_000 + offset)
+            .unwrap();
+    }
+    for offset in 0..5 {
+        first
+            .record_provider_failure_action("p", "k", "m", &quota_action, 1_801_005 + offset)
             .unwrap();
     }
     let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(
@@ -132,7 +137,7 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
             "default",
             Some("k"),
             Some("m"),
-            3_601_009,
+            5_401_009,
         )
         .unwrap()
     else {
@@ -140,7 +145,7 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
     };
     assert_eq!(
         first
-            .cooldown_entries(3_601_009)
+            .cooldown_entries(5_401_009)
             .iter()
             .find(|entry| entry.kind == "probe")
             .unwrap()
@@ -158,13 +163,13 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
     let reader = V3ProviderSessionAvailabilityReader::new(restored.clone(), scope.clone());
     assert!(
         !reader
-            .availability("p", Some("k"), Some("m"), 2_000)
+            .availability("p", Some("k"), Some("m"), 1_802_000)
             .available
     );
-    let projection = reader.availability("p", Some("k"), Some("m"), 3_601_009);
+    let projection = reader.availability("p", Some("k"), Some("m"), 5_401_009);
     assert_ne!(
         restored
-            .cooldown_entries(3_601_009)
+            .cooldown_entries(5_401_009)
             .iter()
             .find(|entry| entry.kind == "probe")
             .unwrap()
@@ -185,24 +190,24 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
             "default",
             Some("k"),
             Some("m"),
-            3_601_009,
+            5_401_009,
         )
         .unwrap()
     else {
         panic!("restored expired cooldown must expose a business trial");
     };
     restored
-        .complete_provider_cooldown_probe_failure_with_permit(&startup_trial, 3_601_009)
+        .complete_provider_cooldown_probe_failure_with_permit(&startup_trial, 5_401_009)
         .unwrap();
     assert!(
         !reader
-            .availability("p", Some("k"), Some("m"), 3_601_010)
+            .availability("p", Some("k"), Some("m"), 5_401_010)
             .available
     );
 
     assert_eq!(
         restored
-            .provider_cooldown_probe_keys_due(3_611_009)
+            .provider_cooldown_probe_keys_due(5_411_009)
             .unwrap(),
         vec![("p".into(), Some("k".into()), Some("m".into()))]
     );
@@ -214,14 +219,14 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
             "default",
             Some("k"),
             Some("m"),
-            3_611_009,
+            5_411_009,
         )
         .unwrap()
     else {
         panic!("failed trial must remain retryable");
     };
     assert!(restored
-        .complete_provider_business_recovery_success_with_permit(&recovery_trial, 3_611_010)
+        .complete_provider_business_recovery_success_with_permit(&recovery_trial, 5_411_010)
         .unwrap());
     assert!(
         reader
@@ -269,9 +274,14 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
     ));
     let store = V3ProviderHealthStore::from_manifest_with_persistence_path(&manifest, path);
     let action = routecodex_v3_error::V3ProviderFailureAction::recoverable("timeout");
-    for offset in 0..10 {
+    for offset in 0..5 {
         store
             .record_provider_failure_action("p", "k", "m", &action, 1_000 + offset)
+            .unwrap();
+    }
+    for offset in 0..5 {
+        store
+            .record_provider_failure_action("p", "k", "m", &action, 1_801_005 + offset)
             .unwrap();
     }
     let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
@@ -281,21 +291,21 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
                 "default",
                 Some("k"),
                 Some("m"),
-                3_601_009,
+                5_401_009,
             )
             .unwrap()
     else {
         panic!("expired cooldown must acquire business trial");
     };
     store
-        .complete_provider_cooldown_probe_failure_with_permit(&permit, 3_601_009)
+        .complete_provider_cooldown_probe_failure_with_permit(&permit, 5_401_009)
         .unwrap();
     assert!(store
-        .provider_cooldown_probe_keys_due(3_611_008)
+        .provider_cooldown_probe_keys_due(5_411_008)
         .unwrap()
         .is_empty());
     assert_eq!(
-        store.provider_cooldown_probe_keys_due(3_611_009).unwrap(),
+        store.provider_cooldown_probe_keys_due(5_411_009).unwrap(),
         vec![("p".into(), Some("k".into()), Some("m".into()))]
     );
 }

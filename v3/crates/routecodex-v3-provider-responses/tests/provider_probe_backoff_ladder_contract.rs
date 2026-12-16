@@ -57,8 +57,16 @@ fn reach_threshold(
     action: &V3ProviderFailureAction,
 ) -> u64 {
     let (provider, key, model) = identity;
-    let blocked_at = started_at + threshold() - 1;
-    for now_ms in started_at..=blocked_at {
+    let stage1_end = started_at + threshold() - 1;
+    for now_ms in started_at..=stage1_end {
+        let health = store
+            .record_provider_failure_action(provider, key, model, action, now_ms)
+            .unwrap();
+        assert_eq!(health.cooldown, now_ms == stage1_end);
+    }
+    let stage2_start = stage1_end + v3_internal_health_policy().tiered_stage1_cooldown_ms + 1;
+    let blocked_at = stage2_start + threshold() - 1;
+    for now_ms in stage2_start..=blocked_at {
         let health = store
             .record_provider_failure_action(provider, key, model, action, now_ms)
             .unwrap();
@@ -185,7 +193,7 @@ fn successful_recovery_restarts_the_business_streak_and_probe_cadence() {
 fn session_business_success_does_not_remove_pending_probe() {
     let store = V3ProviderHealthStore::default();
     let session = scope();
-    reach_threshold(
+    let blocked_at = reach_threshold(
         &store,
         ("provider-a", "key-a", "model-a"),
         1,
@@ -197,7 +205,7 @@ fn session_business_success_does_not_remove_pending_probe() {
             "provider-a",
             Some("key-a"),
             Some("model-a"),
-            30_003,
+            blocked_at + 30_000,
         )
         .unwrap();
     assert!(
@@ -207,7 +215,7 @@ fn session_business_success_does_not_remove_pending_probe() {
                 "provider-a",
                 Some("key-a"),
                 Some("model-a"),
-                30_004,
+                blocked_at + 30_001,
             )
             .available,
         "a session success without ownership cannot end the committed hour"

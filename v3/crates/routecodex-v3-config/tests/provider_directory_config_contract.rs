@@ -159,6 +159,43 @@ fn directory_account_rotation_preserves_order_and_can_omit_the_period() {
         .unwrap();
     assert_eq!(rotation.members, ["key2", "key1"]);
     assert_eq!(rotation.period_ms, None);
+    assert_eq!(rotation.active_size, None);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn directory_account_rotation_accepts_positive_active_size_and_rejects_zero() {
+    let root = temp_root("rotation-active-size");
+    let token = write_token(&root, "external");
+    write_provider(
+        &root,
+        "external",
+        "responses",
+        "gpt-test",
+        &token,
+        r#"account_rotation = { members = ["key1"], active_size = 5 }"#,
+    );
+    let config_path = root.join("config.v3.toml");
+    fs::write(&config_path, directory_root_config("external", "gpt-test")).unwrap();
+    let manifest = V3ConfigStore::new(&config_path).load_snapshot().unwrap();
+    let rotation = manifest.providers["external"]
+        .account_rotation
+        .as_ref()
+        .unwrap();
+    assert_eq!(rotation.active_size, Some(5));
+    write_provider(
+        &root,
+        "external",
+        "responses",
+        "gpt-test",
+        &token,
+        r#"account_rotation = { members = ["key1"], active_size = 0 }"#,
+    );
+    let error = V3ConfigStore::new(&config_path)
+        .load_snapshot()
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("account_rotation"), "{error}");
     fs::remove_dir_all(root).unwrap();
 }
 

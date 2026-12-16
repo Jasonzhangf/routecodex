@@ -569,6 +569,8 @@ pub struct V3ProviderAuthoringConfig {
 pub struct V3ProviderAccountRotation {
     pub members: Vec<String>,
     pub period_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_size: Option<usize>,
 }
 
 /// Provider 请求建立和非流式 body 的默认超时（毫秒）。

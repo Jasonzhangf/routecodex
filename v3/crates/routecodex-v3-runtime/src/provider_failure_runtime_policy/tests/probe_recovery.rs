@@ -6,10 +6,27 @@ fn cancelled_business_recovery_trial_releases_exact_generation() {
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
     let now_ms = v3_relay_provider_policy_now_epoch_ms().unwrap();
     let seed_action = routecodex_v3_error::V3ProviderFailureAction::recoverable("test cooldown");
+    let stage1_seed_ms = now_ms.saturating_sub(
+        routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms
+            + routecodex_v3_config::internal::v3_internal_health_policy().tiered_stage1_cooldown_ms
+            + 1,
+    );
+    for _ in 0..5 {
+        health
+            .store
+            .record_provider_failure_action(
+                "primary",
+                "key1",
+                "gpt-test",
+                &seed_action,
+                stage1_seed_ms,
+            )
+            .unwrap();
+    }
     let seed_now_ms = now_ms.saturating_sub(
         routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms,
     );
-    for _ in 0..10 {
+    for _ in 0..5 {
         health
             .store
             .record_provider_failure_action(
@@ -70,7 +87,27 @@ fn post_commit_sse_failure_enters_provider_cooldown_after_ten_same_errors() {
         "Responses SSE event must be a JSON object",
     );
 
-    for _attempt in 0..10 {
+    let stage1_seed_ms = v3_relay_provider_policy_now_epoch_ms()
+        .expect("current epoch")
+        .saturating_sub(
+            routecodex_v3_config::internal::v3_internal_health_policy().tiered_stage1_cooldown_ms
+                + 5_000,
+        );
+    let stage1_action = routecodex_v3_error::V3ProviderFailureAction::recoverable("stage 1");
+    for _ in 0..5 {
+        health
+            .store
+            .record_provider_failure_action(
+                "primary",
+                "key1",
+                "gpt-test",
+                &stage1_action,
+                stage1_seed_ms,
+            )
+            .unwrap();
+    }
+
+    for _attempt in 0..5 {
         health
             .record_post_commit_provider_stream_failure_from_source(
                 &session,
@@ -93,16 +130,16 @@ fn post_commit_sse_failure_enters_provider_cooldown_after_ten_same_errors() {
             );
         assert_eq!(
             projection.available,
-            _attempt != 9,
-            "the tenth typed recoverable post-commit SSE failure must cool the exact identity"
+            _attempt != 4,
+            "the fifth stage-2 typed recoverable post-commit SSE failure must cool the exact identity"
         );
         assert_eq!(
             projection
                 .blocked_scopes
                 .iter()
                 .any(|scope| scope == "provider_cooldown_probe_pending"),
-            _attempt == 9,
-            "only the committed tenth failure owns a recovery probe"
+            _attempt == 4,
+            "only the committed fifth stage-2 failure owns a recovery probe"
         );
     }
 }
@@ -124,7 +161,27 @@ fn business_success_resets_post_commit_streak_and_preserves_committed_cooldown()
         "Responses SSE event must be a JSON object",
     );
 
-    for _ in 0..10 {
+    let stage1_seed_ms = v3_relay_provider_policy_now_epoch_ms()
+        .expect("current epoch")
+        .saturating_sub(
+            routecodex_v3_config::internal::v3_internal_health_policy().tiered_stage1_cooldown_ms
+                + 5_000,
+        );
+    let stage1_action = routecodex_v3_error::V3ProviderFailureAction::recoverable("stage 1");
+    for _ in 0..5 {
+        health
+            .store
+            .record_provider_failure_action(
+                "primary",
+                "key1",
+                "gpt-test",
+                &stage1_action,
+                stage1_seed_ms,
+            )
+            .unwrap();
+    }
+
+    for _ in 0..5 {
         health
             .record_post_commit_provider_stream_failure_from_source(
                 &session,
@@ -145,7 +202,7 @@ fn business_success_resets_post_commit_streak_and_preserves_committed_cooldown()
         )
         .expect("non-owner success must not alter the committed episode");
     assert_eq!(
-        success.failure_streak, 10,
+        success.failure_streak, 5,
         "a dispatched attempt without the trial cannot reset the episode"
     );
     assert!(!success.available);
@@ -182,7 +239,7 @@ fn business_success_resets_post_commit_streak_and_preserves_committed_cooldown()
         "the exact identity must be immediately routable after the owned business trial"
     );
 
-    for _ in 0..9 {
+    for _ in 0..4 {
         health
             .record_post_commit_provider_stream_failure_from_source(
                 &session,
@@ -226,8 +283,25 @@ fn ten_post_commit_sse_failures_start_recovery_probe_after_five_seconds() {
         "Responses SSE event must be a JSON object",
     );
     let before_failures_ms = v3_relay_provider_policy_now_epoch_ms().expect("current epoch");
+    let stage1_seed_ms = before_failures_ms.saturating_sub(
+        routecodex_v3_config::internal::v3_internal_health_policy().tiered_stage1_cooldown_ms
+            + 5_000,
+    );
+    let stage1_action = routecodex_v3_error::V3ProviderFailureAction::recoverable("stage 1");
+    for _ in 0..5 {
+        health
+            .store
+            .record_provider_failure_action(
+                "primary",
+                "key1",
+                "gpt-test",
+                &stage1_action,
+                stage1_seed_ms,
+            )
+            .unwrap();
+    }
 
-    for _ in 0..10 {
+    for _ in 0..5 {
         health
             .record_post_commit_provider_stream_failure_from_source(
                 &session,

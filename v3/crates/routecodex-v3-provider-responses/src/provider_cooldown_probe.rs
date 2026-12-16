@@ -46,6 +46,9 @@ pub struct V3ProviderCooldownProbeState {
     /// True when added via manual operator/admin cooldown hold (`cooldown-pool/add`),
     /// which must not be bypassed by automatic cooldown revival.
     pub manual_hold: bool,
+    /// True when recovery requires an exclusive business trial (Stage 2 / manual);
+    /// false when timer-only expiry restores routing directly (Stage 1 30m / 15s 429).
+    pub requires_business_trial: bool,
 }
 
 pub fn provider_cooldown_probe_key_for_interface(

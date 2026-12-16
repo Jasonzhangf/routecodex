@@ -29,7 +29,7 @@ fn acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b()
         let store = V3ProviderHealthStore::default();
         let action =
             routecodex_v3_provider_responses::V3ProviderFailureAction::recoverable("transport");
-        for now_ms in 100..109 {
+        for now_ms in 100..105 {
             store
                 .record_provider_failure_action_for_interface(
                     "p",
@@ -41,9 +41,18 @@ fn acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b()
                 )
                 .unwrap();
         }
-        store
-            .record_provider_failure_action_for_interface("p", "alternate", "k", "m", &action, 109)
-            .unwrap();
+        for now_ms in 1_800_105..1_800_110 {
+            store
+                .record_provider_failure_action_for_interface(
+                    "p",
+                    "alternate",
+                    "k",
+                    "m",
+                    &action,
+                    now_ms,
+                )
+                .unwrap();
+        }
         let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(a) =
             store
                 .acquire_provider_business_recovery_trial_for_interface(
@@ -51,7 +60,7 @@ fn acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b()
                     "alternate",
                     Some("k"),
                     Some("m"),
-                    3_600_109,
+                    5_400_109,
                 )
                 .unwrap()
         else {
@@ -60,7 +69,7 @@ fn acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b()
         assert!(store
             .remove_cooldown_entry_for_interface("p", "alternate", Some("k"), Some("m"), "probe")
             .unwrap());
-        for _ in 0..10 {
+        for off in 0..5 {
             store
                 .record_provider_failure_action_for_interface(
                     "p",
@@ -68,7 +77,19 @@ fn acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b()
                     "k",
                     "m",
                     &action,
-                    3_600_200,
+                    5_400_200 + off,
+                )
+                .unwrap();
+        }
+        for off in 0..5 {
+            store
+                .record_provider_failure_action_for_interface(
+                    "p",
+                    "alternate",
+                    "k",
+                    "m",
+                    &action,
+                    7_200_205 + off,
                 )
                 .unwrap();
         }
@@ -79,7 +100,7 @@ fn acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b()
                 "k",
                 "m",
                 &action,
-                3_600_200,
+                7_200_210,
             )
             .unwrap();
         assert!(newer.score_generation > a.expected_generation());
@@ -93,8 +114,8 @@ fn acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b()
             )
             .unwrap()
             .unwrap();
-        assert_eq!(due, 3_605_200);
-        let ready_at = 7_200_200;
+        assert_eq!(due, 7_205_209);
+        let ready_at = 10_800_209;
         assert!(matches!(
             store
                 .acquire_provider_business_recovery_trial_for_interface(
@@ -310,29 +331,34 @@ fn consecutive_429_codes_share_window_and_post_minimum_success_invalidates_old_p
 fn a_late_429_preserves_committed_cooldown_until_current_probe() {
     let store = V3ProviderHealthStore::default();
     let action = real_http_failure_action(503, "provider_http_503");
-    for now_ms in 100..109 {
+    for now_ms in 100..105 {
+        store
+            .record_provider_failure_action("p", "a", "m", &action, now_ms)
+            .unwrap();
+    }
+    for now_ms in 1_800_105..1_800_109 {
         store
             .record_provider_failure_action("p", "a", "m", &action, now_ms)
             .unwrap();
     }
     let committed = store
-        .record_provider_failure_action("p", "a", "m", &action, 109)
+        .record_provider_failure_action("p", "a", "m", &action, 1_800_109)
         .unwrap();
     assert!(committed.cooldown);
     let action = real_http_failure_action(429, "rate_limit_error");
     store
-        .record_provider_failure_action("p", "a", "m", &action, 101)
+        .record_provider_failure_action("p", "a", "m", &action, 1_800_101)
         .unwrap();
     assert!(
         !store
-            .scheduling_projection("p", "a", "m", 1, 1, 101)
+            .scheduling_projection("p", "a", "m", 1, 1, 1_800_101)
             .unwrap()
             .available,
         "a429 diagnostic cannot release the existing503 exclusion"
     );
     assert!(
         !store
-            .record_provider_key_success("p", "a", "m", 102)
+            .record_provider_key_success("p", "a", "m", 1_800_102)
             .unwrap()
             .available,
         "a late unowned success cannot clear a committed hour"
@@ -378,13 +404,18 @@ fn a_late_429_preserves_committed_cooldown_until_current_probe() {
 fn failed_cooldown_probe_does_not_mutate_transport_health_history() {
     let store = V3ProviderHealthStore::default();
     let action = real_http_failure_action(500, "provider_http_500");
-    for now_ms in 100..110 {
+    for now_ms in 100..105 {
+        store
+            .record_provider_failure_action("provider-a", "key-a", "gpt-5.5", &action, now_ms)
+            .expect("record provider failure");
+    }
+    for now_ms in 1_800_105..1_800_110 {
         store
             .record_provider_failure_action("provider-a", "key-a", "gpt-5.5", &action, now_ms)
             .expect("record provider failure");
     }
     let before = store
-        .scheduling_projection("provider-a", "key-a", "gpt-5.5", 1, 1, 110)
+        .scheduling_projection("provider-a", "key-a", "gpt-5.5", 1, 1, 1_800_110)
         .expect("health projection before probe");
     let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
         store
@@ -393,17 +424,17 @@ fn failed_cooldown_probe_does_not_mutate_transport_health_history() {
                 "default",
                 Some("key-a"),
                 Some("gpt-5.5"),
-                3_600_109,
+                5_400_109,
             )
             .expect("acquire trial")
     else {
         panic!("expected business recovery trial");
     };
     store
-        .complete_provider_cooldown_probe_failure_with_permit(&permit, 3_600_200)
+        .complete_provider_cooldown_probe_failure_with_permit(&permit, 5_400_200)
         .expect("complete probe failure");
     let after = store
-        .scheduling_projection("provider-a", "key-a", "gpt-5.5", 1, 1, 3_600_200)
+        .scheduling_projection("provider-a", "key-a", "gpt-5.5", 1, 1, 5_400_200)
         .expect("health projection after probe");
     assert_eq!(after.score_milli, before.score_milli);
     assert_eq!(after.score_generation, before.score_generation);

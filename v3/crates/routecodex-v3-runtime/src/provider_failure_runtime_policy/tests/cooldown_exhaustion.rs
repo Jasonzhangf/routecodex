@@ -311,7 +311,7 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
     let cool_action =
         routecodex_v3_error::V3ProviderFailureAction::recoverable("preceding tier is cooled");
     for provider_id in ["first", "second"] {
-        for _ in 0..10 {
+        for _ in 0..5 {
             health
                 .store
                 .record_provider_failure_action(
@@ -321,11 +321,28 @@ async fn later_tier_selection_skips_in_flight_rescue_probes_without_waiting() {
                     &cool_action,
                     20_000,
                 )
-                .expect("preceding candidate cooldown");
+                .expect("preceding candidate stage 1 cooldown");
+        }
+        for _ in 0..5 {
+            health
+                .store
+                .record_provider_failure_action(
+                    provider_id,
+                    "key1",
+                    "gpt-test",
+                    &cool_action,
+                    20_000
+                        + routecodex_v3_config::internal::v3_internal_health_policy()
+                            .tiered_stage1_cooldown_ms
+                        + 1,
+                )
+                .expect("preceding candidate stage 2 cooldown");
         }
     }
 
     let ready_now = 20_000
+        + routecodex_v3_config::internal::v3_internal_health_policy().tiered_stage1_cooldown_ms
+        + 1
         + routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms
         + 1;
     let first_trial =

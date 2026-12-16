@@ -396,10 +396,62 @@ pub const DEFAULT_EPISODE_PLAN_RULES: &[V3EpisodePlanRuleRow] = &[
     (true,  Some(false), Some(None),        Some(true),  Some(true),  V3EpisodePlan::Start { business_trial: true }),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3CooldownTierSlot {
+    DeclaredDefault,
+    Stage1TimerOnly,
+    Stage2BusinessTrial,
+}
+
+pub type V3CooldownTierRuleRow = (bool, Option<bool>, u8, V3CooldownTierSlot);
+
+// @table:decisions object=CooldownTier module=provider-health
+#[rustfmt::skip]
+pub const DEFAULT_COOLDOWN_TIER_RULES: &[V3CooldownTierRuleRow] = &[
+    (false, None,        0, V3CooldownTierSlot::DeclaredDefault),
+    (true,  Some(false), 1, V3CooldownTierSlot::Stage1TimerOnly),
+    (true,  Some(true),  2, V3CooldownTierSlot::Stage2BusinessTrial),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3ProviderCorrelationActionKind {
+    ResetAndTrackFirst,
+    Observe,
+    EnterStage1,
+    EscalateOrRenewStage2,
+    ClearOnDifferentError,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3ProviderCorrelationAction {
+    ResetAndTrackFirst,
+    Observe,
+    EnterStage1 { duration_ms: u64 },
+    EscalateOrRenewStage2 { duration_ms: u64 },
+    ClearOnDifferentError,
+}
+
+pub type V3ProviderCorrelationRuleRow = (bool, bool, Option<bool>, V3ProviderCorrelationActionKind);
+
+// @table:decisions object=ProviderCorrelation module=provider-health
+#[rustfmt::skip]
+pub const DEFAULT_PROVIDER_CORRELATION_RULES: &[V3ProviderCorrelationRuleRow] = &[
+    (false, false, None,        V3ProviderCorrelationActionKind::ResetAndTrackFirst),
+    (false, true,  Some(false), V3ProviderCorrelationActionKind::Observe),
+    (false, true,  Some(true),  V3ProviderCorrelationActionKind::EnterStage1),
+    (true,  false, None,        V3ProviderCorrelationActionKind::ClearOnDifferentError),
+    (true,  true,  None,        V3ProviderCorrelationActionKind::EscalateOrRenewStage2),
+];
+
 #[derive(Debug, Clone, Copy)]
 pub struct V3HealthColdTable {
     pub recoverable_streak_threshold: u32,
     pub recoverable_cooldown_ms: u64,
+    pub tiered_stage1_cooldown_ms: u64,
+    pub tiered_stage2_cooldown_ms: u64,
+    pub provider_correlation_key_threshold: u32,
+    pub provider_correlation_stage1_cooldown_ms: u64,
+    pub provider_correlation_stage2_cooldown_ms: u64,
     pub recoverable_score_delta_milli: i32,
     pub rate_limit_429_score_delta_milli: i32,
     pub http_403_streak_threshold: u32,
@@ -412,6 +464,8 @@ pub struct V3HealthColdTable {
     pub failure_rate_steps: &'static [(u64, usize)],
     pub parameter_rules: &'static [V3HealthParameterRuleRow],
     pub episode_plan_rules: &'static [V3EpisodePlanRuleRow],
+    pub cooldown_tier_rules: &'static [V3CooldownTierRuleRow],
+    pub provider_correlation_rules: &'static [V3ProviderCorrelationRuleRow],
 }
 
 impl Default for V3HealthColdTable {
@@ -419,6 +473,11 @@ impl Default for V3HealthColdTable {
         Self {
             recoverable_streak_threshold: 3,
             recoverable_cooldown_ms: 3_600_000,
+            tiered_stage1_cooldown_ms: 1_800_000,
+            tiered_stage2_cooldown_ms: 3_600_000,
+            provider_correlation_key_threshold: 3,
+            provider_correlation_stage1_cooldown_ms: 1_800_000,
+            provider_correlation_stage2_cooldown_ms: 3_600_000,
             recoverable_score_delta_milli: -150,
             rate_limit_429_score_delta_milli: -50,
             http_403_streak_threshold: 2,
@@ -431,6 +490,8 @@ impl Default for V3HealthColdTable {
             failure_rate_steps: DEFAULT_FAILURE_RATE_STEPS,
             parameter_rules: DEFAULT_HEALTH_PARAMETER_RULES,
             episode_plan_rules: DEFAULT_EPISODE_PLAN_RULES,
+            cooldown_tier_rules: DEFAULT_COOLDOWN_TIER_RULES,
+            provider_correlation_rules: DEFAULT_PROVIDER_CORRELATION_RULES,
         }
     }
 }
@@ -443,6 +504,11 @@ impl V3HealthColdTable {
         Self {
             recoverable_streak_threshold: policy.recoverable_streak_threshold,
             recoverable_cooldown_ms: policy.recoverable_cooldown_ms,
+            tiered_stage1_cooldown_ms: policy.tiered_stage1_cooldown_ms,
+            tiered_stage2_cooldown_ms: policy.tiered_stage2_cooldown_ms,
+            provider_correlation_key_threshold: policy.provider_correlation_key_threshold,
+            provider_correlation_stage1_cooldown_ms: policy.provider_correlation_stage1_cooldown_ms,
+            provider_correlation_stage2_cooldown_ms: policy.provider_correlation_stage2_cooldown_ms,
             recoverable_score_delta_milli: policy.recoverable_score_delta_milli,
             rate_limit_429_score_delta_milli: policy.rate_limit_429_score_delta_milli,
             http_403_streak_threshold: policy.http_403_streak_threshold,
@@ -455,6 +521,8 @@ impl V3HealthColdTable {
             failure_rate_steps: DEFAULT_FAILURE_RATE_STEPS,
             parameter_rules: DEFAULT_HEALTH_PARAMETER_RULES,
             episode_plan_rules: DEFAULT_EPISODE_PLAN_RULES,
+            cooldown_tier_rules: DEFAULT_COOLDOWN_TIER_RULES,
+            provider_correlation_rules: DEFAULT_PROVIDER_CORRELATION_RULES,
         }
     }
 
@@ -539,6 +607,7 @@ pub struct V3HealthRecordHotInput {
     pub existing_not_before_ms: Option<u64>,
     pub max_probe_interval_ms: Option<u64>,
     pub now_ms: u64,
+    pub cooldown_stage: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -547,6 +616,7 @@ pub struct V3HealthRuleResolvedPort {
     pub cooldown_duration_ms: u64,
     pub score_delta_milli: i32,
     pub streak_kind: V3HealthStreakKind,
+    pub tier_next_stage: u8,
     pub updates_history: bool,
     pub is_probe_completion: bool,
     pub advisory_probe: bool,
@@ -565,6 +635,8 @@ pub struct V3HealthFoldedPort {
     pub streak_kind: V3HealthStreakKind,
     pub scope: Option<super::V3ProviderHealthScope>,
     pub rate_limit_triggered: Option<bool>,
+    pub current_cooldown_stage: u8,
+    pub tier_next_stage: u8,
     pub next_probe_failure_count: u8,
     pub updates_history: bool,
     pub is_probe_completion: bool,
@@ -584,12 +656,72 @@ pub struct V3HealthScheduleDecision {
     pub probe_interval_ms: u64,
     pub next_probe_at_ms: Option<u64>,
     pub next_probe_failure_count: u8,
+    pub next_cooldown_stage: u8,
 }
 
 const _: () = assert!(std::mem::size_of::<V3HealthRecordHotInput>() <= 128);
 const _: () = assert!(std::mem::size_of::<V3HealthRuleResolvedPort>() <= 128);
 const _: () = assert!(std::mem::size_of::<V3HealthFoldedPort>() <= 128);
 const _: () = assert!(std::mem::size_of::<V3HealthScheduleDecision>() <= 128);
+
+fn decide_cooldown_tier_with_cold(
+    cold: &V3HealthColdTable,
+    is_tiered: bool,
+    current_stage: u8,
+    default_duration_ms: u64,
+) -> Result<(u8, u64), DecisionError> {
+    let stage_ge_1 = current_stage >= 1;
+    let (next_stage, slot) = decide_one(
+        cold.cooldown_tier_rules,
+        |(tiered, stage, _, _)| {
+            *tiered == is_tiered && stage.is_none_or(|required| required == stage_ge_1)
+        },
+        |row| (row.2, row.3),
+    )?;
+    let duration_ms = match slot {
+        V3CooldownTierSlot::DeclaredDefault => (current_stage, default_duration_ms),
+        V3CooldownTierSlot::Stage1TimerOnly => (next_stage, cold.tiered_stage1_cooldown_ms),
+        V3CooldownTierSlot::Stage2BusinessTrial => (next_stage, cold.tiered_stage2_cooldown_ms),
+    };
+    Ok(duration_ms)
+}
+
+pub fn decide_provider_correlation_action(
+    cold: &V3HealthColdTable,
+    current_stage: u8,
+    same_signature: bool,
+    distinct_failed_keys_after_add: u32,
+) -> Result<V3ProviderCorrelationAction, DecisionError> {
+    let stage_ge_1 = current_stage >= 1;
+    let threshold_reached =
+        distinct_failed_keys_after_add >= cold.provider_correlation_key_threshold.max(1);
+    let kind = decide_one(
+        cold.provider_correlation_rules,
+        |(stage, same, reached, _)| {
+            *stage == stage_ge_1
+                && *same == same_signature
+                && reached.is_none_or(|required| required == threshold_reached)
+        },
+        |row| row.3,
+    )?;
+    Ok(match kind {
+        V3ProviderCorrelationActionKind::ResetAndTrackFirst => {
+            V3ProviderCorrelationAction::ResetAndTrackFirst
+        }
+        V3ProviderCorrelationActionKind::Observe => V3ProviderCorrelationAction::Observe,
+        V3ProviderCorrelationActionKind::EnterStage1 => V3ProviderCorrelationAction::EnterStage1 {
+            duration_ms: cold.provider_correlation_stage1_cooldown_ms,
+        },
+        V3ProviderCorrelationActionKind::EscalateOrRenewStage2 => {
+            V3ProviderCorrelationAction::EscalateOrRenewStage2 {
+                duration_ms: cold.provider_correlation_stage2_cooldown_ms,
+            }
+        }
+        V3ProviderCorrelationActionKind::ClearOnDifferentError => {
+            V3ProviderCorrelationAction::ClearOnDifferentError
+        }
+    })
+}
 
 fn chip_resolve_health_rule(
     cold: &V3HealthColdTable,
@@ -602,6 +734,7 @@ fn chip_resolve_health_rule(
                 cooldown_duration_ms: 0,
                 score_delta_milli: 0,
                 streak_kind: V3HealthStreakKind::None,
+                tier_next_stage: hot.cooldown_stage,
                 updates_history: false,
                 is_probe_completion: true,
                 advisory_probe,
@@ -628,7 +761,7 @@ fn chip_resolve_health_rule(
             .ok_or_else(|| "health parameter cold table missing terminal row".to_string())?
             .4;
 
-            let (failure_threshold, cooldown_duration_ms, score_delta_milli, streak_kind, updates) =
+            let (failure_threshold, base_cooldown_ms, score_delta_milli, streak_kind, updates) =
                 match class {
                     V3HealthParameterClass::MatchedPolicy => {
                         let m = matched_policy
@@ -675,11 +808,26 @@ fn chip_resolve_health_rule(
                     ),
                 };
 
+            let is_tiered = matches!(
+                class,
+                V3HealthParameterClass::ImmediateAuth
+                    | V3HealthParameterClass::Http403(_)
+                    | V3HealthParameterClass::Recoverable(_)
+            ) && streak_kind != V3HealthStreakKind::None;
+            let (tier_next_stage, cooldown_duration_ms) = decide_cooldown_tier_with_cold(
+                cold,
+                is_tiered,
+                hot.cooldown_stage,
+                base_cooldown_ms,
+            )
+            .map_err(|_| "cooldown tier cold table ambiguous or incomplete".to_string())?;
+
             Ok(V3HealthRuleResolvedPort {
                 failure_threshold,
                 cooldown_duration_ms,
                 score_delta_milli,
                 streak_kind,
+                tier_next_stage,
                 updates_history: updates,
                 is_probe_completion: false,
                 advisory_probe: false,
@@ -710,6 +858,8 @@ fn chip_fold_streak_and_cooldown_ladder(
             streak_kind: V3HealthStreakKind::None,
             scope: None,
             rate_limit_triggered: None,
+            current_cooldown_stage: resolved.hot.cooldown_stage,
+            tier_next_stage: resolved.tier_next_stage,
             next_probe_failure_count: next_probe_failures,
             updates_history: false,
             is_probe_completion: true,
@@ -746,6 +896,8 @@ fn chip_fold_streak_and_cooldown_ladder(
         streak_kind: resolved.streak_kind,
         scope,
         rate_limit_triggered,
+        current_cooldown_stage: resolved.hot.cooldown_stage,
+        tier_next_stage: resolved.tier_next_stage,
         next_probe_failure_count: resolved.hot.probe_failure_count,
         updates_history: resolved.updates_history,
         is_probe_completion: false,
@@ -798,6 +950,7 @@ fn chip_schedule_episode_and_probe(
             probe_interval_ms,
             next_probe_at_ms: Some(folded.now_ms.saturating_add(probe_interval_ms)),
             next_probe_failure_count: folded.next_probe_failure_count,
+            next_cooldown_stage: folded.current_cooldown_stage,
         });
     }
 
@@ -814,6 +967,7 @@ fn chip_schedule_episode_and_probe(
             probe_interval_ms: cold.default_probe_interval_ms,
             next_probe_at_ms: None,
             next_probe_failure_count: folded.next_probe_failure_count,
+            next_cooldown_stage: folded.current_cooldown_stage,
         });
     }
 
@@ -852,6 +1006,11 @@ fn chip_schedule_episode_and_probe(
         }
     };
 
+    let next_cooldown_stage = match episode_plan {
+        V3EpisodePlan::Start { .. } => folded.tier_next_stage,
+        V3EpisodePlan::Observe => folded.current_cooldown_stage,
+    };
+
     Ok(V3HealthScheduleDecision {
         updates_history: true,
         failure_threshold: folded.failure_threshold,
@@ -864,6 +1023,7 @@ fn chip_schedule_episode_and_probe(
         probe_interval_ms,
         next_probe_at_ms,
         next_probe_failure_count: folded.next_probe_failure_count,
+        next_cooldown_stage,
     })
 }
 
@@ -912,6 +1072,11 @@ mod tests {
         V3HealthColdTable {
             recoverable_streak_threshold: 3,
             recoverable_cooldown_ms: 3_600_000,
+            tiered_stage1_cooldown_ms: 1_800_000,
+            tiered_stage2_cooldown_ms: 3_600_000,
+            provider_correlation_key_threshold: 3,
+            provider_correlation_stage1_cooldown_ms: 1_800_000,
+            provider_correlation_stage2_cooldown_ms: 3_600_000,
             recoverable_score_delta_milli: -150,
             rate_limit_429_score_delta_milli: -50,
             http_403_streak_threshold: 2,
@@ -924,6 +1089,8 @@ mod tests {
             failure_rate_steps: DEFAULT_FAILURE_RATE_STEPS,
             parameter_rules: DEFAULT_HEALTH_PARAMETER_RULES,
             episode_plan_rules: DEFAULT_EPISODE_PLAN_RULES,
+            cooldown_tier_rules: DEFAULT_COOLDOWN_TIER_RULES,
+            provider_correlation_rules: DEFAULT_PROVIDER_CORRELATION_RULES,
         }
     }
 
@@ -967,6 +1134,7 @@ mod tests {
             existing_not_before_ms: None,
             max_probe_interval_ms: None,
             now_ms: 10_000,
+            cooldown_stage: 0,
         };
 
         let circuit = v3_health_record_and_schedule_probe_circuit();
@@ -976,10 +1144,30 @@ mod tests {
         assert_eq!(
             d2.episode_plan,
             V3EpisodePlan::Start {
+                business_trial: false
+            }
+        );
+        assert_eq!(d2.cooldown_duration_ms, 1_800_000);
+        assert_eq!(d2.next_cooldown_stage, 1);
+        assert_eq!(d2.next_probe_at_ms, Some(17_000));
+
+        let d2_stage2 = circuit
+            .run(
+                &cold_swapped,
+                V3HealthRecordHotInput {
+                    cooldown_stage: 1,
+                    ..hot_failure
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            d2_stage2.episode_plan,
+            V3EpisodePlan::Start {
                 business_trial: true
             }
         );
-        assert_eq!(d2.next_probe_at_ms, Some(17_000));
+        assert_eq!(d2_stage2.cooldown_duration_ms, 3_600_000);
+        assert_eq!(d2_stage2.next_cooldown_stage, 2);
 
         let hot_probe_fail = V3HealthRecordHotInput {
             event: V3HealthHotEvent::ProbeFailureComplete {
@@ -993,6 +1181,35 @@ mod tests {
         let p2 = circuit.run(&cold_swapped, hot_probe_fail).unwrap();
         assert_eq!(p1.probe_interval_ms, 30_000);
         assert_eq!(p2.probe_interval_ms, 42_000);
+    }
+
+    #[test]
+    fn provider_correlation_table_covers_stage_and_signature_transitions() {
+        let cold = sample_cold_table();
+        assert_eq!(
+            decide_provider_correlation_action(&cold, 0, false, 1).unwrap(),
+            V3ProviderCorrelationAction::ResetAndTrackFirst
+        );
+        assert_eq!(
+            decide_provider_correlation_action(&cold, 0, true, 2).unwrap(),
+            V3ProviderCorrelationAction::Observe
+        );
+        assert_eq!(
+            decide_provider_correlation_action(&cold, 0, true, 3).unwrap(),
+            V3ProviderCorrelationAction::EnterStage1 {
+                duration_ms: 1_800_000
+            }
+        );
+        assert_eq!(
+            decide_provider_correlation_action(&cold, 1, false, 1).unwrap(),
+            V3ProviderCorrelationAction::ClearOnDifferentError
+        );
+        assert_eq!(
+            decide_provider_correlation_action(&cold, 1, true, 4).unwrap(),
+            V3ProviderCorrelationAction::EscalateOrRenewStage2 {
+                duration_ms: 3_600_000
+            }
+        );
     }
 
     #[test]

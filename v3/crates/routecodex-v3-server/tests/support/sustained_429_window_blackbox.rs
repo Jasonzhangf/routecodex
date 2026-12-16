@@ -200,10 +200,7 @@ async fn assert_consecutive_errors(direct: bool) {
     let client = reqwest::Client::new();
 
     let cooldown_start = now + 120_000;
-    for (index, status) in [500, 502, 500, 502, 500, 502, 500, 502, 500, 502]
-        .into_iter()
-        .enumerate()
-    {
+    for (index, status) in [500, 502, 500, 502, 500].into_iter().enumerate() {
         if index == 1 {
             clock.0.store(cooldown_start, SeqCst);
         }
@@ -220,15 +217,36 @@ async fn assert_consecutive_errors(direct: bool) {
             index + 1,
             "one B send per request"
         );
-        if index < 9 {
+        if index < 4 {
             assert!(
                 quota_entries(&client, &base).await.is_empty(),
-                "error {} must stay below the cooldown threshold",
+                "error {} must stay below the stage-1 cooldown threshold",
                 index + 1
             );
         }
     }
-    let minimum_end = cooldown_start + 3_600_000;
+    let stage1_end = cooldown_start + 1_800_000;
+    let stage1_entries = quota_entries(&client, &base).await;
+    assert_eq!(stage1_entries.len(), 1);
+    assert_eq!(stage1_entries[0]["until_ms"], stage1_end);
+    clock.0.store(stage1_end, SeqCst);
+    for (offset, status) in [502, 500, 502, 500, 502].into_iter().enumerate() {
+        let index = 5 + offset;
+        business_status.store(status, SeqCst);
+        assert!(
+            quota_business(&client, &base, &format!("failure-{index}"))
+                .await
+                .contains("quota-window-fallback"),
+            "declared B must complete the request after A returns HTTP {status}"
+        );
+        assert_eq!(business.load(SeqCst), index + 1, "one A send per request");
+        assert_eq!(
+            fallback_business.load(SeqCst),
+            index + 1,
+            "one B send per request"
+        );
+    }
+    let minimum_end = stage1_end + 3_600_000;
     let identity = json!({"provider_id":first_id,"interface_id":"default","auth_alias":"key","model_id":"test"});
     let entries = quota_entries(&client, &base).await;
     assert_eq!(entries.len(), 1);
@@ -297,10 +315,10 @@ async fn assert_consecutive_errors(direct: bool) {
         "confirmed quota exhaustion must cool on five consecutive real HTTP 429"
     );
     assert_eq!(entries[0]["provider_id"], identity["provider_id"]);
-    assert_eq!(entries[0]["until_ms"], minimum_end + 3_600_000);
+    assert_eq!(entries[0]["until_ms"], minimum_end + 1_800_000);
     assert_eq!(business.load(SeqCst), 17);
 
-    let burst_start = minimum_end + 3_600_000;
+    let burst_start = minimum_end + 1_800_000;
     clock.0.store(burst_start, SeqCst);
     business_status.store(200, SeqCst);
     assert!(
@@ -413,7 +431,7 @@ async fn assert_consecutive_errors(direct: bool) {
     let billing = quota_entries(&client, &base).await;
     assert_eq!(billing.len(), 1);
     assert_eq!(billing[0]["provider_id"], identity["provider_id"]);
-    assert_eq!(billing[0]["until_ms"], slow_end + 3_600_000);
+    assert_eq!(billing[0]["until_ms"], slow_end + 1_800_000);
     assert_eq!(
         probes.load(SeqCst),
         0,

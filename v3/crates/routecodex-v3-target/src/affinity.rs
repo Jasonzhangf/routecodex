@@ -305,6 +305,133 @@ impl V3RouteAffinityStore {
             evict_if_over_capacity(&mut self.session_last_success, self.config.max_entries);
         }
     }
+
+    pub(crate) fn bound_session_counts(
+        &self,
+        listener_id: &str,
+        routing_group_id: &str,
+        pool_id: &str,
+        eligible: &BTreeSet<V3ActiveKeyIdentity>,
+        now_ms: u64,
+    ) -> BTreeMap<V3ActiveKeyIdentity, usize> {
+        let mut counts = BTreeMap::new();
+        if self.config.mode == V3RouteAffinityMode::Off {
+            return counts;
+        }
+        let ttl_ms = self.config.ttl_ms;
+        let mut counted_sessions: BTreeSet<&str> = BTreeSet::new();
+        for (key, entry) in &self.pool_bindings {
+            if key.listener_id == listener_id
+                && key.routing_group_id == routing_group_id
+                && key.pool_id == pool_id
+                && !is_expired(entry.last_success_ms, now_ms, ttl_ms)
+                && eligible.contains(&entry.identity)
+            {
+                *counts.entry(entry.identity.clone()).or_insert(0) += 1;
+                counted_sessions.insert(key.session_id.as_str());
+            }
+        }
+        if self.config.mode == V3RouteAffinityMode::SessionCrossPool {
+            for (key, entry) in &self.session_last_success {
+                if key.listener_id == listener_id
+                    && key.routing_group_id == routing_group_id
+                    && !counted_sessions.contains(key.session_id.as_str())
+                    && !is_expired(entry.last_success_ms, now_ms, ttl_ms)
+                    && eligible.contains(&entry.identity)
+                {
+                    *counts.entry(entry.identity.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+        counts
+    }
+
+    pub(crate) fn bind_if_absent(
+        &mut self,
+        listener_id: &str,
+        routing_group_id: &str,
+        pool_id: &str,
+        session_id: &str,
+        identity: &V3ActiveKeyIdentity,
+        now_ms: u64,
+    ) {
+        if self.config.mode == V3RouteAffinityMode::Off || session_id.trim().is_empty() {
+            return;
+        }
+        let ttl_ms = self.config.ttl_ms;
+        let pool_key = PoolAffinityKey {
+            listener_id: listener_id.to_owned(),
+            routing_group_id: routing_group_id.to_owned(),
+            pool_id: pool_id.to_owned(),
+            session_id: session_id.to_owned(),
+        };
+        let need_pool = self
+            .pool_bindings
+            .get(&pool_key)
+            .is_none_or(|entry| is_expired(entry.last_success_ms, now_ms, ttl_ms));
+        if need_pool {
+            self.tick = self.tick.wrapping_add(1);
+            let entry = AffinityEntry {
+                identity: identity.clone(),
+                last_success_ms: now_ms,
+                used_tick: self.tick,
+            };
+            self.pool_bindings.insert(pool_key, entry);
+            evict_if_over_capacity(&mut self.pool_bindings, self.config.max_entries);
+        }
+        if self.config.mode == V3RouteAffinityMode::SessionCrossPool {
+            let session_key = SessionAffinityKey {
+                listener_id: listener_id.to_owned(),
+                routing_group_id: routing_group_id.to_owned(),
+                session_id: session_id.to_owned(),
+            };
+            let need_session = self
+                .session_last_success
+                .get(&session_key)
+                .is_none_or(|entry| is_expired(entry.last_success_ms, now_ms, ttl_ms));
+            if need_session {
+                self.tick = self.tick.wrapping_add(1);
+                let entry = AffinityEntry {
+                    identity: identity.clone(),
+                    last_success_ms: now_ms,
+                    used_tick: self.tick,
+                };
+                self.session_last_success.insert(session_key, entry);
+                evict_if_over_capacity(&mut self.session_last_success, self.config.max_entries);
+            }
+        }
+    }
+
+    pub(crate) fn invalidate_provider_alias(&mut self, provider_id: &str, auth_alias: &str) {
+        self.pool_bindings.retain(|_, entry| {
+            !(entry.identity.provider_id == provider_id && entry.identity.auth_alias == auth_alias)
+        });
+        self.session_last_success.retain(|_, entry| {
+            !(entry.identity.provider_id == provider_id && entry.identity.auth_alias == auth_alias)
+        });
+    }
+}
+
+pub(crate) fn choose_least_loaded_hrw(
+    session_id: &str,
+    candidates: &[(V3ActiveKeyIdentity, u64, usize)],
+) -> usize {
+    debug_assert!(!candidates.is_empty());
+    let min_load = candidates
+        .iter()
+        .map(|(_, _, load)| *load)
+        .min()
+        .unwrap_or(0);
+    let mut tied_indices = Vec::new();
+    let mut tied_weighted = Vec::new();
+    for (index, (identity, weight_milli, load)) in candidates.iter().enumerate() {
+        if *load == min_load {
+            tied_indices.push(index);
+            tied_weighted.push((identity.clone(), *weight_milli));
+        }
+    }
+    let chosen_in_tied = choose_hrw_weighted(session_id, &tied_weighted);
+    tied_indices[chosen_in_tied]
 }
 
 /// Weighted Rendezvous Hashing (HRW) over `(session_id, complete_identity)`.

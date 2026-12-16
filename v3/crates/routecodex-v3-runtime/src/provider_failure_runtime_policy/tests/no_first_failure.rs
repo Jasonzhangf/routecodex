@@ -265,7 +265,7 @@ fn typed_quota_failure_cools_immediately_and_success_cannot_reopen_it() {
     }
     let failure = fifth.unwrap();
     assert!(failure.cooldown);
-    assert_eq!(failure.cooldown_until_ms, Some(3_600_104));
+    assert_eq!(failure.cooldown_until_ms, Some(1_800_104));
     let success = store
         .record_provider_key_success("p", "k", "m", 106)
         .unwrap();

@@ -451,6 +451,7 @@ impl V3RequestExecutionControl {
         Ok(Some(recovered))
     }
 
+    #[cfg(test)]
     pub(crate) fn settle_business_recovery_failure(
         &self,
         provider_id: &str,
@@ -459,6 +460,28 @@ impl V3RequestExecutionControl {
         model_id: &str,
         now_ms: u64,
         has_alternative: bool,
+    ) -> Result<bool, V3AttemptStoreError> {
+        self.settle_business_recovery_failure_with_signature(
+            provider_id,
+            interface_id,
+            auth_alias,
+            model_id,
+            now_ms,
+            has_alternative,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn settle_business_recovery_failure_with_signature(
+        &self,
+        provider_id: &str,
+        interface_id: &str,
+        auth_alias: &str,
+        model_id: &str,
+        now_ms: u64,
+        has_alternative: bool,
+        error_signature: Option<&str>,
     ) -> Result<bool, V3AttemptStoreError> {
         let trial = self.take_matching_business_recovery_trial(
             provider_id,
@@ -472,7 +495,11 @@ impl V3RequestExecutionControl {
         if has_alternative {
             trial
                 .store
-                .complete_provider_cooldown_probe_failure_with_permit(&trial.permit, now_ms)
+                .complete_provider_cooldown_probe_failure_with_permit_and_signature(
+                    &trial.permit,
+                    error_signature,
+                    now_ms,
+                )
                 .map_err(|error| V3AttemptStoreError::InvalidAttemptState(error.to_string()))?;
         } else {
             // Terminal failures release custody without penalizing the identity.

@@ -111,6 +111,7 @@ pub struct V3Target09CandidateSetExpanded {
     pub route_pool_tier_priorities: BTreeMap<String, Vec<i32>>,
     pub active_pools: BTreeMap<String, V3ActiveKeyPool>,
     pub account_rotation_initial_aliases: BTreeMap<String, String>,
+    pub account_rotation_initial_windows: BTreeMap<String, Vec<String>>,
     pub turn_limit_exceeded_identities: BTreeSet<V3ActiveKeyIdentity>,
     pub protocol_incompatible_identities: BTreeSet<V3ActiveKeyIdentity>,
 }
@@ -343,11 +344,15 @@ pub fn collect_v3_topology_target_live_facts<R: V3ProviderSchedulingReader>(
                     std::time::Instant::now(),
                 );
                 rotation.get(provider_id).map_or_else(
-                    || rot.members.first().is_some_and(|m| m == auth_alias),
-                    |sel| sel.alias() == auth_alias,
+                    || {
+                        let count = rot.active_size.unwrap_or(1).max(1);
+                        rot.members.iter().take(count).any(|m| m == auth_alias)
+                    },
+                    |sel| sel.contains(auth_alias),
                 )
             } else {
-                rot.members.first().is_some_and(|m| m == auth_alias)
+                let count = rot.active_size.unwrap_or(1).max(1);
+                rot.members.iter().take(count).any(|m| m == auth_alias)
             }
         });
     let active_pool_selectable = active_keys
@@ -684,8 +689,18 @@ impl V3TargetInterpreter {
                 .get(&candidate.provider_id)
                 .is_none_or(|initial| {
                     rotation.get(&candidate.provider_id).map_or_else(
-                        || account_state.is_none() && candidate.auth_alias == *initial,
-                        |selection| selection.alias() == candidate.auth_alias,
+                        || {
+                            account_state.is_none()
+                                && expanded
+                                    .account_rotation_initial_windows
+                                    .get(&candidate.provider_id)
+                                    .filter(|window| window.len() > 1)
+                                    .map_or_else(
+                                        || candidate.auth_alias == *initial,
+                                        |window| window.iter().any(|m| m == &candidate.auth_alias),
+                                    )
+                        },
+                        |selection| selection.contains(&candidate.auth_alias),
                     )
                 })
         };
@@ -770,32 +785,40 @@ impl V3TargetInterpreter {
                 permission.allow,
             ) {
                 V3CooldownRevivalDecision::AdmittedNormal => {
-                    eligible.push(self.build_eligible_occurrence(
-                        expanded,
-                        index,
-                        candidate,
-                        occurrence,
-                        projection,
-                        rotation.get(&candidate.provider_id).cloned(),
-                        0,
-                        now_ms,
-                        false,
-                    ));
+                    eligible.push(
+                        self.build_eligible_occurrence(
+                            expanded,
+                            index,
+                            candidate,
+                            occurrence,
+                            projection,
+                            rotation
+                                .get(&candidate.provider_id)
+                                .and_then(|sel| sel.for_alias(&candidate.auth_alias)),
+                            0,
+                            now_ms,
+                            false,
+                        ),
+                    );
                 }
                 V3CooldownRevivalDecision::AdmittedCooldownRevival {
                     cooldown_until_ms: until_ms,
                 } => {
-                    eligible.push(self.build_eligible_occurrence(
-                        expanded,
-                        index,
-                        candidate,
-                        occurrence,
-                        projection,
-                        rotation.get(&candidate.provider_id).cloned(),
-                        until_ms,
-                        now_ms,
-                        permission.mark_revival,
-                    ));
+                    eligible.push(
+                        self.build_eligible_occurrence(
+                            expanded,
+                            index,
+                            candidate,
+                            occurrence,
+                            projection,
+                            rotation
+                                .get(&candidate.provider_id)
+                                .and_then(|sel| sel.for_alias(&candidate.auth_alias)),
+                            until_ms,
+                            now_ms,
+                            permission.mark_revival,
+                        ),
+                    );
                 }
                 V3CooldownRevivalDecision::Rejected(verdict) => {
                     let reason = match verdict {
@@ -1149,6 +1172,16 @@ impl V3TargetInterpreter {
                 Some((candidate.provider_id.clone(), initial.clone()))
             })
             .collect();
+        let account_rotation_initial_windows = candidates
+            .iter()
+            .filter_map(|candidate| {
+                let provider = manifest.providers.get(&candidate.provider_id)?;
+                let rot = provider.account_rotation.as_ref()?;
+                let count = rot.active_size.unwrap_or(1).max(1);
+                let window: Vec<String> = rot.members.iter().take(count).cloned().collect();
+                (!window.is_empty()).then_some((candidate.provider_id.clone(), window))
+            })
+            .collect();
         Ok(V3Target09CandidateSetExpanded {
             route: classified.route,
             candidates,
@@ -1157,6 +1190,7 @@ impl V3TargetInterpreter {
             route_pool_tier_priorities,
             active_pools,
             account_rotation_initial_aliases,
+            account_rotation_initial_windows,
             turn_limit_exceeded_identities,
             protocol_incompatible_identities: BTreeSet::new(),
         })
@@ -1465,19 +1499,80 @@ impl V3TargetInterpreter {
                 }
                 BucketAction::Sticky(identity) => position(&identity),
                 BucketAction::Hrw => {
-                    let weighted_identities: Vec<_> = tier
-                        .iter()
-                        .map(|item| {
-                            (
-                                item.candidate.active_key_identity(),
-                                item.projection.effective_weight_milli,
-                            )
-                        })
-                        .collect();
-                    affinity::choose_hrw_weighted(
-                        session_id.expect("session_id enabled by scheduler_fsm"),
-                        &weighted_identities,
+                    #[derive(Clone, Copy, PartialEq, Eq)]
+                    enum HrwDistributionMode {
+                        LeastLoaded,
+                        Standard,
+                    }
+                    // @table:decisions object=HrwDistributionMode module=virtual-router-target
+                    const HRW_DISTRIBUTION_RULES: &[(bool, bool, HrwDistributionMode)] = &[
+                        (true, true, HrwDistributionMode::LeastLoaded),
+                        (true, false, HrwDistributionMode::Standard),
+                        (false, true, HrwDistributionMode::Standard),
+                        (false, false, HrwDistributionMode::Standard),
+                    ];
+                    let has_sliding_window = tier.iter().any(|item| {
+                        item.account_rotation
+                            .as_ref()
+                            .is_some_and(|rot| rot.active_size() > 1)
+                    });
+                    let mode = routecodex_v3_config::table_fsm::decide_one(
+                        HRW_DISTRIBUTION_RULES,
+                        |row| (row.0, row.1) == (has_sliding_window, active.is_some()),
+                        |row| row.2,
                     )
+                    .expect("hrw distribution table must match uniquely");
+                    let sid = session_id.expect("session_id enabled by scheduler_fsm");
+                    match mode {
+                        HrwDistributionMode::LeastLoaded => {
+                            let ctx = active.expect("LeastLoaded mode requires active context");
+                            let counts = ctx.state.bound_session_counts(
+                                ctx.listener_id,
+                                &expanded.route.routing_group_id,
+                                pool_id,
+                                &seen,
+                                now_ms,
+                            );
+                            let loaded: Vec<_> = tier
+                                .iter()
+                                .map(|item| {
+                                    let id = item.candidate.active_key_identity();
+                                    let load =
+                                        counts.get(&id).copied().unwrap_or(0).saturating_add(
+                                            scheduling.in_flight_count(
+                                                &item.candidate.provider_id,
+                                                &item.candidate.auth_alias,
+                                            ),
+                                        );
+                                    (id, item.projection.effective_weight_milli, load)
+                                })
+                                .collect();
+                            let idx = affinity::choose_least_loaded_hrw(sid, &loaded);
+                            if !read_only_preview {
+                                ctx.state.bind_provisional_affinity(
+                                    ctx.listener_id,
+                                    &expanded.route.routing_group_id,
+                                    pool_id,
+                                    sid,
+                                    &tier[idx].candidate.active_key_identity(),
+                                    now_ms,
+                                );
+                            }
+                            idx
+                        }
+                        HrwDistributionMode::Standard => {
+                            let weighted_identities: Vec<_> = tier
+                                .iter()
+                                .map(|item| {
+                                    (
+                                        item.candidate.active_key_identity(),
+                                        item.projection.effective_weight_milli,
+                                    )
+                                })
+                                .collect();
+                            affinity::choose_hrw_weighted(sid, &weighted_identities)
+                        }
+                    }
                 }
                 BucketAction::Weighted => {
                     let total_weight = tier

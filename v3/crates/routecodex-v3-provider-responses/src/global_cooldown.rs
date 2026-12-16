@@ -51,6 +51,30 @@ pub struct V3ProviderRateLimitEpisode {
     pub last_failure_at_ms: Option<u64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct V3ProviderCorrelationKey {
+    pub provider_id: String,
+    pub interface_id: String,
+    pub model_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct V3ProviderCorrelationState {
+    pub error_signature: Option<String>,
+    #[serde(default)]
+    pub failed_keys: Vec<String>,
+    #[serde(default)]
+    pub stage: u8,
+    pub cooldown_until_ms: Option<u64>,
+    #[serde(default)]
+    pub tested_trial_keys: Vec<String>,
+    pub next_trial_at_ms: Option<u64>,
+    #[serde(default)]
+    pub active_trial_auth_alias: Option<String>,
+    #[serde(default)]
+    pub active_trial_acquisition_id: Option<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct V3ProviderCooldownEntry {
     blocked_until_ms: u64,
@@ -64,6 +88,8 @@ struct V3ProviderCooldownFile {
     entries: Vec<(V3ProviderCooldownKey, V3ProviderCooldownEntry)>,
     #[serde(default)]
     rate_limit_episodes: Vec<(V3ProviderCooldownKey, V3ProviderRateLimitEpisode)>,
+    #[serde(default)]
+    provider_correlations: Vec<(V3ProviderCorrelationKey, V3ProviderCorrelationState)>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,6 +97,7 @@ pub struct V3ProviderCooldownCoordinator {
     path: PathBuf,
     entries: BTreeMap<V3ProviderCooldownKey, V3ProviderCooldownEntry>,
     rate_limit_episodes: BTreeMap<V3ProviderCooldownKey, V3ProviderRateLimitEpisode>,
+    provider_correlations: BTreeMap<V3ProviderCorrelationKey, V3ProviderCorrelationState>,
 }
 
 impl V3ProviderCooldownCoordinator {
@@ -79,6 +106,7 @@ impl V3ProviderCooldownCoordinator {
             path,
             entries: BTreeMap::new(),
             rate_limit_episodes: BTreeMap::new(),
+            provider_correlations: BTreeMap::new(),
         }
     }
 
@@ -102,6 +130,7 @@ impl V3ProviderCooldownCoordinator {
             path,
             entries: file.entries.into_iter().collect(),
             rate_limit_episodes: file.rate_limit_episodes.into_iter().collect(),
+            provider_correlations: file.provider_correlations.into_iter().collect(),
         })
     }
 
@@ -121,6 +150,11 @@ impl V3ProviderCooldownCoordinator {
                 .rate_limit_episodes
                 .iter()
                 .map(|(key, episode)| (key.clone(), episode.clone()))
+                .collect(),
+            provider_correlations: self
+                .provider_correlations
+                .iter()
+                .map(|(key, state)| (key.clone(), state.clone()))
                 .collect(),
         })
         .map_err(|error| format!("encode provider cooldown state: {error}"))?;
@@ -151,14 +185,27 @@ impl V3ProviderCooldownCoordinator {
             .collect()
     }
 
+    pub fn persisted_provider_correlations(
+        &self,
+    ) -> Vec<(V3ProviderCorrelationKey, V3ProviderCorrelationState)> {
+        self.provider_correlations
+            .iter()
+            .map(|(key, state)| (key.clone(), state.clone()))
+            .collect()
+    }
+
     /// Preserve cooldown and trial deadlines across restart, but discard the
     /// process-local probe owner.
     pub fn reset_probe_schedule_for_startup(&mut self) -> Result<(), String> {
-        if self.entries.is_empty() {
+        if self.entries.is_empty() && self.provider_correlations.is_empty() {
             return Ok(());
         }
         for entry in self.entries.values_mut() {
             entry.probe_in_flight = false;
+        }
+        for corr in self.provider_correlations.values_mut() {
+            corr.active_trial_auth_alias = None;
+            corr.active_trial_acquisition_id = None;
         }
         self.persist()
     }
@@ -167,13 +214,30 @@ impl V3ProviderCooldownCoordinator {
         &mut self,
         entries: Vec<(V3ProviderCooldownKey, u64, u64)>,
     ) -> Result<(), String> {
-        self.replace_entries_and_rate_limit_episodes(entries, self.persisted_rate_limit_episodes())
+        self.replace_entries_episodes_and_correlations(
+            entries,
+            self.persisted_rate_limit_episodes(),
+            self.persisted_provider_correlations(),
+        )
     }
 
     pub fn replace_entries_and_rate_limit_episodes(
         &mut self,
         entries: Vec<(V3ProviderCooldownKey, u64, u64)>,
         episodes: Vec<(V3ProviderCooldownKey, V3ProviderRateLimitEpisode)>,
+    ) -> Result<(), String> {
+        self.replace_entries_episodes_and_correlations(
+            entries,
+            episodes,
+            self.persisted_provider_correlations(),
+        )
+    }
+
+    pub fn replace_entries_episodes_and_correlations(
+        &mut self,
+        entries: Vec<(V3ProviderCooldownKey, u64, u64)>,
+        episodes: Vec<(V3ProviderCooldownKey, V3ProviderRateLimitEpisode)>,
+        correlations: Vec<(V3ProviderCorrelationKey, V3ProviderCorrelationState)>,
     ) -> Result<(), String> {
         self.entries = entries
             .into_iter()
@@ -189,6 +253,7 @@ impl V3ProviderCooldownCoordinator {
             })
             .collect();
         self.rate_limit_episodes = episodes.into_iter().collect();
+        self.provider_correlations = correlations.into_iter().collect();
         self.persist()
     }
 }

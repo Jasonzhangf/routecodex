@@ -591,7 +591,7 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
         "the failure evidence must include error.json"
     );
 
-    for index in 1..10 {
+    for index in 1..5 {
         let response = client
             .post(format!("http://{server_addr}/v1/responses"))
             .json(&json!({"model":"client-test", "input":format!("observability replay probe {index}"), "stream":false}))
@@ -657,7 +657,7 @@ async fn failing_provider_request_leaves_real_typed_truth_cooldown_and_artifacts
     );
     assert_eq!(
         fallback_calls.load(Ordering::SeqCst),
-        11,
+        6,
         "the fallback is attempted once per request"
     );
 

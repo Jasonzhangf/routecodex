@@ -1235,9 +1235,36 @@
         "version": 7
       },
       "version": 46
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "我觉得还是这样连续，然后半个小时后如果还是连续5次错误，就直接再冷却1个小时. 如果一个KEY连续全部错误，我们就开始判断整个provider都有问题。如果一个KEY连续3个KEY有问题，那么后续的测试就是整个provider冷却开始关联。也就是说，往后的测试就是每一次换一个新的KEY，如果它的KEY全部换完了全是同一个错误，那么我们认为这个provider出问题了。这样的话不用把所有的KEY全部打死，你做一个分级的策略。",
+          "role": "user",
+          "source": "Current Antigravity chat 18d3c5be-16e4-4ca6-b8c6-e2bc52430a80, 2026-12-16"
+        },
+        "base_version": 7,
+        "operation": "replace",
+        "project_id": "routecodex",
+        "request_id": "user-20261216-tiered-cooldown-and-provider-correlation",
+        "requirement_id": "routecodex-precool-observation-and-healthy-alternative",
+        "text": "合法请求遇到真实 Provider HTTP 错误时，只要声明路径内仍有合规且本请求未失败的其他 Provider，保留 typed 原因并立即选择该 Provider 的下一候选。同一请求排除已失败 Provider ID 的所有候选。状态、健康观测、冷却和显式诊断使用独立 listener/provider/interface/model/key 身份。Provider 健康状态不构成业务容量、准入或等待门槛。保持 routecodex-no-request-admission-wait 的唯一允许请求延迟。\n\n非最终候选返回的真实可恢复与鉴权/额度类错误（HTTP 403、确认不可恢复 401/402/auth/quota，以及其他可恢复 HTTP 错误如 500/502/503）统一按完整身份连续计数，均以连续五次作为单 key 分级冷却阈值；其他类失败或匹配真实业务成功打断/重置对应连续计数与阶段。普通真实 HTTP 429 仍单独记录次数与首末时间：十次且首末跨度不超过 120 秒冷却 15 秒并在计时到期后直接恢复；第十次超过 120 秒保持可路由；第十一次及以后且跨度严格超过 120 秒进入一小时业务恢复冷却。对于受分级冷却保护的单 key 错误：首次达到连续五次进入 Stage 1（30 分钟计时冷却，期间跳过该 key）；30 分钟到期后恢复可路由并清零连续计数；若未经匹配真实业务成功恢复再次连续五次失败，则升级进入 Stage 2（一小时冷却并要求到期后由真实业务请求独占试探恢复）。匹配真实业务成功同时清零连续计数与冷却阶段。\n\n同 (listener, provider_id, interface_id, model_id) 下实施三 key Provider 关联分级冷却：若在无介入匹配真实业务成功的情况下，连续 3 个不同 key 以相同错误签名进入冷却，立即对整个 (listener, provider_id, interface_id, model_id) 启用 Provider 级 Stage 1（30 分钟冷却），不再继续打死其余未触碰的备用 key。30 分钟到期后，每次独占业务试探只轮换抽取 1 个尚未测试过的新 key；若任一 key 取得匹配真实业务成功，立即清除 Provider 级冷却与失败记录；若返回相同错误签名，则升级/续期 Provider 级 Stage 2（一小时冷却），并在下一周期顺延至下一个新 key（试探 key 自身不因此被额外惩罚）。\n\n一小时冷却到期后，下一次符合原声明路由、请求和健康条件的真实业务尝试可原子独占当前 cooldown episode 的恢复试用。只有该拥有 trial 的完整 attempt 在通过业务治理并取得 Runtime success receipt 后，才能在同一次 health-state 写入中原子清除该 episode；HTTP 2xx 头、未完成 SSE、空或被治理清空的业务结果以及显式诊断都不能恢复。trial 失败保留原 cooldown 并推进后续 cadence；取消只释放所有权。旧 acquisition、旧 episode 或旧 store 的结果不得修改较新的 episode。自动恢复不得生成独立 provider 请求；其他请求不等待该 trial，并沿声明后继立即继续。\n\n显式操作员诊断与自动业务恢复分离。只有明确人工调用可以执行一次有界诊断；诊断只产生 observation，不恢复、重置或缩短业务 cooldown，不顺延自动 retry，也不调度重复发送。\n\n最后或唯一可尝试的 Provider 的失败身份仍不冷却。该尝试保留 typed 错误和终点证据，不因本次失败创建冷却或恢复探测。确实耗尽后的客户端终点按 routecodex-client-provider-error-decoupling 处理，保留完整真实最终 HTTP 错误并按协议透传。剩余合规候选存在时维持原请求通信，错误留在内部。"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "我觉得还是这样连续，然后半个小时后如果还是连续5次错误，就直接再冷却1个小时. 如果一个KEY连续全部错误，我们就开始判断整个provider都有问题。如果一个KEY连续3个KEY有问题，那么后续的测试就是整个provider冷却开始关联。也就是说，往后的测试就是每一次换一个新的KEY，如果它的KEY全部换完了全是同一个错误，那么我们认为这个provider出问题了。这样的话不用把所有的KEY全部打死，你做一个分级的策略。",
+          "role": "user",
+          "source": "Current Antigravity chat 18d3c5be-16e4-4ca6-b8c6-e2bc52430a80, 2026-12-16"
+        },
+        "requirement_id": "routecodex-precool-observation-and-healthy-alternative",
+        "status": "active",
+        "text": "合法请求遇到真实 Provider HTTP 错误时，只要声明路径内仍有合规且本请求未失败的其他 Provider，保留 typed 原因并立即选择该 Provider 的下一候选。同一请求排除已失败 Provider ID 的所有候选。状态、健康观测、冷却和显式诊断使用独立 listener/provider/interface/model/key 身份。Provider 健康状态不构成业务容量、准入或等待门槛。保持 routecodex-no-request-admission-wait 的唯一允许请求延迟。\n\n非最终候选返回的真实可恢复与鉴权/额度类错误（HTTP 403、确认不可恢复 401/402/auth/quota，以及其他可恢复 HTTP 错误如 500/502/503）统一按完整身份连续计数，均以连续五次作为单 key 分级冷却阈值；其他类失败或匹配真实业务成功打断/重置对应连续计数与阶段。普通真实 HTTP 429 仍单独记录次数与首末时间：十次且首末跨度不超过 120 秒冷却 15 秒并在计时到期后直接恢复；第十次超过 120 秒保持可路由；第十一次及以后且跨度严格超过 120 秒进入一小时业务恢复冷却。对于受分级冷却保护的单 key 错误：首次达到连续五次进入 Stage 1（30 分钟计时冷却，期间跳过该 key）；30 分钟到期后恢复可路由并清零连续计数；若未经匹配真实业务成功恢复再次连续五次失败，则升级进入 Stage 2（一小时冷却并要求到期后由真实业务请求独占试探恢复）。匹配真实业务成功同时清零连续计数与冷却阶段。\n\n同 (listener, provider_id, interface_id, model_id) 下实施三 key Provider 关联分级冷却：若在无介入匹配真实业务成功的情况下，连续 3 个不同 key 以相同错误签名进入冷却，立即对整个 (listener, provider_id, interface_id, model_id) 启用 Provider 级 Stage 1（30 分钟冷却），不再继续打死其余未触碰的备用 key。30 分钟到期后，每次独占业务试探只轮换抽取 1 个尚未测试过的新 key；若任一 key 取得匹配真实业务成功，立即清除 Provider 级冷却与失败记录；若返回相同错误签名，则升级/续期 Provider 级 Stage 2（一小时冷却），并在下一周期顺延至下一个新 key（试探 key 自身不因此被额外惩罚）。\n\n一小时冷却到期后，下一次符合原声明路由、请求和健康条件的真实业务尝试可原子独占当前 cooldown episode 的恢复试用。只有该拥有 trial 的完整 attempt 在通过业务治理并取得 Runtime success receipt 后，才能在同一次 health-state 写入中原子清除该 episode；HTTP 2xx 头、未完成 SSE、空或被治理清空的业务结果以及显式诊断都不能恢复。trial 失败保留原 cooldown 并推进后续 cadence；取消只释放所有权。旧 acquisition、旧 episode 或旧 store 的结果不得修改较新的 episode。自动恢复不得生成独立 provider 请求；其他请求不等待该 trial，并沿声明后继立即继续。\n\n显式操作员诊断与自动业务恢复分离。只有明确人工调用可以执行一次有界诊断；诊断只产生 observation，不恢复、重置或缩短业务 cooldown，不顺延自动 retry，也不调度重复发送。\n\n最后或唯一可尝试的 Provider 的失败身份仍不冷却。该尝试保留 typed 错误和终点证据，不因本次失败创建冷却或恢复探测。确实耗尽后的客户端终点按 routecodex-client-provider-error-decoupling 处理，保留完整真实最终 HTTP 错误并按协议透传。剩余合规候选存在时维持原请求通信，错误留在内部。",
+        "version": 8
+      },
+      "version": 47
     }
   ],
   "project_id": "routecodex",
   "schema_version": 1,
-  "version": 46
+  "version": 47
 }

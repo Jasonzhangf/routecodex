@@ -587,7 +587,7 @@ async fn id9_failure_cooldown_is_port_local() {
         .build()
         .expect("build isolation client");
 
-    for index in 0..10 {
+    for index in 0..5 {
         let (status, body) =
             business_request(&client, &base_a, "client-test", &format!("port-a-{index}")).await;
         assert_eq!(status, 200, "spare candidate must answer: {body}");
@@ -595,16 +595,16 @@ async fn id9_failure_cooldown_is_port_local() {
         let entries = cooldown_entries(&client, &base_a).await;
         assert_eq!(
             exact_primary_entry(&entries).is_some(),
-            index == 9,
-            "only the tenth non-final failure cools the exact identity: {entries:?}"
+            index == 4,
+            "only the fifth non-final failure cools the exact identity: {entries:?}"
         );
     }
     assert!(
-        primary.business_count() == 10,
-        "the primary candidate must receive all ten pre-cool failures"
+        primary.business_count() == 5,
+        "the primary candidate must receive all five pre-cool failures"
     );
     assert!(
-        spare.business_count() == 10,
+        spare.business_count() == 5,
         "the spare candidate must answer each switched request"
     );
 
@@ -616,8 +616,8 @@ async fn id9_failure_cooldown_is_port_local() {
     let exact = exact_primary_entry(&entries_a).expect("port A exact cooldown must exist");
     assert_eq!(
         exact["until_ms"],
-        now_ms + 3_600_000,
-        "the tenth non-final failure starts the one-hour cooldown"
+        now_ms + 1_800_000,
+        "the fifth non-final failure starts the stage 1 30-minute cooldown"
     );
     assert!(
         matches!(
@@ -698,8 +698,8 @@ async fn id9_probe_outcomes_are_port_local() {
     let base_b = listener_base(&handle, "b");
     let client = reqwest::Client::new();
 
-    // Ten real non-final failures cool only this exact primary identity.
-    for index in 0..10 {
+    // Five real non-final failures enter stage 1 (30m); five more after expiry enter stage 2 (1h business trial).
+    for index in 0..5 {
         let (status, body) = business_request(
             &client,
             &base_a,
@@ -711,12 +711,33 @@ async fn id9_probe_outcomes_are_port_local() {
         assert!(body.contains("upstream-ok"), "{body}");
         assert_eq!(
             exact_primary_entry(&cooldown_entries(&client, &base_a).await).is_some(),
-            index == 9,
-            "port A commits only at the tenth non-final failure"
+            index == 4,
+            "port A commits stage 1 at the fifth non-final failure"
         );
     }
-    wait_until("port A exact cooldown", || async {
+    wait_until("port A exact stage 1 cooldown", || async {
         exact_primary_entry(&cooldown_entries(&client, &base_a).await).is_some()
+    })
+    .await;
+    let stage1_until = exact_primary_entry(&cooldown_entries(&client, &base_a).await)
+        .and_then(|entry| entry["until_ms"].as_u64())
+        .expect("port A stage 1 deadline");
+    clock.0.store(stage1_until, Ordering::SeqCst);
+    for index in 0..5 {
+        let (status, body) = business_request(
+            &client,
+            &base_a,
+            "client-test",
+            &format!("probe-a-stage2-failure-{index}"),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("upstream-ok"), "{body}");
+    }
+    wait_until("port A exact stage 2 cooldown", || async {
+        exact_primary_entry(&cooldown_entries(&client, &base_a).await)
+            .and_then(|entry| entry["until_ms"].as_u64())
+            .is_some_and(|until| until > stage1_until)
     })
     .await;
     let cooldown_until = exact_primary_entry(&cooldown_entries(&client, &base_a).await)
@@ -788,12 +809,28 @@ async fn direct_frame_failure_releases_owned_provider_trial_without_deferring_it
     .unwrap();
     let base = listener_base(&handle, "a");
     let client = reqwest::Client::new();
-    for index in 0..10 {
+    for index in 0..5 {
         let (status, _) = business_request(
             &client,
             &base,
             "client-test",
             &format!("cooldown preparation {index}"),
+        )
+        .await;
+        assert_eq!(status, 200);
+    }
+    let stage1_until = exact_primary_entry(&cooldown_entries(&client, &base).await)
+        .expect("stage 1 cooldown")
+        .get("until_ms")
+        .and_then(|v| v.as_u64())
+        .unwrap();
+    clock.0.store(stage1_until, Ordering::SeqCst);
+    for index in 0..5 {
+        let (status, _) = business_request(
+            &client,
+            &base,
+            "client-test",
+            &format!("cooldown preparation stage2 {index}"),
         )
         .await;
         assert_eq!(status, 200);
@@ -862,7 +899,7 @@ async fn id9_exact_identity_isolation() {
     let base_b = listener_base(&handle, "b");
     let client = reqwest::Client::new();
 
-    for index in 0..10 {
+    for index in 0..5 {
         let (status, body) = business_request(
             &client,
             &base_a,
@@ -874,8 +911,8 @@ async fn id9_exact_identity_isolation() {
         assert!(body.contains("upstream-ok"), "{body}");
         assert_eq!(
             exact_primary_entry(&cooldown_entries(&client, &base_a).await).is_some(),
-            index == 9,
-            "only ten non-final failures cool the complete identity"
+            index == 4,
+            "only five non-final failures cool the complete identity"
         );
     }
     wait_until("exact primary cooldown", || async {
@@ -886,8 +923,8 @@ async fn id9_exact_identity_isolation() {
     assert_eq!(entries_a.len(), 1, "{entries_a:?}");
     assert_eq!(
         entries_a[0]["until_ms"],
-        now_ms + 3_600_000,
-        "only the tenth non-final failure starts the one-hour cooldown"
+        now_ms + 1_800_000,
+        "only the fifth non-final failure starts the stage 1 30-minute cooldown"
     );
     assert!(
         matches!(

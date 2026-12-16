@@ -5,14 +5,25 @@ Production activation is separate from source integration and candidate acceptan
 
 ## Provider account rotation
 
-Set `account_rotation` on the Provider to give one account all new business
-attempts on each listener. Routes, models and interfaces share that account.
-List the declared auth aliases in rotation order.
+Set `account_rotation` on the Provider to manage the active account window on
+each listener. Routes, models and interfaces share that account ordering.
+List the declared auth aliases in rotation order, and optionally specify
+`active_size` (defaults to `1`).
 
 ```toml
 [providers.example]
-account_rotation = { members = ["account_a", "account_b", "account_c", "account_d", "account_e", "account_f"], period_ms = 14400000 }
+account_rotation = { members = ["account_a", "account_b", "account_c", "account_d", "account_e", "account_f"], period_ms = 14400000, active_size = 5 }
 ```
+
+When `active_size = 1` (the default), the active front holds one account for all
+new business attempts. When `active_size > 1`, the first `min(active_size, len)`
+healthy accounts form the active front window while remaining accounts wait in
+standby. New sessions (with no prior sticky binding) distribute evenly across
+the active window by minimum `(bound_session_count + in_flight_count)` before
+HRW tie-breaking, and once bound they keep sticky affinity for prompt/KV-cache
+continuity. When an active key enters cooldown or its `period_ms` window expires,
+that key moves to the tail of the queue, its sticky session bindings are
+invalidated, and the next standby key promotes into the active front.
 
 For a directory-based Provider, set the same field in `[provider.v3]` in the
 Provider file. Omit `period_ms` to use the active account until an account

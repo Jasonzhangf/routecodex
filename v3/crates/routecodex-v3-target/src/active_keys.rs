@@ -303,6 +303,57 @@ impl V3ActiveKeySelectionState {
             );
         }
     }
+    pub(crate) fn bound_session_counts(
+        &self,
+        listener_id: &str,
+        routing_group_id: &str,
+        pool_id: &str,
+        eligible: &BTreeSet<V3ActiveKeyIdentity>,
+        now_ms: u64,
+    ) -> BTreeMap<V3ActiveKeyIdentity, usize> {
+        self.store
+            .lock()
+            .expect("active key state lock")
+            .route_affinity
+            .as_ref()
+            .map(|affinity| {
+                affinity.bound_session_counts(
+                    listener_id,
+                    routing_group_id,
+                    pool_id,
+                    eligible,
+                    now_ms,
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn bind_provisional_affinity(
+        &self,
+        listener_id: &str,
+        routing_group_id: &str,
+        pool_id: &str,
+        session_id: &str,
+        identity: &V3ActiveKeyIdentity,
+        now_ms: u64,
+    ) {
+        if let Some(affinity) = self
+            .store
+            .lock()
+            .expect("active key state lock")
+            .route_affinity
+            .as_mut()
+        {
+            affinity.bind_if_absent(
+                listener_id,
+                routing_group_id,
+                pool_id,
+                session_id,
+                identity,
+                now_ms,
+            );
+        }
+    }
     pub fn configure_provider_accounts(
         &self,
         providers: &BTreeMap<String, routecodex_v3_config::V3ProviderManifest>,
@@ -343,12 +394,18 @@ impl V3ActiveKeySelectionState {
         selection: &super::V3ProviderAccountSelection,
         now: std::time::Instant,
     ) -> bool {
-        self.store
-            .lock()
-            .expect("active key state lock")
+        let mut store = self.store.lock().expect("active key state lock");
+        let Some((began, expired)) = store
             .provider_accounts
             .get_mut(selection.provider_id())
-            .is_some_and(|account| account.begin(selection, now))
+            .map(|account| account.begin_and_collect_expired(selection, now))
+        else {
+            return false;
+        };
+        for alias in &expired {
+            invalidate_provider_alias_in_store(&mut store, selection.provider_id(), alias);
+        }
+        began
     }
 
     pub fn advance_provider_account_after_failure(
@@ -366,6 +423,18 @@ impl V3ActiveKeySelectionState {
         }
     }
 
+    pub fn evict_provider_account_to_tail(&self, provider_id: &str, auth_alias: &str) -> bool {
+        let mut store = self.store.lock().expect("active key state lock");
+        let evicted = store
+            .provider_accounts
+            .get_mut(provider_id)
+            .is_some_and(|account| account.evict_to_tail(auth_alias));
+        if evicted {
+            invalidate_provider_alias_in_store(&mut store, provider_id, auth_alias);
+        }
+        evicted
+    }
+
     pub fn provider_account_selection_current(
         &self,
         selection: &super::V3ProviderAccountSelection,
@@ -376,7 +445,7 @@ impl V3ActiveKeySelectionState {
             .expect("active key state lock")
             .provider_accounts
             .get(selection.provider_id())
-            .is_some_and(|account| account.preview(selection.provider_id(), now) == *selection)
+            .is_some_and(|account| account.is_current(selection, now))
     }
 
     pub fn provider_account_available(
@@ -390,7 +459,20 @@ impl V3ActiveKeySelectionState {
             .expect("active key state lock")
             .provider_accounts
             .get(provider)
-            .is_none_or(|account| account.preview(provider, now).alias() == alias)
+            .is_none_or(|account| account.preview(provider, now).contains(alias))
+    }
+}
+
+fn invalidate_provider_alias_in_store(store: &mut Store, provider_id: &str, auth_alias: &str) {
+    if let Some(affinity) = store.route_affinity.as_mut() {
+        affinity.invalidate_provider_alias(provider_id, auth_alias);
+    }
+    for pool in store.pools.values_mut() {
+        pool.sessions.retain(|_, aff| {
+            aff.binding
+                .as_ref()
+                .is_none_or(|id| !(id.provider_id == provider_id && id.auth_alias == auth_alias))
+        });
     }
 }
 

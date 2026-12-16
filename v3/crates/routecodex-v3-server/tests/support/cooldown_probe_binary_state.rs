@@ -1203,6 +1203,9 @@ async fn recovery_with_observation_race(
         .unwrap()
         .as_millis() as u64;
     let clock = Arc::new(ObservationClock(AtomicU64::new(now)));
+    let needs_stage2 = refusal_status == 401
+        && (business_recovery.is_some() || late_probe_failure || fail_streaming_probe);
+    let stage2_base_now = if needs_stage2 { now + 1_800_000 } else { now };
     let peer = Peer {
         receipts: tx,
         failures: failures.clone(),
@@ -1210,7 +1213,9 @@ async fn recovery_with_observation_race(
         success_release: success_release.clone(),
         refusal_status,
         late_business_failure,
-        refuse_limit: if refusal_status == 401 {
+        refuse_limit: if needs_stage2 {
+            10
+        } else if refusal_status == 401 {
             5
         } else if in_flight_success {
             3
@@ -1314,6 +1319,13 @@ targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test
         assert!(business(&client, &managed).await.contains("spare-secret"));
         assert_eq!(*failures.lock().await, 1);
     }
+    if needs_stage2 {
+        clock.0.store(stage2_base_now, Ordering::SeqCst);
+        for _ in 0..5 {
+            assert!(business(&client, &managed).await.contains("spare-secret"));
+        }
+        assert_eq!(*failures.lock().await, 10);
+    }
     let refused_count = *failures.lock().await;
     let fresh = business(&client, &managed).await;
     if refusal_status == 401 {
@@ -1353,7 +1365,7 @@ targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test
     }
     if let Some(expected) = business_recovery {
         refusal_phase.store(false, Ordering::SeqCst);
-        clock.0.store(now + 3_600_001, Ordering::SeqCst);
+        clock.0.store(stage2_base_now + 3_600_001, Ordering::SeqCst);
         let mut synthetic_attempts = 0;
         while let Ok((_, synthetic)) = rx.try_recv() {
             synthetic_attempts += usize::from(synthetic);
@@ -1467,7 +1479,7 @@ targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test
         );
         assert!(business(&client, &managed).await.contains("spare-secret"));
 
-        clock.0.store(now + 3_600_001, Ordering::SeqCst);
+        clock.0.store(stage2_base_now + 3_600_001, Ordering::SeqCst);
         if late_probe_failure || fail_streaming_probe {
             let input = if fail_streaming_probe {
                 "incomplete recovery"
@@ -1482,7 +1494,7 @@ targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test
                 .await
                 .iter()
                 .any(|entry| entry["provider_id"] == provider_id && entry["auth_alias"] == "key"));
-            clock.0.store(now + 3_700_000, Ordering::SeqCst);
+            clock.0.store(stage2_base_now + 3_700_000, Ordering::SeqCst);
         }
         assert!(business(&client, &managed)
             .await

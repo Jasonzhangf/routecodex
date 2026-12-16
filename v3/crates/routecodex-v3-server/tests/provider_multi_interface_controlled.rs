@@ -508,7 +508,7 @@ async fn responses_entry_excludes_sibling_interfaces_only_for_the_failed_request
     let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
     let client = reqwest::Client::new();
 
-    for index in 0..10 {
+    for index in 0..5 {
         let stream = index == 1;
         let input = format!("controlled failure {index}");
         let response = client
@@ -576,8 +576,8 @@ async fn responses_entry_excludes_sibling_interfaces_only_for_the_failed_request
             entries
                 .iter()
                 .any(|entry| entry["provider_id"] == "multi" && entry["interface_id"] == "failure"),
-            index == 9,
-            "only the tenth non-final failure cools the exact interface: {pool}"
+            index == 4,
+            "only the fifth non-final failure cools the exact interface: {pool}"
         );
         assert!(
             entries.iter().all(|entry| {
@@ -586,7 +586,7 @@ async fn responses_entry_excludes_sibling_interfaces_only_for_the_failed_request
             "the successful sibling interface must not inherit failure health: {pool}"
         );
 
-        if index == 0 || index == 9 {
+        if index == 0 || index == 4 {
             let input = format!("independent sibling request {index}");
             let response = client
                 .post(&endpoint)

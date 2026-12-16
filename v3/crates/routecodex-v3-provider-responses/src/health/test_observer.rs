@@ -64,6 +64,8 @@ fn snapshot(store: &V3ProviderHealthStore) -> V3ProviderHealthStoreSnapshot {
             auth_key_cooldowns,
             provider_cooldown_probes,
             adaptive_history,
+            provider_correlations: _,
+            configured_provider_key_counts: _,
         } = &*state;
         (
             V3ProviderHealthDecisionSnapshot {

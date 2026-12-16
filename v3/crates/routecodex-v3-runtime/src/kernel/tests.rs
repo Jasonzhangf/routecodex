@@ -1264,7 +1264,7 @@ async fn direct_provider_failure_counts_until_matching_success_or_cooldown() {
             103,
         )
         .unwrap();
-    for count in 1..=10 {
+    for count in 1..=5 {
         let record = record_v3_direct_provider_failure_record(
             &health,
             None,
@@ -1276,7 +1276,7 @@ async fn direct_provider_failure_counts_until_matching_success_or_cooldown() {
         )
         .expect("new streak after matching success");
         assert_eq!(record.failure_count, count);
-        assert_eq!(record.cooldown_until_ms, (count == 10).then_some(3_600_104));
+        assert_eq!(record.cooldown_until_ms, (count == 5).then_some(1_800_104));
     }
 }
 
@@ -1308,7 +1308,7 @@ async fn direct_provider_failure_thresholds_cover_400_and_401_classes() {
     };
 
     for (status, code, threshold) in [
-        (400u16, "provider_http_400", 10u32),
+        (400u16, "provider_http_400", 5u32),
         (401, "provider_http_401", 5),
         (402, "provider_http_402", 5),
         (403, "account_disabled", 5),
@@ -1355,7 +1355,7 @@ async fn direct_provider_failure_thresholds_cover_400_and_401_classes() {
             let under_threshold = offset + 1 < threshold;
             assert_eq!(
                 record.cooldown_until_ms,
-                (!under_threshold).then_some(3_600_100 + u64::from(offset)),
+                (!under_threshold).then_some(1_800_100 + u64::from(offset)),
                 "HTTP {status}, observation {}",
                 offset + 1
             );
@@ -1383,6 +1383,33 @@ async fn direct_provider_failure_thresholds_cover_400_and_401_classes() {
                 .available,
             "the observed failure cannot cool a sibling identity"
         );
+        let stage1_due = committed_at - 1 + 1_800_000;
+        assert!(
+            health
+                .availability("openai", Some("key1"), Some("gpt-test"), stage1_due)
+                .available,
+            "stage 1 30m cooldown must auto-recover by timer expiry for HTTP {status}"
+        );
+        for offset in 0..threshold {
+            let record = record_v3_direct_provider_failure_record(
+                &health,
+                None,
+                &session,
+                &plan.decision.target,
+                &source,
+                status,
+                stage1_due + u64::from(offset),
+            )
+            .expect("stage 2 direct failure must be recorded");
+            let under_threshold = offset + 1 < threshold;
+            assert_eq!(
+                record.cooldown_until_ms,
+                (!under_threshold).then_some(stage1_due + u64::from(offset) + 3_600_000),
+                "stage 2 HTTP {status}, observation {}",
+                offset + 1
+            );
+        }
+        let stage2_committed_at = stage1_due + u64::from(threshold);
         health
             .record_provider_success_in_failure_scope(
                 &V3AttemptSuccessReceipt::from_buffered_terminal_attempt(),
@@ -1390,16 +1417,21 @@ async fn direct_provider_failure_thresholds_cover_400_and_401_classes() {
                 "openai",
                 Some("key1"),
                 Some("gpt-test"),
-                committed_at + 1,
+                stage2_committed_at + 1,
             )
             .unwrap();
         assert!(
             !health
-                .availability("openai", Some("key1"), Some("gpt-test"), committed_at + 1)
+                .availability(
+                    "openai",
+                    Some("key1"),
+                    Some("gpt-test"),
+                    stage2_committed_at + 1
+                )
                 .available,
-            "an in-flight success without the trial cannot clear an HTTP {status} cooldown"
+            "an in-flight success without the trial cannot clear an HTTP {status} stage 2 cooldown"
         );
-        let due = committed_at - 1 + 3_600_000;
+        let due = stage2_committed_at - 1 + 3_600_000;
         let candidate = &plan.decision.target.candidate;
         let owner = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
         let other = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();

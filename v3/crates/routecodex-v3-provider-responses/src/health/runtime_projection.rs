@@ -179,11 +179,12 @@ pub(super) fn key_blocks_availability(
             .blocked_until_ms
             .is_some_and(|deadline| deadline > now_ms);
     }
-    if probe.cooldown_cause
-        == Some(crate::global_cooldown::V3ProviderCooldownFailureClass::RateLimit)
+    if !probe.requires_business_trial
+        || probe.cooldown_cause
+            == Some(crate::global_cooldown::V3ProviderCooldownFailureClass::RateLimit)
     {
-        // The short 429 hold remains timer-only. It must never become an
-        // exclusive business-recovery trial.
+        // Stage 1 (30m) and short 429 holds remain timer-only and never become
+        // exclusive business-recovery trials.
         return probe
             .blocked_until_ms
             .is_some_and(|deadline| deadline > now_ms);
@@ -264,11 +265,49 @@ fn expired_session_keys(
         })
 }
 
+pub(super) fn retire_expired_timer_cooldown_if_due(
+    state: &mut V3ProviderHealthState,
+    key: &V3ProviderCooldownProbeKey,
+    now_ms: u64,
+) -> bool {
+    let probe_expired = state
+        .provider_cooldown_probes
+        .get(key)
+        .is_some_and(|probe| {
+            !probe.requires_business_trial && probe.blocked_until_ms.is_some_and(|u| u <= now_ms)
+        });
+    let stage1_expired = state
+        .adaptive_history
+        .get(key)
+        .and_then(|history| history.stage1_until_ms)
+        .is_some_and(|until| until <= now_ms);
+    if !probe_expired && !stage1_expired {
+        return false;
+    }
+    if probe_expired {
+        state.provider_cooldown_probes.remove(key);
+    }
+    if let Some(history) = state.adaptive_history.get_mut(key) {
+        history.stage1_until_ms = None;
+        history.failure_streak = 0;
+        history.http_403_streak = 0;
+        history.auth_quota_streak = 0;
+        history.policy_streaks.clear();
+        if let Some(episode) = history.rate_limit_episode.as_mut() {
+            episode.not_before_ms = None;
+            episode.failure_count = 0;
+            episode.failure_streak_is_http_403 = false;
+            episode.failure_streak_is_auth_quota = false;
+        }
+    }
+    true
+}
+
 pub(super) fn has_expired_session_state(state: &V3ProviderHealthState, now_ms: u64) -> bool {
     expired_session_keys(state, now_ms).next().is_some()
         || state.provider_cooldown_probes.values().any(|probe_state| {
             probe_state.active_probe.is_none()
-                && probe_state.next_probe_at_ms.is_none()
+                && (!probe_state.requires_business_trial || probe_state.next_probe_at_ms.is_none())
                 && probe_state
                     .blocked_until_ms
                     .is_none_or(|blocked_until_ms| blocked_until_ms <= now_ms)
@@ -282,12 +321,27 @@ pub(super) fn remove_expired_session_state(state: &mut V3ProviderHealthState, no
         state.cooldowns.remove(&key);
         state.consecutive_failures.remove(&key);
     }
+    let expired_timer_keys: Vec<_> = state
+        .provider_cooldown_probes
+        .iter()
+        .filter(|(_, probe_state)| {
+            probe_state.active_probe.is_none()
+                && !probe_state.requires_business_trial
+                && probe_state
+                    .blocked_until_ms
+                    .is_some_and(|blocked_until_ms| blocked_until_ms <= now_ms)
+        })
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in expired_timer_keys {
+        retire_expired_timer_cooldown_if_due(state, &key, now_ms);
+    }
     // provider 级冷却探针状态独立于 session 冷却：冷却期、待探期、探针
     // 执行中都保留，只有 `complete_provider_business_recovery_success_with_permit` /
     // `complete_provider_business_recovery_success_in_session` 清除。
     state.provider_cooldown_probes.retain(|_, probe_state| {
         probe_state.active_probe.is_some()
-            || probe_state.next_probe_at_ms.is_some()
+            || (probe_state.requires_business_trial && probe_state.next_probe_at_ms.is_some())
             || probe_state
                 .blocked_until_ms
                 .is_some_and(|blocked_until_ms| blocked_until_ms > now_ms)
@@ -410,13 +464,23 @@ pub(super) fn allows_episode_settlement(
     state: &V3ProviderHealthState,
     key: &V3ProviderCooldownProbeKey,
     permit: Option<&V3ProviderHealthProbePermit>,
+    now_ms: u64,
 ) -> bool {
     use V3ProviderProbePurpose::*;
     let trial_required = state
         .adaptive_history
         .get(key)
         .and_then(|history| history.rate_limit_episode.as_ref())
-        .is_some_and(|episode| episode.probe_required);
+        .is_some_and(|episode| {
+            episode.probe_required || episode.not_before_ms.is_some_and(|until| now_ms < until)
+        })
+        || state
+            .provider_cooldown_probes
+            .get(key)
+            .is_some_and(|probe| {
+                probe.requires_business_trial
+                    || probe.blocked_until_ms.is_some_and(|until| now_ms < until)
+            });
     let purpose = permit.map(V3ProviderHealthProbePermit::purpose);
     // @table:decisions object=ProviderEpisodeSettlement module=provider-health
     const RULES: &[(Option<V3ProviderProbePurpose>, bool, bool)] = &[
@@ -462,10 +526,21 @@ pub(super) fn complete_provider_probe_success_at_generation(
     record_adaptive_success(state, key, now_ms);
     if let Some(history) = state.adaptive_history.get_mut(key) {
         settle_success_counts(history, source);
+        history.cooldown_stage = 0;
+        history.stage1_until_ms = None;
         history.score_milli =
             routecodex_v3_config::internal::v3_internal_health_policy().initial_score_milli;
         history.last_success_at_ms = Some(now_ms);
         history.score_generation = history.score_generation.saturating_add(1);
+    }
+    if let Some(model_id) = key.model_id.as_deref() {
+        state
+            .provider_correlations
+            .remove(&crate::global_cooldown::V3ProviderCorrelationKey {
+                provider_id: key.provider_id.clone(),
+                interface_id: key.interface_id.clone(),
+                model_id: model_id.to_string(),
+            });
     }
 
     state.provider_cooldown_probes.remove(key);
@@ -539,6 +614,7 @@ pub(super) fn upsert_provider_cooldown_probe_with_interval(
             probe_model_id: model_id.map(str::to_string),
             advisory_probe,
             manual_hold: false,
+            requires_business_trial: true,
         },
     );
 }

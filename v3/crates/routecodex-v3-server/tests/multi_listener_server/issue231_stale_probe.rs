@@ -90,13 +90,35 @@ async fn issue231_stale_probe_witness(outcome: StaleProbeOutcome) {
             );
         }
     }
+    let stage1 = cooled_probe_entry(&cooldown_pool(&client, &base).await)
+        .expect("five consecutive confirmed auth failures must commit stage 1 cooldown")
+        .clone();
+    assert_eq!(stage1["state"], "blocked");
+    let stage1_deadline = stage1["until_ms"].as_u64().unwrap();
+    clock.0.store(stage1_deadline, Ordering::SeqCst);
+    for _ in 0..5 {
+        let initial = client
+            .post(&endpoint)
+            .json(&json!({
+                "model": "wire-test",
+                "input": INITIAL_FAILURE_MARKER,
+                "stream": false
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(initial.status(), 200);
+        let initial_body: Value = initial.json().await.unwrap();
+        assert_eq!(initial_body["output_text"], HEALTHY_PAYLOAD);
+    }
     let committed = cooled_probe_entry(&cooldown_pool(&client, &base).await)
-        .expect("five consecutive confirmed auth failures must commit the exact cooldown")
+        .expect("five stage-2 confirmed auth failures must commit 1h trial cooldown")
         .clone();
     assert_eq!(committed["state"], "blocked");
-
-    // 2. The first exact cooldown reaches its recovery trial deadline.
     let initial_deadline = committed["until_ms"].as_u64().unwrap();
+    assert!(initial_deadline > stage1_deadline);
+
+    // 2. The stage-2 cooldown reaches its recovery trial deadline.
     schedule_real_trial(&client, &base).await;
     clock.0.store(initial_deadline + 1, Ordering::SeqCst);
 
@@ -176,7 +198,7 @@ async fn issue231_stale_probe_witness(outcome: StaleProbeOutcome) {
     );
 
     // 4. A newer cooldown replaces the owning deadline before settlement.
-    let extended = add_cooldown(&client, &base, 3_720_000).await;
+    let extended = add_cooldown(&client, &base, 5_520_000).await;
     let extended_deadline = extended["until_ms"].as_u64().unwrap();
     assert!(extended_deadline > initial_deadline);
 
@@ -230,7 +252,7 @@ async fn issue231_stale_probe_witness(outcome: StaleProbeOutcome) {
     let after_stale_body: Value = after_stale.json().await.unwrap();
     assert_eq!(after_stale_body["output_text"], HEALTHY_PAYLOAD);
     assert!(
-        cooled_peer.captures.lock().await.len() == 6,
+        cooled_peer.captures.lock().await.len() == 11,
         "the retained newer cooldown must keep a fresh request away from cooled"
     );
 
