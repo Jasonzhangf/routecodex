@@ -40,6 +40,7 @@ pub use refill_fsm::{
     V3RefillOpContext, V3RefillTransitionPlan,
 };
 mod request_fsm;
+pub(crate) use request_fsm::request_execution_policy_chain_descriptor;
 pub use request_fsm::{
     apply_request_execution_transition, attempt_cleanup_reason_for_finalize,
     derive_request_finalize_reason, enabled_request_execution_operations,
@@ -69,8 +70,7 @@ pub(crate) use operators::{
 pub use precompiled::v3_test_error_operator_executions;
 pub use precompiled::{
     compiled_graph_node_ids, initialize as initialize_v3_operation_runner_graphs,
-    precompiled_node_ids, run_precompiled_request_graph, run_precompiled_response_graph,
-    V3OperationGraph,
+    precompiled_node_ids, V3OperationGraph,
 };
 pub(crate) use request_ingress::{
     normalize_v3_direct_request, run_v3_direct_request_ingress, V3DirectRequestIngressError,
