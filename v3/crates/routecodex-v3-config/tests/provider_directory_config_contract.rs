@@ -706,3 +706,59 @@ supportsThinking = true
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn directory_provider_omits_disabled_auth_entries_from_compiled_manifest() {
+    let root = temp_root("auth-entry-enabled");
+    let token = write_token(&root, "external");
+    let path = root
+        .join("provider")
+        .join("external")
+        .join("config.v2.toml");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        &path,
+        format!(
+            r#"version = "2.0.0"
+providerId = "external"
+
+[provider]
+id = "external"
+enabled = true
+type = "responses"
+baseURL = "https://external.invalid/v1"
+defaultModel = "gpt-test"
+
+[provider.auth]
+type = "apikey"
+entries = [
+  {{ alias = "disabled_key", tokenFile = "{0}", enabled = false }},
+  {{ alias = "key1", tokenFile = "{0}", enabled = true }},
+  {{ alias = "key2", tokenFile = "{0}" }},
+]
+
+[provider.models."gpt-test"]
+wireName = "gpt-test"
+capabilities = ["text"]
+supportsStreaming = true
+"#,
+            token.display()
+        ),
+    )
+    .unwrap();
+    let config_path = root.join("config.v3.toml");
+    fs::write(&config_path, directory_root_config("external", "gpt-test")).unwrap();
+
+    let snapshot = V3ConfigStore::new(&config_path)
+        .load_snapshot_with_source_identity()
+        .unwrap();
+    let provider = &snapshot.manifest.providers["external"];
+    let aliases: Vec<&str> = provider
+        .auth
+        .entries
+        .iter()
+        .map(|entry| entry.alias.as_str())
+        .collect();
+    assert_eq!(aliases, vec!["key1", "key2"]);
+    fs::remove_dir_all(root).unwrap();
+}

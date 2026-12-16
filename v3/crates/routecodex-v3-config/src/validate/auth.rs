@@ -46,11 +46,19 @@ pub(super) fn compile_auth(
                 entry.alias
             )));
         }
+        if entry.enabled == Some(false) {
+            continue;
+        }
         if authoring.auth_type == V3ProviderAuthType::OAuth {
             entries.push(compile_oauth_auth_entry(provider_id, entry)?);
             continue;
         }
         entries.push(compile_legacy_auth_entry(provider_id, entry)?);
+    }
+    if entries.is_empty() {
+        return Err(validation(format!(
+            "provider {provider_id} auth must enable at least one entry"
+        )));
     }
     Ok(V3ProviderAuthManifest {
         auth_type: authoring.auth_type,

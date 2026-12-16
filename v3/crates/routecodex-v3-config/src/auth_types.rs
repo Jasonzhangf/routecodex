@@ -28,6 +28,8 @@ pub enum V3ProviderAuthType {
 #[serde(deny_unknown_fields)]
 pub struct V3ProviderAuthEntryAuthoringConfig {
     pub alias: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
     #[serde(default)]
     pub priority: Option<i32>,
     #[serde(default)]
@@ -61,6 +63,7 @@ impl fmt::Debug for V3ProviderAuthEntryAuthoringConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("V3ProviderAuthEntryAuthoringConfig")
             .field("alias", &self.alias)
+            .field("enabled", &self.enabled)
             .field("env", &self.env)
             .field("token_file", &self.token_file)
             .field("secret_file", &self.secret_file)

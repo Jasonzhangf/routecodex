@@ -55,6 +55,7 @@ mod secret_file_compile_tests {
             "p",
             authoring_with(V3ProviderAuthEntryAuthoringConfig {
                 alias: "key1".to_string(),
+                enabled: None,
                 env: None,
                 token_file: None,
                 api_key: None,
@@ -83,6 +84,7 @@ mod secret_file_compile_tests {
             "p",
             authoring_with(V3ProviderAuthEntryAuthoringConfig {
                 alias: "key1".to_string(),
+                enabled: None,
                 env: None,
                 token_file: None,
                 api_key: None,
@@ -107,6 +109,7 @@ mod secret_file_compile_tests {
             "p",
             authoring_with(V3ProviderAuthEntryAuthoringConfig {
                 alias: "key1".to_string(),
+                enabled: None,
                 env: None,
                 token_file: None,
                 api_key: None,
