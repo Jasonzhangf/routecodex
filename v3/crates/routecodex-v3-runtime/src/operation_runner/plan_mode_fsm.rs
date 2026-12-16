@@ -265,38 +265,63 @@ const EXECUTION_MODE_RESOLUTION_RULES: &[ExecutionModeResolutionRule] = &[
     },
 ];
 
-struct ExecutionModePolicyInput;
-struct MatchedExecutionModeRulePort(&'static ExecutionModeResolutionRule);
+type ExecutionModeTableFsm = TableFsmSpec<
+    V3ExecutionModePlanState,
+    V3ExecutionModePlanOp,
+    V3ExecutionModePlanContext,
+    V3ExecutionModeTransitionPlan,
+>;
+
+struct ExecutionModePolicyColdTable {
+    resolution_rules: &'static [ExecutionModeResolutionRule],
+    fsm: &'static ExecutionModeTableFsm,
+}
+
+const DEFAULT_EXECUTION_MODE_COLD_TABLE: ExecutionModePolicyColdTable =
+    ExecutionModePolicyColdTable {
+        resolution_rules: EXECUTION_MODE_RESOLUTION_RULES,
+        fsm: &PLAN_MODE_FSM,
+    };
+
+struct MatchedExecutionModeRulePort {
+    ctx: V3ExecutionModePlanContext,
+    rule: &'static ExecutionModeResolutionRule,
+}
 
 type ExecutionModeOutcome = Result<V3Execution11ProtocolDecisionMode, V3ExecutionModeRejection>;
 
+const _: () = assert!(std::mem::size_of::<V3ExecutionModePlanContext>() <= 128);
+const _: () = assert!(std::mem::size_of::<MatchedExecutionModeRulePort>() <= 128);
+
 fn chip_match_execution_mode_rule(
-    ctx: &V3ExecutionModePlanContext,
-    _: ExecutionModePolicyInput,
+    cold: &ExecutionModePolicyColdTable,
+    ctx: V3ExecutionModePlanContext,
 ) -> Result<MatchedExecutionModeRulePort, String> {
-    let rule = ordered(EXECUTION_MODE_RESOLUTION_RULES, |row| (row.matches)(ctx))
+    let rule = ordered(cold.resolution_rules, |row| (row.matches)(&ctx))
         .ok_or_else(|| "EXECUTION_MODE_POLICY_NO_MATCHING_RULE".to_string())?;
-    Ok(MatchedExecutionModeRulePort(rule))
+    Ok(MatchedExecutionModeRulePort { ctx, rule })
 }
 
 fn chip_commit_execution_mode_decision(
-    ctx: &V3ExecutionModePlanContext,
-    MatchedExecutionModeRulePort(rule): MatchedExecutionModeRulePort,
+    cold: &ExecutionModePolicyColdTable,
+    MatchedExecutionModeRulePort { ctx, rule }: MatchedExecutionModeRulePort,
 ) -> Result<ExecutionModeOutcome, String> {
     if let Some((_, mode)) = ordered(rule.candidates, |(op, _)| {
-        evaluate_execution_mode_transition(V3ExecutionModePlanState::Unplanned, *op, ctx).is_ok()
+        cold.fsm
+            .evaluate(V3ExecutionModePlanState::Unplanned, *op, &ctx)
+            .is_ok()
     }) {
         return Ok(Ok(*mode));
     }
     Ok(Err(V3ExecutionModeRejection {
         code: rule.rejection_code,
-        message: (rule.rejection_message)(ctx),
+        message: (rule.rejection_message)(&ctx),
     }))
 }
 
 #[compile_chips(typed)]
 fn execution_mode_policy_circuit(
-) -> impl CompositeChip<V3ExecutionModePlanContext, ExecutionModePolicyInput, ExecutionModeOutcome>
+) -> impl CompositeChip<ExecutionModePolicyColdTable, V3ExecutionModePlanContext, ExecutionModeOutcome>
 {
     StaticChain::bind_chips(
         "v3.operation_runner.policy.execution_mode",
@@ -351,7 +376,7 @@ pub fn resolve_execution_mode_plan(
     ctx: &V3ExecutionModePlanContext,
 ) -> Result<V3Execution11ProtocolDecisionMode, V3ExecutionModeRejection> {
     execution_mode_policy_circuit()
-        .run(ctx, ExecutionModePolicyInput)
+        .run(&DEFAULT_EXECUTION_MODE_COLD_TABLE, *ctx)
         .map_err(|message| V3ExecutionModeRejection {
             code: "execution_mode_policy_runtime_failed",
             message,

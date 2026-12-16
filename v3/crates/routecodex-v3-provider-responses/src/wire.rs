@@ -603,10 +603,11 @@ fn keep_response_output(item: &Value, removed: bool) -> bool {
         Keep,
         Drop,
     }
+    type ResponseCipherOutputRuleRow = (bool, (Option<bool>, Option<bool>), Action);
     use Action::*;
     // @table:decisions object=ResponseCipherOutput module=response-projection
     #[rustfmt::skip]
-    const RULES: &[(bool, (Option<bool>, Option<bool>), Action)] = &[
+    const RULES: &[ResponseCipherOutputRuleRow] = &[
         (false, (None, None), Keep),
         (true, (Some(false), None), Keep),
         (true, (Some(true), Some(true)), Keep),
