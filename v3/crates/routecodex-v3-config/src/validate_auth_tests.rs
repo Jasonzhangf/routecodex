@@ -570,5 +570,8 @@ fn compile_auth_still_rejects_duplicate_alias_when_one_is_disabled() {
         },
     )
     .unwrap_err();
-    assert!(error.to_string().contains("duplicate auth alias"), "{error}");
+    assert!(
+        error.to_string().contains("duplicate auth alias"),
+        "{error}"
+    );
 }
