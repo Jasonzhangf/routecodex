@@ -9,7 +9,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+appsdk-chip-compiler.workspace = true
 base64.workspace = true
+pipeline_runtime.workspace = true
+routecodex-v3-fsm = { package = "appsdk-table-engine", path = "../routecodex-v3-fsm" }
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true

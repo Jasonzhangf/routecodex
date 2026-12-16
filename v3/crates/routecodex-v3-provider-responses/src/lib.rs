@@ -5,7 +5,6 @@ pub mod in_flight_tracker;
 pub mod key_health;
 mod opencode_zen_headers;
 pub mod probe;
-mod probe_backoff;
 mod provider_auth;
 mod provider_cooldown_probe;
 mod provider_identity;
@@ -22,8 +21,11 @@ pub use global_cooldown::{
 };
 pub use health::{
     apply_cooldown_transition, derive_probe_cooldown_state, enabled_cooldown_operations,
-    evaluate_cooldown_transition, V3CooldownEnabledOp, V3CooldownEntryKind,
+    evaluate_cooldown_transition, v3_health_record_and_schedule_probe_chain_descriptor,
+    v3_health_record_and_schedule_probe_circuit, V3CooldownEnabledOp, V3CooldownEntryKind,
     V3CooldownLifecycleState, V3CooldownOp, V3CooldownOpContext, V3CooldownTransitionPlan,
+    V3EpisodePlan, V3HealthColdTable, V3HealthFoldedPort, V3HealthHotEvent, V3HealthRecordHotInput,
+    V3HealthRuleResolvedPort, V3HealthScheduleDecision, V3HealthStreakKind, V3MatchedPolicyHot,
     V3ProviderAllAvailable, V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader,
     V3ProviderAvailabilityRegistry, V3ProviderFailureCooldownScope, V3ProviderFailurePolicy,
     V3ProviderFailureRecord, V3ProviderHealthError, V3ProviderHealthListenerScope,

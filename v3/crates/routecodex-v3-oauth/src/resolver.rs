@@ -66,6 +66,155 @@ impl From<V3OAuthCredential> for V3OAuthResolution {
 // Queued rejections share a failed refresh, but a later request can retry.
 const REJECTED_REFRESH_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V3OAuthDecisionColdPolicy {
+    pub refresh_before_seconds: u64,
+    pub rejected_retry_cooldown_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V3OAuthDecisionFacts {
+    pub has_non_empty_access_token: bool,
+    pub has_rejected_witness: bool,
+    pub rejected_matches_loaded_generation: bool,
+    pub failed_generation_matches_loaded: bool,
+    pub failure_elapsed_ms: Option<u64>,
+    pub expires_at_epoch_s: Option<i64>,
+    pub now_epoch_s: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3OAuthBearerDecision {
+    MissingAccessToken,
+    ReuseAlreadyRotatedBearer,
+    RejectWithinRetryCooldown,
+    RefreshOutOfDecision,
+    IssueCurrentBearer,
+}
+
+struct OAuthGenerationValidatedPort {
+    short_circuit: Option<V3OAuthBearerDecision>,
+    facts: V3OAuthDecisionFacts,
+}
+
+struct OAuthCooldownCheckedPort {
+    short_circuit: Option<V3OAuthBearerDecision>,
+    facts: V3OAuthDecisionFacts,
+}
+
+fn chip_validate_oauth_generation(
+    _cold: &V3OAuthDecisionColdPolicy,
+    facts: V3OAuthDecisionFacts,
+) -> Result<OAuthGenerationValidatedPort, String> {
+    let short_circuit = if !facts.has_non_empty_access_token {
+        Some(V3OAuthBearerDecision::MissingAccessToken)
+    } else if facts.has_rejected_witness && !facts.rejected_matches_loaded_generation {
+        Some(V3OAuthBearerDecision::ReuseAlreadyRotatedBearer)
+    } else {
+        None
+    };
+    Ok(OAuthGenerationValidatedPort {
+        short_circuit,
+        facts,
+    })
+}
+
+fn chip_enforce_oauth_rejection_cooldown(
+    cold: &V3OAuthDecisionColdPolicy,
+    port: OAuthGenerationValidatedPort,
+) -> Result<OAuthCooldownCheckedPort, String> {
+    if port.short_circuit.is_some() {
+        return Ok(OAuthCooldownCheckedPort {
+            short_circuit: port.short_circuit,
+            facts: port.facts,
+        });
+    }
+    let in_cooldown = port.facts.has_rejected_witness
+        && port.facts.failed_generation_matches_loaded
+        && port
+            .facts
+            .failure_elapsed_ms
+            .is_some_and(|elapsed| elapsed < cold.rejected_retry_cooldown_ms);
+    Ok(OAuthCooldownCheckedPort {
+        short_circuit: in_cooldown.then_some(V3OAuthBearerDecision::RejectWithinRetryCooldown),
+        facts: port.facts,
+    })
+}
+
+// @table:decisions object=OAuthBearerDecision module=oauth
+const OAUTH_BEARER_DECISION_RULES: &[(bool, Option<bool>, V3OAuthBearerDecision)] = &[
+    (true, None, V3OAuthBearerDecision::RefreshOutOfDecision),
+    (
+        false,
+        Some(true),
+        V3OAuthBearerDecision::RefreshOutOfDecision,
+    ),
+    (
+        false,
+        Some(false),
+        V3OAuthBearerDecision::IssueCurrentBearer,
+    ),
+];
+
+fn chip_decide_oauth_bearer_or_refresh(
+    cold: &V3OAuthDecisionColdPolicy,
+    port: OAuthCooldownCheckedPort,
+) -> Result<V3OAuthBearerDecision, String> {
+    if let Some(decision) = port.short_circuit {
+        return Ok(decision);
+    }
+    let lead = i64::try_from(cold.refresh_before_seconds).unwrap_or(i64::MAX);
+    let expiring = port
+        .facts
+        .expires_at_epoch_s
+        .is_some_and(|exp| exp <= port.facts.now_epoch_s.saturating_add(lead));
+    routecodex_v3_fsm::decide_one(
+        OAUTH_BEARER_DECISION_RULES,
+        |(rejected, exp, _)| {
+            *rejected == port.facts.has_rejected_witness && exp.is_none_or(|v| v == expiring)
+        },
+        |(_, _, decision)| *decision,
+    )
+    .map_err(|_| "OAuth bearer decision table ambiguous".to_string())
+}
+
+#[appsdk_chip_compiler::compile_chips(typed)]
+pub fn v3_oauth_resolve_bearer_circuit() -> impl pipeline_runtime::ontology::CompositeChip<
+    V3OAuthDecisionColdPolicy,
+    V3OAuthDecisionFacts,
+    V3OAuthBearerDecision,
+> {
+    use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
+    StaticChain::bind_chips(
+        "routecodex.v3.oauth.resolve_bearer",
+        "oauth-decision-facts",
+        "oauth-bearer-decision",
+        [
+            Chip::new(
+                "validate_oauth_generation",
+                "oauth-decision-facts",
+                "oauth-generation-validated",
+                Effect::Pure,
+                chip_validate_oauth_generation,
+            ),
+            Chip::new(
+                "enforce_oauth_rejection_cooldown",
+                "oauth-generation-validated",
+                "oauth-cooldown-checked",
+                Effect::Pure,
+                chip_enforce_oauth_rejection_cooldown,
+            ),
+            Chip::new(
+                "decide_oauth_bearer_or_refresh",
+                "oauth-cooldown-checked",
+                "oauth-bearer-decision",
+                Effect::Pure,
+                chip_decide_oauth_bearer_or_refresh,
+            ),
+        ],
+    )
+}
+
 fn identity_registry() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Mutex<IdentityState>>>> {
     static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<IdentityState>>>>> =
         OnceLock::new();
@@ -252,27 +401,58 @@ where
         None => None,
     };
     let mut credential = load_credential(declaration, &state, store_path.as_deref()).await?;
-    if credential.access_token().is_empty() {
+    let generation = V3OAuthCredentialGeneration(credential.clone());
+    let now_epoch_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let (failed_matches, failure_elapsed_ms, cached_error) = match &state.rejected_refresh_failure {
+        Some((failed_gen, at, err)) => (
+            failed_gen == &generation,
+            Some(u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX)),
+            Some(err.clone()),
+        ),
+        None => (false, None, None),
+    };
+    let decision = {
+        use pipeline_runtime::ontology::CompositeChip;
+        let cold = V3OAuthDecisionColdPolicy {
+            refresh_before_seconds: declaration.refresh_before_seconds,
+            rejected_retry_cooldown_ms: u64::try_from(REJECTED_REFRESH_RETRY_DELAY.as_millis())
+                .unwrap_or(2_000),
+        };
+        let facts = V3OAuthDecisionFacts {
+            has_non_empty_access_token: !credential.access_token().is_empty(),
+            has_rejected_witness: rejected.is_some(),
+            rejected_matches_loaded_generation: rejected.is_some_and(|r| r == &generation),
+            failed_generation_matches_loaded: failed_matches,
+            failure_elapsed_ms,
+            expires_at_epoch_s: credential.expires_at(),
+            now_epoch_s,
+        };
+        v3_oauth_resolve_bearer_circuit()
+            .run(&cold, facts)
+            .map_err(|_| V3OAuthError::MissingCredential)?
+    };
+    if decision == V3OAuthBearerDecision::MissingAccessToken {
         return Err(V3OAuthError::MissingCredential);
     }
-    let generation = V3OAuthCredentialGeneration(credential.clone());
     // Always reload before comparison: memory may lag another file-store user.
     state.credential = Some(credential.clone());
-    if rejected.is_some_and(|rejected| rejected != &generation) {
-        state.rejected_refresh_failure = None;
-        return Ok(credential.into());
-    }
-    if let Some((failed_generation, at, error)) = &state.rejected_refresh_failure {
-        if rejected.is_some()
-            && failed_generation == &generation
-            && at.elapsed() < REJECTED_REFRESH_RETRY_DELAY
-        {
-            return Err(error.clone());
+    match decision {
+        V3OAuthBearerDecision::MissingAccessToken => unreachable!("checked above"),
+        V3OAuthBearerDecision::ReuseAlreadyRotatedBearer => {
+            state.rejected_refresh_failure = None;
+            return Ok(credential.into());
         }
+        V3OAuthBearerDecision::RejectWithinRetryCooldown => {
+            return Err(cached_error.unwrap_or(V3OAuthError::RefreshTransport));
+        }
+        V3OAuthBearerDecision::IssueCurrentBearer => {}
+        V3OAuthBearerDecision::RefreshOutOfDecision => {}
     }
-    if rejected.is_some()
-        || needs_refresh(credential.expires_at(), declaration.refresh_before_seconds)
-    {
+    let _ = needs_refresh(credential.expires_at(), declaration.refresh_before_seconds);
+    if decision == V3OAuthBearerDecision::RefreshOutOfDecision {
         let refreshed = async {
             let refreshed = refresh_credential(declaration, client, &credential).await?;
             store_credential(declaration, &refreshed, store_path.as_deref()).await?;

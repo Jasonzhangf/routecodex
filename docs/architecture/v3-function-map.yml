@@ -4931,11 +4931,10 @@ features:
   - v3/crates/routecodex-v3-error/src/subscription.rs
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/runtime_projection.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/cooldown_fsm.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/health_chip.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/probe_schedule.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/rate_limit.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/manual.rs
-  - v3/crates/routecodex-v3-provider-responses/src/probe_backoff.rs
   - v3/crates/routecodex-v3-provider-responses/src/provider_cooldown_probe.rs
   - v3/crates/routecodex-v3-provider-responses/src/in_flight_tracker.rs
   - v3/crates/routecodex-v3-provider-responses/src/transport.rs
@@ -5061,12 +5060,11 @@ features:
   - v3/crates/routecodex-v3-provider-responses/src/health/runtime_projection.rs
   - v3/crates/routecodex-v3-provider-responses/src/health_tests.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/persistence.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/cooldown_fsm.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/health_chip.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/probe_schedule.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/rate_limit.rs
   - v3/crates/routecodex-v3-provider-responses/src/health/manual.rs
   - v3/crates/routecodex-v3-provider-responses/src/probe.rs
-  - v3/crates/routecodex-v3-provider-responses/src/probe_backoff.rs
   - v3/crates/routecodex-v3-provider-responses/src/provider_cooldown_probe.rs
   - v3/crates/routecodex-v3-provider-responses/src/in_flight_tracker.rs
   - v3/crates/routecodex-v3-provider-responses/src/transport.rs

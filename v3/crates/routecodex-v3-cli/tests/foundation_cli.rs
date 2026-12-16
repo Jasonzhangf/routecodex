@@ -189,7 +189,7 @@ fn inspect_command_outputs_ontology_and_native_chip_chains_json() {
             report["ontology"]["write_guards"].as_array().unwrap().len(),
             6
         );
-        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 8);
+        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 17);
         for graph_key in ["request", "response", "error"] {
             assert!(
                 !report["canonical_operation_graphs"][graph_key]

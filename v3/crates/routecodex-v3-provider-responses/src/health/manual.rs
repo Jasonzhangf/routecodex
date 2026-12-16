@@ -4,7 +4,7 @@
 //! `auth_key_cooldowns` 与 `provider_cooldown_probes`。没有标记字段、没有
 //! 第二份 map，selection 侧与失败驱动冷却完全同形。
 
-use super::cooldown_fsm::{
+use super::health_chip::{
     derive_probe_cooldown_state, evaluate_cooldown_transition, V3CooldownEntryKind,
     V3CooldownLifecycleState, V3CooldownOp, V3CooldownOpContext, V3CooldownTransitionPlan,
 };

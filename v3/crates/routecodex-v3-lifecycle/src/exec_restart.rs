@@ -225,6 +225,196 @@ pub(crate) fn bind_previous_release_restart_transfer(
     }))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct V3ExecHandoffColdPolicy {
+    pub expected_schema_version: u16,
+    pub live_exec: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum V3ExecHandoffChainState {
+    EnvelopeCheck {
+        transfer_schema: u16,
+        previous_schema: u16,
+        pid_schema: u16,
+        target_matches: bool,
+        distinct_valid_id: bool,
+        pid_identity_valid: bool,
+        listeners_exact_match: bool,
+        process_facts: Option<V3ExecHandoffProcessFacts>,
+    },
+    ProcessOwnershipCheck(V3ExecHandoffProcessFacts),
+    CheckpointPlacementCheck(V3ExecHandoffPlacementFacts),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct V3ExecHandoffProcessFacts {
+    pub right_process: bool,
+    pub previous_records_match: bool,
+    pub status_is_starting: bool,
+    pub stale_control_absent: bool,
+    pub target_records_consistent: bool,
+    pub placement: Option<V3ExecHandoffPlacementFacts>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct V3ExecHandoffPlacementFacts {
+    pub front_in_previous: bool,
+    pub provider_in_previous: bool,
+    pub front_already_at_target: bool,
+    pub existing_front_valid: bool,
+    pub pid_cache_exists: bool,
+    pub pid_cache_authorized: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum V3ExecHandoffDecision {
+    EnvelopeAccepted,
+    ProcessOwnershipAccepted,
+    RejectIdentity(&'static str),
+    CommitNormalization {
+        rename_front_to_target: bool,
+        write_target_instance: bool,
+        write_successor_pid_cache: bool,
+    },
+}
+
+type V3LifecycleExecHandoffChain = pipeline_runtime::ontology::StaticChain<
+    V3ExecHandoffColdPolicy,
+    V3ExecHandoffChainState,
+    V3ExecHandoffDecision,
+    3,
+>;
+
+fn chip_exec_handoff_verify_envelope(
+    policy: &V3ExecHandoffColdPolicy,
+    state: V3ExecHandoffChainState,
+) -> Result<std::ops::ControlFlow<V3ExecHandoffDecision, V3ExecHandoffChainState>, String> {
+    use std::ops::ControlFlow::{Break, Continue};
+    let V3ExecHandoffChainState::EnvelopeCheck {
+        transfer_schema,
+        previous_schema,
+        pid_schema,
+        target_matches,
+        distinct_valid_id,
+        pid_identity_valid,
+        listeners_exact_match,
+        process_facts,
+    } = state
+    else {
+        return Ok(Continue(state));
+    };
+    let envelope_ok = transfer_schema == policy.expected_schema_version
+        && previous_schema == policy.expected_schema_version
+        && pid_schema == policy.expected_schema_version
+        && target_matches
+        && distinct_valid_id
+        && pid_identity_valid
+        && listeners_exact_match;
+    if !envelope_ok {
+        return Ok(Break(V3ExecHandoffDecision::RejectIdentity(
+            "invalid previous-release transfer",
+        )));
+    }
+    match process_facts {
+        Some(next) => Ok(Continue(V3ExecHandoffChainState::ProcessOwnershipCheck(
+            next,
+        ))),
+        None => Ok(Break(V3ExecHandoffDecision::EnvelopeAccepted)),
+    }
+}
+
+fn chip_exec_handoff_verify_process_ownership(
+    _policy: &V3ExecHandoffColdPolicy,
+    state: V3ExecHandoffChainState,
+) -> Result<std::ops::ControlFlow<V3ExecHandoffDecision, V3ExecHandoffChainState>, String> {
+    use std::ops::ControlFlow::{Break, Continue};
+    let V3ExecHandoffChainState::ProcessOwnershipCheck(facts) = state else {
+        return Ok(Continue(state));
+    };
+    if !facts.right_process
+        || !facts.previous_records_match
+        || !facts.status_is_starting
+        || !facts.stale_control_absent
+        || !facts.target_records_consistent
+    {
+        return Ok(Break(V3ExecHandoffDecision::RejectIdentity(
+            "previous-release exec transfer does not match the exact replacement process",
+        )));
+    }
+    match facts.placement {
+        Some(placement) => Ok(Continue(V3ExecHandoffChainState::CheckpointPlacementCheck(
+            placement,
+        ))),
+        None => Ok(Break(V3ExecHandoffDecision::ProcessOwnershipAccepted)),
+    }
+}
+
+fn chip_exec_handoff_plan_normalization(
+    policy: &V3ExecHandoffColdPolicy,
+    state: V3ExecHandoffChainState,
+) -> Result<std::ops::ControlFlow<V3ExecHandoffDecision, V3ExecHandoffChainState>, String> {
+    use std::ops::ControlFlow::Break;
+    let V3ExecHandoffChainState::CheckpointPlacementCheck(placement) = state else {
+        return Err("V3_EXEC_HANDOFF_INVALID_STEP_ORDER".into());
+    };
+    if (policy.live_exec && (!placement.front_in_previous || !placement.provider_in_previous))
+        || (placement.front_in_previous && !placement.provider_in_previous)
+    {
+        return Ok(Break(V3ExecHandoffDecision::RejectIdentity(
+            "previous-release target handoff already exists",
+        )));
+    }
+    if !placement.existing_front_valid {
+        return Ok(Break(V3ExecHandoffDecision::RejectIdentity(
+            "previous-release front identity differs",
+        )));
+    }
+    if placement.pid_cache_exists && (policy.live_exec || !placement.pid_cache_authorized) {
+        return Ok(Break(V3ExecHandoffDecision::RejectIdentity(
+            "previous-release target PID cache differs",
+        )));
+    }
+    Ok(Break(V3ExecHandoffDecision::CommitNormalization {
+        rename_front_to_target: !placement.front_already_at_target,
+        write_target_instance: !policy.live_exec,
+        write_successor_pid_cache: !policy.live_exec && !placement.pid_cache_exists,
+    }))
+}
+
+#[appsdk_chip_compiler::compile_chips]
+pub(crate) fn v3_lifecycle_exec_handoff_chain() -> V3LifecycleExecHandoffChain {
+    use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
+    StaticChain::bind_chips(
+        "routecodex.v3.lifecycle.exec_handoff",
+        "exec-handoff-facts",
+        "exec-handoff-decision",
+        [
+            Chip::new(
+                "verify_transfer_envelope",
+                "exec-handoff-facts",
+                "verified-transfer-envelope",
+                Effect::Pure,
+                chip_exec_handoff_verify_envelope,
+            ),
+            Chip::new(
+                "verify_process_ownership",
+                "verified-transfer-envelope",
+                "verified-process-ownership",
+                Effect::Pure,
+                chip_exec_handoff_verify_process_ownership,
+            ),
+            Chip::new(
+                "plan_handoff_normalization",
+                "verified-process-ownership",
+                "exec-handoff-decision",
+                Effect::Pure,
+                chip_exec_handoff_plan_normalization,
+            ),
+        ],
+    )
+}
+
 fn previous_transfer(
     dir: &Path,
     target: &V3ManagedInstanceDeclaration,
@@ -235,25 +425,37 @@ fn previous_transfer(
     }
     let transfer: PreviousReleaseRestartTransfer = read_json(&path)?;
     let id = &transfer.previous.instance_id;
-    if transfer.schema_version != SCHEMA_VERSION
-        || transfer.previous.schema_version != SCHEMA_VERSION
-        || transfer.target != *target
-        || id == &target.instance_id
-        || Path::new(id).file_name() != Some(std::ffi::OsStr::new(id))
-        || transfer.pid.schema_version != SCHEMA_VERSION
-        || transfer.pid.instance_id != *id
-        || transfer.pid.pid == 0
-        || transfer.pid.start_nonce.is_empty()
-        || transfer
-            .pid
-            .process_start_token
-            .as_deref()
-            .is_none_or(str::is_empty)
-        || !listener_sets_exactly_match(&transfer.previous.listeners, &target.listeners)
-    {
-        return Err(V3LifecycleError::IdentityMismatch(
-            "invalid previous-release transfer".into(),
-        ));
+    let decision = v3_lifecycle_exec_handoff_chain()
+        .run(
+            &V3ExecHandoffColdPolicy {
+                expected_schema_version: SCHEMA_VERSION,
+                live_exec: false,
+            },
+            V3ExecHandoffChainState::EnvelopeCheck {
+                transfer_schema: transfer.schema_version,
+                previous_schema: transfer.previous.schema_version,
+                pid_schema: transfer.pid.schema_version,
+                target_matches: transfer.target == *target,
+                distinct_valid_id: id != &target.instance_id
+                    && Path::new(id).file_name() == Some(std::ffi::OsStr::new(id)),
+                pid_identity_valid: transfer.pid.instance_id == *id
+                    && transfer.pid.pid != 0
+                    && !transfer.pid.start_nonce.is_empty()
+                    && !transfer
+                        .pid
+                        .process_start_token
+                        .as_deref()
+                        .is_none_or(str::is_empty),
+                listeners_exact_match: listener_sets_exactly_match(
+                    &transfer.previous.listeners,
+                    &target.listeners,
+                ),
+                process_facts: None,
+            },
+        )
+        .map_err(V3LifecycleError::IdentityMismatch)?;
+    if let V3ExecHandoffDecision::RejectIdentity(reason) = decision {
+        return Err(V3LifecycleError::IdentityMismatch(reason.into()));
     }
     let previous = dir.with_file_name(id);
     Ok(Some((transfer, previous)))
@@ -305,26 +507,40 @@ pub(crate) fn normalize_previous_release_handoff(
     } else {
         !pid_is_alive(origin.pid) && token.is_none()
     };
-    if !right_process
-        || read_json::<V3ManagedInstanceDeclaration>(&previous.join("instance.json"))?
-            != transfer.previous
-        || read_json::<V3ManagedPidCache>(&previous.join("pid.cache"))? != origin
-        || status.instance_id != origin.instance_id
-        || status.state != V3ManagedRunState::Starting
-        || (live_exec
-            && (regular_handoff_exists(&previous.join("control.json"))?
-                || managed_control_socket_path(&origin.instance_id).try_exists()?))
-        || regular_handoff_exists(&dir.join("control.json"))?
-        || regular_handoff_exists(&dir.join(EXEC_RESTART_DECLARATION_FILE))?
-        || (regular_handoff_exists(&dir.join("instance.json"))?
-            && read_json::<V3ManagedInstanceDeclaration>(&dir.join("instance.json"))? != *target)
-        || (regular_handoff_exists(&dir.join("status.json"))?
-            && read_json::<V3ManagedStatusRecord>(&dir.join("status.json"))?.instance_id
-                != target.instance_id)
-    {
-        return Err(V3LifecycleError::IdentityMismatch(
-            "previous-release exec transfer does not match the exact replacement process".into(),
-        ));
+    let previous_records_match =
+        read_json::<V3ManagedInstanceDeclaration>(&previous.join("instance.json"))?
+            == transfer.previous
+            && read_json::<V3ManagedPidCache>(&previous.join("pid.cache"))? == origin
+            && status.instance_id == origin.instance_id;
+    let status_is_starting = status.state == V3ManagedRunState::Starting;
+    let stale_control_absent = !(live_exec
+        && (regular_handoff_exists(&previous.join("control.json"))?
+            || managed_control_socket_path(&origin.instance_id).try_exists()?))
+        && !regular_handoff_exists(&dir.join("control.json"))?
+        && !regular_handoff_exists(&dir.join(EXEC_RESTART_DECLARATION_FILE))?;
+    let target_records_consistent = (!regular_handoff_exists(&dir.join("instance.json"))?
+        || read_json::<V3ManagedInstanceDeclaration>(&dir.join("instance.json"))? == *target)
+        && (!regular_handoff_exists(&dir.join("status.json"))?
+            || read_json::<V3ManagedStatusRecord>(&dir.join("status.json"))?.instance_id
+                == target.instance_id);
+    let ownership_decision = v3_lifecycle_exec_handoff_chain()
+        .run(
+            &V3ExecHandoffColdPolicy {
+                expected_schema_version: SCHEMA_VERSION,
+                live_exec,
+            },
+            V3ExecHandoffChainState::ProcessOwnershipCheck(V3ExecHandoffProcessFacts {
+                right_process,
+                previous_records_match,
+                status_is_starting,
+                stale_control_absent,
+                target_records_consistent,
+                placement: None,
+            }),
+        )
+        .map_err(V3LifecycleError::IdentityMismatch)?;
+    if let V3ExecHandoffDecision::RejectIdentity(reason) = ownership_decision {
+        return Err(V3LifecycleError::IdentityMismatch(reason.into()));
     }
     let front =
         exclusive_handoff_location(&previous, dir, FRONT_HANDOFF_FILE)?.ok_or_else(|| {
@@ -371,28 +587,61 @@ pub(crate) fn normalize_previous_release_handoff(
         }
     };
     let cache = dir.join("pid.cache");
-    if regular_handoff_exists(&cache)?
-        && (live_exec
-            || !cache_authorizes_control_origin(&read_json(&cache)?, &handoff.origin, target))
-    {
-        return Err(V3LifecycleError::IdentityMismatch(
-            "previous-release target PID cache differs".into(),
-        ));
-    }
-    if front != target_front {
+    let pid_cache_exists = regular_handoff_exists(&cache)?;
+    let pid_cache_authorized = if pid_cache_exists && !live_exec {
+        cache_authorizes_control_origin(&read_json(&cache)?, &handoff.origin, target)
+    } else {
+        false
+    };
+    let placement_decision = v3_lifecycle_exec_handoff_chain()
+        .run(
+            &V3ExecHandoffColdPolicy {
+                expected_schema_version: SCHEMA_VERSION,
+                live_exec,
+            },
+            V3ExecHandoffChainState::CheckpointPlacementCheck(V3ExecHandoffPlacementFacts {
+                front_in_previous: front.parent() == Some(&previous),
+                provider_in_previous: provider.parent() == Some(&previous),
+                front_already_at_target: front == target_front,
+                existing_front_valid: true,
+                pid_cache_exists,
+                pid_cache_authorized,
+            }),
+        )
+        .map_err(V3LifecycleError::IdentityMismatch)?;
+    let (rename_front_to_target, write_target_instance, write_successor_pid_cache) =
+        match placement_decision {
+            V3ExecHandoffDecision::RejectIdentity(reason) => {
+                return Err(V3LifecycleError::IdentityMismatch(reason.into()));
+            }
+            V3ExecHandoffDecision::CommitNormalization {
+                rename_front_to_target,
+                write_target_instance,
+                write_successor_pid_cache,
+            } => (
+                rename_front_to_target,
+                write_target_instance,
+                write_successor_pid_cache,
+            ),
+            V3ExecHandoffDecision::EnvelopeAccepted
+            | V3ExecHandoffDecision::ProcessOwnershipAccepted => {
+                unreachable!("placement stage emits only normalization or reject")
+            }
+        };
+    if rename_front_to_target {
         fs::rename(front, &target_front)?;
     }
     write_json_atomic(&target_front, &handoff)?;
-    if !live_exec {
+    if write_target_instance {
         write_json_atomic(&dir.join("instance.json"), target)?;
-        if !regular_handoff_exists(&cache)? {
-            let successor = V3ManagedPidCache {
-                instance_id: target.instance_id.clone(),
-                retained_control: Some(handoff.link()),
-                ..handoff.origin.clone()
-            };
-            write_json_atomic(&cache, &successor)?;
-        }
+    }
+    if write_successor_pid_cache {
+        let successor = V3ManagedPidCache {
+            instance_id: target.instance_id.clone(),
+            retained_control: Some(handoff.link()),
+            ..handoff.origin.clone()
+        };
+        write_json_atomic(&cache, &successor)?;
     }
     Ok(Some(handoff))
 }

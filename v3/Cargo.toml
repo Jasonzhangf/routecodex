@@ -54,7 +54,10 @@ unnecessary_fold = "allow"
 dead_code = "warn"
 
 [workspace.dependencies]
+appsdk-chip-compiler = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "420ed345925886d3db3c3016a2935824fc226fb3" }
 async-trait = "0.1"
+pipeline_runtime = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "420ed345925886d3db3c3016a2935824fc226fb3" }
+wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate", "memory64", "auto-dispatch"] }
 axum = "0.7"
 chrono = "0.4"
 chrono-tz = "0.10"

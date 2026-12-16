@@ -59,8 +59,9 @@ pub use store::{
 pub use types::*;
 pub use user_config::{
     generate_v3_user_config_02_routing, parse_v3_user_config_02_routing,
-    project_v3_user_config_03_authoring, V3UserConfig01FileSource,
-    V3UserConfig02RoutingSelectionParsed, V3UserConfigStore, V3UserRouteMember, V3UserRoutePool,
+    project_v3_user_config_03_authoring, v3_config_user_project_chain_descriptor,
+    v3_config_user_project_circuit, V3UserConfig01FileSource, V3UserConfig02RoutingSelectionParsed,
+    V3UserConfigProjectColdContext, V3UserConfigStore, V3UserRouteMember, V3UserRoutePool,
     V3UserServerAuthoringConfig,
 };
 
@@ -111,14 +112,107 @@ pub(crate) fn publish_v3_config_05_manifest_from_v3_config_04(
     validate::publish_manifest(registry)
 }
 
+fn chip_parse_config_02_authoring(
+    _: &(),
+    source: V3Config01FileSource,
+) -> Result<Result<V3Config02AuthoringParsed, V3ConfigError>, String> {
+    Ok(parse_v3_config_02_authoring(&source.raw_toml))
+}
+
+fn chip_validate_config_03_schema(
+    _: &(),
+    parsed: Result<V3Config02AuthoringParsed, V3ConfigError>,
+) -> Result<Result<V3Config03SchemaValidated, V3ConfigError>, String> {
+    Ok(parsed.and_then(validate_v3_config_03_schema_from_v3_config_02))
+}
+
+fn chip_build_config_04_resource_registry(
+    _: &(),
+    validated: Result<V3Config03SchemaValidated, V3ConfigError>,
+) -> Result<Result<V3Config04ResourceRegistryBuilt, V3ConfigError>, String> {
+    Ok(validated.and_then(build_v3_config_04_resource_registry_from_v3_config_03))
+}
+
+fn chip_publish_config_05_manifest(
+    _: &(),
+    registry: Result<V3Config04ResourceRegistryBuilt, V3ConfigError>,
+) -> Result<Result<V3Config05ManifestPublished, V3ConfigError>, String> {
+    Ok(registry.and_then(publish_v3_config_05_manifest_from_v3_config_04))
+}
+
+#[appsdk_chip_compiler::compile_chips(typed)]
+pub fn v3_config_publish_manifest_circuit() -> impl pipeline_runtime::ontology::CompositeChip<
+    (),
+    V3Config01FileSource,
+    Result<V3Config05ManifestPublished, V3ConfigError>,
+> {
+    use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
+    StaticChain::bind_chips(
+        "routecodex.v3.config.publish_manifest",
+        "config-01-file-source",
+        "config-05-manifest-published",
+        [
+            Chip::new(
+                "parse_config_02_authoring",
+                "config-01-file-source",
+                "config-02-authoring-parsed",
+                Effect::Pure,
+                chip_parse_config_02_authoring,
+            ),
+            Chip::new(
+                "validate_config_03_schema",
+                "config-02-authoring-parsed",
+                "config-03-schema-validated",
+                Effect::Pure,
+                chip_validate_config_03_schema,
+            ),
+            Chip::new(
+                "build_config_04_resource_registry",
+                "config-03-schema-validated",
+                "config-04-resource-registry",
+                Effect::Pure,
+                chip_build_config_04_resource_registry,
+            ),
+            Chip::new(
+                "publish_config_05_manifest",
+                "config-04-resource-registry",
+                "config-05-manifest-published",
+                Effect::Pure,
+                chip_publish_config_05_manifest,
+            ),
+        ],
+    )
+}
+
+pub fn v3_config_publish_manifest_chain_descriptor() -> serde_json::Value {
+    use pipeline_runtime::ontology::CompositeChip;
+    ontology::describe_chip_inspection(&v3_config_publish_manifest_circuit().inspect())
+}
+
+pub fn v3_oauth_resolve_bearer_chain_descriptor() -> serde_json::Value {
+    use pipeline_runtime::ontology::CompositeChip;
+    ontology::describe_chip_inspection(
+        &routecodex_v3_oauth::v3_oauth_resolve_bearer_circuit().inspect(),
+    )
+}
+
+pub fn compile_v3_config_05_manifest_from_source(
+    source: V3Config01FileSource,
+) -> Result<V3Config05ManifestPublished, V3ConfigError> {
+    use pipeline_runtime::ontology::CompositeChip;
+    v3_config_publish_manifest_circuit()
+        .run(&(), source)
+        .map_err(validation)?
+}
+
 pub fn compile_v3_config_05_manifest(
     authoring: V3Config02AuthoringParsed,
 ) -> Result<V3Config05ManifestPublished, V3ConfigError> {
-    publish_v3_config_05_manifest_from_v3_config_04(
-        build_v3_config_04_resource_registry_from_v3_config_03(
-            validate_v3_config_03_schema_from_v3_config_02(authoring)?,
-        )?,
-    )
+    let raw_toml = toml::to_string(&authoring)?;
+    compile_v3_config_05_manifest_from_source(V3Config01FileSource {
+        path: std::path::PathBuf::from("<in-memory-authoring>"),
+        raw_toml,
+    })
 }
 
 pub fn resolve_v3_http_sse_keepalive_ms(
