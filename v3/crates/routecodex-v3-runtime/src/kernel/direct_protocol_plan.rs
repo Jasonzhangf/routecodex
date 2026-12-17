@@ -36,15 +36,52 @@ pub async fn plan_v3_responses_protocol_execution_with_recovery(
             )
         })?
         .with_image_history(image_history);
-    let plan = plan_v3_responses_protocol_execution_with_captured_target(
-        manifest,
-        raw,
-        provider_health,
-        now_epoch_ms,
-        &mut None,
-        control.image_history.as_ref(),
-        active_keys,
-    )?;
+    let provider_health: V3ProviderFailureRuntimeHealth = provider_health.into();
+    let tracker =
+        routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared();
+    let residence_deadline =
+        tokio::time::Instant::from_std(control.attempt_budget().residence_deadline());
+    let mut wait_deadline: Option<tokio::time::Instant> = None;
+    let plan = loop {
+        let notified = tracker.slot_released_notified();
+        tokio::pin!(notified);
+        match plan_v3_responses_protocol_execution_with_captured_target(
+            manifest,
+            raw.clone(),
+            provider_health.clone(),
+            now_epoch_ms,
+            &mut None,
+            control.image_history.as_ref(),
+            active_keys.clone(),
+        ) {
+            Ok(plan) => break plan,
+            Err(failure) => {
+                let Some(timeout_ms) = failure.concurrency_acquire_timeout_ms else {
+                    return Err(failure);
+                };
+                let deadline = *wait_deadline.get_or_insert_with(|| {
+                    let acquire_deadline =
+                        tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+                    acquire_deadline.min(residence_deadline)
+                });
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(failure);
+                }
+                if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                    return plan_v3_responses_protocol_execution_with_captured_target(
+                        manifest,
+                        raw,
+                        provider_health,
+                        now_epoch_ms,
+                        &mut None,
+                        control.image_history.as_ref(),
+                        active_keys,
+                    )
+                    .map(|plan| (plan, control));
+                }
+            }
+        }
+    };
     Ok((plan, control))
 }
 
@@ -248,6 +285,14 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
                     ),
                     trace,
                 );
+                if exhaustion.has_concurrency_saturated() {
+                    failure.concurrency_acquire_timeout_ms = Some(
+                        crate::operation_runner::plan_execution::saturated_acquire_timeout_ms(
+                            &expanded,
+                            &exhaustion,
+                        ),
+                    );
+                }
                 failure.recovery_candidates = Some(expanded);
                 return Err(failure);
             }
@@ -355,6 +400,7 @@ fn protocol_plan_failure(
         node_trace,
         error_operator_fault: None,
         recovery_candidates: None,
+        concurrency_acquire_timeout_ms: None,
     }
 }
 

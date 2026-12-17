@@ -16,7 +16,7 @@ use super::relay_runtime_shared::{
 use super::*;
 use crate::nodes::{V3AttemptStoreError, V3CommittedClientSseBuilder};
 use crate::operation_runner::plan_execution::{
-    prepare_attempt_planning, V3PlanExecutionModePolicy, V3PlanExecutionStop,
+    prepare_attempt_planning_once, V3PlanExecutionModePolicy, V3PlanExecutionStop,
     V3PlanExecutionTargetSource, PLANNING_RESIDENCE_DEADLINE_EXCEEDED,
 };
 use crate::operation_runner::provider_request::run_provider_request_outbound;
@@ -2134,7 +2134,7 @@ where
             entry_protocol: C::ENTRY_PROTOCOL,
         }
     };
-    let plan = prepare_attempt_planning(
+    let plan = prepare_attempt_planning_once(
         manifest,
         target_source,
         &failure_session_scope,
@@ -2156,14 +2156,7 @@ where
             request_execution_control
                 .attempt_budget()
                 .residence_deadline(),
-            async move {
-                plan_and_govern_relay_request(
-                    req02,
-                    request_hook_profile,
-                    govern_image_history,
-                    plan,
-                )
-            },
+            plan_and_govern_relay_request(req02, request_hook_profile, govern_image_history, plan),
         )
         .await
         {

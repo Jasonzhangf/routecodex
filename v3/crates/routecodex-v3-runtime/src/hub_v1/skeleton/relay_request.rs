@@ -281,18 +281,19 @@ impl From<V3PlanExecutionStop> for V3RelayRequestPlanningError {
     }
 }
 
-pub(crate) fn plan_and_govern_relay_request(
+pub(crate) async fn plan_and_govern_relay_request(
     mut normalized: V3HubReqInbound02Normalized,
     profile: V3HubRequestHookProfile,
     image_history: Option<crate::image_history::V3ImageHistoryView>,
-    plan: impl FnOnce(Value) -> Result<(Value, V3PlanExecutionCompleted), V3PlanExecutionStop>
-        + Send
-        + 'static,
+    plan: impl FnMut() -> Result<V3PlanExecutionCompleted, V3PlanExecutionStop> + Send + 'static,
 ) -> Result<(V3PlanExecutionCompleted, V3HubRelayRequestOutcome), V3RelayRequestPlanningError> {
+    let completed = crate::operation_runner::plan_execution::run_with_concurrency_wait(plan)
+        .await
+        .map_err(V3RelayRequestPlanningError::Plan)?;
     let input = Arc::unwrap_or_clone(std::mem::take(&mut normalized.previous.payload.0));
     let (payload, (plan, (mut normalized, side_output))) = run_request_planning(
         input,
-        move |payload| plan(payload).map_err(V3RelayRequestPlanningError::Plan),
+        move |payload| Ok((payload, completed)),
         move |payload, plan| {
             let (payload, governed) = govern_normalized_relay_request(
                 normalized,

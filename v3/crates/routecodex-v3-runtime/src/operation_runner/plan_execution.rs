@@ -103,6 +103,7 @@ pub(crate) enum V3PlanExecutionStop {
 
 pub(crate) enum V3PlanExecutionOutcome {
     Selected {
+        #[cfg_attr(not(test), allow(dead_code))]
         execution_planned_request: Value,
         plan: V3PlanExecutionCompleted,
     },
@@ -621,10 +622,77 @@ pub(crate) async fn await_v3_plan_execution_with_deadline<T, E: From<V3PlanExecu
 
 /// Runtime planning entrypoint used by the Direct and Relay kernels.
 ///
-/// Selection is immediate and nonblocking. Declared candidates are not
-/// excluded by local capacity state; no recovery, probe or Deferred wait exists
-/// on the request path. The request budget is retained only for the original
-/// residence deadline.
+/// Selection prefers any immediately eligible candidate/tier without waiting.
+/// Only when all remaining candidates in the pool are unavailable and at least
+/// one candidate is `ConcurrencySaturated` does planning wait (bounded by
+/// `concurrency.acquire_timeout_ms` and the request residence deadline) on
+/// `V3InFlightTracker` slot release before re-selecting.
+pub(crate) fn saturated_acquire_timeout_ms(
+    expanded: &V3Target09CandidateSetExpanded,
+    exhaustion: &V3TargetExhaustion,
+) -> u64 {
+    let saturated_ids: BTreeSet<&str> = exhaustion
+        .attempted_candidates
+        .iter()
+        .filter_map(|entry| entry.strip_suffix(":provider_concurrency_saturated"))
+        .collect();
+    expanded
+        .candidates
+        .iter()
+        .filter(|candidate| {
+            let key = format!(
+                "{}:{}:{}:{}",
+                candidate.provider_id,
+                candidate.interface_id,
+                candidate.auth_alias,
+                candidate.model_id
+            );
+            saturated_ids.contains(key.as_str())
+        })
+        .map(|candidate| candidate.concurrency_acquire_timeout_ms)
+        .max()
+        .unwrap_or(60_000)
+}
+
+pub(crate) async fn run_with_concurrency_wait<T, F>(
+    mut attempt: F,
+) -> Result<T, V3PlanExecutionStop>
+where
+    F: FnMut() -> Result<T, V3PlanExecutionStop>,
+{
+    let tracker =
+        routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared();
+    let mut wait_deadline: Option<tokio::time::Instant> = None;
+    loop {
+        let notified = tracker.slot_released_notified();
+        tokio::pin!(notified);
+        match attempt() {
+            Ok(value) => return Ok(value),
+            Err(V3PlanExecutionStop::Exhausted {
+                expanded,
+                exhaustion,
+                source,
+            }) if exhaustion.has_concurrency_saturated() => {
+                let deadline = *wait_deadline.get_or_insert_with(|| {
+                    let timeout_ms = saturated_acquire_timeout_ms(&expanded, &exhaustion);
+                    tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms)
+                });
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(V3PlanExecutionStop::Exhausted {
+                        expanded,
+                        exhaustion,
+                        source,
+                    });
+                }
+                if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                    return attempt();
+                }
+            }
+            Err(other) => return Err(other),
+        }
+    }
+}
+
 #[cfg(test)]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
@@ -695,29 +763,31 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes_active_keys<'a>(
 > {
     Box::pin(async move {
         let _ = request_local_busy_candidates;
+        let mut plan_once = prepare_attempt_planning_once(
+            manifest,
+            target_source,
+            failure_session_scope,
+            provider_health,
+            active_keys,
+            request_execution_control,
+            now_ms,
+            deterministic_sample,
+            preferred_selected,
+            mode_policy,
+            transport_is_offline,
+        );
+        let plan = run_with_concurrency_wait(&mut plan_once).await?;
         super::provider_request::RequestStage::Plan.run(
             target_resolved_request,
             None,
-            prepare_attempt_planning(
-                manifest,
-                target_source,
-                failure_session_scope,
-                provider_health,
-                active_keys,
-                request_execution_control,
-                now_ms,
-                deterministic_sample,
-                preferred_selected,
-                mode_policy,
-                transport_is_offline,
-            ),
+            move |request| Ok((request, plan)),
             plan_execution_operator_error,
         )
     })
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn prepare_attempt_planning(
+pub(crate) fn prepare_attempt_planning_once(
     manifest: &V3Config05ManifestPublished,
     target_source: V3PlanExecutionTargetSource,
     failure_session_scope: &V3ProviderFailureSessionScope,
@@ -729,32 +799,28 @@ pub(crate) fn prepare_attempt_planning(
     preferred_selected: Option<V3PreferredSelection>,
     mode_policy: V3PlanExecutionModePolicy,
     transport_is_offline: bool,
-) -> impl FnOnce(Value) -> Result<(Value, V3PlanExecutionCompleted), V3PlanExecutionStop> + Send + 'static
-{
+) -> impl FnMut() -> Result<V3PlanExecutionCompleted, V3PlanExecutionStop> + Send + 'static {
     let manifest = manifest.clone();
     let scope = failure_session_scope.clone();
     let health = provider_health.clone();
-    move |request| {
+    move || {
         let outcome = run_v3_plan_execution_operator_with_selection_state(
-            request,
-            manifest,
-            target_source,
-            scope,
-            health,
-            active_keys,
-            request_execution_control,
+            Value::Null,
+            manifest.clone(),
+            target_source.clone(),
+            scope.clone(),
+            health.clone(),
+            active_keys.clone(),
+            request_execution_control.clone(),
             now_ms,
             deterministic_sample,
-            preferred_selected,
-            mode_policy,
+            preferred_selected.clone(),
+            mode_policy.clone(),
             transport_is_offline,
         )
         .map_err(|error| plan_execution_operator_error(error.message))?;
         match outcome {
-            V3PlanExecutionOutcome::Selected {
-                execution_planned_request,
-                plan,
-            } => Ok((execution_planned_request, plan)),
+            V3PlanExecutionOutcome::Selected { plan, .. } => Ok(plan),
             V3PlanExecutionOutcome::Exhausted {
                 expanded,
                 exhaustion,
