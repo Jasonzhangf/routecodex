@@ -1590,4 +1590,90 @@ targets = [{ kind = "provider_model", provider = "xc", model = "gpt-test", prior
             .available
     );
 }
+
+#[test]
+fn provider_correlation_respects_account_rotation_active_size_without_deadlock() {
+    use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
+    let manifest = compile_v3_config_05_manifest(
+        parse_v3_config_02_authoring(
+            r#"
+version = 3
+[servers.s]
+bind = "127.0.0.1"
+port = 1
+routing_group = "g"
+[providers.xc]
+type = "responses"
+base_url = "http://xc.invalid/v1"
+default_model = "gpt-test"
+account_rotation = { members = ["k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "k10", "k11", "k12", "k13"], period_ms = 14400000, active_size = 5 }
+auth = { type = "api_key", entries = [
+  { alias = "k1", env = "K1" },
+  { alias = "k2", env = "K2" },
+  { alias = "k3", env = "K3" },
+  { alias = "k4", env = "K4" },
+  { alias = "k5", env = "K5" },
+  { alias = "k6", env = "K6" },
+  { alias = "k7", env = "K7" },
+  { alias = "k8", env = "K8" },
+  { alias = "k9", env = "K9" },
+  { alias = "k10", env = "K10" },
+  { alias = "k11", env = "K11" },
+  { alias = "k12", env = "K12" },
+  { alias = "k13", env = "K13" },
+] }
+[providers.xc.models."gpt-test"]
+[route_groups.g.pools.default]
+targets = [{ kind = "provider_model", provider = "xc", model = "gpt-test", priority = 1 }]
+"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let store = V3ProviderHealthStore::from_manifest_without_persistence(&manifest);
+    let mut action = V3ProviderFailureAction::recoverable("provider_http_503");
+    action.failure_fingerprint = Some(
+        V3ProviderErrorFingerprint::new("provider_http_503", "503", 503, "upstream_overloaded")
+            .unwrap(),
+    );
+
+    // 11 distinct keys hit Stage 1 correlation cooldown (e.g. across prior rotation windows).
+    for (idx, alias) in ["k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "k10", "k11"]
+        .iter()
+        .enumerate()
+    {
+        for off in 0..5 {
+            store
+                .record_provider_failure_action(
+                    "xc",
+                    alias,
+                    "gpt-test",
+                    &action,
+                    1_000 + (idx as u64) * 10 + off,
+                )
+                .unwrap();
+        }
+    }
+
+    // Once Stage 1 cooldown expires, active rotation key k1 must NOT be deadlocked by
+    // tested_trial_keys.len() (11) < auth.entries.len() (13), because active_size is 5.
+    assert!(
+        store
+            .availability("xc", Some("k1"), Some("gpt-test"), 1_801_224)
+            .available
+    );
+    let permit_k1 = acquire_business_trial(
+        &store,
+        "xc",
+        "default",
+        Some("k1"),
+        Some("gpt-test"),
+        1_801_224,
+    )
+    .expect("active rotation key k1 should acquire trial once active_size keys were tested");
+    assert!(permit_k1.is_provider_correlation_trial());
+    assert!(store
+        .complete_provider_business_recovery_success_with_permit(&permit_k1, 1_801_250)
+        .unwrap());
+}
 use crate::provider_identity::V3ProviderIdentityRef;
