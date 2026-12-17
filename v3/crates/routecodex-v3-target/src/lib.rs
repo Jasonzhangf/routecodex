@@ -144,6 +144,14 @@ pub struct V3TargetExhaustion {
     pub attempted_candidates: Vec<String>,
 }
 
+impl V3TargetExhaustion {
+    pub fn has_concurrency_saturated(&self) -> bool {
+        self.attempted_candidates
+            .iter()
+            .any(|entry| entry.ends_with(":provider_concurrency_saturated"))
+    }
+}
+
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum V3TargetError {
     #[error("route group or default pool is absent for selected target")]

@@ -11062,6 +11062,151 @@ async fn responses_provider_concurrency_is_not_admission_gated() {
     std::env::remove_var("V3_P6_TEST_KEY");
 }
 
+#[tokio::test]
+async fn responses_provider_concurrency_waits_when_all_saturated_then_succeeds() {
+    let _test_guard = TEST_LOCK.lock().await;
+    routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(Some(0));
+    for mode in [
+        V3EntryProtocolExecutionMode::Direct,
+        V3EntryProtocolExecutionMode::Relay,
+    ] {
+        let (first_url, mut first_captures, first_release, first_shutdown) =
+            start_controlled_held_upstream().await;
+        let (second_url, mut second_captures, second_release, second_shutdown) =
+            start_controlled_held_upstream().await;
+        std::env::set_var("V3_P6_TEST_KEY", "secret-concurrency-wait");
+        let mut manifest = concurrency_switch_manifest_with_mode(&first_url, &second_url, mode);
+        for provider in manifest.providers.values_mut() {
+            if let Some(concurrency) = provider.concurrency.as_mut() {
+                concurrency.acquire_timeout_ms = 2000;
+            }
+        }
+        let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
+        let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
+
+        // Occupy both providers (max_in_flight = 1 each).
+        let first = spawn_concurrency_client(&endpoint, "concurrency-wait-first");
+        timeout(Duration::from_secs(2), first_captures.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let second = spawn_concurrency_client(&endpoint, "concurrency-wait-second");
+        timeout(Duration::from_secs(2), second_captures.recv())
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Third request arrives while all candidates are saturated; it must wait, not 502.
+        let third = spawn_concurrency_client(&endpoint, "concurrency-wait-third");
+        sleep(Duration::from_millis(80)).await;
+        assert!(
+            !third.is_finished(),
+            "third request must wait for slot release instead of immediately failing"
+        );
+
+        // Release first provider; third request must wake up, route to first, and succeed.
+        first_release.add_permits(1);
+        let (status, body) = timeout(Duration::from_secs(2), first)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+
+        timeout(Duration::from_secs(2), first_captures.recv())
+            .await
+            .expect("waiting third request must dispatch to first provider once slot is released")
+            .unwrap();
+        first_release.add_permits(1);
+        second_release.add_permits(1);
+
+        for task in [second, third] {
+            let (status, body) = timeout(Duration::from_secs(2), task)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(status, StatusCode::OK, "{body}");
+            assert!(body.contains("response.completed"), "{body}");
+            assert_responses_sse_delivered_business_text(&body, "held response released");
+        }
+
+        handle.shutdown().await;
+        first_shutdown.send(()).unwrap();
+        second_shutdown.send(()).unwrap();
+    }
+    std::env::remove_var("V3_P6_TEST_KEY");
+}
+
+#[tokio::test]
+async fn responses_provider_concurrency_wait_timeout_returns_502() {
+    let _test_guard = TEST_LOCK.lock().await;
+    routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(Some(0));
+    let (first_url, mut first_captures, first_release, first_shutdown) =
+        start_controlled_held_upstream().await;
+    let (second_url, mut second_captures, second_release, second_shutdown) =
+        start_controlled_held_upstream().await;
+    std::env::set_var("V3_P6_TEST_KEY", "secret-concurrency-timeout");
+    let mut manifest = concurrency_switch_manifest(&first_url, &second_url);
+    for provider in manifest.providers.values_mut() {
+        if let Some(concurrency) = provider.concurrency.as_mut() {
+            concurrency.acquire_timeout_ms = 80;
+        }
+    }
+    let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
+    let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
+
+    let first = spawn_concurrency_client(&endpoint, "concurrency-timeout-first");
+    timeout(Duration::from_secs(2), first_captures.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let second = spawn_concurrency_client(&endpoint, "concurrency-timeout-second");
+    timeout(Duration::from_secs(2), second_captures.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Third request waits ~80ms and then exhausts cleanly without dispatching upstream.
+    let third = reqwest::Client::new()
+        .post(&endpoint)
+        .header("session-id", "concurrency-timeout-third")
+        .header("thread-id", "concurrency-timeout-third")
+        .json(&json!({"model":"client-test","input":"held","stream":true}))
+        .send();
+    match timeout(Duration::from_secs(2), third)
+        .await
+        .expect("third request must time out after acquire_timeout_ms")
+    {
+        Ok(response) => {
+            let status = response.status();
+            let body_res = response.text().await;
+            assert!(
+                status == StatusCode::BAD_GATEWAY || body_res.is_err(),
+                "expected 502 or transport termination after concurrency wait timeout, got status={status} body={body_res:?}"
+            );
+        }
+        Err(_) => {}
+    }
+    assert!(
+        first_captures.try_recv().is_err() && second_captures.try_recv().is_err(),
+        "timed-out request must not dispatch to saturated upstreams"
+    );
+
+    first_release.add_permits(1);
+    second_release.add_permits(1);
+    for task in [first, second] {
+        let (status, body) = timeout(Duration::from_secs(2), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    handle.shutdown().await;
+    first_shutdown.send(()).unwrap();
+    second_shutdown.send(()).unwrap();
+    std::env::remove_var("V3_P6_TEST_KEY");
+}
+
 fn concurrency_switch_manifest_with_mode(
     first_url: &str,
     second_url: &str,

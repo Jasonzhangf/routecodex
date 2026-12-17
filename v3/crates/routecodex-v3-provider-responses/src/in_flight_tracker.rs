@@ -1,23 +1,28 @@
 //! Lightweight RAII in-flight counter for provider request observation.
-//! Zero queueing, zero blocking, zero `Notify`, zero probe slots.
+//! Emits slot-release notifications when an in-flight guard drops so
+//! fully saturated pools can wait boundedly without admission leases.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::Notify;
 
 #[derive(Debug, Default)]
 pub struct V3InFlightTracker {
     counts: Mutex<BTreeMap<String, Arc<AtomicUsize>>>,
+    slot_released: Arc<Notify>,
 }
 
 #[derive(Debug)]
 pub struct V3InFlightGuard {
     counter: Arc<AtomicUsize>,
+    slot_released: Arc<Notify>,
 }
 
 impl Drop for V3InFlightGuard {
     fn drop(&mut self) {
-        self.counter.fetch_sub(1, Ordering::Relaxed);
+        self.counter.fetch_sub(1, Ordering::Release);
+        self.slot_released.notify_waiters();
     }
 }
 
@@ -42,7 +47,14 @@ impl V3InFlightTracker {
             )
         };
         counter.fetch_add(1, Ordering::Relaxed);
-        V3InFlightGuard { counter }
+        V3InFlightGuard {
+            counter,
+            slot_released: Arc::clone(&self.slot_released),
+        }
+    }
+
+    pub fn slot_released_notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.slot_released.notified()
     }
 
     pub fn in_flight(&self, key: &str) -> usize {
@@ -122,5 +134,22 @@ mod tests {
         let lease = tracker.enter("identity");
         drop(lease);
         assert_eq!(tracker.total_in_flight(), 0);
+    }
+
+    #[tokio::test]
+    async fn slot_release_notifies_waiter_when_guard_drops() {
+        let tracker = Arc::new(V3InFlightTracker::new());
+        let guard = tracker.enter("p:k");
+        let notified = tracker.slot_released_notified();
+        tokio::pin!(notified);
+        let dropper = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            drop(guard);
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(1), notified)
+            .await
+            .expect("slot release must notify waiter");
+        dropper.await.unwrap();
+        assert_eq!(tracker.in_flight("p:k"), 0);
     }
 }
