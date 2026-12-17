@@ -257,30 +257,17 @@ async fn provider_reasoning_effort_policy_direct_relay_public_http() {
         .build()
         .unwrap();
     let mut failure = None;
-    // These opaque shapes cannot represent reasoning.effort without deleting
-    // business data. They must reach typed Error, never unwind or send a client
-    // error. The following ordinary requests prove the failure stays local.
+    // Non-auto explicit `provider.model` requests ignore provider-configured
+    // `reasoning_effort`, so opaque/null `reasoning` values pass through unchanged.
     let opaque_reasoning = [json!(false), json!("opaque"), json!(7), json!([1, 2])];
-    for reasoning in &opaque_reasoning {
-        let mut body = request(true, "respmedium", None);
-        body["reasoning"] = reasoning.clone();
-        let result = client
-            .post(format!("http://127.0.0.1:{server_port}/v1/responses"))
-            .json(&body)
-            .send()
-            .await;
-        if !matches!(result, Err(ref error) if !error.is_timeout()) {
-            failure = Some(format!(
-                "non-object reasoning did not terminate without client error: {result:?}"
-            ));
-            break;
-        }
-    }
-    // Omitting the policy forwards opaque reasoning unchanged. Null can carry
-    // the configured effort; neither shape may make later sessions unusable.
     for (id, reasoning) in opaque_reasoning
         .iter()
         .map(|reasoning| ("respplain", reasoning.clone()))
+        .chain(
+            opaque_reasoning
+                .iter()
+                .map(|reasoning| ("respmedium", reasoning.clone())),
+        )
         .chain(std::iter::once(("respmedium", Value::Null)))
     {
         let mut body = request(true, id, None);
@@ -298,8 +285,7 @@ async fn provider_reasoning_effort_policy_direct_relay_public_http() {
         };
         let wire = captures.lock().await.pop();
         if !matches!(check, Ok(ref text) if text.contains("policy fixture ok") && !text.contains("\"error\""))
-            || !matches!(wire, Some(ref wire) if wire["reasoning"] ==
-                if id == "respplain" { reasoning.clone() } else { json!({"effort":"medium"}) })
+            || !matches!(wire, Some(ref wire) if wire["reasoning"] == reasoning)
         {
             failure = Some(format!(
                 "opaque/null shape changed: {id} {reasoning}; {check:?}; {wire:?}"
@@ -336,14 +322,12 @@ async fn provider_reasoning_effort_policy_direct_relay_public_http() {
                     Err(error) => Err(error.to_string()),
                 };
                 let captured = captures.lock().await.pop();
-                let expected = if id.ends_with("medium") || id == "opencode-go-zen" {
-                    Some("medium")
-                } else if id.ends_with("low") {
-                    Some("low")
-                } else if id.ends_with("xhigh") {
-                    Some("xhigh")
-                } else if id.ends_with("high") {
+                let expected = if id == "opencode-go-zen" && client_effort == Some("xhigh") {
                     Some("high")
+                } else if id == "opencode-go-zen" && client_effort == Some("ultra") {
+                    None
+                } else if id.contains("compat") && client_effort == Some("xhigh") {
+                    Some("max")
                 } else {
                     client_effort
                 };
@@ -388,32 +372,6 @@ async fn provider_reasoning_effort_policy_direct_relay_public_http() {
     );
     assert!(captures.lock().await.is_empty(), "extra provider attempts");
     assert!(persistence_failures.is_empty(), "{persistence_failures:?}");
-    let samples = environment
-        .root
-        .path()
-        .join(".rcc/codex-samples/openai-responses/ports")
-        .join(server_port.to_string());
-    let errors: Vec<Value> = fs::read_dir(samples)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.join("error.json").is_file())
-        .map(|path| {
-            let request: Value =
-                serde_json::from_slice(&fs::read(path.join("request.json")).unwrap()).unwrap();
-            let error: Value =
-                serde_json::from_slice(&fs::read(path.join("error.json")).unwrap()).unwrap();
-            json!({"request":request,"error":error})
-        })
-        .collect();
-    for reasoning in opaque_reasoning {
-        assert!(errors.iter().any(|evidence|
-            evidence["request"]["reasoning"] == reasoning
-                && evidence["error"]["object"] == "routecodex.v3.error_evidence"
-                && evidence["error"]["error_chain"].as_array().is_some_and(|chain|
-                    chain.contains(&json!("V3Error01SourceRaised")) && chain.contains(&json!("V3Error06ClientProjected")))
-        ), "non-object reasoning lacked truthful typed error and original payload: {reasoning}; {errors:?}");
-        println!("PASS /v1/responses -> respmedium: opaque reasoning {reasoning} terminated without client error; original payload and typed Error evidence retained");
-    }
     assert!(failure.is_none(), "{}", failure.unwrap_or_default());
 }
 

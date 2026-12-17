@@ -997,6 +997,10 @@ impl V3TargetInterpreter {
                 ) {
                     Ok(expanded) => {
                         for mut candidate in expanded {
+                            // Non-auto explicit `provider.model` requests must pass through
+                            // the client's thinking/reasoning effort and ignore any
+                            // provider-configured `reasoning_effort` policy.
+                            candidate.reasoning_effort = None;
                             candidate.occurrences.push(V3TargetOccurrence {
                                 pool_id: entry.pool_id.clone(),
                                 tier_index: entry.tier_index,
