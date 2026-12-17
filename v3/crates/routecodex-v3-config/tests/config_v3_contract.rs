@@ -34,7 +34,7 @@ fn issue2f2ab62_internal_defaults_compile_with_supported_error_semantics() {
     assert_eq!(health_policy.recoverable_cooldown_ms, 3_600_000);
     assert_eq!(health_policy.tiered_stage1_cooldown_ms, 1_800_000);
     assert_eq!(health_policy.tiered_stage2_cooldown_ms, 3_600_000);
-    assert_eq!(health_policy.provider_correlation_key_threshold, 3);
+    assert_eq!(health_policy.provider_correlation_key_threshold, 11);
     assert_eq!(
         health_policy.provider_correlation_stage1_cooldown_ms,
         1_800_000

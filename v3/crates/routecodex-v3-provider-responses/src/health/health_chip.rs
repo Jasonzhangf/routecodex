@@ -475,7 +475,7 @@ impl Default for V3HealthColdTable {
             recoverable_cooldown_ms: 3_600_000,
             tiered_stage1_cooldown_ms: 1_800_000,
             tiered_stage2_cooldown_ms: 3_600_000,
-            provider_correlation_key_threshold: 3,
+            provider_correlation_key_threshold: 11,
             provider_correlation_stage1_cooldown_ms: 1_800_000,
             provider_correlation_stage2_cooldown_ms: 3_600_000,
             recoverable_score_delta_milli: -150,
@@ -1074,7 +1074,7 @@ mod tests {
             recoverable_cooldown_ms: 3_600_000,
             tiered_stage1_cooldown_ms: 1_800_000,
             tiered_stage2_cooldown_ms: 3_600_000,
-            provider_correlation_key_threshold: 3,
+            provider_correlation_key_threshold: 11,
             provider_correlation_stage1_cooldown_ms: 1_800_000,
             provider_correlation_stage2_cooldown_ms: 3_600_000,
             recoverable_score_delta_milli: -150,
@@ -1191,11 +1191,11 @@ mod tests {
             V3ProviderCorrelationAction::ResetAndTrackFirst
         );
         assert_eq!(
-            decide_provider_correlation_action(&cold, 0, true, 2).unwrap(),
+            decide_provider_correlation_action(&cold, 0, true, 10).unwrap(),
             V3ProviderCorrelationAction::Observe
         );
         assert_eq!(
-            decide_provider_correlation_action(&cold, 0, true, 3).unwrap(),
+            decide_provider_correlation_action(&cold, 0, true, 11).unwrap(),
             V3ProviderCorrelationAction::EnterStage1 {
                 duration_ms: 1_800_000
             }
