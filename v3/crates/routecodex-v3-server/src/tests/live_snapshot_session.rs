@@ -3,6 +3,14 @@ use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_aut
 use tower_service::Service;
 
 fn listener(root: &std::path::Path, provider: &str) -> (Router, V3DebugRuntime) {
+    listener_with_base_url(root, provider, "http://localhost:0/v1")
+}
+
+fn listener_with_base_url(
+    root: &std::path::Path,
+    provider: &str,
+    base_url: &str,
+) -> (Router, V3DebugRuntime) {
     let source = format!(
         r#"
 version = 3
@@ -15,7 +23,7 @@ endpoints = ["responses"]
 {}
 [providers.test]
 type = "{provider}"
-base_url = "http://localhost:0/v1"
+base_url = "{base_url}"
 default_model = "wire"
 auth = {{ type = "api_key", entries = [{{ alias = "test", api_key = "fixture" }}] }}
 [providers.test.models.wire]
@@ -85,8 +93,19 @@ fn session_probe(debug: &V3DebugRuntime) -> V3DebugError {
 }
 
 async fn cancelled_request(stream: bool) {
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream.local_addr().unwrap();
+    let hold_upstream = tokio::spawn(async move {
+        if let Ok((_socket, _)) = upstream.accept().await {
+            futures_util::future::pending::<()>().await;
+        }
+    });
     let root = tempfile::tempdir().unwrap();
-    let (mut router, debug) = listener(root.path(), "responses");
+    let (mut router, debug) = listener_with_base_url(
+        root.path(),
+        "responses",
+        &format!("http://{upstream_addr}/v1"),
+    );
     let mut pending = Box::pin(router.call(request(stream, false)));
     assert!(futures_util::poll!(&mut pending).is_pending());
     assert!(matches!(
@@ -94,6 +113,7 @@ async fn cancelled_request(stream: bool) {
         V3DebugError::SnapshotScopeMismatch(_)
     ));
     drop(pending);
+    hold_upstream.abort();
     let after = session_probe(&debug);
     assert!(
         matches!(after, V3DebugError::SnapshotSessionNotFound(_)),
@@ -114,16 +134,31 @@ async fn cancelled_sse_releases_live_session() {
 #[tokio::test]
 async fn relay_sse_terminal_releases_live_session() {
     let _lock = TEST_HOME_LOCK.lock().await;
+    let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = upstream.local_addr().unwrap();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let upstream_task = tokio::spawn(async move {
+        if let Ok((socket, _)) = upstream.accept().await {
+            let _ = release_rx.await;
+            drop(socket);
+        }
+    });
     let root = tempfile::tempdir().unwrap();
     let _home = TestHomeGuard::set(root.path());
-    let (mut router, debug) = listener(root.path(), "openai_chat");
+    let (mut router, debug) = listener_with_base_url(
+        root.path(),
+        "openai_chat",
+        &format!("http://{upstream_addr}/v1"),
+    );
     let mut pending = Box::pin(router.call(request(true, false)));
     assert!(futures_util::poll!(&mut pending).is_pending());
     assert!(matches!(
         session_probe(&debug),
         V3DebugError::SnapshotScopeMismatch(_)
     ));
+    let _ = release_tx.send(());
     let response = pending.await.unwrap();
+    let _ = upstream_task.await;
     assert_eq!(response.headers()["content-type"], "text/event-stream");
     let mut body = response.into_body().into_data_stream();
     assert_eq!(body.next().await.unwrap().unwrap().as_ref(), b":\n\n");

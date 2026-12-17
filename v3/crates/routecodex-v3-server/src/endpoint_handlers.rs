@@ -356,7 +356,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             state.server.id.clone(),
             state.server.port,
             provider_failure_session_scope.session_id().to_string(),
-            v3_request_wants_sse(&request_headers, &payload),
+            requested_stream,
             plan,
         );
         Some(metadata_plan)
@@ -514,42 +514,25 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                 output.diagnostic_cause.as_ref(),
             );
         }
-        if let Some(disposition) = output.terminal_disposition.clone() {
-            // A provider terminal disposition ends the client transport without
-            // a client payload, so this path never reaches the relay closeout
-            // below. The chain and status are still real typed facts: persist
-            // the error evidence and project the chain first, otherwise a
-            // request that really failed keeps an observability row whose every
-            // Error node reads "not_reached" and leaves no artifact on disk.
-            if let Some(response) = persist_v3_responses_relay_terminal_error_evidence(
-                &state,
-                &entry_protocol,
-                &path,
-                &request_id,
-                &console_payload,
-                &output,
-            ) {
-                return response;
-            }
-            if let Some(response) = project_v3_responses_relay_error_chain(
-                &state,
-                &trace_scope,
-                &entry_protocol,
-                &path,
-                &request_id,
-                snapshot_session_id,
-                request_console_project_path.as_deref(),
-                &output,
-            ) {
-                return response;
-            }
-            return provider_terminal_response(
-                &state,
-                front_connection_identity,
-                disposition,
-                requested_stream,
-                terminal_evidence,
-            );
+        let closeout_ctx = V3ResponsesCloseoutContext {
+            state: &state,
+            trace_scope: &trace_scope,
+            snapshot_session_id,
+            entry_protocol: &entry_protocol,
+            path: &path,
+            request_id: &request_id,
+            console_context: &console_context,
+            started_at,
+            request_console_project_path: request_console_project_path.as_deref(),
+            front_connection_identity,
+            requested_stream,
+            terminal_evidence,
+            client_keepalive_interval,
+        };
+        if let Some(response) =
+            try_closeout_v3_responses_relay_terminal_disposition(&closeout_ctx, &console_payload, &output)
+        {
+            return response;
         }
         if output.protocol_direct_handoff.is_some() {
             if let Some(response) = capture_v3_responses_relay_provider_snapshots(
@@ -589,162 +572,17 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                 &path,
                 &request_id,
             );
-            match outcome {
-                V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) => {
-                    if let Some(response) = persist_v3_responses_direct_terminal_error_evidence(
-                        &state,
-                        &entry_protocol,
-                        &path,
-                        &request_id,
-                        &handoff.request_payload,
-                        &terminal,
-                    ) {
-                        return response;
-                    }
-                    if record_v3_live_snapshot_projection(
-                        &state,
-                        &trace_scope,
-                        snapshot_session_id,
-                        terminal.status,
-                        &terminal.node_trace,
-                        "live_response",
-                    )
-                    .is_some()
-                    {
-                        eprintln!(
-                            "V3 terminal snapshot capture failed; retaining the runtime outcome"
-                        );
-                    }
-                    return provider_terminal_response(
-                        &state,
-                        front_connection_identity,
-                        terminal.disposition,
-                        requested_stream,
-                        terminal_evidence,
-                    );
-                }
-                V3ResponsesDirectServerOutcome::DirectFrame(mut frame) => {
-                    // Recovered provider failures are not terminal client errors; only the
-                    // Error06/status truth may create error.json after a successful handoff.
-                    persist_responses_direct_frame_error_evidence(
-                        &state,
-                        &entry_protocol,
-                        &path,
-                        &request_id,
-                        &handoff.request_payload,
-                        &frame,
-                    );
-                    if let Some(response) = capture_v3_responses_direct_response(
-                        &state,
-                        &entry_protocol,
-                        &path,
-                        &request_id,
-                        &mut frame,
-                    ) {
-                        return response;
-                    }
-                    if let Some(response) = record_v3_live_snapshot_projection(
-                        &state,
-                        &trace_scope,
-                        snapshot_session_id,
-                        frame.status,
-                        &frame.node_trace,
-                        "live_response",
-                    ) {
-                        return response;
-                    }
-                    let client_response_capture =
-                        V3LiveSnapFinalSseResponseCapture::from_direct_frame(
-                            &state,
-                            &entry_protocol,
-                            &path,
-                            &request_id,
-                            &frame,
-                        );
-                    let stream_console_finalizer =
-                        emit_v3_direct_frame_console_lines(&console_context, &frame, started_at);
-                    let frame =
-                        project_v3_responses_direct_stream_error_frame_if_requested(frame, true);
-                    let response = responses_direct_output_response_with_console(
-                        frame,
-                        stream_console_finalizer,
-                        client_keepalive_interval,
-                    );
-                    return match client_response_capture {
-                        Some(capture) => capture.defer_into(response),
-                        None => response,
-                    };
-                }
-                V3ResponsesDirectServerOutcome::RelayOutput(relay_output) => {
-                    if let Some(disposition) = relay_output.terminal_disposition.clone() {
-                        // Same entry, same defect as the branch below: a
-                        // provider terminal disposition bypasses the relay
-                        // closeout, so the real typed chain and the on-disk
-                        // evidence have to be recorded here as well.
-                        if let Some(response) = persist_v3_responses_relay_terminal_error_evidence(
-                            &state,
-                            &entry_protocol,
-                            &path,
-                            &request_id,
-                            &console_payload,
-                            &relay_output,
-                        ) {
-                            return response;
-                        }
-                        if let Some(response) = project_v3_responses_relay_error_chain(
-                            &state,
-                            &trace_scope,
-                            &entry_protocol,
-                            &path,
-                            &request_id,
-                            snapshot_session_id,
-                            request_console_project_path.as_deref(),
-                            &relay_output,
-                        ) {
-                            return response;
-                        }
-                        return provider_terminal_response(
-                            &state,
-                            front_connection_identity,
-                            disposition,
-                            requested_stream,
-                            terminal_evidence,
-                        );
-                    }
-                    return finalize_v3_responses_relay_server_output(
-                        &state,
-                        &trace_scope,
-                        snapshot_session_id,
-                        &entry_protocol,
-                        &path,
-                        &request_id,
-                        relay_output,
-                        &console_context,
-                        started_at,
-                        request_console_project_path.as_deref(),
-                        &console_payload,
-                        client_keepalive_interval,
-                    );
-                }
-            }
+            return closeout_v3_responses_direct_server_outcome(
+                &closeout_ctx,
+                outcome,
+                &handoff.request_payload,
+                &console_payload,
+                true,
+            );
         }
-        return finalize_v3_responses_relay_server_output(
-            &state,
-            &trace_scope,
-            snapshot_session_id,
-            &entry_protocol,
-            &path,
-            &request_id,
-            output,
-            &console_context,
-            started_at,
-            request_console_project_path.as_deref(),
-            &console_payload,
-            client_keepalive_interval,
-        );
+        return closeout_v3_responses_relay_output(&closeout_ctx, output, &console_payload);
     }
     if entry_protocol == "responses" && execution_mode == V3EntryProtocolExecutionMode::Direct {
-        let raw_request_payload = payload.clone();
         let console_payload = payload.clone();
         let console_context = build_v3_console_emission_context(
             &state,
@@ -782,166 +620,28 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             &path,
             &request_id,
         );
-        match outcome {
-            V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) => {
-                if let Some(response) = persist_v3_responses_direct_terminal_error_evidence(
-                    &state,
-                    &entry_protocol,
-                    &path,
-                    &request_id,
-                    &raw_request_payload,
-                    &terminal,
-                ) {
-                    return response;
-                }
-                if record_v3_live_snapshot_projection(
-                    &state,
-                    &trace_scope,
-                    snapshot_session_id,
-                    terminal.status,
-                    &terminal.node_trace,
-                    "live_response",
-                )
-                .is_some()
-                {
-                    eprintln!("V3 terminal snapshot capture failed; retaining the runtime outcome");
-                }
-                provider_terminal_response(
-                    &state,
-                    front_connection_identity,
-                    terminal.disposition,
-                    requested_stream,
-                    terminal_evidence,
-                )
-            }
-            V3ResponsesDirectServerOutcome::DirectFrame(mut frame) => {
-                // Recovered provider attempts are observability events, not a terminal
-                // client error. Only status/Error06 truth creates error.json.
-                persist_responses_direct_frame_error_evidence(
-                    &state,
-                    &entry_protocol,
-                    &path,
-                    &request_id,
-                    &raw_request_payload,
-                    &frame,
-                );
-                if let Some(response) = capture_v3_responses_direct_response(
-                    &state,
-                    &entry_protocol,
-                    &path,
-                    &request_id,
-                    &mut frame,
-                ) {
-                    return response;
-                }
-                if let Some(response) = record_v3_live_snapshot_projection(
-                    &state,
-                    &trace_scope,
-                    snapshot_session_id,
-                    frame.status,
-                    &frame.node_trace,
-                    "live_response",
-                ) {
-                    return response;
-                }
-                let client_response_capture = V3LiveSnapFinalSseResponseCapture::from_direct_frame(
-                    &state,
-                    &entry_protocol,
-                    &path,
-                    &request_id,
-                    &frame,
-                );
-                let stream_console_finalizer =
-                    emit_v3_direct_frame_console_lines(&console_context, &frame, started_at);
-                if matches!(&frame.body, V3Server16Body::Sse(_)) {
-                    let body =
-                        std::mem::replace(&mut frame.body, V3Server16Body::Bytes(Vec::new()));
-                    let V3Server16Body::Sse(stream) = body else {
-                        unreachable!("matched live Direct SSE body")
-                    };
-                    frame.body = V3Server16Body::Sse(wrap_v3_live_sse_dump_stream(
-                        stream,
-                        state.sse_dump_enabled,
-                        state.server.port,
-                        &path,
-                        &request_id,
-                    ));
-                } else if matches!(&frame.body, V3Server16Body::CommittedSse(_)) {
-                    let body =
-                        std::mem::replace(&mut frame.body, V3Server16Body::Bytes(Vec::new()));
-                    let V3Server16Body::CommittedSse(stream) = body else {
-                        unreachable!("matched committed Direct SSE body")
-                    };
-                    frame.body = V3Server16Body::CommittedSse(wrap_v3_committed_sse_dump_stream(
-                        stream,
-                        state.sse_dump_enabled,
-                        state.server.port,
-                        &path,
-                        &request_id,
-                    ));
-                }
-                let response = responses_direct_output_response_with_console(
-                    frame,
-                    stream_console_finalizer,
-                    client_keepalive_interval,
-                );
-                match client_response_capture {
-                    Some(capture) => capture.defer_into(response),
-                    None => response,
-                }
-            }
-            V3ResponsesDirectServerOutcome::RelayOutput(output) => {
-                if let Some(disposition) = output.terminal_disposition.clone() {
-                    // Third and last Responses terminal-disposition site: same
-                    // entry, same defect, so the real typed chain and the
-                    // on-disk evidence are recorded before the client transport
-                    // is broken without a payload.
-                    if let Some(response) = persist_v3_responses_relay_terminal_error_evidence(
-                        &state,
-                        &entry_protocol,
-                        &path,
-                        &request_id,
-                        &raw_request_payload,
-                        &output,
-                    ) {
-                        return response;
-                    }
-                    if let Some(response) = project_v3_responses_relay_error_chain(
-                        &state,
-                        &trace_scope,
-                        &entry_protocol,
-                        &path,
-                        &request_id,
-                        snapshot_session_id,
-                        request_console_project_path.as_deref(),
-                        &output,
-                    ) {
-                        return response;
-                    }
-                    return provider_terminal_response(
-                        &state,
-                        front_connection_identity,
-                        disposition,
-                        requested_stream,
-                        terminal_evidence,
-                    );
-                }
-                finalize_v3_responses_relay_server_output(
-                    &state,
-                    &trace_scope,
-                    snapshot_session_id,
-                    &entry_protocol,
-                    &path,
-                    &request_id,
-                    output,
-                    &console_context,
-                    started_at,
-                    request_console_project_path.as_deref(),
-                    &raw_request_payload,
-                    client_keepalive_interval,
-                )
-            }
-        }
+        let closeout_ctx = V3ResponsesCloseoutContext {
+            state: &state,
+            trace_scope: &trace_scope,
+            snapshot_session_id,
+            entry_protocol: &entry_protocol,
+            path: &path,
+            request_id: &request_id,
+            console_context: &console_context,
+            started_at,
+            request_console_project_path: request_console_project_path.as_deref(),
+            front_connection_identity,
+            requested_stream,
+            terminal_evidence,
+            client_keepalive_interval,
+        };
+        closeout_v3_responses_direct_server_outcome(
+            &closeout_ctx,
+            outcome,
+            &console_payload,
+            &console_payload,
+            false,
+        )
     } else if execution_mode == V3EntryProtocolExecutionMode::PendingNotImplemented {
         let pending_not_implemented = execution_mode.as_str();
         let Some(pending_owner) = pending_owner_symbol else {
@@ -1005,6 +705,204 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
     }
     }))
     .await
+}
+
+struct V3ResponsesCloseoutContext<'a> {
+    state: &'a Arc<V3ListenerState>,
+    trace_scope: &'a V3DebugTraceScope,
+    snapshot_session_id: Option<&'a str>,
+    entry_protocol: &'a str,
+    path: &'a str,
+    request_id: &'a str,
+    console_context: &'a V3ConsoleEmissionContext,
+    started_at: Instant,
+    request_console_project_path: Option<&'a str>,
+    front_connection_identity: Option<V3FrontConnectionIdentity>,
+    requested_stream: bool,
+    terminal_evidence: V3ProviderTerminalEvidence<'a>,
+    client_keepalive_interval: Option<Duration>,
+}
+
+fn try_closeout_v3_responses_relay_terminal_disposition(
+    ctx: &V3ResponsesCloseoutContext<'_>,
+    request_payload: &Value,
+    output: &routecodex_v3_runtime::V3ResponsesRelayRuntimeOutput,
+) -> Option<Response<Body>> {
+    let disposition = output.terminal_disposition.clone()?;
+    if let Some(response) = persist_v3_responses_relay_terminal_error_evidence(
+        ctx.state,
+        ctx.entry_protocol,
+        ctx.path,
+        ctx.request_id,
+        request_payload,
+        output,
+    ) {
+        return Some(response);
+    }
+    if let Some(response) = project_v3_responses_relay_error_chain(
+        ctx.state,
+        ctx.trace_scope,
+        ctx.entry_protocol,
+        ctx.path,
+        ctx.request_id,
+        ctx.snapshot_session_id,
+        ctx.request_console_project_path,
+        output,
+    ) {
+        return Some(response);
+    }
+    Some(provider_terminal_response(
+        ctx.state,
+        ctx.front_connection_identity,
+        disposition,
+        ctx.requested_stream,
+        ctx.terminal_evidence,
+    ))
+}
+
+fn closeout_v3_responses_relay_output(
+    ctx: &V3ResponsesCloseoutContext<'_>,
+    output: routecodex_v3_runtime::V3ResponsesRelayRuntimeOutput,
+    request_payload: &Value,
+) -> Response<Body> {
+    if let Some(response) =
+        try_closeout_v3_responses_relay_terminal_disposition(ctx, request_payload, &output)
+    {
+        return response;
+    }
+    finalize_v3_responses_relay_server_output(
+        ctx.state,
+        ctx.trace_scope,
+        ctx.snapshot_session_id,
+        ctx.entry_protocol,
+        ctx.path,
+        ctx.request_id,
+        output,
+        ctx.console_context,
+        ctx.started_at,
+        ctx.request_console_project_path,
+        request_payload,
+        ctx.client_keepalive_interval,
+    )
+}
+
+fn closeout_v3_responses_direct_server_outcome(
+    ctx: &V3ResponsesCloseoutContext<'_>,
+    outcome: V3ResponsesDirectServerOutcome,
+    direct_evidence_payload: &Value,
+    relay_closeout_payload: &Value,
+    is_relay_handoff: bool,
+) -> Response<Body> {
+    match outcome {
+        V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) => {
+            if let Some(response) = persist_v3_responses_direct_terminal_error_evidence(
+                ctx.state,
+                ctx.entry_protocol,
+                ctx.path,
+                ctx.request_id,
+                direct_evidence_payload,
+                &terminal,
+            ) {
+                return response;
+            }
+            if record_v3_live_snapshot_projection(
+                ctx.state,
+                ctx.trace_scope,
+                ctx.snapshot_session_id,
+                terminal.status,
+                &terminal.node_trace,
+                "live_response",
+            )
+            .is_some()
+            {
+                eprintln!("V3 terminal snapshot capture failed; retaining the runtime outcome");
+            }
+            provider_terminal_response(
+                ctx.state,
+                ctx.front_connection_identity,
+                terminal.disposition,
+                ctx.requested_stream,
+                ctx.terminal_evidence,
+            )
+        }
+        V3ResponsesDirectServerOutcome::DirectFrame(mut frame) => {
+            persist_responses_direct_frame_error_evidence(
+                ctx.state,
+                ctx.entry_protocol,
+                ctx.path,
+                ctx.request_id,
+                direct_evidence_payload,
+                &frame,
+            );
+            if let Some(response) = capture_v3_responses_direct_response(
+                ctx.state,
+                ctx.entry_protocol,
+                ctx.path,
+                ctx.request_id,
+                &mut frame,
+            ) {
+                return response;
+            }
+            if let Some(response) = record_v3_live_snapshot_projection(
+                ctx.state,
+                ctx.trace_scope,
+                ctx.snapshot_session_id,
+                frame.status,
+                &frame.node_trace,
+                "live_response",
+            ) {
+                return response;
+            }
+            let client_response_capture = V3LiveSnapFinalSseResponseCapture::from_direct_frame(
+                ctx.state,
+                ctx.entry_protocol,
+                ctx.path,
+                ctx.request_id,
+                &frame,
+            );
+            let stream_console_finalizer =
+                emit_v3_direct_frame_console_lines(ctx.console_context, &frame, ctx.started_at);
+            if is_relay_handoff {
+                frame = project_v3_responses_direct_stream_error_frame_if_requested(frame, true);
+            } else if matches!(&frame.body, V3Server16Body::Sse(_)) {
+                let body = std::mem::replace(&mut frame.body, V3Server16Body::Bytes(Vec::new()));
+                let V3Server16Body::Sse(stream) = body else {
+                    unreachable!("matched live Direct SSE body")
+                };
+                frame.body = V3Server16Body::Sse(wrap_v3_live_sse_dump_stream(
+                    stream,
+                    ctx.state.sse_dump_enabled,
+                    ctx.state.server.port,
+                    ctx.path,
+                    ctx.request_id,
+                ));
+            } else if matches!(&frame.body, V3Server16Body::CommittedSse(_)) {
+                let body = std::mem::replace(&mut frame.body, V3Server16Body::Bytes(Vec::new()));
+                let V3Server16Body::CommittedSse(stream) = body else {
+                    unreachable!("matched committed Direct SSE body")
+                };
+                frame.body = V3Server16Body::CommittedSse(wrap_v3_committed_sse_dump_stream(
+                    stream,
+                    ctx.state.sse_dump_enabled,
+                    ctx.state.server.port,
+                    ctx.path,
+                    ctx.request_id,
+                ));
+            }
+            let response = responses_direct_output_response_with_console(
+                frame,
+                stream_console_finalizer,
+                ctx.client_keepalive_interval,
+            );
+            match client_response_capture {
+                Some(capture) => capture.defer_into(response),
+                None => response,
+            }
+        }
+        V3ResponsesDirectServerOutcome::RelayOutput(relay_output) => {
+            closeout_v3_responses_relay_output(ctx, relay_output, relay_closeout_payload)
+        }
+    }
 }
 
 #[path = "endpoint_trace.rs"]

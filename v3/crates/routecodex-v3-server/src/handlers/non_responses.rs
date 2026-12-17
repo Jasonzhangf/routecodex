@@ -121,22 +121,17 @@ pub(crate) fn execute_v3_non_responses_protocol_branch<'a>(
                 };
             persist_v3_chat_failure_evidence(state, entry_protocol, &path, &request_id, &output);
             if let Some(disposition) = output.terminal_disposition.clone() {
-                record_v3_provider_terminal_request_row(
+                return closeout_v3_non_responses_provider_terminal(
                     state,
                     entry_protocol,
                     &path,
                     &request_id,
                     output.status,
-                    output.error_chain.as_deref().unwrap_or(&[]),
+                    output.error_chain.as_deref(),
                     output.diagnostic_source.as_ref(),
-                    &disposition,
-                    output.error_class,
-                    false,
-                );
-                return provider_terminal_response(
-                    state,
-                    front_connection_identity,
                     disposition,
+                    output.error_class,
+                    front_connection_identity,
                     requested_stream,
                     terminal_evidence,
                 );
@@ -253,22 +248,17 @@ pub(crate) fn execute_v3_non_responses_protocol_branch<'a>(
                 };
             persist_v3_anthropic_relay_failure_evidence(state, &path, &request_id, &output);
             if let Some(disposition) = output.terminal_disposition.clone() {
-                record_v3_provider_terminal_request_row(
+                return closeout_v3_non_responses_provider_terminal(
                     state,
                     entry_protocol,
                     &path,
                     &request_id,
                     output.status,
-                    output.error_chain.as_deref().unwrap_or(&[]),
+                    output.error_chain.as_deref(),
                     output.diagnostic_source.as_ref(),
-                    &disposition,
-                    None,
-                    false,
-                );
-                return provider_terminal_response(
-                    state,
-                    front_connection_identity,
                     disposition,
+                    None,
+                    front_connection_identity,
                     requested_stream,
                     terminal_evidence,
                 );
@@ -383,22 +373,17 @@ pub(crate) fn execute_v3_non_responses_protocol_branch<'a>(
                 };
             persist_v3_gemini_relay_failure_evidence(state, &path, &request_id, &output);
             if let Some(disposition) = output.terminal_disposition.clone() {
-                record_v3_provider_terminal_request_row(
+                return closeout_v3_non_responses_provider_terminal(
                     state,
                     entry_protocol,
                     &path,
                     &request_id,
                     output.status,
-                    output.error_chain.as_deref().unwrap_or(&[]),
+                    output.error_chain.as_deref(),
                     output.diagnostic_source.as_ref(),
-                    &disposition,
-                    None,
-                    false,
-                );
-                return provider_terminal_response(
-                    state,
-                    front_connection_identity,
                     disposition,
+                    None,
+                    front_connection_identity,
                     requested_stream,
                     terminal_evidence,
                 );
@@ -488,4 +473,40 @@ pub(crate) fn execute_v3_non_responses_protocol_branch<'a>(
         }
         unreachable!("non-Responses branch requires a supported protocol and execution mode")
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn closeout_v3_non_responses_provider_terminal(
+    state: &Arc<V3ListenerState>,
+    entry_protocol: &str,
+    path: &str,
+    request_id: &str,
+    status: u16,
+    error_chain: Option<&[&'static str]>,
+    diagnostic_source: Option<&routecodex_v3_error::V3Error01SourceRaised>,
+    disposition: routecodex_v3_error::V3ProviderTerminalDisposition,
+    error_class: Option<&'static str>,
+    front_connection_identity: Option<V3FrontConnectionIdentity>,
+    requested_stream: bool,
+    terminal_evidence: V3ProviderTerminalEvidence<'_>,
+) -> Response<Body> {
+    record_v3_provider_terminal_request_row(
+        state,
+        entry_protocol,
+        path,
+        request_id,
+        status,
+        error_chain.unwrap_or(&[]),
+        diagnostic_source,
+        &disposition,
+        error_class,
+        false,
+    );
+    provider_terminal_response(
+        state,
+        front_connection_identity,
+        disposition,
+        requested_stream,
+        terminal_evidence,
+    )
 }

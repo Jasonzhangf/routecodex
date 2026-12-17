@@ -55,6 +55,17 @@ pub(crate) fn encode_relay_provider_wire(
     stream_intent: Option<V3ResponsesStreamIntent>,
     body: Value,
 ) -> Result<V3ProviderReqOutbound08WirePayload, V3ProviderReqOutbound08Error> {
+    encode_relay_provider_wire_with_image_gate(input, request_id, target, stream_intent, body, true)
+}
+
+pub(crate) fn encode_relay_provider_wire_with_image_gate(
+    input: ProviderReqCompat06ProviderCompat,
+    request_id: String,
+    target: V3ResponsesProviderTarget,
+    stream_intent: Option<V3ResponsesStreamIntent>,
+    body: Value,
+    validate_current_turn_data_images: bool,
+) -> Result<V3ProviderReqOutbound08WirePayload, V3ProviderReqOutbound08Error> {
     verify_target_matches_selection(&input, &target)?;
     let protocol = input.previous.provider_protocol;
     let wire = build_provider_wire_payload(
@@ -64,6 +75,7 @@ pub(crate) fn encode_relay_provider_wire(
         body,
         input.custom_tool_function_binding,
         input.namespace_registry,
+        validate_current_turn_data_images,
     )?;
     Ok(V3ProviderReqOutbound08WirePayload { protocol, wire })
 }
@@ -107,12 +119,14 @@ fn build_provider_wire_payload(
     body: Value,
     custom_tool_function_binding: Option<CustomToolFunctionBinding>,
     namespace_registry: NamespaceToolIdentityRegistry,
+    validate_current_turn_data_images: bool,
 ) -> Result<V3Provider12ResponsesWirePayload, V3ProviderError> {
-    let wire = routecodex_v3_provider_responses::wire::build_v3_provider_12_responses_wire_payload_with_registry(
+    let wire = routecodex_v3_provider_responses::wire::build_v3_provider_12_responses_wire_payload_with_registry_and_image_gate(
         request_id,
         target,
         body,
         namespace_registry,
+        validate_current_turn_data_images,
     )?;
     let wire = match stream_intent {
         Some(intent) => wire.with_stream_intent(intent),

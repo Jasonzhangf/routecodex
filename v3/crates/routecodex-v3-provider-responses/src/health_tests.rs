@@ -1638,9 +1638,11 @@ targets = [{ kind = "provider_model", provider = "xc", model = "gpt-test", prior
     );
 
     // 11 distinct keys hit Stage 1 correlation cooldown (e.g. across prior rotation windows).
-    for (idx, alias) in ["k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "k10", "k11"]
-        .iter()
-        .enumerate()
+    for (idx, alias) in [
+        "k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "k10", "k11",
+    ]
+    .iter()
+    .enumerate()
     {
         for off in 0..5 {
             store

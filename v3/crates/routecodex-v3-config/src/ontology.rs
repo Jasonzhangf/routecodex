@@ -103,7 +103,7 @@ pub const OBJECTS: &[ObjectRule] = &[
     ObjectRule::new(
         "ErrorSettlement",
         "execution_id",
-        "v3.error.settle",
+        "V3MetadataCenterControl::attempt_error_settled",
         "V3Error06ClientProjected",
         "routecodex-v3-runtime",
         true,

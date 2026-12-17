@@ -40,6 +40,28 @@ const OPERATOR_NAMES: &[&str] = &[
     "routecodex.v3.operation.project_standard_provider_request",
     "routecodex.v3.operation.resolve_target",
 ];
+const NODE_IDS: &[&str] = &[
+    "adjust_provider_private_request",
+    "adjust_provider_private_response",
+    "capture_client_json",
+    "construct_transport_request",
+    "encode_provider_wire",
+    "error_err01_source_raised",
+    "error_err02_classified",
+    "error_err03_target_local_action",
+    "error_err04_target_exhaustion",
+    "error_err05_execution_decision",
+    "error_err06_client_projected",
+    "frame_committed_client_response",
+    "govern_chat_request",
+    "govern_chat_response",
+    "inverse_project_client_response",
+    "normalize_provider_response",
+    "normalize_request_losslessly",
+    "plan_execution",
+    "project_standard_provider_request",
+    "resolve_target",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum V3OperationGraph {
@@ -64,7 +86,6 @@ struct PreparedNode {
     output_type: ValueType,
     input_arc: ArcId,
     output_arc: ArcId,
-    selector_free: bool,
 }
 
 #[derive(Clone)]
@@ -104,7 +125,7 @@ struct PreparedOperationRunner {
     request: CompiledGraph,
     response: CompiledGraph,
     error: CompiledGraph,
-    nodes: HashMap<(V3OperationGraph, String), PreparedNode>,
+    nodes: HashMap<(V3OperationGraph, &'static str), PreparedNode>,
 }
 
 impl PreparedOperationRunner {
@@ -161,21 +182,28 @@ impl PreparedOperationRunner {
                         },
                     );
                 }
+                let selector_free = node.iterator == pipeline_runtime::IteratorKind::Whole
+                    && node.input_selector.predicate.is_none()
+                    && node.input_selector.include.is_empty()
+                    && node.input_selector.exclude.is_empty()
+                    && node.output_selector.predicate.is_none()
+                    && node.output_selector.include.is_empty()
+                    && node.output_selector.exclude.is_empty();
+                if !selector_free {
+                    return Err(OperationRunnerError::new(format!(
+                        "operation node `{}` must declare an empty selector and whole-value iteration",
+                        node.id
+                    )));
+                }
+                let node_id = canonical_node_id(&node.id)?;
                 nodes.insert(
-                    (kind, node.id.clone()),
+                    (kind, node_id),
                     PreparedNode {
                         name,
                         input_type,
                         output_type: node.output.schema.clone(),
                         input_arc: node.inputs[0].clone(),
                         output_arc: node.output.id.clone(),
-                        selector_free: node.iterator == pipeline_runtime::IteratorKind::Whole
-                            && node.input_selector.predicate.is_none()
-                            && node.input_selector.include.is_empty()
-                            && node.input_selector.exclude.is_empty()
-                            && node.output_selector.predicate.is_none()
-                            && node.output_selector.include.is_empty()
-                            && node.output_selector.exclude.is_empty(),
                     },
                 );
             }
@@ -297,6 +325,12 @@ fn prepare_graph_range<'a>(
     Ok(suffix)
 }
 
+fn canonical_node_id(id: &str) -> Result<&'static str, OperationRunnerError> {
+    table_fsm::select(NODE_IDS, |candidate| *candidate == id)
+        .copied()
+        .ok_or_else(|| OperationRunnerError::new(format!("unsupported canonical node `{id}`")))
+}
+
 fn operator_name(name: &str) -> Result<&'static str, OperationRunnerError> {
     table_fsm::select(OPERATOR_NAMES, |candidate| *candidate == name)
         .copied()
@@ -350,16 +384,11 @@ fn chip_precompiled_err02_classify(
     ctx: &V3PrecompiledErrorDecisionContext,
     source: routecodex_v3_error::V3Error01SourceRaised,
 ) -> Result<routecodex_v3_error::V3Error02Classified, String> {
-    let prepared = precompiled_runner()
-        .map_err(|error| error.to_string())?
-        .nodes
-        .get(&(V3OperationGraph::Error, "error_err02_classified".to_owned()))
-        .ok_or_else(|| "unknown error node error_err02_classified".to_owned())?;
-    pipeline_runtime::ontology::gate::require(
-        value_type_accepts(&prepared.input_type, &ctx.source_projection),
-        "ERROR_SOURCE_SCHEMA_MISMATCH",
-    )
-    .map_err(|_| format!("graph input ARC `{}` violates schema", prepared.input_arc))?;
+    validate_prepared_node_input(
+        V3OperationGraph::Error,
+        "error_err02_classified",
+        &ctx.source_projection,
+    )?;
     let classified = (ctx.classify)(source)?;
     #[cfg(feature = "test-hooks")]
     record_error_completion("error_err02_classified");
@@ -400,24 +429,11 @@ fn chip_precompiled_err05_decision(
 ) -> Result<(Value, routecodex_v3_error::V3Error05ExecutionDecision), String> {
     let decision = (ctx.decide)(exhaustion);
     let projection = serde_json::to_value(&decision).map_err(|error| error.to_string())?;
-    let prepared = precompiled_runner()
-        .map_err(|error| error.to_string())?
-        .nodes
-        .get(&(
-            V3OperationGraph::Error,
-            "error_err05_execution_decision".to_owned(),
-        ))
-        .ok_or_else(|| "unknown error node error_err05_execution_decision".to_owned())?;
-    pipeline_runtime::ontology::gate::require(
-        value_type_accepts(&prepared.output_type, &projection),
-        "ERROR_DECISION_SCHEMA_MISMATCH",
-    )
-    .map_err(|_| {
-        format!(
-            "operator `{}` output violates ARC `{}` schema",
-            prepared.name, prepared.output_arc
-        )
-    })?;
+    validate_prepared_node_output(
+        V3OperationGraph::Error,
+        "error_err05_execution_decision",
+        &projection,
+    )?;
     #[cfg(feature = "test-hooks")]
     record_error_completion("error_err05_execution_decision");
     Ok((projection, decision))
@@ -482,28 +498,11 @@ pub(super) fn run_direct_typed_error_stage<T>(
     input: Value,
     operation: impl FnOnce(Value) -> Result<(Value, T), OperationRunnerError>,
 ) -> Result<(Value, T), OperationRunnerError> {
-    let prepared = precompiled_runner()?
-        .nodes
-        .get(&(V3OperationGraph::Error, node_id.to_owned()))
-        .ok_or_else(|| OperationRunnerError::new(format!("unknown error node {node_id}")))?;
-    if !prepared.selector_free {
-        return Err(OperationRunnerError::new(format!(
-            "operation node `{node_id}` must declare an empty selector and whole-value iteration"
-        )));
-    }
-    if !value_type_accepts(&prepared.input_type, &input) {
-        return Err(OperationRunnerError::new(format!(
-            "graph input ARC `{}` violates schema",
-            prepared.input_arc
-        )));
-    }
+    validate_prepared_node_input(V3OperationGraph::Error, node_id, &input)
+        .map_err(OperationRunnerError::new)?;
     let (output, typed) = operation(input)?;
-    if !value_type_accepts(&prepared.output_type, &output) {
-        return Err(OperationRunnerError::new(format!(
-            "operator `{}` output violates ARC `{}` schema",
-            prepared.name, prepared.output_arc
-        )));
-    }
+    validate_prepared_node_output(V3OperationGraph::Error, node_id, &output)
+        .map_err(OperationRunnerError::new)?;
     #[cfg(feature = "test-hooks")]
     record_error_completion(node_id);
     Ok((output, typed))
@@ -561,13 +560,8 @@ pub(crate) fn validate_prepared_node_input(
     let prepared = precompiled_runner()
         .map_err(|error| error.to_string())?
         .nodes
-        .get(&(kind, node_id.to_owned()))
+        .get(&(kind, node_id))
         .ok_or_else(|| format!("unknown {} node {node_id}", kind.label()))?;
-    if !prepared.selector_free {
-        return Err(format!(
-            "operation node `{node_id}` must declare an empty selector and whole-value iteration"
-        ));
-    }
     if !value_type_accepts(&prepared.input_type, input) {
         return Err(format!(
             "graph input ARC `{}` violates schema",
@@ -585,7 +579,7 @@ pub(crate) fn validate_prepared_node_output(
     let prepared = precompiled_runner()
         .map_err(|error| error.to_string())?
         .nodes
-        .get(&(kind, node_id.to_owned()))
+        .get(&(kind, node_id))
         .ok_or_else(|| format!("unknown {} node {node_id}", kind.label()))?;
     if !value_type_accepts(&prepared.output_type, output) {
         return Err(format!(
@@ -607,21 +601,7 @@ pub(super) fn run_direct_typed_graph_stage<T, E>(
     if let Err(err) = validate_prepared_node_input(kind, node_id, &input) {
         return Err(runner_error(err));
     }
-    let (output, typed) =
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| operation(input))) {
-            Ok(Ok(pair)) => pair,
-            Ok(Err(err)) => return Err(err),
-            Err(panic) => {
-                let message = panic
-                    .downcast_ref::<&str>()
-                    .map(|message| (*message).to_owned())
-                    .or_else(|| panic.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "non-string panic payload".to_owned());
-                return Err(runner_error(format!(
-                    "operator execute panicked: {message}"
-                )));
-            }
-        };
+    let (output, typed) = operation(input)?;
     if let Err(err) = validate_prepared_node_output(kind, node_id, &output) {
         return Err(runner_error(err));
     }
@@ -1466,7 +1446,7 @@ pub fn precompiled_node_ids(kind: V3OperationGraph) -> Result<Vec<String>, Opera
         .nodes
         .keys()
         .filter(|(graph, _)| *graph == kind)
-        .map(|(_, node)| node.clone())
+        .map(|(_, node)| (*node).to_string())
         .collect::<Vec<_>>();
     nodes.sort();
     Ok(nodes)
