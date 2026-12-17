@@ -597,8 +597,21 @@ impl V3ProviderHealthStore {
         let mut configured_provider_key_counts = BTreeMap::new();
         for provider in manifest.providers.values() {
             if provider.enabled {
-                configured_provider_key_counts
-                    .insert(provider.id.clone(), provider.auth.entries.len());
+                // When account_rotation restricts active eligibility to `active_size`
+                // members, only that many keys can participate in correlation recovery
+                // trials before resetting `tested_trial_keys`.
+                let effective_key_count = provider
+                    .account_rotation
+                    .as_ref()
+                    .filter(|rot| !rot.members.is_empty())
+                    .map_or(provider.auth.entries.len(), |rot| {
+                        rot.active_size
+                            .unwrap_or(1)
+                            .max(1)
+                            .min(rot.members.len())
+                            .min(provider.auth.entries.len())
+                    });
+                configured_provider_key_counts.insert(provider.id.clone(), effective_key_count);
             }
             match provider.health.as_ref() {
                 Some(health) if !health.enabled => {
