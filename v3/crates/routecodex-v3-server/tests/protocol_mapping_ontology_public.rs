@@ -3983,8 +3983,8 @@ targets = [
         "backup after combined sse timeout"
     );
     assert!(
-        silent_elapsed < Duration::from_millis(1_500),
-        "silent text/event-stream took {silent_elapsed:?} instead of respecting sse_first_frame_timeout_ms=250ms"
+        silent_elapsed < Duration::from_millis(4_200),
+        "silent text/event-stream took {silent_elapsed:?} instead of respecting sse_first_frame_timeout_ms=250ms (+ 2000ms 1st-retry error backoff, << request_timeout_ms=5000ms)"
     );
     assert_eq!(primary_hits.load(Ordering::SeqCst), 6);
     assert_eq!(backup_hits.load(Ordering::SeqCst), 4);

@@ -154,24 +154,30 @@ impl V3HubStaticHookCatalog {
 }
 
 pub fn compile_v3_hub_v1_static_registry() -> Result<V3HubStaticHookCatalog, V3HubStartupError> {
-    for node in V3HubFixedNode::ALL {
-        for phase in V3HubHookPhase::ALL {
-            let count =
-                routecodex_v3_config::table_fsm::matching(&V3_HUB_V1_STATIC_NODE_HOOKS, |spec| {
-                    spec.node == node && spec.phase == phase
-                })
-                .count();
-            if count == 0 {
-                return Err(V3HubStartupError::MissingHook { node, phase });
+    static CATALOG: std::sync::OnceLock<Result<V3HubStaticHookCatalog, V3HubStartupError>> =
+        std::sync::OnceLock::new();
+    CATALOG
+        .get_or_init(|| {
+            for node in V3HubFixedNode::ALL {
+                for phase in V3HubHookPhase::ALL {
+                    let count = routecodex_v3_config::table_fsm::matching(
+                        &V3_HUB_V1_STATIC_NODE_HOOKS,
+                        |spec| spec.node == node && spec.phase == phase,
+                    )
+                    .count();
+                    if count == 0 {
+                        return Err(V3HubStartupError::MissingHook { node, phase });
+                    }
+                    if count != 1 {
+                        return Err(V3HubStartupError::DuplicateHook { node, phase });
+                    }
+                }
             }
-            if count != 1 {
-                return Err(V3HubStartupError::DuplicateHook { node, phase });
-            }
-        }
-    }
-    Ok(V3HubStaticHookCatalog {
-        specs: &V3_HUB_V1_STATIC_NODE_HOOKS,
-    })
+            Ok(V3HubStaticHookCatalog {
+                specs: &V3_HUB_V1_STATIC_NODE_HOOKS,
+            })
+        })
+        .clone()
 }
 
 #[derive(Debug)]

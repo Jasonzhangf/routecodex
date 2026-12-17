@@ -98,7 +98,7 @@ fn frame_projected_sse_attempt(
         .map(|(_, stream)| stream)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn wrap_guarded_relay_sse_stream(
     manifest: &V3Config05ManifestPublished,
     request_id: &str,
@@ -658,6 +658,7 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
     drop_context: &crate::projection_drop_log::V3ProjectionDropContext,
     expected_provider_type: Option<&str>,
     header_overrides: Vec<V3ProviderRequestHeader>,
+    validate_current_turn_data_images: bool,
     trace: &mut Vec<&'static str>,
 ) -> Result<V3RelayRequestOutboundGraphResult, V3RelayRequestGraphError> {
     let input = req06.previous.governed_payload().clone();
@@ -711,14 +712,16 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
             let upstream_requires_sse = super::v3_provider_profile_requires_upstream_sse(
                 target.compatibility_profile.as_deref(),
             );
-            let mut wire = super::encode_relay_provider_wire(
-                request,
-                request_id,
-                target,
-                stream_intent,
-                payload,
-            )
-            .map_err(V3RelayRequestGraphError::Wire)?;
+            let mut wire =
+                super::provider_req_outbound_08_wire_payload::encode_relay_provider_wire_with_image_gate(
+                    request,
+                    request_id,
+                    target,
+                    stream_intent,
+                    payload,
+                    validate_current_turn_data_images,
+                )
+                .map_err(V3RelayRequestGraphError::Wire)?;
             let payload = std::mem::take(wire.wire.body_mut());
             Ok((
                 payload,
@@ -1530,6 +1533,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         Ok(())
     }
 
+    #[allow(clippy::result_large_err)]
     fn validate_and_augment_transport_request(
         _state: &Self::RequestState,
         _provider_wire_protocol: V3HubProviderWireProtocol,
@@ -1588,6 +1592,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         })
     }
 
+    #[allow(clippy::result_large_err)]
     fn project_materialized_response(
         _state: &Self::RequestState,
         _input: V3RelayMaterializedResponseInput<'_>,
@@ -2217,6 +2222,7 @@ where
         deterministic_sample,
     };
     let mut current_selected_observability: Option<V3RuntimeObservability>;
+    let mut current_turn_images_validated = false;
     let mut consecutive_errors: u32 = 0;
     macro_rules! fail_or_continue_relay {
         ($selected:expr, $failure:expr $(,)?) => {
@@ -2434,9 +2440,13 @@ where
             &drop_ctx,
             C::EXPECTED_PROVIDER_TYPE,
             provider_header_overrides.clone(),
+            !current_turn_images_validated,
             &mut trace,
         ) {
-            Ok(out) => out,
+            Ok(out) => {
+                current_turn_images_validated = true;
+                out
+            }
             Err(V3RelayRequestGraphError::Projection(error)) => {
                 fail_or_continue_relay!(
                     selected,

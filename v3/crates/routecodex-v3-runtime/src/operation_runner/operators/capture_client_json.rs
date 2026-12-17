@@ -6,7 +6,7 @@ const OPERATOR_VERSION: &str = "1";
 
 pub struct CaptureClientJsonOperator;
 
-pub(super) fn capture_v3_operation_runner_client_json(input: Value) -> Value {
+pub(crate) fn capture_v3_operation_runner_client_json(input: Value) -> Value {
     input
 }
 

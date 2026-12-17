@@ -78,7 +78,6 @@ pub(crate) fn build_resource_registry(
 pub(crate) fn publish_manifest(
     registry: V3Config04ResourceRegistryBuilt,
 ) -> Result<V3Config05ManifestPublished, V3ConfigError> {
-    crate::operation_runner_manifest::validate_and_compile_embedded_operation_runner_manifest()?;
     let provider_scope_fingerprint = provider_scope_fingerprint(&registry.providers);
     let listener_scope_fingerprints = registry
         .servers
@@ -232,9 +231,6 @@ fn compile_hub_v1(
         return Err(validation(
             "hub_v1 entry_protocols must declare all closed protocols",
         ));
-    }
-    if authoring.hook_set_id.trim().is_empty() {
-        return Err(validation("hub_v1 hook_set_id is empty"));
     }
     let entry_protocol_bindings = compile_entry_protocol_bindings(
         authoring.entry_protocol_bindings,

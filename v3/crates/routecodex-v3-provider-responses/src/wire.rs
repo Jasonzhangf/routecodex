@@ -253,6 +253,7 @@ fn build_v3_provider_12_responses_wire_payload_for_endpoint(
         endpoint,
         None,
         RequestCipherOwner::Provider12,
+        true,
     )
 }
 
@@ -263,12 +264,28 @@ pub fn build_v3_provider_12_responses_wire_payload_with_registry(
     body: Value,
     registry: NamespaceToolIdentityRegistry,
 ) -> Result<V3Provider12ResponsesWirePayload, V3ProviderError> {
-    build_v3_provider_12_responses_wire_payload_with_registry_for_endpoint(
+    build_v3_provider_12_responses_wire_payload_with_registry_and_image_gate(
+        request_id, target, body, registry, true,
+    )
+}
+
+/// Package a standard request after provider compat with explicit current-turn
+/// inline data-image validation gating so multi-candidate failover validates once.
+pub fn build_v3_provider_12_responses_wire_payload_with_registry_and_image_gate(
+    request_id: impl Into<String>,
+    target: V3ResponsesProviderTarget,
+    body: Value,
+    registry: NamespaceToolIdentityRegistry,
+    validate_current_turn_data_images: bool,
+) -> Result<V3Provider12ResponsesWirePayload, V3ProviderError> {
+    build_responses_wire_payload_with_registry(
         request_id,
         target,
         body,
-        registry,
         V3ResponsesRequestEndpoint::Responses,
+        Some(registry),
+        RequestCipherOwner::Provider12,
+        validate_current_turn_data_images,
     )
 }
 
@@ -286,6 +303,7 @@ pub fn build_v3_provider_12_responses_wire_payload_with_registry_for_endpoint(
         endpoint,
         Some(registry),
         RequestCipherOwner::Provider12,
+        true,
     )
 }
 
@@ -310,6 +328,7 @@ pub fn project_v3_direct_responses_wire_before_transport(
         endpoint,
         Some(registry),
         RequestCipherOwner::DirectTransport,
+        true,
     )
 }
 
@@ -320,6 +339,7 @@ fn build_responses_wire_payload_with_registry(
     endpoint: V3ResponsesRequestEndpoint,
     standard_registry: Option<NamespaceToolIdentityRegistry>,
     cipher_owner: RequestCipherOwner,
+    validate_current_turn_data_images: bool,
 ) -> Result<V3Provider12ResponsesWirePayload, V3ProviderError> {
     let request_id = request_id.into();
     let stream_intent = match current_request_body
@@ -342,8 +362,10 @@ fn build_responses_wire_payload_with_registry(
     {
         return Err(V3ProviderError::InvalidStreamIntent { request_id });
     }
-    WirePreSendOperator::from_config(WirePreSendConfig::default())
-        .apply(&request_id, &current_request_body)?;
+    WirePreSendOperator::from_config(WirePreSendConfig {
+        validate_current_turn_data_images,
+    })
+    .apply(&request_id, &current_request_body)?;
     let actual_model = current_request_body
         .get("model")
         .and_then(Value::as_str)
@@ -1375,10 +1397,94 @@ fn validate_data_image_url(request_id: &str, image_url: &str) -> Result<(), V3Pr
             "data image must use base64 encoding",
         ));
     }
-    let bytes = BASE64_STANDARD
-        .decode(encoded.as_bytes())
-        .map_err(|error| invalid_data_image(request_id, media_type, error.to_string()))?;
-    validate_image_magic(request_id, media_type, &bytes)
+    decode_and_validate_data_image_base64(request_id, media_type, encoded)
+}
+
+fn decode_and_validate_data_image_base64(
+    request_id: &str,
+    media_type: &str,
+    encoded: &str,
+) -> Result<(), V3ProviderError> {
+    const ENCODED_CHUNK_LEN: usize = 4096;
+    let raw = encoded.as_bytes();
+    let mut decode_buf = [0u8; 3136];
+    let mut magic_prefix = [0u8; 16];
+    let mut magic_len = 0usize;
+    let mut offset = 0usize;
+    while offset < raw.len() {
+        let end = (offset + ENCODED_CHUNK_LEN).min(raw.len());
+        let chunk = &raw[offset..end];
+        if end < raw.len() {
+            if let Some(pad_rel) = chunk.iter().position(|&b| b == b'=') {
+                return Err(invalid_data_image(
+                    request_id,
+                    media_type,
+                    base64::DecodeError::InvalidByte(offset + pad_rel, b'=').to_string(),
+                ));
+            }
+        }
+        let written = match BASE64_STANDARD.decode_slice(chunk, &mut decode_buf) {
+            Ok(written) => written,
+            Err(base64::DecodeSliceError::DecodeError(error)) => {
+                let adjusted = match error {
+                    base64::DecodeError::InvalidByte(rel, byte) => {
+                        base64::DecodeError::InvalidByte(offset + rel, byte)
+                    }
+                    base64::DecodeError::InvalidLastSymbol(rel, byte) => {
+                        base64::DecodeError::InvalidLastSymbol(offset + rel, byte)
+                    }
+                    other => other,
+                };
+                return Err(invalid_data_image(
+                    request_id,
+                    media_type,
+                    adjusted.to_string(),
+                ));
+            }
+            Err(base64::DecodeSliceError::OutputSliceTooSmall) => {
+                return Err(invalid_data_image(
+                    request_id,
+                    media_type,
+                    "base64 chunk output buffer overflow",
+                ));
+            }
+        };
+        if magic_len < magic_prefix.len() && written > 0 {
+            let copy_len = (magic_prefix.len() - magic_len).min(written);
+            magic_prefix[magic_len..magic_len + copy_len].copy_from_slice(&decode_buf[..copy_len]);
+            magic_len += copy_len;
+        }
+        offset = end;
+    }
+    validate_image_magic(request_id, media_type, &magic_prefix[..magic_len])
+}
+
+#[test]
+fn chunked_zero_heap_data_image_decoder_validates_multi_chunk_payloads_and_rejects_mid_padding() {
+    let mut png_bytes = vec![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    png_bytes.resize(7000, 0x42u8);
+    let encoded_png = BASE64_STANDARD.encode(&png_bytes);
+    assert!(encoded_png.len() > 8192);
+    let valid_url = format!("data:image/png;base64,{encoded_png}");
+    validate_data_image_url("req-chunk-ok", &valid_url)
+        .expect("multi-chunk valid PNG passes zero-heap decoder");
+
+    let wrong_magic_url = format!("data:image/jpeg;base64,{encoded_png}");
+    assert!(matches!(
+        validate_data_image_url("req-chunk-magic", &wrong_magic_url),
+        Err(V3ProviderError::InvalidDataImage { .. })
+    ));
+
+    let mut mid_padded = encoded_png.into_bytes();
+    mid_padded[100] = b'=';
+    let mid_padded_url = format!(
+        "data:image/png;base64,{}",
+        String::from_utf8(mid_padded).unwrap()
+    );
+    assert!(matches!(
+        validate_data_image_url("req-chunk-pad", &mid_padded_url),
+        Err(V3ProviderError::InvalidDataImage { .. })
+    ));
 }
 
 fn validate_image_magic(

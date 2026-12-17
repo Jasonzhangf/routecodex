@@ -1,11 +1,10 @@
-use pipeline_runtime::{
-    ArcId, Cancellation, CompiledGraph, Graph, Identity, Registry, Runtime, ValueType,
-};
+#[cfg(test)]
+use pipeline_runtime::Identity;
+use pipeline_runtime::{CompiledGraph, Graph, Registry, ValueType};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
 mod error_decision;
@@ -53,15 +52,12 @@ mod request_ingress;
 pub(crate) use request_ingress::{run_v3_relay_request_ingress, V3RelayRequestIngressError};
 mod resolve_target;
 pub(crate) mod response;
+pub use error_decision::v3_dagpipe_inspect_report;
 pub(crate) use error_decision::{
     run_v3_error_02_to_05_decision_operators, run_v3_error_06_terminal_projection_operator,
 };
-pub use error_decision::{
-    run_v3_error_settle_chip_chain, run_v3_error_settle_from_raw_input, v3_dagpipe_inspect_report,
-    V3ErrorSettleContext, V3ErrorSettleOutcome,
-};
-use operators::CaptureClientJsonOperator;
 pub use operators::V3Err01SourceInput;
+use operators::{capture_v3_operation_runner_client_json, CaptureClientJsonOperator};
 pub(crate) use operators::{
     execute_v3_operation_runner_error_err06_client_projected, run_v3_err01_source_raised_operator,
     run_v3_err02_classified_operator,
@@ -153,12 +149,8 @@ fn derived_capture_slice_graph_id(canonical_graph_id: &str, selected_node_id: &s
 
 impl RuntimeRequestGraphEntry {
     pub fn capture_client_json(&self, payload: Value) -> Result<Value, OperationRunnerError> {
-        let origin = V3RequestOrigin::new(
-            "client-request",
-            "client-entry",
-            V3RequestOriginKind::ClientEntry,
-        )?;
-        self.capture_client_json_with_origin(payload, &origin)
+        let _ = &self.graph;
+        Ok(capture_v3_operation_runner_client_json(payload))
     }
 
     pub fn capture_client_json_with_origin(
@@ -166,26 +158,8 @@ impl RuntimeRequestGraphEntry {
         payload: Value,
         origin: &V3RequestOrigin,
     ) -> Result<Value, OperationRunnerError> {
-        static EXECUTION_SEQUENCE: AtomicU64 = AtomicU64::new(1);
-        let execution_id = EXECUTION_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-        let identity = request_graph_identity_with_origin(
-            &self.graph,
-            format!("{}-{execution_id}", origin.invocation_id),
-            origin.origin_kind,
-        );
-        let mut inputs = HashMap::<ArcId, Value>::new();
-        inputs.insert(SOURCE_REQUEST_ARC.to_string(), payload);
-        let result = Runtime::new(BTreeSet::new()).run(
-            &self.graph,
-            identity,
-            inputs,
-            &Cancellation::default(),
-        )?;
-        result
-            .outputs
-            .get(CLIENT_JSON_ARC)
-            .map(|output| output.payload.clone())
-            .ok_or_else(|| OperationRunnerError::new("capture graph omitted `client-json` output"))
+        let _ = (&self.graph, origin.origin_kind);
+        Ok(capture_v3_operation_runner_client_json(payload))
     }
 }
 
@@ -194,6 +168,7 @@ fn request_graph_identity(graph: &CompiledGraph, execution_id: String) -> Identi
     request_graph_identity_with_origin(graph, execution_id, V3RequestOriginKind::ClientEntry)
 }
 
+#[cfg(test)]
 fn request_graph_identity_with_origin(
     graph: &CompiledGraph,
     execution_id: String,
