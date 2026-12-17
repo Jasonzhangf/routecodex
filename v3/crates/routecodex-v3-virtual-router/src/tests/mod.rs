@@ -35,6 +35,7 @@ fn manifest(strategy: V3SelectionStrategy) -> V3Config05ManifestPublished {
                 execution: None,
                 http_sse_keepalive_ms: 3_000,
                 expose_models: Vec::new(),
+                direct_model_backup_to_default: true,
                 provider_priority_schedule: Default::default(),
             },
         )]),
@@ -346,17 +347,49 @@ fn direct_provider_model_short_circuits_pool_matching() {
             .unwrap();
         let hit = router.hit_opaque_target_plan_once(plan, 0).unwrap();
         assert_eq!(hit.pool_id, "direct");
-        assert_eq!(hit.target_plan.len(), 1);
+        assert_eq!(hit.target_plan.len(), 3);
         assert_eq!(
             hit.target_plan[0].direct_provider_model,
             Some(("prov".to_string(), "model-x".to_string()))
         );
+        assert!(hit.target_plan[1..]
+            .iter()
+            .all(|entry| entry.pool_id == "default" && entry.direct_provider_model.is_none()));
         assert_eq!(
             hit.request_client_model.as_deref(),
             Some("model-x"),
             "client model must be rewritten to the bare canonical id"
         );
     }
+}
+
+#[test]
+fn direct_provider_model_can_disable_backup_to_default() {
+    let router = V3VirtualRouter::default();
+    let mut manifest = manifest_with_direct_provider();
+    manifest
+        .servers
+        .get_mut("s")
+        .unwrap()
+        .direct_model_backup_to_default = false;
+    let classified = router
+        .classify_request_with_facts(
+            &manifest,
+            "s",
+            "/v1/responses",
+            direct_facts("prov.model-x", BTreeSet::new()),
+        )
+        .unwrap();
+    let plan = router
+        .resolve_route_pool_plan(&manifest, classified)
+        .unwrap();
+    let hit = router.hit_opaque_target_plan_once(plan, 0).unwrap();
+    assert_eq!(hit.pool_id, "direct");
+    assert_eq!(hit.target_plan.len(), 1);
+    assert_eq!(
+        hit.target_plan[0].direct_provider_model,
+        Some(("prov".to_string(), "model-x".to_string()))
+    );
 }
 
 #[test]
@@ -1418,6 +1451,7 @@ fn weighted_and_round_robin_are_deterministic_and_listener_scoped() {
             execution: None,
             http_sse_keepalive_ms: 3_000,
             expose_models: Vec::new(),
+            direct_model_backup_to_default: true,
             provider_priority_schedule: Default::default(),
         },
     );

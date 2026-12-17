@@ -63,6 +63,8 @@ pub struct V3UserServerAuthoringConfig {
     pub execution: Option<crate::V3ServerExecutionAuthoringConfig>,
     #[serde(default)]
     pub expose_models: Vec<String>,
+    #[serde(default = "default_true", alias = "backup_to_default")]
+    pub direct_model_backup_to_default: bool,
     #[serde(
         default,
         skip_serializing_if = "crate::V3ProviderPriorityScheduleAuthoringConfig::is_default"
@@ -488,6 +490,7 @@ fn project_validated_user_config_03_authoring(
                 features: server.features,
                 execution: server.execution,
                 expose_models: server.expose_models,
+                direct_model_backup_to_default: server.direct_model_backup_to_default,
                 provider_priority_schedule: server.provider_priority_schedule,
             },
         );

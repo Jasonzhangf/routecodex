@@ -201,6 +201,7 @@ fn minimal_user_config(
                 features: BTreeMap::new(),
                 execution: None,
                 expose_models: Vec::new(),
+                direct_model_backup_to_default: true,
                 provider_priority_schedule: Default::default(),
                 routes: BTreeMap::from([(
                     "default".to_string(),

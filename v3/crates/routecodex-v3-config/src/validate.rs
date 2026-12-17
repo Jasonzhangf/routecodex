@@ -600,6 +600,7 @@ fn compile_servers(
                     execution,
                     http_sse_keepalive_ms,
                     expose_models: server.expose_models,
+                    direct_model_backup_to_default: server.direct_model_backup_to_default,
                     provider_priority_schedule: server.provider_priority_schedule,
                 },
             ))

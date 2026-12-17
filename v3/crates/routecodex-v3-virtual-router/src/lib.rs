@@ -286,6 +286,7 @@ impl V3VirtualRouter {
                 resolve_compaction_pool_plan(manifest, classified)
             }
             V3VirtualRouterPoolPath::DirectModelPool => Ok(resolve_v3_direct_model_plan(
+                manifest,
                 classified,
                 direct_candidate.expect("direct model enabled by router_fsm"),
             )),
@@ -542,7 +543,10 @@ fn select_best_matching_pool<'a>(
 }
 
 /// Materialize the config-resolved provider/model only after the FSM selects it.
+/// When `direct_model_backup_to_default` is enabled (default), append the group's
+/// `default` pool as the backup tier if available and non-empty.
 fn resolve_v3_direct_model_plan(
+    manifest: &V3Config05ManifestPublished,
     classified: V3Router05RequestClassified,
     (direct_provider_id, direct_model_id): (String, String),
 ) -> V3Router06RoutePoolResolved {
@@ -550,25 +554,40 @@ fn resolve_v3_direct_model_plan(
     // Rewrite to the bare canonical model so downstream requested-model
     // filtering matches the provider's visible model ids.
     facts.client_model = Some(direct_model_id.clone());
+    let backup_to_default = manifest
+        .servers
+        .get(&classified.server_id)
+        .is_none_or(|server| server.direct_model_backup_to_default);
+    let mut tiers = vec![V3Router06SelectionPlanTier {
+        pool_id: "direct".to_string(),
+        selection: V3SelectionStrategy::RoundRobin,
+        targets: vec![V3RoutePoolTargetManifest {
+            kind: V3RouteTargetKind::ProviderModel,
+            id: None,
+            provider: Some(direct_provider_id.clone()),
+            model: Some(direct_model_id.clone()),
+            key: None,
+            interface: None,
+            priority: Some(1),
+            weight: Some(1),
+        }],
+        direct_provider_model: Some((direct_provider_id, direct_model_id)),
+    }];
+    if backup_to_default {
+        if let Some(default_pool) = manifest
+            .route_groups
+            .get(&classified.routing_group_id)
+            .and_then(|group| group.pools.get(DEFAULT_ROUTE))
+            .filter(|pool| !pool.targets.is_empty())
+        {
+            tiers.push(build_plan_tier(default_pool));
+        }
+    }
     V3Router06RoutePoolResolved {
         server_id: classified.server_id,
         routing_group_id: classified.routing_group_id,
         facts,
-        tiers: vec![V3Router06SelectionPlanTier {
-            pool_id: "direct".to_string(),
-            selection: V3SelectionStrategy::RoundRobin,
-            targets: vec![V3RoutePoolTargetManifest {
-                kind: V3RouteTargetKind::ProviderModel,
-                id: None,
-                provider: Some(direct_provider_id.clone()),
-                model: Some(direct_model_id.clone()),
-                key: None,
-                interface: None,
-                priority: Some(1),
-                weight: Some(1),
-            }],
-            direct_provider_model: Some((direct_provider_id, direct_model_id)),
-        }],
+        tiers,
     }
 }
 

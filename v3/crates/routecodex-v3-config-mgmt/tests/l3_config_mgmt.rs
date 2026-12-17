@@ -331,6 +331,7 @@ fn invalid_commit_fails_without_touching_file() {
             features: Default::default(),
             execution: None,
             expose_models: vec![],
+            direct_model_backup_to_default: true,
             provider_priority_schedule: Default::default(),
         },
     );

@@ -1869,6 +1869,7 @@ mod direct_sse_observability_none_tests {
             execution: None,
             http_sse_keepalive_ms: 3_000,
             expose_models: Vec::new(),
+            direct_model_backup_to_default: true,
             provider_priority_schedule: Default::default(),
         };
         servers.insert(server.id.clone(), server.clone());
