@@ -2217,6 +2217,7 @@ where
         deterministic_sample,
     };
     let mut current_selected_observability: Option<V3RuntimeObservability>;
+    let mut consecutive_errors: u32 = 0;
     macro_rules! fail_or_continue_relay {
         ($selected:expr, $failure:expr $(,)?) => {
             fail_or_continue_relay!($selected, $failure, None, false, None)
@@ -2283,6 +2284,14 @@ where
                     $stream_obs,
                 ));
             }
+            consecutive_errors = consecutive_errors.saturating_add(1);
+            crate::operation_runner::plan_execution::sleep_consecutive_error_backoff(
+                consecutive_errors,
+                request_execution_control
+                    .attempt_budget()
+                    .residence_deadline(),
+            )
+            .await;
             continue;
         }};
     }

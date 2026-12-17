@@ -645,6 +645,7 @@ where
     let mut provider_failure_events = Vec::<V3RuntimeProviderFailureObservation>::new();
     let mut last_external_http = None::<V3ExternalHttpWitness>;
     let mut send_attempts = 0usize;
+    let mut consecutive_errors: u32 = 0;
     let mut initial_selection_time = Some(now_epoch_ms);
     let mut provider_request_snapshot;
     let mut provider_response_snapshot = None;
@@ -1118,6 +1119,12 @@ where
                     fsm_driver.as_deref_mut(),
                 ) {
                     V3DirectPolicyStepOutcome::Retry(next) => {
+                        consecutive_errors = consecutive_errors.saturating_add(1);
+                        crate::operation_runner::plan_execution::sleep_consecutive_error_backoff(
+                            consecutive_errors,
+                            attempt_budget.residence_deadline(),
+                        )
+                        .await;
                         retry_selected = next;
                         continue;
                     }
