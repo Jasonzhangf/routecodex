@@ -1,3 +1,4 @@
+pub mod backoff_chip;
 mod error_table;
 pub mod policy_table;
 

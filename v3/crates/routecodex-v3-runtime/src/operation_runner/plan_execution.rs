@@ -654,6 +654,26 @@ pub(crate) fn saturated_acquire_timeout_ms(
         .unwrap_or(60_000)
 }
 
+pub(crate) async fn sleep_consecutive_error_backoff(
+    consecutive_error_ordinal: u32,
+    residence_deadline: std::time::Instant,
+) {
+    let Ok(backoff_ms) = routecodex_v3_error::backoff_chip::resolve_consecutive_error_backoff_ms(
+        consecutive_error_ordinal,
+    ) else {
+        return;
+    };
+    if backoff_ms == 0 {
+        return;
+    }
+    let remaining = residence_deadline.saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        return;
+    }
+    let delay = std::time::Duration::from_millis(backoff_ms).min(remaining);
+    tokio::time::sleep(delay).await;
+}
+
 pub(crate) async fn run_with_concurrency_wait<T, F>(
     mut attempt: F,
 ) -> Result<T, V3PlanExecutionStop>
