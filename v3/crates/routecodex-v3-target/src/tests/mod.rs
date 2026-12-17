@@ -250,7 +250,12 @@ fn provider_priority_schedule_manifest() -> V3Config05ManifestPublished {
 
 #[test]
 fn provider_priority_schedule_switches_tier_without_bypassing_availability() {
-    let manifest = provider_priority_schedule_manifest();
+    let mut manifest = provider_priority_schedule_manifest();
+    manifest
+        .servers
+        .get_mut("s")
+        .unwrap()
+        .direct_model_backup_to_default = false;
     let target = V3TargetInterpreter::default();
     let available = Availability {
         blocked: BTreeSet::new(),
@@ -331,7 +336,12 @@ fn provider_priority_schedule_excludes_synthetic_direct_pool() {
     // Direct provider.model targets are a synthetic `direct` pool, not a
     // declared route pool. The declared provider-priority schedule orders tiers
     // inside a real pool only and must leave the direct pin untouched.
-    let manifest = provider_priority_schedule_manifest();
+    let mut manifest = provider_priority_schedule_manifest();
+    manifest
+        .servers
+        .get_mut("s")
+        .unwrap()
+        .direct_model_backup_to_default = false;
     let router = V3VirtualRouter::default();
     let classified = router
         .classify_request_with_facts(
@@ -782,11 +792,17 @@ fn expanded_tools() -> V3Target09CandidateSetExpanded {
         .unwrap()
 }
 
-fn direct_selected(
+fn direct_selected_with_backup(
     requested_model: &str,
     blocked: BTreeSet<String>,
+    backup_to_default: bool,
 ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
-    let manifest = manifest();
+    let mut manifest = manifest();
+    manifest
+        .servers
+        .get_mut("s")
+        .unwrap()
+        .direct_model_backup_to_default = backup_to_default;
     let router = V3VirtualRouter::default();
     let target = V3TargetInterpreter::default();
     let classified = router
@@ -818,17 +834,23 @@ fn direct_selected(
 
 #[test]
 fn direct_provider_model_expands_pinned_provider_but_respects_health_cooldown() {
-    let selected = direct_selected("a.m", BTreeSet::new()).unwrap();
+    let selected = direct_selected_with_backup("a.m", BTreeSet::new(), false).unwrap();
     assert_eq!(selected.candidate.provider_id, "a");
     assert_eq!(selected.candidate.model_id, "m");
 
-    let cooled = direct_selected("a.m", BTreeSet::from(["a:default:ka:m".into()]))
-        .expect_err("health cooldown must veto an explicit pin");
+    let cooled = direct_selected_with_backup("a.m", BTreeSet::from(["a:default:ka:m".into()]), false)
+        .expect_err("health cooldown must veto an explicit pin when backup is disabled");
     assert_eq!(
         cooled.attempted_candidates,
         vec!["a:default:ka:m:availability(a:default:ka:m)"],
         "cooldown must be reported as target exhaustion"
     );
+
+    let backed_up =
+        direct_selected_with_backup("a.m", BTreeSet::from(["a:default:ka:m".into()]), true)
+            .expect("when direct model is cooled, default backup_to_default must fall back to default pool");
+    assert_eq!(backed_up.candidate.provider_id, "b");
+    assert_eq!(backed_up.occurrence.pool_id, "default");
 }
 
 #[test]
@@ -922,7 +944,12 @@ fn direct_provider_model_never_selects_an_unavailable_candidate_without_a_scope_
         }
     }
 
-    let manifest = manifest();
+    let mut manifest = manifest();
+    manifest
+        .servers
+        .get_mut("s")
+        .unwrap()
+        .direct_model_backup_to_default = false;
     let router = V3VirtualRouter::default();
     let target = V3TargetInterpreter::default();
     let classified = router
@@ -960,7 +987,12 @@ fn direct_provider_model_never_selects_an_unavailable_candidate_without_a_scope_
 
 #[test]
 fn direct_provider_model_respects_request_local_exclusion() {
-    let manifest = manifest();
+    let mut manifest = manifest();
+    manifest
+        .servers
+        .get_mut("s")
+        .unwrap()
+        .direct_model_backup_to_default = false;
     let router = V3VirtualRouter::default();
     let target = V3TargetInterpreter::default();
     let classified = router
@@ -1599,7 +1631,6 @@ targets = [{ kind = "provider_model", provider = "default_gpt", model = "gpt-5.5
     let expanded = target
         .expand_candidates(&manifest, target.classify_kind(hit), 0)
         .expect("a legal explicit provider.model must expand its exact target");
-    assert_eq!(expanded.candidates.len(), 1);
     assert_eq!(expanded.candidates[0].provider_id, "controlled");
     assert_eq!(expanded.candidates[0].model_id, "chat-wire-model");
     assert_eq!(expanded.candidates[0].wire_model, "chat-wire-model");

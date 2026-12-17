@@ -180,11 +180,11 @@ pub fn build_v3_models_catalog(
             data.push(Value::Object(item));
         }
     }
-    // 入口名（虚拟模型）：`expose_models` 中不对应任何 provider model 的名字是
-    // 客户端入口标签，例如默认入口 `gpt-5.5` 与兜底入口 `auto`。它们不 pin 任何
+    // 入口名（虚拟模型）：始终默认暴露 `auto`，以及 `expose_models` 中不对应任何
+    // provider model 的客户端入口标签（例如默认入口 `gpt-5.5`）。它们不 pin 任何
     // provider，和 `auto` 走同一条正常 VR 路由，因此只发布目录条目并显式标记
     // `direct_route: false`。
-    for entry_id in expose_models {
+    for entry_id in std::iter::once("auto").chain(expose_models.iter().map(String::as_str)) {
         if seen.contains(entry_id) || is_v3_hidden_codex_future_model(entry_id) {
             continue;
         }
@@ -193,7 +193,7 @@ pub fn build_v3_models_catalog(
             build_v3_codex_model_metadata(entry_id, entry_id, None, Some(&capabilities), false);
         item.insert("owned_by".to_string(), json!("routecodex"));
         item.insert("direct_route".to_string(), json!(false));
-        seen.insert(entry_id.clone());
+        seen.insert(entry_id.to_string());
         data.push(Value::Object(item));
     }
     let models = data.clone();

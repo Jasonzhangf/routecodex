@@ -228,6 +228,7 @@ fn test_v3_listener_state_with_debug(
         execution: None,
         http_sse_keepalive_ms: 3_000,
         expose_models: Vec::new(),
+        direct_model_backup_to_default: true,
         provider_priority_schedule: Default::default(),
     };
     servers.insert(server.id.clone(), server.clone());
@@ -5805,6 +5806,7 @@ fn error_projection_appends_human_console_failure_line() {
         execution: None,
         http_sse_keepalive_ms: 3_000,
         expose_models: Vec::new(),
+        direct_model_backup_to_default: true,
         provider_priority_schedule: Default::default(),
     };
     servers.insert(server.id.clone(), server.clone());

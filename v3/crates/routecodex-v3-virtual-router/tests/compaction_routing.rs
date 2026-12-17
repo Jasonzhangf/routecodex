@@ -77,6 +77,7 @@ fn manifest() -> V3Config05ManifestPublished {
                 execution: None,
                 http_sse_keepalive_ms: 3_000,
                 expose_models: Vec::new(),
+                direct_model_backup_to_default: true,
                 provider_priority_schedule: Default::default(),
             },
         )]),

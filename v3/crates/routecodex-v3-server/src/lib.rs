@@ -1031,6 +1031,7 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
                     execution: None,
                     http_sse_keepalive_ms: 0,
                     expose_models: Vec::new(),
+                    direct_model_backup_to_default: true,
                     provider_priority_schedule: Default::default(),
                 },
                 listener,

@@ -488,6 +488,8 @@ pub struct V3ServerAuthoringConfig {
     /// 对外 /v1/models 暴露白名单（visible_id）；空 = 全量暴露（兼容现有）。
     #[serde(default)]
     pub expose_models: Vec<String>,
+    #[serde(default = "default_true", alias = "backup_to_default")]
+    pub direct_model_backup_to_default: bool,
     #[serde(
         default,
         skip_serializing_if = "V3ProviderPriorityScheduleAuthoringConfig::is_default"
@@ -1207,6 +1209,7 @@ pub struct V3ServerManifest {
     pub http_sse_keepalive_ms: u64,
     /// 对外 /v1/models 暴露白名单（visible_id）；空 = 全量暴露。
     pub expose_models: Vec<String>,
+    pub direct_model_backup_to_default: bool,
     pub provider_priority_schedule: V3ProviderPriorityScheduleAuthoringConfig,
 }
 
