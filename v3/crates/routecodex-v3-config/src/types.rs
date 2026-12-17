@@ -555,7 +555,7 @@ pub struct V3ProviderAuthoringConfig {
     #[serde(default = "default_provider_request_timeout_ms")]
     pub request_timeout_ms: u64,
     /// provider SSE 首帧/帧间隔超时（毫秒）；默认 30_000（30s）。
-    /// Remote providers are capped at 120_000 by compile-time validation.
+    /// Remote providers are capped at 60_000 by compile-time validation.
     /// A declared local provider may raise it (for example a local runtime with
     /// minutes of cold-start latency); most providers need no configuration.
     #[serde(default, alias = "sseFirstFrameTimeoutMs")]
@@ -584,7 +584,7 @@ pub fn default_provider_request_timeout_ms() -> u64 {
 /// Only a provider declared `local = true` may exceed it.
 /// `request_timeout_ms` bounds setup and non-streaming bodies independently.
 /// A progressing SSE body uses its rolling idle timeout.
-pub const V3_PROVIDER_REMOTE_FIRST_BYTE_TIMEOUT_MAX_MS: u64 = 120_000;
+pub const V3_PROVIDER_REMOTE_FIRST_BYTE_TIMEOUT_MAX_MS: u64 = 60_000;
 
 /// provider SSE 首帧/帧间隔超时默认值（毫秒）：30s。
 pub fn default_provider_sse_first_frame_timeout_ms() -> u64 {
