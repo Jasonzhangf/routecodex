@@ -2344,12 +2344,14 @@ pub(crate) fn settle_v3_provider_failure_outer(
                 message,
             })?,
     };
-    if health_record.state == "cooldown"
-        && input
-            .selected
-            .account_rotation
-            .as_ref()
-            .is_some_and(|rot| rot.active_size() > 1)
+    if matches!(
+        health_record.state.as_str(),
+        "cooldown" | "recovery_trial_failed"
+    ) && input
+        .selected
+        .account_rotation
+        .as_ref()
+        .is_some_and(|rot| rot.active_size() > 1)
     {
         if let Some(keys) = input.active_keys {
             keys.evict_provider_account_to_tail(&c.provider_id, &c.auth_alias);

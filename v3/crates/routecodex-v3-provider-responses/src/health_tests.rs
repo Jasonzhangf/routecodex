@@ -1438,7 +1438,7 @@ fn tiered_stage1_to_stage2_and_success_reset_work_for_5xx_401_and_403() {
 }
 
 #[test]
-fn three_key_provider_correlation_triggers_30m_then_rotates_one_fresh_key_to_1h() {
+fn eleven_key_provider_correlation_triggers_30m_then_rotates_one_fresh_key_to_1h() {
     use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
     let manifest = compile_v3_config_05_manifest(
         parse_v3_config_02_authoring(
@@ -1458,6 +1458,14 @@ auth = { type = "api_key", entries = [
   { alias = "k3", env = "K3" },
   { alias = "k4", env = "K4" },
   { alias = "k5", env = "K5" },
+  { alias = "k6", env = "K6" },
+  { alias = "k7", env = "K7" },
+  { alias = "k8", env = "K8" },
+  { alias = "k9", env = "K9" },
+  { alias = "k10", env = "K10" },
+  { alias = "k11", env = "K11" },
+  { alias = "k12", env = "K12" },
+  { alias = "k13", env = "K13" },
 ] }
 [providers.xc.models."gpt-test"]
 [route_groups.g.pools.default]
@@ -1474,7 +1482,10 @@ targets = [{ kind = "provider_model", provider = "xc", model = "gpt-test", prior
             .unwrap(),
     );
 
-    for (idx, alias) in ["k1", "k2", "k3"].iter().enumerate() {
+    for (idx, alias) in ["k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9", "k10"]
+        .iter()
+        .enumerate()
+    {
         for off in 0..5 {
             store
                 .record_provider_failure_action(
@@ -1487,83 +1498,95 @@ targets = [{ kind = "provider_model", provider = "xc", model = "gpt-test", prior
                 .unwrap();
         }
     }
-    let k4_during = store.availability("xc", Some("k4"), Some("gpt-test"), 2_000);
-    assert!(!k4_during.available);
-    assert!(k4_during
+    // 10 consecutive keys cooled must not trigger provider-level correlation cooldown yet.
+    assert!(
+        store
+            .availability("xc", Some("k11"), Some("gpt-test"), 1_200)
+            .available
+    );
+
+    for off in 0..5 {
+        store
+            .record_provider_failure_action("xc", "k11", "gpt-test", &action, 1_200 + off)
+            .unwrap();
+    }
+    let k12_during = store.availability("xc", Some("k12"), Some("gpt-test"), 2_000);
+    assert!(!k12_during.available);
+    assert!(k12_during
         .blocked_scopes
         .contains(&"provider_correlation_cooldown".to_string()));
     assert!(
         !store
-            .availability("xc", Some("k5"), Some("gpt-test"), 2_000)
+            .availability("xc", Some("k13"), Some("gpt-test"), 2_000)
             .available
     );
 
     assert!(
         store
-            .availability("xc", Some("k4"), Some("gpt-test"), 1_801_024)
+            .availability("xc", Some("k12"), Some("gpt-test"), 1_801_224)
             .available
     );
     assert!(
         !store
-            .availability("xc", Some("k1"), Some("gpt-test"), 1_801_024)
+            .availability("xc", Some("k1"), Some("gpt-test"), 1_801_224)
             .available
     );
 
-    let permit_k4 = acquire_business_trial(
+    let permit_k12 = acquire_business_trial(
         &store,
         "xc",
         "default",
-        Some("k4"),
+        Some("k12"),
         Some("gpt-test"),
-        1_801_024,
+        1_801_224,
     )
-    .expect("fresh untested k4 should acquire provider correlation trial");
-    assert!(permit_k4.is_provider_correlation_trial());
+    .expect("fresh untested k12 should acquire provider correlation trial");
+    assert!(permit_k12.is_provider_correlation_trial());
     assert!(
         !store
-            .availability("xc", Some("k5"), Some("gpt-test"), 1_801_024)
+            .availability("xc", Some("k13"), Some("gpt-test"), 1_801_224)
             .available
     );
 
     let sig = super::provider_correlation_signature(&action);
     store
         .complete_provider_cooldown_probe_failure_with_permit_and_signature(
-            &permit_k4,
+            &permit_k12,
             Some(&sig),
-            1_801_030,
+            1_801_230,
         )
         .unwrap();
     assert!(
         !store
-            .availability("xc", Some("k5"), Some("gpt-test"), 2_000_000)
+            .availability("xc", Some("k13"), Some("gpt-test"), 2_000_000)
             .available
     );
 
     assert!(
         !store
-            .availability("xc", Some("k4"), Some("gpt-test"), 5_401_030)
+            .availability("xc", Some("k12"), Some("gpt-test"), 5_401_230)
             .available
     );
     assert!(
         store
-            .availability("xc", Some("k5"), Some("gpt-test"), 5_401_030)
+            .availability("xc", Some("k13"), Some("gpt-test"), 5_401_230)
             .available
     );
-    let permit_k5 = acquire_business_trial(
+    let permit_k13 = acquire_business_trial(
         &store,
         "xc",
         "default",
-        Some("k5"),
+        Some("k13"),
         Some("gpt-test"),
-        5_401_030,
+        5_401_230,
     )
-    .expect("fresh untested k5 should acquire next provider correlation trial");
+    .expect("fresh untested k13 should acquire next provider correlation trial");
     assert!(store
-        .complete_provider_business_recovery_success_with_permit(&permit_k5, 5_401_050)
+        .complete_provider_business_recovery_success_with_permit(&permit_k13, 5_401_250)
         .unwrap());
     assert!(
         store
-            .availability("xc", Some("k4"), Some("gpt-test"), 5_401_050)
+            .availability("xc", Some("k12"), Some("gpt-test"), 5_401_250)
             .available
     );
 }
