@@ -5047,3 +5047,89 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", priority = 1 
     assert_eq!(pick("s1", 61_000).candidate.auth_alias, "k3");
     assert_eq!(pick("s2", 61_000).candidate.auth_alias, a2);
 }
+
+#[test]
+fn direct_provider_model_clears_configured_reasoning_effort_while_auto_keeps_it() {
+    let mut manifest = manifest();
+    manifest.providers.get_mut("a").unwrap().reasoning_effort =
+        Some(routecodex_v3_config::V3ReasoningEffort::Low);
+    manifest.providers.get_mut("b").unwrap().reasoning_effort =
+        Some(routecodex_v3_config::V3ReasoningEffort::Low);
+    let router = V3VirtualRouter::default();
+    let target = V3TargetInterpreter::default();
+
+    // Non-auto explicit provider.model must ignore configured reasoning_effort.
+    let direct_classified = router
+        .classify_request_with_facts(
+            &manifest,
+            "s",
+            "/v1/responses",
+            V3RouterRequestFacts {
+                entry_protocol: "responses".into(),
+                client_model: Some("a.m".into()),
+                capabilities: BTreeSet::new(),
+                input_tokens: 10,
+                current_turn_input_tokens: 10,
+                estimated_history_turns: None,
+                route_classification: RouteClassification::default(),
+            },
+        )
+        .unwrap();
+    let direct_plan = router
+        .resolve_route_pool_plan(&manifest, direct_classified)
+        .unwrap();
+    let direct_hit = router.hit_opaque_target_plan_once(direct_plan, 0).unwrap();
+    let direct_expanded = target
+        .expand_candidates(&manifest, target.classify_kind(direct_hit), 0)
+        .unwrap();
+    let direct_selected = target
+        .select_available(
+            direct_expanded,
+            &Availability {
+                blocked: BTreeSet::new(),
+            },
+            0,
+        )
+        .unwrap();
+    assert_eq!(direct_selected.candidate.provider_id, "a");
+    assert_eq!(direct_selected.candidate.reasoning_effort, None);
+
+    // Auto / pool routing must retain configured reasoning_effort.
+    let auto_classified = router
+        .classify_request_with_facts(
+            &manifest,
+            "s",
+            "/v1/responses",
+            V3RouterRequestFacts {
+                entry_protocol: "responses".into(),
+                client_model: Some("auto".into()),
+                capabilities: BTreeSet::new(),
+                input_tokens: 10,
+                current_turn_input_tokens: 10,
+                estimated_history_turns: None,
+                route_classification: RouteClassification::default(),
+            },
+        )
+        .unwrap();
+    let auto_plan = router
+        .resolve_route_pool_plan(&manifest, auto_classified)
+        .unwrap();
+    let auto_hit = router.hit_opaque_target_plan_once(auto_plan, 0).unwrap();
+    let auto_expanded = target
+        .expand_candidates(&manifest, target.classify_kind(auto_hit), 0)
+        .unwrap();
+    let auto_selected = target
+        .select_available(
+            auto_expanded,
+            &Availability {
+                blocked: BTreeSet::new(),
+            },
+            0,
+        )
+        .unwrap();
+    assert_eq!(auto_selected.candidate.provider_id, "b");
+    assert_eq!(
+        auto_selected.candidate.reasoning_effort,
+        Some(routecodex_v3_config::V3ReasoningEffort::Low)
+    );
+}
