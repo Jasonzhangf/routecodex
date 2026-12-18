@@ -33,6 +33,10 @@ enum Command {
     Start {
         #[arg(short, long)]
         config: Option<String>,
+        #[arg(long, default_value_t = false)]
+        foreground: bool,
+        #[arg(long, default_value_t = 15_000)]
+        timeout_ms: u64,
         #[arg(long, default_value_t = false, conflicts_with = "snapall")]
         snap: bool,
         #[arg(long, default_value_t = false, conflicts_with = "snap")]
@@ -43,6 +47,14 @@ enum Command {
         debug: bool,
         #[arg(long, default_value_t = false)]
         sse_dump: bool,
+    },
+    Watch {
+        #[arg(short, long)]
+        config: Option<String>,
+        #[arg(short = 'n', long, default_value_t = 50)]
+        lines: usize,
+        #[arg(long, default_value_t = false)]
+        no_wait: bool,
     },
     Status {
         #[arg(short, long)]
@@ -231,6 +243,8 @@ async fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Start {
             config,
+            foreground,
+            timeout_ms,
             snap,
             snapall,
             snap_stages,
@@ -250,16 +264,34 @@ async fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                 snap_flags.snap_stages.as_deref(),
                 debug,
             );
-            configure_v3_snapshot_flags(
-                V3ManagedLifecycle::new(config)?,
+            let lifecycle = configure_v3_snapshot_flags(
+                V3ManagedLifecycle::new(config.clone())?,
                 snap_flags.snap,
                 snap_flags.snapall,
                 snap_flags.snap_stages,
             )
             .with_console_enabled(true)
-            .with_sse_dump_enabled(sse_dump)
-            .start_foreground(&executable)
-            .await?;
+            .with_sse_dump_enabled(sse_dump);
+            if foreground {
+                lifecycle.start_foreground(&executable).await?;
+            } else {
+                let manifest = load_manifest(&config)?;
+                let status = lifecycle
+                    .start(&executable, Duration::from_millis(timeout_ms))
+                    .await?;
+                emit_v3_cli_start_completed_console_line(&status);
+                emit_v3_cli_server_started_console_line(&manifest, &executable);
+                println!("{}", serde_json::to_string(&status)?);
+            }
+        }
+        Command::Watch {
+            config,
+            lines,
+            no_wait,
+        } => {
+            let config = resolve_config_path(config)?;
+            let executable = std::env::current_exe()?;
+            run_watch(&config, &executable, lines, no_wait).await?;
         }
         Command::Server {
             command:
@@ -399,27 +431,39 @@ async fn run_cli() -> Result<(), Box<dyn std::error::Error>> {
                 eprintln!("[RouteCodexV3] Restart phase: loading CLI configuration");
             }
             let manifest = load_manifest(&config)?;
-            let status = configure_v3_snapshot_flags(
+            let lifecycle = configure_v3_snapshot_flags(
                 V3ManagedLifecycle::new(config)?,
                 snap_flags.snap,
                 snap_flags.snapall,
                 snap_flags.snap_stages,
             )
-            .with_console_enabled(debug)
-            .with_sse_dump_enabled(sse_dump)
-            .restart_with_observer(
-                &executable,
-                Duration::from_millis(timeout_ms),
-                |observation| match observation {
-                    V3ManagedLifecycleObservation::RestartPhase { phase, elapsed } => {
-                        if restart_trace {
-                            eprintln!("[RouteCodexV3] Restart phase: {phase} elapsed={elapsed:?}");
+            .with_console_enabled(true)
+            .with_sse_dump_enabled(sse_dump);
+            let status = match lifecycle
+                .restart_with_observer(
+                    &executable,
+                    Duration::from_millis(timeout_ms),
+                    |observation| match observation {
+                        V3ManagedLifecycleObservation::RestartPhase { phase, elapsed } => {
+                            if restart_trace {
+                                eprintln!(
+                                    "[RouteCodexV3] Restart phase: {phase} elapsed={elapsed:?}"
+                                );
+                            }
                         }
-                    }
-                    observation => emit_v3_cli_lifecycle_observation(observation),
-                },
-            )
-            .await?;
+                        observation => emit_v3_cli_lifecycle_observation(observation),
+                    },
+                )
+                .await
+            {
+                Ok(status) => status,
+                Err(routecodex_v3_lifecycle::V3LifecycleError::NotRunning(_)) => {
+                    lifecycle
+                        .start(&executable, Duration::from_millis(timeout_ms))
+                        .await?
+                }
+                Err(error) => return Err(error.into()),
+            };
             emit_v3_cli_restart_completed_console_line(&status);
             emit_v3_cli_server_started_console_line(&manifest, &executable);
             println!("{}", serde_json::to_string(&status)?);
@@ -745,4 +789,122 @@ fn emit_v3_cli_server_started_console_line(
 
 fn flush_stdout_best_effort() {
     let _ = io::stdout().flush();
+}
+
+async fn run_watch(
+    config: &Path,
+    executable: &Path,
+    lines: usize,
+    no_wait: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let lifecycle = V3ManagedLifecycle::new(config.to_path_buf())?;
+    let log_path = lifecycle.daemon_log_path()?;
+    let initial_status = lifecycle.status(executable).await?;
+    let mut last_state = initial_status.state.clone();
+    let mut last_instance_id = initial_status.instance_id.clone();
+
+    println!(
+        "[RouteCodexV3] Watching daemon state={} instance={} config={} log={}",
+        format!("{:?}", initial_status.state).to_ascii_lowercase(),
+        initial_status.instance_id,
+        config.display(),
+        log_path.display()
+    );
+    flush_stdout_best_effort();
+
+    if no_wait
+        && !matches!(
+            initial_status.state,
+            V3ManagedRunState::Running | V3ManagedRunState::Starting
+        )
+    {
+        return Ok(());
+    }
+
+    let mut offset = if log_path.exists() {
+        emit_tail_lines(&log_path, lines)?
+    } else {
+        0
+    };
+
+    let mut tick_count: u64 = 0;
+    let mut poll_interval = tokio::time::interval(Duration::from_millis(150));
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
+
+    loop {
+        tokio::select! {
+            _ = &mut ctrl_c => {
+                break;
+            }
+            _ = poll_interval.tick() => {
+                if let Ok(meta) = std::fs::metadata(&log_path) {
+                    let len = meta.len();
+                    if len < offset {
+                        offset = 0;
+                    }
+                    if len > offset {
+                        if let Ok(mut file) = std::fs::File::open(&log_path) {
+                            if file.seek(SeekFrom::Start(offset)).is_ok() {
+                                let mut buf = Vec::new();
+                                if file.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+                                    let _ = io::stdout().write_all(&buf);
+                                    flush_stdout_best_effort();
+                                    offset += buf.len() as u64;
+                                }
+                            }
+                        }
+                    }
+                }
+                tick_count += 1;
+                if tick_count % 7 == 0 {
+                    if let Ok(status) = lifecycle.status(executable).await {
+                        if status.state != last_state || status.instance_id != last_instance_id {
+                            println!(
+                                "[RouteCodexV3] Daemon state={} instance={}",
+                                format!("{:?}", status.state).to_ascii_lowercase(),
+                                status.instance_id
+                            );
+                            flush_stdout_best_effort();
+                            last_state = status.state.clone();
+                            last_instance_id = status.instance_id.clone();
+                            if no_wait
+                                && matches!(
+                                    last_state,
+                                    V3ManagedRunState::Stopped | V3ManagedRunState::Failed
+                                )
+                            {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn emit_tail_lines(path: &Path, max_lines: usize) -> Result<u64, std::io::Error> {
+    let bytes = std::fs::read(path)?;
+    let len = bytes.len() as u64;
+    if max_lines == 0 || bytes.is_empty() {
+        return Ok(len);
+    }
+    let mut newline_count = 0usize;
+    let mut start = 0usize;
+    for (idx, &b) in bytes.iter().enumerate().rev() {
+        if b == b'\n' && idx + 1 < bytes.len() {
+            newline_count += 1;
+            if newline_count >= max_lines {
+                start = idx + 1;
+                break;
+            }
+        }
+    }
+    let _ = io::stdout().write_all(&bytes[start..]);
+    flush_stdout_best_effort();
+    Ok(len)
 }

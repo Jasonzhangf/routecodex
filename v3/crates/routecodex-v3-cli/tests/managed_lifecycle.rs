@@ -1465,7 +1465,7 @@ fn spawn_top_level_start_with_stdout(
     stdout: Stdio,
 ) -> Child {
     managed_test_command(binary, state_root)
-        .args(["start", "--config"])
+        .args(["start", "--foreground", "--config"])
         .arg(config)
         .env("ROUTECODEX_V3_STATE_DIR", state_root)
         .env(
@@ -1488,7 +1488,7 @@ fn spawn_top_level_start_with_args_and_home(
     home: &Path,
 ) -> Child {
     let mut command = managed_test_command(binary, state_root);
-    command.args(["start", "--config"]).arg(config);
+    command.args(["start", "--foreground", "--config"]).arg(config);
     command.args(extra_args);
     command
         .env("HOME", home)
@@ -4114,8 +4114,7 @@ fn issue36df127_stop_unresponsive_aggregate_with_attached_admin() {
         command
     };
     let mut child = command()
-        .arg("start")
-        .args(["--config"])
+        .args(["start", "--foreground", "--config"])
         .arg(&config)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -4721,4 +4720,134 @@ fn status_public_entry_keeps_reporting_running_after_config_content_changes() {
         stopped_record["state"], "stopped",
         "a genuinely stopped runtime must still report stopped: {stopped_record}"
     );
+}
+
+#[test]
+fn top_level_daemon_start_watch_restart_stop() {
+    let _guard = lifecycle_test_guard();
+    let root = TempDir::new().unwrap();
+    let state_root = root.path().join("state");
+    let ports = [free_port(), free_port()];
+    let raw_config = write_config_with_debug(&root, ports, true, false);
+    let binary = env!("CARGO_BIN_EXE_rccv3");
+
+    let temp_dir = root.path().join("tmp");
+    fs::create_dir_all(&temp_dir).unwrap();
+    // 1. `rcc start` from an unrelated CWD (`/`) starts daemon in background and returns.
+    let start = managed_test_command(binary, &state_root)
+        .current_dir("/")
+        .env("TMPDIR", &temp_dir)
+        .env("TMP", &temp_dir)
+        .env("TEMP", &temp_dir)
+        .env("V3_MANAGED_TEST_KEY", SECRET)
+        .args(["start", "--config"])
+        .arg(&raw_config)
+        .output()
+        .unwrap();
+    assert!(
+        start.status.success(),
+        "daemon start failed: {}{}",
+        String::from_utf8_lossy(&start.stdout),
+        String::from_utf8_lossy(&start.stderr)
+    );
+    assert_eq!(last_json(&start)["state"], "running");
+    for port in ports {
+        wait_port(port, true);
+    }
+
+    send_responses_dry_run_request(ports[0], "daemon-watch-alpha", root.path());
+
+    // 2. `rcc watch` connects to the daemon log and prints the request output.
+    let mut watch_child = managed_test_command(binary, &state_root)
+        .current_dir("/")
+        .env("TMPDIR", &temp_dir)
+        .env("TMP", &temp_dir)
+        .env("TEMP", &temp_dir)
+        .args(["watch", "--no-wait", "-n", "100", "--config"])
+        .arg(&raw_config)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+
+    // 3. `rcc restart` stops & starts the daemon while running.
+    let restart = managed_test_command(binary, &state_root)
+        .current_dir("/")
+        .env("TMPDIR", &temp_dir)
+        .env("TMP", &temp_dir)
+        .env("TEMP", &temp_dir)
+        .env("V3_MANAGED_TEST_KEY", SECRET)
+        .args(["restart", "--config"])
+        .arg(&raw_config)
+        .output()
+        .unwrap();
+    assert!(
+        restart.status.success(),
+        "daemon restart failed: {}{}",
+        String::from_utf8_lossy(&restart.stdout),
+        String::from_utf8_lossy(&restart.stderr)
+    );
+    assert_eq!(last_json(&restart)["state"], "running");
+
+    // 4. `rcc stop` stops the daemon; `--no-wait` watch exits cleanly.
+    let stop = managed_test_command(binary, &state_root)
+        .current_dir("/")
+        .env("TMPDIR", &temp_dir)
+        .env("TMP", &temp_dir)
+        .env("TEMP", &temp_dir)
+        .args(["stop", "--config"])
+        .arg(&raw_config)
+        .output()
+        .unwrap();
+    assert!(
+        stop.status.success(),
+        "daemon stop failed: {}{}",
+        String::from_utf8_lossy(&stop.stdout),
+        String::from_utf8_lossy(&stop.stderr)
+    );
+    assert_eq!(last_json(&stop)["state"], "stopped");
+
+    assert!(
+        wait_for_child_exit(&mut watch_child, Duration::from_secs(5)),
+        "watch --no-wait must exit after daemon stops"
+    );
+    let watch_out = watch_child.wait_with_output().unwrap();
+    let watch_stdout = strip_ansi(&String::from_utf8_lossy(&watch_out.stdout));
+    assert!(
+        watch_stdout.contains("[RouteCodexV3] Watching daemon state=running")
+            && watch_stdout.contains("[/v1/responses]")
+            && watch_stdout.contains("[RouteCodexV3] Daemon state=stopped"),
+        "watch output missing expected daemon/request lines:\n{watch_stdout}"
+    );
+
+    // 5. `rcc restart` when stopped also brings the daemon back up.
+    let restart_from_stopped = managed_test_command(binary, &state_root)
+        .current_dir("/")
+        .env("TMPDIR", &temp_dir)
+        .env("TMP", &temp_dir)
+        .env("TEMP", &temp_dir)
+        .env("V3_MANAGED_TEST_KEY", SECRET)
+        .args(["restart", "--config"])
+        .arg(&raw_config)
+        .output()
+        .unwrap();
+    assert!(
+        restart_from_stopped.status.success(),
+        "restart from stopped failed: {}{}",
+        String::from_utf8_lossy(&restart_from_stopped.stdout),
+        String::from_utf8_lossy(&restart_from_stopped.stderr)
+    );
+    assert_eq!(last_json(&restart_from_stopped)["state"], "running");
+
+    let final_stop = managed_test_command(binary, &state_root)
+        .current_dir("/")
+        .env("TMPDIR", &temp_dir)
+        .env("TMP", &temp_dir)
+        .env("TEMP", &temp_dir)
+        .args(["stop", "--config"])
+        .arg(&raw_config)
+        .output()
+        .unwrap();
+    assert!(final_stop.status.success());
 }

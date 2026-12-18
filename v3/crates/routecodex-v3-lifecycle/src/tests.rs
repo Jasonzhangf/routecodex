@@ -1200,6 +1200,7 @@ fn operation_lock_is_exclusive_and_auth_handle_is_required() {
         Err(V3LifecycleError::OperationLocked(_))
     ));
     drop(first);
+    fs::write(instance_dir.join("lifecycle.lock"), b"operation=start pid=999999\n").unwrap();
     acquire_operation_lock(&instance_dir, "third").unwrap();
 }
 

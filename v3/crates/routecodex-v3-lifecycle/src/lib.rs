@@ -382,6 +382,15 @@ impl V3ManagedLifecycle {
         self
     }
 
+    pub fn daemon_log_path(&self) -> Result<PathBuf, V3LifecycleError> {
+        let canonical_config = fs::canonicalize(&self.config_path)
+            .unwrap_or_else(|_| self.config_path.clone());
+        let mut hasher = Sha256::new();
+        hasher.update(canonical_config.as_os_str().as_encoded_bytes());
+        let hash = format!("{:x}", hasher.finalize());
+        Ok(self.state_root.join(format!("daemon-{}.log", &hash[..16])))
+    }
+
     pub fn declaration(
         &self,
         executable_path: impl AsRef<Path>,
@@ -557,10 +566,26 @@ impl V3ManagedLifecycle {
         if self.force_sse_dump {
             command.arg("--sse-dump");
         }
-        let log_path = instance_dir.join("server.log");
+        ensure_private_dir(&self.state_root)?;
+        let log_path = self.daemon_log_path()?;
         let stdout = private_log_file(&log_path)?;
         let stderr = stdout.try_clone()?;
+        let target_cwd = daemon_working_dir(
+            Path::new(&declaration.config_path),
+            &self.state_root,
+        );
+        if let Ok(caller_cwd) = std::env::current_dir() {
+            for var in ["TMPDIR", "TMP", "TEMP"] {
+                if let Some(val) = std::env::var_os(var) {
+                    let path = PathBuf::from(&val);
+                    if path.is_relative() {
+                        command.env(var, caller_cwd.join(path));
+                    }
+                }
+            }
+        }
         command
+            .current_dir(target_cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr))
@@ -593,8 +618,21 @@ impl V3ManagedLifecycle {
                 }
             }
             if let Some(exit) = exit {
+                let tail = std::fs::read_to_string(&log_path)
+                    .ok()
+                    .map(|text| {
+                        let trimmed = text.trim();
+                        if trimmed.len() > 512 {
+                            format!("; log tail: {}", &trimmed[trimmed.len() - 512..])
+                        } else if !trimmed.is_empty() {
+                            format!("; log: {trimmed}")
+                        } else {
+                            String::new()
+                        }
+                    })
+                    .unwrap_or_default();
                 return Err(V3LifecycleError::Validation(format!(
-                    "managed child {} exited before readiness: {exit}",
+                    "managed child {} exited before readiness: {exit}{tail}",
                     child.id()
                 )));
             }
