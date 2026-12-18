@@ -190,17 +190,23 @@ impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
             now_ms,
             transport.is_offline(),
         )? {
+            request_execution_control.release_reserved_in_flight();
             return Ok(V3SharedDispatchOutcome::SkipCandidate);
         }
         runtime_timing.start_external_nonfatal(request_id, timing_stage);
         let attempt_deadline = tokio::time::Instant::now() + attempt_timeout;
         use crate::provider_failure_runtime_policy::account_rotation;
-        let (transport_request, rotation_started) = account_rotation::bind_dispatch(
+        let (mut transport_request, rotation_started) = account_rotation::bind_dispatch(
             transport_request,
             selected,
             active_keys,
             request_execution_control,
         );
+        if let Some(guard) =
+            request_execution_control.take_reserved_in_flight(&transport_request.provider_key())
+        {
+            transport_request.attach_in_flight_guard(guard);
+        }
         let mut transport_result = tokio::time::timeout_at(
             attempt_deadline,
             crate::attempt_recovery::send_with_recovery(

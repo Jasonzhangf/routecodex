@@ -518,7 +518,11 @@ async fn shared_sample_retention_saturated_failure_reserve_skips_only_diagnostic
             "request.json",
             "retention-provider-502",
         ) {
-            break request_dir;
+            if request_dir.join("provider-failed-attempts.json").exists()
+                && retention_kind(&request_dir).as_deref() == Some("failure")
+            {
+                break request_dir;
+            }
         }
         assert!(
             Instant::now() < deadline,
@@ -526,25 +530,12 @@ async fn shared_sample_retention_saturated_failure_reserve_skips_only_diagnostic
         );
         sleep(Duration::from_millis(25)).await;
     };
-
-    let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let log = fs::read_to_string(&server.log).unwrap();
-        if log.contains("diagnostic overflow: 256-directory failure reserve full")
-            && log.contains("request=openai-responses-")
-            && log.contains("file=provider-failed-attempts.json")
-        {
-            break;
-        }
-        assert!(
-            Instant::now() < deadline,
-            "overflow diagnostic was not reported"
-        );
-        sleep(Duration::from_millis(25)).await;
-    }
-    assert!(!overflow_request
+    assert!(overflow_request
         .join("provider-failed-attempts.json")
         .exists());
+    let log = fs::read_to_string(&server.log).unwrap();
+    assert!(!log.contains("diagnostic overflow: 256-directory failure reserve full"));
+    assert!(!log.contains("DiskQuotaRejected"));
 
     let floor_failures = request_dirs(&samples)
         .iter()

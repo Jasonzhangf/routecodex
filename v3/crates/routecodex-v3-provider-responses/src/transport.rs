@@ -141,6 +141,7 @@ pub struct V3Transport13ResponsesRequest {
     handoff_scope: Option<crate::transport_handoff::V3ProviderTransportHandoffScope>,
     transport_attempt_control: Option<V3ProviderTransportAttemptControl>,
     send_guard: Option<V3ProviderTransportSendGuard>,
+    in_flight_guard: Option<crate::in_flight_tracker::V3InFlightGuard>,
     auth_carrier: V3ProviderHttpAuthCarrier,
     client_identity_headers_forwarded: bool,
     resolved_auth: Option<V3ResolvedProviderAuth>,
@@ -156,6 +157,11 @@ impl std::fmt::Debug for V3Transport13ResponsesRequest {
 }
 
 impl V3Transport13ResponsesRequest {
+    /// Attach a pre-acquired in-flight slot guard from serialized target selection.
+    pub fn attach_in_flight_guard(&mut self, guard: crate::in_flight_tracker::V3InFlightGuard) {
+        self.in_flight_guard = Some(guard);
+    }
+
     /// Resolve dispatch credentials without exposing their bearer to Runtime.
     pub async fn resolve_auth(
         &self,
@@ -582,6 +588,7 @@ pub(crate) fn v3_transport_13_request(
         handoff_scope: None,
         transport_attempt_control: None,
         send_guard: None,
+        in_flight_guard: None,
         auth_carrier: V3ProviderHttpAuthCarrier::ExistingBearer,
         client_identity_headers_forwarded: false,
         resolved_auth: None,
@@ -1103,8 +1110,10 @@ impl ResponsesTransport for ProviderResponsesTransport {
             attempt_key.as_ref(),
         )
         .await?;
-        let in_flight = crate::in_flight_tracker::V3InFlightTracker::process_shared()
-            .enter(&request.provider_key());
+        let in_flight = request.in_flight_guard.take().unwrap_or_else(|| {
+            crate::in_flight_tracker::V3InFlightTracker::process_shared()
+                .enter(&request.provider_key())
+        });
         let auth_carrier = request.auth_carrier;
         let client = if request.client_identity_headers_forwarded {
             &self.same_origin_client

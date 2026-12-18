@@ -151,6 +151,14 @@ pub struct V3RequestExecutionControl {
     pub(crate) image_history: Option<crate::image_history::V3ImageHistoryView>,
     dispatched_failed_providers: Arc<Mutex<std::collections::BTreeSet<String>>>,
     undispatched_skipped_identities: Arc<Mutex<std::collections::BTreeSet<V3ActiveKeyIdentity>>>,
+    reserved_in_flight: Arc<
+        Mutex<
+            Option<(
+                String,
+                routecodex_v3_provider_responses::in_flight_tracker::V3InFlightGuard,
+            )>,
+        >,
+    >,
 }
 
 enum V3RequestFailure {
@@ -343,6 +351,7 @@ impl V3RequestExecutionControl {
             wire_dispatch_ordinal: Arc::default(),
             dispatched_failed_providers: Arc::default(),
             undispatched_skipped_identities: Arc::default(),
+            reserved_in_flight: Arc::default(),
         })
     }
 
@@ -363,7 +372,42 @@ impl V3RequestExecutionControl {
             wire_dispatch_ordinal: Arc::default(),
             dispatched_failed_providers: Arc::default(),
             undispatched_skipped_identities: Arc::default(),
+            reserved_in_flight: Arc::default(),
         }
+    }
+
+    pub(crate) fn reserve_in_flight(&self, provider_key: &str) {
+        let guard = routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
+            .enter(provider_key);
+        let mut slot = self
+            .reserved_in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *slot = Some((provider_key.to_string(), guard));
+    }
+
+    pub(crate) fn take_reserved_in_flight(
+        &self,
+        expected_provider_key: &str,
+    ) -> Option<routecodex_v3_provider_responses::in_flight_tracker::V3InFlightGuard> {
+        let mut slot = self
+            .reserved_in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (key, guard) = slot.take()?;
+        if key == expected_provider_key {
+            Some(guard)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn release_reserved_in_flight(&self) {
+        let mut slot = self
+            .reserved_in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        slot.take();
     }
 
     pub(crate) fn retain_compaction_generation(&self, observed: Option<u64>) -> Option<u64> {

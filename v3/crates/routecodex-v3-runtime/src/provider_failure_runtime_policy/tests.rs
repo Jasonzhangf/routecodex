@@ -3062,3 +3062,114 @@ fn transport_error_stays_health_neutral_unless_matched_cooldown_policy_applies()
         "explicit matched cooldown policy must authorize health failure recording"
     );
 }
+
+#[test]
+fn serialized_selection_reserves_in_flight_slot_before_next_hit() {
+    let manifest = compile_v3_config_05_manifest(
+        parse_v3_config_02_authoring(
+            r#"
+version = 3
+[servers.serial_srv]
+bind = "127.0.0.1"
+port = 19191
+routing_group = "serial_srv"
+endpoints = ["responses"]
+[servers.serial_srv.execution]
+allowed_modes = ["direct", "relay"]
+allowed_invocation_sources = ["client", "refill", "dry_run"]
+allowed_transports = ["json", "sse"]
+[servers.serial_srv.execution.attempt_store]
+residence_timeout_ms = 5000
+
+[route_groups.serial_srv.pools.default]
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "serial_p1", model = "m1", priority = 10 },
+  { kind = "provider_model", provider = "serial_p2", model = "m2", priority = 10 },
+]
+
+[providers.serial_p1]
+type = "responses"
+base_url = "https://serial-p1.example.invalid/v1"
+default_model = "m1"
+concurrency = { max_in_flight = 1, acquire_timeout_ms = 50, stale_lease_ms = 120000 }
+auth = { type = "api_key", entries = [{ alias = "k1", api_key = "sk-serial-1" }] }
+[providers.serial_p1.models.m1]
+wire_name = "m1"
+
+[providers.serial_p2]
+type = "responses"
+base_url = "https://serial-p2.example.invalid/v1"
+default_model = "m2"
+concurrency = { max_in_flight = 1, acquire_timeout_ms = 50, stale_lease_ms = 120000 }
+auth = { type = "api_key", entries = [{ alias = "k1", api_key = "sk-serial-2" }] }
+[providers.serial_p2.models.m2]
+wire_name = "m2"
+"#,
+        )
+        .expect("parse serial manifest"),
+    )
+    .expect("compile serial manifest");
+
+    let target = V3TargetInterpreter::default();
+    let hit = resolve_v3_relay_opaque_target_once(
+        &manifest,
+        "serial_srv",
+        "responses",
+        "/v1/responses",
+        &json!({"model": "m1", "input": "hello"}),
+        0,
+    )
+    .expect("resolve opaque target");
+    let mut expanded = target
+        .expand_candidates(&manifest, target.classify_kind(hit), 0)
+        .expect("expand candidates");
+    expanded
+        .candidates
+        .sort_by(|a, b| a.provider_id.cmp(&b.provider_id));
+    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
+    let scope1 =
+        test_provider_failure_scope("serial_srv", "serial_srv", "req-serial-1").expect("scope1");
+    let scope2 =
+        test_provider_failure_scope("serial_srv", "serial_srv", "req-serial-2").expect("scope2");
+    let control1 =
+        crate::execution_control::V3RequestExecutionControl::from_manifest(&manifest, "serial_srv")
+            .expect("control1");
+    let control2 =
+        crate::execution_control::V3RequestExecutionControl::from_manifest(&manifest, "serial_srv")
+            .expect("control2");
+
+    let first = select_v3_target_with_session_then_global(
+        &target,
+        expanded.clone(),
+        &scope1,
+        &health.session_bound_availability(&scope1),
+        &health,
+        Some(&control1),
+        2_000,
+        0,
+        None,
+    )
+    .expect("first selection succeeds");
+
+    let second = select_v3_target_with_session_then_global(
+        &target,
+        expanded,
+        &scope2,
+        &health.session_bound_availability(&scope2),
+        &health,
+        Some(&control2),
+        2_001,
+        0,
+        None,
+    )
+    .expect("second selection succeeds on distinct candidate");
+
+    assert_ne!(
+        first.candidate.provider_id, second.candidate.provider_id,
+        "serialized selection + in-flight reservation must prevent two concurrent hits from landing on the same max_in_flight=1 candidate"
+    );
+
+    control1.release_reserved_in_flight();
+    control2.release_reserved_in_flight();
+}
