@@ -365,6 +365,9 @@ impl PlanExecutionOperator {
             let Err(reason) = observation else {
                 break choice;
             };
+            if let Some(control) = self.request_execution_control.as_ref() {
+                control.release_reserved_in_flight();
+            }
             if failed_retry
                 || reason
                     == crate::provider_failure_runtime_policy::V3SelectionInvalidation::Unavailable

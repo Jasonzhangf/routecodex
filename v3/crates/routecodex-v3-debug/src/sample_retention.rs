@@ -165,19 +165,37 @@ pub(crate) fn admit_v3_codex_sample_failure(
     now: SystemTime,
 ) -> Result<V3CodexSampleRetentionAdmission, String> {
     let unremovable_expired = remove_expired_failures_at(samples_root, now);
-    let in_floor = sample_request_dirs(samples_root)
+    let mut in_floor = sample_request_dirs(samples_root)
         .into_iter()
-        .filter(|(path, _, kind)| {
-            protected.is_none_or(|item| path != item)
-                && matches!(
-                    kind,
-                    V3CodexSampleRetentionKind::Failure { first_persisted }
-                        if !failure_is_expired(*first_persisted, now)
-                )
+        .filter_map(|(path, _, kind)| {
+            if protected.is_some_and(|item| path == item) {
+                return None;
+            }
+            match kind {
+                V3CodexSampleRetentionKind::Failure { first_persisted }
+                    if !failure_is_expired(first_persisted, now) =>
+                {
+                    Some((path, first_persisted))
+                }
+                _ => None,
+            }
         })
-        .count();
+        .collect::<Vec<_>>();
+    let mut remaining_in_floor = in_floor.len();
+    if remaining_in_floor + unremovable_expired >= V3_CODEX_SAMPLE_FAILURE_RETENTION {
+        sort_failure_candidates(&mut in_floor);
+        for (path, _) in in_floor {
+            if remaining_in_floor + unremovable_expired < V3_CODEX_SAMPLE_FAILURE_RETENTION {
+                break;
+            }
+            match fs::remove_dir_all(&path) {
+                Ok(()) => remaining_in_floor -= 1,
+                Err(error) => record_v3_codex_sample_retention_skip(&path, &error),
+            }
+        }
+    }
     Ok(
-        if in_floor + unremovable_expired >= V3_CODEX_SAMPLE_FAILURE_RETENTION {
+        if remaining_in_floor + unremovable_expired >= V3_CODEX_SAMPLE_FAILURE_RETENTION {
             V3CodexSampleRetentionAdmission::FailureReserveFull
         } else {
             V3CodexSampleRetentionAdmission::Allowed

@@ -1067,12 +1067,8 @@ fn failure_reserve_saturation_skips_only_diagnostics_and_reports_overflow() {
                 first_persisted + Duration::from_secs(1),
             )
             .unwrap();
-        assert!(!sample_dir(home_base).join("overflow-request").exists());
-        let failures = store.persist_failures();
-        assert_eq!(failures.len(), 1);
-        assert_eq!(failures[0].request_id, "overflow-request");
-        assert_eq!(failures[0].file_name, "error.json");
-        assert!(failures[0].reason.contains("failure reserve full"));
+        assert!(sample_dir(home_base).join("overflow-request").exists());
+        assert!(store.persist_failures().is_empty());
         let reserve_dirs = fs::read_dir(sample_dir(home_base))
             .unwrap()
             .filter_map(Result::ok)

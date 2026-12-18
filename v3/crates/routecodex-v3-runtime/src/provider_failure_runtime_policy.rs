@@ -975,14 +975,37 @@ pub(crate) fn select_v3_target_with_session_then_global_and_skips(
         session: session_availability,
         global: global_availability,
     };
-    target.select_available_with_health_and_request_scope(
+    static TARGET_SELECTION_GATE: std::sync::OnceLock<std::sync::Mutex<()>> =
+        std::sync::OnceLock::new();
+    let _selection_guard = TARGET_SELECTION_GATE
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    match target.select_available_with_health_and_request_scope(
         expanded,
         &reader,
         now_ms,
         deterministic_sample,
         active,
         &request_scope,
-    )
+    ) {
+        Ok(selected) => {
+            if let Some(control) = recovery_control {
+                let in_flight_key = format!(
+                    "{}:{}",
+                    selected.candidate.provider_id, selected.candidate.auth_alias
+                );
+                control.reserve_in_flight(&in_flight_key);
+            }
+            Ok(selected)
+        }
+        Err(exhaustion) => {
+            if let Some(control) = recovery_control {
+                control.release_reserved_in_flight();
+            }
+            Err(exhaustion)
+        }
+    }
 }
 
 struct V3SessionGlobalSchedulingReader<'health> {
