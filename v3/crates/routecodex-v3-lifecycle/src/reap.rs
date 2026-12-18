@@ -84,7 +84,7 @@ fn classify_inactive_runtime(
         || cache
             .retained_control
             .as_ref()
-            .is_some_and(|link| link.target != published)
+            .is_some_and(|link| !same_instance_declaration_except_executable_path(&link.target, &published))
         || !managed_generation_has_exited(&cache)?
         || !listener_set_is_available(&published.listeners)
     {
@@ -161,7 +161,17 @@ pub(crate) fn reap_inactive_runtime_files(
                 fs::remove_file(managed_control_socket_path(&expected.instance_id))?;
             }
             if control {
-                fs::remove_file(instance_dir.join("control.json"))?;
+                let control_path = instance_dir.join("control.json");
+                if let Ok(record) = read_json::<V3ManagedControlRecord>(&control_path) {
+                    let recorded_sock = PathBuf::from(&record.socket_path);
+                    if recorded_sock != managed_control_socket_path(&expected.instance_id)
+                        && control_socket_matches_instance(&recorded_sock, &expected.instance_id)
+                        && recorded_sock.exists()
+                    {
+                        let _ = fs::remove_file(&recorded_sock);
+                    }
+                }
+                fs::remove_file(control_path)?;
             }
             if plan {
                 fs::remove_file(instance_dir.join(RESTART_PLAN_FILE))?;
@@ -231,7 +241,8 @@ pub(crate) fn managed_control_matches_declaration(
     cache: &V3ManagedPidCache,
     control: &V3ManagedControlRecord,
 ) -> bool {
-    published == expected && managed_control_matches_generation(published, cache, control)
+    same_instance_declaration_except_executable_path(published, expected)
+        && managed_control_matches_generation(published, cache, control)
 }
 
 pub(super) fn managed_control_matches_generation(
@@ -244,7 +255,7 @@ pub(super) fn managed_control_matches_generation(
         && cache.instance_id == expected.instance_id
         && control.instance_id == expected.instance_id
         && cache.start_nonce == control.start_nonce
-        && Path::new(&control.socket_path) == managed_control_socket_path(&expected.instance_id)
+        && control_socket_matches_instance(Path::new(&control.socket_path), &expected.instance_id)
 }
 
 pub(crate) fn managed_generation_has_exited(
@@ -278,13 +289,33 @@ pub(crate) fn listener_address_is_available(bind: &str, port: u16) -> bool {
     std::net::TcpListener::bind((bind, port)).is_ok()
 }
 
+pub(crate) fn same_managed_config_path(left: &str, right: &str) -> bool {
+    if left == right {
+        return true;
+    }
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(l), Ok(r)) => l == r,
+        _ => false,
+    }
+}
+
+pub(crate) fn control_socket_matches_instance(socket_path: &Path, instance_id: &str) -> bool {
+    if socket_path == managed_control_socket_path(instance_id) {
+        return true;
+    }
+    socket_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == format!("routecodex-{instance_id}.sock"))
+}
+
 pub(crate) fn same_instance_declaration_except_executable_path(
     stored: &V3ManagedInstanceDeclaration,
     expected: &V3ManagedInstanceDeclaration,
 ) -> bool {
     stored.schema_version == expected.schema_version
         && stored.instance_id == expected.instance_id
-        && stored.config_path == expected.config_path
+        && same_managed_config_path(&stored.config_path, &expected.config_path)
         && stored.config_digest == expected.config_digest
         && stored.listeners == expected.listeners
 }

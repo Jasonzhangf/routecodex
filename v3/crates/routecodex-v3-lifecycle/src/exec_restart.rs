@@ -759,7 +759,7 @@ pub(crate) fn previous_owner_matches_restart_declaration(
     expected: &V3ManagedInstanceDeclaration,
 ) -> bool {
     published.instance_id != expected.instance_id
-        && ((published.config_path == expected.config_path
+        && ((reap::same_managed_config_path(&published.config_path, &expected.config_path)
             && listener_sets_overlap(&published.listeners, &expected.listeners))
             || listener_sets_exactly_match(&published.listeners, &expected.listeners))
 }
@@ -809,7 +809,9 @@ pub(crate) fn previous_owner_has_live_control_truth(
         }
     }
     let socket_path = PathBuf::from(&control.socket_path);
-    if socket_path != managed_control_socket_path(&published.instance_id) || !socket_path.exists() {
+    if !reap::control_socket_matches_instance(&socket_path, &published.instance_id)
+        || !socket_path.exists()
+    {
         return Ok(false);
     }
     let status_path = instance_dir.join("status.json");

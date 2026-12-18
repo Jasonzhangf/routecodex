@@ -3129,3 +3129,78 @@ fn term_after_aggregate_start_drains_managed_child() {
     assert!(!dir.join("pid.cache").exists());
     assert!(!managed_control_socket_path(&declaration.instance_id).exists());
 }
+
+#[test]
+fn reap_accepts_symlinked_config_path_executable_alias_and_foreign_tmpdir_socket() {
+    let root = TempDir::new().unwrap();
+    let real_dir = root.path().join("real");
+    let link_dir = root.path().join("link");
+    fs::create_dir_all(&real_dir).unwrap();
+    std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+    let real_config = real_dir.join("config.toml");
+    let link_config = link_dir.join("config.toml");
+    fs::write(&real_config, "version = 3\n").unwrap();
+
+    let instance_id = "v3-symlink-reap-test";
+    let instance_dir = root.path().join("instances").join(instance_id);
+    ensure_private_dir(&instance_dir).unwrap();
+
+    let published = V3ManagedInstanceDeclaration {
+        schema_version: SCHEMA_VERSION,
+        instance_id: instance_id.to_string(),
+        config_path: real_config.to_string_lossy().into_owned(),
+        config_digest: "digest-1".to_string(),
+        executable_path: "/tmp/rccv3".to_string(),
+        listeners: vec![],
+    };
+    let expected = V3ManagedInstanceDeclaration {
+        schema_version: SCHEMA_VERSION,
+        instance_id: instance_id.to_string(),
+        config_path: link_config.to_string_lossy().into_owned(),
+        config_digest: "digest-1".to_string(),
+        executable_path: "/tmp/rcc".to_string(),
+        listeners: vec![],
+    };
+    write_json_atomic(&instance_dir.join("instance.json"), &published).unwrap();
+    write_status(
+        &instance_dir,
+        instance_id,
+        V3ManagedRunState::Running,
+        None,
+    )
+    .unwrap();
+
+    let cache = V3ManagedPidCache {
+        schema_version: SCHEMA_VERSION,
+        instance_id: instance_id.to_string(),
+        pid: 999_999_999,
+        start_nonce: "nonce-1".to_string(),
+        started_at_epoch_ms: 1,
+        process_start_token: Some("macos:1:1".to_string()),
+        retained_control: Some(V3RetainedControlGeneration {
+            target: published.clone(),
+            instance_id: "v3-prev".to_string(),
+            start_nonce: "nonce-0".to_string(),
+            started_at_epoch_ms: 0,
+        }),
+    };
+    write_json_atomic(&instance_dir.join("pid.cache"), &cache).unwrap();
+
+    let foreign_sock = root
+        .path()
+        .join(format!("foreign-tmp/routecodex-{instance_id}.sock"));
+    let control = V3ManagedControlRecord {
+        schema_version: SCHEMA_VERSION,
+        instance_id: instance_id.to_string(),
+        socket_path: foreign_sock.to_string_lossy().into_owned(),
+        start_nonce: "nonce-1".to_string(),
+    };
+    write_json_atomic(&instance_dir.join("control.json"), &control).unwrap();
+
+    reap_inactive_runtime_files(&instance_dir, &expected)
+        .expect("symlinked config_path and foreign TMPDIR socket must reap cleanly");
+    assert!(!instance_dir.join("pid.cache").exists());
+    assert!(!instance_dir.join("control.json").exists());
+    let status: V3ManagedStatusRecord = read_json(&instance_dir.join("status.json")).unwrap();
+    assert_eq!(status.state, V3ManagedRunState::Stopped);
+}
