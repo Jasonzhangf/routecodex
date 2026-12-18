@@ -799,7 +799,7 @@ impl V3ManagedLifecycle {
         ensure_private_dir(&instance_dir)?;
         let _lock = acquire_operation_lock(&instance_dir, "stop")?;
         let mut owners = find_live_published_owners(&self.state_root, |published| {
-            published.config_path == declaration.config_path
+            reap::same_managed_config_path(&published.config_path, &declaration.config_path)
                 && same_managed_listener_set(&published.listeners, &declaration.listeners)
         })?;
         if owners.len() > 1 {
