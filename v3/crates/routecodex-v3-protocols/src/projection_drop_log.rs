@@ -224,10 +224,20 @@ impl V3ProjectionDropContext {
                     // Private opaque parts must never be copied into diagnostics.
                     Value::Null
                 } else {
-                    self.source_value_at(&record.json_path)
+                    self.source_value_for_record(&record.json_path, &record.canonical_value)
                 };
         }
         self.emit(records);
+    }
+
+    /// 按 `json_path` 从客户端原始 payload 取 `source_value`；对 `$.tools[i]` 按工具身份对齐，避免因 Chat Process 重排导致下标错位。
+    fn source_value_for_record(&self, json_path: &str, canonical_value: &Value) -> Value {
+        if let Some(matched) =
+            resolve_tool_source_value(&self.client_original, json_path, canonical_value)
+        {
+            return matched;
+        }
+        self.source_value_at(json_path)
     }
 
     /// 用请求身份补齐响应侧省略记录并落盘（保留响应原样 `source_value`）。
@@ -262,7 +272,9 @@ impl V3ProjectionDropContext {
         let now_ms = v3_projection_drop_now_epoch_ms();
         for record in records.iter_mut() {
             record.ts = now_ms;
-            eprintln!("[v3-projection-drop] {}", record.to_json_line());
+            if should_print_projection_drop_to_stderr(record, now_ms) {
+                eprintln!("[v3-projection-drop] {}", record.to_json_line());
+            }
         }
         if let Err(error) = append_v3_projection_drop_records(self.log_file.as_deref(), records) {
             eprintln!(
@@ -271,6 +283,100 @@ impl V3ProjectionDropContext {
             );
         }
     }
+}
+
+const V3_PROJECTION_DROP_STDERR_COOLDOWN_MS: u64 = 300_000;
+
+fn tool_identity_parts(tool: &Value) -> (Option<&str>, Option<&str>) {
+    let tool_type = tool.get("type").and_then(Value::as_str);
+    let tool_name = tool.get("name").and_then(Value::as_str).or_else(|| {
+        tool.get("function")
+            .and_then(|f| f.get("name"))
+            .and_then(Value::as_str)
+    });
+    (tool_type, tool_name)
+}
+
+fn resolve_tool_source_value(
+    client_original: &Value,
+    json_path: &str,
+    canonical_value: &Value,
+) -> Option<Value> {
+    let inner = json_path.strip_prefix("$.tools[")?.strip_suffix(']')?;
+    if inner.is_empty() || !inner.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let tools = client_original.get("tools")?.as_array()?;
+    let (canonical_type, canonical_name) = tool_identity_parts(canonical_value);
+    if let Some(name) = canonical_name {
+        return Some(
+            tools
+                .iter()
+                .find(|t| tool_identity_parts(t).1 == Some(name))
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
+    }
+    if let Some(kind) = canonical_type.filter(|t| *t != "function") {
+        return Some(
+            tools
+                .iter()
+                .find(|t| tool_identity_parts(t).0 == Some(kind))
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
+    }
+    None
+}
+
+fn normalize_projection_drop_json_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    let bytes = path.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'[' {
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > i + 1 && j < bytes.len() && bytes[j] == b']' {
+                out.push_str("[*]");
+                i = j + 1;
+                continue;
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    out
+}
+
+fn should_print_projection_drop_to_stderr(record: &V3ProjectionDropRecord, now_ms: u64) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static STDERR_DEDUP: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new();
+    let key = format!(
+        "{}|{}|{}|{}|{}",
+        record.target_protocol,
+        record.stage,
+        record.reason,
+        record.drop_site,
+        normalize_projection_drop_json_path(&record.json_path)
+    );
+    let mut map = STDERR_DEDUP
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(&last_ms) = map.get(&key) {
+        if now_ms.saturating_sub(last_ms) < V3_PROJECTION_DROP_STDERR_COOLDOWN_MS {
+            return false;
+        }
+    }
+    if map.len() >= 1024 {
+        map.retain(|_, ts| now_ms.saturating_sub(*ts) < V3_PROJECTION_DROP_STDERR_COOLDOWN_MS);
+    }
+    map.insert(key, now_ms);
+    true
 }
 
 /// 启动 wiring：确保丢弃日志父目录存在并创建 append-only 文件。
@@ -550,5 +656,58 @@ mod tests {
         assert!(body.contains("\"request_id\":\"req-unit\""), "{body}");
         assert!(body.contains("\"json_path\":\"$.tools\""), "{body}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn restamp_and_emit_aligns_reordered_tool_source_value_instead_of_index_mismatch() {
+        let context = V3ProjectionDropContext::new(
+            "req-tools",
+            "4444",
+            None,
+            Arc::new(json!({
+                "tools": [
+                    {"type": "function", "name": "exec_command"},
+                    {"type": "function", "name": "write_stdin"},
+                    {"type": "web_search", "external_web_access": false}
+                ]
+            })),
+        );
+        let mut records = vec![V3ProjectionDropRecord::new(
+            "openai_chat",
+            "$.tools[1]",
+            "unmapped_target_protocol_field_unrepresentable",
+            json!({"type": "web_search", "external_web_access": false}),
+            "project_openai_chat_provider_tools_with_drops",
+        )];
+        context.restamp_and_emit(&mut records);
+        assert_eq!(
+            records[0].source_value,
+            json!({"type": "web_search", "external_web_access": false})
+        );
+    }
+
+    #[test]
+    fn stderr_dedup_suppresses_repeated_normalized_projection_drops_within_cooldown() {
+        let first = V3ProjectionDropRecord::new(
+            "openai_chat",
+            "$.messages[11].routecodex_chat_extension.responses_native_search_item",
+            "unmapped_target_protocol_field_unrepresentable",
+            json!({"type": "web_search_call"}),
+            "apply_outbound_projection_transforms",
+        );
+        let second = V3ProjectionDropRecord::new(
+            "openai_chat",
+            "$.messages[23].routecodex_chat_extension.responses_native_search_item",
+            "unmapped_target_protocol_field_unrepresentable",
+            json!({"type": "web_search_call"}),
+            "apply_outbound_projection_transforms",
+        );
+        let t0 = 1_800_000_000_000;
+        assert!(should_print_projection_drop_to_stderr(&first, t0));
+        assert!(!should_print_projection_drop_to_stderr(&second, t0 + 1_000));
+        assert!(should_print_projection_drop_to_stderr(
+            &second,
+            t0 + V3_PROJECTION_DROP_STDERR_COOLDOWN_MS + 1
+        ));
     }
 }

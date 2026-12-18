@@ -565,8 +565,14 @@ fn case(name: &str, stream: bool) {
     assert!(!expected.is_empty(), "missing persisted evidence");
     for record in expected {
         assert!(
-            printed.contains(&record),
-            "persisted record missing from production stderr: {record}"
+            printed.iter().any(|item| {
+                item["target_protocol"] == record["target_protocol"]
+                    && item["stage"] == record["stage"]
+                    && item["reason"] == record["reason"]
+                    && item["drop_site"] == record["drop_site"]
+                    && item["json_path"] == record["json_path"]
+            }),
+            "persisted record missing from deduplicated production stderr: {record}"
         );
     }
 }
