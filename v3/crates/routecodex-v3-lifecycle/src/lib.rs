@@ -1152,9 +1152,22 @@ impl V3ManagedLifecycle {
                 if let Some(transfer) = transfer.as_mut() {
                     transfer.reject();
                 }
-                if !restart_recovery_state_is_stale_owned_unreachable(&instance_dir, &declaration)?
+                let recovered_live_unreachable = recover_unreachable_live_control_owner(
+                    &control_instance_dir,
+                    &control_declaration,
+                    deadline,
+                )
+                .await?;
+                if !recovered_live_unreachable
+                    && !restart_recovery_state_is_stale_owned_unreachable(
+                        &instance_dir,
+                        &declaration,
+                    )?
                 {
                     return Err(error);
+                }
+                if control_instance_dir != instance_dir {
+                    reap_inactive_runtime_files(&control_instance_dir, &control_declaration)?;
                 }
                 validate_auth_handles(&manifest)?;
                 recover_exited_front_control_handoff(&instance_dir, &declaration).await?;
@@ -1604,6 +1617,50 @@ impl V3ManagedLifecycle {
             detail,
         })
     }
+}
+
+async fn recover_unreachable_live_control_owner(
+    control_instance_dir: &Path,
+    control_declaration: &V3ManagedInstanceDeclaration,
+    deadline: tokio::time::Instant,
+) -> Result<bool, V3LifecycleError> {
+    let pid_path = control_instance_dir.join("pid.cache");
+    if !pid_path.exists() {
+        return Ok(false);
+    }
+    let Ok(cache) = read_json::<V3ManagedPidCache>(&pid_path) else {
+        return Ok(false);
+    };
+    if cache.schema_version != SCHEMA_VERSION
+        || cache.instance_id != control_declaration.instance_id
+        || cache.pid == 0
+        || cache.pid == std::process::id()
+        || !pid_is_alive(cache.pid)
+    {
+        return Ok(false);
+    }
+    if let Some(expected_token) = cache.process_start_token.as_deref() {
+        if process_start_token(cache.pid)?.as_deref() != Some(expected_token) {
+            return Ok(false);
+        }
+    }
+    let _ = signal_explicit_pid(cache.pid, V3LifecycleSignal::Terminate)?;
+    let term_deadline = (tokio::time::Instant::now() + Duration::from_secs(5)).min(deadline);
+    while pid_is_alive(cache.pid) && tokio::time::Instant::now() < term_deadline {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if pid_is_alive(cache.pid) {
+        let _ = signal_explicit_pid(cache.pid, V3LifecycleSignal::Kill)?;
+        let kill_deadline = (tokio::time::Instant::now() + Duration::from_secs(2)).min(deadline);
+        while pid_is_alive(cache.pid) && tokio::time::Instant::now() < kill_deadline {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    if let Ok(control) = read_json::<V3ManagedControlRecord>(&control_instance_dir.join("control.json")) {
+        let _ = fs::remove_file(&control.socket_path);
+    }
+    let _ = fs::remove_file(managed_control_socket_path(&control_declaration.instance_id));
+    Ok(!pid_is_alive(cache.pid))
 }
 
 fn same_managed_listener_set(
