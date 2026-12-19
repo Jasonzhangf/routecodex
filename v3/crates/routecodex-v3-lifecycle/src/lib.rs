@@ -1200,6 +1200,41 @@ impl V3ManagedLifecycle {
             if let Some(transfer) = transfer.as_mut() {
                 transfer.reject();
             }
+            if recover_unreachable_live_control_owner(
+                &control_instance_dir,
+                &control_declaration,
+                deadline,
+            )
+            .await?
+            {
+                if control_instance_dir != instance_dir {
+                    reap_inactive_runtime_files(&control_instance_dir, &control_declaration)?;
+                }
+                validate_auth_handles(&manifest)?;
+                recover_exited_front_control_handoff(&instance_dir, &declaration).await?;
+                reap_inactive_runtime_files(&instance_dir, &declaration)?;
+                prune_stale_stopped_instance_dirs(
+                    &self.state_root,
+                    &declaration.instance_id,
+                    &declaration.config_path,
+                );
+                trace(&mut observe, "launching recovered owner");
+                return tokio::time::timeout_at(
+                    deadline,
+                    self.launch_managed_child(
+                        executable_path.as_ref(),
+                        &declaration,
+                        deadline.saturating_duration_since(tokio::time::Instant::now()),
+                    ),
+                )
+                .await
+                .map_err(|_| {
+                    V3LifecycleError::Timeout(format!(
+                        "restart {} waiting for recovered owner",
+                        declaration.instance_id
+                    ))
+                })?;
+            }
             return Err(V3LifecycleError::IdentityMismatch(response.message));
         }
         observe(V3ManagedLifecycleObservation::RestartControlAccepted {
