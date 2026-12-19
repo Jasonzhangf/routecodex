@@ -62,10 +62,7 @@ pub fn build_v3_models_catalog(
         }
     }
     for model_ref in scoped_models.values() {
-        if is_v3_hidden_codex_future_model(&model_ref.visible_id)
-            || is_v3_hidden_codex_future_model(&model_ref.model_id)
-            || seen.contains(&model_ref.visible_id)
-        {
+        if seen.contains(&model_ref.visible_id) {
             continue;
         }
         if !is_routed_exposed(&model_ref.visible_id) {
@@ -125,18 +122,23 @@ pub fn build_v3_models_catalog(
         seen.insert(model_ref.visible_id.clone());
         data.push(Value::Object(item));
     }
-    // Direct-routing surface: every enabled provider model is addressable as
-    // `provider.model` regardless of route-group declarations, so expose those
-    // ids alongside the routed catalog. This surface is never narrowed by
-    // `expose_models`, whose names are client entry names rather than provider
-    // model ids.
+    // Direct-routing surface: expose `provider.model` only for enabled provider
+    // models referenced by the current server's routing_group, so unrouted
+    // providers/models are never leaked into this listener's catalog.
+    let routed_provider_models: BTreeSet<(&str, &str)> = scoped_models
+        .values()
+        .map(|model_ref| (model_ref.provider_id.as_str(), model_ref.model_id.as_str()))
+        .collect();
     for provider in manifest.providers.values() {
         if !provider.enabled {
             continue;
         }
         for model in provider.models.values() {
+            if !routed_provider_models.contains(&(provider.id.as_str(), model.id.as_str())) {
+                continue;
+            }
             let direct_id = format!("{}.{}", provider.id, model.id);
-            if seen.contains(&direct_id) || is_v3_hidden_codex_future_model(&model.id) {
+            if seen.contains(&direct_id) {
                 continue;
             }
             let capabilities = model.capabilities.iter().cloned().collect::<BTreeSet<_>>();
@@ -399,4 +401,89 @@ fn build_v3_codex_model_metadata(
     // tool calls、responses_lite header 均未实现）——绝不向 Codex 广告 use_responses_lite
     // 或 tool_mode=code_mode_only，避免客户端切换到未实现的嵌套 exec/wait 入口。
     item
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
+
+    #[test]
+    fn exposes_routed_models_including_gpt6_and_excludes_unrouted_providers() {
+        let manifest = compile_v3_config_05_manifest(
+            parse_v3_config_02_authoring(
+                r#"
+version = 3
+[servers.srv_a]
+bind = "127.0.0.1"
+port = 19192
+routing_group = "grp_a"
+endpoints = ["responses"]
+[servers.srv_a.execution]
+allowed_modes = ["direct", "relay"]
+allowed_invocation_sources = ["client", "dry_run"]
+allowed_transports = ["json", "sse"]
+[servers.srv_a.execution.attempt_store]
+residence_timeout_ms = 5000
+
+[route_groups.grp_a.pools.default]
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "routed_p", model = "gpt-6.1-sol", priority = 10 },
+]
+
+[providers.routed_p]
+enabled = true
+type = "responses"
+base_url = "https://routed.example.invalid/v1"
+default_model = "gpt-6.1-sol"
+auth = { type = "api_key", entries = [{ alias = "k1", api_key = "sk-1" }] }
+[providers.routed_p.models."gpt-6.1-sol"]
+wire_name = "gpt-6.1-sol"
+
+[providers.unrouted_p]
+enabled = true
+type = "responses"
+base_url = "https://unrouted.example.invalid/v1"
+default_model = "m-unrouted"
+auth = { type = "api_key", entries = [{ alias = "k1", api_key = "sk-2" }] }
+[providers.unrouted_p.models."m-unrouted"]
+wire_name = "m-unrouted"
+"#,
+            )
+            .expect("parse"),
+        )
+        .expect("compile");
+
+        let catalog = build_v3_models_catalog(
+            &manifest,
+            &manifest.servers["srv_a"].routing_group,
+            &[],
+        );
+        let ids: Vec<&str> = catalog["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        assert!(
+            ids.contains(&"gpt-6.1-sol"),
+            "routed gpt-6.1-sol missing: {ids:?}; route_groups={:?}; providers={:?}",
+            manifest.route_groups.keys().collect::<Vec<_>>(),
+            manifest
+                .providers
+                .iter()
+                .map(|(k, v)| (k, v.enabled, v.models.keys().collect::<Vec<_>>()))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            ids.contains(&"routed_p.gpt-6.1-sol"),
+            "routed direct id missing: {ids:?}"
+        );
+        assert!(
+            !ids.contains(&"unrouted_p.m-unrouted"),
+            "unrouted provider leaked into catalog: {ids:?}"
+        );
+        assert!(ids.contains(&"auto"));
+    }
 }

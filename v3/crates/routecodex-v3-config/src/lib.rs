@@ -582,10 +582,7 @@ fn insert_v3_catalog_model_ref(
     capabilities: BTreeSet<String>,
 ) {
     let visible_id = visible_id.trim().to_string();
-    if visible_id.is_empty()
-        || internal::is_v3_hidden_codex_future_model(&visible_id)
-        || internal::is_v3_hidden_codex_future_model(&model_id)
-    {
+    if visible_id.is_empty() {
         return;
     }
     out.entry(visible_id.clone())
@@ -931,7 +928,7 @@ targets = [{ kind = "forwarder", id = "fwd.secondary", priority = 1 }]
         assert!(!refs.contains_key("other"));
         assert!(!refs.contains_key("other-alias"));
         assert!(!refs.contains_key("offroute-alias"));
-        assert!(!refs.contains_key("gpt-5.6-sol"));
+        assert!(refs.contains_key("gpt-5.6-sol"));
     }
 
     #[test]
