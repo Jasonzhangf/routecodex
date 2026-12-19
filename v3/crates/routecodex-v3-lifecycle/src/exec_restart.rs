@@ -704,21 +704,29 @@ pub(crate) fn pid_cache_start_nonce_changed(
     Ok(previous.is_none_or(|previous| previous != current))
 }
 
+fn owner_recency_key(instance_dir: &Path) -> (u64, u64) {
+    let started_at = read_json::<V3ManagedPidCache>(&instance_dir.join("pid.cache"))
+        .map(|cache| cache.started_at_epoch_ms)
+        .unwrap_or(0);
+    let status_updated_at = read_json::<V3ManagedStatusRecord>(&instance_dir.join("status.json"))
+        .map(|status| status.updated_at_epoch_ms)
+        .unwrap_or(0);
+    (started_at, status_updated_at)
+}
+
 pub(crate) fn find_live_previous_owner_for_restart(
     state_root: &Path,
     expected: &V3ManagedInstanceDeclaration,
 ) -> Result<Option<(PathBuf, V3ManagedInstanceDeclaration)>, V3LifecycleError> {
-    let candidates = find_live_published_owners(state_root, |published| {
+    let mut candidates = find_live_published_owners(state_root, |published| {
         previous_owner_matches_restart_declaration(published, expected)
     })?;
-    match candidates.as_slice() {
-        [] => Ok(None),
-        [(instance_dir, declaration)] => Ok(Some((instance_dir.clone(), declaration.clone()))),
-        _ => Err(V3LifecycleError::IdentityMismatch(format!(
-            "multiple live previous managed owners match restart declaration {}",
-            expected.instance_id
-        ))),
-    }
+    candidates.sort_by(|(left_dir, left_decl), (right_dir, right_decl)| {
+        owner_recency_key(right_dir)
+            .cmp(&owner_recency_key(left_dir))
+            .then_with(|| right_decl.instance_id.cmp(&left_decl.instance_id))
+    });
+    Ok(candidates.into_iter().next())
 }
 
 pub(crate) fn find_live_published_owners(
