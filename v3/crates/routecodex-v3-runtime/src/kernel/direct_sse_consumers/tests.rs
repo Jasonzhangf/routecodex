@@ -447,3 +447,59 @@ fn transport_error_export_enters_the_canonical_error_chain() {
         Some(&serde_json::json!({"status":"completed"}))
     );
 }
+
+#[test]
+fn direct_consumer_reconciles_regenerated_function_call_item_ids_in_response_completed() {
+    let mut consumer = V3DirectSseContentConsumer {
+        provider_protocol: Some(V3HubProviderWireProtocol::Responses),
+        ..Default::default()
+    };
+
+    let mut added_1 = SseObjectFrame::from_json(
+        r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"item_stream_1","type":"function_call","status":"in_progress","call_id":"call_a","name":"get_a","arguments":""}}"#,
+    )
+    .unwrap();
+    let _ = consumer.consume(&mut added_1).unwrap();
+
+    let mut delta_1 = SseObjectFrame::from_json(
+        r#"{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"item_drift_delta","delta":"{\"x\":1}"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        consumer.consume(&mut delta_1).unwrap(),
+        SseObjectConsumerAction::RewriteData
+    );
+    assert_eq!(
+        delta_1.data_value().unwrap()["item_id"],
+        "item_stream_1"
+    );
+
+    let mut done_1 = SseObjectFrame::from_json(
+        r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"item_stream_1","type":"function_call","status":"completed","call_id":"call_a","name":"get_a","arguments":"{\"x\":1}"}}"#,
+    )
+    .unwrap();
+    let _ = consumer.consume(&mut done_1).unwrap();
+
+    let mut added_2 = SseObjectFrame::from_json(
+        r#"{"type":"response.output_item.added","output_index":1,"item":{"id":"item_stream_2","type":"function_call","status":"in_progress","call_id":"call_b","name":"get_b","arguments":""}}"#,
+    )
+    .unwrap();
+    let _ = consumer.consume(&mut added_2).unwrap();
+
+    let mut completed = SseObjectFrame::from_json(
+        r#"{"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"id":"item_regen_1","type":"function_call","status":"completed","call_id":"call_a","name":"get_a","arguments":"{\"x\":1}"},{"id":"item_regen_2","type":"function_call","status":"completed","call_id":"call_b","name":"get_b","arguments":"{\"y\":2}"}]}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        consumer.consume(&mut completed).unwrap(),
+        SseObjectConsumerAction::RewriteData
+    );
+    let output = completed.data_value().unwrap()["response"]["output"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(output[0]["id"], "item_stream_1");
+    assert_eq!(output[0]["call_id"], "call_a");
+    assert_eq!(output[1]["id"], "item_stream_2");
+    assert_eq!(output[1]["call_id"], "call_b");
+}
