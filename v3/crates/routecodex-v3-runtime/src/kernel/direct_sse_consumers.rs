@@ -59,6 +59,8 @@ pub(crate) struct V3DirectSseContentConsumer {
     pub(crate) request_id: Option<String>,
     pub(crate) namespace_tool_identities:
         provider_compat_core::namespace_identity::NamespaceToolAliases,
+    pub(crate) responses_item_ids_by_call_id: std::collections::HashMap<String, String>,
+    pub(crate) responses_item_ids_by_output_index: std::collections::HashMap<u64, String>,
 }
 
 /// Direct response business-hook catalog.
@@ -189,6 +191,100 @@ impl V3DirectSseContentConsumer {
         self.custom_tool_function_binding = binding;
         self
     }
+
+    /// Reconcile streaming Responses `item.id` / `item_id` values so terminal
+    /// `response.completed` / `response.incomplete` / `response.done` outputs
+    /// (and mid-stream argument deltas) keep the first-seen `item.id` for each
+    /// `call_id` when upstream providers regenerate random `item_*` IDs.
+    fn reconcile_responses_sse_item_ids(&mut self, event: &mut serde_json::Value) {
+        let Some(event_type) = event
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let output_index = event.get("output_index").and_then(serde_json::Value::as_u64);
+        match event_type.as_str() {
+            "response.output_item.added" | "response.output_item.done" => {
+                if let Some(item) = event.get_mut("item") {
+                    self.reconcile_responses_item_with_prior(item, output_index);
+                }
+            }
+            "response.function_call_arguments.delta"
+            | "response.function_call_arguments.done"
+            | "response.custom_tool_call_input.delta"
+            | "response.custom_tool_call_input.done" => {
+                if let Some(idx) = output_index {
+                    if let Some(prior_id) = self.responses_item_ids_by_output_index.get(&idx) {
+                        if let Some(item_id) = event.get_mut("item_id") {
+                            if item_id
+                                .as_str()
+                                .is_some_and(|current| !current.is_empty() && current != prior_id)
+                            {
+                                *item_id = serde_json::Value::String(prior_id.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            "response.completed" | "response.incomplete" | "response.done" => {
+                if let Some(output) = event
+                    .get_mut("response")
+                    .and_then(|response| response.get_mut("output"))
+                    .and_then(serde_json::Value::as_array_mut)
+                {
+                    for item in output {
+                        self.reconcile_responses_item_with_prior(item, None);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn reconcile_responses_item_with_prior(
+        &mut self,
+        item: &mut serde_json::Value,
+        output_index: Option<u64>,
+    ) {
+        let Some(call_id) = item
+            .get("call_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let Some(current_id) = item
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        if let Some(prior_id) = self.responses_item_ids_by_call_id.get(&call_id) {
+            if current_id != *prior_id {
+                if let Some(id_slot) = item.get_mut("id") {
+                    *id_slot = serde_json::Value::String(prior_id.clone());
+                }
+            }
+            if let Some(idx) = output_index {
+                self.responses_item_ids_by_output_index
+                    .entry(idx)
+                    .or_insert_with(|| prior_id.clone());
+            }
+        } else {
+            self.responses_item_ids_by_call_id
+                .insert(call_id, current_id.clone());
+            if let Some(idx) = output_index {
+                self.responses_item_ids_by_output_index
+                    .entry(idx)
+                    .or_insert(current_id);
+            }
+        }
+    }
 }
 
 pub(crate) fn build_v3_sse_transport_error_source(
@@ -313,6 +409,9 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
         }
         if self.deepseek_console_go {
             rewritten = provider_compat_core::apply_deepseek_console_go_response_compat(rewritten);
+        }
+        if provider_protocol == V3HubProviderWireProtocol::Responses {
+            self.reconcile_responses_sse_item_ids(&mut rewritten);
         }
         if rewritten == *original_value {
             return Ok(SseObjectConsumerAction::Pass);

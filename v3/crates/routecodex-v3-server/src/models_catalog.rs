@@ -141,56 +141,44 @@ pub fn build_v3_models_catalog(
             if seen.contains(&direct_id) {
                 continue;
             }
-            let capabilities = model.capabilities.iter().cloned().collect::<BTreeSet<_>>();
-            let mut item = build_v3_codex_model_metadata(
-                &direct_id,
-                &model.id,
-                model.max_context_tokens,
-                Some(&capabilities),
-                true,
-            );
-            item.insert(
-                "owned_by".to_string(),
-                json!(format!("provider:{}", provider.id)),
-            );
-            item.insert("provider_id".to_string(), json!(provider.id));
-            item.insert("canonical_model_id".to_string(), json!(model.id));
-            item.insert("wire_model".to_string(), json!(model.wire_name));
-            item.insert("direct_route".to_string(), json!(true));
-            item.insert(
-                "capabilities".to_string(),
-                json!(model
-                    .capabilities
-                    .iter()
-                    .filter(|capability| capability.as_str() != "web_search")
-                    .collect::<Vec<_>>()),
-            );
-            item.insert(
-                "supports_streaming".to_string(),
-                json!(model.supports_streaming),
-            );
-            item.insert(
-                "supports_thinking".to_string(),
-                json!(model.supports_thinking),
-            );
-            item.insert("max_tokens".to_string(), json!(model.max_tokens));
-            item.insert(
-                "max_context_tokens".to_string(),
-                json!(model.max_context_tokens),
-            );
+            let item = build_direct_provider_model_catalog_item(&direct_id, provider, model);
             seen.insert(direct_id);
             data.push(Value::Object(item));
         }
     }
     // 入口名（虚拟模型）：始终默认暴露 `auto`，以及 `expose_models` 中不对应任何
-    // provider model 的客户端入口标签（例如默认入口 `gpt-5.5`）。它们不 pin 任何
-    // provider，和 `auto` 走同一条正常 VR 路由，因此只发布目录条目并显式标记
-    // `direct_route: false`。
+    // provider model 的客户端入口标签（例如默认入口 `gpt-5.5`）。若 `expose_models`
+    // 使用 `provider/model` 形式引用已路由模型，则继承该模型的真实能力与上下文窗口；
+    // 否则 `auto` 聚合当前路由组的可达能力（其余虚拟入口回退到内置预设）。
     for entry_id in std::iter::once("auto").chain(expose_models.iter().map(String::as_str)) {
         if seen.contains(entry_id) || is_v3_hidden_codex_future_model(entry_id) {
             continue;
         }
-        let capabilities = default_builtin_v3_model_capabilities(entry_id);
+        if let Some((provider_id, model_id)) = entry_id.split_once('/') {
+            if let Some(provider) = manifest.providers.get(provider_id).filter(|p| p.enabled) {
+                if let Some(model) = provider.models.get(model_id) {
+                    if routed_provider_models.contains(&(provider.id.as_str(), model.id.as_str())) {
+                        let item = build_direct_provider_model_catalog_item(entry_id, provider, model);
+                        seen.insert(entry_id.to_string());
+                        data.push(Value::Object(item));
+                        continue;
+                    }
+                }
+            }
+        }
+        let capabilities = if entry_id == "auto" {
+            let aggregated = scoped_models
+                .values()
+                .flat_map(|model_ref| model_ref.capabilities.iter().cloned())
+                .collect::<BTreeSet<_>>();
+            if aggregated.is_empty() {
+                default_builtin_v3_model_capabilities(entry_id)
+            } else {
+                aggregated
+            }
+        } else {
+            default_builtin_v3_model_capabilities(entry_id)
+        };
         let mut item =
             build_v3_codex_model_metadata(entry_id, entry_id, None, Some(&capabilities), false);
         item.insert("owned_by".to_string(), json!("routecodex"));
@@ -209,6 +197,51 @@ pub fn build_v3_models_catalog(
 struct V3ModelCapabilityProjection {
     input_modalities: Vec<&'static str>,
     supports_image_detail_original: bool,
+}
+
+fn build_direct_provider_model_catalog_item(
+    visible_id: &str,
+    provider: &routecodex_v3_config::V3ProviderManifest,
+    model: &routecodex_v3_config::V3ProviderModelManifest,
+) -> Map<String, Value> {
+    let capabilities = model.capabilities.iter().cloned().collect::<BTreeSet<_>>();
+    let mut item = build_v3_codex_model_metadata(
+        visible_id,
+        &model.id,
+        model.max_context_tokens,
+        Some(&capabilities),
+        true,
+    );
+    item.insert(
+        "owned_by".to_string(),
+        json!(format!("provider:{}", provider.id)),
+    );
+    item.insert("provider_id".to_string(), json!(provider.id));
+    item.insert("canonical_model_id".to_string(), json!(model.id));
+    item.insert("wire_model".to_string(), json!(model.wire_name));
+    item.insert("direct_route".to_string(), json!(true));
+    item.insert(
+        "capabilities".to_string(),
+        json!(model
+            .capabilities
+            .iter()
+            .filter(|capability| capability.as_str() != "web_search")
+            .collect::<Vec<_>>()),
+    );
+    item.insert(
+        "supports_streaming".to_string(),
+        json!(model.supports_streaming),
+    );
+    item.insert(
+        "supports_thinking".to_string(),
+        json!(model.supports_thinking),
+    );
+    item.insert("max_tokens".to_string(), json!(model.max_tokens));
+    item.insert(
+        "max_context_tokens".to_string(),
+        json!(model.max_context_tokens),
+    );
+    item
 }
 
 /// 内置目录模型默认能力（内部配置真源：internal.toml [builtin_catalog_models.defaults]），
@@ -485,5 +518,67 @@ wire_name = "m-unrouted"
             "unrouted provider leaked into catalog: {ids:?}"
         );
         assert!(ids.contains(&"auto"));
+    }
+
+    #[test]
+    fn slash_exposed_and_auto_models_preserve_routed_image_modalities() {
+        let manifest = compile_v3_config_05_manifest(
+            parse_v3_config_02_authoring(
+                r#"
+version = 3
+
+[servers.srv_10000]
+bind = "127.0.0.1"
+port = 10000
+routing_group = "grp_10000"
+endpoints = ["responses", "openai_chat"]
+expose_models = ["omlx/DeepSeek-V4.1-Flash-1214-oQ4e-ngram-mtp"]
+[servers.srv_10000.execution]
+allowed_modes = ["direct", "relay"]
+allowed_invocation_sources = ["client", "dry_run"]
+allowed_transports = ["json", "sse"]
+[servers.srv_10000.execution.attempt_store]
+residence_timeout_ms = 5000
+
+[route_groups.grp_10000.pools.default]
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "omlx", model = "DeepSeek-V4.1-Flash-1214-oQ4e-ngram-mtp", priority = 10 },
+]
+
+[providers.omlx]
+enabled = true
+type = "openai_chat"
+base_url = "http://127.0.0.1:8100/v1"
+default_model = "DeepSeek-V4.1-Flash-1214-oQ4e-ngram-mtp"
+auth = { type = "api_key", entries = [{ alias = "k1", api_key = "sk-1" }] }
+[providers.omlx.models."DeepSeek-V4.1-Flash-1214-oQ4e-ngram-mtp"]
+wire_name = "DeepSeek-V4.1-Flash-1214-oQ4e-ngram-mtp"
+capabilities = ["text", "reasoning", "tools", "multimodal", "vision"]
+"#,
+            )
+            .expect("parse"),
+        )
+        .expect("compile");
+
+        let server = &manifest.servers["srv_10000"];
+        let catalog = build_v3_models_catalog(
+            &manifest,
+            &server.routing_group,
+            &server.expose_models,
+        );
+        let entries = catalog["data"].as_array().unwrap();
+        let slash_entry = entries
+            .iter()
+            .find(|m| m["id"] == "omlx/DeepSeek-V4.1-Flash-1214-oQ4e-ngram-mtp")
+            .expect("slash-qualified expose_models entry");
+        assert_eq!(slash_entry["input_modalities"], json!(["text", "image"]));
+        assert_eq!(slash_entry["supports_image_detail_original"], json!(true));
+        let auto_entry = entries
+            .iter()
+            .find(|m| m["id"] == "auto")
+            .expect("auto entry");
+        assert_eq!(auto_entry["input_modalities"], json!(["text", "image"]));
+        assert_eq!(auto_entry["supports_image_detail_original"], json!(true));
     }
 }
