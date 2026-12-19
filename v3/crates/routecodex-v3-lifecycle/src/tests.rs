@@ -1875,6 +1875,69 @@ fn restart_discovers_live_previous_owner_when_config_digest_changed() {
 }
 
 #[test]
+fn restart_selects_newest_live_previous_owner_when_multiple_match() {
+    let root = TempDir::new().unwrap();
+    let state = root.path().join("state");
+    let config = root.path().join("config.toml");
+    let older = managed_test_declaration("v3-older-owner", &config, "old-digest", "/tmp/rccv3", 45554);
+    let newer = managed_test_declaration("v3-newer-owner", &config, "mid-digest", "/tmp/rccv3", 45554);
+    let expected =
+        managed_test_declaration("v3-new-owner", &config, "new-digest", "/tmp/rccv3", 45554);
+
+    let mut socket_paths = Vec::new();
+    for (decl, started_at, updated_at) in [(&older, 100_u64, 100_u64), (&newer, 200_u64, 200_u64)] {
+        let dir = state.join("instances").join(&decl.instance_id);
+        ensure_private_dir(&dir).unwrap();
+        let socket_path = managed_control_socket_path(&decl.instance_id);
+        fs::write(&socket_path, b"live previous owner socket marker").unwrap();
+        socket_paths.push(socket_path.clone());
+        write_json_atomic(&dir.join("instance.json"), decl).unwrap();
+        write_json_atomic(
+            &dir.join("status.json"),
+            &V3ManagedStatusRecord {
+                schema_version: SCHEMA_VERSION,
+                instance_id: decl.instance_id.clone(),
+                state: V3ManagedRunState::Running,
+                updated_at_epoch_ms: updated_at,
+                detail: None,
+            },
+        )
+        .unwrap();
+        write_json_atomic(
+            &dir.join("pid.cache"),
+            &V3ManagedPidCache {
+                schema_version: SCHEMA_VERSION,
+                instance_id: decl.instance_id.clone(),
+                pid: std::process::id(),
+                start_nonce: format!("nonce-{}", decl.instance_id),
+                retained_control: None,
+                started_at_epoch_ms: started_at,
+                process_start_token: None,
+            },
+        )
+        .unwrap();
+        write_json_atomic(
+            &dir.join("control.json"),
+            &V3ManagedControlRecord {
+                schema_version: SCHEMA_VERSION,
+                instance_id: decl.instance_id.clone(),
+                socket_path: socket_path.display().to_string(),
+                start_nonce: format!("nonce-{}", decl.instance_id),
+            },
+        )
+        .unwrap();
+    }
+
+    let owner = find_live_previous_owner_for_restart(&state, &expected)
+        .expect("multiple live owners must not fail with IdentityMismatch")
+        .expect("must select newest live owner");
+    assert_eq!(owner.1.instance_id, newer.instance_id);
+    for socket_path in socket_paths {
+        let _ = fs::remove_file(socket_path);
+    }
+}
+
+#[test]
 fn restart_matches_live_previous_owner_when_config_path_changes_for_the_same_listener_set() {
     let root = TempDir::new().unwrap();
     let old = managed_test_declaration(
