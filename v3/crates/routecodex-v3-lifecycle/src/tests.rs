@@ -1937,6 +1937,57 @@ fn restart_selects_newest_live_previous_owner_when_multiple_match() {
     }
 }
 
+#[tokio::test]
+async fn recover_unreachable_live_control_owner_terminates_live_pid_and_cleans_socket() {
+    let root = TempDir::new().unwrap();
+    let dir = root.path().join("instance");
+    ensure_private_dir(&dir).unwrap();
+    let config = root.path().join("config.toml");
+    let decl = managed_test_declaration("v3-unreachable-live", &config, "d1", "/tmp/rccv3", 45555);
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", "/bin/sleep 30 </dev/null >/dev/null 2>&1 & echo $!"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let child_pid: u32 = String::from_utf8_lossy(&output.stdout).trim().parse().unwrap();
+    let token = process_start_token(child_pid).unwrap();
+    let socket_path = root.path().join("unreachable.sock");
+    fs::write(&socket_path, b"stale").unwrap();
+    write_json_atomic(
+        &dir.join("pid.cache"),
+        &V3ManagedPidCache {
+            schema_version: SCHEMA_VERSION,
+            instance_id: decl.instance_id.clone(),
+            pid: child_pid,
+            start_nonce: "n1".into(),
+            retained_control: None,
+            started_at_epoch_ms: 100,
+            process_start_token: token,
+        },
+    )
+    .unwrap();
+    write_json_atomic(
+        &dir.join("control.json"),
+        &V3ManagedControlRecord {
+            schema_version: SCHEMA_VERSION,
+            instance_id: decl.instance_id.clone(),
+            socket_path: socket_path.display().to_string(),
+            start_nonce: "n1".into(),
+        },
+    )
+    .unwrap();
+
+    let recovered = recover_unreachable_live_control_owner(
+        &dir,
+        &decl,
+        tokio::time::Instant::now() + Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert!(recovered);
+    assert!(!socket_path.exists());
+}
+
 #[test]
 fn restart_matches_live_previous_owner_when_config_path_changes_for_the_same_listener_set() {
     let root = TempDir::new().unwrap();
