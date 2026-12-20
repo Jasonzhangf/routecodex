@@ -34,12 +34,11 @@ fn deadline() -> Instant {
 #[cfg(unix)]
 #[tokio::test]
 async fn active_key_custody_retains_fully_written_leaf_after_failed_rollback() {
-    use std::os::unix::fs::PermissionsExt;
     for replace in [false, true] {
         let scope = Scope::new("sync-rollback");
         let paths = record_path(&scope.config("config.toml"), "edge").unwrap();
-        let leaf_dir = paths.record.parent().unwrap().to_owned();
-        let locked_dir = leaf_dir.clone();
+        let locked_dir = paths.record.parent().unwrap().to_owned();
+        let record_name = paths.record.file_name().unwrap().to_owned();
         let intended = record("edge", 3211);
         let startup = V3ActiveKeyControlStartup::new(Default::default(), |_| Ok(()));
         let result = publish_startup_record(
@@ -50,14 +49,26 @@ async fn active_key_custody_retains_fully_written_leaf_after_failed_rollback() {
             Some(&startup),
             Some(Box::new(move |_| {
                 let directory = locked_dir.clone();
+                let record_name = record_name.clone();
                 V3ActiveKeyControlWrite::test_fail_next_record_sync(move || {
-                    std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o500))
-                        .unwrap();
+                    // Deny the rollback its unlink for every uid. A read-only
+                    // leaf directory cannot express this: root bypasses the
+                    // discretionary checks, so the unlink would succeed and the
+                    // fully written record would be gone before custody could
+                    // retain it. Replacing the leaf directory instead leaves
+                    // the transaction's already open directory handle stale, so
+                    // its unlink fails deterministically with ENOENT while the
+                    // record stays readable at the canonical address.
+                    let record = directory.join(&record_name);
+                    let parked = directory.parent().unwrap().join("endpoint.parked");
+                    std::fs::rename(&record, &parked).unwrap();
+                    std::fs::remove_dir(&directory).unwrap();
+                    std::fs::create_dir(&directory).unwrap();
+                    std::fs::rename(&parked, &record).unwrap();
                 });
             })),
         )
         .await;
-        std::fs::set_permissions(leaf_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         let bytes = paths.read();
         let mut retained = startup.snapshot();
         let pending = retained.records.iter().any(|item| item.record == intended);
