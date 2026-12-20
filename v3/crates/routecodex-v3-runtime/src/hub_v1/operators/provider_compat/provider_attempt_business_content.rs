@@ -505,6 +505,11 @@ pub(crate) fn v3_text_has_visible_content(text: &str) -> bool {
 #[derive(Default)]
 pub(crate) struct V3ProviderAttemptBusinessContent {
     visible_text: bool,
+    /// Reasoning is preserved but cannot authorize a normal terminal alone. It
+    /// is still provider payload, so an explicit output-cap truncation may
+    /// deliver it; the attempt owner records it from events as well, because a
+    /// reasoning delta never rewrites the materialized terminal `response`.
+    reasoning_payload: bool,
     independent_result: bool,
 }
 
@@ -525,16 +530,33 @@ impl V3ProviderAttemptBusinessContent {
         }
         match part.get("type").and_then(Value::as_str) {
             Some("text" | "output_text") => self.text(part.get("text")),
-            Some("reasoning_text" | "summary_text") => {}
+            Some("reasoning_text" | "summary_text") => self.reasoning_part(part),
             _ if part.is_string() => self.text(Some(part)),
             _ => self.independent_result |= business_part_has_content(part),
         }
     }
 
+    fn reasoning_part(&mut self, part: &Value) {
+        self.reasoning_payload |= has_visible_text(part.get("text"))
+            || has_visible_text(part.get("summary_text"))
+            || has_visible_text(part.get("reasoning_text"));
+    }
+
+    fn reasoning_item(&mut self, item: &Value) {
+        for key in ["summary", "content"] {
+            if let Some(parts) = item.get(key).and_then(Value::as_array) {
+                for part in parts {
+                    self.reasoning_part(part);
+                }
+            }
+        }
+        self.reasoning_payload |= has_visible_text(item.get("text"));
+    }
+
     fn item(&mut self, item: &Value) {
         let business = v3_responses_output_item_has_deliverable_content(item);
         match item.get("type").and_then(Value::as_str) {
-            Some("reasoning") => {}
+            Some("reasoning") => self.reasoning_item(item),
             Some("message") => {
                 self.text(item.get("text"));
                 if let Some(parts) = item.get("content").and_then(Value::as_array) {
@@ -549,16 +571,31 @@ impl V3ProviderAttemptBusinessContent {
     }
 
     fn response(&mut self, response: &Value) {
-        self.independent_result |= is_deliverable_provider_terminal_reason(
+        // An output-cap truncation terminal means "the model produced partial
+        // output and then hit the cap", so it only authorizes delivery when this
+        // attempt really carried provider payload. A zero-content truncation is
+        // still an empty attempt: it classifies as `provider_response_empty` and
+        // reselects instead of committing an empty client body. Payload already
+        // observed on earlier events counts, because a text or reasoning delta
+        // never rewrites the materialized terminal `response`.
+        let carried_payload =
+            self.has_provider_payload() || attempt_carries_provider_payload(response);
+        self.response_payload(response);
+        let responses_terminal_reason = v3_responses_incomplete_reason(response);
+        self.independent_result |= (is_deliverable_provider_terminal_reason(
             V3HubProviderWireProtocol::Responses,
-            v3_responses_incomplete_reason(response),
-        ) || is_deliverable_provider_terminal_reason(
-            V3HubProviderWireProtocol::Anthropic,
-            response.get("stop_reason").and_then(Value::as_str),
-        ) || response
-            .pointer("/stop_details/type")
-            .and_then(Value::as_str)
-            == Some("refusal")
+            responses_terminal_reason,
+        ) && (!responses_terminal_requires_payload(
+            responses_terminal_reason,
+        ) || carried_payload))
+            || is_deliverable_provider_terminal_reason(
+                V3HubProviderWireProtocol::Anthropic,
+                response.get("stop_reason").and_then(Value::as_str),
+            )
+            || response
+                .pointer("/stop_details/type")
+                .and_then(Value::as_str)
+                == Some("refusal")
             || response
                 .get("gemini_candidate_outcomes")
                 .and_then(Value::as_array)
@@ -569,6 +606,11 @@ impl V3ProviderAttemptBusinessContent {
                     )
                 })
                 });
+    }
+
+    /// Payload carried by the response body itself, without any terminal-reason
+    /// contribution.
+    fn response_payload(&mut self, response: &Value) {
         self.text(response.get("output_text"));
         if let Some(output) = response.get("output").and_then(Value::as_array) {
             for item in output {
@@ -596,6 +638,12 @@ impl V3ProviderAttemptBusinessContent {
             }
             Some("response.output_text.delta") => self.text(event.get("delta")),
             Some("response.output_text.done") => self.text(event.get("text")),
+            Some(
+                "response.reasoning_text.delta"
+                | "response.reasoning_text.done"
+                | "response.reasoning_summary_text.delta"
+                | "response.reasoning_summary_text.done",
+            ) => self.reasoning_part(event),
             Some("response.content_part.added" | "response.content_part.done") => {
                 if let Some(part) = event.get("part") {
                     self.part(part);
@@ -611,6 +659,13 @@ impl V3ProviderAttemptBusinessContent {
 
     pub(crate) fn has_deliverable_business_content(&self) -> bool {
         self.independent_result || self.visible_text
+    }
+
+    /// Payload this attempt already carried, regardless of terminal reason.
+    /// Reasoning counts here but never in `has_deliverable_business_content`,
+    /// so it can only ride an explicit output-cap truncation terminal.
+    fn has_provider_payload(&self) -> bool {
+        self.independent_result || self.visible_text || self.reasoning_payload
     }
 }
 
@@ -730,6 +785,23 @@ fn v3_responses_incomplete_reason(response: &Value) -> Option<&str> {
     response
         .pointer("/incomplete_details/reason")
         .and_then(Value::as_str)
+}
+
+/// Whether the materialized terminal `response` body itself carries provider
+/// payload (business output or preserved reasoning). Event-only accumulation is
+/// handled by `V3ProviderAttemptBusinessContent`, because text and reasoning
+/// deltas never rewrite this body.
+fn attempt_carries_provider_payload(response: &Value) -> bool {
+    let mut facts = V3ProviderAttemptBusinessContent::default();
+    facts.response_payload(response);
+    facts.has_provider_payload()
+}
+
+/// The Responses output-cap terminal only authorizes delivery when the attempt
+/// carried provider payload; every other deliverable terminal keeps its own
+/// unconditional semantics.
+fn responses_terminal_requires_payload(reason: Option<&str>) -> bool {
+    reason == Some("max_output_tokens")
 }
 
 fn v3_openai_chat_attempt_has_deliverable_business_content(response: &Value) -> bool {
