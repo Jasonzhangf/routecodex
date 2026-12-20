@@ -764,23 +764,32 @@ async fn direct_tenth_429_crosses_120_seconds_while_in_flight_public_http() {
             .unwrap()
             .as_millis() as u64
     };
-    let first_429_ms = wall_now() - 115_000;
-    let threshold = first_429_ms + 120_000;
-    let clock = Arc::new(ObservationClock(AtomicU64::new(first_429_ms)));
-    let mut managed = Managed::start_source_with_clock(
-        "direct-429-in-flight-span",
-        false,
-        |port| recovery_config(port, upstream_port, EntryMode::Direct),
-        Some(clock.clone()),
-    )
+    // The window anchor is the real observation instant of the first 429. No
+    // synthetic back-dating is applied: the listener runs on the production
+    // observation clock, so the 120-second span below is real elapsed time and
+    // every comparison built on it stays falsifiable by product behaviour.
+    let first_429_ms: u64 = wall_now();
+    let threshold: u64 = first_429_ms + 120_000;
+    let mut managed = Managed::start_source("direct-429-in-flight-span", false, |port| {
+        // The tenth 429 is held in flight across the window boundary, so the
+        // provider request budget must outlive that hold. Only this case
+        // raises it; the shared fixture keeps its own defaults.
+        recovery_config(port, upstream_port, EntryMode::Direct).replace(
+            "default_model = \"test\"",
+            "default_model = \"test\"\nrequest_timeout_ms = 300_000",
+        )
+    })
     .await;
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
+        // Must outlive the deliberate in-flight hold of the tenth request.
+        .timeout(Duration::from_secs(240))
         .pool_max_idle_per_host(0)
         .build()
         .unwrap();
-    for attempt in 0..9 {
-        clock.0.store(first_429_ms + attempt * 10, Ordering::SeqCst);
+    // Nine real 429 observations. Each round trip pays the product's 2s
+    // consecutive-error backoff, so this prefix costs ~18s of real time that the
+    // `entered < threshold` budget below must actually absorb.
+    for _attempt in 0..9 {
         assert!(business(&client, &managed).await.contains("spare-secret"));
         assert_eq!(
             rx.try_recv().unwrap(),
@@ -832,10 +841,24 @@ async fn direct_tenth_429_crosses_120_seconds_while_in_flight_public_http() {
     let entered = wall_now();
     assert!(
         entered < threshold,
-        "the tenth request must enter inside the 120-second span"
+        "the tenth request must enter inside the 120-second span \
+         (entered={entered}, first_429={first_429_ms}, threshold={threshold})"
     );
+    // Hold the request in flight for the remaining real time so the tenth 429 is
+    // observed strictly beyond the boundary.
     tokio::time::sleep(Duration::from_millis(threshold + 250 - entered)).await;
-    assert!(wall_now() > threshold);
+    let observed = wall_now();
+    assert!(
+        observed > threshold,
+        "the tenth 429 must be observed beyond the 120-second window \
+         (observed={observed}, first_429={first_429_ms}, threshold={threshold})"
+    );
+    eprintln!(
+        "429 span evidence: first_429_ms={first_429_ms} entered={entered} \
+         threshold={threshold} observed={observed} entering_span_ms={} observing_span_ms={}",
+        entered - first_429_ms,
+        observed - first_429_ms
+    );
     release.add_permits(1);
     assert!(tenth.await.unwrap().contains("spare-secret"));
     assert_eq!(
