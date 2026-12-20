@@ -1378,12 +1378,24 @@ async fn broker_terminal_validation_does_not_hold_a_fresh_request() {
         )
         .await
     });
-    let released = tokio::time::timeout(Duration::from_secs(2), waiter)
+    // This bound is only a "did not hang" guard, never the proof that the lane
+    // was not held: the fresh request also has its own `primary` 500 and
+    // therefore sleeps the product's own consecutive-error backoff ladder
+    // (`CONSECUTIVE_ERROR_BACKOFF_TABLE`, first ordinal = 2_000ms). A 2s bound
+    // sat exactly on that ladder step, so any scheduler hiccup turned this into
+    // a red. The semantic proof is the ordering below: the fresh request must
+    // complete while the first request is still parked inside its recovery
+    // lane, i.e. before `terminal_sender` is dropped.
+    let released = tokio::time::timeout(Duration::from_secs(30), waiter)
         .await
-        .expect("fresh Gemini request waited for another request's recovery lane")
+        .expect("fresh Gemini request did not reach its own terminal outcome")
         .expect("fresh Gemini request task panicked")
         .expect("fresh Gemini request failed");
     assert_eq!(released.status, 200);
+    assert!(
+        !first_runtime.is_finished(),
+        "the fresh request only proves the recovery lane is free if the first request is still inside it"
+    );
     assert!(
         !released
             .node_trace
