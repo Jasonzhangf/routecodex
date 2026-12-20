@@ -463,7 +463,8 @@ pub(crate) fn seal_direct_sse_attempt(
             }
         }
     }
-    let final_event = final_event.ok_or_else(direct_sse_empty_attempt_failure)?;
+    let final_event = final_event
+        .ok_or_else(|| direct_sse_empty_attempt_failure(provider_protocol, None))?;
     let seal_error = |reason| {
         crate::shared_parts::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
@@ -475,7 +476,10 @@ pub(crate) fn seal_direct_sse_attempt(
     run_direct_sse_response_frame(final_event, move |final_event| {
         facts.observe_event(provider_protocol, &final_event);
         if !facts.has_deliverable_business_content() {
-            return Err(direct_sse_empty_attempt_failure());
+            return Err(direct_sse_empty_attempt_failure(
+                provider_protocol,
+                Some(&final_event),
+            ));
         }
         let stream = committed
             .seal_after_validated_terminal()
@@ -500,13 +504,19 @@ pub(crate) fn frame_direct_sse_attempt_as_json(
         // the complete provider attempt before using its projection failure.
         events.for_each(drop);
         if !facts.has_deliverable_business_content() {
-            return Err(direct_sse_empty_attempt_failure());
+            return Err(direct_sse_empty_attempt_failure(
+                V3HubProviderWireProtocol::OpenAiChat,
+                None,
+            ));
         }
     }
     let completion = completion?;
     run_direct_sse_response_frame(completion, move |completion| {
         if !facts.has_deliverable_business_content() {
-            return Err(direct_sse_empty_attempt_failure());
+            return Err(direct_sse_empty_attempt_failure(
+                V3HubProviderWireProtocol::OpenAiChat,
+                Some(&completion),
+            ));
         }
         Ok((completion, ()))
     })
@@ -589,12 +599,18 @@ pub(crate) fn direct_attempt_store_error_source(
     }
 }
 
-fn direct_sse_empty_attempt_failure() -> crate::shared_parts::V3DirectSourceError {
+fn direct_sse_empty_attempt_failure(
+    provider_protocol: V3HubProviderWireProtocol,
+    final_event: Option<&Value>,
+) -> crate::shared_parts::V3DirectSourceError {
+    let summary = final_event
+        .map(|value| crate::hub_v1::summarize_empty_provider_attempt(provider_protocol, value))
+        .unwrap_or_default();
     crate::shared_parts::direct_plain_error(
         V3ErrorSourceKind::ProviderFailure,
         "V3ProviderResp14Raw",
         "provider_response_empty",
-        "provider returned a complete response with no deliverable business content",
+        format!("provider returned a complete response with no deliverable business content{summary}"),
     )
 }
 

@@ -166,6 +166,41 @@ pub struct V3AnthropicSseReducerState {
     pub extensions: Vec<V3AnthropicSseExtension>,
 }
 
+enum StoppedBlockDeltaAction {
+    ApplyInPlace,
+    Ignore,
+    AppendSyntheticStoppedBlock(V3AnthropicSseBlockKind),
+    Reject,
+}
+
+fn classify_stopped_block_delta(
+    block_kind: &V3AnthropicSseBlockKind,
+    delta_type: &str,
+    is_empty_payload: bool,
+) -> StoppedBlockDeltaAction {
+    match (delta_type, block_kind) {
+        ("signature_delta", V3AnthropicSseBlockKind::Thinking) => {
+            StoppedBlockDeltaAction::ApplyInPlace
+        }
+        ("signature_delta", _) => StoppedBlockDeltaAction::Ignore,
+        ("text_delta" | "thinking_delta" | "input_json_delta", _) if is_empty_payload => {
+            StoppedBlockDeltaAction::Ignore
+        }
+        ("text_delta", V3AnthropicSseBlockKind::Text)
+        | ("thinking_delta", V3AnthropicSseBlockKind::Thinking) => {
+            StoppedBlockDeltaAction::ApplyInPlace
+        }
+        ("text_delta", _) => {
+            StoppedBlockDeltaAction::AppendSyntheticStoppedBlock(V3AnthropicSseBlockKind::Text)
+        }
+        ("thinking_delta", _) => {
+            StoppedBlockDeltaAction::AppendSyntheticStoppedBlock(V3AnthropicSseBlockKind::Thinking)
+        }
+        ("input_json_delta", _) => StoppedBlockDeltaAction::Reject,
+        (_, _) => StoppedBlockDeltaAction::ApplyInPlace,
+    }
+}
+
 impl V3AnthropicSseReducerState {
     pub fn is_message_stop(&self) -> bool {
         matches!(
@@ -330,13 +365,65 @@ impl V3AnthropicSseReducerState {
                 });
             }
         }
+        let is_stopped = self.blocks.get(&index).is_some_and(|block| block.stopped);
+        if is_stopped {
+            let delta = event
+                .get("delta")
+                .ok_or(V3AnthropicSseTreeError::DeltaRequired)?;
+            let delta_obj = delta
+                .as_object()
+                .ok_or(V3AnthropicSseTreeError::DeltaNotObject)?;
+            let delta_type = delta_obj
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let is_empty_payload = match delta_type {
+                "text_delta" => delta_obj.get("text").and_then(Value::as_str) == Some(""),
+                "thinking_delta" => delta_obj.get("thinking").and_then(Value::as_str) == Some(""),
+                "input_json_delta" => {
+                    delta_obj.get("partial_json").and_then(Value::as_str) == Some("")
+                }
+                _ => false,
+            };
+            let block_kind = self.blocks[&index].kind.clone();
+            return match classify_stopped_block_delta(&block_kind, delta_type, is_empty_payload) {
+                StoppedBlockDeltaAction::Ignore => Ok(()),
+                StoppedBlockDeltaAction::ApplyInPlace => {
+                    let block = self
+                        .blocks
+                        .get_mut(&index)
+                        .ok_or(V3AnthropicSseTreeError::BlockNotStarted(index))?;
+                    apply_delta(block, delta)
+                }
+                StoppedBlockDeltaAction::AppendSyntheticStoppedBlock(kind) => {
+                    let next_index = self.blocks.keys().next_back().map_or(0, |k| k + 1);
+                    let mut synthetic = V3AnthropicSseBlock {
+                        index: next_index,
+                        kind,
+                        id: None,
+                        name: None,
+                        text: String::new(),
+                        input_json: String::new(),
+                        input: None,
+                        thinking: String::new(),
+                        signature: None,
+                        redacted_data: None,
+                        stopped: true,
+                        extensions: Vec::new(),
+                    };
+                    apply_delta(&mut synthetic, delta)?;
+                    self.blocks.insert(next_index, synthetic);
+                    Ok(())
+                }
+                StoppedBlockDeltaAction::Reject => {
+                    Err(V3AnthropicSseTreeError::BlockAlreadyStopped(index))
+                }
+            };
+        }
         let block = self
             .blocks
             .get_mut(&index)
             .ok_or(V3AnthropicSseTreeError::BlockNotStarted(index))?;
-        if block.stopped {
-            return Err(V3AnthropicSseTreeError::BlockAlreadyStopped(index));
-        }
         let delta = event
             .get("delta")
             .ok_or(V3AnthropicSseTreeError::DeltaRequired)?;
@@ -950,5 +1037,80 @@ mod tests {
                 "file_id": "file_123"
             })
         );
+    }
+
+    #[test]
+    fn signature_delta_after_stopped_thinking_block_is_preserved() {
+        let mut state = V3AnthropicSseReducerState::default();
+        for event in [
+            json!({"type": "message_start", "message": {"id": "msg_sig", "type": "message", "role": "assistant", "content": []}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "reason"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "sig_late"}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}),
+            json!({"type": "message_stop"}),
+        ] {
+            state.apply_event(&event).unwrap();
+        }
+        let message = state.to_message_value().unwrap();
+        assert_eq!(message["content"][0]["thinking"], "reason");
+        assert_eq!(message["content"][0]["signature"], "sig_late");
+    }
+
+    #[test]
+    fn empty_text_delta_after_stop_is_ignored() {
+        let mut state = V3AnthropicSseReducerState::default();
+        for event in [
+            json!({"type": "message_start", "message": {"id": "msg_empty", "type": "message", "role": "assistant", "content": []}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": "hello"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": ""}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}),
+            json!({"type": "message_stop"}),
+        ] {
+            state.apply_event(&event).unwrap();
+        }
+        let message = state.to_message_value().unwrap();
+        assert_eq!(message["content"], json!([{"type": "text", "text": "hello"}]));
+    }
+
+    #[test]
+    fn text_delta_after_stopped_thinking_block_preserves_both_blocks() {
+        let mut state = V3AnthropicSseReducerState::default();
+        for event in [
+            json!({"type": "message_start", "message": {"id": "msg_mix", "type": "message", "role": "assistant", "content": []}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "step 1"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "answer"}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}),
+            json!({"type": "message_stop"}),
+        ] {
+            state.apply_event(&event).unwrap();
+        }
+        let message = state.to_message_value().unwrap();
+        let content = message["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "thinking");
+        assert_eq!(content[0]["thinking"], "step 1");
+        assert_eq!(content[1]["type"], "text");
+        assert_eq!(content[1]["text"], "answer");
+    }
+
+    #[test]
+    fn input_json_delta_after_stopped_tool_use_block_is_rejected() {
+        let mut state = V3AnthropicSseReducerState::default();
+        for event in [
+            json!({"type": "message_start", "message": {"id": "msg_tool", "type": "message", "role": "assistant", "content": []}}),
+            json!({"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "tu_1", "name": "lookup", "input": {}}}),
+            json!({"type": "content_block_stop", "index": 0}),
+        ] {
+            state.apply_event(&event).unwrap();
+        }
+        let err = state
+            .apply_event(&json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"a\":1}"}}))
+            .unwrap_err();
+        assert!(matches!(err, V3AnthropicSseTreeError::BlockAlreadyStopped(0)), "{err:?}");
     }
 }

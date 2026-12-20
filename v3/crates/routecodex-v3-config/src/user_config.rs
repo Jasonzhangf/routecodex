@@ -103,6 +103,8 @@ pub struct V3UserRouteMember {
     pub provider: String,
     #[serde(skip)]
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<String>,
     #[serde(default)]
     pub weight: Option<u32>,
 }
@@ -247,6 +249,7 @@ impl V3UserRouteMember {
             use_ref: format!("{provider}/{model}"),
             provider,
             model,
+            interface: None,
             weight,
         }
     }
@@ -549,7 +552,7 @@ fn compile_pool_targets(
                 provider: Some(member.provider),
                 model: Some(member.model),
                 key: None,
-                interface: None,
+                interface: member.interface,
                 priority: Some(priority),
                 weight: member.weight.or(equal_weight.then_some(1)),
             });
@@ -759,5 +762,66 @@ mod tests {
             .as_deref(),
             Some("/var/log/rcc/drops.jsonl")
         );
+    }
+
+    #[test]
+    fn route_member_projects_optional_interface() {
+        use super::{
+            compile_pool_targets, generate_v3_user_config_02_routing,
+            parse_v3_user_config_02_routing,
+        };
+        use std::collections::BTreeMap;
+        let raw = r#"
+version = 3
+[servers.srv_a]
+bind = "127.0.0.1"
+port = 14444
+endpoints = ["responses"]
+[servers.srv_a.routes.default]
+selection = { strategy = "weighted" }
+tiers = [
+  [
+    { use = "goaichat/deepseek-v4.1-flash-1214", weight = 100 },
+  ],
+]
+[servers.srv_a.routes.thinking]
+selection = { strategy = "weighted" }
+tiers = [
+  [
+    { use = "goaichat/deepseek-v4.1-flash-1214", interface = "responses", weight = 100 },
+    { use = "goaichat/minimax-m4", weight = 100 },
+  ],
+]
+"#;
+        let parsed = parse_v3_user_config_02_routing(raw).expect("parse user config");
+        let tier = &parsed.servers["srv_a"].routes["thinking"].tiers[0];
+        assert_eq!(tier[0].interface.as_deref(), Some("responses"));
+        assert_eq!(tier[1].interface, None);
+
+        let roundtrip = generate_v3_user_config_02_routing(&parsed).expect("roundtrip");
+        let reparsed = parse_v3_user_config_02_routing(&roundtrip).expect("reparse");
+        assert_eq!(
+            reparsed.servers["srv_a"].routes["thinking"].tiers[0][0]
+                .interface
+                .as_deref(),
+            Some("responses")
+        );
+
+        let mut catalogue = BTreeMap::new();
+        catalogue.insert(
+            "goaichat".to_string(),
+            ["deepseek-v4.1-flash-1214", "minimax-m4"]
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+        );
+        let projected = compile_pool_targets(
+            parsed.servers["srv_a"].routes["thinking"].clone(),
+            &catalogue,
+            &crate::V3ProviderPriorityScheduleAuthoringConfig::default(),
+        )
+        .expect("project pool");
+        assert_eq!(projected[0].interface.as_deref(), Some("responses"));
+        assert_eq!(projected[1].interface, None);
     }
 }
