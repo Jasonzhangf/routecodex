@@ -105,7 +105,7 @@ requireMatch(
   "Codex-sample retention must default to 100 requests",
 );
 // 样本捕获策略唯一化：全文件恰好一处 should_persist 定义，语义由
-// @table:decisions object=CodexSamplePersistAdmission 决策表裁决；所有写入
+// CodexSamplePersistAdmission 决策表裁决；所有写入
 // 路径都必须先经该策略裁定（force 错误证据在 disabled 下仍必须落盘）。
 const shouldPersistDefs = countMatches(sampleStore, /\bfn should_persist\(/);
 if (shouldPersistDefs !== 1) {
