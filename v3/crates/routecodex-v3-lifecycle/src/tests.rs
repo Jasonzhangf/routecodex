@@ -1879,8 +1879,10 @@ fn restart_selects_newest_live_previous_owner_when_multiple_match() {
     let root = TempDir::new().unwrap();
     let state = root.path().join("state");
     let config = root.path().join("config.toml");
-    let older = managed_test_declaration("v3-older-owner", &config, "old-digest", "/tmp/rccv3", 45554);
-    let newer = managed_test_declaration("v3-newer-owner", &config, "mid-digest", "/tmp/rccv3", 45554);
+    let older =
+        managed_test_declaration("v3-older-owner", &config, "old-digest", "/tmp/rccv3", 45554);
+    let newer =
+        managed_test_declaration("v3-newer-owner", &config, "mid-digest", "/tmp/rccv3", 45554);
     let expected =
         managed_test_declaration("v3-new-owner", &config, "new-digest", "/tmp/rccv3", 45554);
 
@@ -1949,7 +1951,10 @@ async fn recover_unreachable_live_control_owner_terminates_live_pid_and_cleans_s
         .output()
         .unwrap();
     assert!(output.status.success());
-    let child_pid: u32 = String::from_utf8_lossy(&output.stdout).trim().parse().unwrap();
+    let child_pid: u32 = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap();
     let token = process_start_token(child_pid).unwrap();
     let socket_path = root.path().join("unreachable.sock");
     fs::write(&socket_path, b"stale").unwrap();
@@ -2038,7 +2043,10 @@ async fn rejected_restart_control_recovers_live_owner_instead_of_identity_mismat
         .output()
         .unwrap();
     assert!(output.status.success());
-    let child_pid: u32 = String::from_utf8_lossy(&output.stdout).trim().parse().unwrap();
+    let child_pid: u32 = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap();
     let token = process_start_token(child_pid).unwrap();
     let socket_path = root.path().join("rejected.sock");
     let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
@@ -3394,13 +3402,7 @@ fn reap_accepts_symlinked_config_path_executable_alias_and_foreign_tmpdir_socket
         listeners: vec![],
     };
     write_json_atomic(&instance_dir.join("instance.json"), &published).unwrap();
-    write_status(
-        &instance_dir,
-        instance_id,
-        V3ManagedRunState::Running,
-        None,
-    )
-    .unwrap();
+    write_status(&instance_dir, instance_id, V3ManagedRunState::Running, None).unwrap();
 
     let cache = V3ManagedPidCache {
         schema_version: SCHEMA_VERSION,
@@ -3443,12 +3445,19 @@ fn interrupted_cross_declaration_restart_plan_is_discovered_and_reaped_cleanly()
     let config = root.path().join("config.toml");
     let prev = managed_test_declaration("v3-prev-owner", &config, "d-old", "/tmp/rccv3", 45559);
     let next = managed_test_declaration("v3-next-target", &config, "d-new", "/tmp/rccv3", 45559);
-    let other = managed_test_declaration("v3-other-target", &config, "d-other", "/tmp/rccv3", 45559);
+    let other =
+        managed_test_declaration("v3-other-target", &config, "d-other", "/tmp/rccv3", 45559);
 
     let prev_dir = root.path().join("instances").join(&prev.instance_id);
     ensure_private_dir(&prev_dir).unwrap();
     write_json_atomic(&prev_dir.join("instance.json"), &prev).unwrap();
-    write_status(&prev_dir, &prev.instance_id, V3ManagedRunState::Running, None).unwrap();
+    write_status(
+        &prev_dir,
+        &prev.instance_id,
+        V3ManagedRunState::Running,
+        None,
+    )
+    .unwrap();
     let cache = exited_test_cache(&prev, "nonce-prev");
     write_json_atomic(&prev_dir.join("pid.cache"), &cache).unwrap();
     write_json_atomic(

@@ -11428,7 +11428,12 @@ async fn local_provider_overload_backoff_escalates_recovers_and_resets_on_succes
     assert!(body2.contains("response.completed"), "{body2}");
 
     let ts = timestamps.lock().unwrap().clone();
-    assert_eq!(ts.len(), 5, "expected 5 upstream attempts, got {}", ts.len());
+    assert_eq!(
+        ts.len(),
+        5,
+        "expected 5 upstream attempts, got {}",
+        ts.len()
+    );
     let gap_1_2 = ts[1].duration_since(ts[0]);
     let gap_2_3 = ts[2].duration_since(ts[1]);
     let gap_4_5 = ts[4].duration_since(ts[3]);

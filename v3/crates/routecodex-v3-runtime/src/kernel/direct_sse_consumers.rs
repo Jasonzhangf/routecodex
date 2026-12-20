@@ -204,7 +204,9 @@ impl V3DirectSseContentConsumer {
         else {
             return;
         };
-        let output_index = event.get("output_index").and_then(serde_json::Value::as_u64);
+        let output_index = event
+            .get("output_index")
+            .and_then(serde_json::Value::as_u64);
         match event_type.as_str() {
             "response.output_item.added" | "response.output_item.done" => {
                 if let Some(item) = event.get_mut("item") {

@@ -894,7 +894,9 @@ mod provider_attempt_business_content_tests {
         let msg = err.to_string();
         assert!(msg.contains("no deliverable business content"), "{msg}");
         assert!(
-            msg.contains("choices=1 finish_reason=stop content_chars=0 reasoning_chars=13 tool_calls=0"),
+            msg.contains(
+                "choices=1 finish_reason=stop content_chars=0 reasoning_chars=13 tool_calls=0"
+            ),
             "{msg}"
         );
     }
