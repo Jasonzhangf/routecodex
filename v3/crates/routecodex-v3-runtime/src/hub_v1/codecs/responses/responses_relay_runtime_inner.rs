@@ -476,7 +476,10 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             )
         {
             let failure = provider_response_stream_relay_failure(
-                crate::hub_v1::empty_provider_attempt_failure(hook_provider_protocol),
+                crate::hub_v1::empty_provider_attempt_failure_with_response(
+                    hook_provider_protocol,
+                    Some(&hook_provider_value),
+                ),
                 input.request_id,
                 input.provider_id,
                 None,

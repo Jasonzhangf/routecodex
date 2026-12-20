@@ -182,12 +182,64 @@ fn opaque_gemini_value_has_content(value: &Value) -> bool {
 pub(crate) fn empty_provider_attempt_failure(
     protocol: V3HubProviderWireProtocol,
 ) -> crate::hub_v1::V3ResponsesRelayRuntimeError {
+    empty_provider_attempt_failure_with_response(protocol, None)
+}
+
+pub(crate) fn empty_provider_attempt_failure_with_response(
+    protocol: V3HubProviderWireProtocol,
+    response: Option<&Value>,
+) -> crate::hub_v1::V3ResponsesRelayRuntimeError {
+    let summary = response
+        .map(|value| summarize_empty_provider_attempt(protocol, value))
+        .unwrap_or_default();
     crate::hub_v1::V3ResponsesRelayRuntimeError::ProviderResponseSemanticFailure {
         status: 502,
         code: "provider_response_empty".to_string(),
         message: format!(
-            "provider returned a complete {protocol:?} response with no deliverable business content"
+            "provider returned a complete {protocol:?} response with no deliverable business content{summary}"
         ),
+    }
+}
+
+fn summarize_empty_provider_attempt(protocol: V3HubProviderWireProtocol, response: &Value) -> String {
+    match protocol {
+        V3HubProviderWireProtocol::OpenAiChat => {
+            let choices = response.get("choices").and_then(Value::as_array);
+            let choice_count = choices.map(|c| c.len()).unwrap_or(0);
+            let mut finish_reasons = Vec::new();
+            let mut content_chars = 0usize;
+            let mut reasoning_chars = 0usize;
+            let mut tool_calls = 0usize;
+            if let Some(choices) = choices {
+                for choice in choices {
+                    if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+                        finish_reasons.push(reason);
+                    }
+                    if let Some(msg) = choice.get("message") {
+                        if let Some(text) = msg.get("content").and_then(Value::as_str) {
+                            content_chars += text.chars().count();
+                        }
+                        for key in ["reasoning_content", "reasoning", "reasoning_text"] {
+                            if let Some(text) = msg.get(key).and_then(Value::as_str) {
+                                reasoning_chars += text.chars().count();
+                            }
+                        }
+                        if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
+                            tool_calls += calls.len();
+                        }
+                    }
+                }
+            }
+            let reasons = if finish_reasons.is_empty() {
+                "none".to_string()
+            } else {
+                finish_reasons.join(",")
+            };
+            format!(
+                " (choices={choice_count} finish_reason={reasons} content_chars={content_chars} reasoning_chars={reasoning_chars} tool_calls={tool_calls})"
+            )
+        }
+        _ => String::new(),
     }
 }
 
@@ -736,5 +788,30 @@ mod provider_attempt_business_content_tests {
             V3HubProviderWireProtocol::Anthropic,
             &text
         ));
+    }
+
+    #[test]
+    fn empty_provider_attempt_failure_includes_openai_chat_shape_summary() {
+        let body = serde_json::json!({
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_content": "thinking only"
+                }
+            }]
+        });
+        let err = empty_provider_attempt_failure_with_response(
+            V3HubProviderWireProtocol::OpenAiChat,
+            Some(&body),
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("no deliverable business content"), "{msg}");
+        assert!(
+            msg.contains("choices=1 finish_reason=stop content_chars=0 reasoning_chars=13 tool_calls=0"),
+            "{msg}"
+        );
     }
 }
