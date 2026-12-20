@@ -1019,13 +1019,30 @@ impl V3ManagedLifecycle {
             let Some((previous_instance_dir, previous_declaration)) = previous_owner else {
                 let stopped = !exited_handoff
                     && restart_terminal_bootstrap_is_verified(&instance_dir, &declaration)?;
-                if stopped || exited_handoff {
+                let interrupted_previous = if !exited_handoff {
+                    find_interrupted_previous_owner_restart_for_target(
+                        &self.state_root,
+                        &declaration,
+                    )?
+                } else {
+                    None
+                };
+                if stopped || exited_handoff || interrupted_previous.is_some() {
                     if tokio::time::Instant::now() >= deadline {
                         return Err(V3LifecycleError::Timeout(format!(
                             "restart {} before bootstrapping stopped owner",
                             declaration.instance_id
                         )));
                     }
+                    let _interrupted_prev_lock =
+                        if let Some((prev_dir, prev_decl)) = interrupted_previous.as_ref() {
+                            let lock = acquire_operation_lock(prev_dir, "restart")?;
+                            let _ = fs::remove_file(prev_dir.join(RESTART_PLAN_FILE));
+                            reap_inactive_runtime_files(prev_dir, prev_decl)?;
+                            Some(lock)
+                        } else {
+                            None
+                        };
                     validate_auth_handles(&manifest)?;
                     let recovery =
                         recover_exited_front_control_handoff(&instance_dir, &declaration).await?;
@@ -1662,6 +1679,7 @@ impl V3ManagedLifecycle {
         F: FnMut(V3ManagedLifecycleObservation),
     {
         if control_instance_dir != instance_dir {
+            let _ = fs::remove_file(control_instance_dir.join(RESTART_PLAN_FILE));
             reap_inactive_runtime_files(control_instance_dir, control_declaration)?;
         }
         validate_auth_handles(manifest)?;
@@ -1769,6 +1787,58 @@ fn resolve_restart_recovery_action(
         }
     }
     RestartRecoveryAction::FailControlError
+}
+
+fn find_interrupted_previous_owner_restart_for_target(
+    state_root: &Path,
+    expected: &V3ManagedInstanceDeclaration,
+) -> Result<Option<(PathBuf, V3ManagedInstanceDeclaration)>, V3LifecycleError> {
+    let instances_dir = state_root.join("instances");
+    if !instances_dir.exists() {
+        return Ok(None);
+    }
+    for entry in fs::read_dir(&instances_dir)? {
+        let entry = entry?;
+        let dir = entry.path();
+        if !dir.is_dir() || entry.file_name().to_string_lossy() == expected.instance_id {
+            continue;
+        }
+        let instance_path = dir.join("instance.json");
+        let plan_path = dir.join(RESTART_PLAN_FILE);
+        let pid_path = dir.join("pid.cache");
+        if !regular_handoff_exists(&instance_path)?
+            || !regular_handoff_exists(&plan_path)?
+            || !regular_handoff_exists(&pid_path)?
+        {
+            continue;
+        }
+        let Ok(published) = read_json::<V3ManagedInstanceDeclaration>(&instance_path) else {
+            continue;
+        };
+        if !previous_owner_matches_restart_declaration(&published, expected) {
+            continue;
+        }
+        let Ok(plan) = read_json::<V3ManagedRestartPlanRecord>(&plan_path) else {
+            continue;
+        };
+        if plan.schema_version != SCHEMA_VERSION
+            || plan.instance_id != published.instance_id
+            || !plan
+                .target_declaration
+                .as_ref()
+                .is_some_and(|target| target == expected)
+        {
+            continue;
+        }
+        let Ok(cache) = read_json::<V3ManagedPidCache>(&pid_path) else {
+            continue;
+        };
+        if pid_is_alive(cache.pid) {
+            continue;
+        }
+        return Ok(Some((dir, published)));
+    }
+    Ok(None)
 }
 
 async fn recover_unreachable_live_control_owner(
