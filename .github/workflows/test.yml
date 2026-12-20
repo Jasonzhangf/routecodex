@@ -209,6 +209,71 @@ jobs:
         run: npm ci --prefix v3 --ignore-scripts --no-audit --no-fund
       - name: Fetch Rust dependencies for V3 checks
         run: cargo fetch --locked --manifest-path v3/Cargo.toml
+      - name: Install AppSDK sealed WASM chip catalog
+        env:
+          APPSDK_SEALED_CHIPS_REF: 2d180b89950ab09b4a8b1b36e195b842fe0a96e2
+        run: |
+          set -euo pipefail
+          sealed_root="$HOME/.local/share/appsdk/chips/sealed"
+          checkout="$RUNNER_TEMP/appsdk-sealed-chips"
+          rm -rf "$checkout" "$sealed_root"
+          mkdir -p "$checkout" "$sealed_root"
+          git -C "$checkout" init --quiet
+          git -C "$checkout" remote add origin https://github.com/Jasonzhangf/appsdk.git
+          git -C "$checkout" sparse-checkout init --cone
+          git -C "$checkout" sparse-checkout set chips/sealed
+          git -C "$checkout" fetch --quiet --depth 1 --filter=blob:none origin "$APPSDK_SEALED_CHIPS_REF"
+          git -C "$checkout" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$checkout" rev-parse HEAD)" = "$APPSDK_SEALED_CHIPS_REF"
+          cp -R "$checkout/chips/sealed/." "$sealed_root/"
+          node - "$sealed_root" <<'NODE'
+          const { existsSync, readFileSync, statSync } = require('node:fs');
+          const path = require('node:path');
+
+          const root = process.argv[2];
+          const index = JSON.parse(readFileSync(path.join(root, 'index.json'), 'utf8'));
+          const problems = [];
+          let verified = 0;
+          for (const chip of index.chips) {
+            const wasm = path.join(root, chip.wasm_path);
+            const manifest = path.join(root, chip.manifest_path);
+            for (const file of [wasm, manifest]) {
+              if (!existsSync(file)) problems.push(`missing ${path.relative(root, file)}`);
+            }
+            if (!existsSync(wasm)) continue;
+            const bytes = statSync(wasm).size;
+            if (bytes !== chip.wasm_bytes) {
+              problems.push(`${chip.wasm_path}: size ${bytes} != index ${chip.wasm_bytes}`);
+            } else {
+              verified += 1;
+            }
+          }
+          const required = [
+            ['inference-sse-decode-chip', '0.2.0'],
+            ['inference-wire-encode-chip', '0.1.0'],
+            ['inference-wire-encode-chip', '0.2.0'],
+          ];
+          for (const [chipId, version] of required) {
+            if (!index.chips.some((chip) => chip.chip_id === chipId && chip.version === version)) {
+              problems.push(`${chipId}@${version}: absent from index.json`);
+            }
+          }
+          process.stdout.write(
+            `sealed catalog: appsdk_release=${index.appsdk_release} chip_count=${index.chip_count} ` +
+              `verified_wasm=${verified}\n`,
+          );
+          if (problems.length > 0) {
+            process.stderr.write(
+              `sealed catalog incomplete:\n${problems.map((item) => `- ${item}`).join('\n')}\n`,
+            );
+            process.exit(1);
+          }
+          process.stdout.write(
+            'sealed catalog complete: inference-sse-decode-chip@0.2.0, ' +
+              'inference-wire-encode-chip@0.1.0, inference-wire-encode-chip@0.2.0\n',
+          );
+          NODE
+          ls -R "$sealed_root"
       - name: Cache native previous-release migration fixture
         if: env.RUN_INSTALL_TESTS == 'true' && (needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.v3_test_run_host == 'true' || needs.scope.outputs.full_ci == 'true')
         id: cache_prev_release
