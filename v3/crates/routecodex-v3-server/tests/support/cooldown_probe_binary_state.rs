@@ -160,6 +160,7 @@ bind = "127.0.0.1"
 port = {port}
 routing_group = "default"
 endpoints = ["responses"]
+direct_model_backup_to_default = false
 {execution}
 [providers.primary]
 type = "responses"
