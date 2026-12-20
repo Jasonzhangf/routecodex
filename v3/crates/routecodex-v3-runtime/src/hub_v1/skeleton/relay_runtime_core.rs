@@ -2158,9 +2158,11 @@ where
     let govern_image_history = request_execution_control.image_history.clone();
     let (initial_plan, request_outcome) =
         match crate::operation_runner::plan_execution::await_v3_plan_execution_with_control_deadline(
-            request_execution_control
-                .attempt_budget()
-                .residence_deadline(),
+            Some(
+                request_execution_control
+                    .attempt_budget()
+                    .residence_deadline(),
+            ),
             Some(&request_execution_control),
             plan_and_govern_relay_request(
                 req02,
