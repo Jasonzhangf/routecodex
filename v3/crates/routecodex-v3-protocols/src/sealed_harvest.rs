@@ -1,6 +1,6 @@
 //! AppSDK `v0.1.0021` sealed WASM protocol circuits:
 //! - `routecodex.v3.protocol.harvest_and_seal` -> `inference-sse-decode-chip@0.2.0`
-//! - `routecodex.v3.protocol.wire_encode_sealed` -> `inference-wire-encode-chip@0.1.0`
+//! - `routecodex.v3.protocol.wire_encode_sealed` -> `inference-wire-encode-chip@0.2.0`
 //!
 //! Consumes read-only `.wasm` binaries from `~/.local/share/appsdk/chips/sealed/`
 //! with zero duplicate harvest state machine, zero synthetic SSE wrapping for
@@ -21,7 +21,7 @@ use thiserror::Error;
 pub const SEALED_SSE_DECODE_CHIP_ID: &str = "inference-sse-decode-chip";
 pub const SEALED_SSE_DECODE_CHIP_VERSION: &str = "0.2.0";
 pub const SEALED_WIRE_ENCODE_CHIP_ID: &str = "inference-wire-encode-chip";
-pub const SEALED_WIRE_ENCODE_CHIP_VERSION: &str = "0.1.0";
+pub const SEALED_WIRE_ENCODE_CHIP_VERSION: &str = "0.2.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum V3SealedDecodeProtocol {
@@ -414,10 +414,10 @@ pub fn v3_protocol_harvest_chain_descriptor() -> Value {
     describe_chip_inspection(&v3_protocol_harvest_and_seal_circuit().inspect())
 }
 
-// --- Sealed Wire Encode (`inference-wire-encode-chip@0.1.0`) ----------------
+// --- Sealed Wire Encode (`inference-wire-encode-chip@0.2.0`) ----------------
 
 fn default_wire_max_tokens() -> u64 {
-    16_384
+    4096
 }
 
 fn default_anthropic_version() -> String {
@@ -432,27 +432,35 @@ pub enum V3SealedWireProtocol {
     Responses,
     #[serde(rename = "codex-responses")]
     CodexResponses,
+    #[serde(rename = "openai-chat")]
+    OpenAiChat,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct V3SealedThinkingBudgetRule {
     pub effort: String,
-    pub budget_tokens: u64,
+    #[serde(default)]
+    pub budget_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct V3SealedReasoningEffortRule {
     pub effort: String,
-    pub wire_effort: String,
+    #[serde(default)]
+    pub standard_wire: Option<String>,
+    #[serde(default)]
+    pub xhigh_wire: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct V3SealedModelPatternRule {
-    pub substring_lower: String,
-    pub allow: bool,
+    pub contains_any: Vec<String>,
+    pub enabled: bool,
+    #[serde(default)]
+    pub supports_xhigh: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -503,15 +511,18 @@ pub enum V3SealedWireRole {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct V3SealedWireImage {
+    #[serde(default)]
     pub mime_type: String,
-    pub base64_data: String,
+    #[serde(default)]
+    pub data_url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct V3SealedWireToolCall {
-    pub id: String,
+    pub call_id: String,
     pub name: String,
+    #[serde(default)]
     pub arguments: BTreeMap<String, Value>,
 }
 
@@ -533,16 +544,19 @@ pub struct V3SealedWireMessage {
 #[serde(rename_all = "snake_case")]
 pub struct V3SealedWireToolDef {
     pub name: String,
+    #[serde(default)]
     pub description: String,
-    pub input_schema: Value,
+    #[serde(default)]
+    pub parameters: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct V3SealedStaticPrefixInput {
-    pub stable_header: String,
     #[serde(default)]
-    pub dynamic_tail: String,
+    pub global_text: String,
+    #[serde(default)]
+    pub scope_text: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -551,7 +565,7 @@ pub struct V3SealedWireEncodeRequest {
     #[serde(default)]
     pub base_url: String,
     pub model: String,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub stream: bool,
     #[serde(default)]
     pub max_tokens: u64,
@@ -578,7 +592,7 @@ pub struct V3SealedWireEncodeRequest {
     #[serde(default)]
     pub extra_headers: BTreeMap<String, String>,
     #[serde(default)]
-    pub extra_params: Option<BTreeMap<String, Value>>,
+    pub extra_params: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -696,8 +710,148 @@ pub fn run_v3_protocol_wire_encode_sealed(
         })?
 }
 
+type SealedWireEncodePolicySpecRow = (V3SealedWireProtocol, &'static str, u64, &'static str, bool);
+
+// @table:decisions object=SealedWireEncodePolicyDefaults module=protocol-sealed
+#[rustfmt::skip]
+const SEALED_WIRE_ENCODE_POLICY_DEFAULTS: &[SealedWireEncodePolicySpecRow] = &[
+    (V3SealedWireProtocol::Anthropic,      "https://api.anthropic.com", 16_384, "2023-06-01", true),
+    (V3SealedWireProtocol::Responses,      "https://api.openai.com",    16_384, "2023-06-01", true),
+    (V3SealedWireProtocol::CodexResponses, "https://api.openai.com",    16_384, "2023-06-01", true),
+    (V3SealedWireProtocol::OpenAiChat,     "https://api.openai.com",    16_384, "2023-06-01", true),
+];
+
+impl V3SealedWireEncodePolicyTable {
+    pub fn for_protocol(protocol: V3SealedWireProtocol) -> Self {
+        let (_, base_url, max_tokens, anthropic_ver, encode_tools) =
+            routecodex_v3_config::table_fsm::decide_one(
+                SEALED_WIRE_ENCODE_POLICY_DEFAULTS,
+                |(candidate, _, _, _, _)| *candidate == protocol,
+                |row| *row,
+            )
+            .expect("every V3SealedWireProtocol has a unique default cold table row");
+        Self {
+            protocol,
+            default_base_url: base_url.to_string(),
+            default_instructions: String::new(),
+            default_max_tokens: max_tokens,
+            anthropic_version: anthropic_ver.to_string(),
+            static_headers: Vec::new(),
+            session_header_names: Vec::new(),
+            sticky_turn_state_header: None,
+            system_split_markers: Vec::new(),
+            volatile_prefix_markers: Vec::new(),
+            ephemeral_tail_markers: Vec::new(),
+            anthropic_thinking_budgets: Vec::new(),
+            anthropic_thinking_model_patterns: Vec::new(),
+            responses_reasoning_rules: Vec::new(),
+            responses_reasoning_model_patterns: Vec::new(),
+            encode_wire_tool_names: encode_tools,
+        }
+    }
+}
+
 pub fn v3_protocol_wire_encode_chain_descriptor() -> Value {
     describe_chip_inspection(&v3_protocol_wire_encode_circuit().inspect())
+}
+
+fn execute_v3_sealed_protocol_circuits_witness() -> Result<Value, String> {
+    let raw_sse = concat!(
+        "event: response.output_text.delta\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n",
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_probe\",\"status\":\"completed\",\"usage\":{\"input_tokens\":4,\"output_tokens\":1,\"total_tokens\":5}}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let mut decoder = routecodex_v3_sse::SseIncrementalDecoder::new(
+        routecodex_v3_sse::SseTransportLimits::default(),
+    );
+    let frames = decoder
+        .push(routecodex_v3_sse::build_v3_sse_transport_in_01_raw_chunk(
+            raw_sse.as_bytes(),
+        ))
+        .map_err(|error| error.to_string())?;
+    decoder.finish().map_err(|error| error.to_string())?;
+
+    let decode_policy =
+        V3SealedSseDecodePolicyTable::for_protocol(V3SealedDecodeProtocol::Responses);
+    let mk_input = || V3ProtocolHarvestInput {
+        model: "gpt-5".to_string(),
+        payload: V3ProtocolHarvestPayload::ValidatedSseFrames(frames.clone()),
+        wire_to_internal_tools: BTreeMap::new(),
+        duration_ms: 10,
+        first_token_ms: Some(2),
+        preserve_chunk_boundaries: Some(false),
+    };
+    let _warm = run_v3_protocol_harvest_and_seal(&decode_policy, mk_input())
+        .map_err(|error| error.to_string())?;
+    let harvested = run_v3_protocol_harvest_and_seal(&decode_policy, mk_input())
+        .map_err(|error| error.to_string())?;
+    if harvested.step.text != "ok" {
+        return Err(format!(
+            "sealed SSE harvest witness text mismatch: expected 'ok', got '{}'",
+            harvested.step.text
+        ));
+    }
+
+    let encode_policy =
+        V3SealedWireEncodePolicyTable::for_protocol(V3SealedWireProtocol::Responses);
+    let encoded = run_v3_protocol_wire_encode_sealed(
+        &encode_policy,
+        V3SealedWireEncodeRequest {
+            base_url: encode_policy.default_base_url.clone(),
+            model: "gpt-5".to_string(),
+            stream: true,
+            max_tokens: 256,
+            reasoning_effort: None,
+            static_prefix: None,
+            messages: vec![V3SealedWireMessage {
+                role: V3SealedWireRole::User,
+                content: "ping".to_string(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                images: Vec::new(),
+            }],
+            tools: Vec::new(),
+            transient_nudge: None,
+            cache_key: None,
+            session_id: None,
+            previous_response_id: None,
+            turn_state: None,
+            instructions: None,
+            extra_headers: BTreeMap::new(),
+            extra_params: None,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    if !encoded.stream || encoded.body_bytes().is_empty() {
+        return Err(
+            "sealed wire encode witness produced an empty or non-streaming envelope".to_string(),
+        );
+    }
+
+    Ok(serde_json::json!({
+        "status": "verified",
+        "harvest_chip": format!("{SEALED_SSE_DECODE_CHIP_ID}@{SEALED_SSE_DECODE_CHIP_VERSION}"),
+        "wire_encode_chip": format!("{SEALED_WIRE_ENCODE_CHIP_ID}@{SEALED_WIRE_ENCODE_CHIP_VERSION}"),
+        "zero_page_growth": harvested.zero_page_growth,
+    }))
+}
+
+/// Executes and caches live runtime verification of both sealed WASM protocol
+/// circuits (`routecodex.v3.protocol.harvest_and_seal` and
+/// `routecodex.v3.protocol.wire_encode_sealed`) for `rccv3 inspect`.
+pub fn verify_v3_sealed_protocol_circuits_live() -> Result<Value, String> {
+    if std::env::var_os(crate::sealed_wasm_host::APPSDK_SEALED_CHIPS_DIR_ENV).is_some() {
+        return execute_v3_sealed_protocol_circuits_witness();
+    }
+    static VERIFIED: OnceLock<Value> = OnceLock::new();
+    if let Some(cached) = VERIFIED.get() {
+        return Ok(cached.clone());
+    }
+    let witness = execute_v3_sealed_protocol_circuits_witness()?;
+    let _ = VERIFIED.set(witness.clone());
+    Ok(witness)
 }
 
 #[cfg(test)]
@@ -894,7 +1048,7 @@ mod tests {
             ephemeral_tail_markers: Vec::new(),
             anthropic_thinking_budgets: vec![V3SealedThinkingBudgetRule {
                 effort: "high".to_string(),
-                budget_tokens: 4096,
+                budget_tokens: Some(4096),
             }],
             anthropic_thinking_model_patterns: Vec::new(),
             responses_reasoning_rules: Vec::new(),
@@ -908,8 +1062,8 @@ mod tests {
             max_tokens: 4096,
             reasoning_effort: Some("high".to_string()),
             static_prefix: Some(V3SealedStaticPrefixInput {
-                stable_header: "You are a strict coding agent.".to_string(),
-                dynamic_tail: String::new(),
+                global_text: "You are a strict coding agent.".to_string(),
+                scope_text: String::new(),
             }),
             messages: vec![V3SealedWireMessage {
                 role: V3SealedWireRole::User,
@@ -921,7 +1075,7 @@ mod tests {
             tools: vec![V3SealedWireToolDef {
                 name: "fs.read_file".to_string(),
                 description: "Read a file".to_string(),
-                input_schema: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+                parameters: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
             }],
             transient_nudge: None,
             cache_key: None,
@@ -1208,5 +1362,196 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(pool.cached_table_count(), 2);
+    }
+
+    #[test]
+    fn sealed_wire_encode_010_020_parity_and_openai_chat_upgrade() {
+        let eval_with_version = |version: &str,
+                                 policy: &V3SealedWireEncodePolicyTable,
+                                 req: &V3SealedWireEncodeRequest|
+         -> Result<V3SealedEncodedWireEnvelope, V3SealedWasmError> {
+            let table_bytes = serde_json::to_vec(policy).unwrap();
+            let input_bytes = serde_json::to_vec(req).unwrap();
+            let mut instance = V3SealedWasmChipInstance::load_from_sealed_catalog(
+                SEALED_WIRE_ENCODE_CHIP_ID,
+                version,
+                &table_bytes,
+                V3SealedWasmBufferPolicy::default(),
+            )?;
+            let receipt = instance.eval_bytes(&input_bytes)?;
+            assert!(receipt.zero_page_growth());
+            Ok(serde_json::from_slice(&receipt.payload).unwrap())
+        };
+
+        let mut anthropic_policy =
+            V3SealedWireEncodePolicyTable::for_protocol(V3SealedWireProtocol::Anthropic);
+        anthropic_policy.anthropic_thinking_budgets = vec![V3SealedThinkingBudgetRule {
+            effort: "high".to_string(),
+            budget_tokens: Some(4096),
+        }];
+
+        let anthropic_req = V3SealedWireEncodeRequest {
+            base_url: "https://api.anthropic.com".to_string(),
+            model: "claude-sonnet-4-5".to_string(),
+            stream: true,
+            max_tokens: 4096,
+            reasoning_effort: Some("high".to_string()),
+            static_prefix: Some(V3SealedStaticPrefixInput {
+                global_text: "You are a strict coding agent.".to_string(),
+                scope_text: "Repo scope.".to_string(),
+            }),
+            messages: vec![
+                V3SealedWireMessage {
+                    role: V3SealedWireRole::User,
+                    content: "first user turn".to_string(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                    images: Vec::new(),
+                },
+                V3SealedWireMessage {
+                    role: V3SealedWireRole::Assistant,
+                    content: "first assistant turn".to_string(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                    images: Vec::new(),
+                },
+                V3SealedWireMessage {
+                    role: V3SealedWireRole::User,
+                    content: "second user turn".to_string(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                    images: Vec::new(),
+                },
+            ],
+            tools: vec![V3SealedWireToolDef {
+                name: "mcp.fs:read/file-1_ok".to_string(),
+                description: "Read a file".to_string(),
+                parameters: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+            }],
+            transient_nudge: None,
+            cache_key: None,
+            session_id: Some("sess-parity".to_string()),
+            previous_response_id: None,
+            turn_state: None,
+            instructions: None,
+            extra_headers: BTreeMap::new(),
+            extra_params: None,
+        };
+
+        let env_010 = eval_with_version("0.1.0", &anthropic_policy, &anthropic_req)
+            .expect("0.1.0 anthropic encode must succeed");
+        let env_020 = eval_with_version("0.2.0", &anthropic_policy, &anthropic_req)
+            .expect("0.2.0 anthropic encode must succeed");
+        assert_eq!(env_010, env_020, "0.1.0 and 0.2.0 must preserve parity");
+
+        // 1) encode_wire_tool_names: '.' -> '__', other non-[A-Za-z0-9_-] -> '_'
+        assert_eq!(
+            env_020
+                .wire_to_internal_tools
+                .get("mcp__fs_read_file-1_ok")
+                .map(String::as_str),
+            Some("mcp.fs:read/file-1_ok")
+        );
+        let body_020: Value = serde_json::from_str(env_020.body_json_str()).unwrap();
+        assert_eq!(body_020["tools"][0]["name"], "mcp__fs_read_file-1_ok");
+
+        // 2) cache_control unconditionally injected {"type":"ephemeral"}, capped at MAX_ANTHROPIC_BREAKPOINTS=4
+        assert_eq!(env_020.breakpoint_count, 4);
+        let mut ephemeral_count = 0usize;
+        if let Some(system_blocks) = body_020["system"].as_array() {
+            for block in system_blocks {
+                if block.get("cache_control") == Some(&json!({"type": "ephemeral"})) {
+                    ephemeral_count += 1;
+                }
+            }
+        }
+        if let Some(tools) = body_020["tools"].as_array() {
+            for tool in tools {
+                if tool.get("cache_control") == Some(&json!({"type": "ephemeral"})) {
+                    ephemeral_count += 1;
+                }
+            }
+        }
+        if let Some(messages) = body_020["messages"].as_array() {
+            for msg in messages {
+                if let Some(content) = msg["content"].as_array() {
+                    for part in content {
+                        if part.get("cache_control") == Some(&json!({"type": "ephemeral"})) {
+                            ephemeral_count += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(ephemeral_count, 4);
+
+        // 3) max_tokens uplift when thinking is enabled: max(base=4096, budget=4096 + 4096) = 8192
+        assert_eq!(body_020["thinking"]["budget_tokens"], 4096);
+        assert_eq!(body_020["max_tokens"], 8192);
+
+        // 4) Upgrade necessity proof: 0.1.0 rejects protocol:"openai-chat" with -2 InvalidTable, 0.2.0 succeeds
+        let openai_chat_policy =
+            V3SealedWireEncodePolicyTable::for_protocol(V3SealedWireProtocol::OpenAiChat);
+        let openai_chat_req = V3SealedWireEncodeRequest {
+            base_url: "https://api.openai.com".to_string(),
+            model: "gpt-5".to_string(),
+            stream: true,
+            max_tokens: 1024,
+            reasoning_effort: None,
+            static_prefix: None,
+            messages: vec![V3SealedWireMessage {
+                role: V3SealedWireRole::User,
+                content: "ping openai-chat".to_string(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                images: Vec::new(),
+            }],
+            tools: vec![V3SealedWireToolDef {
+                name: "mcp.fs.read_file".to_string(),
+                description: "Read a file".to_string(),
+                parameters: json!({"type": "object"}),
+            }],
+            transient_nudge: None,
+            cache_key: None,
+            session_id: None,
+            previous_response_id: None,
+            turn_state: None,
+            instructions: None,
+            extra_headers: BTreeMap::new(),
+            extra_params: None,
+        };
+
+        let err_010 = eval_with_version("0.1.0", &openai_chat_policy, &openai_chat_req)
+            .expect_err("0.1.0 must reject protocol:\"openai-chat\" with -2 InvalidTable");
+        assert!(
+            matches!(
+                err_010,
+                V3SealedWasmError::AbiNegativeCode {
+                    code: -2,
+                    kind: V3WasmAbiErrorCode::InvalidTable,
+                    ..
+                }
+            ),
+            "expected -2 InvalidTable on 0.1.0, got {err_010:?}"
+        );
+
+        let env_chat_020 = eval_with_version("0.2.0", &openai_chat_policy, &openai_chat_req)
+            .expect("0.2.0 must accept protocol:\"openai-chat\"");
+        assert_eq!(env_chat_020.protocol, V3SealedWireProtocol::OpenAiChat);
+        assert_eq!(
+            env_chat_020.url,
+            "https://api.openai.com/v1/chat/completions"
+        );
+        let chat_body: Value = serde_json::from_str(env_chat_020.body_json_str()).unwrap();
+        assert_eq!(chat_body["model"], "gpt-5");
+        assert_eq!(
+            chat_body["tools"][0]["function"]["name"],
+            "mcp__fs__read_file"
+        );
+
+        let env_chat_sealed =
+            run_v3_protocol_wire_encode_sealed(&openai_chat_policy, openai_chat_req)
+                .expect("default sealed wire encode 0.2.0 must accept openai-chat");
+        assert_eq!(env_chat_sealed, env_chat_020);
     }
 }
