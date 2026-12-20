@@ -547,6 +547,7 @@ pub(crate) fn observe_v3_target_successors(
     let reader = V3SessionGlobalSchedulingReader {
         session,
         global: health,
+        reserved_control: None,
     };
     V3TargetInterpreter::default().observe_eligible_occurrences_with_scope(
         expanded,
@@ -657,6 +658,7 @@ pub(crate) fn refresh_selected_dispatch(
     let scheduling_reader = V3SessionGlobalSchedulingReader {
         session: &session_reader,
         global: health,
+        reserved_control: control,
     };
     let active_ctx = keys.map(|state| routecodex_v3_target::V3ActiveKeySelectionContext {
         listener_id: session.server_id(),
@@ -949,6 +951,32 @@ pub(crate) fn select_v3_target_with_session_then_global(
     )
 }
 
+static TARGET_SELECTION_GATE: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+pub(crate) fn try_reserve_preferred_in_flight(
+    control: &crate::execution_control::V3RequestExecutionControl,
+    candidate: &V3TargetCandidate,
+) -> bool {
+    let key = format!("{}:{}", candidate.provider_id, candidate.auth_alias);
+    let _selection_guard = TARGET_SELECTION_GATE
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let tracker =
+        routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared();
+    if control.has_reserved_in_flight(&key) {
+        return true;
+    }
+    let max_in_flight = candidate.initial_concurrency_budget as usize;
+    if tracker.is_blocked_by_local_fifo_or_backoff(&key)
+        || (max_in_flight > 0 && tracker.in_flight(&key) >= max_in_flight)
+    {
+        return false;
+    }
+    control.reserve_in_flight(&key);
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn select_v3_target_with_session_then_global_and_skips(
     target: &V3TargetInterpreter,
@@ -974,9 +1002,8 @@ pub(crate) fn select_v3_target_with_session_then_global_and_skips(
     let reader = V3SessionGlobalSchedulingReader {
         session: session_availability,
         global: global_availability,
+        reserved_control: None,
     };
-    static TARGET_SELECTION_GATE: std::sync::OnceLock<std::sync::Mutex<()>> =
-        std::sync::OnceLock::new();
     let _selection_guard = TARGET_SELECTION_GATE
         .get_or_init(|| std::sync::Mutex::new(()))
         .lock()
@@ -1011,6 +1038,7 @@ pub(crate) fn select_v3_target_with_session_then_global_and_skips(
 struct V3SessionGlobalSchedulingReader<'health> {
     session: &'health dyn V3ProviderAvailabilityReader,
     global: &'health V3ProviderFailureRuntimeHealth,
+    reserved_control: Option<&'health crate::execution_control::V3RequestExecutionControl>,
 }
 
 impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
@@ -1098,6 +1126,22 @@ impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
             base_weight,
             now_ms,
         )
+    }
+
+    fn in_flight_count(&self, provider_id: &str, auth_alias: &str) -> usize {
+        let key = format!("{provider_id}:{auth_alias}");
+        let tracker =
+            routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared();
+        if self
+            .reserved_control
+            .is_some_and(|control| control.has_reserved_in_flight(&key))
+        {
+            return tracker.in_flight(&key).saturating_sub(1);
+        }
+        if tracker.is_blocked_by_local_fifo_or_backoff(&key) {
+            return usize::MAX;
+        }
+        tracker.in_flight(&key)
     }
 }
 

@@ -329,6 +329,60 @@ fn declared_local_provider_may_exceed_the_remote_first_byte_budget() {
 }
 
 #[test]
+fn remote_provider_rejects_local_concurrency_wait_and_backoff_ladder() {
+    let invalid_wait = FULL_CONFIG.replace(
+        "concurrency = { max_in_flight = 8, acquire_timeout_ms = 60000, stale_lease_ms = 300000 }",
+        "concurrency = { max_in_flight = 2, acquire_timeout_ms = 60000, stale_lease_ms = 300000, wait_until_slot = true }",
+    );
+    let err = compile_v3_config_05_manifest(parse_v3_config_02_authoring(&invalid_wait).unwrap())
+        .unwrap_err();
+    assert!(err.to_string().contains("requires local = true"), "{err}");
+
+    let invalid_ladder = FULL_CONFIG.replace(
+        "concurrency = { max_in_flight = 8, acquire_timeout_ms = 60000, stale_lease_ms = 300000 }",
+        "concurrency = { max_in_flight = 2, acquire_timeout_ms = 60000, stale_lease_ms = 300000, backoff_ladder_ms = [15000, 35000] }",
+    );
+    let err = compile_v3_config_05_manifest(parse_v3_config_02_authoring(&invalid_ladder).unwrap())
+        .unwrap_err();
+    assert!(err.to_string().contains("requires local = true"), "{err}");
+}
+
+#[test]
+fn local_provider_validates_concurrency_backoff_ladder_and_accepts_valid_values() {
+    let empty_ladder = FULL_CONFIG.replace(
+        "concurrency = { max_in_flight = 8, acquire_timeout_ms = 60000, stale_lease_ms = 300000 }",
+        "local = true\nconcurrency = { max_in_flight = 4, acquire_timeout_ms = 60000, stale_lease_ms = 300000, wait_until_slot = true, backoff_ladder_ms = [] }",
+    );
+    let err = compile_v3_config_05_manifest(parse_v3_config_02_authoring(&empty_ladder).unwrap())
+        .unwrap_err();
+    assert!(err.to_string().contains("must be non-empty"), "{err}");
+
+    let zero_ladder = FULL_CONFIG.replace(
+        "concurrency = { max_in_flight = 8, acquire_timeout_ms = 60000, stale_lease_ms = 300000 }",
+        "local = true\nconcurrency = { max_in_flight = 4, acquire_timeout_ms = 60000, stale_lease_ms = 300000, wait_until_slot = true, backoff_ladder_ms = [15000, 0] }",
+    );
+    let err = compile_v3_config_05_manifest(parse_v3_config_02_authoring(&zero_ladder).unwrap())
+        .unwrap_err();
+    assert!(err.to_string().contains("positive millisecond"), "{err}");
+
+    let valid = FULL_CONFIG.replace(
+        "concurrency = { max_in_flight = 8, acquire_timeout_ms = 60000, stale_lease_ms = 300000 }",
+        "local = true\nconcurrency = { max_in_flight = 4, acquire_timeout_ms = 60000, stale_lease_ms = 300000, waitUntilSlot = true, backoffLadderMs = [15000, 35000, 69000] }",
+    );
+    let manifest = compile_v3_config_05_manifest(parse_v3_config_02_authoring(&valid).unwrap())
+        .expect("valid local concurrency config");
+    let concurrency = manifest.providers["cc"]
+        .concurrency
+        .as_ref()
+        .expect("concurrency present");
+    assert!(concurrency.wait_until_slot);
+    assert_eq!(
+        concurrency.backoff_ladder_ms.as_deref(),
+        Some(&[15_000, 35_000, 69_000][..])
+    );
+}
+
+#[test]
 fn http_sse_keepalive_config_defaults_when_canonical_environment_input_is_absent() {
     assert_eq!(
         resolve_v3_http_sse_keepalive_ms(None, None).unwrap(),

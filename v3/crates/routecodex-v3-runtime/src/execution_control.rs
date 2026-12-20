@@ -159,6 +159,23 @@ pub struct V3RequestExecutionControl {
             )>,
         >,
     >,
+    fifo_ticket: Arc<
+        Mutex<Option<routecodex_v3_provider_responses::in_flight_tracker::V3FifoWaiterTicket>>,
+    >,
+    local_unbounded_wait_active: Arc<AtomicBool>,
+    local_unbounded_wait_notify: Arc<tokio::sync::Notify>,
+}
+
+pub(crate) struct V3LocalUnboundedWaitGuard {
+    active: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for V3LocalUnboundedWaitGuard {
+    fn drop(&mut self) {
+        self.active.store(false, Ordering::Release);
+        self.notify.notify_waiters();
+    }
 }
 
 enum V3RequestFailure {
@@ -274,6 +291,42 @@ impl V3RequestExecutionControl {
             .contains(provider_id)
     }
 
+    pub(crate) fn clear_dispatched_provider_failure(&self, provider_id: &str) {
+        let mut excluded = self
+            .dispatched_failed_providers
+            .lock()
+            .expect("dispatched failed providers custody");
+        excluded.remove(provider_id);
+    }
+
+    pub(crate) fn store_fifo_ticket(
+        &self,
+        ticket: routecodex_v3_provider_responses::in_flight_tracker::V3FifoWaiterTicket,
+    ) {
+        let mut slot = self.fifo_ticket.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = Some(ticket);
+    }
+
+    pub(crate) fn take_fifo_ticket(
+        &self,
+    ) -> Option<routecodex_v3_provider_responses::in_flight_tracker::V3FifoWaiterTicket> {
+        let mut slot = self.fifo_ticket.lock().unwrap_or_else(|e| e.into_inner());
+        slot.take()
+    }
+
+    pub(crate) fn enter_local_unbounded_wait(&self) -> V3LocalUnboundedWaitGuard {
+        self.local_unbounded_wait_active
+            .store(true, Ordering::Release);
+        V3LocalUnboundedWaitGuard {
+            active: Arc::clone(&self.local_unbounded_wait_active),
+            notify: Arc::clone(&self.local_unbounded_wait_notify),
+        }
+    }
+
+    pub(crate) fn is_local_unbounded_wait_active(&self) -> bool {
+        self.local_unbounded_wait_active.load(Ordering::Acquire)
+    }
+
     pub(crate) fn record_undispatched_identity_skip(&self, identity: V3ActiveKeyIdentity) {
         self.undispatched_skipped_identities
             .lock()
@@ -352,6 +405,9 @@ impl V3RequestExecutionControl {
             dispatched_failed_providers: Arc::default(),
             undispatched_skipped_identities: Arc::default(),
             reserved_in_flight: Arc::default(),
+            fifo_ticket: Arc::default(),
+            local_unbounded_wait_active: Arc::default(),
+            local_unbounded_wait_notify: Arc::default(),
         })
     }
 
@@ -373,6 +429,9 @@ impl V3RequestExecutionControl {
             dispatched_failed_providers: Arc::default(),
             undispatched_skipped_identities: Arc::default(),
             reserved_in_flight: Arc::default(),
+            fifo_ticket: Arc::default(),
+            local_unbounded_wait_active: Arc::default(),
+            local_unbounded_wait_notify: Arc::default(),
         }
     }
 
@@ -400,6 +459,14 @@ impl V3RequestExecutionControl {
         } else {
             None
         }
+    }
+
+    pub(crate) fn has_reserved_in_flight(&self, provider_key: &str) -> bool {
+        self.reserved_in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|(key, _)| key == provider_key)
     }
 
     pub(crate) fn release_reserved_in_flight(&self) {

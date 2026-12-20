@@ -2157,11 +2157,18 @@ where
     );
     let govern_image_history = request_execution_control.image_history.clone();
     let (initial_plan, request_outcome) =
-        match crate::operation_runner::plan_execution::await_v3_plan_execution_with_deadline(
+        match crate::operation_runner::plan_execution::await_v3_plan_execution_with_control_deadline(
             request_execution_control
                 .attempt_budget()
                 .residence_deadline(),
-            plan_and_govern_relay_request(req02, request_hook_profile, govern_image_history, plan),
+            Some(&request_execution_control),
+            plan_and_govern_relay_request(
+                req02,
+                request_hook_profile,
+                govern_image_history,
+                Some(&request_execution_control),
+                plan,
+            ),
         )
         .await
         {
@@ -2239,6 +2246,16 @@ where
         };
         ($selected:expr, $failure:expr, $code:expr, $timed_out:expr, $stream_obs:expr $(,)?) => {{
             refill.round = None;
+            let local_retry_meta = {
+                let c = &$selected.candidate;
+                (c.is_local && c.concurrency_wait_until_slot).then(|| {
+                    (
+                        c.provider_id.clone(),
+                        c.auth_alias.clone(),
+                        c.concurrency_backoff_ladder_ms.clone(),
+                    )
+                })
+            };
             let failure_val = $failure;
             let prev_events_len = failure_events.len();
             let terminal_failure =
@@ -2277,6 +2294,41 @@ where
                 }
             }
             if let Some(terminal_failure) = terminal_failure {
+                let is_retryable_source = terminal_failure.attempt_source.as_ref().is_none_or(|s| {
+                    s.source_kind == routecodex_v3_error::V3ErrorSourceKind::ProviderFailure
+                        || routecodex_v3_error::is_v3_recoverable_response_processing_source(s)
+                });
+                if let Some((provider_id, auth_alias, ladder)) = local_retry_meta.filter(|_| {
+                    is_retryable_source
+                        && routecodex_v3_error::backoff_chip::is_retryable_local_overload_status(
+                            terminal_failure.provider_status,
+                        )
+                }) {
+                    let key = format!("{provider_id}:{auth_alias}");
+                    let (ordinal, delay) =
+                        routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
+                            .record_local_overload(
+                                &key,
+                                ladder.as_deref(),
+                                |ord, l| {
+                                    routecodex_v3_error::backoff_chip::resolve_local_overload_backoff_ms(
+                                        ord, l,
+                                    )
+                                    .unwrap_or(69_000)
+                                },
+                            );
+                    eprintln!(
+                        "[local-overload-backoff] provider={} ordinal={} wait_ms={}",
+                        key,
+                        ordinal,
+                        delay.as_millis()
+                    );
+                    request_execution_control.clear_dispatched_provider_failure(&provider_id);
+                    failed_candidates.clear_busy_candidates();
+                    retry_selected = None;
+                    tokio::time::sleep(delay).await;
+                    continue;
+                }
                 let failure_obs = current_selected_observability.clone().map(|mut obs| {
                     obs.provider_failure_events = failure_events.clone();
                     obs

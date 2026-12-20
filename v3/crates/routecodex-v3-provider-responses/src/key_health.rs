@@ -214,7 +214,11 @@ pub trait V3ProviderSchedulingReader {
 
     fn in_flight_count(&self, provider_id: &str, auth_alias: &str) -> usize {
         let key = format!("{provider_id}:{auth_alias}");
-        crate::in_flight_tracker::V3InFlightTracker::process_shared().in_flight(&key)
+        let tracker = crate::in_flight_tracker::V3InFlightTracker::process_shared();
+        if tracker.is_blocked_by_local_fifo_or_backoff(&key) {
+            return usize::MAX;
+        }
+        tracker.in_flight(&key)
     }
 }
 

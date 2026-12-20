@@ -4563,6 +4563,8 @@ fn concurrency_saturation_switches_provider_and_restores_after_release() {
                 max_in_flight: 3,
                 acquire_timeout_ms: 60_000,
                 stale_lease_ms: 300_000,
+                wait_until_slot: false,
+                backoff_ladder_ms: None,
             });
     }
 

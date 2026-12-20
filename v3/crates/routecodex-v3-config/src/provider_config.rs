@@ -155,6 +155,8 @@ pub(crate) fn compile_provider_directory(
                         max_in_flight: concurrency.max_in_flight.unwrap_or(40),
                         acquire_timeout_ms: concurrency.acquire_timeout_ms.unwrap_or(60000),
                         stale_lease_ms: concurrency.stale_lease_ms.unwrap_or(300000),
+                        wait_until_slot: concurrency.wait_until_slot.unwrap_or(false),
+                        backoff_ladder_ms: concurrency.backoff_ladder_ms,
                     }
                 }),
                 health: v3.health,
@@ -587,6 +589,12 @@ pub struct V2ProviderConcurrencyConfig {
     /// Legacy compatibility field. Business request admission does not wait on concurrency.
     pub acquire_timeout_ms: Option<u64>,
     pub stale_lease_ms: Option<u64>,
+    /// Local-only (`local = true`): wait indefinitely in a FIFO queue for a free slot.
+    #[serde(default, alias = "wait_until_slot")]
+    pub wait_until_slot: Option<bool>,
+    /// Local-only (`local = true`): escalating overload backoff ladder in milliseconds.
+    #[serde(default, alias = "backoff_ladder_ms")]
+    pub backoff_ladder_ms: Option<Vec<u64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

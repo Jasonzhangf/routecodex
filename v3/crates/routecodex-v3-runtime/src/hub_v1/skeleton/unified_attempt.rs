@@ -147,6 +147,14 @@ impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
                 now_ms,
             );
         }
+        if selected.candidate.is_local && selected.candidate.concurrency_wait_until_slot {
+            let key = format!(
+                "{}:{}",
+                selected.candidate.provider_id, selected.candidate.auth_alias
+            );
+            routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
+                .record_local_success(&key);
+        }
         commit_route_policy_pending_nonfatal(route_policy_pending, request_id, timing_stage);
         Ok(())
     }
@@ -369,8 +377,9 @@ pub(crate) async fn plan_next_candidate_attempt<D: V3WireDialect>(
         crate::operation_runner::plan_execution::V3PreferredSelection::pending(s, active_episode)
     });
     let (planned_request, plan) =
-        crate::operation_runner::plan_execution::await_v3_plan_execution_with_deadline(
+        crate::operation_runner::plan_execution::await_v3_plan_execution_with_control_deadline(
             attempt_budget.residence_deadline(),
+            request_execution_control.as_ref(),
             crate::operation_runner::plan_execution::run_v3_plan_execution_operator_with_probes_active_keys(
                 attempt_budget.clone(),
                 request_body,
@@ -380,7 +389,7 @@ pub(crate) async fn plan_next_candidate_attempt<D: V3WireDialect>(
                 health,
                 active_keys,
                 &attempt_skeleton.busy_candidates,
-                request_execution_control,
+                request_execution_control.clone(),
                 now_ms,
                 deterministic_sample,
                 allow_exhaustion_rescue_probe,

@@ -341,7 +341,8 @@ pub struct V3ResponsesProtocolExecutionPlanFailure {
     pub error_operator_fault: Option<crate::V3RelayErrorOperatorFault>,
     pub(crate) recovery_candidates:
         Option<Box<routecodex_v3_target::V3Target09CandidateSetExpanded>>,
-    pub(crate) concurrency_acquire_timeout_ms: Option<u64>,
+    pub(crate) concurrency_wait_policy:
+        Option<crate::operation_runner::plan_execution::V3SaturatedWaitPolicy>,
 }
 
 pub(crate) fn protocol_plan_operator_fault(
@@ -353,7 +354,7 @@ pub(crate) fn protocol_plan_operator_fault(
         node_trace,
         error_operator_fault: Some(fault),
         recovery_candidates: None,
-        concurrency_acquire_timeout_ms: None,
+        concurrency_wait_policy: None,
     }
 }
 
