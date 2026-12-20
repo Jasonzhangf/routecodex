@@ -1170,12 +1170,20 @@ where
                             retry_selected = None;
                             continue;
                         }
-                        consecutive_errors = consecutive_errors.saturating_add(1);
-                        crate::operation_runner::plan_execution::sleep_consecutive_error_backoff(
-                            consecutive_errors,
-                            attempt_budget.residence_deadline(),
-                        )
-                        .await;
+                        // The consecutive-error ladder measures provider-boundary failures: a
+                        // request-local failure outside the provider boundary (e.g. post-selection
+                        // request build) must not advance the provider-side consecutive error
+                        // counter nor consume a backoff wait. Reselection still proceeds.
+                        if $dispatched {
+                            consecutive_errors = consecutive_errors.saturating_add(1);
+                            crate::operation_runner::plan_execution::sleep_consecutive_error_backoff(
+                                consecutive_errors,
+                                attempt_budget.residence_deadline(),
+                            )
+                            .await;
+                        } else {
+                            trace.push("V3ConsecutiveBackoffSkippedNotDispatched");
+                        }
                         retry_selected = next;
                         continue;
                     }
