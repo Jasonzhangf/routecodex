@@ -104,6 +104,7 @@ fn session_probe(debug: &V3DebugRuntime) -> V3DebugError {
 }
 
 async fn cancelled_request(stream: bool) {
+    let _lock = TEST_HOME_LOCK.lock().await;
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_addr = upstream.local_addr().unwrap();
     let hold_upstream = tokio::spawn(async move {
@@ -112,6 +113,7 @@ async fn cancelled_request(stream: bool) {
         }
     });
     let root = tempfile::tempdir().unwrap();
+    let _home = TestHomeGuard::set(root.path());
     let (mut router, debug) = listener_with_base_url(
         root.path(),
         "responses",
