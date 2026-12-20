@@ -2248,13 +2248,13 @@ where
             refill.round = None;
             let local_retry_meta = {
                 let c = &$selected.candidate;
-                (c.is_local && c.concurrency_wait_until_slot).then(|| {
-                    (
-                        c.provider_id.clone(),
-                        c.auth_alias.clone(),
-                        c.concurrency_backoff_ladder_ms.clone(),
-                    )
-                })
+                (
+                    c.is_local,
+                    c.concurrency_wait_until_slot,
+                    c.provider_id.clone(),
+                    c.auth_alias.clone(),
+                    c.concurrency_backoff_ladder_ms.clone(),
+                )
             };
             let failure_val = $failure;
             let prev_events_len = failure_events.len();
@@ -2298,35 +2298,30 @@ where
                     s.source_kind == routecodex_v3_error::V3ErrorSourceKind::ProviderFailure
                         || routecodex_v3_error::is_v3_recoverable_response_processing_source(s)
                 });
-                if let Some((provider_id, auth_alias, ladder)) = local_retry_meta.filter(|_| {
-                    is_retryable_source
-                        && routecodex_v3_error::backoff_chip::is_retryable_local_overload_status(
-                            terminal_failure.provider_status,
-                        )
-                }) {
-                    let key = format!("{provider_id}:{auth_alias}");
-                    let (ordinal, delay) =
-                        routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
-                            .record_local_overload(
-                                &key,
-                                ladder.as_deref(),
-                                |ord, l| {
-                                    routecodex_v3_error::backoff_chip::resolve_local_overload_backoff_ms(
-                                        ord, l,
-                                    )
-                                    .unwrap_or(69_000)
-                                },
-                            );
-                    eprintln!(
-                        "[local-overload-backoff] provider={} ordinal={} wait_ms={}",
-                        key,
-                        ordinal,
-                        delay.as_millis()
-                    );
-                    request_execution_control.clear_dispatched_provider_failure(&provider_id);
+                let retry_decision = routecodex_v3_error::backoff_chip::resolve_local_overload_retry(
+                    &routecodex_v3_error::backoff_chip::V3LocalOverloadRetryFacts {
+                        is_local: local_retry_meta.0,
+                        wait_until_slot: local_retry_meta.1,
+                        is_terminal_exhaustion: true,
+                        is_retryable_source,
+                        status: terminal_failure.provider_status,
+                    },
+                )
+                .unwrap_or(
+                    routecodex_v3_error::backoff_chip::V3LocalOverloadRetryDecision::PreserveTerminal,
+                );
+                if retry_decision
+                    == routecodex_v3_error::backoff_chip::V3LocalOverloadRetryDecision::RetryWithBackoff
+                {
                     failed_candidates.clear_busy_candidates();
                     retry_selected = None;
-                    tokio::time::sleep(delay).await;
+                    crate::operation_runner::plan_execution::execute_local_overload_backoff_retry(
+                        &request_execution_control,
+                        &local_retry_meta.2,
+                        &local_retry_meta.3,
+                        local_retry_meta.4.as_deref(),
+                    )
+                    .await;
                     continue;
                 }
                 let failure_obs = current_selected_observability.clone().map(|mut obs| {

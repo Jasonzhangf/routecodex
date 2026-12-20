@@ -1106,13 +1106,22 @@ where
                     } else {
                         None
                     };
-                    if policy_result.decision.action
-                        == routecodex_v3_error::V3Error05ExecutionAction::ProjectTerminal
-                        && candidate.is_local
-                        && candidate.concurrency_wait_until_slot
-                        && routecodex_v3_error::backoff_chip::is_retryable_local_overload_status(
-                            overload_status,
+                    let retry_decision =
+                        routecodex_v3_error::backoff_chip::resolve_local_overload_retry(
+                            &routecodex_v3_error::backoff_chip::V3LocalOverloadRetryFacts {
+                                is_local: candidate.is_local,
+                                wait_until_slot: candidate.concurrency_wait_until_slot,
+                                is_terminal_exhaustion: policy_result.decision.action
+                                    == routecodex_v3_error::V3Error05ExecutionAction::ProjectTerminal,
+                                is_retryable_source: true,
+                                status: overload_status,
+                            },
                         )
+                        .unwrap_or(
+                            routecodex_v3_error::backoff_chip::V3LocalOverloadRetryDecision::PreserveTerminal,
+                        );
+                    if retry_decision
+                        == routecodex_v3_error::backoff_chip::V3LocalOverloadRetryDecision::RetryWithBackoff
                     {
                         policy_result.decision.action =
                             routecodex_v3_error::V3Error05ExecutionAction::Reselect;
@@ -1150,25 +1159,14 @@ where
                 ) {
                     V3DirectPolicyStepOutcome::Retry(next) => {
                         if let Some((provider_id, auth_alias, ladder)) = local_retry_target {
-                            let key = format!("{provider_id}:{auth_alias}");
-                            let (ordinal, delay) =
-                                routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
-                                    .record_local_overload(&key, ladder.as_deref(), |ord, l| {
-                                        routecodex_v3_error::backoff_chip::resolve_local_overload_backoff_ms(
-                                            ord, l,
-                                        )
-                                        .unwrap_or(69_000)
-                                    });
-                            eprintln!(
-                                "[local-overload-backoff] provider={} ordinal={} wait_ms={}",
-                                key,
-                                ordinal,
-                                delay.as_millis()
-                            );
-                            request_execution_control
-                                .clear_dispatched_provider_failure(&provider_id);
                             failed_candidates.clear_busy_candidates();
-                            tokio::time::sleep(delay).await;
+                            crate::operation_runner::plan_execution::execute_local_overload_backoff_retry(
+                                &request_execution_control,
+                                &provider_id,
+                                &auth_alias,
+                                ladder.as_deref(),
+                            )
+                            .await;
                             retry_selected = None;
                             continue;
                         }

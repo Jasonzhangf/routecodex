@@ -953,6 +953,42 @@ pub(crate) fn select_v3_target_with_session_then_global(
 
 static TARGET_SELECTION_GATE: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum V3PreferredInFlightReservationAction {
+    KeepExisting,
+    RejectSaturated,
+    ReserveNew,
+}
+
+// @table:decisions object=PreferredInFlightReservation module=failure-policy
+const PREFERRED_IN_FLIGHT_RESERVATION_TABLE: &[(bool, bool, bool, V3PreferredInFlightReservationAction)] = &[
+    (true, false, false, V3PreferredInFlightReservationAction::KeepExisting),
+    (true, false, true, V3PreferredInFlightReservationAction::KeepExisting),
+    (true, true, false, V3PreferredInFlightReservationAction::KeepExisting),
+    (true, true, true, V3PreferredInFlightReservationAction::KeepExisting),
+    (false, true, false, V3PreferredInFlightReservationAction::RejectSaturated),
+    (false, true, true, V3PreferredInFlightReservationAction::RejectSaturated),
+    (false, false, true, V3PreferredInFlightReservationAction::RejectSaturated),
+    (false, false, false, V3PreferredInFlightReservationAction::ReserveNew),
+];
+
+fn resolve_preferred_in_flight_reservation(
+    already_reserved: bool,
+    blocked_by_fifo_or_backoff: bool,
+    slot_saturated: bool,
+) -> V3PreferredInFlightReservationAction {
+    table_fsm::decide_one(
+        PREFERRED_IN_FLIGHT_RESERVATION_TABLE,
+        |&(reserved, blocked, saturated, _)| {
+            reserved == already_reserved
+                && blocked == blocked_by_fifo_or_backoff
+                && saturated == slot_saturated
+        },
+        |&(_, _, _, action)| action,
+    )
+    .expect("PreferredInFlightReservation table must cover all boolean combinations")
+}
+
 pub(crate) fn try_reserve_preferred_in_flight(
     control: &crate::execution_control::V3RequestExecutionControl,
     candidate: &V3TargetCandidate,
@@ -964,17 +1000,20 @@ pub(crate) fn try_reserve_preferred_in_flight(
         .unwrap_or_else(|e| e.into_inner());
     let tracker =
         routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared();
-    if control.has_reserved_in_flight(&key) {
-        return true;
-    }
     let max_in_flight = candidate.initial_concurrency_budget as usize;
-    if tracker.is_blocked_by_local_fifo_or_backoff(&key)
-        || (max_in_flight > 0 && tracker.in_flight(&key) >= max_in_flight)
-    {
-        return false;
+    let action = resolve_preferred_in_flight_reservation(
+        control.has_reserved_in_flight(&key),
+        tracker.is_blocked_by_local_fifo_or_backoff(&key),
+        max_in_flight > 0 && tracker.in_flight(&key) >= max_in_flight,
+    );
+    match action {
+        V3PreferredInFlightReservationAction::KeepExisting => true,
+        V3PreferredInFlightReservationAction::RejectSaturated => false,
+        V3PreferredInFlightReservationAction::ReserveNew => {
+            control.reserve_in_flight(&key);
+            true
+        }
     }
-    control.reserve_in_flight(&key);
-    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1138,10 +1177,19 @@ impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
         {
             return tracker.in_flight(&key).saturating_sub(1);
         }
-        if tracker.is_blocked_by_local_fifo_or_backoff(&key) {
-            return usize::MAX;
-        }
         tracker.in_flight(&key)
+    }
+
+    fn local_fifo_or_backoff_blocked(&self, provider_id: &str, auth_alias: &str) -> bool {
+        let key = format!("{provider_id}:{auth_alias}");
+        if self
+            .reserved_control
+            .is_some_and(|control| control.has_reserved_in_flight(&key))
+        {
+            return false;
+        }
+        routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
+            .is_blocked_by_local_fifo_or_backoff(&key)
     }
 }
 

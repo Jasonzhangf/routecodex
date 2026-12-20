@@ -37,27 +37,13 @@ pub async fn plan_v3_responses_protocol_execution_with_recovery(
         })?
         .with_image_history(image_history);
     let provider_health: V3ProviderFailureRuntimeHealth = provider_health.into();
-    let tracker =
-        routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared();
     let residence_deadline =
         tokio::time::Instant::from_std(control.attempt_budget().residence_deadline());
-    let mut ticket = None;
-    let mut local_wait_guard = None;
-    let mut wait_deadline: Option<tokio::time::Instant> = None;
-    let plan = loop {
-        if let Some(t) = ticket.as_ref() {
-            if local_wait_guard.is_none() {
-                local_wait_guard = Some(control.enter_local_unbounded_wait());
-            }
-            tracker.wait_until_fifo_head(t).await;
-            while let Some(until) = tracker.local_backoff_until(t.queue_key()) {
-                tokio::time::sleep_until(until).await;
-            }
-        }
-        let notified = tracker.slot_released_notified();
-        tokio::pin!(notified);
-        let tried_as_head = ticket.as_ref().is_some_and(|t| tracker.is_fifo_head(t));
-        let attempt = tracker.with_active_fifo_ticket(ticket.as_ref(), || {
+    let plan = crate::operation_runner::plan_execution::run_with_concurrency_wait_shell(
+        Some(&control),
+        Some(residence_deadline),
+        true,
+        || {
             plan_v3_responses_protocol_execution_with_captured_target(
                 manifest,
                 raw.clone(),
@@ -67,67 +53,10 @@ pub async fn plan_v3_responses_protocol_execution_with_recovery(
                 control.image_history.as_ref(),
                 active_keys.clone(),
             )
-        });
-        match attempt {
-            Ok(plan) => {
-                if let Some(t) = ticket.take() {
-                    control.store_fifo_ticket(t);
-                }
-                drop(local_wait_guard);
-                break plan;
-            }
-            Err(failure) => {
-                let Some(policy) = failure.concurrency_wait_policy.clone() else {
-                    return Err(failure);
-                };
-                if policy.wait_until_slot {
-                    if local_wait_guard.is_none() {
-                        local_wait_guard = Some(control.enter_local_unbounded_wait());
-                    }
-                    if ticket
-                        .as_ref()
-                        .is_none_or(|t| t.queue_key() != policy.queue_key)
-                    {
-                        ticket = Some(tracker.enqueue_fifo_waiter(&policy.queue_key));
-                    }
-                    if !tried_as_head {
-                        continue;
-                    }
-                    if let Some(t) = ticket.as_ref() {
-                        if let Some(until) = tracker.local_backoff_until(t.queue_key()) {
-                            tokio::time::sleep_until(until).await;
-                            continue;
-                        }
-                    }
-                    notified.await;
-                    continue;
-                }
-                let deadline = *wait_deadline.get_or_insert_with(|| {
-                    let acquire_deadline = tokio::time::Instant::now()
-                        + std::time::Duration::from_millis(policy.acquire_timeout_ms);
-                    acquire_deadline.min(residence_deadline)
-                });
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(failure);
-                }
-                if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                    return tracker
-                        .with_active_fifo_ticket(ticket.as_ref(), || {
-                            plan_v3_responses_protocol_execution_with_captured_target(
-                                manifest,
-                                raw,
-                                provider_health,
-                                now_epoch_ms,
-                                &mut None,
-                                control.image_history.as_ref(),
-                                active_keys,
-                            )
-                        })
-                        .map(|plan| (plan, control));
-                }
-            }
-        }
-    };
+        },
+        |failure| failure.concurrency_wait_policy.clone(),
+    )
+    .await?;
     Ok((plan, control))
 }
 
