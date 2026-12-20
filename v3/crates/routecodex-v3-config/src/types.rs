@@ -758,6 +758,16 @@ pub struct V3ProviderConcurrencyAuthoringConfig {
     /// this budget. A single synchronous admission remains nonblocking.
     pub acquire_timeout_ms: u64,
     pub stale_lease_ms: u64,
+    /// Local-only (`local = true`): wait indefinitely in a strict FIFO queue
+    /// until a concurrency slot opens instead of exhausting at `acquire_timeout_ms`
+    /// or `residence_timeout_ms`.
+    #[serde(default, alias = "waitUntilSlot")]
+    pub wait_until_slot: bool,
+    /// Local-only (`local = true`): escalating overload backoff ladder in
+    /// milliseconds applied on consecutive retryable failures (defaults to
+    /// `[15000, 35000, 69000]` when `wait_until_slot = true`).
+    #[serde(default, alias = "backoffLadderMs", skip_serializing_if = "Option::is_none")]
+    pub backoff_ladder_ms: Option<Vec<u64>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

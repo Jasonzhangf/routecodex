@@ -453,6 +453,8 @@ fn generate_v2_provider_config_file_writes_camel_case_keys() {
                 max_in_flight: Some(2),
                 acquire_timeout_ms: None,
                 stale_lease_ms: None,
+                wait_until_slot: None,
+                backoff_ladder_ms: None,
             }),
             compatibility_profile: None,
             models: BTreeMap::new(),

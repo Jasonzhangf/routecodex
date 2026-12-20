@@ -285,11 +285,15 @@ pub(crate) async fn plan_and_govern_relay_request(
     mut normalized: V3HubReqInbound02Normalized,
     profile: V3HubRequestHookProfile,
     image_history: Option<crate::image_history::V3ImageHistoryView>,
+    request_execution_control: Option<&crate::execution_control::V3RequestExecutionControl>,
     plan: impl FnMut() -> Result<V3PlanExecutionCompleted, V3PlanExecutionStop> + Send + 'static,
 ) -> Result<(V3PlanExecutionCompleted, V3HubRelayRequestOutcome), V3RelayRequestPlanningError> {
-    let completed = crate::operation_runner::plan_execution::run_with_concurrency_wait(plan)
-        .await
-        .map_err(V3RelayRequestPlanningError::Plan)?;
+    let completed = crate::operation_runner::plan_execution::run_with_concurrency_wait(
+        request_execution_control,
+        plan,
+    )
+    .await
+    .map_err(V3RelayRequestPlanningError::Plan)?;
     let input = Arc::unwrap_or_clone(std::mem::take(&mut normalized.previous.payload.0));
     let (payload, (plan, (mut normalized, side_output))) = run_request_planning(
         input,

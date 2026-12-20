@@ -10901,6 +10901,8 @@ fn p6_manifest_with_isolated_provider_capacity(
         max_in_flight,
         acquire_timeout_ms: 60_000,
         stale_lease_ms: 300_000,
+        wait_until_slot: false,
+        backoff_ladder_ms: None,
     });
     for pool in manifest
         .route_groups
@@ -11204,6 +11206,247 @@ async fn responses_provider_concurrency_wait_timeout_returns_502() {
     handle.shutdown().await;
     first_shutdown.send(()).unwrap();
     second_shutdown.send(()).unwrap();
+    std::env::remove_var("V3_P6_TEST_KEY");
+}
+
+fn local_wait_single_provider_manifest(
+    url: &str,
+    max_in_flight: u32,
+    acquire_timeout_ms: u64,
+    backoff_ladder_toml: &str,
+) -> routecodex_v3_config::V3Config05ManifestPublished {
+    let port_a = free_port();
+    let port_b = free_port();
+    let provider_id = format!("local_omlx_{port_a}");
+    let source = format!(
+        r#"
+version = 3
+{HUB_V1_TEST_DECLARATION}
+[servers.a]
+bind = "127.0.0.1"
+port = {port_a}
+routing_group = "default"
+endpoints = ["responses"]
+[servers.b]
+bind = "127.0.0.1"
+port = {port_b}
+routing_group = "default"
+endpoints = ["responses"]
+{HUB_V1_TEST_SERVER_EXECUTION}
+[providers.{provider_id}]
+type = "responses"
+base_url = "{url}"
+default_model = "test"
+local = true
+request_timeout_ms = 30000
+sse_first_frame_timeout_ms = 30000
+auth = {{ type = "api_key", entries = [{{ alias = "key1", env = "V3_P6_TEST_KEY" }}] }}
+health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
+concurrency = {{ max_in_flight = {max_in_flight}, acquire_timeout_ms = {acquire_timeout_ms}, stale_lease_ms = 120000, wait_until_slot = true{backoff_ladder_toml} }}
+responses = {{ process = "chat", streaming = "always" }}
+[providers.{provider_id}.models.test]
+wire_name = "wire-test"
+capabilities = ["text", "tools", "vision"]
+supports_streaming = true
+max_tokens = 4096
+max_context_tokens = 128000
+[forwarders.local_fwd]
+model = "client-test"
+selection = {{ strategy = "priority" }}
+targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test", key = "key1", priority = 1 }}]
+[route_groups.default.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [{{ kind = "forwarder", id = "local_fwd", priority = 1 }}]
+"#
+    );
+    compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap()
+}
+
+fn minimal_responses_sse_ok(text: &str) -> String {
+    let created = json!({"type":"response.created","response":{"id":"resp_local","object":"response","status":"in_progress","model":"wire-test","output":[]}});
+    let item_added = json!({"type":"response.output_item.added","output_index":0,"item":{"id":"msg_1","type":"message","role":"assistant","status":"in_progress","content":[]}});
+    let part_added = json!({"type":"response.content_part.added","item_id":"msg_1","output_index":0,"content_index":0,"part":{"type":"output_text","text":""}});
+    let delta = json!({"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"content_index":0,"delta":text});
+    let done_text = json!({"type":"response.output_text.done","item_id":"msg_1","output_index":0,"content_index":0,"text":text});
+    let completed = json!({"type":"response.completed","response":{"id":"resp_local","object":"response","status":"completed","model":"wire-test","output":[{"id":"msg_1","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":text}]}]}});
+    format!(
+        "event: response.created\ndata: {created}\n\n\
+         event: response.output_item.added\ndata: {item_added}\n\n\
+         event: response.content_part.added\ndata: {part_added}\n\n\
+         event: response.output_text.delta\ndata: {delta}\n\n\
+         event: response.output_text.done\ndata: {done_text}\n\n\
+         event: response.completed\ndata: {completed}\n\n"
+    )
+}
+
+#[tokio::test]
+async fn local_provider_fifo_wait_queues_beyond_acquire_timeout_and_caps_in_flight() {
+    let _test_guard = TEST_LOCK.lock().await;
+    routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(Some(0));
+    std::env::set_var("V3_P6_TEST_KEY", "secret-local-fifo");
+
+    let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let max_seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/responses",
+        post({
+            let active = Arc::clone(&active);
+            let max_seen = Arc::clone(&max_seen);
+            move || {
+                let active = Arc::clone(&active);
+                let max_seen = Arc::clone(&max_seen);
+                async move {
+                    let cur = active.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    max_seen.fetch_max(cur, std::sync::atomic::Ordering::SeqCst);
+                    sleep(Duration::from_millis(80)).await;
+                    active.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        minimal_responses_sse_ok("local fifo ok"),
+                    )
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+
+    // acquire_timeout_ms = 50 is shorter than even a single 80ms request;
+    // wait_until_slot = true must queue all 8 requests in FIFO order without failing.
+    let manifest = local_wait_single_provider_manifest(&url, 2, 50, "");
+    let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
+    let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
+
+    let mut tasks = Vec::new();
+    for i in 0..8 {
+        tasks.push(spawn_concurrency_client(
+            &endpoint,
+            &format!("local-fifo-session-{i}"),
+        ));
+    }
+    for (i, task) in tasks.into_iter().enumerate() {
+        let (status, body) = timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap_or_else(|_| panic!("request {i} timed out waiting in local FIFO queue"))
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "request {i}: {body}");
+        assert!(body.contains("response.completed"), "request {i}: {body}");
+    }
+    assert!(
+        max_seen.load(std::sync::atomic::Ordering::SeqCst) <= 2,
+        "local provider must never exceed max_in_flight=2, saw {}",
+        max_seen.load(std::sync::atomic::Ordering::SeqCst)
+    );
+
+    handle.shutdown().await;
+    let _ = shutdown_tx.send(());
+    std::env::remove_var("V3_P6_TEST_KEY");
+}
+
+#[tokio::test]
+async fn local_provider_overload_backoff_escalates_recovers_and_resets_on_success() {
+    let _test_guard = TEST_LOCK.lock().await;
+    routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(Some(0));
+    std::env::set_var("V3_P6_TEST_KEY", "secret-local-backoff");
+
+    let call_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let timestamps = Arc::new(std::sync::Mutex::new(Vec::<std::time::Instant>::new()));
+    let app = Router::new().route(
+        "/responses",
+        post({
+            let call_count = Arc::clone(&call_count);
+            let timestamps = Arc::clone(&timestamps);
+            move || {
+                let call_count = Arc::clone(&call_count);
+                let timestamps = Arc::clone(&timestamps);
+                async move {
+                    let n = call_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    timestamps.lock().unwrap().push(std::time::Instant::now());
+                    // Attempts 1, 2 -> 429; attempt 3 -> 200 (success resets ordinal);
+                    // attempt 4 -> 429; attempt 5 -> 200.
+                    if matches!(n, 1 | 2 | 4) {
+                        (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            [(axum::http::header::CONTENT_TYPE, "application/json")],
+                            r#"{"error":{"message":"local overloaded","type":"rate_limit_error"}}"#
+                                .to_string(),
+                        )
+                    } else {
+                        (
+                            StatusCode::OK,
+                            [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                            minimal_responses_sse_ok("recovered"),
+                        )
+                    }
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+
+    let manifest =
+        local_wait_single_provider_manifest(&url, 4, 5000, ", backoff_ladder_ms = [40, 80, 140]");
+    let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
+    let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
+
+    let (status1, body1) = timeout(
+        Duration::from_secs(5),
+        spawn_concurrency_client(&endpoint, "local-backoff-1"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(status1, StatusCode::OK, "{body1}");
+    assert!(body1.contains("response.completed"), "{body1}");
+
+    let (status2, body2) = timeout(
+        Duration::from_secs(5),
+        spawn_concurrency_client(&endpoint, "local-backoff-2"),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(status2, StatusCode::OK, "{body2}");
+    assert!(body2.contains("response.completed"), "{body2}");
+
+    let ts = timestamps.lock().unwrap().clone();
+    assert_eq!(ts.len(), 5, "expected 5 upstream attempts, got {}", ts.len());
+    let gap_1_2 = ts[1].duration_since(ts[0]);
+    let gap_2_3 = ts[2].duration_since(ts[1]);
+    let gap_4_5 = ts[4].duration_since(ts[3]);
+    assert!(
+        gap_1_2 >= Duration::from_millis(30),
+        "first overload backoff should wait ~40ms, got {gap_1_2:?}"
+    );
+    assert!(
+        gap_2_3 >= Duration::from_millis(65),
+        "second overload backoff should escalate to ~80ms, got {gap_2_3:?}"
+    );
+    assert!(
+        gap_4_5 >= Duration::from_millis(30) && gap_4_5 < Duration::from_millis(120),
+        "after success reset, overload backoff should reset to ~40ms (not 140ms), got {gap_4_5:?}"
+    );
+
+    handle.shutdown().await;
+    let _ = shutdown_tx.send(());
     std::env::remove_var("V3_P6_TEST_KEY");
 }
 

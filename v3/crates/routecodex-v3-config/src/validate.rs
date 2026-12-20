@@ -680,6 +680,22 @@ fn compile_providers(
                 }
             }
         }
+        if let Some(concurrency) = &provider.concurrency {
+            if !provider.local
+                && (concurrency.wait_until_slot || concurrency.backoff_ladder_ms.is_some())
+            {
+                return Err(validation(format!(
+                    "provider {id} concurrency wait_until_slot/backoff_ladder_ms requires local = true"
+                )));
+            }
+            if let Some(ladder) = &concurrency.backoff_ladder_ms {
+                if ladder.is_empty() || ladder.contains(&0) {
+                    return Err(validation(format!(
+                        "provider {id} concurrency backoff_ladder_ms must be non-empty and contain only positive millisecond values"
+                    )));
+                }
+            }
+        }
         let auth = compile_auth(&id, provider.auth)?;
         if let Some(rotation) = &provider.account_rotation {
             if rotation.period_ms == Some(0)

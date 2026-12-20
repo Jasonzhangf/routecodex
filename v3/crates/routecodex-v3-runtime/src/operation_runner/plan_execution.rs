@@ -285,11 +285,22 @@ impl PlanExecutionOperator {
         let mut local_skipped_identities = BTreeSet::new();
         let mut preferred = self.preferred_selected.clone();
         let selected = loop {
+            let was_preferred = preferred.is_some();
             let failed_retry = matches!(preferred, Some(V3PreferredSelection::FailedRetry(_)));
             let choice = match preferred.take() {
                 Some(
                     V3PreferredSelection::Fresh(choice) | V3PreferredSelection::FailedRetry(choice),
-                ) => choice,
+                ) => {
+                    if let Some(control) = self.request_execution_control.as_ref() {
+                        if !crate::provider_failure_runtime_policy::try_reserve_preferred_in_flight(
+                            control,
+                            &choice.candidate,
+                        ) {
+                            continue;
+                        }
+                    }
+                    choice
+                }
                 None => {
                     let excluded_active = self.active_keys.as_ref().map(|_| {
                         let mut excluded: BTreeSet<_> = expanded
@@ -372,10 +383,24 @@ impl PlanExecutionOperator {
                 || reason
                     == crate::provider_failure_runtime_policy::V3SelectionInvalidation::Unavailable
             {
-                if let Some(control) = self.request_execution_control.as_ref() {
-                    control.record_undispatched_identity_skip(identity.clone());
+                let in_flight_key = format!(
+                    "{}:{}",
+                    choice.candidate.provider_id, choice.candidate.auth_alias
+                );
+                let tracker =
+                    routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared();
+                let saturated_now = tracker.is_blocked_by_local_fifo_or_backoff(&in_flight_key)
+                    || tracker.in_flight(&in_flight_key)
+                        >= choice.candidate.initial_concurrency_budget as usize;
+                if !((was_preferred || self.request_execution_control.is_none())
+                    && saturated_now
+                    && !failed_retry)
+                {
+                    if let Some(control) = self.request_execution_control.as_ref() {
+                        control.record_undispatched_identity_skip(identity.clone());
+                    }
+                    local_skipped_identities.insert(identity);
                 }
-                local_skipped_identities.insert(identity);
             }
         };
         let decision = match self.decide_execution_mode(selected) {
@@ -602,6 +627,7 @@ fn plan_execution_operator_error(message: impl Into<String>) -> V3PlanExecutionS
     }
 }
 
+#[cfg(test)]
 pub(crate) async fn await_v3_plan_execution_with_deadline<T, E: From<V3PlanExecutionStop>>(
     deadline: std::time::Instant,
     planning: impl std::future::Future<Output = Result<T, E>>,
@@ -623,23 +649,31 @@ pub(crate) async fn await_v3_plan_execution_with_deadline<T, E: From<V3PlanExecu
         })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct V3SaturatedWaitPolicy {
+    pub(crate) queue_key: String,
+    pub(crate) acquire_timeout_ms: u64,
+    pub(crate) wait_until_slot: bool,
+}
+
 /// Runtime planning entrypoint used by the Direct and Relay kernels.
 ///
 /// Selection prefers any immediately eligible candidate/tier without waiting.
 /// Only when all remaining candidates in the pool are unavailable and at least
-/// one candidate is `ConcurrencySaturated` does planning wait (bounded by
-/// `concurrency.acquire_timeout_ms` and the request residence deadline) on
-/// `V3InFlightTracker` slot release before re-selecting.
-pub(crate) fn saturated_acquire_timeout_ms(
+/// one candidate is `ConcurrencySaturated` does planning wait on
+/// `V3InFlightTracker` slot release before re-selecting. Declared
+/// `local = true && wait_until_slot = true` candidates wait indefinitely in a
+/// strict FIFO queue instead of exhausting at `acquire_timeout_ms`.
+pub(crate) fn saturated_wait_policy(
     expanded: &V3Target09CandidateSetExpanded,
     exhaustion: &V3TargetExhaustion,
-) -> u64 {
+) -> V3SaturatedWaitPolicy {
     let saturated_ids: BTreeSet<&str> = exhaustion
         .attempted_candidates
         .iter()
         .filter_map(|entry| entry.strip_suffix(":provider_concurrency_saturated"))
         .collect();
-    expanded
+    let saturated: Vec<_> = expanded
         .candidates
         .iter()
         .filter(|candidate| {
@@ -652,9 +686,60 @@ pub(crate) fn saturated_acquire_timeout_ms(
             );
             saturated_ids.contains(key.as_str())
         })
+        .collect();
+    let wait_until_slot = saturated
+        .iter()
+        .any(|candidate| candidate.is_local && candidate.concurrency_wait_until_slot);
+    let acquire_timeout_ms = saturated
+        .iter()
         .map(|candidate| candidate.concurrency_acquire_timeout_ms)
         .max()
-        .unwrap_or(60_000)
+        .unwrap_or(60_000);
+    let queue_key = saturated
+        .iter()
+        .find(|candidate| !wait_until_slot || (candidate.is_local && candidate.concurrency_wait_until_slot))
+        .map(|candidate| format!("{}:{}", candidate.provider_id, candidate.auth_alias))
+        .unwrap_or_else(|| "default".to_string());
+    V3SaturatedWaitPolicy {
+        queue_key,
+        acquire_timeout_ms,
+        wait_until_slot,
+    }
+}
+
+pub(crate) async fn await_v3_plan_execution_with_control_deadline<
+    T,
+    E: From<V3PlanExecutionStop>,
+>(
+    deadline: std::time::Instant,
+    control: Option<&crate::execution_control::V3RequestExecutionControl>,
+    planning: impl std::future::Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    tokio::pin!(planning);
+    let timeout_fut = async {
+        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+        if let Some(ctrl) = control {
+            if ctrl.is_local_unbounded_wait_active() {
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    tokio::select! {
+        result = &mut planning => result,
+        () = timeout_fut => {
+            let stop = match raise_v3_source_via_err01(
+                V3ErrorSourceKind::RuntimeFailure,
+                "V3OperationRunnerPlanExecution",
+                PLANNING_RESIDENCE_DEADLINE_EXCEEDED,
+                "target planning exceeded the request residence deadline",
+                V3Err01SourceInput::Plain,
+            ) {
+                Ok((_, source)) => V3PlanExecutionStop::Failed(source),
+                Err(fault) => V3PlanExecutionStop::OperatorFault(fault),
+            };
+            Err(stop.into())
+        }
+    }
 }
 
 pub(crate) async fn sleep_consecutive_error_backoff(
@@ -678,6 +763,7 @@ pub(crate) async fn sleep_consecutive_error_backoff(
 }
 
 pub(crate) async fn run_with_concurrency_wait<T, F>(
+    control: Option<&crate::execution_control::V3RequestExecutionControl>,
     mut attempt: F,
 ) -> Result<T, V3PlanExecutionStop>
 where
@@ -685,20 +771,64 @@ where
 {
     let tracker =
         routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared();
+    let mut ticket = control.and_then(|c| c.take_fifo_ticket());
+    let mut local_wait_guard = None;
     let mut wait_deadline: Option<tokio::time::Instant> = None;
     loop {
-        let notified = tracker.slot_released_notified();
-        tokio::pin!(notified);
-        match attempt() {
-            Ok(value) => return Ok(value),
+        if let Some(t) = ticket.as_ref() {
+            if local_wait_guard.is_none() {
+                if let Some(ctrl) = control {
+                    local_wait_guard = Some(ctrl.enter_local_unbounded_wait());
+                }
+            }
+            tracker.wait_until_fifo_head(t).await;
+            while let Some(until) = tracker.local_backoff_until(t.queue_key()) {
+                tokio::time::sleep_until(until).await;
+            }
+        }
+        let slot_notified = tracker.slot_released_notified();
+        tokio::pin!(slot_notified);
+        let tried_as_head = ticket.as_ref().is_some_and(|t| tracker.is_fifo_head(t));
+        let outcome = tracker.with_active_fifo_ticket(ticket.as_ref(), &mut attempt);
+        match outcome {
+            Ok(value) => {
+                drop(ticket);
+                drop(local_wait_guard);
+                return Ok(value);
+            }
             Err(V3PlanExecutionStop::Exhausted {
                 expanded,
                 exhaustion,
                 source,
             }) if exhaustion.has_concurrency_saturated() => {
+                let policy = saturated_wait_policy(&expanded, &exhaustion);
+                if policy.wait_until_slot {
+                    if local_wait_guard.is_none() {
+                        if let Some(ctrl) = control {
+                            local_wait_guard = Some(ctrl.enter_local_unbounded_wait());
+                        }
+                    }
+                    if ticket
+                        .as_ref()
+                        .is_none_or(|t| t.queue_key() != policy.queue_key)
+                    {
+                        ticket = Some(tracker.enqueue_fifo_waiter(&policy.queue_key));
+                    }
+                    if !tried_as_head {
+                        continue;
+                    }
+                    if let Some(t) = ticket.as_ref() {
+                        if let Some(until) = tracker.local_backoff_until(t.queue_key()) {
+                            tokio::time::sleep_until(until).await;
+                            continue;
+                        }
+                    }
+                    slot_notified.await;
+                    continue;
+                }
                 let deadline = *wait_deadline.get_or_insert_with(|| {
-                    let timeout_ms = saturated_acquire_timeout_ms(&expanded, &exhaustion);
-                    tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms)
+                    tokio::time::Instant::now()
+                        + std::time::Duration::from_millis(policy.acquire_timeout_ms)
                 });
                 if tokio::time::Instant::now() >= deadline {
                     return Err(V3PlanExecutionStop::Exhausted {
@@ -707,8 +837,11 @@ where
                         source,
                     });
                 }
-                if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                    return attempt();
+                if tokio::time::timeout_at(deadline, slot_notified)
+                    .await
+                    .is_err()
+                {
+                    return tracker.with_active_fifo_ticket(ticket.as_ref(), attempt);
                 }
             }
             Err(other) => return Err(other),
@@ -792,14 +925,15 @@ pub(crate) fn run_v3_plan_execution_operator_with_probes_active_keys<'a>(
             failure_session_scope,
             provider_health,
             active_keys,
-            request_execution_control,
+            request_execution_control.clone(),
             now_ms,
             deterministic_sample,
             preferred_selected,
             mode_policy,
             transport_is_offline,
         );
-        let plan = run_with_concurrency_wait(&mut plan_once).await?;
+        let plan =
+            run_with_concurrency_wait(request_execution_control.as_ref(), &mut plan_once).await?;
         super::provider_request::RequestStage::Plan.run(
             target_resolved_request,
             None,

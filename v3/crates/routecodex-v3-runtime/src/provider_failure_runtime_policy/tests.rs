@@ -1633,6 +1633,7 @@ fn session_cooldown_is_not_labeled_as_global_probe_pending() {
     let reader = V3SessionGlobalSchedulingReader {
         session: &session_availability,
         global: &health,
+        reserved_control: None,
     };
     let scheduling = V3ProviderSchedulingReader::scheduling_projection(
         &reader, "first", "key1", "gpt-test", 1, 1, 2_000_001,

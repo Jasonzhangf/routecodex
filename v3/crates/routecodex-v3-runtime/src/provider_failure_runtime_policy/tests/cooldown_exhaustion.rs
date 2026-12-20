@@ -429,6 +429,8 @@ async fn later_tier_selection_does_not_wait_for_probe_transport_admission() {
         max_in_flight: 1,
         acquire_timeout_ms: 60_000,
         stale_lease_ms: 300_000,
+        wait_until_slot: false,
+        backoff_ladder_ms: None,
     });
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
     let failure_session_scope = test_provider_failure_scope(

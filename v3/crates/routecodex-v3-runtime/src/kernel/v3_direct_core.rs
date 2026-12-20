@@ -1094,8 +1094,38 @@ where
                 error_stage: $error_stage:expr,
                 error_msg: $error_msg:expr $(,)?
             ) => {{
-                let policy_result =
+                let mut policy_result =
                     run_direct_core_failure_policy!(@eval $source, $status, $witness, $dispatched);
+                let local_retry_target = {
+                    let candidate = &C::policy_target(&policy).candidate;
+                    let overload_status = if $dispatched {
+                        last_external_http
+                            .as_ref()
+                            .map(|w| w.status())
+                            .or(Some($status))
+                    } else {
+                        None
+                    };
+                    if policy_result.decision.action
+                        == routecodex_v3_error::V3Error05ExecutionAction::ProjectTerminal
+                        && candidate.is_local
+                        && candidate.concurrency_wait_until_slot
+                        && routecodex_v3_error::backoff_chip::is_retryable_local_overload_status(
+                            overload_status,
+                        )
+                    {
+                        policy_result.decision.action =
+                            routecodex_v3_error::V3Error05ExecutionAction::Reselect;
+                        policy_result.retry_selected = None;
+                        Some((
+                            candidate.provider_id.clone(),
+                            candidate.auth_alias.clone(),
+                            candidate.concurrency_backoff_ladder_ms.clone(),
+                        ))
+                    } else {
+                        None
+                    }
+                };
                 match apply_v3_direct_policy_result(
                     policy_result,
                     C::policy_target(&policy),
@@ -1119,6 +1149,29 @@ where
                     fsm_driver.as_deref_mut(),
                 ) {
                     V3DirectPolicyStepOutcome::Retry(next) => {
+                        if let Some((provider_id, auth_alias, ladder)) = local_retry_target {
+                            let key = format!("{provider_id}:{auth_alias}");
+                            let (ordinal, delay) =
+                                routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
+                                    .record_local_overload(&key, ladder.as_deref(), |ord, l| {
+                                        routecodex_v3_error::backoff_chip::resolve_local_overload_backoff_ms(
+                                            ord, l,
+                                        )
+                                        .unwrap_or(69_000)
+                                    });
+                            eprintln!(
+                                "[local-overload-backoff] provider={} ordinal={} wait_ms={}",
+                                key,
+                                ordinal,
+                                delay.as_millis()
+                            );
+                            request_execution_control
+                                .clear_dispatched_provider_failure(&provider_id);
+                            failed_candidates.clear_busy_candidates();
+                            tokio::time::sleep(delay).await;
+                            retry_selected = None;
+                            continue;
+                        }
                         consecutive_errors = consecutive_errors.saturating_add(1);
                         crate::operation_runner::plan_execution::sleep_consecutive_error_backoff(
                             consecutive_errors,

@@ -69,6 +69,9 @@ pub struct V3TargetCandidate {
     pub sse_first_frame_timeout_ms: Option<u64>,
     pub initial_concurrency_budget: u32,
     pub concurrency_acquire_timeout_ms: u64,
+    pub is_local: bool,
+    pub concurrency_wait_until_slot: bool,
+    pub concurrency_backoff_ladder_ms: Option<Vec<u64>>,
     pub compatibility_profile: Option<String>,
     pub headers: BTreeMap<String, String>,
     pub env_name: Option<String>,
@@ -2024,6 +2027,20 @@ impl V3TargetInterpreter {
                         .concurrency
                         .as_ref()
                         .map_or(60_000, |concurrency| concurrency.acquire_timeout_ms),
+                    is_local: provider.local,
+                    concurrency_wait_until_slot: provider.local
+                        && provider
+                            .concurrency
+                            .as_ref()
+                            .is_some_and(|concurrency| concurrency.wait_until_slot),
+                    concurrency_backoff_ladder_ms: if provider.local {
+                        provider
+                            .concurrency
+                            .as_ref()
+                            .and_then(|concurrency| concurrency.backoff_ladder_ms.clone())
+                    } else {
+                        None
+                    },
                     compatibility_profile: interface
                         .compatibility_profile
                         .clone()
