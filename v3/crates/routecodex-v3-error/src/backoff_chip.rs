@@ -5,6 +5,7 @@ use routecodex_v3_fsm::{decide_one, DecisionError};
 /// Static declarative backoff ladder for consecutive retryable errors.
 ///
 /// Columns: `(min_ordinal, max_ordinal_inclusive, backoff_ms)`.
+// @table:decisions object=ConsecutiveErrorBackoff module=error-backoff
 pub const CONSECUTIVE_ERROR_BACKOFF_TABLE: &[(u32, Option<u32>, u64)] = &[
     (0, Some(0), 0),
     (1, Some(1), 2_000),
@@ -16,6 +17,7 @@ pub const CONSECUTIVE_ERROR_BACKOFF_TABLE: &[(u32, Option<u32>, u64)] = &[
 /// configured with `wait_until_slot = true` (`15s -> 35s -> 69s`).
 ///
 /// Columns: `(min_ordinal, max_ordinal_inclusive, backoff_ms)`.
+// @table:decisions object=LocalOverloadBackoff module=error-backoff
 pub const LOCAL_OVERLOAD_BACKOFF_TABLE: &[(u32, Option<u32>, u64)] = &[
     (0, Some(0), 0),
     (1, Some(1), 15_000),
@@ -71,6 +73,7 @@ pub fn resolve_local_overload_backoff_ms(
 ///
 /// Columns: `(matches_status, retryable)`.
 /// `None` covers transport, timeout, connection error, and empty stream failures.
+// @table:decisions object=LocalOverloadRetryableStatus module=error-backoff
 pub const LOCAL_OVERLOAD_RETRYABLE_STATUS_TABLE: &[(Option<u16>, bool)] = &[
     (None, true),
     (Some(408), true),
@@ -91,6 +94,66 @@ pub fn is_retryable_local_overload_status(status: Option<u16>) -> bool {
         |&(_, retryable)| retryable,
     )
     .unwrap_or(false)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V3LocalOverloadRetryFacts {
+    pub is_local: bool,
+    pub wait_until_slot: bool,
+    pub is_terminal_exhaustion: bool,
+    pub is_retryable_source: bool,
+    pub status: Option<u16>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3LocalOverloadRetryDecision {
+    RetryWithBackoff,
+    PreserveTerminal,
+}
+
+pub type V3LocalOverloadRetryRuleRow = (
+    &'static str,
+    fn(&V3LocalOverloadRetryFacts) -> bool,
+    V3LocalOverloadRetryDecision,
+);
+
+// @table:decisions object=LocalOverloadRetryDecision module=error-backoff
+pub const LOCAL_OVERLOAD_RETRY_DECISION_TABLE: &[V3LocalOverloadRetryRuleRow] = &[
+    (
+        "local_wait_terminal_retryable_status",
+        |f| {
+            f.is_local
+                && f.wait_until_slot
+                && f.is_terminal_exhaustion
+                && f.is_retryable_source
+                && is_retryable_local_overload_status(f.status)
+        },
+        V3LocalOverloadRetryDecision::RetryWithBackoff,
+    ),
+    (
+        "preserve_terminal",
+        |f| {
+            !(f.is_local
+                && f.wait_until_slot
+                && f.is_terminal_exhaustion
+                && f.is_retryable_source
+                && is_retryable_local_overload_status(f.status))
+        },
+        V3LocalOverloadRetryDecision::PreserveTerminal,
+    ),
+];
+
+/// Pure zero-IO chip resolving whether a terminal failure on a provider should
+/// enter escalating local overload backoff and retry or preserve the terminal
+/// outcome, via `routecodex_v3_fsm::decide_one`.
+pub fn resolve_local_overload_retry(
+    facts: &V3LocalOverloadRetryFacts,
+) -> Result<V3LocalOverloadRetryDecision, DecisionError> {
+    decide_one(
+        LOCAL_OVERLOAD_RETRY_DECISION_TABLE,
+        |&(_, matches, _)| matches(facts),
+        |&(_, _, decision)| decision,
+    )
 }
 
 #[cfg(test)]
@@ -163,6 +226,57 @@ mod tests {
             assert!(
                 !is_retryable_local_overload_status(Some(status)),
                 "expected non-retryable for {status}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_overload_retry_decision_table_covers_retry_and_preserve_branches() {
+        let base = V3LocalOverloadRetryFacts {
+            is_local: true,
+            wait_until_slot: true,
+            is_terminal_exhaustion: true,
+            is_retryable_source: true,
+            status: Some(429),
+        };
+        assert_eq!(
+            resolve_local_overload_retry(&base).unwrap(),
+            V3LocalOverloadRetryDecision::RetryWithBackoff
+        );
+        assert_eq!(
+            resolve_local_overload_retry(&V3LocalOverloadRetryFacts {
+                status: None,
+                ..base
+            })
+            .unwrap(),
+            V3LocalOverloadRetryDecision::RetryWithBackoff
+        );
+        for non_retry in [
+            V3LocalOverloadRetryFacts {
+                is_local: false,
+                ..base
+            },
+            V3LocalOverloadRetryFacts {
+                wait_until_slot: false,
+                ..base
+            },
+            V3LocalOverloadRetryFacts {
+                is_terminal_exhaustion: false,
+                ..base
+            },
+            V3LocalOverloadRetryFacts {
+                is_retryable_source: false,
+                ..base
+            },
+            V3LocalOverloadRetryFacts {
+                status: Some(400),
+                ..base
+            },
+        ] {
+            assert_eq!(
+                resolve_local_overload_retry(&non_retry).unwrap(),
+                V3LocalOverloadRetryDecision::PreserveTerminal,
+                "expected PreserveTerminal for {non_retry:?}"
             );
         }
     }

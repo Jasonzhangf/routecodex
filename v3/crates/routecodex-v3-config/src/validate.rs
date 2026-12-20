@@ -681,15 +681,24 @@ fn compile_providers(
             }
         }
         if let Some(concurrency) = &provider.concurrency {
-            if !provider.local
-                && (concurrency.wait_until_slot || concurrency.backoff_ladder_ms.is_some())
-            {
-                return Err(validation(format!(
-                    "provider {id} concurrency wait_until_slot/backoff_ladder_ms requires local = true"
-                )));
-            }
-            if let Some(ladder) = &concurrency.backoff_ladder_ms {
-                if ladder.is_empty() || ladder.contains(&0) {
+            let verdict = resolve_provider_concurrency_validation(
+                provider.local,
+                concurrency.wait_until_slot,
+                concurrency.backoff_ladder_ms.as_deref(),
+            );
+            match verdict {
+                V3ProviderConcurrencyValidationVerdict::Valid => {}
+                V3ProviderConcurrencyValidationVerdict::RejectRemoteLocalOnly => {
+                    return Err(validation(format!(
+                        "provider {id} concurrency wait_until_slot/backoff_ladder_ms requires local = true"
+                    )));
+                }
+                V3ProviderConcurrencyValidationVerdict::RejectEmptyLadder => {
+                    return Err(validation(format!(
+                        "provider {id} concurrency backoff_ladder_ms must be non-empty and contain only positive millisecond values"
+                    )));
+                }
+                V3ProviderConcurrencyValidationVerdict::RejectZeroLadder => {
                     return Err(validation(format!(
                         "provider {id} concurrency backoff_ladder_ms must be non-empty and contain only positive millisecond values"
                     )));
@@ -1688,6 +1697,76 @@ fn require_id(kind: &str, id: &str) -> Result<(), V3ConfigError> {
     } else {
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum V3ProviderConcurrencyValidationVerdict {
+    Valid,
+    RejectRemoteLocalOnly,
+    RejectEmptyLadder,
+    RejectZeroLadder,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct V3ProviderConcurrencyValidationFacts {
+    is_local: bool,
+    wait_until_slot: bool,
+    has_ladder: bool,
+    ladder_empty: bool,
+    ladder_has_zero: bool,
+}
+
+type V3ProviderConcurrencyValidationRuleRow = (
+    &'static str,
+    fn(&V3ProviderConcurrencyValidationFacts) -> bool,
+    V3ProviderConcurrencyValidationVerdict,
+);
+
+// @table:decisions object=ProviderConcurrencyConfigValidation module=config
+const PROVIDER_CONCURRENCY_VALIDATION_TABLE: &[V3ProviderConcurrencyValidationRuleRow] = &[
+    (
+        "remote_provider_uses_local_only_fields",
+        |f| !f.is_local && (f.wait_until_slot || f.has_ladder),
+        V3ProviderConcurrencyValidationVerdict::RejectRemoteLocalOnly,
+    ),
+    (
+        "empty_backoff_ladder",
+        |f| f.is_local && f.has_ladder && f.ladder_empty,
+        V3ProviderConcurrencyValidationVerdict::RejectEmptyLadder,
+    ),
+    (
+        "zero_backoff_ladder_entry",
+        |f| f.is_local && f.has_ladder && !f.ladder_empty && f.ladder_has_zero,
+        V3ProviderConcurrencyValidationVerdict::RejectZeroLadder,
+    ),
+    (
+        "valid_concurrency_config",
+        |f| {
+            (!f.is_local && !f.wait_until_slot && !f.has_ladder)
+                || (f.is_local && (!f.has_ladder || (!f.ladder_empty && !f.ladder_has_zero)))
+        },
+        V3ProviderConcurrencyValidationVerdict::Valid,
+    ),
+];
+
+fn resolve_provider_concurrency_validation(
+    is_local: bool,
+    wait_until_slot: bool,
+    backoff_ladder_ms: Option<&[u64]>,
+) -> V3ProviderConcurrencyValidationVerdict {
+    let facts = V3ProviderConcurrencyValidationFacts {
+        is_local,
+        wait_until_slot,
+        has_ladder: backoff_ladder_ms.is_some(),
+        ladder_empty: backoff_ladder_ms.is_some_and(|l| l.is_empty()),
+        ladder_has_zero: backoff_ladder_ms.is_some_and(|l| l.contains(&0)),
+    };
+    routecodex_v3_fsm::decide_one(
+        PROVIDER_CONCURRENCY_VALIDATION_TABLE,
+        |&(_, matches, _)| matches(&facts),
+        |&(_, _, verdict)| verdict,
+    )
+    .expect("ProviderConcurrencyConfigValidation table must match exactly one row")
 }
 
 #[cfg(test)]

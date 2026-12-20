@@ -718,6 +718,7 @@ pub struct V3CandidateLiveFacts {
     pub within_availability_window: bool,
     pub in_flight: usize,
     pub max_in_flight: u32,
+    pub local_fifo_or_backoff_blocked: bool,
     pub health_available: bool,
     pub health_block_kind: V3HealthBlockKind,
 }
@@ -739,6 +740,7 @@ impl Default for V3CandidateLiveFacts {
             within_availability_window: true,
             in_flight: 0,
             max_in_flight: 0,
+            local_fifo_or_backoff_blocked: false,
             health_available: true,
             health_block_kind: V3HealthBlockKind::None,
         }
@@ -799,6 +801,11 @@ pub const DEFAULT_CANDIDATE_ELIGIBILITY_RULES: &[V3CandidateEligibilityRuleRow] 
         "availability_window_inactive",
         |f| !f.within_availability_window,
         Verdict::AvailabilityInactive,
+    ),
+    (
+        "local_fifo_or_backoff_blocked",
+        |f| f.local_fifo_or_backoff_blocked,
+        Verdict::ConcurrencySaturated,
     ),
     (
         "concurrency_saturated",
@@ -1682,5 +1689,27 @@ mod tests {
             .unwrap();
         assert!(!select_entry.enabled);
         assert_eq!(select_entry.reason.as_deref(), Some(eval_err.as_str()));
+    }
+
+    #[test]
+    fn local_fifo_or_backoff_blocked_fact_blocks_candidate_via_table() {
+        let facts = V3CandidateLiveFacts {
+            in_flight: 0,
+            max_in_flight: 4,
+            local_fifo_or_backoff_blocked: true,
+            ..V3CandidateLiveFacts::default()
+        };
+        assert_eq!(
+            resolve_candidate_eligibility(&facts),
+            V3CandidateEligibilityVerdict::ConcurrencySaturated
+        );
+        let unblocked = V3CandidateLiveFacts {
+            local_fifo_or_backoff_blocked: false,
+            ..facts
+        };
+        assert_eq!(
+            resolve_candidate_eligibility(&unblocked),
+            V3CandidateEligibilityVerdict::Eligible
+        );
     }
 }

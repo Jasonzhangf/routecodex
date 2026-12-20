@@ -526,6 +526,8 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
     let within_availability_window =
         model_availability.is_none_or(|availability| availability.is_available_at(now_ms));
     let in_flight = scheduling.in_flight_count(provider_id, auth_alias);
+    let local_fifo_or_backoff_blocked =
+        scheduling.local_fifo_or_backoff_blocked(provider_id, auth_alias);
     let key_ref =
         routecodex_v3_provider_responses::V3ProviderKeyRef::new(provider_id, auth_alias, model_id);
     let projection = scheduling.scheduling_projection_for_interface(
@@ -558,6 +560,7 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
         within_availability_window,
         in_flight,
         max_in_flight: initial_concurrency_budget,
+        local_fifo_or_backoff_blocked,
         health_available: projection.available,
         health_block_kind,
     };

@@ -762,16 +762,105 @@ pub(crate) async fn sleep_consecutive_error_backoff(
     tokio::time::sleep(delay).await;
 }
 
-pub(crate) async fn run_with_concurrency_wait<T, F>(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct V3ConcurrencyWaitFacts {
+    wait_until_slot: bool,
+    has_matching_ticket: bool,
+    tried_as_fifo_head: bool,
+    has_active_local_backoff: bool,
+    deadline_expired: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum V3ConcurrencyWaitAction {
+    EnqueueFifoAndRetryLoop,
+    RetryLoopAfterFifoHeadWait,
+    SleepLocalBackoffThenRetry,
+    AwaitSlotUnboundedThenRetry,
+    FailDeadlineExpired,
+    AwaitSlotUntilDeadline,
+}
+
+type V3ConcurrencyWaitRuleRow = (
+    &'static str,
+    fn(&V3ConcurrencyWaitFacts) -> bool,
+    V3ConcurrencyWaitAction,
+);
+
+// @table:decisions object=ConcurrencyWaitStep module=runtime-concurrency
+const CONCURRENCY_WAIT_STEP_TABLE: &[V3ConcurrencyWaitRuleRow] = &[
+    (
+        "local_wait_enqueue_ticket",
+        |f| f.wait_until_slot && !f.has_matching_ticket,
+        V3ConcurrencyWaitAction::EnqueueFifoAndRetryLoop,
+    ),
+    (
+        "local_wait_not_tried_as_head",
+        |f| f.wait_until_slot && f.has_matching_ticket && !f.tried_as_fifo_head,
+        V3ConcurrencyWaitAction::RetryLoopAfterFifoHeadWait,
+    ),
+    (
+        "local_wait_sleep_active_backoff",
+        |f| {
+            f.wait_until_slot
+                && f.has_matching_ticket
+                && f.tried_as_fifo_head
+                && f.has_active_local_backoff
+        },
+        V3ConcurrencyWaitAction::SleepLocalBackoffThenRetry,
+    ),
+    (
+        "local_wait_await_slot_unbounded",
+        |f| {
+            f.wait_until_slot
+                && f.has_matching_ticket
+                && f.tried_as_fifo_head
+                && !f.has_active_local_backoff
+        },
+        V3ConcurrencyWaitAction::AwaitSlotUnboundedThenRetry,
+    ),
+    (
+        "bounded_wait_deadline_expired",
+        |f| !f.wait_until_slot && f.deadline_expired,
+        V3ConcurrencyWaitAction::FailDeadlineExpired,
+    ),
+    (
+        "bounded_wait_await_slot_until_deadline",
+        |f| !f.wait_until_slot && !f.deadline_expired,
+        V3ConcurrencyWaitAction::AwaitSlotUntilDeadline,
+    ),
+];
+
+fn resolve_concurrency_wait_step(facts: &V3ConcurrencyWaitFacts) -> V3ConcurrencyWaitAction {
+    routecodex_v3_config::table_fsm::decide_one(
+        CONCURRENCY_WAIT_STEP_TABLE,
+        |&(_, matches, _)| matches(facts),
+        |&(_, _, action)| action,
+    )
+    .expect("ConcurrencyWaitStep table must match exactly one row")
+}
+
+/// Shared thin IO shell for both Direct preplanning and runtime candidate
+/// selection. All discrete wait transitions are decided by
+/// `CONCURRENCY_WAIT_STEP_TABLE` via `routecodex_v3_fsm::decide_one`.
+pub(crate) async fn run_with_concurrency_wait_shell<T, E, F, P>(
     control: Option<&crate::execution_control::V3RequestExecutionControl>,
+    residence_deadline: Option<tokio::time::Instant>,
+    preserve_ticket_on_success: bool,
     mut attempt: F,
-) -> Result<T, V3PlanExecutionStop>
+    mut saturated_policy: P,
+) -> Result<T, E>
 where
-    F: FnMut() -> Result<T, V3PlanExecutionStop>,
+    F: FnMut() -> Result<T, E>,
+    P: FnMut(&E) -> Option<V3SaturatedWaitPolicy>,
 {
     let tracker =
         routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared();
-    let mut ticket = control.and_then(|c| c.take_fifo_ticket());
+    let mut ticket = if preserve_ticket_on_success {
+        None
+    } else {
+        control.and_then(|c| c.take_fifo_ticket())
+    };
     let mut local_wait_guard = None;
     let mut wait_deadline: Option<tokio::time::Instant> = None;
     loop {
@@ -792,61 +881,205 @@ where
         let outcome = tracker.with_active_fifo_ticket(ticket.as_ref(), &mut attempt);
         match outcome {
             Ok(value) => {
-                drop(ticket);
+                if preserve_ticket_on_success {
+                    if let (Some(ctrl), Some(t)) = (control, ticket.take()) {
+                        ctrl.store_fifo_ticket(t);
+                    }
+                } else {
+                    drop(ticket);
+                }
                 drop(local_wait_guard);
                 return Ok(value);
             }
-            Err(V3PlanExecutionStop::Exhausted {
-                expanded,
-                exhaustion,
-                source,
-            }) if exhaustion.has_concurrency_saturated() => {
-                let policy = saturated_wait_policy(&expanded, &exhaustion);
-                if policy.wait_until_slot {
-                    if local_wait_guard.is_none() {
-                        if let Some(ctrl) = control {
-                            local_wait_guard = Some(ctrl.enter_local_unbounded_wait());
+            Err(err) => {
+                let Some(policy) = saturated_policy(&err) else {
+                    return Err(err);
+                };
+                let has_matching_ticket = ticket
+                    .as_ref()
+                    .is_some_and(|t| t.queue_key() == policy.queue_key);
+                let has_active_local_backoff = ticket
+                    .as_ref()
+                    .and_then(|t| tracker.local_backoff_until(t.queue_key()))
+                    .is_some();
+                let deadline_expired = if policy.wait_until_slot {
+                    false
+                } else {
+                    let deadline = *wait_deadline.get_or_insert_with(|| {
+                        let acquire_deadline = tokio::time::Instant::now()
+                            + std::time::Duration::from_millis(policy.acquire_timeout_ms);
+                        match residence_deadline {
+                            Some(cap) => acquire_deadline.min(cap),
+                            None => acquire_deadline,
                         }
-                    }
-                    if ticket
-                        .as_ref()
-                        .is_none_or(|t| t.queue_key() != policy.queue_key)
-                    {
+                    });
+                    tokio::time::Instant::now() >= deadline
+                };
+                let step = resolve_concurrency_wait_step(&V3ConcurrencyWaitFacts {
+                    wait_until_slot: policy.wait_until_slot,
+                    has_matching_ticket,
+                    tried_as_fifo_head: tried_as_head,
+                    has_active_local_backoff,
+                    deadline_expired,
+                });
+                match step {
+                    V3ConcurrencyWaitAction::EnqueueFifoAndRetryLoop => {
+                        if local_wait_guard.is_none() {
+                            if let Some(ctrl) = control {
+                                local_wait_guard = Some(ctrl.enter_local_unbounded_wait());
+                            }
+                        }
                         ticket = Some(tracker.enqueue_fifo_waiter(&policy.queue_key));
-                    }
-                    if !tried_as_head {
                         continue;
                     }
-                    if let Some(t) = ticket.as_ref() {
-                        if let Some(until) = tracker.local_backoff_until(t.queue_key()) {
+                    V3ConcurrencyWaitAction::RetryLoopAfterFifoHeadWait => {
+                        if local_wait_guard.is_none() {
+                            if let Some(ctrl) = control {
+                                local_wait_guard = Some(ctrl.enter_local_unbounded_wait());
+                            }
+                        }
+                        continue;
+                    }
+                    V3ConcurrencyWaitAction::SleepLocalBackoffThenRetry => {
+                        if let Some(until) = ticket
+                            .as_ref()
+                            .and_then(|t| tracker.local_backoff_until(t.queue_key()))
+                        {
                             tokio::time::sleep_until(until).await;
-                            continue;
+                        }
+                        continue;
+                    }
+                    V3ConcurrencyWaitAction::AwaitSlotUnboundedThenRetry => {
+                        slot_notified.await;
+                        continue;
+                    }
+                    V3ConcurrencyWaitAction::FailDeadlineExpired => {
+                        return Err(err);
+                    }
+                    V3ConcurrencyWaitAction::AwaitSlotUntilDeadline => {
+                        let deadline =
+                            wait_deadline.expect("bounded wait always initializes deadline");
+                        if tokio::time::timeout_at(deadline, slot_notified)
+                            .await
+                            .is_err()
+                        {
+                            return tracker.with_active_fifo_ticket(ticket.as_ref(), attempt);
                         }
                     }
-                    slot_notified.await;
-                    continue;
-                }
-                let deadline = *wait_deadline.get_or_insert_with(|| {
-                    tokio::time::Instant::now()
-                        + std::time::Duration::from_millis(policy.acquire_timeout_ms)
-                });
-                if tokio::time::Instant::now() >= deadline {
-                    return Err(V3PlanExecutionStop::Exhausted {
-                        expanded,
-                        exhaustion,
-                        source,
-                    });
-                }
-                if tokio::time::timeout_at(deadline, slot_notified)
-                    .await
-                    .is_err()
-                {
-                    return tracker.with_active_fifo_ticket(ticket.as_ref(), attempt);
                 }
             }
-            Err(other) => return Err(other),
         }
     }
+}
+
+/// Shared local overload backoff retry executor used by both Relay and Direct
+/// kernels after `resolve_local_overload_retry` selects `RetryWithBackoff`.
+pub(crate) async fn execute_local_overload_backoff_retry(
+    control: &crate::execution_control::V3RequestExecutionControl,
+    provider_id: &str,
+    auth_alias: &str,
+    custom_ladder: Option<&[u64]>,
+) {
+    let key = format!("{provider_id}:{auth_alias}");
+    let (ordinal, delay) =
+        routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
+            .record_local_overload(&key, custom_ladder, |ord, ladder| {
+                routecodex_v3_error::backoff_chip::resolve_local_overload_backoff_ms(ord, ladder)
+                    .unwrap_or(69_000)
+            });
+    eprintln!(
+        "[local-overload-backoff] provider={} ordinal={} wait_ms={}",
+        key,
+        ordinal,
+        delay.as_millis()
+    );
+    control.clear_dispatched_provider_failure(provider_id);
+    tokio::time::sleep(delay).await;
+}
+
+pub(crate) async fn run_with_concurrency_wait<T, F>(
+    control: Option<&crate::execution_control::V3RequestExecutionControl>,
+    attempt: F,
+) -> Result<T, V3PlanExecutionStop>
+where
+    F: FnMut() -> Result<T, V3PlanExecutionStop>,
+{
+    run_with_concurrency_wait_shell(control, None, false, attempt, |err| match err {
+        V3PlanExecutionStop::Exhausted {
+            expanded,
+            exhaustion,
+            ..
+        } if exhaustion.has_concurrency_saturated() => {
+            Some(saturated_wait_policy(expanded, exhaustion))
+        }
+        _ => None,
+    })
+    .await
+}
+
+#[cfg(test)]
+#[test]
+fn concurrency_wait_step_table_covers_all_wait_states() {
+    assert_eq!(
+        resolve_concurrency_wait_step(&V3ConcurrencyWaitFacts {
+            wait_until_slot: true,
+            has_matching_ticket: false,
+            tried_as_fifo_head: false,
+            has_active_local_backoff: false,
+            deadline_expired: false,
+        }),
+        V3ConcurrencyWaitAction::EnqueueFifoAndRetryLoop
+    );
+    assert_eq!(
+        resolve_concurrency_wait_step(&V3ConcurrencyWaitFacts {
+            wait_until_slot: true,
+            has_matching_ticket: true,
+            tried_as_fifo_head: false,
+            has_active_local_backoff: false,
+            deadline_expired: false,
+        }),
+        V3ConcurrencyWaitAction::RetryLoopAfterFifoHeadWait
+    );
+    assert_eq!(
+        resolve_concurrency_wait_step(&V3ConcurrencyWaitFacts {
+            wait_until_slot: true,
+            has_matching_ticket: true,
+            tried_as_fifo_head: true,
+            has_active_local_backoff: true,
+            deadline_expired: false,
+        }),
+        V3ConcurrencyWaitAction::SleepLocalBackoffThenRetry
+    );
+    assert_eq!(
+        resolve_concurrency_wait_step(&V3ConcurrencyWaitFacts {
+            wait_until_slot: true,
+            has_matching_ticket: true,
+            tried_as_fifo_head: true,
+            has_active_local_backoff: false,
+            deadline_expired: true,
+        }),
+        V3ConcurrencyWaitAction::AwaitSlotUnboundedThenRetry
+    );
+    assert_eq!(
+        resolve_concurrency_wait_step(&V3ConcurrencyWaitFacts {
+            wait_until_slot: false,
+            has_matching_ticket: false,
+            tried_as_fifo_head: false,
+            has_active_local_backoff: false,
+            deadline_expired: true,
+        }),
+        V3ConcurrencyWaitAction::FailDeadlineExpired
+    );
+    assert_eq!(
+        resolve_concurrency_wait_step(&V3ConcurrencyWaitFacts {
+            wait_until_slot: false,
+            has_matching_ticket: false,
+            tried_as_fifo_head: false,
+            has_active_local_backoff: false,
+            deadline_expired: false,
+        }),
+        V3ConcurrencyWaitAction::AwaitSlotUntilDeadline
+    );
 }
 
 #[cfg(test)]
