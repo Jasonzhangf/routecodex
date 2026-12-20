@@ -495,12 +495,13 @@ async fn seed_exact_probe(client: &reqwest::Client, base: &str, provider_id: &st
             "auth_alias": "key",
             "model_id": "model",
             "kind": "probe",
-            "duration_ms": 60000
+            "duration_ms": 1
         }))
         .send()
         .await
         .unwrap();
     assert_eq!(added.status(), StatusCode::OK);
+    tokio::time::sleep(Duration::from_millis(10)).await;
     let scheduled = client
         .post(format!("{base}/_routecodex/health/cooldown-pool/probe"))
         .json(&json!({
