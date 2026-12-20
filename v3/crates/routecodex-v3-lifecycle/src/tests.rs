@@ -3436,3 +3436,63 @@ fn reap_accepts_symlinked_config_path_executable_alias_and_foreign_tmpdir_socket
     let status: V3ManagedStatusRecord = read_json(&instance_dir.join("status.json")).unwrap();
     assert_eq!(status.state, V3ManagedRunState::Stopped);
 }
+
+#[test]
+fn interrupted_cross_declaration_restart_plan_is_discovered_and_reaped_cleanly() {
+    let root = TempDir::new().unwrap();
+    let config = root.path().join("config.toml");
+    let prev = managed_test_declaration("v3-prev-owner", &config, "d-old", "/tmp/rccv3", 45559);
+    let next = managed_test_declaration("v3-next-target", &config, "d-new", "/tmp/rccv3", 45559);
+    let other = managed_test_declaration("v3-other-target", &config, "d-other", "/tmp/rccv3", 45559);
+
+    let prev_dir = root.path().join("instances").join(&prev.instance_id);
+    ensure_private_dir(&prev_dir).unwrap();
+    write_json_atomic(&prev_dir.join("instance.json"), &prev).unwrap();
+    write_status(&prev_dir, &prev.instance_id, V3ManagedRunState::Running, None).unwrap();
+    let cache = exited_test_cache(&prev, "nonce-prev");
+    write_json_atomic(&prev_dir.join("pid.cache"), &cache).unwrap();
+    write_json_atomic(
+        &prev_dir.join("control.json"),
+        &V3ManagedControlRecord {
+            schema_version: SCHEMA_VERSION,
+            instance_id: prev.instance_id.clone(),
+            start_nonce: cache.start_nonce.clone(),
+            socket_path: managed_control_socket_path(&prev.instance_id)
+                .display()
+                .to_string(),
+        },
+    )
+    .unwrap();
+    write_json_atomic(
+        &prev_dir.join(RESTART_PLAN_FILE),
+        &V3ManagedRestartPlanRecord {
+            schema_version: SCHEMA_VERSION,
+            instance_id: prev.instance_id.clone(),
+            start_nonce: cache.start_nonce.clone(),
+            executable_path: next.executable_path.clone(),
+            target_declaration: Some(next.clone()),
+            snapshots: false,
+            snapshot_direct: false,
+            snapshot_stages: None,
+            sse_dump: false,
+        },
+    )
+    .unwrap();
+
+    assert!(
+        find_interrupted_previous_owner_restart_for_target(root.path(), &other)
+            .unwrap()
+            .is_none()
+    );
+    let found = find_interrupted_previous_owner_restart_for_target(root.path(), &next)
+        .unwrap()
+        .expect("interrupted restart plan matching target must be found");
+    assert_eq!(found.0, prev_dir);
+    assert_eq!(found.1, prev);
+
+    let _ = fs::remove_file(prev_dir.join(RESTART_PLAN_FILE));
+    reap_inactive_runtime_files(&prev_dir, &prev)
+        .expect("reaping after removing cross-declaration restart plan must succeed");
+    assert!(!prev_dir.join("pid.cache").exists());
+    assert!(!prev_dir.join("control.json").exists());
+}
