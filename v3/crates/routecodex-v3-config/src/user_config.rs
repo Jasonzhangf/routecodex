@@ -644,7 +644,30 @@ fn validate_pool(
             })?;
             member.provider = provider.to_string();
             member.model = model.to_string();
-            if !pool_members.insert((member.provider.clone(), member.model.clone())) {
+            if member
+                .interface
+                .as_deref()
+                .is_some_and(|value| value.trim().is_empty())
+            {
+                return Err(validation(format!(
+                    "user config pool {server_id}.{pool_id} has empty interface for {}/{}",
+                    member.provider, member.model
+                )));
+            }
+            let overlaps_wildcard = if member.interface.is_none() {
+                pool_members
+                    .iter()
+                    .any(|(p, m, _)| p == &member.provider && m == &member.model)
+            } else {
+                pool_members.contains(&(member.provider.clone(), member.model.clone(), None))
+            };
+            if overlaps_wildcard
+                || !pool_members.insert((
+                    member.provider.clone(),
+                    member.model.clone(),
+                    member.interface.clone(),
+                ))
+            {
                 return Err(validation(format!(
                     "user config pool {server_id}.{pool_id} repeats provider/model {}/{}",
                     member.provider, member.model
@@ -663,7 +686,7 @@ fn validate_pool(
             }
             if !pool_members
                 .iter()
-                .any(|(provider, _)| provider == &member.provider)
+                .any(|(provider, _, _)| provider == &member.provider)
             {
                 return Err(validation(format!(
                     "user config pool {server_id}.{pool_id} active_keys references provider {} outside this pool",
@@ -823,5 +846,70 @@ tiers = [
         .expect("project pool");
         assert_eq!(projected[0].interface.as_deref(), Some("responses"));
         assert_eq!(projected[1].interface, None);
+    }
+
+    #[test]
+    fn route_pool_allows_distinct_interfaces_and_rejects_duplicate_or_wildcard_overlap() {
+        use super::parse_v3_user_config_02_routing;
+        let ok_raw = r#"
+version = 3
+[servers.srv_a]
+bind = "127.0.0.1"
+port = 14444
+endpoints = ["responses"]
+[servers.srv_a.routes.default]
+selection = { strategy = "weighted" }
+tiers = [
+  [
+    { use = "goaichat/deepseek-v4.1-flash-1214", interface = "responses", weight = 100 },
+    { use = "goaichat/deepseek-v4.1-flash-1214", interface = "anthropic", weight = 100 },
+  ],
+  [
+    { use = "goaichat/deepseek-v4.1-flash-1214", interface = "openai", weight = 100 },
+  ],
+]
+"#;
+        let parsed = parse_v3_user_config_02_routing(ok_raw).expect("distinct interfaces allowed");
+        assert_eq!(parsed.servers["srv_a"].routes["default"].tiers.len(), 2);
+
+        let dup_raw = r#"
+version = 3
+[servers.srv_a]
+bind = "127.0.0.1"
+port = 14444
+endpoints = ["responses"]
+[servers.srv_a.routes.default]
+selection = { strategy = "weighted" }
+tiers = [
+  [
+    { use = "goaichat/deepseek-v4.1-flash-1214", interface = "responses", weight = 100 },
+    { use = "goaichat/deepseek-v4.1-flash-1214", interface = "responses", weight = 100 },
+  ],
+]
+"#;
+        assert!(
+            parse_v3_user_config_02_routing(dup_raw).is_err(),
+            "duplicate interface must fail"
+        );
+
+        let overlap_raw = r#"
+version = 3
+[servers.srv_a]
+bind = "127.0.0.1"
+port = 14444
+endpoints = ["responses"]
+[servers.srv_a.routes.default]
+selection = { strategy = "weighted" }
+tiers = [
+  [
+    { use = "goaichat/deepseek-v4.1-flash-1214", weight = 100 },
+    { use = "goaichat/deepseek-v4.1-flash-1214", interface = "responses", weight = 100 },
+  ],
+]
+"#;
+        assert!(
+            parse_v3_user_config_02_routing(overlap_raw).is_err(),
+            "wildcard + explicit interface overlap must fail"
+        );
     }
 }
