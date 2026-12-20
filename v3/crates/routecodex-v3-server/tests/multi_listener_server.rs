@@ -21864,3 +21864,152 @@ targets = [{{ kind = "provider_model", provider = "cap_chat", model = "cap-model
     let _ = shutdown_tx.send(());
     std::env::remove_var("V3_OUTPUT_CAP_CLAMP_KEY");
 }
+
+#[tokio::test]
+async fn responses_relay_and_chat_direct_deliver_reasoning_only_length_truncation_without_502() {
+    let _test_guard = TEST_LOCK.lock().await;
+    routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(Some(0));
+    std::env::set_var("V3_LENGTH_TERM_KEY", "secret-length-term");
+
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app = Router::new().route(
+        "/chat/completions",
+        post({
+            let hits = Arc::clone(&hits);
+            move || {
+                let hits = Arc::clone(&hits);
+                async move {
+                    hits.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let sse = concat!(
+                        "data: {\"id\":\"chatcmpl_len\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"wire-len-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}\n\n",
+                        "data: {\"id\":\"chatcmpl_len\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"wire-len-model\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"thinking loop...\"},\"finish_reason\":null}]}\n\n",
+                        "data: {\"id\":\"chatcmpl_len\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"wire-len-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+                        "data: {\"id\":\"chatcmpl_len\",\"object\":\"chat.completion.chunk\",\"created\":1700000000,\"model\":\"wire-len-model\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":32768,\"total_tokens\":32778}}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    (
+                        StatusCode::OK,
+                        [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                        sse,
+                    )
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider_url = format!("http://{}", listener.local_addr().unwrap());
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+
+    let port_a = free_port();
+    let port_b = free_port();
+    let source = format!(
+        r#"
+version = 3
+{HUB_V1_TEST_DECLARATION}
+[servers.a]
+bind = "127.0.0.1"
+port = {port_a}
+routing_group = "default"
+endpoints = ["responses", "openai_chat"]
+[servers.b]
+bind = "127.0.0.1"
+port = {port_b}
+routing_group = "default"
+endpoints = ["responses"]
+{HUB_V1_TEST_SERVER_EXECUTION}
+[providers.len_chat]
+type = "openai_chat"
+base_url = "{provider_url}"
+default_model = "len-model"
+auth = {{ type = "api_key", entries = [{{ alias = "key", env = "V3_LENGTH_TERM_KEY" }}] }}
+[providers.len_chat.models.len-model]
+wire_name = "wire-len-model"
+capabilities = ["text", "reasoning"]
+supports_streaming = true
+max_tokens = 32768
+max_context_tokens = 128000
+[route_groups.default.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [{{ kind = "provider_model", provider = "len_chat", model = "len-model", key = "key", priority = 1 }}]
+"#
+    );
+    let manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap();
+    let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
+    let responses_url = format!("http://{}/v1/responses", handle.listeners[0].addr);
+    let chat_url = format!("http://{}/v1/chat/completions", handle.listeners[0].addr);
+    let client = reqwest::Client::new();
+
+    // 1. Relay /v1/responses SSE: reasoning-only finish_reason=length must return 200 response.incomplete (max_output_tokens)
+    let res1 = client
+        .post(&responses_url)
+        .json(&json!({
+            "model": "len-model",
+            "input": "Think forever",
+            "stream": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res1.status(), StatusCode::OK);
+    let body1 = res1.text().await.unwrap();
+    assert!(
+        body1.contains("event: response.incomplete"),
+        "expected response.incomplete terminal, got: {body1}"
+    );
+    assert!(
+        body1.contains("\"status\":\"incomplete\""),
+        "expected status=incomplete, got: {body1}"
+    );
+    assert!(
+        body1.contains("\"reason\":\"max_output_tokens\""),
+        "expected reason=max_output_tokens, got: {body1}"
+    );
+    assert!(
+        body1.contains("thinking loop..."),
+        "expected reasoning text preserved, got: {body1}"
+    );
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "must not retry length truncation"
+    );
+
+    // 2. Direct /v1/chat/completions SSE: reasoning-only finish_reason=length must return 200 with finish_reason=length
+    let res2 = client
+        .post(&chat_url)
+        .json(&json!({
+            "model": "len-model",
+            "messages": [{"role": "user", "content": "Think forever"}],
+            "stream": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res2.status(), StatusCode::OK);
+    let body2 = res2.text().await.unwrap();
+    assert!(
+        body2.contains("\"finish_reason\":\"length\""),
+        "expected finish_reason=length, got: {body2}"
+    );
+    assert!(
+        body2.contains("thinking loop..."),
+        "expected reasoning text preserved, got: {body2}"
+    );
+    assert_eq!(
+        hits.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "must hit upstream exactly once per request"
+    );
+
+    handle.shutdown().await;
+    let _ = shutdown_tx.send(());
+    std::env::remove_var("V3_LENGTH_TERM_KEY");
+}
