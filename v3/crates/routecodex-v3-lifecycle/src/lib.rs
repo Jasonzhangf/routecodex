@@ -382,13 +382,11 @@ impl V3ManagedLifecycle {
         self
     }
 
-    pub fn daemon_log_path(&self) -> Result<PathBuf, V3LifecycleError> {
-        let canonical_config = fs::canonicalize(&self.config_path)
-            .unwrap_or_else(|_| self.config_path.clone());
-        let mut hasher = Sha256::new();
-        hasher.update(canonical_config.as_os_str().as_encoded_bytes());
-        let hash = format!("{:x}", hasher.finalize());
-        Ok(self.state_root.join(format!("daemon-{}.log", &hash[..16])))
+    pub fn instance_log_path(&self, instance_id: &str) -> PathBuf {
+        self.state_root
+            .join("instances")
+            .join(instance_id)
+            .join("server.log")
     }
 
     pub fn declaration(
@@ -566,26 +564,21 @@ impl V3ManagedLifecycle {
         if self.force_sse_dump {
             command.arg("--sse-dump");
         }
-        ensure_private_dir(&self.state_root)?;
-        let log_path = self.daemon_log_path()?;
+        let log_path = instance_dir.join("server.log");
         let stdout = private_log_file(&log_path)?;
         let stderr = stdout.try_clone()?;
-        let target_cwd = daemon_working_dir(
-            Path::new(&declaration.config_path),
-            &self.state_root,
-        );
-        if let Ok(caller_cwd) = std::env::current_dir() {
-            for var in ["TMPDIR", "TMP", "TEMP"] {
-                if let Some(val) = std::env::var_os(var) {
-                    let path = PathBuf::from(&val);
-                    if path.is_relative() {
-                        command.env(var, caller_cwd.join(path));
-                    }
-                }
-            }
+        // Preserve relative TMPDIR/TMP/TEMP so Unix control sockets stay within
+        // macOS SUN_LEN when tests run inside deep worktree paths.
+        let has_relative_tmp = ["TMPDIR", "TMP", "TEMP"]
+            .iter()
+            .filter_map(|var| std::env::var_os(var))
+            .any(|val| PathBuf::from(val).is_relative());
+        if !has_relative_tmp {
+            let target_cwd =
+                daemon_working_dir(Path::new(&declaration.config_path), &self.state_root);
+            command.current_dir(target_cwd);
         }
         command
-            .current_dir(target_cwd)
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
             .stderr(Stdio::from(stderr))
@@ -1280,11 +1273,8 @@ impl V3ManagedLifecycle {
             }
             Err(error) => return Err(error),
         };
-        let _accepted = resolve_restart_recovery_action(
-            RestartControlExchangeKind::Accepted,
-            false,
-            false,
-        );
+        let _accepted =
+            resolve_restart_recovery_action(RestartControlExchangeKind::Accepted, false, false);
         debug_assert_eq!(_accepted, RestartRecoveryAction::WaitReplacement);
         observe(V3ManagedLifecycleObservation::RestartControlAccepted {
             instance_id: response.instance_id.clone(),
@@ -1916,10 +1906,14 @@ async fn recover_unreachable_live_control_owner(
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
-    if let Ok(control) = read_json::<V3ManagedControlRecord>(&control_instance_dir.join("control.json")) {
+    if let Ok(control) =
+        read_json::<V3ManagedControlRecord>(&control_instance_dir.join("control.json"))
+    {
         let _ = fs::remove_file(&control.socket_path);
     }
-    let _ = fs::remove_file(managed_control_socket_path(&control_declaration.instance_id));
+    let _ = fs::remove_file(managed_control_socket_path(
+        &control_declaration.instance_id,
+    ));
     Ok(!pid_is_alive(cache.pid))
 }
 

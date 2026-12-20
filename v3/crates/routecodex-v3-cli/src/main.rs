@@ -800,8 +800,8 @@ async fn run_watch(
     use std::io::{Read, Seek, SeekFrom};
 
     let lifecycle = V3ManagedLifecycle::new(config.to_path_buf())?;
-    let log_path = lifecycle.daemon_log_path()?;
     let initial_status = lifecycle.status(executable).await?;
+    let mut log_path = lifecycle.instance_log_path(&initial_status.instance_id);
     let mut last_state = initial_status.state.clone();
     let mut last_instance_id = initial_status.instance_id.clone();
 
@@ -862,6 +862,10 @@ async fn run_watch(
                 if tick_count % 7 == 0 {
                     if let Ok(status) = lifecycle.status(executable).await {
                         if status.state != last_state || status.instance_id != last_instance_id {
+                            if status.instance_id != last_instance_id {
+                                log_path = lifecycle.instance_log_path(&status.instance_id);
+                                offset = 0;
+                            }
                             println!(
                                 "[RouteCodexV3] Daemon state={} instance={}",
                                 format!("{:?}", status.state).to_ascii_lowercase(),

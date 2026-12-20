@@ -1488,7 +1488,9 @@ fn spawn_top_level_start_with_args_and_home(
     home: &Path,
 ) -> Child {
     let mut command = managed_test_command(binary, state_root);
-    command.args(["start", "--foreground", "--config"]).arg(config);
+    command
+        .args(["start", "--foreground", "--config"])
+        .arg(config);
     command.args(extra_args);
     command
         .env("HOME", home)
