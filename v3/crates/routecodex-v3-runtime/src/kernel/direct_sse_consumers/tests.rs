@@ -469,10 +469,7 @@ fn direct_consumer_reconciles_regenerated_function_call_item_ids_in_response_com
         consumer.consume(&mut delta_1).unwrap(),
         SseObjectConsumerAction::RewriteData
     );
-    assert_eq!(
-        delta_1.data_value().unwrap()["item_id"],
-        "item_stream_1"
-    );
+    assert_eq!(delta_1.data_value().unwrap()["item_id"], "item_stream_1");
 
     let mut done_1 = SseObjectFrame::from_json(
         r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"item_stream_1","type":"function_call","status":"completed","call_id":"call_a","name":"get_a","arguments":"{\"x\":1}"}}"#,

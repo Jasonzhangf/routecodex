@@ -463,8 +463,8 @@ pub(crate) fn seal_direct_sse_attempt(
             }
         }
     }
-    let final_event = final_event
-        .ok_or_else(|| direct_sse_empty_attempt_failure(provider_protocol, None))?;
+    let final_event =
+        final_event.ok_or_else(|| direct_sse_empty_attempt_failure(provider_protocol, None))?;
     let seal_error = |reason| {
         crate::shared_parts::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
@@ -610,7 +610,9 @@ fn direct_sse_empty_attempt_failure(
         V3ErrorSourceKind::ProviderFailure,
         "V3ProviderResp14Raw",
         "provider_response_empty",
-        format!("provider returned a complete response with no deliverable business content{summary}"),
+        format!(
+            "provider returned a complete response with no deliverable business content{summary}"
+        ),
     )
 }
 

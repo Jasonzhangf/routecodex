@@ -766,7 +766,11 @@ pub struct V3ProviderConcurrencyAuthoringConfig {
     /// Local-only (`local = true`): escalating overload backoff ladder in
     /// milliseconds applied on consecutive retryable failures (defaults to
     /// `[15000, 35000, 69000]` when `wait_until_slot = true`).
-    #[serde(default, alias = "backoffLadderMs", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        alias = "backoffLadderMs",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub backoff_ladder_ms: Option<Vec<u64>>,
 }
 
