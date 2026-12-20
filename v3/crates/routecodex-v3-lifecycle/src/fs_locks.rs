@@ -113,29 +113,25 @@ pub(crate) fn acquire_operation_lock(
     instance_dir: &Path,
     operation: &str,
 ) -> Result<OperationLock, V3LifecycleError> {
+    use std::io::{Seek, SeekFrom};
+
     ensure_private_dir(instance_dir)?;
     let path = instance_dir.join("lifecycle.lock");
     let mut file = OpenOptions::new()
         .read(true)
         .write(true)
-        .create_new(true)
+        .create(true)
         .mode(0o600)
-        .open(&path)
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::AlreadyExists {
-                V3LifecycleError::OperationLocked(operation.to_string())
-            } else {
-                V3LifecycleError::Io(error)
-            }
-        })?;
+        .open(&path)?;
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         let err = std::io::Error::last_os_error();
-        let _ = fs::remove_file(&path);
         if err.kind() == std::io::ErrorKind::WouldBlock {
             return Err(V3LifecycleError::OperationLocked(operation.to_string()));
         }
         return Err(V3LifecycleError::Io(err));
     }
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
     writeln!(file, "operation={operation} pid={}", std::process::id())?;
     Ok(OperationLock { path, file })
 }
@@ -144,6 +140,14 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), V3LifecycleError> {
     fs::create_dir_all(path)?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
     Ok(())
+}
+
+pub(crate) fn daemon_working_dir(config_path: &Path, fallback_dir: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty() && parent.is_dir())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| fallback_dir.to_path_buf())
 }
 
 pub(crate) fn private_log_file(path: &Path) -> Result<File, V3LifecycleError> {

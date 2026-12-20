@@ -382,6 +382,13 @@ impl V3ManagedLifecycle {
         self
     }
 
+    pub fn instance_log_path(&self, instance_id: &str) -> PathBuf {
+        self.state_root
+            .join("instances")
+            .join(instance_id)
+            .join("server.log")
+    }
+
     pub fn declaration(
         &self,
         executable_path: impl AsRef<Path>,
@@ -560,6 +567,17 @@ impl V3ManagedLifecycle {
         let log_path = instance_dir.join("server.log");
         let stdout = private_log_file(&log_path)?;
         let stderr = stdout.try_clone()?;
+        // Preserve relative TMPDIR/TMP/TEMP so Unix control sockets stay within
+        // macOS SUN_LEN when tests run inside deep worktree paths.
+        let has_relative_tmp = ["TMPDIR", "TMP", "TEMP"]
+            .iter()
+            .filter_map(|var| std::env::var_os(var))
+            .any(|val| PathBuf::from(val).is_relative());
+        if !has_relative_tmp {
+            let target_cwd =
+                daemon_working_dir(Path::new(&declaration.config_path), &self.state_root);
+            command.current_dir(target_cwd);
+        }
         command
             .stdin(Stdio::null())
             .stdout(Stdio::from(stdout))
@@ -593,8 +611,21 @@ impl V3ManagedLifecycle {
                 }
             }
             if let Some(exit) = exit {
+                let tail = std::fs::read_to_string(&log_path)
+                    .ok()
+                    .map(|text| {
+                        let trimmed = text.trim();
+                        if trimmed.len() > 512 {
+                            format!("; log tail: {}", &trimmed[trimmed.len() - 512..])
+                        } else if !trimmed.is_empty() {
+                            format!("; log: {trimmed}")
+                        } else {
+                            String::new()
+                        }
+                    })
+                    .unwrap_or_default();
                 return Err(V3LifecycleError::Validation(format!(
-                    "managed child {} exited before readiness: {exit}",
+                    "managed child {} exited before readiness: {exit}{tail}",
                     child.id()
                 )));
             }
@@ -1242,11 +1273,8 @@ impl V3ManagedLifecycle {
             }
             Err(error) => return Err(error),
         };
-        let _accepted = resolve_restart_recovery_action(
-            RestartControlExchangeKind::Accepted,
-            false,
-            false,
-        );
+        let _accepted =
+            resolve_restart_recovery_action(RestartControlExchangeKind::Accepted, false, false);
         debug_assert_eq!(_accepted, RestartRecoveryAction::WaitReplacement);
         observe(V3ManagedLifecycleObservation::RestartControlAccepted {
             instance_id: response.instance_id.clone(),
@@ -1878,10 +1906,14 @@ async fn recover_unreachable_live_control_owner(
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
-    if let Ok(control) = read_json::<V3ManagedControlRecord>(&control_instance_dir.join("control.json")) {
+    if let Ok(control) =
+        read_json::<V3ManagedControlRecord>(&control_instance_dir.join("control.json"))
+    {
         let _ = fs::remove_file(&control.socket_path);
     }
-    let _ = fs::remove_file(managed_control_socket_path(&control_declaration.instance_id));
+    let _ = fs::remove_file(managed_control_socket_path(
+        &control_declaration.instance_id,
+    ));
     Ok(!pid_is_alive(cache.pid))
 }
 
