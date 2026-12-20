@@ -1147,96 +1147,90 @@ impl V3ManagedLifecycle {
             .await
         };
         let response = match exchange {
-            Ok(response) => response,
-            Err(error @ V3LifecycleError::NotRunning(_)) => {
+            Ok(response) if response.accepted => response,
+            Ok(response) => {
                 if let Some(transfer) = transfer.as_mut() {
                     transfer.reject();
                 }
-                let recovered_live_unreachable = recover_unreachable_live_control_owner(
+                let recovered_live_owner = recover_unreachable_live_control_owner(
                     &control_instance_dir,
                     &control_declaration,
                     deadline,
                 )
                 .await?;
-                if !recovered_live_unreachable
-                    && !restart_recovery_state_is_stale_owned_unreachable(
+                match resolve_restart_recovery_action(
+                    RestartControlExchangeKind::Rejected,
+                    recovered_live_owner,
+                    false,
+                ) {
+                    RestartRecoveryAction::RelaunchRecoveredOwner => {
+                        return self
+                            .relaunch_recovered_owner(
+                                &control_instance_dir,
+                                &control_declaration,
+                                &instance_dir,
+                                &declaration,
+                                &manifest,
+                                executable_path.as_ref(),
+                                started_at,
+                                deadline,
+                                &mut observe,
+                            )
+                            .await;
+                    }
+                    RestartRecoveryAction::WaitReplacement => unreachable!(),
+                    RestartRecoveryAction::FailControlError => {
+                        return Err(V3LifecycleError::IdentityMismatch(response.message));
+                    }
+                }
+            }
+            Err(error @ V3LifecycleError::NotRunning(_)) => {
+                if let Some(transfer) = transfer.as_mut() {
+                    transfer.reject();
+                }
+                let recovered_live_owner = recover_unreachable_live_control_owner(
+                    &control_instance_dir,
+                    &control_declaration,
+                    deadline,
+                )
+                .await?;
+                let stale_owned_unreachable = !recovered_live_owner
+                    && restart_recovery_state_is_stale_owned_unreachable(
                         &instance_dir,
                         &declaration,
-                    )?
-                {
-                    return Err(error);
+                    )?;
+                match resolve_restart_recovery_action(
+                    RestartControlExchangeKind::Unreachable,
+                    recovered_live_owner,
+                    stale_owned_unreachable,
+                ) {
+                    RestartRecoveryAction::RelaunchRecoveredOwner => {
+                        return self
+                            .relaunch_recovered_owner(
+                                &control_instance_dir,
+                                &control_declaration,
+                                &instance_dir,
+                                &declaration,
+                                &manifest,
+                                executable_path.as_ref(),
+                                started_at,
+                                deadline,
+                                &mut observe,
+                            )
+                            .await;
+                    }
+                    RestartRecoveryAction::WaitReplacement => unreachable!(),
+                    RestartRecoveryAction::FailControlError => return Err(error),
                 }
-                if control_instance_dir != instance_dir {
-                    reap_inactive_runtime_files(&control_instance_dir, &control_declaration)?;
-                }
-                validate_auth_handles(&manifest)?;
-                recover_exited_front_control_handoff(&instance_dir, &declaration).await?;
-                reap_inactive_runtime_files(&instance_dir, &declaration)?;
-                prune_stale_stopped_instance_dirs(
-                    &self.state_root,
-                    &declaration.instance_id,
-                    &declaration.config_path,
-                );
-                trace(&mut observe, "launching recovered owner");
-                return tokio::time::timeout_at(
-                    deadline,
-                    self.launch_managed_child(
-                        executable_path.as_ref(),
-                        &declaration,
-                        deadline.saturating_duration_since(tokio::time::Instant::now()),
-                    ),
-                )
-                .await
-                .map_err(|_| {
-                    V3LifecycleError::Timeout(format!(
-                        "restart {} waiting for recovered owner",
-                        declaration.instance_id
-                    ))
-                })?;
             }
             Err(error) => return Err(error),
         };
-        if !response.accepted {
-            if let Some(transfer) = transfer.as_mut() {
-                transfer.reject();
-            }
-            if recover_unreachable_live_control_owner(
-                &control_instance_dir,
-                &control_declaration,
-                deadline,
-            )
-            .await?
-            {
-                if control_instance_dir != instance_dir {
-                    reap_inactive_runtime_files(&control_instance_dir, &control_declaration)?;
-                }
-                validate_auth_handles(&manifest)?;
-                recover_exited_front_control_handoff(&instance_dir, &declaration).await?;
-                reap_inactive_runtime_files(&instance_dir, &declaration)?;
-                prune_stale_stopped_instance_dirs(
-                    &self.state_root,
-                    &declaration.instance_id,
-                    &declaration.config_path,
-                );
-                trace(&mut observe, "launching recovered owner");
-                return tokio::time::timeout_at(
-                    deadline,
-                    self.launch_managed_child(
-                        executable_path.as_ref(),
-                        &declaration,
-                        deadline.saturating_duration_since(tokio::time::Instant::now()),
-                    ),
-                )
-                .await
-                .map_err(|_| {
-                    V3LifecycleError::Timeout(format!(
-                        "restart {} waiting for recovered owner",
-                        declaration.instance_id
-                    ))
-                })?;
-            }
-            return Err(V3LifecycleError::IdentityMismatch(response.message));
-        }
+        let _accepted = resolve_restart_recovery_action(
+            RestartControlExchangeKind::Accepted,
+            false,
+            false,
+        );
+        debug_assert_eq!(_accepted, RestartRecoveryAction::WaitReplacement);
         observe(V3ManagedLifecycleObservation::RestartControlAccepted {
             instance_id: response.instance_id.clone(),
             state: response.state.clone(),
@@ -1652,6 +1646,129 @@ impl V3ManagedLifecycle {
             detail,
         })
     }
+    async fn relaunch_recovered_owner<F>(
+        &self,
+        control_instance_dir: &Path,
+        control_declaration: &V3ManagedInstanceDeclaration,
+        instance_dir: &Path,
+        declaration: &V3ManagedInstanceDeclaration,
+        manifest: &V3Config05ManifestPublished,
+        executable_path: &Path,
+        started_at: tokio::time::Instant,
+        deadline: tokio::time::Instant,
+        observe: &mut F,
+    ) -> Result<V3ManagedStatusRecord, V3LifecycleError>
+    where
+        F: FnMut(V3ManagedLifecycleObservation),
+    {
+        if control_instance_dir != instance_dir {
+            reap_inactive_runtime_files(control_instance_dir, control_declaration)?;
+        }
+        validate_auth_handles(manifest)?;
+        recover_exited_front_control_handoff(instance_dir, declaration).await?;
+        reap_inactive_runtime_files(instance_dir, declaration)?;
+        prune_stale_stopped_instance_dirs(
+            &self.state_root,
+            &declaration.instance_id,
+            &declaration.config_path,
+        );
+        observe(V3ManagedLifecycleObservation::RestartPhase {
+            phase: "launching recovered owner",
+            elapsed: started_at.elapsed(),
+        });
+        tokio::time::timeout_at(
+            deadline,
+            self.launch_managed_child(
+                executable_path,
+                declaration,
+                deadline.saturating_duration_since(tokio::time::Instant::now()),
+            ),
+        )
+        .await
+        .map_err(|_| {
+            V3LifecycleError::Timeout(format!(
+                "restart {} waiting for recovered owner",
+                declaration.instance_id
+            ))
+        })?
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestartControlExchangeKind {
+    Accepted,
+    Unreachable,
+    Rejected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RestartRecoveryAction {
+    WaitReplacement,
+    RelaunchRecoveredOwner,
+    FailControlError,
+}
+
+const RESTART_RECOVERY_TABLE: &[(
+    RestartControlExchangeKind,
+    bool,
+    bool,
+    RestartRecoveryAction,
+)] = &[
+    (
+        RestartControlExchangeKind::Accepted,
+        false,
+        false,
+        RestartRecoveryAction::WaitReplacement,
+    ),
+    (
+        RestartControlExchangeKind::Unreachable,
+        true,
+        false,
+        RestartRecoveryAction::RelaunchRecoveredOwner,
+    ),
+    (
+        RestartControlExchangeKind::Unreachable,
+        false,
+        true,
+        RestartRecoveryAction::RelaunchRecoveredOwner,
+    ),
+    (
+        RestartControlExchangeKind::Unreachable,
+        false,
+        false,
+        RestartRecoveryAction::FailControlError,
+    ),
+    (
+        RestartControlExchangeKind::Rejected,
+        true,
+        false,
+        RestartRecoveryAction::RelaunchRecoveredOwner,
+    ),
+    (
+        RestartControlExchangeKind::Rejected,
+        false,
+        false,
+        RestartRecoveryAction::FailControlError,
+    ),
+];
+
+fn resolve_restart_recovery_action(
+    exchange: RestartControlExchangeKind,
+    recovered_live_owner: bool,
+    stale_owned_unreachable: bool,
+) -> RestartRecoveryAction {
+    for &(kind, recovered, stale, action) in RESTART_RECOVERY_TABLE {
+        if kind == exchange
+            && (kind == RestartControlExchangeKind::Accepted
+                || (recovered == recovered_live_owner
+                    && (kind == RestartControlExchangeKind::Rejected
+                        || recovered
+                        || stale == stale_owned_unreachable)))
+        {
+            return action;
+        }
+    }
+    RestartRecoveryAction::FailControlError
 }
 
 async fn recover_unreachable_live_control_owner(

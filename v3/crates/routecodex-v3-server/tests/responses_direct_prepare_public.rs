@@ -554,3 +554,124 @@ async fn responses_direct_prepare_memory_guidance_idempotent_through_public_entr
     let _ = std::fs::remove_dir_all(&memory_root);
     std::env::remove_var(KEY_ENV);
 }
+
+#[tokio::test]
+async fn responses_direct_sse_reconciles_regenerated_function_call_item_ids_through_public_entry() {
+    let _guard = TEST_LOCK.lock().await;
+    let _home = TestHomeGuard::new("sse-item-id-reconcile");
+    std::env::set_var(KEY_ENV, "prep-secret");
+
+    async fn sse_regenerating_upstream() -> Response {
+        let sse = concat!(
+            "event: response.created\n",
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_regen_1\",\"status\":\"in_progress\",\"output\":[]}}\n\n",
+            "event: response.output_item.added\n",
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"item_stream_1\",\"type\":\"function_call\",\"status\":\"in_progress\",\"call_id\":\"call_reconcile_1\",\"name\":\"get_a\",\"arguments\":\"\"}}\n\n",
+            "event: response.function_call_arguments.delta\n",
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"item_drift_delta\",\"delta\":\"{\\\"k\\\":1}\"}\n\n",
+            "event: response.output_item.done\n",
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"item_stream_1\",\"type\":\"function_call\",\"status\":\"completed\",\"call_id\":\"call_reconcile_1\",\"name\":\"get_a\",\"arguments\":\"{\\\"k\\\":1}\"}}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_regen_1\",\"status\":\"completed\",\"output\":[{\"id\":\"item_regen_999\",\"type\":\"function_call\",\"status\":\"completed\",\"call_id\":\"call_reconcile_1\",\"name\":\"get_a\",\"arguments\":\"{\\\"k\\\":1}\"}]}}\n\n"
+        );
+        Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/event-stream")
+            .body(Body::from(sse))
+            .unwrap()
+    }
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_addr = listener.local_addr().unwrap();
+    let (shutdown, shutdown_rx) = oneshot::channel();
+    let app = Router::new().route("/ok/v1/responses", post(sse_regenerating_upstream));
+    tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await
+            .unwrap();
+    });
+
+    let declaration = hub_v1_fixture::hub_v1_test_declaration();
+    let execution = hub_v1_fixture::hub_v1_server_execution("a");
+    let port = test_ports::free_port();
+    let source = format!(
+        r#"
+version = 3
+{declaration}
+[servers.a]
+bind = "127.0.0.1"
+port = {port}
+routing_group = "default"
+endpoints = ["responses"]
+{execution}
+
+[providers.sse_ok]
+type = "responses"
+base_url = "http://{upstream_addr}/ok/v1"
+default_model = "{WIRE_MODEL}"
+auth = {{ type = "api_key", entries = [{{ alias = "key", env = "{KEY_ENV}" }}] }}
+health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
+
+[providers.sse_ok.models.{WIRE_MODEL}]
+wire_name = "{WIRE_MODEL}"
+aliases = ["{CLIENT_MODEL}"]
+capabilities = ["text", "tools"]
+supports_streaming = true
+max_tokens = 4096
+max_context_tokens = 128000
+
+[route_groups.default.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [
+  {{ kind = "provider_model", provider = "sse_ok", model = "{WIRE_MODEL}", key = "key", priority = 1 }},
+]
+"#
+    );
+    let manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap();
+    let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
+    let request = json!({
+        "model": CLIENT_MODEL,
+        "stream": true,
+        "input": [{"role": "user", "content": [{"type": "input_text", "text": "call get_a"}]}],
+        "tools": [{"type": "function", "name": "get_a", "parameters": {"type": "object", "properties": {}}}]
+    });
+    let response = client
+        .post(&endpoint)
+        .json(&request)
+        .send()
+        .await
+        .expect("public SSE Responses request must complete");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    let body = response.text().await.expect("SSE body");
+    let events: Vec<Value> = body
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter(|data| *data != "[DONE]")
+        .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+        .collect();
+    let delta = events
+        .iter()
+        .find(|ev| ev["type"] == "response.function_call_arguments.delta")
+        .expect("delta event");
+    assert_eq!(delta["item_id"], "item_stream_1", "{delta}");
+    let completed = events
+        .iter()
+        .find(|ev| ev["type"] == "response.completed")
+        .expect("completed event");
+    let output0 = &completed["response"]["output"][0];
+    assert_eq!(output0["id"], "item_stream_1", "{output0}");
+    assert_eq!(output0["call_id"], "call_reconcile_1", "{output0}");
+
+    handle.shutdown().await;
+    let _ = shutdown.send(());
+    std::env::remove_var(KEY_ENV);
+}

@@ -201,7 +201,10 @@ pub(crate) fn empty_provider_attempt_failure_with_response(
     }
 }
 
-fn summarize_empty_provider_attempt(protocol: V3HubProviderWireProtocol, response: &Value) -> String {
+pub(crate) fn summarize_empty_provider_attempt(
+    protocol: V3HubProviderWireProtocol,
+    response: &Value,
+) -> String {
     match protocol {
         V3HubProviderWireProtocol::OpenAiChat => {
             let choices = response.get("choices").and_then(Value::as_array);
@@ -239,8 +242,89 @@ fn summarize_empty_provider_attempt(protocol: V3HubProviderWireProtocol, respons
                 " (choices={choice_count} finish_reason={reasons} content_chars={content_chars} reasoning_chars={reasoning_chars} tool_calls={tool_calls})"
             )
         }
+        V3HubProviderWireProtocol::Responses => summarize_empty_responses_payload(response),
+        V3HubProviderWireProtocol::Anthropic => {
+            if response.get("content").is_some() && response.get("output").is_none() {
+                let stop_reason = response
+                    .get("stop_reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("none");
+                let blocks = response.get("content").and_then(Value::as_array);
+                let block_count = blocks.map(|b| b.len()).unwrap_or(0);
+                let mut block_types = Vec::new();
+                let mut thinking_chars = 0usize;
+                if let Some(blocks) = blocks {
+                    for block in blocks {
+                        let block_type = block
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown");
+                        block_types.push(block_type);
+                        if block_type == "thinking" {
+                            if let Some(text) = block.get("thinking").and_then(Value::as_str) {
+                                thinking_chars += text.chars().count();
+                            }
+                        }
+                    }
+                }
+                let types = if block_types.is_empty() {
+                    "none".to_string()
+                } else {
+                    block_types.join(",")
+                };
+                format!(
+                    " (stop_reason={stop_reason} content_blocks={block_count} block_types={types} thinking_chars={thinking_chars})"
+                )
+            } else {
+                summarize_empty_responses_payload(response)
+            }
+        }
         _ => String::new(),
     }
+}
+
+fn summarize_empty_responses_payload(response: &Value) -> String {
+    let payload = response.get("response").unwrap_or(response);
+    let status = payload
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("none");
+    let incomplete_reason = payload
+        .pointer("/incomplete_details/reason")
+        .and_then(Value::as_str)
+        .unwrap_or("none");
+    let output = payload.get("output").and_then(Value::as_array);
+    let output_count = output.map(|items| items.len()).unwrap_or(0);
+    let mut item_types = Vec::new();
+    let mut reasoning_chars = 0usize;
+    if let Some(output) = output {
+        for item in output {
+            let item_type = item
+                .get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            item_types.push(item_type);
+            if item_type == "reasoning" {
+                for key in ["summary", "content"] {
+                    if let Some(parts) = item.get(key).and_then(Value::as_array) {
+                        for part in parts {
+                            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                                reasoning_chars += text.chars().count();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let types = if item_types.is_empty() {
+        "none".to_string()
+    } else {
+        item_types.join(",")
+    };
+    format!(
+        " (status={status} incomplete_reason={incomplete_reason} output_items={output_count} item_types={types} reasoning_chars={reasoning_chars})"
+    )
 }
 
 /// Complete-attempt judgment for a buffered provider JSON body on the Direct
@@ -812,6 +896,49 @@ mod provider_attempt_business_content_tests {
         assert!(
             msg.contains("choices=1 finish_reason=stop content_chars=0 reasoning_chars=13 tool_calls=0"),
             "{msg}"
+        );
+    }
+
+    #[test]
+    fn empty_provider_attempt_failure_includes_responses_and_anthropic_shape_summaries() {
+        let responses_body = serde_json::json!({
+            "type": "response.completed",
+            "response": {
+                "status": "completed",
+                "output": [{
+                    "type": "reasoning",
+                    "summary": [{"type": "summary_text", "text": "plan"}],
+                    "content": [{"type": "reasoning_text", "text": "think"}]
+                }]
+            }
+        });
+        let responses_msg = empty_provider_attempt_failure_with_response(
+            V3HubProviderWireProtocol::Responses,
+            Some(&responses_body),
+        )
+        .to_string();
+        assert!(
+            responses_msg.contains(
+                "status=completed incomplete_reason=none output_items=1 item_types=reasoning reasoning_chars=9"
+            ),
+            "{responses_msg}"
+        );
+
+        let anthropic_body = serde_json::json!({
+            "type": "message",
+            "stop_reason": "end_turn",
+            "content": [{"type": "thinking", "thinking": "reason"}]
+        });
+        let anthropic_msg = empty_provider_attempt_failure_with_response(
+            V3HubProviderWireProtocol::Anthropic,
+            Some(&anthropic_body),
+        )
+        .to_string();
+        assert!(
+            anthropic_msg.contains(
+                "stop_reason=end_turn content_blocks=1 block_types=thinking thinking_chars=6"
+            ),
+            "{anthropic_msg}"
         );
     }
 }

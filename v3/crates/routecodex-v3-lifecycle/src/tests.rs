@@ -1989,6 +1989,124 @@ async fn recover_unreachable_live_control_owner_terminates_live_pid_and_cleans_s
 }
 
 #[test]
+fn restart_recovery_table_covers_unreachable_and_rejected_control_outcomes() {
+    assert_eq!(
+        resolve_restart_recovery_action(RestartControlExchangeKind::Accepted, false, false),
+        RestartRecoveryAction::WaitReplacement
+    );
+    assert_eq!(
+        resolve_restart_recovery_action(RestartControlExchangeKind::Accepted, true, true),
+        RestartRecoveryAction::WaitReplacement
+    );
+    assert_eq!(
+        resolve_restart_recovery_action(RestartControlExchangeKind::Unreachable, true, false),
+        RestartRecoveryAction::RelaunchRecoveredOwner
+    );
+    assert_eq!(
+        resolve_restart_recovery_action(RestartControlExchangeKind::Unreachable, true, true),
+        RestartRecoveryAction::RelaunchRecoveredOwner
+    );
+    assert_eq!(
+        resolve_restart_recovery_action(RestartControlExchangeKind::Unreachable, false, true),
+        RestartRecoveryAction::RelaunchRecoveredOwner
+    );
+    assert_eq!(
+        resolve_restart_recovery_action(RestartControlExchangeKind::Unreachable, false, false),
+        RestartRecoveryAction::FailControlError
+    );
+    assert_eq!(
+        resolve_restart_recovery_action(RestartControlExchangeKind::Rejected, true, false),
+        RestartRecoveryAction::RelaunchRecoveredOwner
+    );
+    assert_eq!(
+        resolve_restart_recovery_action(RestartControlExchangeKind::Rejected, false, false),
+        RestartRecoveryAction::FailControlError
+    );
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn rejected_restart_control_recovers_live_owner_instead_of_identity_mismatch() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let root = TempDir::new().unwrap();
+    let dir = root.path().join("instance");
+    ensure_private_dir(&dir).unwrap();
+    let config = root.path().join("config.toml");
+    let decl = managed_test_declaration("v3-rejected-live", &config, "d1", "/tmp/rccv3", 45556);
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", "/bin/sleep 30 </dev/null >/dev/null 2>&1 & echo $!"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let child_pid: u32 = String::from_utf8_lossy(&output.stdout).trim().parse().unwrap();
+    let token = process_start_token(child_pid).unwrap();
+    let socket_path = root.path().join("rejected.sock");
+    let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
+    let instance_id = decl.instance_id.clone();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read_half, mut write_half) = stream.into_split();
+        let mut reader = BufReader::new(read_half);
+        let mut line = String::new();
+        let _ = reader.read_line(&mut line).await.unwrap();
+        let response = ControlResponse {
+            schema_version: SCHEMA_VERSION,
+            instance_id,
+            accepted: false,
+            state: V3ManagedRunState::Running,
+            message: "simulated owner reject".to_string(),
+        };
+        let mut bytes = serde_json::to_vec(&response).unwrap();
+        bytes.push(b'\n');
+        write_half.write_all(&bytes).await.unwrap();
+    });
+    write_json_atomic(&dir.join("instance.json"), &decl).unwrap();
+    write_json_atomic(
+        &dir.join("pid.cache"),
+        &V3ManagedPidCache {
+            schema_version: SCHEMA_VERSION,
+            instance_id: decl.instance_id.clone(),
+            pid: child_pid,
+            start_nonce: "n1".into(),
+            retained_control: None,
+            started_at_epoch_ms: 100,
+            process_start_token: token,
+        },
+    )
+    .unwrap();
+    write_json_atomic(
+        &dir.join("control.json"),
+        &V3ManagedControlRecord {
+            schema_version: SCHEMA_VERSION,
+            instance_id: decl.instance_id.clone(),
+            socket_path: socket_path.display().to_string(),
+            start_nonce: "n1".into(),
+        },
+    )
+    .unwrap();
+
+    let response = send_control(&dir, &decl, ControlOperation::Restart)
+        .await
+        .unwrap();
+    server.await.unwrap();
+    assert!(!response.accepted);
+    let recovered = recover_unreachable_live_control_owner(
+        &dir,
+        &decl,
+        tokio::time::Instant::now() + Duration::from_secs(10),
+    )
+    .await
+    .unwrap();
+    assert!(recovered);
+    assert_eq!(
+        resolve_restart_recovery_action(RestartControlExchangeKind::Rejected, recovered, false),
+        RestartRecoveryAction::RelaunchRecoveredOwner
+    );
+    assert!(!socket_path.exists());
+    assert!(!pid_is_alive(child_pid));
+}
+
+#[test]
 fn restart_matches_live_previous_owner_when_config_path_changes_for_the_same_listener_set() {
     let root = TempDir::new().unwrap();
     let old = managed_test_declaration(
