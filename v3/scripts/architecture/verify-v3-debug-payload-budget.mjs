@@ -33,6 +33,11 @@ function forbidMatch(source, pattern, label) {
   if (pattern.test(source)) failures.push(label);
 }
 
+function countMatches(source, pattern) {
+  const flags = pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`;
+  return (source.match(new RegExp(pattern.source, flags)) ?? []).length;
+}
+
 const debug = readRequired("v3/crates/routecodex-v3-debug/src/lib.rs");
 const debugTests = readRequired(
   "v3/crates/routecodex-v3-debug/tests/debug_runtime_contract.rs",
@@ -99,11 +104,88 @@ requireMatch(
   /pub const V3_CODEX_SAMPLE_REQUEST_RETENTION: usize = 100;/,
   "Codex-sample retention must default to 100 requests",
 );
+// 样本捕获策略唯一化：全文件恰好一处 should_persist 定义，语义由
+// @table:decisions object=CodexSamplePersistAdmission 决策表裁决；所有写入
+// 路径都必须先经该策略裁定（force 错误证据在 disabled 下仍必须落盘）。
+const shouldPersistDefs = countMatches(sampleStore, /\bfn should_persist\(/);
+if (shouldPersistDefs !== 1) {
+  failures.push(
+    `V3CodexSampleStore must own exactly one capture policy, found ${shouldPersistDefs} should_persist definitions`,
+  );
+}
 requireMatch(
   sampleStore,
-  /fn should_persist[\s\S]*if !force \{\s*return self\.enabled && !self\.error_samples_only;[\s\S]*pub fn persist\([\s\S]*if !self\.should_persist\(force, status\)/,
+  /fn should_persist\(&self, force: bool, status: Option<u16>\) -> bool \{\s*decide_sample_persist_admission\(\s*self\.enabled,\s*self\.error_samples_only,\s*force,\s*status,\s*routecodex_v3_config::internal::v3_error_sample_skip_statuses\(\),\s*\)\s*\}/,
+  "The single capture policy must be decided by decide_sample_persist_admission over the store's own switches",
+);
+// 每条写入路径都必须经 should_persist 裁定，且门禁必须先于任何落盘动作。
+requireMatch(
+  sampleStore,
+  /pub fn persist\([\s\S]{0,400}?self\.persist_with_clock\(/,
+  "persist must delegate to the single gated write path",
+);
+requireMatch(
+  sampleStore,
+  /pub fn enqueue_persist[\s\S]{0,200}?if !self\.should_persist\(job\.force, job\.status\) \{\s*return Ok\(\(\)\);\s*\}/,
+  "The queued write path must gate on the capture policy",
+);
+const capturePolicyCallSites = countMatches(
+  sampleStore,
+  /if !self\.should_persist\(/,
+);
+if (capturePolicyCallSites !== 2) {
+  failures.push(
+    `Every sample write path must be gated by the capture policy: expected 2 gated call sites, found ${capturePolicyCallSites}`,
+  );
+}
+const persistWithClockAt = sampleStore.indexOf("fn persist_with_clock<F>(");
+const persistGateAt = sampleStore.indexOf(
+  "if !self.should_persist(force, status)",
+  persistWithClockAt,
+);
+const sampleFileCreateAt = sampleStore.indexOf("fs::File::create(&path)");
+if (
+  persistWithClockAt < 0 ||
+  persistGateAt < persistWithClockAt ||
+  sampleFileCreateAt < 0 ||
+  persistGateAt > sampleFileCreateAt
+) {
+  failures.push(
+    "The sample write path must consult the capture policy before creating any sample file",
+  );
+}
+if (countMatches(sampleStore, /fs::File::create\(&path\)/) !== 1) {
+  failures.push("Sample payload files must be created by exactly one gated write path");
+}
+// force 语义：决策表必须显式声明「force 且未被 skip → 放行」与
+// 「force 且被 skip → 拒绝」，两行的 enabled/error_samples_only 均为 None，
+// 即 force 绕过 disabled 且与采样开关无关；放行口只允许一个。
+const admissionTableAt = sampleStore.indexOf("const SAMPLE_PERSIST_ADMISSION_RULES");
+const admissionTableEnd = sampleStore.indexOf("];", admissionTableAt);
+const admissionTable =
+  admissionTableAt >= 0 && admissionTableEnd > admissionTableAt
+    ? sampleStore.slice(admissionTableAt, admissionTableEnd)
+    : "";
+requireMatch(
+  admissionTable,
+  /\(true, None, None, Some\(true\), false\),\s*\(true, None, None, Some\(false\), true\),/,
   "V3CodexSampleStore must own one capture policy and force-write error evidence even when disabled",
 );
+const admissionRows = [
+  ...admissionTable.matchAll(
+    /\(\s*(true|false)\s*,\s*(None|Some\((?:true|false)\))\s*,\s*(None|Some\((?:true|false)\))\s*,\s*(None|Some\((?:true|false)\))\s*,\s*(true|false)\s*\)/g,
+  ),
+];
+const forcedAdmitRows = admissionRows.filter(
+  (row) => row[1] === "true" && row[5] === "true",
+);
+const forcedRows = admissionRows.filter((row) => row[1] === "true");
+if (forcedAdmitRows.length !== 1 || forcedRows.length !== 2) {
+  failures.push(
+    `Force-write admission must be exactly one admit row and one skip-status deny row, found ${forcedRows.length} forced rows and ${forcedAdmitRows.length} admit rows`,
+  );
+}
+
 requireMatch(
   sampleStore,
   /pub fn enqueue_persist[\s\S]*if !self\.should_persist\(job\.force, job\.status\) \{\s*return Ok\(\(\)\);\s*\}[\s\S]*let failure_request_id/,
