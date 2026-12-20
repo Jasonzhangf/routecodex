@@ -307,6 +307,153 @@ fn persist_skips_normal_sample_when_error_samples_only() {
     });
 }
 
+// 捕获策略是唯一入口，且它的 force 语义必须由真实决策路径（而不是测试自证）
+// 钉住：disabled 下 force 仍落盘，被 skip 的错误状态即使 force 也不落盘。
+#[test]
+fn capture_policy_is_single_entry_and_force_bypasses_disabled() {
+    let skip_statuses = routecodex_v3_config::internal::v3_error_sample_skip_statuses();
+    assert!(
+        !skip_statuses.is_empty(),
+        "the force skip policy must come from the real internal skip-status table"
+    );
+    let non_skipped = (500u16..600)
+        .find(|code| !skip_statuses.contains(code))
+        .expect("a non-skipped server-error status must exist for force evidence");
+    for &skip_status in skip_statuses {
+        assert!(
+            !decide_sample_persist_admission(false, false, true, Some(skip_status), skip_statuses),
+            "force must not persist a skipped status even when sampling is disabled: {skip_status}"
+        );
+    }
+    for error_samples_only in [false, true] {
+        assert!(
+            decide_sample_persist_admission(
+                false,
+                error_samples_only,
+                true,
+                Some(non_skipped),
+                skip_statuses
+            ),
+            "force error evidence must be admitted while disabled (error_samples_only={error_samples_only})"
+        );
+    }
+    assert!(
+        decide_sample_persist_admission(true, false, false, None, skip_statuses),
+        "enabled full sampling must admit ordinary samples without force"
+    );
+    assert!(
+        !decide_sample_persist_admission(true, true, false, Some(non_skipped), skip_statuses),
+        "error_samples_only must skip ordinary non-forced samples"
+    );
+    assert!(
+        !decide_sample_persist_admission(false, false, false, Some(non_skipped), skip_statuses),
+        "disabled sampling must skip non-forced samples"
+    );
+
+    with_test_home(|home_base| {
+        let disabled = V3CodexSampleStore::new(false, V3_CODEX_SAMPLE_REQUEST_RETENTION, false);
+        let skipped = skip_statuses[0];
+        disabled
+            .persist(
+                10000,
+                "responses",
+                "/v1/responses",
+                "req-policy-force",
+                "error.json",
+                &json!({"status": non_skipped}),
+                true,
+                Some(non_skipped),
+            )
+            .unwrap();
+        assert!(
+            sample_dir(home_base)
+                .join("req-policy-force")
+                .join("error.json")
+                .exists(),
+            "force error evidence must reach disk while sampling is disabled"
+        );
+        disabled
+            .persist(
+                10000,
+                "responses",
+                "/v1/responses",
+                "req-policy-skip",
+                "error.json",
+                &json!({"status": skipped}),
+                true,
+                Some(skipped),
+            )
+            .unwrap();
+        assert!(
+            !sample_dir(home_base).join("req-policy-skip").exists(),
+            "a skipped status must never reach disk, even when forced while disabled"
+        );
+    });
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn enqueue_persist_gates_on_the_single_capture_policy() {
+    with_test_home_async(|home_base| {
+        let home_base = home_base.to_path_buf();
+        Box::pin(async move {
+            let disabled = Arc::new(V3CodexSampleStore::new(
+                false,
+                V3_CODEX_SAMPLE_REQUEST_RETENTION,
+                false,
+            ));
+            let mut handle = disabled
+                .start_persist_worker()
+                .expect("persist worker should start");
+            let skipped = routecodex_v3_config::internal::v3_error_sample_skip_statuses()[0];
+            let non_skipped = (500u16..600)
+                .find(|code| {
+                    !routecodex_v3_config::internal::v3_error_sample_skip_statuses().contains(code)
+                })
+                .expect("a non-skipped server-error status must exist for force evidence");
+            disabled
+                .enqueue_persist(V3CodexSamplePersistJob {
+                    port: 10000,
+                    entry_protocol: "responses".to_string(),
+                    endpoint: "/v1/responses".to_string(),
+                    request_id: "req-queue-skip".to_string(),
+                    file_name: "error.json".to_string(),
+                    payload: Arc::new(json!({"status": skipped})),
+                    force: true,
+                    status: Some(skipped),
+                })
+                .expect("a rejected diagnostic must not fail the business request");
+            disabled
+                .enqueue_persist(V3CodexSamplePersistJob {
+                    port: 10000,
+                    entry_protocol: "responses".to_string(),
+                    endpoint: "/v1/responses".to_string(),
+                    request_id: "req-queue-force".to_string(),
+                    file_name: "error.json".to_string(),
+                    payload: Arc::new(json!({"status": non_skipped})),
+                    force: true,
+                    status: Some(non_skipped),
+                })
+                .expect("forced error evidence must enter the queue while disabled");
+            let failures = handle.shutdown().await;
+            assert!(
+                failures.is_empty(),
+                "gated diagnostics must not record persistence failures: {failures:?}"
+            );
+            assert!(
+                !sample_dir(&home_base).join("req-queue-skip").exists(),
+                "the queued write path must honour the skip policy"
+            );
+            assert!(
+                sample_dir(&home_base)
+                    .join("req-queue-force")
+                    .join("error.json")
+                    .exists(),
+                "the queued write path must admit forced error evidence while disabled"
+            );
+        })
+    })
+}
+
 #[test]
 fn retention_caps_samples_at_configured_limit() {
     with_test_home(|home_base| {
