@@ -1242,11 +1242,8 @@ impl V3ManagedLifecycle {
             }
             Err(error) => return Err(error),
         };
-        let _accepted = resolve_restart_recovery_action(
-            RestartControlExchangeKind::Accepted,
-            false,
-            false,
-        );
+        let _accepted =
+            resolve_restart_recovery_action(RestartControlExchangeKind::Accepted, false, false);
         debug_assert_eq!(_accepted, RestartRecoveryAction::WaitReplacement);
         observe(V3ManagedLifecycleObservation::RestartControlAccepted {
             instance_id: response.instance_id.clone(),
@@ -1878,10 +1875,14 @@ async fn recover_unreachable_live_control_owner(
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
     }
-    if let Ok(control) = read_json::<V3ManagedControlRecord>(&control_instance_dir.join("control.json")) {
+    if let Ok(control) =
+        read_json::<V3ManagedControlRecord>(&control_instance_dir.join("control.json"))
+    {
         let _ = fs::remove_file(&control.socket_path);
     }
-    let _ = fs::remove_file(managed_control_socket_path(&control_declaration.instance_id));
+    let _ = fs::remove_file(managed_control_socket_path(
+        &control_declaration.instance_id,
+    ));
     Ok(!pid_is_alive(cache.pid))
 }
 

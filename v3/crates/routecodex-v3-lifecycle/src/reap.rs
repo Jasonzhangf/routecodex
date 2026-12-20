@@ -81,10 +81,9 @@ fn classify_inactive_runtime(
     let cache: V3ManagedPidCache = read_json(&dir.join("pid.cache"))?;
     if status.is_none()
         || cache.instance_id != published.instance_id
-        || cache
-            .retained_control
-            .as_ref()
-            .is_some_and(|link| !same_instance_declaration_except_executable_path(&link.target, &published))
+        || cache.retained_control.as_ref().is_some_and(|link| {
+            !same_instance_declaration_except_executable_path(&link.target, &published)
+        })
         || !managed_generation_has_exited(&cache)?
         || !listener_set_is_available(&published.listeners)
     {

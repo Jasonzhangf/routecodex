@@ -152,8 +152,9 @@ impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
                 "{}:{}",
                 selected.candidate.provider_id, selected.candidate.auth_alias
             );
-            routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
-                .record_local_success(&key);
+            routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared(
+            )
+            .record_local_success(&key);
         }
         commit_route_policy_pending_nonfatal(route_policy_pending, request_id, timing_stage);
         Ok(())
