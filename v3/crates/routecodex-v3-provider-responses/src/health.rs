@@ -2238,26 +2238,22 @@ impl V3ProviderHealthStore {
         // An advisory probe never blocks selection: its pending state is a
         // scheduling detail, not an availability decision. Only a real business
         // cooldown may exclude the identity.
-        let cooldown_probe_pending = key_blocks_availability(
-            &state,
-            &provider_cooldown_probe_key_for_interface(
-                provider_id,
-                interface_id,
-                auth_alias,
-                model_id,
-            ),
-            now_ms,
+        let probe_key = provider_cooldown_probe_key_for_interface(
+            provider_id,
+            interface_id,
+            auth_alias,
+            model_id,
         );
+        let cooldown_probe_pending = key_blocks_availability(&state, &probe_key, now_ms);
         if cooldown_probe_pending {
+            let scope_label = cooldown_probe_block_scope(&state, &probe_key, None);
             projection.available = false;
             if !projection
                 .blocked_scopes
                 .iter()
-                .any(|scope| scope == "provider_cooldown_probe_pending")
+                .any(|scope| scope == scope_label)
             {
-                projection
-                    .blocked_scopes
-                    .push("provider_cooldown_probe_pending".to_string());
+                projection.blocked_scopes.push(scope_label.to_string());
             }
         }
         projection
@@ -2595,6 +2591,32 @@ impl V3ProviderAvailabilityReader for V3ProviderHealthStore {
     }
 }
 
+fn cooldown_probe_block_scope(
+    state: &V3ProviderHealthState,
+    exact_probe_key: &V3ProviderCooldownProbeKey,
+    key_without_model: Option<&V3ProviderCooldownProbeKey>,
+) -> &'static str {
+    let has_in_flight_probe = state
+        .provider_cooldown_probes
+        .get(exact_probe_key)
+        .is_some_and(|probe| probe.active_probe.is_some())
+        || key_without_model.is_some_and(|key| {
+            state
+                .provider_cooldown_probes
+                .get(key)
+                .is_some_and(|probe| probe.active_probe.is_some())
+        });
+    if has_in_flight_probe {
+        "provider_cooldown_probe_in_flight"
+    } else if state.provider_cooldown_probes.contains_key(exact_probe_key)
+        || key_without_model.is_some_and(|key| state.provider_cooldown_probes.contains_key(key))
+    {
+        "provider_cooldown_probe_pending"
+    } else {
+        "provider_key_health_cooldown"
+    }
+}
+
 fn global_availability_projection(
     state: &V3ProviderHealthState,
     provider_id: &str,
@@ -2620,17 +2642,10 @@ fn global_availability_projection(
     if key_blocks_availability(state, &exact_probe_key, now_ms)
         || key_blocks_availability(state, &key_without_model, now_ms)
     {
-        if state
-            .provider_cooldown_probes
-            .contains_key(&exact_probe_key)
-            || state
-                .provider_cooldown_probes
-                .contains_key(&key_without_model)
-        {
-            blocked_scopes.push("provider_cooldown_probe_pending".to_string());
-        } else {
-            blocked_scopes.push("provider_key_health_cooldown".to_string());
-        }
+        blocked_scopes.push(
+            cooldown_probe_block_scope(state, &exact_probe_key, Some(&key_without_model))
+                .to_string(),
+        );
     }
     if state.auth_key_cooldowns.iter().any(|(key, cooldown)| {
         key.provider_id == provider_id
