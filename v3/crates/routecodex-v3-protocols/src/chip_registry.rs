@@ -237,5 +237,6 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
         out_port: "encoded-wire-envelope",
         effect: "Read",
         owner: "routecodex-v3-protocols",
-        sealed_ref: "inference-wire-encode-chip@0.1.0",
-    },];
+        sealed_ref: "inference-wire-encode-chip@0.2.0",
+    },
+];

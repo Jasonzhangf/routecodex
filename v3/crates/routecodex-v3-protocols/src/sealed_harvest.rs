@@ -1538,7 +1538,10 @@ mod tests {
         let env_chat_020 = eval_with_version("0.2.0", &openai_chat_policy, &openai_chat_req)
             .expect("0.2.0 must accept protocol:\"openai-chat\"");
         assert_eq!(env_chat_020.protocol, V3SealedWireProtocol::OpenAiChat);
-        assert_eq!(env_chat_020.url, "https://api.openai.com/v1/chat/completions");
+        assert_eq!(
+            env_chat_020.url,
+            "https://api.openai.com/v1/chat/completions"
+        );
         let chat_body: Value = serde_json::from_str(env_chat_020.body_json_str()).unwrap();
         assert_eq!(chat_body["model"], "gpt-5");
         assert_eq!(
@@ -1546,8 +1549,9 @@ mod tests {
             "mcp__fs__read_file"
         );
 
-        let env_chat_sealed = run_v3_protocol_wire_encode_sealed(&openai_chat_policy, openai_chat_req)
-            .expect("default sealed wire encode 0.2.0 must accept openai-chat");
+        let env_chat_sealed =
+            run_v3_protocol_wire_encode_sealed(&openai_chat_policy, openai_chat_req)
+                .expect("default sealed wire encode 0.2.0 must accept openai-chat");
         assert_eq!(env_chat_sealed, env_chat_020);
     }
 }
