@@ -1,11 +1,127 @@
 use super::V3HubProviderWireProtocol;
-use serde_json::Value;
+use routecodex_v3_config::table_fsm::decide_one;
+use serde_json::{Map, Value};
 
-// When the client did not express an output limit, the selected provider's
-// declared model cap is projected onto the provider wire. A client-supplied
-// limit always wins. This runs after the standard protocol projection and the
-// provider compat profile, because the wire field names are protocol-specific:
-// a canonical max_completion_tokens would not be representable for Gemini.
+// @table:decisions object=ProviderOutputCapProtocolSpec module=provider-compat
+const PROVIDER_OUTPUT_CAP_PROTOCOL_TABLE: &[(
+    V3HubProviderWireProtocol,
+    Option<&'static str>,
+    &'static str,
+    &'static [&'static str],
+)] = &[
+    (
+        V3HubProviderWireProtocol::Responses,
+        None,
+        "max_output_tokens",
+        // Direct Responses standardization is lossless and a Responses-shaped
+        // body can carry any of the three aliases, so all three are treated
+        // as a client-supplied limit.
+        &["max_output_tokens", "max_completion_tokens", "max_tokens"],
+    ),
+    (
+        V3HubProviderWireProtocol::OpenAiChat,
+        None,
+        "max_completion_tokens",
+        &["max_completion_tokens", "max_tokens"],
+    ),
+    (
+        V3HubProviderWireProtocol::Anthropic,
+        None,
+        "max_tokens",
+        &["max_tokens"],
+    ),
+    (
+        V3HubProviderWireProtocol::Gemini,
+        Some("generationConfig"),
+        "maxOutputTokens",
+        &["maxOutputTokens"],
+    ),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct V3OutputCapFacts {
+    has_client_limit: bool,
+    client_exceeds_declared: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum V3OutputCapAction {
+    InjectDeclared,
+    ClampToDeclared,
+    KeepClient,
+}
+
+type V3OutputCapRuleRow = (&'static str, fn(&V3OutputCapFacts) -> bool, V3OutputCapAction);
+
+// @table:decisions object=ProviderOutputCapAction module=provider-compat
+const PROVIDER_OUTPUT_CAP_ACTION_TABLE: &[V3OutputCapRuleRow] = &[
+    (
+        "inject_declared_when_client_omitted",
+        |f| !f.has_client_limit,
+        V3OutputCapAction::InjectDeclared,
+    ),
+    (
+        "clamp_to_declared_when_client_exceeds_declared",
+        |f| f.has_client_limit && f.client_exceeds_declared,
+        V3OutputCapAction::ClampToDeclared,
+    ),
+    (
+        "keep_client_when_within_declared",
+        |f| f.has_client_limit && !f.client_exceeds_declared,
+        V3OutputCapAction::KeepClient,
+    ),
+];
+
+fn lookup_output_cap_protocol_spec(
+    provider_protocol: V3HubProviderWireProtocol,
+) -> (Option<&'static str>, &'static str, &'static [&'static str]) {
+    decide_one(
+        PROVIDER_OUTPUT_CAP_PROTOCOL_TABLE,
+        |&(protocol, _, _, _)| protocol == provider_protocol,
+        |&(_, container_key, default_key, alias_keys)| (container_key, default_key, alias_keys),
+    )
+    .expect("ProviderOutputCapProtocolSpec table must match exactly one row")
+}
+
+fn decide_v3_output_cap_action(facts: &V3OutputCapFacts) -> V3OutputCapAction {
+    decide_one(
+        PROVIDER_OUTPUT_CAP_ACTION_TABLE,
+        |&(_, matches, _)| matches(facts),
+        |&(_, _, action)| action,
+    )
+    .expect("ProviderOutputCapAction table must match exactly one row")
+}
+
+fn derive_output_cap_facts(
+    target: Option<&Map<String, Value>>,
+    alias_keys: &[&str],
+    declared: u64,
+) -> V3OutputCapFacts {
+    let Some(obj) = target else {
+        return V3OutputCapFacts {
+            has_client_limit: false,
+            client_exceeds_declared: false,
+        };
+    };
+    let has_client_limit = alias_keys.iter().any(|key| obj.contains_key(*key));
+    let client_exceeds_declared = alias_keys.iter().any(|key| {
+        obj.get(*key)
+            .and_then(Value::as_u64)
+            .is_some_and(|value| value > declared)
+    });
+    V3OutputCapFacts {
+        has_client_limit,
+        client_exceeds_declared,
+    }
+}
+
+// The selected provider's declared model cap (`max_tokens`) acts as both the
+// default when the client omits an output limit and the upper ceiling when the
+// client supplies a larger integer limit (`min(client_limit, declared)`).
+// Smaller client limits and non-integer values are preserved untouched.
+// This runs after the standard protocol projection and the provider compat
+// profile, because the wire field names are protocol-specific: a canonical
+// `max_completion_tokens` would not be representable for Gemini.
 pub(crate) fn project_provider_declared_output_cap(
     payload: &mut Value,
     selected: &routecodex_v3_target::V3TargetCandidate,
@@ -14,62 +130,251 @@ pub(crate) fn project_provider_declared_output_cap(
     let Some(declared) = selected.max_tokens else {
         return;
     };
-    let value = Value::from(declared);
-    let insert = |payload: &mut Value, key: &str| {
-        if let Some(root) = payload.as_object_mut() {
-            if root.get(key).is_none() {
-                root.insert(key.to_string(), value.clone());
-            }
-        }
+    let Some(root) = payload.as_object_mut() else {
+        return;
     };
-    match provider_protocol {
-        V3HubProviderWireProtocol::Responses => {
-            // Direct Responses standardization is lossless and a Responses-shaped
-            // body can carry any of the three aliases, so all three are treated
-            // as a client-supplied limit.
-            let client_supplied = payload.get("max_output_tokens").is_some()
-                || payload.get("max_completion_tokens").is_some()
-                || payload.get("max_tokens").is_some();
-            if client_supplied {
-                return;
+    let (container_key, default_key, alias_keys) =
+        lookup_output_cap_protocol_spec(provider_protocol);
+    // `generationConfig` is admitted by the Gemini whitelist without a shape
+    // check, so a pre-existing non-object value is left exactly as it is rather
+    // than failing a passable request.
+    let target_ref = match container_key {
+        Some(container) => match root.get(container) {
+            Some(Value::Object(map)) => Some(map),
+            Some(_) => return,
+            None => None,
+        },
+        None => Some(&*root),
+    };
+    let facts = derive_output_cap_facts(target_ref, alias_keys, declared);
+    match decide_v3_output_cap_action(&facts) {
+        V3OutputCapAction::InjectDeclared => {
+            let value = Value::from(declared);
+            match container_key {
+                Some(container) => {
+                    let container_val = root
+                        .entry(container.to_string())
+                        .or_insert_with(|| Value::Object(Map::new()));
+                    if let Some(config) = container_val.as_object_mut() {
+                        config.insert(default_key.to_string(), value);
+                    }
+                }
+                None => {
+                    root.insert(default_key.to_string(), value);
+                }
             }
-            insert(payload, "max_output_tokens");
         }
-        V3HubProviderWireProtocol::OpenAiChat => {
-            let client_supplied = payload.get("max_completion_tokens").is_some()
-                || payload.get("max_tokens").is_some();
-            if client_supplied {
-                return;
+        V3OutputCapAction::ClampToDeclared => {
+            let value = Value::from(declared);
+            let target_mut = match container_key {
+                Some(container) => root.get_mut(container).and_then(Value::as_object_mut),
+                None => Some(root),
+            };
+            if let Some(obj) = target_mut {
+                for key in alias_keys {
+                    if let Some(slot) = obj.get_mut(*key) {
+                        if slot.as_u64().is_some_and(|current| current > declared) {
+                            *slot = value.clone();
+                        }
+                    }
+                }
             }
-            insert(payload, "max_completion_tokens");
         }
-        V3HubProviderWireProtocol::Anthropic => insert(payload, "max_tokens"),
-        V3HubProviderWireProtocol::Gemini => {
-            // `generationConfig` is admitted by the Gemini whitelist without a
-            // shape check, so a pre-existing non-object value is left exactly as
-            // it is rather than failing a passable request. An existing object is
-            // only added to, never replaced: client keys and a client-supplied
-            // maxOutputTokens are preserved.
-            if let Some(generation_config) = payload.get("generationConfig") {
-                if !generation_config.is_object() {
-                    return;
-                }
-                if generation_config
-                    .as_object()
-                    .map(|config| config.contains_key("maxOutputTokens"))
-                    .unwrap_or(false)
-                {
-                    return;
-                }
-            }
-            if let Some(root) = payload.as_object_mut() {
-                let generation_config = root
-                    .entry("generationConfig")
-                    .or_insert_with(|| Value::Object(Default::default()));
-                if let Some(config) = generation_config.as_object_mut() {
-                    config.insert("maxOutputTokens".to_string(), value);
-                }
-            }
+        V3OutputCapAction::KeepClient => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use routecodex_v3_target::V3TargetCandidate;
+    use serde_json::json;
+
+    fn candidate_with_max_tokens(max_tokens: Option<u64>) -> V3TargetCandidate {
+        V3TargetCandidate {
+            provider_id: "mock".into(),
+            interface_id: "openai".into(),
+            provider_type: "openai_chat".into(),
+            auth_alias: "key1".into(),
+            model_id: "mock-model".into(),
+            wire_model: "mock-model".into(),
+            visible_model_ids: vec!["mock-model".into()],
+            model_capabilities: vec!["text".into(), "tools".into()],
+            web_search_execution_mode: routecodex_v3_config::V3WebSearchExecutionMode::None,
+            model_availability: None,
+            max_context_tokens: None,
+            max_tokens,
+            context_token_estimate_scale_bps: 10_000,
+            base_url: "http://127.0.0.1:1/v1".into(),
+            responses_process: None,
+            responses_transport: routecodex_v3_config::V3ResponsesTransportKind::Http,
+            websocket_v2_url: None,
+            provider_request_cleanup: Default::default(),
+            reasoning_effort: None,
+            request_timeout_ms: 300_000,
+            priority: 0,
+            weight: 1,
+            sse_first_frame_timeout_ms: None,
+            initial_concurrency_budget: 8,
+            concurrency_acquire_timeout_ms: 60_000,
+            is_local: false,
+            concurrency_wait_until_slot: false,
+            concurrency_backoff_ladder_ms: None,
+            compatibility_profile: None,
+            headers: Default::default(),
+            env_name: Some("V3_TEST_KEY".into()),
+            token_file: None,
+            secret_file: None,
+            secret_key: None,
+            api_key: None,
+            oauth_declaration: None,
+            required_capabilities: Vec::new(),
+            pool_ids: vec!["test".into()],
+            occurrences: vec![routecodex_v3_target::V3TargetOccurrence {
+                pool_id: "test".into(),
+                tier_index: 0,
+                plan_index: 0,
+            }],
+            default_pool_member: false,
+            path: vec!["mock".into()],
+        }
+    }
+
+    #[test]
+    fn decision_table_covers_all_three_actions_unambiguously() {
+        assert_eq!(
+            decide_v3_output_cap_action(&V3OutputCapFacts {
+                has_client_limit: false,
+                client_exceeds_declared: false,
+            }),
+            V3OutputCapAction::InjectDeclared
+        );
+        assert_eq!(
+            decide_v3_output_cap_action(&V3OutputCapFacts {
+                has_client_limit: true,
+                client_exceeds_declared: true,
+            }),
+            V3OutputCapAction::ClampToDeclared
+        );
+        assert_eq!(
+            decide_v3_output_cap_action(&V3OutputCapFacts {
+                has_client_limit: true,
+                client_exceeds_declared: false,
+            }),
+            V3OutputCapAction::KeepClient
+        );
+    }
+
+    #[test]
+    fn clamps_responses_aliases_without_adding_duplicates() {
+        let selected = candidate_with_max_tokens(Some(32_768));
+        for alias in ["max_output_tokens", "max_completion_tokens", "max_tokens"] {
+            let mut payload = json!({ "input": "hi" });
+            payload[alias] = json!(128_000);
+            project_provider_declared_output_cap(
+                &mut payload,
+                &selected,
+                V3HubProviderWireProtocol::Responses,
+            );
+            assert_eq!(payload[alias], json!(32_768));
+            assert_eq!(payload.as_object().unwrap().len(), 2);
+        }
+
+        let mut both = json!({
+            "input": "hi",
+            "max_output_tokens": 128_000,
+            "max_tokens": 64
+        });
+        project_provider_declared_output_cap(
+            &mut both,
+            &selected,
+            V3HubProviderWireProtocol::Responses,
+        );
+        assert_eq!(both["max_output_tokens"], json!(32_768));
+        assert_eq!(both["max_tokens"], json!(64));
+        assert!(both.get("max_completion_tokens").is_none());
+    }
+
+    #[test]
+    fn clamps_openai_chat_and_anthropic_above_declared_and_preserves_equal_or_smaller() {
+        let selected = candidate_with_max_tokens(Some(32_768));
+
+        for alias in ["max_completion_tokens", "max_tokens"] {
+            let mut payload = json!({ "messages": [] });
+            payload[alias] = json!(128_000);
+            project_provider_declared_output_cap(
+                &mut payload,
+                &selected,
+                V3HubProviderWireProtocol::OpenAiChat,
+            );
+            assert_eq!(payload[alias], json!(32_768));
+            assert_eq!(payload.as_object().unwrap().len(), 2);
+        }
+
+        let mut equal_chat = json!({ "messages": [], "max_tokens": 32_768 });
+        project_provider_declared_output_cap(
+            &mut equal_chat,
+            &selected,
+            V3HubProviderWireProtocol::OpenAiChat,
+        );
+        assert_eq!(equal_chat["max_tokens"], json!(32_768));
+
+        let mut smaller_chat = json!({ "messages": [], "max_tokens": 64 });
+        project_provider_declared_output_cap(
+            &mut smaller_chat,
+            &selected,
+            V3HubProviderWireProtocol::OpenAiChat,
+        );
+        assert_eq!(smaller_chat["max_tokens"], json!(64));
+
+        let mut anthropic = json!({ "messages": [], "max_tokens": 128_000 });
+        project_provider_declared_output_cap(
+            &mut anthropic,
+            &selected,
+            V3HubProviderWireProtocol::Anthropic,
+        );
+        assert_eq!(anthropic["max_tokens"], json!(32_768));
+    }
+
+    #[test]
+    fn clamps_gemini_generation_config_preserving_siblings_and_non_object() {
+        let selected = candidate_with_max_tokens(Some(32_768));
+
+        let mut payload = json!({
+            "contents": [],
+            "generationConfig": { "temperature": 0.2, "maxOutputTokens": 128_000 }
+        });
+        project_provider_declared_output_cap(
+            &mut payload,
+            &selected,
+            V3HubProviderWireProtocol::Gemini,
+        );
+        assert_eq!(payload["generationConfig"]["maxOutputTokens"], json!(32_768));
+        assert_eq!(payload["generationConfig"]["temperature"], json!(0.2));
+
+        let mut non_object = json!({
+            "contents": [],
+            "generationConfig": "raw"
+        });
+        project_provider_declared_output_cap(
+            &mut non_object,
+            &selected,
+            V3HubProviderWireProtocol::Gemini,
+        );
+        assert_eq!(non_object["generationConfig"], json!("raw"));
+    }
+
+    #[test]
+    fn leaves_non_integer_client_limits_untouched() {
+        let selected = candidate_with_max_tokens(Some(32_768));
+        for raw in [json!(null), json!("128000"), json!(128000.5)] {
+            let mut payload = json!({ "messages": [], "max_tokens": raw.clone() });
+            project_provider_declared_output_cap(
+                &mut payload,
+                &selected,
+                V3HubProviderWireProtocol::OpenAiChat,
+            );
+            assert_eq!(payload["max_tokens"], raw);
         }
     }
 }

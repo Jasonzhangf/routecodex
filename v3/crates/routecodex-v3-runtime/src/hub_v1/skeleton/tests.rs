@@ -1194,3 +1194,64 @@ fn provider_req_compat_leaves_existing_gemini_generation_config_untouched() {
         "a pre-existing generationConfig.maxOutputTokens must not be replaced by the declared cap: {wire}"
     );
 }
+
+#[test]
+fn provider_req_compat_clamps_client_output_cap_above_declared_cap() {
+    for alias in ["max_output_tokens", "max_completion_tokens", "max_tokens"] {
+        let mut client_payload = json!({"messages":[{"role":"user","content":"hi"}]});
+        client_payload[alias] = json!(128_000);
+        let wire = project_v3_output_cap_wire(
+            client_payload,
+            V3HubEntryProtocol::OpenAiChat,
+            V3HubProviderWireProtocol::Responses,
+            Some(32_768),
+        );
+        assert_eq!(
+            wire["max_output_tokens"],
+            json!(32_768),
+            "client Responses alias {alias} above declared cap must be clamped: {wire}"
+        );
+        assert!(wire.get("max_completion_tokens").is_none());
+        assert!(wire.get("max_tokens").is_none());
+    }
+
+    let chat_wire = project_v3_output_cap_wire(
+        json!({"messages":[{"role":"user","content":"hi"}], "max_completion_tokens": 128_000}),
+        V3HubEntryProtocol::OpenAiChat,
+        V3HubProviderWireProtocol::OpenAiChat,
+        Some(32_768),
+    );
+    assert_eq!(chat_wire["max_completion_tokens"], json!(32_768));
+
+    let anthropic_wire = project_v3_output_cap_wire(
+        json!({"messages":[{"role":"user","content":"hi"}], "max_tokens": 128_000}),
+        V3HubEntryProtocol::OpenAiChat,
+        V3HubProviderWireProtocol::Anthropic,
+        Some(32_768),
+    );
+    assert_eq!(anthropic_wire["max_tokens"], json!(32_768));
+
+    let (chat_payload, _) = build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &json!({"messages":[{"role":"user","content":"hi"}]}),
+        &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
+    )
+    .expect("chat canonical projection must succeed");
+    let (mut gemini_payload, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&chat_payload)
+            .expect("responses projection must succeed");
+    gemini_payload["generationConfig"] = json!({"temperature": 0.4, "maxOutputTokens": 128_000});
+    let selected =
+        v3_output_cap_test_candidate("gemini", V3HubEntryProtocol::OpenAiChat, Some(32_768));
+    let (gemini_wire, _) = apply_v3_provider_req_compat_to_provider_payload(
+        gemini_payload,
+        &selected,
+        V3HubProviderWireProtocol::Gemini,
+        &V3ProviderCompatProfileId::Passthrough,
+    )
+    .expect("gemini clamp must succeed");
+    assert_eq!(
+        gemini_wire["generationConfig"]["maxOutputTokens"],
+        json!(32_768)
+    );
+    assert_eq!(gemini_wire["generationConfig"]["temperature"], json!(0.4));
+}

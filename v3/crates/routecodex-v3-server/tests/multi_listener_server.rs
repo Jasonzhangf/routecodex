@@ -21716,3 +21716,151 @@ targets = [
     let _ = shutdown_tx.send(());
     std::env::remove_var("V3_TURN_LIMIT_95_KEY");
 }
+
+#[tokio::test]
+async fn responses_and_chat_clamp_client_output_cap_to_declared_max_tokens() {
+    let _test_guard = TEST_LOCK.lock().await;
+    routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(Some(0));
+    std::env::set_var("V3_OUTPUT_CAP_CLAMP_KEY", "secret-output-cap");
+
+    let recorded_bodies = Arc::new(tokio::sync::Mutex::new(Vec::<Value>::new()));
+    let app = Router::new().route(
+        "/chat/completions",
+        post({
+            let recorded_bodies = Arc::clone(&recorded_bodies);
+            move |axum::Json(body): axum::Json<Value>| {
+                let recorded_bodies = Arc::clone(&recorded_bodies);
+                async move {
+                    recorded_bodies.lock().await.push(body);
+                    (
+                        StatusCode::OK,
+                        axum::Json(json!({
+                            "id": "chatcmpl_cap_test",
+                            "object": "chat.completion",
+                            "created": 1700000000,
+                            "model": "wire-cap-model",
+                            "choices": [{
+                                "index": 0,
+                                "message": {"role": "assistant", "content": "OK"},
+                                "finish_reason": "stop"
+                            }],
+                            "usage": {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 5}
+                        })),
+                    )
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let provider_url = format!("http://{}", listener.local_addr().unwrap());
+    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = shutdown_rx.await;
+            })
+            .await;
+    });
+
+    let port_a = free_port();
+    let port_b = free_port();
+    let source = format!(
+        r#"
+version = 3
+{HUB_V1_TEST_DECLARATION}
+[servers.a]
+bind = "127.0.0.1"
+port = {port_a}
+routing_group = "default"
+endpoints = ["responses", "openai_chat"]
+[servers.b]
+bind = "127.0.0.1"
+port = {port_b}
+routing_group = "default"
+endpoints = ["responses"]
+{HUB_V1_TEST_SERVER_EXECUTION}
+[providers.cap_chat]
+type = "openai_chat"
+base_url = "{provider_url}"
+default_model = "cap-model"
+auth = {{ type = "api_key", entries = [{{ alias = "key", env = "V3_OUTPUT_CAP_CLAMP_KEY" }}] }}
+[providers.cap_chat.models.cap-model]
+wire_name = "wire-cap-model"
+capabilities = ["text"]
+supports_streaming = true
+max_tokens = 32768
+max_context_tokens = 128000
+[route_groups.default.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [{{ kind = "provider_model", provider = "cap_chat", model = "cap-model", key = "key", priority = 1 }}]
+"#
+    );
+    let manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap();
+    let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
+    let responses_url = format!("http://{}/v1/responses", handle.listeners[0].addr);
+    let chat_url = format!("http://{}/v1/chat/completions", handle.listeners[0].addr);
+    let client = reqwest::Client::new();
+
+    // 1. Relay /v1/responses with max_output_tokens=128000 -> clamped to 32768
+    let res1 = client
+        .post(&responses_url)
+        .json(&json!({
+            "model": "cap-model",
+            "input": "Reply OK",
+            "max_output_tokens": 128000,
+            "stream": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res1.status(), StatusCode::OK, "{}", res1.text().await.unwrap());
+
+    // 2. Relay /v1/responses with max_output_tokens=64 -> preserved as 64
+    let res2 = client
+        .post(&responses_url)
+        .json(&json!({
+            "model": "cap-model",
+            "input": "Reply OK",
+            "max_output_tokens": 64,
+            "stream": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res2.status(), StatusCode::OK, "{}", res2.text().await.unwrap());
+
+    // 3. Direct /v1/chat/completions with max_tokens=128000 -> clamped to 32768
+    let res3 = client
+        .post(&chat_url)
+        .json(&json!({
+            "model": "cap-model",
+            "messages": [{"role": "user", "content": "Reply OK"}],
+            "max_tokens": 128000,
+            "stream": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res3.status(), StatusCode::OK, "{}", res3.text().await.unwrap());
+
+    let bodies = recorded_bodies.lock().await;
+    assert_eq!(bodies.len(), 3);
+
+    let wire_cap = |body: &Value| -> Option<u64> {
+        body.get("max_completion_tokens")
+            .or_else(|| body.get("max_tokens"))
+            .or_else(|| body.get("max_output_tokens"))
+            .and_then(Value::as_u64)
+    };
+    assert_eq!(wire_cap(&bodies[0]), Some(32_768), "req1 body: {}", bodies[0]);
+    for k in ["max_completion_tokens", "max_tokens", "max_output_tokens"] {
+        assert_ne!(bodies[0].get(k).and_then(Value::as_u64), Some(128_000), "req1 leaked 128000 in {k}: {}", bodies[0]);
+    }
+    assert_eq!(wire_cap(&bodies[1]), Some(64), "req2 body: {}", bodies[1]);
+    assert_eq!(bodies[2].get("max_tokens").and_then(Value::as_u64), Some(32_768), "req3 body: {}", bodies[2]);
+
+    handle.shutdown().await;
+    let _ = shutdown_tx.send(());
+    std::env::remove_var("V3_OUTPUT_CAP_CLAMP_KEY");
+}
