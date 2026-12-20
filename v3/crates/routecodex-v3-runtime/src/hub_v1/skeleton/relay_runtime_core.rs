@@ -2337,14 +2337,22 @@ where
                     $stream_obs,
                 ));
             }
-            consecutive_errors = consecutive_errors.saturating_add(1);
-            crate::operation_runner::plan_execution::sleep_consecutive_error_backoff(
-                consecutive_errors,
-                request_execution_control
-                    .attempt_budget()
-                    .residence_deadline(),
-            )
-            .await;
+            // The consecutive-error ladder measures provider-boundary failures: a request-local
+            // failure that never dispatched a provider transport attempt (e.g. projection or
+            // request build) must not advance the provider-side consecutive error counter nor
+            // consume a backoff wait. The attempt still continues to reselection.
+            if active_attempt_dispatched {
+                consecutive_errors = consecutive_errors.saturating_add(1);
+                crate::operation_runner::plan_execution::sleep_consecutive_error_backoff(
+                    consecutive_errors,
+                    request_execution_control
+                        .attempt_budget()
+                        .residence_deadline(),
+                )
+                .await;
+            } else {
+                trace.push("V3ConsecutiveBackoffSkippedNotDispatched");
+            }
             continue;
         }};
     }
