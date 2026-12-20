@@ -4,6 +4,55 @@ use std::sync::LazyLock;
 use super::provider_sse_json_codec::has_non_empty_string;
 use super::V3HubProviderWireProtocol;
 use futures_util::StreamExt;
+use routecodex_v3_config::table_fsm::{decide_one, DecisionError};
+
+// @table:decisions object=ProviderDeliverableTerminalReason module=provider-compat
+const PROVIDER_DELIVERABLE_TERMINAL_REASON_TABLE: &[(
+    V3HubProviderWireProtocol,
+    &'static str,
+    bool,
+)] = &[
+    (V3HubProviderWireProtocol::Responses, "content_filter", true),
+    (
+        V3HubProviderWireProtocol::Responses,
+        "max_output_tokens",
+        true,
+    ),
+    (
+        V3HubProviderWireProtocol::OpenAiChat,
+        "content_filter",
+        true,
+    ),
+    (V3HubProviderWireProtocol::OpenAiChat, "length", true),
+    (V3HubProviderWireProtocol::OpenAiChat, "max_tokens", true),
+    (
+        V3HubProviderWireProtocol::OpenAiChat,
+        "max_output_tokens",
+        true,
+    ),
+    (V3HubProviderWireProtocol::Anthropic, "refusal", true),
+    (V3HubProviderWireProtocol::Anthropic, "max_tokens", true),
+];
+
+fn is_deliverable_provider_terminal_reason(
+    protocol: V3HubProviderWireProtocol,
+    reason: Option<&str>,
+) -> bool {
+    let Some(reason) = reason else {
+        return false;
+    };
+    match decide_one(
+        PROVIDER_DELIVERABLE_TERMINAL_REASON_TABLE,
+        |&(row_protocol, row_reason, _)| row_protocol == protocol && row_reason == reason,
+        |&(_, _, deliverable)| deliverable,
+    ) {
+        Ok(deliverable) => deliverable,
+        Err(DecisionError::NoMatch) => false,
+        Err(DecisionError::Ambiguous) => {
+            unreachable!("ProviderDeliverableTerminalReason table rows must be mutually exclusive")
+        }
+    }
+}
 
 static VISIBLE_TEXT_PATTERN: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"[^\p{White_Space}\p{Cc}\p{Default_Ignorable_Code_Point}]")
@@ -68,10 +117,12 @@ pub(super) fn observe_v3_provider_sse(
 /// This is the single owner of the empty-attempt classification. It reads the
 /// fully materialized canonical provider response (already accumulated for the
 /// whole attempt) and returns `true` when the attempt carries visible text, a tool
-/// call, refusal, audio, a legal `content_filter` terminal, or
-/// another representable business output. Envelope-only fields (`id`, `model`,
-/// `role`, `status`, `usage`, empty containers, a plain `end_turn`) do not
-/// count. Reasoning is preserved alongside results but cannot authorize success alone.
+/// call, refusal, audio, a legal `content_filter` terminal, an explicit
+/// output-cap truncation terminal (`length` / `max_tokens` / `max_output_tokens`),
+/// or another representable business output. Envelope-only fields (`id`, `model`,
+/// `role`, `status`, `usage`, empty containers, a plain `end_turn` or `stop`) do
+/// not count. Reasoning is preserved alongside results and on explicit
+/// output-cap truncation terminals, but cannot authorize a normal terminal alone.
 ///
 /// Each protocol supplies business facts. Missing output containers and
 /// envelope-only objects do not establish a business result.
@@ -380,7 +431,7 @@ pub(crate) fn v3_provider_event_has_deliverable_business_content(
                     || has_non_empty_string(delta.get("partial_json"))
                     || delta.get("citation").is_some()
             }),
-            Some("message_delta") => event.get("delta").is_some_and(anthropic_refusal),
+            Some("message_delta") => event.get("delta").is_some_and(anthropic_deliverable_terminal),
             _ => false,
         },
         V3HubProviderWireProtocol::OpenAiChat => event
@@ -388,10 +439,12 @@ pub(crate) fn v3_provider_event_has_deliverable_business_content(
             .and_then(Value::as_array)
             .is_some_and(|choices| {
                 choices.iter().any(|choice| {
-                    choice.get("finish_reason").and_then(Value::as_str) == Some("content_filter")
-                        || choice
-                            .get("delta")
-                            .is_some_and(v3_openai_chat_message_has_deliverable_content)
+                    is_deliverable_provider_terminal_reason(
+                        V3HubProviderWireProtocol::OpenAiChat,
+                        choice.get("finish_reason").and_then(Value::as_str),
+                    ) || choice
+                        .get("delta")
+                        .is_some_and(v3_openai_chat_message_has_deliverable_content)
                 })
             }),
         V3HubProviderWireProtocol::Gemini => {
@@ -400,16 +453,18 @@ pub(crate) fn v3_provider_event_has_deliverable_business_content(
     }
 }
 
-fn anthropic_refusal(message: &Value) -> bool {
-    message.get("stop_reason").and_then(Value::as_str) == Some("refusal")
-        || message
-            .pointer("/stop_details/type")
-            .and_then(Value::as_str)
-            == Some("refusal")
+fn anthropic_deliverable_terminal(message: &Value) -> bool {
+    is_deliverable_provider_terminal_reason(
+        V3HubProviderWireProtocol::Anthropic,
+        message.get("stop_reason").and_then(Value::as_str),
+    ) || message
+        .pointer("/stop_details/type")
+        .and_then(Value::as_str)
+        == Some("refusal")
 }
 
 fn v3_anthropic_message_has_deliverable_business_content(message: &Value) -> bool {
-    if anthropic_refusal(message) {
+    if anthropic_deliverable_terminal(message) {
         return true;
     }
     match message.get("content").and_then(Value::as_array) {
@@ -492,13 +547,16 @@ impl V3ProviderAttemptBusinessContent {
     }
 
     fn response(&mut self, response: &Value) {
-        self.independent_result |= v3_responses_incomplete_reason(response)
-            == Some("content_filter")
-            || response.get("stop_reason").and_then(Value::as_str) == Some("refusal")
-            || response
-                .pointer("/stop_details/type")
-                .and_then(Value::as_str)
-                == Some("refusal")
+        self.independent_result |= is_deliverable_provider_terminal_reason(
+            V3HubProviderWireProtocol::Responses,
+            v3_responses_incomplete_reason(response),
+        ) || is_deliverable_provider_terminal_reason(
+            V3HubProviderWireProtocol::Anthropic,
+            response.get("stop_reason").and_then(Value::as_str),
+        ) || response
+            .pointer("/stop_details/type")
+            .and_then(Value::as_str)
+            == Some("refusal")
             || response
                 .get("gemini_candidate_outcomes")
                 .and_then(Value::as_array)
@@ -677,8 +735,10 @@ fn v3_openai_chat_attempt_has_deliverable_business_content(response: &Value) -> 
         return false;
     };
     choices.iter().any(|choice| {
-        choice.get("finish_reason").and_then(Value::as_str) == Some("content_filter")
-            || v3_openai_chat_choice_has_deliverable_content(choice)
+        is_deliverable_provider_terminal_reason(
+            V3HubProviderWireProtocol::OpenAiChat,
+            choice.get("finish_reason").and_then(Value::as_str),
+        ) || v3_openai_chat_choice_has_deliverable_content(choice)
     })
 }
 
@@ -940,5 +1000,108 @@ mod provider_attempt_business_content_tests {
             ),
             "{anthropic_msg}"
         );
+    }
+
+    #[test]
+    fn deliverable_terminal_table_admits_output_cap_truncation_and_rejects_normal_empty() {
+        // OpenAI Chat: length / max_tokens / max_output_tokens are deliverable
+        // even when only reasoning_content is present; stop remains empty.
+        for reason in ["length", "max_tokens", "max_output_tokens"] {
+            let body = serde_json::json!({
+                "choices": [{
+                    "index": 0,
+                    "finish_reason": reason,
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "reasoning_content": "thinking hard"
+                    }
+                }]
+            });
+            assert!(
+                v3_provider_attempt_has_deliverable_business_content(
+                    V3HubProviderWireProtocol::OpenAiChat,
+                    &body,
+                ),
+                "OpenAiChat finish_reason={reason} must be deliverable"
+            );
+            let event = serde_json::json!({
+                "object": "chat.completion.chunk",
+                "choices": [{"index": 0, "delta": {}, "finish_reason": reason}]
+            });
+            assert!(
+                v3_provider_event_has_deliverable_business_content(
+                    V3HubProviderWireProtocol::OpenAiChat,
+                    &event,
+                ),
+                "OpenAiChat SSE finish_reason={reason} must be deliverable"
+            );
+        }
+        let normal_stop = serde_json::json!({
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "reasoning_content": "thinking only"
+                }
+            }]
+        });
+        assert!(!v3_provider_attempt_has_deliverable_business_content(
+            V3HubProviderWireProtocol::OpenAiChat,
+            &normal_stop,
+        ));
+
+        // Responses: incomplete/max_output_tokens is deliverable; completed reasoning-only is not.
+        let responses_truncated = serde_json::json!({
+            "id": "resp_cap",
+            "status": "incomplete",
+            "incomplete_details": {"reason": "max_output_tokens"},
+            "output": [{"type": "reasoning", "summary": [{"type": "summary_text", "text": "plan"}]}]
+        });
+        assert!(v3_provider_attempt_has_deliverable_business_content(
+            V3HubProviderWireProtocol::Responses,
+            &responses_truncated,
+        ));
+        let responses_completed_empty = serde_json::json!({
+            "id": "resp_done",
+            "status": "completed",
+            "output": [{"type": "reasoning", "summary": [{"type": "summary_text", "text": "plan"}]}]
+        });
+        assert!(!v3_provider_attempt_has_deliverable_business_content(
+            V3HubProviderWireProtocol::Responses,
+            &responses_completed_empty,
+        ));
+
+        // Anthropic: stop_reason=max_tokens is deliverable (JSON and SSE); end_turn thinking-only is not.
+        let anthropic_truncated = serde_json::json!({
+            "id": "msg_cap",
+            "type": "message",
+            "stop_reason": "max_tokens",
+            "content": [{"type": "thinking", "thinking": "reason"}]
+        });
+        assert!(v3_provider_json_attempt_has_deliverable_business_content(
+            V3HubProviderWireProtocol::Anthropic,
+            &anthropic_truncated,
+        ));
+        let anthropic_delta = serde_json::json!({
+            "type": "message_delta",
+            "delta": {"stop_reason": "max_tokens"}
+        });
+        assert!(v3_provider_event_has_deliverable_business_content(
+            V3HubProviderWireProtocol::Anthropic,
+            &anthropic_delta,
+        ));
+        let anthropic_end_turn = serde_json::json!({
+            "id": "msg_end",
+            "type": "message",
+            "stop_reason": "end_turn",
+            "content": [{"type": "thinking", "thinking": "reason"}]
+        });
+        assert!(!v3_provider_json_attempt_has_deliverable_business_content(
+            V3HubProviderWireProtocol::Anthropic,
+            &anthropic_end_turn,
+        ));
     }
 }
