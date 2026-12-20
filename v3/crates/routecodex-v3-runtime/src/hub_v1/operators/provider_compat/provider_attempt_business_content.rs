@@ -431,7 +431,9 @@ pub(crate) fn v3_provider_event_has_deliverable_business_content(
                     || has_non_empty_string(delta.get("partial_json"))
                     || delta.get("citation").is_some()
             }),
-            Some("message_delta") => event.get("delta").is_some_and(anthropic_deliverable_terminal),
+            Some("message_delta") => event
+                .get("delta")
+                .is_some_and(anthropic_deliverable_terminal),
             _ => false,
         },
         V3HubProviderWireProtocol::OpenAiChat => event
@@ -954,7 +956,9 @@ mod provider_attempt_business_content_tests {
         let msg = err.to_string();
         assert!(msg.contains("no deliverable business content"), "{msg}");
         assert!(
-            msg.contains("choices=1 finish_reason=stop content_chars=0 reasoning_chars=13 tool_calls=0"),
+            msg.contains(
+                "choices=1 finish_reason=stop content_chars=0 reasoning_chars=13 tool_calls=0"
+            ),
             "{msg}"
         );
     }

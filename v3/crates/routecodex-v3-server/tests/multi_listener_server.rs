@@ -11428,7 +11428,12 @@ async fn local_provider_overload_backoff_escalates_recovers_and_resets_on_succes
     assert!(body2.contains("response.completed"), "{body2}");
 
     let ts = timestamps.lock().unwrap().clone();
-    assert_eq!(ts.len(), 5, "expected 5 upstream attempts, got {}", ts.len());
+    assert_eq!(
+        ts.len(),
+        5,
+        "expected 5 upstream attempts, got {}",
+        ts.len()
+    );
     let gap_1_2 = ts[1].duration_since(ts[0]);
     let gap_2_3 = ts[2].duration_since(ts[1]);
     let gap_4_5 = ts[4].duration_since(ts[3]);
@@ -21814,7 +21819,12 @@ targets = [{{ kind = "provider_model", provider = "cap_chat", model = "cap-model
         .send()
         .await
         .unwrap();
-    assert_eq!(res1.status(), StatusCode::OK, "{}", res1.text().await.unwrap());
+    assert_eq!(
+        res1.status(),
+        StatusCode::OK,
+        "{}",
+        res1.text().await.unwrap()
+    );
 
     // 2. Relay /v1/responses with max_output_tokens=64 -> preserved as 64
     let res2 = client
@@ -21828,7 +21838,12 @@ targets = [{{ kind = "provider_model", provider = "cap_chat", model = "cap-model
         .send()
         .await
         .unwrap();
-    assert_eq!(res2.status(), StatusCode::OK, "{}", res2.text().await.unwrap());
+    assert_eq!(
+        res2.status(),
+        StatusCode::OK,
+        "{}",
+        res2.text().await.unwrap()
+    );
 
     // 3. Direct /v1/chat/completions with max_tokens=128000 -> clamped to 32768
     let res3 = client
@@ -21842,7 +21857,12 @@ targets = [{{ kind = "provider_model", provider = "cap_chat", model = "cap-model
         .send()
         .await
         .unwrap();
-    assert_eq!(res3.status(), StatusCode::OK, "{}", res3.text().await.unwrap());
+    assert_eq!(
+        res3.status(),
+        StatusCode::OK,
+        "{}",
+        res3.text().await.unwrap()
+    );
 
     let bodies = recorded_bodies.lock().await;
     assert_eq!(bodies.len(), 3);
@@ -21853,12 +21873,27 @@ targets = [{{ kind = "provider_model", provider = "cap_chat", model = "cap-model
             .or_else(|| body.get("max_output_tokens"))
             .and_then(Value::as_u64)
     };
-    assert_eq!(wire_cap(&bodies[0]), Some(32_768), "req1 body: {}", bodies[0]);
+    assert_eq!(
+        wire_cap(&bodies[0]),
+        Some(32_768),
+        "req1 body: {}",
+        bodies[0]
+    );
     for k in ["max_completion_tokens", "max_tokens", "max_output_tokens"] {
-        assert_ne!(bodies[0].get(k).and_then(Value::as_u64), Some(128_000), "req1 leaked 128000 in {k}: {}", bodies[0]);
+        assert_ne!(
+            bodies[0].get(k).and_then(Value::as_u64),
+            Some(128_000),
+            "req1 leaked 128000 in {k}: {}",
+            bodies[0]
+        );
     }
     assert_eq!(wire_cap(&bodies[1]), Some(64), "req2 body: {}", bodies[1]);
-    assert_eq!(bodies[2].get("max_tokens").and_then(Value::as_u64), Some(32_768), "req3 body: {}", bodies[2]);
+    assert_eq!(
+        bodies[2].get("max_tokens").and_then(Value::as_u64),
+        Some(32_768),
+        "req3 body: {}",
+        bodies[2]
+    );
 
     handle.shutdown().await;
     let _ = shutdown_tx.send(());

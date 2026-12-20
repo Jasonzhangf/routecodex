@@ -1072,7 +1072,10 @@ mod tests {
             state.apply_event(&event).unwrap();
         }
         let message = state.to_message_value().unwrap();
-        assert_eq!(message["content"], json!([{"type": "text", "text": "hello"}]));
+        assert_eq!(
+            message["content"],
+            json!([{"type": "text", "text": "hello"}])
+        );
     }
 
     #[test]
@@ -1111,6 +1114,9 @@ mod tests {
         let err = state
             .apply_event(&json!({"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"a\":1}"}}))
             .unwrap_err();
-        assert!(matches!(err, V3AnthropicSseTreeError::BlockAlreadyStopped(0)), "{err:?}");
+        assert!(
+            matches!(err, V3AnthropicSseTreeError::BlockAlreadyStopped(0)),
+            "{err:?}"
+        );
     }
 }
