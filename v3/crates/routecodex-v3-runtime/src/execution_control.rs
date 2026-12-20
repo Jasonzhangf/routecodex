@@ -159,9 +159,8 @@ pub struct V3RequestExecutionControl {
             )>,
         >,
     >,
-    fifo_ticket: Arc<
-        Mutex<Option<routecodex_v3_provider_responses::in_flight_tracker::V3FifoWaiterTicket>>,
-    >,
+    fifo_ticket:
+        Arc<Mutex<Option<routecodex_v3_provider_responses::in_flight_tracker::V3FifoWaiterTicket>>>,
     local_unbounded_wait_active: Arc<AtomicBool>,
     local_unbounded_wait_notify: Arc<tokio::sync::Notify>,
 }
@@ -436,7 +435,9 @@ impl V3RequestExecutionControl {
     }
 
     pub(crate) fn reserve_in_flight(&self, provider_key: &str) {
-        let guard = routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
+        let guard =
+            routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared(
+            )
             .enter(provider_key);
         let mut slot = self
             .reserved_in_flight

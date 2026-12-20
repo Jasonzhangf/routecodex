@@ -158,7 +158,8 @@ pub fn build_v3_models_catalog(
             if let Some(provider) = manifest.providers.get(provider_id).filter(|p| p.enabled) {
                 if let Some(model) = provider.models.get(model_id) {
                     if routed_provider_models.contains(&(provider.id.as_str(), model.id.as_str())) {
-                        let item = build_direct_provider_model_catalog_item(entry_id, provider, model);
+                        let item =
+                            build_direct_provider_model_catalog_item(entry_id, provider, model);
                         seen.insert(entry_id.to_string());
                         data.push(Value::Object(item));
                         continue;
@@ -488,11 +489,8 @@ wire_name = "m-unrouted"
         )
         .expect("compile");
 
-        let catalog = build_v3_models_catalog(
-            &manifest,
-            &manifest.servers["srv_a"].routing_group,
-            &[],
-        );
+        let catalog =
+            build_v3_models_catalog(&manifest, &manifest.servers["srv_a"].routing_group, &[]);
         let ids: Vec<&str> = catalog["data"]
             .as_array()
             .unwrap()
@@ -562,11 +560,8 @@ capabilities = ["text", "reasoning", "tools", "multimodal", "vision"]
         .expect("compile");
 
         let server = &manifest.servers["srv_10000"];
-        let catalog = build_v3_models_catalog(
-            &manifest,
-            &server.routing_group,
-            &server.expose_models,
-        );
+        let catalog =
+            build_v3_models_catalog(&manifest, &server.routing_group, &server.expose_models);
         let entries = catalog["data"].as_array().unwrap();
         let slash_entry = entries
             .iter()
