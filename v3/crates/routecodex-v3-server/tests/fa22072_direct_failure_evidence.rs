@@ -173,6 +173,7 @@ bind = "127.0.0.1"
 port = {port}
 routing_group = "direct_step5"
 endpoints = ["openai_chat"]
+direct_model_backup_to_default = false
 {execution}
 [providers.lifeai]
 default_model = "step-5-preview"
