@@ -10,6 +10,7 @@ mod endpoint_handlers;
 mod executors;
 mod frame_builders;
 mod frames;
+mod front_closeout_chip;
 mod handlers;
 mod listener_accept;
 mod live_snapshot;

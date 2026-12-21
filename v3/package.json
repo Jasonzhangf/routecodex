@@ -43,6 +43,8 @@
     "verify:v3-client-sse-head-commit": "node scripts/architecture/run-declarative-gates.mjs --gate v3-client-sse-head-commit",
     "verify:v3-architecture-docs": "npm run verify:v3-provider-directory-config && npm run verify:v3-resource-relation-edge-lock && npm run verify:v3-mainline-caller-flow && npm run verify:v3-normalization-payload-logic-boundary && npm run verify:v3-selected-provider-model-binding && if [ \"${ROUTECODEX_V3_PROVIDER_ACTION_GATE:-0}\" != \"1\" ]; then npm run verify:v3-provider-action-gate; fi && npm run verify:v3-console-request-count-visibility && npm run verify:v3-responses-session-admission && npm run verify:v3-execution-control-payload-architecture && node scripts/architecture/verify-v3-architecture-docs.mjs",
     "verify:v3-resource-map": "node scripts/architecture/verify-v3-resource-map.mjs",
+    "verify:v3-chip-netlist": "node scripts/architecture/verify-v3-chip-netlist.mjs",
+    "test:v3-chip-netlist-red-fixtures": "node scripts/tests/v3-chip-netlist-red-fixtures.mjs",
     "verify:v3-dagpipe-feature-graphs": "node scripts/architecture/verify-v3-dagpipe-feature-graphs.mjs",
     "verify:v3-provider-key-health-model-binding": "node scripts/architecture/verify-v3-provider-key-health-model-binding.mjs",
     "test:v3-provider-key-health-model-binding-red-fixtures": "node tests/scripts/v3-provider-key-health-model-binding-red-fixtures.mjs",

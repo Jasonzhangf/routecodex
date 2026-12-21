@@ -1,14 +1,25 @@
-//! AppSDK Gateway Chip Candidate: `routecodex.v3.health.record_and_schedule_probe`.
+// @chip:circuit-pure
+//! AppSDK Gateway Chip: `routecodex.v3.health.record_and_schedule_probe`.
 //!
-//! Replaces `COOLDOWN_FSM` and `probe_backoff.rs` with an `Effect::Pure`
-//! 3-chip `CompositeChip` driven strictly by read-only `&V3HealthColdTable`
-//! (`appsdk-table-engine`) and `<= 128` byte stack-only `Copy` hot ports.
-//! Zero global policy singletons, locks, clocks, or IO inside pure chips.
+//! - 100% `Effect::Pure`, zero imperative `if`/`match` branches, zero locks/IO
+//! - Reuses shared `L0` chip `routecodex.v3.l0.match_ordered_rule`
+//! - Cold table `&V3HealthColdTable` adjudicated by `appsdk-table-engine`
+//! - Hot ports strictly `<= 128` bytes (`Copy`, zero heap).
 
+pub use super::health_types::{
+    V3CooldownEntryKind, V3CooldownLifecycleState, V3CooldownTierSlot, V3CooldownTransitionPlan,
+    V3EpisodePlan, V3FailureActionHotFields, V3HealthHotEvent, V3HealthParameterClass,
+    V3HealthParameterClassTag, V3HealthStreakKind, V3MatchedPolicyHot, V3ProviderCorrelationAction,
+    V3ProviderCorrelationActionKind,
+};
 use super::manual::V3_COOLDOWN_MANUAL_MAX_MS;
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{arith, cmp, logic, lut, mux};
 use routecodex_v3_config::ontology::describe_chip_inspection;
+use routecodex_v3_config::table_fsm::l0_chips::{
+    l0_match_ordered_rule, V3L0MatchedRulePort, V3L0OrderedRulePolicy,
+};
 use routecodex_v3_config::table_fsm::{
     decide_one, ordered, DecisionError, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
 };
@@ -16,57 +27,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 // --- Manual & Probe Cooldown Lifecycle (Table-Driven) ------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum V3CooldownEntryKind {
-    Session,
-    AuthKey,
-    Probe,
-}
-
-impl V3CooldownEntryKind {
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "session" => Some(Self::Session),
-            "auth_key" => Some(Self::AuthKey),
-            "probe" => Some(Self::Probe),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Session => "session",
-            Self::AuthKey => "auth_key",
-            Self::Probe => "probe",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum V3CooldownLifecycleState {
-    Routable,
-    SessionCooldown,
-    AuthKeyCooldown,
-    Blocked,
-    Waiting,
-    Probing,
-}
-
-impl V3CooldownLifecycleState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Routable => "routable",
-            Self::SessionCooldown => "session_cooldown",
-            Self::AuthKeyCooldown => "auth_key_cooldown",
-            Self::Blocked => "blocked",
-            Self::Waiting => "waiting",
-            Self::Probing => "probing",
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -87,39 +47,131 @@ pub struct V3CooldownOpContext {
     pub duration_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3CooldownTransitionPlan {
-    AddCooldown {
-        kind: V3CooldownEntryKind,
-        duration_ms: u64,
-        next_state: V3CooldownLifecycleState,
-    },
-    ReleaseCooldown {
-        kind: V3CooldownEntryKind,
-        next_state: V3CooldownLifecycleState,
-    },
-    ScheduleNextTrial {
-        next_state: V3CooldownLifecycleState,
-    },
-    RunPaidDiagnostic {
-        preserve_state: V3CooldownLifecycleState,
-    },
-}
-
 pub fn derive_probe_cooldown_state(
     active_probe: bool,
     blocked: bool,
     has_schedule_or_deadline: bool,
 ) -> V3CooldownLifecycleState {
-    if active_probe {
-        V3CooldownLifecycleState::Probing
-    } else if blocked {
-        V3CooldownLifecycleState::Blocked
-    } else if has_schedule_or_deadline {
-        V3CooldownLifecycleState::Waiting
-    } else {
-        V3CooldownLifecycleState::Routable
+    mux::priority_mux(
+        [
+            (active_probe, V3CooldownLifecycleState::Probing),
+            (blocked, V3CooldownLifecycleState::Blocked),
+            (has_schedule_or_deadline, V3CooldownLifecycleState::Waiting),
+        ],
+        V3CooldownLifecycleState::Routable,
+    )
+}
+
+fn guard_cooldown_add(_: V3CooldownLifecycleState, c: &V3CooldownOpContext) -> Result<(), String> {
+    mux::require(
+        cmp::ne(c.kind, Some(V3CooldownEntryKind::Session)),
+        "manual cooldown only supports auth_key or probe",
+    )
+    .map_err(str::to_owned)?;
+    let _kind = mux::require_some(c.kind, "manual cooldown kind must be auth_key or probe")
+        .map_err(str::to_owned)?;
+    let ms = mux::require_some(c.duration_ms, "manual cooldown requires duration_ms")
+        .map_err(str::to_owned)?;
+    mux::select_result(
+        cmp::in_range_incl(ms, 1, V3_COOLDOWN_MANUAL_MAX_MS),
+        (),
+        format!("duration_ms must be within 1..={V3_COOLDOWN_MANUAL_MAX_MS}"),
+    )
+}
+
+fn plan_cooldown_add(
+    _: V3CooldownLifecycleState,
+    c: &V3CooldownOpContext,
+) -> V3CooldownTransitionPlan {
+    let kind = c.kind.expect("guarded");
+    let next_state = mux::mux2(
+        cmp::eq(kind, V3CooldownEntryKind::AuthKey),
+        V3CooldownLifecycleState::AuthKeyCooldown,
+        V3CooldownLifecycleState::Blocked,
+    );
+    V3CooldownTransitionPlan::AddCooldown {
+        kind,
+        duration_ms: c.duration_ms.expect("guarded"),
+        next_state,
     }
+}
+
+fn guard_cooldown_release(
+    s: V3CooldownLifecycleState,
+    c: &V3CooldownOpContext,
+) -> Result<(), String> {
+    mux::require(
+        cmp::ne(s, V3CooldownLifecycleState::Routable),
+        "entry is not in cooldown",
+    )
+    .map_err(str::to_owned)?;
+    mux::require(cmp::is_some(&c.kind), "invalid cooldown entry kind").map_err(str::to_owned)
+}
+
+fn plan_cooldown_release(
+    _: V3CooldownLifecycleState,
+    c: &V3CooldownOpContext,
+) -> V3CooldownTransitionPlan {
+    V3CooldownTransitionPlan::ReleaseCooldown {
+        kind: c.kind.expect("guarded"),
+        next_state: V3CooldownLifecycleState::Routable,
+    }
+}
+
+fn guard_cooldown_enable_trial(
+    s: V3CooldownLifecycleState,
+    c: &V3CooldownOpContext,
+) -> Result<(), String> {
+    let is_session = logic::or(
+        cmp::eq(s, V3CooldownLifecycleState::SessionCooldown),
+        cmp::eq(c.kind, Some(V3CooldownEntryKind::Session)),
+    );
+    mux::require(
+        logic::not(is_session),
+        "Recovery trials apply to provider cooldowns",
+    )
+    .map_err(str::to_owned)?;
+    mux::require(
+        cmp::ne(s, V3CooldownLifecycleState::Routable),
+        "entry is not in provider cooldown",
+    )
+    .map_err(str::to_owned)
+}
+
+fn plan_cooldown_enable_trial(
+    s: V3CooldownLifecycleState,
+    _: &V3CooldownOpContext,
+) -> V3CooldownTransitionPlan {
+    let next_state = mux::mux2(
+        cmp::eq(s, V3CooldownLifecycleState::Probing),
+        V3CooldownLifecycleState::Probing,
+        V3CooldownLifecycleState::Waiting,
+    );
+    V3CooldownTransitionPlan::ScheduleNextTrial { next_state }
+}
+
+fn guard_cooldown_paid_diag(
+    s: V3CooldownLifecycleState,
+    c: &V3CooldownOpContext,
+) -> Result<(), String> {
+    let valid = logic::and4(
+        cmp::ne(s, V3CooldownLifecycleState::SessionCooldown),
+        cmp::ne(c.kind, Some(V3CooldownEntryKind::Session)),
+        c.has_auth_alias,
+        c.has_model_id,
+    );
+    mux::require(
+        valid,
+        "Diagnostics require a provider, interface, key and model",
+    )
+    .map_err(str::to_owned)
+}
+
+fn apply_cooldown_plan(
+    _: V3CooldownLifecycleState,
+    plan: &V3CooldownTransitionPlan,
+) -> V3CooldownLifecycleState {
+    (*plan).target_state()
 }
 
 const COOLDOWN_OPERATOR_TABLE: TableFsmSpec<
@@ -133,94 +185,26 @@ const COOLDOWN_OPERATOR_TABLE: TableFsmSpec<
     rules: &[
         TableFsmOpRule {
             op: V3CooldownOp::Add,
-            guard: |_, c| match (c.kind, c.duration_ms) {
-                (Some(V3CooldownEntryKind::Session), _) => {
-                    Err("manual cooldown only supports auth_key or probe".into())
-                }
-                (None, _) => Err("manual cooldown kind must be auth_key or probe".into()),
-                (Some(V3CooldownEntryKind::AuthKey | V3CooldownEntryKind::Probe), None) => {
-                    Err("manual cooldown requires duration_ms".into())
-                }
-                (Some(V3CooldownEntryKind::AuthKey | V3CooldownEntryKind::Probe), Some(ms))
-                    if ms == 0 || ms > V3_COOLDOWN_MANUAL_MAX_MS =>
-                {
-                    Err(format!(
-                        "duration_ms must be within 1..={V3_COOLDOWN_MANUAL_MAX_MS}"
-                    ))
-                }
-                (Some(V3CooldownEntryKind::AuthKey | V3CooldownEntryKind::Probe), Some(_)) => {
-                    Ok(())
-                }
-            },
-            plan: |_, c| {
-                let kind = c.kind.expect("guarded");
-                let next_state = match kind {
-                    V3CooldownEntryKind::AuthKey => V3CooldownLifecycleState::AuthKeyCooldown,
-                    V3CooldownEntryKind::Probe => V3CooldownLifecycleState::Blocked,
-                    V3CooldownEntryKind::Session => unreachable!("guarded"),
-                };
-                V3CooldownTransitionPlan::AddCooldown {
-                    kind,
-                    duration_ms: c.duration_ms.expect("guarded"),
-                    next_state,
-                }
-            },
+            guard: guard_cooldown_add,
+            plan: plan_cooldown_add,
         },
         TableFsmOpRule {
             op: V3CooldownOp::Release,
-            guard: |s, c| match (s, c.kind) {
-                (V3CooldownLifecycleState::Routable, _) => Err("entry is not in cooldown".into()),
-                (_, None) => Err("invalid cooldown entry kind".into()),
-                (_, Some(_)) => Ok(()),
-            },
-            plan: |_, c| V3CooldownTransitionPlan::ReleaseCooldown {
-                kind: c.kind.expect("guarded"),
-                next_state: V3CooldownLifecycleState::Routable,
-            },
+            guard: guard_cooldown_release,
+            plan: plan_cooldown_release,
         },
         TableFsmOpRule {
             op: V3CooldownOp::EnableNextTrial,
-            guard: |s, c| match (s, c.kind) {
-                (V3CooldownLifecycleState::SessionCooldown, _)
-                | (_, Some(V3CooldownEntryKind::Session)) => {
-                    Err("Recovery trials apply to provider cooldowns".into())
-                }
-                (V3CooldownLifecycleState::Routable, _) => {
-                    Err("entry is not in provider cooldown".into())
-                }
-                _ => Ok(()),
-            },
-            plan: |s, _| V3CooldownTransitionPlan::ScheduleNextTrial {
-                next_state: match s {
-                    V3CooldownLifecycleState::Probing => V3CooldownLifecycleState::Probing,
-                    _ => V3CooldownLifecycleState::Waiting,
-                },
-            },
+            guard: guard_cooldown_enable_trial,
+            plan: plan_cooldown_enable_trial,
         },
         TableFsmOpRule {
             op: V3CooldownOp::PaidDiagnostic,
-            guard: |s, c| {
-                if matches!(s, V3CooldownLifecycleState::SessionCooldown)
-                    || matches!(c.kind, Some(V3CooldownEntryKind::Session))
-                    || !c.has_auth_alias
-                    || !c.has_model_id
-                {
-                    Err("Diagnostics require a provider, interface, key and model".into())
-                } else {
-                    Ok(())
-                }
-            },
+            guard: guard_cooldown_paid_diag,
             plan: |s, _| V3CooldownTransitionPlan::RunPaidDiagnostic { preserve_state: s },
         },
     ],
-    apply: |_, plan| match *plan {
-        V3CooldownTransitionPlan::AddCooldown { next_state, .. }
-        | V3CooldownTransitionPlan::ReleaseCooldown { next_state, .. }
-        | V3CooldownTransitionPlan::ScheduleNextTrial { next_state }
-        | V3CooldownTransitionPlan::RunPaidDiagnostic {
-            preserve_state: next_state,
-        } => next_state,
-    },
+    apply: apply_cooldown_plan,
 };
 
 pub fn enabled_cooldown_operations(
@@ -261,26 +245,6 @@ pub const DEFAULT_FAILURE_LADDER_MS: &[(usize, u64)] = &[
 
 pub const DEFAULT_FAILURE_RATE_STEPS: &[(u64, usize)] =
     &[(1_000, 5), (950, 4), (850, 3), (700, 2), (500, 1), (0, 0)];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3HealthStreakKind {
-    None,
-    RateLimit,
-    PolicySlot(u16),
-    Http403,
-    ImmediateAuth,
-    GenericRecoverable,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3HealthParameterClass {
-    MatchedPolicy,
-    Neutral,
-    Http403(V3HealthStreakKind),
-    ImmediateAuth,
-    RateLimit,
-    Recoverable(V3HealthStreakKind),
-}
 
 pub type V3HealthParameterRuleRow = (
     Option<super::V3ProviderRecoveryKind>,
@@ -369,12 +333,6 @@ pub const DEFAULT_HEALTH_PARAMETER_RULES: &[V3HealthParameterRuleRow] = &[
     ),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3EpisodePlan {
-    Observe,
-    Start { business_trial: bool },
-}
-
 pub type V3EpisodePlanRuleRow = (
     bool,
     Option<bool>,
@@ -396,13 +354,6 @@ pub const DEFAULT_EPISODE_PLAN_RULES: &[V3EpisodePlanRuleRow] = &[
     (true,  Some(false), Some(None),        Some(true),  Some(true),  V3EpisodePlan::Start { business_trial: true }),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3CooldownTierSlot {
-    DeclaredDefault,
-    Stage1TimerOnly,
-    Stage2BusinessTrial,
-}
-
 pub type V3CooldownTierRuleRow = (bool, Option<bool>, u8, V3CooldownTierSlot);
 
 // @table:decisions object=CooldownTier module=provider-health
@@ -412,24 +363,6 @@ pub const DEFAULT_COOLDOWN_TIER_RULES: &[V3CooldownTierRuleRow] = &[
     (true,  Some(false), 1, V3CooldownTierSlot::Stage1TimerOnly),
     (true,  Some(true),  2, V3CooldownTierSlot::Stage2BusinessTrial),
 ];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3ProviderCorrelationActionKind {
-    ResetAndTrackFirst,
-    Observe,
-    EnterStage1,
-    EscalateOrRenewStage2,
-    ClearOnDifferentError,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3ProviderCorrelationAction {
-    ResetAndTrackFirst,
-    Observe,
-    EnterStage1 { duration_ms: u64 },
-    EscalateOrRenewStage2 { duration_ms: u64 },
-    ClearOnDifferentError,
-}
 
 pub type V3ProviderCorrelationRuleRow = (bool, bool, Option<bool>, V3ProviderCorrelationActionKind);
 
@@ -527,9 +460,11 @@ impl V3HealthColdTable {
     }
 
     pub fn ladder_delay_ms(&self, step: usize) -> u64 {
-        ordered(self.failure_ladder_ms, |(minimum, _)| step >= *minimum)
-            .expect("failure ladder cold table must include step zero")
-            .1
+        ordered(self.failure_ladder_ms, |(minimum, _)| {
+            cmp::ge(step, *minimum)
+        })
+        .expect("failure ladder cold table must include step zero")
+        .1
     }
 
     pub fn probe_backoff_ms(&self, failure_count: u8) -> u64 {
@@ -543,20 +478,25 @@ impl V3HealthColdTable {
         observed_failures: u32,
     ) -> u64 {
         let streak_step = failure_streak.saturating_sub(1) as usize;
-        let rate_step = if observed_attempts < self.min_attempts_for_rate_step {
-            0
-        } else {
-            let failure_rate_milli = u64::from(observed_failures)
-                .saturating_mul(1_000)
-                .checked_div(u64::from(observed_attempts))
-                .unwrap_or(0)
-                .min(1_000);
-            ordered(self.failure_rate_steps, |(minimum, _)| {
-                failure_rate_milli >= *minimum
-            })
-            .expect("failure rate cold table must include zero")
-            .1
-        };
+        let rate_step = mux::mux2_lazy(
+            cmp::lt(observed_attempts, self.min_attempts_for_rate_step),
+            (
+                self.failure_rate_steps,
+                observed_attempts,
+                observed_failures,
+            ),
+            |_| 0,
+            |(steps, attempts, failures)| {
+                let failure_rate_milli = arith::clamp_u64(
+                    arith::safe_ratio_u64(u64::from(failures), u64::from(attempts), 1_000),
+                    0,
+                    1_000,
+                );
+                ordered(steps, |(minimum, _)| cmp::ge(failure_rate_milli, *minimum))
+                    .expect("failure rate cold table must include zero")
+                    .1
+            },
+        );
         self.ladder_delay_ms(streak_step.max(rate_step))
     }
 }
@@ -571,29 +511,6 @@ pub(crate) fn provider_failure_cooldown_with_cold(
 }
 
 // --- Pure Absorption-Ready `health.record_and_schedule_probe` CompositeChip --
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct V3MatchedPolicyHot {
-    pub policy_slot: u16,
-    pub failure_threshold: u32,
-    pub cooldown_ms: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3HealthHotEvent {
-    FailureAction {
-        recovery: super::V3ProviderRecoveryKind,
-        scope: super::V3ProviderHealthScope,
-        http_status: Option<u16>,
-        matched_policy: Option<V3MatchedPolicyHot>,
-        default_cooldown_ms: u64,
-        rate_limit_triggered: Option<bool>,
-    },
-    ProbeFailureComplete {
-        advisory_probe: bool,
-        long_probe_backoff: bool,
-    },
-}
 
 /// Hot input port for `health.record_and_schedule_probe` (`<= 128` bytes, `Copy`, zero heap).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -622,6 +539,9 @@ pub struct V3HealthRuleResolvedPort {
     pub advisory_probe: bool,
     pub hot: V3HealthRecordHotInput,
 }
+
+pub type V3HealthMatchedRulePort =
+    V3L0MatchedRulePort<V3HealthRecordHotInput, V3HealthParameterRuleRow>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct V3HealthFoldedPort {
@@ -661,8 +581,28 @@ pub struct V3HealthScheduleDecision {
 
 const _: () = assert!(std::mem::size_of::<V3HealthRecordHotInput>() <= 128);
 const _: () = assert!(std::mem::size_of::<V3HealthRuleResolvedPort>() <= 128);
+const _: () = assert!(std::mem::size_of::<V3HealthMatchedRulePort>() <= 128);
 const _: () = assert!(std::mem::size_of::<V3HealthFoldedPort>() <= 128);
 const _: () = assert!(std::mem::size_of::<V3HealthScheduleDecision>() <= 128);
+
+type CooldownTierProjector = fn(&V3HealthColdTable, u8, u8, u64) -> (u8, u64);
+type ProviderCorrelationProjector = fn(&V3HealthColdTable) -> V3ProviderCorrelationAction;
+
+// @table:decisions object=CooldownTierProjection module=provider-health
+const COOLDOWN_TIER_PROJECTION_TABLE: &[(V3CooldownTierSlot, CooldownTierProjector)] = &[
+    (
+        V3CooldownTierSlot::DeclaredDefault,
+        |_, current_stage, _, default_duration_ms| (current_stage, default_duration_ms),
+    ),
+    (
+        V3CooldownTierSlot::Stage1TimerOnly,
+        |cold, _, next_stage, _| (next_stage, cold.tiered_stage1_cooldown_ms),
+    ),
+    (
+        V3CooldownTierSlot::Stage2BusinessTrial,
+        |cold, _, next_stage, _| (next_stage, cold.tiered_stage2_cooldown_ms),
+    ),
+];
 
 fn decide_cooldown_tier_with_cold(
     cold: &V3HealthColdTable,
@@ -670,21 +610,57 @@ fn decide_cooldown_tier_with_cold(
     current_stage: u8,
     default_duration_ms: u64,
 ) -> Result<(u8, u64), DecisionError> {
-    let stage_ge_1 = current_stage >= 1;
+    let stage_ge_1 = cmp::ge(current_stage, 1);
     let (next_stage, slot) = decide_one(
         cold.cooldown_tier_rules,
         |(tiered, stage, _, _)| {
-            *tiered == is_tiered && stage.is_none_or(|required| required == stage_ge_1)
+            logic::and(
+                cmp::eq(*tiered, is_tiered),
+                lut::cell_eq(*stage, stage_ge_1),
+            )
         },
         |row| (row.2, row.3),
     )?;
-    let duration_ms = match slot {
-        V3CooldownTierSlot::DeclaredDefault => (current_stage, default_duration_ms),
-        V3CooldownTierSlot::Stage1TimerOnly => (next_stage, cold.tiered_stage1_cooldown_ms),
-        V3CooldownTierSlot::Stage2BusinessTrial => (next_stage, cold.tiered_stage2_cooldown_ms),
-    };
-    Ok(duration_ms)
+    let projector = decide_one(
+        COOLDOWN_TIER_PROJECTION_TABLE,
+        |(candidate, _)| cmp::eq(*candidate, slot),
+        |(_, func)| *func,
+    )?;
+    Ok(projector(
+        cold,
+        current_stage,
+        next_stage,
+        default_duration_ms,
+    ))
 }
+
+// @table:decisions object=ProviderCorrelationProjection module=provider-health
+const PROVIDER_CORRELATION_PROJECTION_TABLE: &[(
+    V3ProviderCorrelationActionKind,
+    ProviderCorrelationProjector,
+)] = &[
+    (V3ProviderCorrelationActionKind::ResetAndTrackFirst, |_| {
+        V3ProviderCorrelationAction::ResetAndTrackFirst
+    }),
+    (V3ProviderCorrelationActionKind::Observe, |_| {
+        V3ProviderCorrelationAction::Observe
+    }),
+    (V3ProviderCorrelationActionKind::EnterStage1, |cold| {
+        V3ProviderCorrelationAction::EnterStage1 {
+            duration_ms: cold.provider_correlation_stage1_cooldown_ms,
+        }
+    }),
+    (
+        V3ProviderCorrelationActionKind::EscalateOrRenewStage2,
+        |cold| V3ProviderCorrelationAction::EscalateOrRenewStage2 {
+            duration_ms: cold.provider_correlation_stage2_cooldown_ms,
+        },
+    ),
+    (
+        V3ProviderCorrelationActionKind::ClearOnDifferentError,
+        |_| V3ProviderCorrelationAction::ClearOnDifferentError,
+    ),
+];
 
 pub fn decide_provider_correlation_action(
     cold: &V3HealthColdTable,
@@ -692,128 +668,222 @@ pub fn decide_provider_correlation_action(
     same_signature: bool,
     distinct_failed_keys_after_add: u32,
 ) -> Result<V3ProviderCorrelationAction, DecisionError> {
-    let stage_ge_1 = current_stage >= 1;
-    let threshold_reached =
-        distinct_failed_keys_after_add >= cold.provider_correlation_key_threshold.max(1);
+    let stage_ge_1 = cmp::ge(current_stage, 1);
+    let threshold_reached = cmp::ge(
+        distinct_failed_keys_after_add,
+        arith::max_u32(cold.provider_correlation_key_threshold, 1),
+    );
     let kind = decide_one(
         cold.provider_correlation_rules,
         |(stage, same, reached, _)| {
-            *stage == stage_ge_1
-                && *same == same_signature
-                && reached.is_none_or(|required| required == threshold_reached)
+            logic::and3(
+                cmp::eq(*stage, stage_ge_1),
+                cmp::eq(*same, same_signature),
+                lut::cell_eq(*reached, threshold_reached),
+            )
         },
         |row| row.3,
     )?;
-    Ok(match kind {
-        V3ProviderCorrelationActionKind::ResetAndTrackFirst => {
-            V3ProviderCorrelationAction::ResetAndTrackFirst
-        }
-        V3ProviderCorrelationActionKind::Observe => V3ProviderCorrelationAction::Observe,
-        V3ProviderCorrelationActionKind::EnterStage1 => V3ProviderCorrelationAction::EnterStage1 {
-            duration_ms: cold.provider_correlation_stage1_cooldown_ms,
-        },
-        V3ProviderCorrelationActionKind::EscalateOrRenewStage2 => {
-            V3ProviderCorrelationAction::EscalateOrRenewStage2 {
-                duration_ms: cold.provider_correlation_stage2_cooldown_ms,
-            }
-        }
-        V3ProviderCorrelationActionKind::ClearOnDifferentError => {
-            V3ProviderCorrelationAction::ClearOnDifferentError
-        }
-    })
+    let projector = decide_one(
+        PROVIDER_CORRELATION_PROJECTION_TABLE,
+        |(candidate, _)| cmp::eq(*candidate, kind),
+        |(_, func)| *func,
+    )?;
+    Ok(projector(cold))
 }
 
-fn chip_resolve_health_rule(
+impl V3L0OrderedRulePolicy<V3HealthRecordHotInput, V3HealthParameterRuleRow> for V3HealthColdTable {
+    fn ordered_rules(&self) -> &'static [V3HealthParameterRuleRow] {
+        self.parameter_rules
+    }
+
+    fn rule_accepts(&self, rule: &V3HealthParameterRuleRow, hot: &V3HealthRecordHotInput) -> bool {
+        mux::mux_opt_lazy(
+            hot.event.as_failure_action(),
+            |fa| {
+                let (kind, target, http, needs_policy, _) = *rule;
+                let status_ok = http.is_none_or(|code| cmp::eq(Some(code), fa.http_status));
+                logic::and4(
+                    lut::cell_eq(kind, fa.recovery),
+                    lut::cell_eq(target, fa.scope),
+                    status_ok,
+                    logic::implies(needs_policy, cmp::is_some(&fa.matched_policy)),
+                )
+            },
+            || true,
+        )
+    }
+
+    fn no_match_error(&self) -> &'static str {
+        "health parameter cold table missing terminal row"
+    }
+}
+
+type ParameterClassProjectorFn = fn(
+    &V3HealthColdTable,
+    V3HealthParameterClass,
+    &V3FailureActionHotFields,
+) -> Result<(u32, u64, i32, V3HealthStreakKind, bool), String>;
+
+fn project_matched_policy_params(
     cold: &V3HealthColdTable,
-    hot: V3HealthRecordHotInput,
-) -> Result<V3HealthRuleResolvedPort, String> {
-    match hot.event {
-        V3HealthHotEvent::ProbeFailureComplete { advisory_probe, .. } => {
-            Ok(V3HealthRuleResolvedPort {
-                failure_threshold: 0,
+    _class: V3HealthParameterClass,
+    fa: &V3FailureActionHotFields,
+) -> Result<(u32, u64, i32, V3HealthStreakKind, bool), String> {
+    let m = mux::require_some(fa.matched_policy, "matched policy required by rule")
+        .map_err(str::to_owned)?;
+    Ok((
+        m.failure_threshold,
+        arith::max_u64(m.cooldown_ms, 1),
+        cold.recoverable_score_delta_milli,
+        V3HealthStreakKind::PolicySlot(m.policy_slot),
+        true,
+    ))
+}
+
+fn project_neutral_params(
+    _cold: &V3HealthColdTable,
+    _class: V3HealthParameterClass,
+    fa: &V3FailureActionHotFields,
+) -> Result<(u32, u64, i32, V3HealthStreakKind, bool), String> {
+    Ok((
+        0,
+        fa.default_cooldown_ms,
+        0,
+        V3HealthStreakKind::None,
+        false,
+    ))
+}
+
+fn project_immediate_auth_params(
+    cold: &V3HealthColdTable,
+    _class: V3HealthParameterClass,
+    _fa: &V3FailureActionHotFields,
+) -> Result<(u32, u64, i32, V3HealthStreakKind, bool), String> {
+    Ok((
+        cold.auth_quota_streak_threshold,
+        cold.auth_quota_cooldown_ms,
+        cold.auth_quota_score_delta_milli,
+        V3HealthStreakKind::ImmediateAuth,
+        true,
+    ))
+}
+
+fn project_http_403_params(
+    cold: &V3HealthColdTable,
+    class: V3HealthParameterClass,
+    _fa: &V3FailureActionHotFields,
+) -> Result<(u32, u64, i32, V3HealthStreakKind, bool), String> {
+    Ok((
+        cold.http_403_streak_threshold,
+        cold.auth_quota_cooldown_ms,
+        cold.recoverable_score_delta_milli,
+        class.embedded_streak_kind(),
+        true,
+    ))
+}
+
+fn project_rate_limit_params(
+    cold: &V3HealthColdTable,
+    _class: V3HealthParameterClass,
+    _fa: &V3FailureActionHotFields,
+) -> Result<(u32, u64, i32, V3HealthStreakKind, bool), String> {
+    Ok((
+        cold.recoverable_streak_threshold,
+        cold.recoverable_cooldown_ms,
+        cold.recoverable_score_delta_milli
+            .min(cold.rate_limit_429_score_delta_milli),
+        V3HealthStreakKind::RateLimit,
+        true,
+    ))
+}
+
+fn project_recoverable_params(
+    cold: &V3HealthColdTable,
+    class: V3HealthParameterClass,
+    _fa: &V3FailureActionHotFields,
+) -> Result<(u32, u64, i32, V3HealthStreakKind, bool), String> {
+    Ok((
+        cold.recoverable_streak_threshold,
+        cold.recoverable_cooldown_ms,
+        cold.recoverable_score_delta_milli,
+        class.embedded_streak_kind(),
+        true,
+    ))
+}
+
+// @table:decisions object=ProviderFailureProjection module=provider-health
+const HEALTH_PARAMETER_PROJECTOR_TABLE: &[(
+    V3HealthParameterClassTag,
+    ParameterClassProjectorFn,
+)] = &[
+    (
+        V3HealthParameterClassTag::MatchedPolicy,
+        project_matched_policy_params,
+    ),
+    (V3HealthParameterClassTag::Neutral, project_neutral_params),
+    (
+        V3HealthParameterClassTag::ImmediateAuth,
+        project_immediate_auth_params,
+    ),
+    (V3HealthParameterClassTag::Http403, project_http_403_params),
+    (
+        V3HealthParameterClassTag::RateLimit,
+        project_rate_limit_params,
+    ),
+    (
+        V3HealthParameterClassTag::Recoverable,
+        project_recoverable_params,
+    ),
+];
+
+fn chip_fold_streak_and_cooldown_ladder(
+    cold: &V3HealthColdTable,
+    V3L0MatchedRulePort { hot, rule }: V3HealthMatchedRulePort,
+) -> Result<V3HealthFoldedPort, String> {
+    mux::mux_opt_lazy(
+        hot.event.as_probe_completion(),
+        |(advisory_probe, _)| {
+            let next_probe_failures =
+                arith::streak_step(hot.probe_failure_count, logic::not(advisory_probe), false);
+            Ok(V3HealthFoldedPort {
                 cooldown_duration_ms: 0,
+                now_ms: hot.now_ms,
+                existing_not_before_ms: hot.existing_not_before_ms,
+                max_probe_interval_ms: hot.max_probe_interval_ms,
+                failure_threshold: 0,
                 score_delta_milli: 0,
+                next_active_streak: hot.current_streak_for_mode,
                 streak_kind: V3HealthStreakKind::None,
+                scope: None,
+                rate_limit_triggered: None,
+                current_cooldown_stage: hot.cooldown_stage,
                 tier_next_stage: hot.cooldown_stage,
+                next_probe_failure_count: next_probe_failures,
                 updates_history: false,
                 is_probe_completion: true,
-                advisory_probe,
-                hot,
+                probe_cooldown_active: hot.probe_cooldown_active,
             })
-        }
-        V3HealthHotEvent::FailureAction {
-            recovery,
-            scope,
-            http_status,
-            matched_policy,
-            default_cooldown_ms,
-            ..
-        } => {
-            let class = ordered(
-                cold.parameter_rules,
-                |(kind, target, http, needs_policy, _)| {
-                    kind.is_none_or(|k| k == recovery)
-                        && target.is_none_or(|s| s == scope)
-                        && http.is_none_or(|code| Some(code) == http_status)
-                        && (!needs_policy || matched_policy.is_some())
-                },
+        },
+        || {
+            let fa = mux::require_some(
+                hot.event.as_failure_action(),
+                "expected failure action event",
             )
-            .ok_or_else(|| "health parameter cold table missing terminal row".to_string())?
-            .4;
-
+            .map_err(str::to_owned)?;
+            let class = rule.4;
+            let projector = decide_one(
+                HEALTH_PARAMETER_PROJECTOR_TABLE,
+                |(tag, _)| cmp::eq(*tag, class.tag()),
+                |(_, func)| *func,
+            )
+            .map_err(|_| "health parameter projector table incomplete".to_string())?;
             let (failure_threshold, base_cooldown_ms, score_delta_milli, streak_kind, updates) =
-                match class {
-                    V3HealthParameterClass::MatchedPolicy => {
-                        let m = matched_policy
-                            .ok_or_else(|| "matched policy required by rule".to_string())?;
-                        (
-                            m.failure_threshold,
-                            m.cooldown_ms.max(1),
-                            cold.recoverable_score_delta_milli,
-                            V3HealthStreakKind::PolicySlot(m.policy_slot),
-                            true,
-                        )
-                    }
-                    V3HealthParameterClass::Neutral => {
-                        (0, default_cooldown_ms, 0, V3HealthStreakKind::None, false)
-                    }
-                    V3HealthParameterClass::ImmediateAuth => (
-                        cold.auth_quota_streak_threshold,
-                        cold.auth_quota_cooldown_ms,
-                        cold.auth_quota_score_delta_milli,
-                        V3HealthStreakKind::ImmediateAuth,
-                        true,
-                    ),
-                    V3HealthParameterClass::Http403(sk) => (
-                        cold.http_403_streak_threshold,
-                        cold.auth_quota_cooldown_ms,
-                        cold.recoverable_score_delta_milli,
-                        sk,
-                        true,
-                    ),
-                    V3HealthParameterClass::RateLimit => (
-                        cold.recoverable_streak_threshold,
-                        cold.recoverable_cooldown_ms,
-                        cold.recoverable_score_delta_milli
-                            .min(cold.rate_limit_429_score_delta_milli),
-                        V3HealthStreakKind::RateLimit,
-                        true,
-                    ),
-                    V3HealthParameterClass::Recoverable(sk) => (
-                        cold.recoverable_streak_threshold,
-                        cold.recoverable_cooldown_ms,
-                        cold.recoverable_score_delta_milli,
-                        sk,
-                        true,
-                    ),
-                };
-
-            let is_tiered = matches!(
-                class,
-                V3HealthParameterClass::ImmediateAuth
-                    | V3HealthParameterClass::Http403(_)
-                    | V3HealthParameterClass::Recoverable(_)
-            ) && streak_kind != V3HealthStreakKind::None;
+                projector(cold, class, &fa)?;
+            let is_tiered = logic::and(
+                class.is_tiered_class(),
+                cmp::ne(streak_kind, V3HealthStreakKind::None),
+            );
             let (tier_next_stage, cooldown_duration_ms) = decide_cooldown_tier_with_cold(
                 cold,
                 is_tiered,
@@ -821,88 +891,31 @@ fn chip_resolve_health_rule(
                 base_cooldown_ms,
             )
             .map_err(|_| "cooldown tier cold table ambiguous or incomplete".to_string())?;
-
-            Ok(V3HealthRuleResolvedPort {
-                failure_threshold,
+            let next_active_streak = mux::mux2(
+                streak_kind.increments_active_streak(),
+                hot.current_streak_for_mode.saturating_add(1),
+                0,
+            );
+            Ok(V3HealthFoldedPort {
                 cooldown_duration_ms,
+                now_ms: hot.now_ms,
+                existing_not_before_ms: hot.existing_not_before_ms,
+                max_probe_interval_ms: hot.max_probe_interval_ms,
+                failure_threshold,
                 score_delta_milli,
+                next_active_streak,
                 streak_kind,
+                scope: Some(fa.scope),
+                rate_limit_triggered: fa.rate_limit_triggered,
+                current_cooldown_stage: hot.cooldown_stage,
                 tier_next_stage,
+                next_probe_failure_count: hot.probe_failure_count,
                 updates_history: updates,
                 is_probe_completion: false,
-                advisory_probe: false,
-                hot,
+                probe_cooldown_active: hot.probe_cooldown_active,
             })
-        }
-    }
-}
-
-fn chip_fold_streak_and_cooldown_ladder(
-    _cold: &V3HealthColdTable,
-    resolved: V3HealthRuleResolvedPort,
-) -> Result<V3HealthFoldedPort, String> {
-    if resolved.is_probe_completion {
-        let next_probe_failures = if resolved.advisory_probe {
-            resolved.hot.probe_failure_count
-        } else {
-            resolved.hot.probe_failure_count.saturating_add(1)
-        };
-        return Ok(V3HealthFoldedPort {
-            cooldown_duration_ms: 0,
-            now_ms: resolved.hot.now_ms,
-            existing_not_before_ms: resolved.hot.existing_not_before_ms,
-            max_probe_interval_ms: resolved.hot.max_probe_interval_ms,
-            failure_threshold: 0,
-            score_delta_milli: 0,
-            next_active_streak: resolved.hot.current_streak_for_mode,
-            streak_kind: V3HealthStreakKind::None,
-            scope: None,
-            rate_limit_triggered: None,
-            current_cooldown_stage: resolved.hot.cooldown_stage,
-            tier_next_stage: resolved.tier_next_stage,
-            next_probe_failure_count: next_probe_failures,
-            updates_history: false,
-            is_probe_completion: true,
-            probe_cooldown_active: resolved.hot.probe_cooldown_active,
-        });
-    }
-
-    let (scope, rate_limit_triggered) = match resolved.hot.event {
-        V3HealthHotEvent::FailureAction {
-            scope,
-            rate_limit_triggered,
-            ..
-        } => (Some(scope), rate_limit_triggered),
-        V3HealthHotEvent::ProbeFailureComplete { .. } => (None, None),
-    };
-    let next_active_streak = match resolved.streak_kind {
-        V3HealthStreakKind::PolicySlot(_)
-        | V3HealthStreakKind::Http403
-        | V3HealthStreakKind::ImmediateAuth
-        | V3HealthStreakKind::GenericRecoverable => {
-            resolved.hot.current_streak_for_mode.saturating_add(1)
-        }
-        V3HealthStreakKind::RateLimit | V3HealthStreakKind::None => 0,
-    };
-
-    Ok(V3HealthFoldedPort {
-        cooldown_duration_ms: resolved.cooldown_duration_ms,
-        now_ms: resolved.hot.now_ms,
-        existing_not_before_ms: resolved.hot.existing_not_before_ms,
-        max_probe_interval_ms: resolved.hot.max_probe_interval_ms,
-        failure_threshold: resolved.failure_threshold,
-        score_delta_milli: resolved.score_delta_milli,
-        next_active_streak,
-        streak_kind: resolved.streak_kind,
-        scope,
-        rate_limit_triggered,
-        current_cooldown_stage: resolved.hot.cooldown_stage,
-        tier_next_stage: resolved.tier_next_stage,
-        next_probe_failure_count: resolved.hot.probe_failure_count,
-        updates_history: resolved.updates_history,
-        is_probe_completion: false,
-        probe_cooldown_active: resolved.hot.probe_cooldown_active,
-    })
+        },
+    )
 }
 
 fn decide_episode_plan_with_cold(
@@ -918,11 +931,16 @@ fn decide_episode_plan_with_cold(
     decide_one(
         cold.episode_plan_rules,
         |(global, existing, rate, threshold, long, _)| {
-            *global == (scope == GlobalProviderKey)
-                && existing.is_none_or(|v| v == active)
-                && rate.is_none_or(|v| v == rate_limit)
-                && threshold.is_none_or(|v| v == (streak >= failure_threshold))
-                && long.is_none_or(|v| v == (cooldown_duration_ms >= cold.recoverable_cooldown_ms))
+            logic::all(&[
+                cmp::eq(*global, cmp::eq(scope, GlobalProviderKey)),
+                lut::cell_eq(*existing, active),
+                lut::cell_eq(*rate, rate_limit),
+                lut::cell_eq(*threshold, cmp::ge(streak, failure_threshold)),
+                lut::cell_eq(
+                    *long,
+                    cmp::ge(cooldown_duration_ms, cold.recoverable_cooldown_ms),
+                ),
+            ])
         },
         |row| row.5,
     )
@@ -932,99 +950,100 @@ fn chip_schedule_episode_and_probe(
     cold: &V3HealthColdTable,
     folded: V3HealthFoldedPort,
 ) -> Result<V3HealthScheduleDecision, String> {
-    if folded.is_probe_completion {
-        let ladder_interval = cold.probe_backoff_ms(folded.next_probe_failure_count);
-        let probe_interval_ms = folded
-            .max_probe_interval_ms
-            .map(|cap| ladder_interval.min(cap))
-            .unwrap_or(ladder_interval);
-        return Ok(V3HealthScheduleDecision {
-            updates_history: false,
-            failure_threshold: 0,
-            cooldown_duration_ms: 0,
-            score_delta_milli: 0,
-            streak_kind: V3HealthStreakKind::None,
-            next_active_streak: folded.next_active_streak,
-            episode_plan: V3EpisodePlan::Observe,
-            blocked_until_ms: folded.existing_not_before_ms,
-            probe_interval_ms,
-            next_probe_at_ms: Some(folded.now_ms.saturating_add(probe_interval_ms)),
-            next_probe_failure_count: folded.next_probe_failure_count,
-            next_cooldown_stage: folded.current_cooldown_stage,
-        });
-    }
-
-    if !folded.updates_history {
-        return Ok(V3HealthScheduleDecision {
-            updates_history: false,
-            failure_threshold: folded.failure_threshold,
-            cooldown_duration_ms: folded.cooldown_duration_ms,
-            score_delta_milli: folded.score_delta_milli,
-            streak_kind: folded.streak_kind,
-            next_active_streak: 0,
-            episode_plan: V3EpisodePlan::Observe,
-            blocked_until_ms: None,
-            probe_interval_ms: cold.default_probe_interval_ms,
-            next_probe_at_ms: None,
-            next_probe_failure_count: folded.next_probe_failure_count,
-            next_cooldown_stage: folded.current_cooldown_stage,
-        });
-    }
-
-    let scope = folded
-        .scope
-        .ok_or_else(|| "missing health scope in folded port".to_string())?;
-
-    let episode_plan = decide_episode_plan_with_cold(
-        cold,
-        scope,
-        folded.probe_cooldown_active,
-        folded.rate_limit_triggered,
-        folded.next_active_streak,
-        folded.failure_threshold,
-        folded.cooldown_duration_ms,
-    )
-    .map_err(|_| "episode plan cold table ambiguous or incomplete".to_string())?;
-
-    let (blocked_until_ms, probe_interval_ms, next_probe_at_ms) = match episode_plan {
-        V3EpisodePlan::Observe => (None, cold.default_probe_interval_ms, None),
-        V3EpisodePlan::Start { .. } => {
-            let interval = folded
+    mux::mux2_lazy(
+        folded.is_probe_completion,
+        (cold, folded),
+        |(cold_table, f)| {
+            let ladder_interval = cold_table.probe_backoff_ms(f.next_probe_failure_count);
+            let probe_interval_ms = f
                 .max_probe_interval_ms
-                .map(|cap| cold.default_probe_interval_ms.min(cap))
-                .unwrap_or(cold.default_probe_interval_ms)
-                .min(folded.cooldown_duration_ms);
-            let blocked_until = folded
-                .existing_not_before_ms
-                .unwrap_or(0)
-                .max(folded.now_ms.saturating_add(folded.cooldown_duration_ms));
-            (
-                Some(blocked_until),
-                interval,
-                Some(folded.now_ms.saturating_add(interval)),
+                .map_or(ladder_interval, |cap| arith::min_u64(ladder_interval, cap));
+            Ok(V3HealthScheduleDecision {
+                updates_history: false,
+                failure_threshold: 0,
+                cooldown_duration_ms: 0,
+                score_delta_milli: 0,
+                streak_kind: V3HealthStreakKind::None,
+                next_active_streak: f.next_active_streak,
+                episode_plan: V3EpisodePlan::Observe,
+                blocked_until_ms: f.existing_not_before_ms,
+                probe_interval_ms,
+                next_probe_at_ms: Some(f.now_ms.saturating_add(probe_interval_ms)),
+                next_probe_failure_count: f.next_probe_failure_count,
+                next_cooldown_stage: f.current_cooldown_stage,
+            })
+        },
+        |(cold_table, f)| {
+            mux::mux2_lazy(
+                logic::not(f.updates_history),
+                (cold_table, f),
+                |(ct, port)| {
+                    Ok(V3HealthScheduleDecision {
+                        updates_history: false,
+                        failure_threshold: port.failure_threshold,
+                        cooldown_duration_ms: port.cooldown_duration_ms,
+                        score_delta_milli: port.score_delta_milli,
+                        streak_kind: port.streak_kind,
+                        next_active_streak: 0,
+                        episode_plan: V3EpisodePlan::Observe,
+                        blocked_until_ms: None,
+                        probe_interval_ms: ct.default_probe_interval_ms,
+                        next_probe_at_ms: None,
+                        next_probe_failure_count: port.next_probe_failure_count,
+                        next_cooldown_stage: port.current_cooldown_stage,
+                    })
+                },
+                |(ct, port)| {
+                    let scope =
+                        mux::require_some(port.scope, "missing health scope in folded port")
+                            .map_err(str::to_owned)?;
+                    let episode_plan = decide_episode_plan_with_cold(
+                        ct,
+                        scope,
+                        port.probe_cooldown_active,
+                        port.rate_limit_triggered,
+                        port.next_active_streak,
+                        port.failure_threshold,
+                        port.cooldown_duration_ms,
+                    )
+                    .map_err(|_| "episode plan cold table ambiguous or incomplete".to_string())?;
+                    let starts = episode_plan.is_start();
+                    let capped_default = port
+                        .max_probe_interval_ms
+                        .map_or(ct.default_probe_interval_ms, |cap| {
+                            arith::min_u64(ct.default_probe_interval_ms, cap)
+                        });
+                    let start_interval = arith::min_u64(capped_default, port.cooldown_duration_ms);
+                    let probe_interval_ms =
+                        mux::mux2(starts, start_interval, ct.default_probe_interval_ms);
+                    let candidate_until = arith::max_u64(
+                        mux::mux_opt(port.existing_not_before_ms, 0),
+                        port.now_ms.saturating_add(port.cooldown_duration_ms),
+                    );
+                    let blocked_until_ms = mux::gate_opt(starts, candidate_until);
+                    let next_probe_at_ms =
+                        mux::gate_opt(starts, port.now_ms.saturating_add(start_interval));
+                    let next_cooldown_stage =
+                        mux::mux2(starts, port.tier_next_stage, port.current_cooldown_stage);
+
+                    Ok(V3HealthScheduleDecision {
+                        updates_history: true,
+                        failure_threshold: port.failure_threshold,
+                        cooldown_duration_ms: port.cooldown_duration_ms,
+                        score_delta_milli: port.score_delta_milli,
+                        streak_kind: port.streak_kind,
+                        next_active_streak: port.next_active_streak,
+                        episode_plan,
+                        blocked_until_ms,
+                        probe_interval_ms,
+                        next_probe_at_ms,
+                        next_probe_failure_count: port.next_probe_failure_count,
+                        next_cooldown_stage,
+                    })
+                },
             )
-        }
-    };
-
-    let next_cooldown_stage = match episode_plan {
-        V3EpisodePlan::Start { .. } => folded.tier_next_stage,
-        V3EpisodePlan::Observe => folded.current_cooldown_stage,
-    };
-
-    Ok(V3HealthScheduleDecision {
-        updates_history: true,
-        failure_threshold: folded.failure_threshold,
-        cooldown_duration_ms: folded.cooldown_duration_ms,
-        score_delta_milli: folded.score_delta_milli,
-        streak_kind: folded.streak_kind,
-        next_active_streak: folded.next_active_streak,
-        episode_plan,
-        blocked_until_ms,
-        probe_interval_ms,
-        next_probe_at_ms,
-        next_probe_failure_count: folded.next_probe_failure_count,
-        next_cooldown_stage,
-    })
+        },
+    )
 }
 
 #[compile_chips(typed)]
@@ -1036,11 +1055,11 @@ pub fn v3_health_record_and_schedule_probe_circuit(
         "health-schedule-decision",
         [
             Chip::new(
-                "resolve_health_rule",
+                "routecodex.v3.l0.match_ordered_rule",
                 "health-hot-observation",
                 "health-rule-resolved",
                 Effect::Pure,
-                chip_resolve_health_rule,
+                l0_match_ordered_rule,
             ),
             Chip::new(
                 "fold_streak_and_cooldown_ladder",
@@ -1097,16 +1116,9 @@ mod tests {
     #[test]
     fn health_ports_fit_128b_and_cold_table_swap_flips_threshold_and_probe_ladder() {
         assert!(std::mem::size_of::<V3HealthRecordHotInput>() <= 128);
-        assert!(std::mem::size_of::<V3HealthRuleResolvedPort>() <= 128);
+        assert!(std::mem::size_of::<V3HealthMatchedRulePort>() <= 128);
         assert!(std::mem::size_of::<V3HealthFoldedPort>() <= 128);
         assert!(std::mem::size_of::<V3HealthScheduleDecision>() <= 128);
-        eprintln!(
-            "[wave5-evidence] health.record_and_schedule_probe size_of(bytes): HotInput={} RulePort={} FoldedPort={} Decision={}",
-            std::mem::size_of::<V3HealthRecordHotInput>(),
-            std::mem::size_of::<V3HealthRuleResolvedPort>(),
-            std::mem::size_of::<V3HealthFoldedPort>(),
-            std::mem::size_of::<V3HealthScheduleDecision>(),
-        );
 
         let cold_default = sample_cold_table();
         static CUSTOM_LADDER: &[(usize, u64)] = &[(2, 42_000), (1, 21_000), (0, 7_000)];

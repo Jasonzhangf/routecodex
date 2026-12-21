@@ -429,14 +429,28 @@ fn chip_precompiled_err05_decision(
 ) -> Result<(Value, routecodex_v3_error::V3Error05ExecutionDecision), String> {
     let decision = (ctx.decide)(exhaustion);
     let projection = serde_json::to_value(&decision).map_err(|error| error.to_string())?;
-    validate_prepared_node_output(
-        V3OperationGraph::Error,
-        "error_err05_execution_decision",
-        &projection,
-    )?;
-    #[cfg(feature = "test-hooks")]
-    record_error_completion("error_err05_execution_decision");
     Ok((projection, decision))
+}
+
+impl
+    table_fsm::l0_chips::V3L0ArcOutputGatePolicy<(
+        Value,
+        routecodex_v3_error::V3Error05ExecutionDecision,
+    )> for V3PrecompiledErrorDecisionContext
+{
+    fn validate_arc_output(
+        &self,
+        payload: &(Value, routecodex_v3_error::V3Error05ExecutionDecision),
+    ) -> Result<(), String> {
+        validate_prepared_node_output(
+            V3OperationGraph::Error,
+            "error_err05_execution_decision",
+            &payload.0,
+        )?;
+        #[cfg(feature = "test-hooks")]
+        record_error_completion("error_err05_execution_decision");
+        Ok(())
+    }
 }
 
 #[appsdk_chip_compiler::compile_chips(typed)]
@@ -445,6 +459,7 @@ pub(super) fn precompiled_error_02_to_05_circuit() -> impl pipeline_runtime::ont
     routecodex_v3_error::V3Error01SourceRaised,
     (Value, routecodex_v3_error::V3Error05ExecutionDecision),
 > {
+    use table_fsm::l0_chips::l0_validate_arc_output;
     pipeline_runtime::ontology::StaticChain::bind_chips(
         "v3.operation_runner.error.error_err02_to_error_err05",
         "error-source",
@@ -474,9 +489,16 @@ pub(super) fn precompiled_error_02_to_05_circuit() -> impl pipeline_runtime::ont
             pipeline_runtime::ontology::Chip::new(
                 "error_err05_execution_decision",
                 "error-target-exhaustion",
-                "error-execution-decision",
+                "error-execution-decision-candidate",
                 pipeline_runtime::ontology::Effect::Read,
                 chip_precompiled_err05_decision,
+            ),
+            pipeline_runtime::ontology::Chip::new(
+                "routecodex.v3.l0.validate_arc_output",
+                "error-execution-decision-candidate",
+                "error-execution-decision",
+                pipeline_runtime::ontology::Effect::Read,
+                l0_validate_arc_output,
             ),
         ],
     )

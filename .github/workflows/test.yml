@@ -156,6 +156,8 @@ jobs:
         run: |
           npm run verify:v3-architecture-docs
           npm run verify:v3-module-boundaries
+          npm run verify:v3-chip-netlist
+          npm run test:v3-chip-netlist-red-fixtures
           npm --prefix v3 run verify:v3-resource-map
       - name: Cache pinned DAGPipe graph CLI
         if: ${{ !cancelled() && (needs.scope.outputs.v3_dagpipe == 'true' || needs.scope.outputs.full_ci == 'true') }}
@@ -163,15 +165,17 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/pipeline_runtime
-          key: ${{ runner.os }}-dagpipe-420ed345925886d3db3c3016a2935824fc226fb3
+          key: ${{ runner.os }}-dagpipe-b2ef3b323718b2ed142a004e2fdfe24ab4473bc3
       - name: Install pinned DAGPipe graph CLI
         if: ${{ !cancelled() && (needs.scope.outputs.v3_dagpipe == 'true' || needs.scope.outputs.full_ci == 'true') && steps.cache_dagpipe.outputs.cache-hit != 'true' }}
-        run: cargo install --git https://github.com/Jasonzhangf/appsdk.git --rev 420ed345925886d3db3c3016a2935824fc226fb3 --locked pipeline_runtime
+        run: cargo install --git https://github.com/Jasonzhangf/appsdk.git --rev b2ef3b323718b2ed142a004e2fdfe24ab4473bc3 --locked pipeline_runtime
       - name: V3 DAGPipe graph governance
         if: ${{ !cancelled() && (needs.scope.outputs.v3_dagpipe == 'true' || needs.scope.outputs.full_ci == 'true') }}
         run: |
           npm run verify:v3-dagpipe-governance
           npm run verify:v3-dagpipe-feature-graphs
+          npm run verify:v3-chip-netlist
+          npm run test:v3-chip-netlist-red-fixtures
       - name: V3 red-fixture regression suite (gate/release scope)
         if: ${{ !cancelled() && (needs.scope.outputs.v3_red_fixtures == 'true' || needs.scope.outputs.full_ci == 'true') }}
         run: node v3/scripts/verify-red.mjs

@@ -838,8 +838,9 @@ fn direct_provider_model_expands_pinned_provider_but_respects_health_cooldown() 
     assert_eq!(selected.candidate.provider_id, "a");
     assert_eq!(selected.candidate.model_id, "m");
 
-    let cooled = direct_selected_with_backup("a.m", BTreeSet::from(["a:default:ka:m".into()]), false)
-        .expect_err("health cooldown must veto an explicit pin when backup is disabled");
+    let cooled =
+        direct_selected_with_backup("a.m", BTreeSet::from(["a:default:ka:m".into()]), false)
+            .expect_err("health cooldown must veto an explicit pin when backup is disabled");
     assert_eq!(
         cooled.attempted_candidates,
         vec!["a:default:ka:m:availability(a:default:ka:m)"],
@@ -847,8 +848,9 @@ fn direct_provider_model_expands_pinned_provider_but_respects_health_cooldown() 
     );
 
     let backed_up =
-        direct_selected_with_backup("a.m", BTreeSet::from(["a:default:ka:m".into()]), true)
-            .expect("when direct model is cooled, default backup_to_default must fall back to default pool");
+        direct_selected_with_backup("a.m", BTreeSet::from(["a:default:ka:m".into()]), true).expect(
+            "when direct model is cooled, default backup_to_default must fall back to default pool",
+        );
     assert_eq!(backed_up.candidate.provider_id, "b");
     assert_eq!(backed_up.occurrence.pool_id, "default");
 }

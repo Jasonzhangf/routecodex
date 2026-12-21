@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod route_chip;
+mod route_types;
 pub use route_chip::{
     apply_virtual_router_transition, enabled_virtual_router_operations,
     evaluate_virtual_router_transition, resolve_virtual_router_pool_path,

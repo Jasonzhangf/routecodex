@@ -2,8 +2,7 @@
 //! ownership here. Callers supply already eligible identities from one bucket.
 use super::select_chip::{
     derive_active_key_member_state, enabled_active_key_operations, evaluate_active_key_transition,
-    V3ActiveKeyEnabledOp, V3ActiveKeyMemberOp, V3ActiveKeyOpContext, V3ActiveKeyTransitionPlan,
-    V3_ACTIVE_KEY_FAILURE_THRESHOLD,
+    V3ActiveKeyEnabledOp, V3ActiveKeyOpContext, V3_ACTIVE_KEY_FAILURE_THRESHOLD,
 };
 use routecodex_v3_config::table_fsm::{decide_one as decide, ordered, position};
 use routecodex_v3_config::{V3ActiveKeyFailureAction, V3ActiveKeyPolicy, V3SelectionStrategy};
@@ -11,6 +10,256 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum V3ActiveKeyMemberOp {
+    Select,
+    RecordSuccess,
+    RecordDeliveryFailure,
+    Release,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3ActiveKeyStateTag {
+    Unconfigured,
+    Active,
+    FailingStreak,
+    Held,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum V3ActiveKeyMemberState {
+    Unconfigured,
+    Active,
+    Degraded { consecutive_failures: u32 },
+    Held,
+}
+
+impl V3ActiveKeyMemberState {
+    pub const fn tag(self) -> V3ActiveKeyStateTag {
+        match self {
+            Self::Unconfigured => V3ActiveKeyStateTag::Unconfigured,
+            Self::Active => V3ActiveKeyStateTag::Active,
+            Self::Degraded { .. } => V3ActiveKeyStateTag::FailingStreak,
+            Self::Held => V3ActiveKeyStateTag::Held,
+        }
+    }
+
+    pub const fn with_consecutive_failures(consecutive_failures: u32) -> Self {
+        Self::Degraded {
+            consecutive_failures,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unconfigured => "unconfigured",
+            Self::Active => "active",
+            Self::Degraded { .. } => "degraded",
+            Self::Held => "held",
+        }
+    }
+
+    pub fn consecutive_failures(self) -> u32 {
+        match self {
+            Self::Degraded {
+                consecutive_failures,
+            } => consecutive_failures,
+            Self::Unconfigured | Self::Active | Self::Held => 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3ActiveKeyTransitionPlan {
+    Select,
+    ResetFailure,
+    ResetFailureAndBindSession,
+    IncrementFailure {
+        next_failures: u32,
+    },
+    ThresholdTransition {
+        action: V3ActiveKeyFailureAction,
+        next_state: V3ActiveKeyMemberState,
+        increment_generation: bool,
+        invalidate_sessions: bool,
+        persist_hold: bool,
+    },
+    ReleaseToTail {
+        increment_generation: bool,
+        reset_failures: bool,
+    },
+}
+
+impl V3ActiveKeyTransitionPlan {
+    pub const fn apply_to(self, state: V3ActiveKeyMemberState) -> V3ActiveKeyMemberState {
+        match self {
+            Self::Select => state,
+            Self::ResetFailure | Self::ResetFailureAndBindSession => V3ActiveKeyMemberState::Active,
+            Self::IncrementFailure { next_failures } => V3ActiveKeyMemberState::Degraded {
+                consecutive_failures: next_failures,
+            },
+            Self::ThresholdTransition { next_state, .. } => next_state,
+            Self::ReleaseToTail { .. } => V3ActiveKeyMemberState::Active,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum V3TargetSelectionStrategy {
+    ActiveKeyQueue,
+    RouteAffinitySticky,
+    RouteAffinityHrw,
+    DeterministicWeightedSample,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum V3TargetSchedulerState {
+    #[default]
+    ScanningBuckets,
+    Selected {
+        strategy: V3TargetSelectionStrategy,
+    },
+    TargetExhausted,
+}
+
+impl V3TargetSchedulerState {
+    pub const fn is_scanning(self) -> bool {
+        matches!(self, Self::ScanningBuckets)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3TargetSchedulerTransitionPlan {
+    SelectCandidate { strategy: V3TargetSelectionStrategy },
+    DropBucketAndContinue,
+    ExhaustTarget,
+}
+
+impl V3TargetSchedulerTransitionPlan {
+    pub const fn selected_strategy(self) -> Option<V3TargetSelectionStrategy> {
+        match self {
+            Self::SelectCandidate { strategy } => Some(strategy),
+            Self::DropBucketAndContinue | Self::ExhaustTarget => None,
+        }
+    }
+
+    pub const fn into_scheduler_state(self) -> V3TargetSchedulerState {
+        match self {
+            Self::SelectCandidate { strategy } => V3TargetSchedulerState::Selected { strategy },
+            Self::DropBucketAndContinue => V3TargetSchedulerState::ScanningBuckets,
+            Self::ExhaustTarget => V3TargetSchedulerState::TargetExhausted,
+        }
+    }
+
+    pub const fn non_selected_lease_outcome(self) -> V3TargetSelectLeaseOutcome {
+        match self {
+            Self::DropBucketAndContinue => V3TargetSelectLeaseOutcome::DropActiveBucket,
+            Self::ExhaustTarget | Self::SelectCandidate { .. } => {
+                V3TargetSelectLeaseOutcome::Exhausted
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum V3ScopedFactState {
+    #[default]
+    NotApplicable,
+    Allowed,
+    Blocked,
+    Unknown,
+}
+
+impl V3ScopedFactState {
+    pub const fn is_blocked(self) -> bool {
+        matches!(self, Self::Blocked | Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum V3HealthBlockKind {
+    #[default]
+    None,
+    RevivableAutoCooldown {
+        until_ms: u64,
+    },
+    HardBlocked,
+}
+
+impl V3HealthBlockKind {
+    pub const fn auto_cooldown_until_ms(self) -> Option<u64> {
+        match self {
+            Self::RevivableAutoCooldown { until_ms } => Some(until_ms),
+            Self::None | Self::HardBlocked => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3CandidateEligibilityVerdict {
+    Eligible,
+    ProviderDisabled,
+    ProtocolCapabilityIncompatible,
+    ProviderExcludedForRequest,
+    ExcludedAttemptOrKey,
+    SessionBlockedUntilCompact,
+    TurnLimitExceeded,
+    AccountRotationNotCurrent,
+    ActivePoolUnselectable,
+    AvailabilityInactive,
+    ConcurrencySaturated,
+    HealthBlocked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3DispatchAuthorization {
+    Reject,
+    Dispatch,
+    AcquireTrial,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3CooldownRevivalDecision {
+    AdmittedNormal,
+    AdmittedCooldownRevival { cooldown_until_ms: u64 },
+    Rejected(V3CandidateEligibilityVerdict),
+}
+
+impl V3CooldownRevivalDecision {
+    pub const fn evaluate_admission(
+        self,
+        now_ms: u64,
+        allow_revival: bool,
+        mark_revival: bool,
+    ) -> (bool, bool, bool) {
+        match self {
+            Self::AdmittedNormal => (true, true, false),
+            Self::AdmittedCooldownRevival { cooldown_until_ms } => {
+                let admitted = now_ms >= cooldown_until_ms || allow_revival;
+                (admitted, false, admitted && mark_revival)
+            }
+            Self::Rejected(_) => (false, false, false),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3TargetSelectLeaseOutcome {
+    SelectedAndLeased {
+        strategy: V3TargetSelectionStrategy,
+        chosen_slot: u16,
+        candidate_idx: u16,
+        selected_via_revival: bool,
+        dispatch_authorization: V3DispatchAuthorization,
+    },
+    DropActiveBucket,
+    Exhausted,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct V3ActiveKeyIdentity {

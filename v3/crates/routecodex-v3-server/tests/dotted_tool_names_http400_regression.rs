@@ -329,23 +329,24 @@ async fn anthropic_messages_dotted_tools_roundtrip_on_xingchiapi_responses_first
         "sanitized wire name must be restored to original dotted client tool name"
     );
 
-    let captured = state.captured.lock().unwrap();
-    assert_eq!(captured.len(), 1, "must succeed on first attempt");
-    assert!(
-        captured[0].get("routecodex_chat_extension").is_none(),
-        "xingchiapi profile must strip top-level routecodex_chat_extension"
-    );
-    let wire_tool_names: Vec<&str> = captured[0]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
-    assert_eq!(
-        wire_tool_names,
-        vec!["read_file", "code_search", "task_inspect"]
-    );
-
+    {
+        let captured = state.captured.lock().unwrap();
+        assert_eq!(captured.len(), 1, "must succeed on first attempt");
+        assert!(
+            captured[0].get("routecodex_chat_extension").is_none(),
+            "xingchiapi profile must strip top-level routecodex_chat_extension"
+        );
+        let wire_tool_names: Vec<&str> = captured[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(
+            wire_tool_names,
+            vec!["read_file", "code_search", "task_inspect"]
+        );
+    }
     let _ = handle.shutdown().await;
     upstream_task.abort();
     let _ = upstream_task.await;
@@ -389,19 +390,20 @@ async fn anthropic_messages_dotted_tools_roundtrip_on_openai_chat_first_attempt(
         "sanitized wire name must be restored to original dotted client tool name"
     );
 
-    let captured = state.captured.lock().unwrap();
-    assert_eq!(captured.len(), 1, "must succeed on first attempt");
-    let wire_tool_names: Vec<&str> = captured[0]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
-        .collect();
-    assert_eq!(
-        wire_tool_names,
-        vec!["read_file", "code_search", "task_inspect"]
-    );
-
+    {
+        let captured = state.captured.lock().unwrap();
+        assert_eq!(captured.len(), 1, "must succeed on first attempt");
+        let wire_tool_names: Vec<&str> = captured[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            wire_tool_names,
+            vec!["read_file", "code_search", "task_inspect"]
+        );
+    }
     let _ = handle.shutdown().await;
     upstream_task.abort();
     let _ = upstream_task.await;

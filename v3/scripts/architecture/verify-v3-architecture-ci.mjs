@@ -24,6 +24,8 @@ const STEPS = [
   ['verify:v3-build-test-artifact-budget', 'V3 Cargo tests release owned artifacts and enforce the 2 GiB debug budget'],
   ['test:v3-build-test-artifact-budget-red-fixtures', 'V3 build artifact budget mutations are rejected'],
   ['verify:v3-resource-map', 'V3 resource-operation-map parseable + bound'],
+  ['verify:v3-chip-netlist', 'V3 chip netlist topology, registry, shared L0 reuse, and zero-branch circuit purity'],
+  ['test:v3-chip-netlist-red-fixtures', 'V3 chip netlist red-fixture mutations are rejected'],
   ['verify:v3-dagpipe-feature-graphs', 'V3 non-proxy feature DAG graphs validate as SESE'],
   ['test:v3-resource-relation-edge-lock-red-fixtures', 'V3 resource relation mutations are rejected'],
   ['verify:v3-provider-key-health-model-binding', 'Provider key health model identity source binding'],

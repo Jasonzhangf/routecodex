@@ -39,6 +39,7 @@ pub use refill_fsm::{
     V3RefillOpContext, V3RefillTransitionPlan,
 };
 mod request_fsm;
+mod request_policy_chip;
 pub(crate) use request_fsm::request_execution_policy_chain_descriptor;
 pub use request_fsm::{
     apply_request_execution_transition, attempt_cleanup_reason_for_finalize,

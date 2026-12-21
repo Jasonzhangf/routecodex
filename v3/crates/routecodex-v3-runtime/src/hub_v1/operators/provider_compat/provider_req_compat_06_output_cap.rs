@@ -5,9 +5,9 @@ use serde_json::{Map, Value};
 // @table:decisions object=ProviderOutputCapProtocolSpec module=provider-compat
 const PROVIDER_OUTPUT_CAP_PROTOCOL_TABLE: &[(
     V3HubProviderWireProtocol,
-    Option<&'static str>,
-    &'static str,
-    &'static [&'static str],
+    Option<&str>,
+    &str,
+    &[&str],
 )] = &[
     (
         V3HubProviderWireProtocol::Responses,
@@ -51,7 +51,11 @@ enum V3OutputCapAction {
     KeepClient,
 }
 
-type V3OutputCapRuleRow = (&'static str, fn(&V3OutputCapFacts) -> bool, V3OutputCapAction);
+type V3OutputCapRuleRow = (
+    &'static str,
+    fn(&V3OutputCapFacts) -> bool,
+    V3OutputCapAction,
+);
 
 // @table:decisions object=ProviderOutputCapAction module=provider-compat
 const PROVIDER_OUTPUT_CAP_ACTION_TABLE: &[V3OutputCapRuleRow] = &[
@@ -349,7 +353,10 @@ mod tests {
             &selected,
             V3HubProviderWireProtocol::Gemini,
         );
-        assert_eq!(payload["generationConfig"]["maxOutputTokens"], json!(32_768));
+        assert_eq!(
+            payload["generationConfig"]["maxOutputTokens"],
+            json!(32_768)
+        );
         assert_eq!(payload["generationConfig"]["temperature"], json!(0.2));
 
         let mut non_object = json!({

@@ -79,7 +79,7 @@ checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 [[package]]
 name = "appsdk-chip-compiler"
 version = "0.1.0"
-source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=420ed345925886d3db3c3016a2935824fc226fb3#420ed345925886d3db3c3016a2935824fc226fb3"
+source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=b2ef3b323718b2ed142a004e2fdfe24ab4473bc3#b2ef3b323718b2ed142a004e2fdfe24ab4473bc3"
 dependencies = [
  "pipeline_runtime",
  "quote",
@@ -90,21 +90,12 @@ dependencies = [
 name = "appsdk-swift"
 version = "1.0.0"
 dependencies = [
- "appsdk-table-engine 0.1.0 (git+https://github.com/Jasonzhangf/routecodex.git?rev=ae45194cbfd7a55b6878e9078e9730a4e0630902)",
+ "appsdk-table-engine",
 ]
 
 [[package]]
 name = "appsdk-table-engine"
 version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "appsdk-table-engine"
-version = "0.1.0"
-source = "git+https://github.com/Jasonzhangf/routecodex.git?rev=ae45194cbfd7a55b6878e9078e9730a4e0630902#ae45194cbfd7a55b6878e9078e9730a4e0630902"
 dependencies = [
  "serde",
  "serde_json",
@@ -950,9 +941,9 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 [[package]]
 name = "pipeline_runtime"
 version = "0.4.0"
-source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=420ed345925886d3db3c3016a2935824fc226fb3#420ed345925886d3db3c3016a2935824fc226fb3"
+source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=b2ef3b323718b2ed142a004e2fdfe24ab4473bc3#b2ef3b323718b2ed142a004e2fdfe24ab4473bc3"
 dependencies = [
- "appsdk-table-engine 0.1.0 (git+https://github.com/Jasonzhangf/routecodex.git?rev=ae45194cbfd7a55b6878e9078e9730a4e0630902)",
+ "appsdk-table-engine",
  "serde",
  "serde_json",
 ]
@@ -998,7 +989,7 @@ dependencies = [
 name = "provider-compat-core"
 version = "0.1.0"
 dependencies = [
- "appsdk-table-engine 0.1.0",
+ "appsdk-table-engine",
  "regex",
  "serde",
  "serde_json",
@@ -1251,7 +1242,7 @@ dependencies = [
 name = "routecodex-v3-agent-memory"
 version = "0.1.0"
 dependencies = [
- "appsdk-table-engine 0.1.0",
+ "appsdk-table-engine",
  "serde",
  "serde_json",
  "sha2",
@@ -1283,7 +1274,7 @@ name = "routecodex-v3-config"
 version = "0.1.0"
 dependencies = [
  "appsdk-chip-compiler",
- "appsdk-table-engine 0.1.0",
+ "appsdk-table-engine",
  "chrono",
  "chrono-tz",
  "pipeline_runtime",
@@ -1327,7 +1318,7 @@ dependencies = [
 name = "routecodex-v3-error"
 version = "0.1.0"
 dependencies = [
- "appsdk-table-engine 0.1.0",
+ "appsdk-table-engine",
  "routecodex-v3-debug",
  "serde",
  "serde_json",
@@ -1338,7 +1329,7 @@ name = "routecodex-v3-hooks"
 version = "0.1.0"
 dependencies = [
  "appsdk-chip-compiler",
- "appsdk-table-engine 0.1.0",
+ "appsdk-table-engine",
  "chrono",
  "libc",
  "pipeline_runtime",
@@ -1372,7 +1363,7 @@ name = "routecodex-v3-oauth"
 version = "0.1.0"
 dependencies = [
  "appsdk-chip-compiler",
- "appsdk-table-engine 0.1.0",
+ "appsdk-table-engine",
  "axum",
  "base64",
  "libc",
@@ -1430,7 +1421,7 @@ dependencies = [
 name = "routecodex-v3-route-classifier"
 version = "0.1.0"
 dependencies = [
- "appsdk-table-engine 0.1.0",
+ "appsdk-table-engine",
  "serde_json",
  "shlex",
 ]
@@ -1502,7 +1493,7 @@ dependencies = [
 name = "routecodex-v3-sse"
 version = "0.1.0"
 dependencies = [
- "appsdk-table-engine 0.1.0",
+ "appsdk-table-engine",
  "bytes",
  "thiserror 1.0.69",
 ]

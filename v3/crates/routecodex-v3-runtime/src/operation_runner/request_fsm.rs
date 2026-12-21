@@ -137,7 +137,7 @@ pub enum V3RequestErrorStepDirective {
     },
 }
 
-type RequestErrorStep = Result<
+pub(super) type RequestErrorStep = Result<
     (
         V3RequestErrorStepDirective,
         V3RequestExecutionTransitionPlan,
@@ -145,7 +145,7 @@ type RequestErrorStep = Result<
     &'static str,
 >;
 
-fn request_error_step(
+pub(super) fn request_error_step(
     action: Option<&V3Error05ExecutionAction>,
     qualified_http: bool,
     explicit_reason: Option<V3RequestFinalizeReason>,
@@ -232,7 +232,7 @@ fn request_error_step(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RequestStateTag {
+pub(super) enum RequestStateTag {
     Ingress,
     Planned,
     Attempting,
@@ -243,7 +243,7 @@ enum RequestStateTag {
 }
 
 impl V3RequestExecutionState {
-    const fn state_tag(self) -> RequestStateTag {
+    pub(super) const fn state_tag(self) -> RequestStateTag {
         match self {
             Self::Ingress => RequestStateTag::Ingress,
             Self::Planned => RequestStateTag::Planned,
@@ -256,421 +256,11 @@ impl V3RequestExecutionState {
     }
 }
 
-const NON_COMMITTING_TAGS: &[RequestStateTag] = &[
-    RequestStateTag::Ingress,
-    RequestStateTag::Planned,
-    RequestStateTag::Attempting,
-    RequestStateTag::Buffering,
-    RequestStateTag::ErrorEvaluating,
-];
-
-const NON_FINALIZED_TAGS: &[RequestStateTag] = &[
-    RequestStateTag::Ingress,
-    RequestStateTag::Planned,
-    RequestStateTag::Attempting,
-    RequestStateTag::Buffering,
-    RequestStateTag::ErrorEvaluating,
-    RequestStateTag::Committing,
-];
-
-const REQUEST_EXECUTION_OPS: &[V3RequestExecutionOp] = &[
-    V3RequestExecutionOp::PlanExecution,
-    V3RequestExecutionOp::BeginAttempt,
-    V3RequestExecutionOp::BufferResponse,
-    V3RequestExecutionOp::CommitClientResponse,
-    V3RequestExecutionOp::RaiseAttemptError,
-    V3RequestExecutionOp::ApplyErrorDecision,
-    V3RequestExecutionOp::HandoffToRelay,
-    V3RequestExecutionOp::Finalize,
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RequestContextRequirement {
-    None,
-    ErrorStep,
-    ExplicitFinalizeReason,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RequestPlanTemplate {
-    PlanExecution,
-    BeginAttempt,
-    BufferResponse,
-    CommitClientResponse,
-    RaiseAttemptError,
-    ErrorStep,
-    HandoffToRelay,
-    Finalize,
-}
-
-type RequestExecutionTransitionRow = (
-    V3RequestExecutionOp,
-    &'static [RequestStateTag],
-    Option<&'static str>,
-    &'static str,
-    RequestContextRequirement,
-    RequestPlanTemplate,
-);
-
-// @table:decisions object=RequestExecutionTransition module=runtime
-const REQUEST_EXECUTION_TRANSITION_TABLE: &[RequestExecutionTransitionRow] = &[
-    (
-        V3RequestExecutionOp::PlanExecution,
-        &[RequestStateTag::Ingress, RequestStateTag::Planned],
-        None,
-        "cannot re-plan while an attempt is active",
-        RequestContextRequirement::None,
-        RequestPlanTemplate::PlanExecution,
-    ),
-    (
-        V3RequestExecutionOp::BeginAttempt,
-        &[RequestStateTag::Planned],
-        Some("execution plan is required before starting an attempt"),
-        "active attempt must be cleaned up before starting the next attempt",
-        RequestContextRequirement::None,
-        RequestPlanTemplate::BeginAttempt,
-    ),
-    (
-        V3RequestExecutionOp::BufferResponse,
-        &[RequestStateTag::Attempting],
-        None,
-        "response buffering requires an active dispatched attempt",
-        RequestContextRequirement::None,
-        RequestPlanTemplate::BufferResponse,
-    ),
-    (
-        V3RequestExecutionOp::CommitClientResponse,
-        &[RequestStateTag::Buffering],
-        None,
-        "client response commit requires a validated buffered attempt",
-        RequestContextRequirement::None,
-        RequestPlanTemplate::CommitClientResponse,
-    ),
-    (
-        V3RequestExecutionOp::RaiseAttemptError,
-        &[RequestStateTag::Attempting, RequestStateTag::Buffering],
-        None,
-        "attempt error requires an active attempt",
-        RequestContextRequirement::None,
-        RequestPlanTemplate::RaiseAttemptError,
-    ),
-    (
-        V3RequestExecutionOp::ApplyErrorDecision,
-        &[RequestStateTag::ErrorEvaluating],
-        None,
-        "error decision is only valid while evaluating an attempt error",
-        RequestContextRequirement::ErrorStep,
-        RequestPlanTemplate::ErrorStep,
-    ),
-    (
-        V3RequestExecutionOp::HandoffToRelay,
-        NON_COMMITTING_TAGS,
-        None,
-        "cannot hand off to relay after client response commit has begun",
-        RequestContextRequirement::None,
-        RequestPlanTemplate::HandoffToRelay,
-    ),
-    (
-        V3RequestExecutionOp::Finalize,
-        NON_FINALIZED_TAGS,
-        None,
-        "request execution is already finalized",
-        RequestContextRequirement::ExplicitFinalizeReason,
-        RequestPlanTemplate::Finalize,
-    ),
-];
-
-// @table:decisions object=FinalizeAttemptCleanup module=runtime
-const FINALIZE_ATTEMPT_CLEANUP_TABLE: &[(V3RequestFinalizeReason, V3AttemptCleanupReason)] = &[
-    (
-        V3RequestFinalizeReason::ClientCommit,
-        V3AttemptCleanupReason::ClientCommit,
-    ),
-    (
-        V3RequestFinalizeReason::QualifiedFinalHttpProjection,
-        V3AttemptCleanupReason::TerminalClientError,
-    ),
-    (
-        V3RequestFinalizeReason::UnqualifiedTerminal,
-        V3AttemptCleanupReason::TerminalClientError,
-    ),
-    (
-        V3RequestFinalizeReason::Cancel,
-        V3AttemptCleanupReason::Cancel,
-    ),
-    (
-        V3RequestFinalizeReason::Disconnect,
-        V3AttemptCleanupReason::Disconnect,
-    ),
-];
-
-type FinalizeCleanupRow = (V3RequestFinalizeReason, V3AttemptCleanupReason);
-type RequestErrorStepFn = fn(
-    Option<&V3Error05ExecutionAction>,
-    bool,
-    Option<V3RequestFinalizeReason>,
-) -> RequestErrorStep;
-
-struct RequestExecutionPolicyColdTable {
-    transition_rules: &'static [RequestExecutionTransitionRow],
-    error_step_fn: RequestErrorStepFn,
-    cleanup_rules: &'static [FinalizeCleanupRow],
-}
-
-const DEFAULT_REQUEST_EXECUTION_COLD_TABLE: RequestExecutionPolicyColdTable =
-    RequestExecutionPolicyColdTable {
-        transition_rules: REQUEST_EXECUTION_TRANSITION_TABLE,
-        error_step_fn: request_error_step,
-        cleanup_rules: FINALIZE_ATTEMPT_CLEANUP_TABLE,
-    };
-
-#[derive(Clone)]
-struct RequestExecutionPolicyHotInput {
-    state: V3RequestExecutionState,
-    op: V3RequestExecutionOp,
-    error_action: Option<V3Error05ExecutionAction>,
-    qualified_http: bool,
-    finalize_reason: Option<V3RequestFinalizeReason>,
-    next_attempt_ordinal: Option<u32>,
-}
-
-struct MatchedRequestExecutionRulePort {
-    hot: RequestExecutionPolicyHotInput,
-    template: RequestPlanTemplate,
-    resolved_error_step: Option<(
-        V3RequestErrorStepDirective,
-        V3RequestExecutionTransitionPlan,
-    )>,
-}
-
-struct RequestExecutionPolicyOutcome {
-    directive: Option<V3RequestErrorStepDirective>,
-    plan: V3RequestExecutionTransitionPlan,
-}
-
-const _: () = assert!(std::mem::size_of::<RequestExecutionPolicyHotInput>() <= 128);
-const _: () = assert!(std::mem::size_of::<MatchedRequestExecutionRulePort>() <= 128);
-const _: () = assert!(std::mem::size_of::<RequestExecutionPolicyOutcome>() <= 128);
-
-fn chip_match_request_execution_rule(
-    cold: &RequestExecutionPolicyColdTable,
-    hot: RequestExecutionPolicyHotInput,
-) -> Result<MatchedRequestExecutionRulePort, String> {
-    if hot.state.is_finalized() {
-        return Err("request execution is already finalized".to_string());
-    }
-    let &(_, allowed, ingress_deny, default_deny, req, template) =
-        super::table_fsm::decide_one(cold.transition_rules, |row| row.0 == hot.op, |row| row)
-            .map_err(|_| "missing request execution transition rule".to_string())?;
-    let tag = hot.state.state_tag();
-    if !allowed.contains(&tag) {
-        let reason = match (tag, ingress_deny) {
-            (RequestStateTag::Ingress, Some(reason)) => reason,
-            _ => default_deny,
-        };
-        return Err(reason.to_string());
-    }
-    let resolved_error_step = match req {
-        RequestContextRequirement::None => None,
-        RequestContextRequirement::ErrorStep => Some(
-            (cold.error_step_fn)(
-                hot.error_action.as_ref(),
-                hot.qualified_http,
-                hot.finalize_reason,
-            )
-            .map_err(str::to_owned)?,
-        ),
-        RequestContextRequirement::ExplicitFinalizeReason => {
-            if hot.finalize_reason.is_none() {
-                return Err("finalize requires an explicit V3RequestFinalizeReason".to_string());
-            }
-            None
-        }
-    };
-    Ok(MatchedRequestExecutionRulePort {
-        hot,
-        template,
-        resolved_error_step,
-    })
-}
-
-fn chip_project_request_execution_plan(
-    cold: &RequestExecutionPolicyColdTable,
-    MatchedRequestExecutionRulePort {
-        hot,
-        template,
-        resolved_error_step,
-    }: MatchedRequestExecutionRulePort,
-) -> Result<RequestExecutionPolicyOutcome, String> {
-    let active = hot.state.active_attempt_ordinal();
-    let (directive, plan) = match template {
-        RequestPlanTemplate::PlanExecution => {
-            (None, V3RequestExecutionTransitionPlan::PlanExecution)
-        }
-        RequestPlanTemplate::BeginAttempt => (
-            None,
-            V3RequestExecutionTransitionPlan::BeginAttempt {
-                attempt_ordinal: hot.next_attempt_ordinal.unwrap_or(1).max(1),
-            },
-        ),
-        RequestPlanTemplate::BufferResponse => (
-            None,
-            V3RequestExecutionTransitionPlan::BufferResponse {
-                attempt_ordinal: active.unwrap_or(1),
-            },
-        ),
-        RequestPlanTemplate::CommitClientResponse => (
-            None,
-            V3RequestExecutionTransitionPlan::CommitClientResponse {
-                attempt_ordinal: active.unwrap_or(1),
-            },
-        ),
-        RequestPlanTemplate::RaiseAttemptError => (
-            None,
-            V3RequestExecutionTransitionPlan::RaiseAttemptError {
-                attempt_ordinal: active.unwrap_or(1),
-            },
-        ),
-        RequestPlanTemplate::ErrorStep => {
-            let (d, p) = resolved_error_step
-                .ok_or_else(|| "missing guarded request error step".to_string())?;
-            (Some(d), p)
-        }
-        RequestPlanTemplate::HandoffToRelay => (
-            None,
-            V3RequestExecutionTransitionPlan::HandoffToRelay {
-                cleanup_attempt: active.map(|_| V3AttemptCleanupReason::RetryLaunch),
-                finalize_reason: hot
-                    .finalize_reason
-                    .unwrap_or(V3RequestFinalizeReason::UnqualifiedTerminal),
-            },
-        ),
-        RequestPlanTemplate::Finalize => {
-            let finalize_reason = hot.finalize_reason.ok_or_else(|| {
-                "finalize requires an explicit V3RequestFinalizeReason".to_string()
-            })?;
-            let cleanup_reason = super::table_fsm::decide_one(
-                cold.cleanup_rules,
-                |(r, _)| *r == finalize_reason,
-                |(_, c)| *c,
-            )
-            .map_err(|_| "missing finalize cleanup rule".to_string())?;
-            (
-                None,
-                V3RequestExecutionTransitionPlan::Finalize {
-                    cleanup_attempt: active.map(|_| cleanup_reason),
-                    finalize_reason,
-                },
-            )
-        }
-    };
-    Ok(RequestExecutionPolicyOutcome { directive, plan })
-}
-
-#[appsdk_chip_compiler::compile_chips(typed)]
-fn request_execution_policy_circuit() -> impl pipeline_runtime::ontology::CompositeChip<
-    RequestExecutionPolicyColdTable,
-    RequestExecutionPolicyHotInput,
-    RequestExecutionPolicyOutcome,
-> {
-    pipeline_runtime::ontology::StaticChain::bind_chips(
-        "v3.operation_runner.policy.request_execution",
-        "request-execution-context",
-        "request-execution-plan",
-        [
-            pipeline_runtime::ontology::Chip::new(
-                "match_request_execution_rule",
-                "request-execution-context",
-                "matched-request-execution-rule",
-                pipeline_runtime::ontology::Effect::Pure,
-                chip_match_request_execution_rule,
-            ),
-            pipeline_runtime::ontology::Chip::new(
-                "project_request_execution_plan",
-                "matched-request-execution-rule",
-                "request-execution-plan",
-                pipeline_runtime::ontology::Effect::Pure,
-                chip_project_request_execution_plan,
-            ),
-        ],
-    )
-}
-
-pub(crate) fn request_execution_policy_chain_descriptor() -> serde_json::Value {
-    use pipeline_runtime::ontology::CompositeChip;
-    routecodex_v3_config::ontology::describe_chip_inspection(
-        &request_execution_policy_circuit().inspect(),
-    )
-}
-
-pub fn evaluate_request_error_step(
-    state: V3RequestExecutionState,
-    action: &V3Error05ExecutionAction,
-    has_external_http_witness: bool,
-) -> Result<
-    (
-        V3RequestErrorStepDirective,
-        V3RequestExecutionTransitionPlan,
-    ),
-    String,
-> {
-    use pipeline_runtime::ontology::CompositeChip;
-    let hot = RequestExecutionPolicyHotInput {
-        state,
-        op: V3RequestExecutionOp::ApplyErrorDecision,
-        error_action: Some(action.clone()),
-        qualified_http: has_external_http_witness,
-        finalize_reason: None,
-        next_attempt_ordinal: None,
-    };
-    let out = request_execution_policy_circuit().run(&DEFAULT_REQUEST_EXECUTION_COLD_TABLE, hot)?;
-    let directive = out
-        .directive
-        .ok_or_else(|| "missing request error directive".to_string())?;
-    Ok((directive, out.plan))
-}
-
-pub fn enabled_request_execution_operations(
-    state: V3RequestExecutionState,
-    ctx: &V3RequestExecutionOpContext,
-) -> Vec<V3RequestExecutionEnabledOp> {
-    REQUEST_EXECUTION_OPS
-        .iter()
-        .map(
-            |&op| match evaluate_request_execution_transition(state, op, ctx) {
-                Ok(_) => TableFsmEnabledOp {
-                    op,
-                    enabled: true,
-                    reason: None,
-                },
-                Err(reason) => TableFsmEnabledOp {
-                    op,
-                    enabled: false,
-                    reason: Some(reason),
-                },
-            },
-        )
-        .collect()
-}
-
-pub fn evaluate_request_execution_transition(
-    state: V3RequestExecutionState,
-    op: V3RequestExecutionOp,
-    ctx: &V3RequestExecutionOpContext,
-) -> Result<V3RequestExecutionTransitionPlan, String> {
-    use pipeline_runtime::ontology::CompositeChip;
-    let hot = RequestExecutionPolicyHotInput {
-        state,
-        op,
-        error_action: ctx.error_action.clone(),
-        qualified_http: false,
-        finalize_reason: ctx.finalize_reason,
-        next_attempt_ordinal: ctx.next_attempt_ordinal,
-    };
-    request_execution_policy_circuit()
-        .run(&DEFAULT_REQUEST_EXECUTION_COLD_TABLE, hot)
-        .map(|out| out.plan)
-}
+pub(crate) use super::request_policy_chip::request_execution_policy_chain_descriptor;
+pub use super::request_policy_chip::{
+    attempt_cleanup_reason_for_finalize, enabled_request_execution_operations,
+    evaluate_request_error_step, evaluate_request_execution_transition,
+};
 
 pub fn apply_request_execution_transition(
     _state: V3RequestExecutionState,
@@ -703,17 +293,6 @@ pub fn apply_request_execution_transition(
             reason: finalize_reason,
         },
     }
-}
-
-pub fn attempt_cleanup_reason_for_finalize(
-    reason: V3RequestFinalizeReason,
-) -> V3AttemptCleanupReason {
-    super::table_fsm::decide_one(
-        FINALIZE_ATTEMPT_CLEANUP_TABLE,
-        |(r, _)| *r == reason,
-        |(_, c)| *c,
-    )
-    .expect("closed finalize cleanup table covers all V3RequestFinalizeReason variants")
 }
 
 /// Pure classification of the Single Finalize Funnel reason from a completed
@@ -1008,6 +587,24 @@ impl Drop for V3RequestExecutionDriver {
     }
 }
 
+pub fn resolve_request_error_step(
+    driver: Option<&mut V3RequestExecutionDriver>,
+    action: &V3Error05ExecutionAction,
+    has_external_http_witness: bool,
+) -> Result<V3RequestErrorStepDirective, OperationRunnerError> {
+    if let Some(driver) = driver {
+        driver.resolve_attempt_error(action, has_external_http_witness)
+    } else {
+        evaluate_request_error_step(
+            V3RequestExecutionState::ErrorEvaluating { attempt_ordinal: 1 },
+            action,
+            has_external_http_witness,
+        )
+        .map(|(directive, _)| directive)
+        .map_err(OperationRunnerError::new)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1258,23 +855,5 @@ mod tests {
         );
         assert_eq!(descriptor["chips"].as_array().unwrap().len(), 2);
         assert_eq!(descriptor["execution"].as_array().unwrap().len(), 2);
-    }
-}
-
-pub fn resolve_request_error_step(
-    driver: Option<&mut V3RequestExecutionDriver>,
-    action: &V3Error05ExecutionAction,
-    has_external_http_witness: bool,
-) -> Result<V3RequestErrorStepDirective, OperationRunnerError> {
-    if let Some(driver) = driver {
-        driver.resolve_attempt_error(action, has_external_http_witness)
-    } else {
-        evaluate_request_error_step(
-            V3RequestExecutionState::ErrorEvaluating { attempt_ordinal: 1 },
-            action,
-            has_external_http_witness,
-        )
-        .map(|(directive, _)| directive)
-        .map_err(OperationRunnerError::new)
     }
 }

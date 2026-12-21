@@ -38,6 +38,7 @@ const entries = [
   'scripts/tests/v3-anthropic-relay-controlled-replay-harness-red-fixtures.mjs',
   'scripts/tests/v3-anthropic-relay-protocol-hooks-red-fixtures.mjs',
   'scripts/tests/v3-anthropic-relay-runtime-integration-red-fixtures.mjs',
+  'scripts/tests/v3-chip-netlist-red-fixtures.mjs',
   'scripts/tests/v3-console-request-count-visibility-red-fixtures.mjs',
   'scripts/tests/v3-debug-payload-budget-red-fixtures.mjs',
   'scripts/tests/v3-entry-protocol-endpoint-binding-red-fixtures.mjs',

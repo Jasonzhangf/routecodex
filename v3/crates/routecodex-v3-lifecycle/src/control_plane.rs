@@ -311,7 +311,7 @@ pub(crate) fn observe_status_if_changed<F>(
 ) where
     F: FnMut(V3ManagedLifecycleObservation),
 {
-    let current = (status.state.clone(), status.detail.clone());
+    let current = (status.state, status.detail.clone());
     if last_observed_status.as_ref() == Some(&current) {
         return;
     }
@@ -994,7 +994,7 @@ pub(crate) async fn run_managed_control_loop(
                 write_status(
                     instance_dir,
                     &declaration.instance_id,
-                    state.clone(),
+                    state,
                     Some(append_status_detail(previous.as_deref(), message.clone())),
                 )
             })();
@@ -1041,7 +1041,7 @@ pub(crate) async fn run_managed_control_loop(
             schema_version: SCHEMA_VERSION,
             instance_id: declaration.instance_id.clone(),
             accepted: valid,
-            state: state.clone(),
+            state,
             message: if valid {
                 "identity verified".to_string()
             } else {

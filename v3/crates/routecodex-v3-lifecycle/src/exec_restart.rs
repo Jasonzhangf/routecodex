@@ -238,6 +238,7 @@ pub(crate) struct V3ExecHandoffColdPolicy {
     pub live_exec: bool,
 }
 
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum V3ExecHandoffChainState {
     EnvelopeCheck {

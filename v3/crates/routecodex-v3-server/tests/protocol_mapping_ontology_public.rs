@@ -3293,7 +3293,7 @@ targets = [
         .filter(|record| {
             record["target_protocol"] == "responses"
                 && record["provider_id"] == "anthropic_primary"
-                && record["entry_port"] == listen_port.to_string()
+                && record["entry_port"] == listen_port
                 && record["request_id"]
                     .as_str()
                     .is_some_and(|id| !id.is_empty())

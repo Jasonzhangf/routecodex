@@ -1278,7 +1278,7 @@ impl V3ManagedLifecycle {
         debug_assert_eq!(_accepted, RestartRecoveryAction::WaitReplacement);
         observe(V3ManagedLifecycleObservation::RestartControlAccepted {
             instance_id: response.instance_id.clone(),
-            state: response.state.clone(),
+            state: response.state,
             message: response.message.clone(),
         });
         trace(&mut observe, "waiting for replacement");

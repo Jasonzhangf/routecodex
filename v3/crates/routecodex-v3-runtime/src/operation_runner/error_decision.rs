@@ -107,14 +107,28 @@ fn chip_precompiled_err06_project_terminal(
     let projected = build_v3_error_06_client_projected_from_v3_error_05(terminal);
     let projection = serde_json::to_value(&projected)
         .map_err(|error| format!("Error06 projection serialization failed: {error}"))?;
-    validate_prepared_node_output(
-        V3OperationGraph::Error,
-        "error_err06_client_projected",
-        &projection,
-    )?;
-    #[cfg(feature = "test-hooks")]
-    super::precompiled::record_error_completion("error_err06_client_projected");
     Ok((projection, projected))
+}
+
+impl
+    routecodex_v3_config::table_fsm::l0_chips::V3L0ArcOutputGatePolicy<(
+        Value,
+        V3Error06ClientProjected,
+    )> for V3PrecompiledErrorTerminalContext
+{
+    fn validate_arc_output(
+        &self,
+        payload: &(Value, V3Error06ClientProjected),
+    ) -> Result<(), String> {
+        validate_prepared_node_output(
+            V3OperationGraph::Error,
+            "error_err06_client_projected",
+            &payload.0,
+        )?;
+        #[cfg(feature = "test-hooks")]
+        super::precompiled::record_error_completion("error_err06_client_projected");
+        Ok(())
+    }
 }
 
 #[compile_chips(typed)]
@@ -123,17 +137,27 @@ fn precompiled_error_06_terminal_circuit() -> impl CompositeChip<
     V3Error05TerminalDecision,
     (Value, V3Error06ClientProjected),
 > {
+    use routecodex_v3_config::table_fsm::l0_chips::l0_validate_arc_output;
     StaticChain::bind_chips(
         "v3.operation_runner.error.error_err06_client_projected",
         "error-execution-decision",
         "internal-error-outcome",
-        [Chip::new(
-            "error_err06_client_projected",
-            "error-execution-decision",
-            "internal-error-outcome",
-            Effect::Read,
-            chip_precompiled_err06_project_terminal,
-        )],
+        [
+            Chip::new(
+                "error_err06_client_projected",
+                "error-execution-decision",
+                "internal-error-outcome-candidate",
+                Effect::Read,
+                chip_precompiled_err06_project_terminal,
+            ),
+            Chip::new(
+                "routecodex.v3.l0.validate_arc_output",
+                "internal-error-outcome-candidate",
+                "internal-error-outcome",
+                Effect::Read,
+                l0_validate_arc_output,
+            ),
+        ],
     )
 }
 
