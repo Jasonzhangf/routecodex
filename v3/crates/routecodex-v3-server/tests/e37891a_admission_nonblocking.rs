@@ -56,6 +56,66 @@ const RECOVERY_DEADLINE_FIRST_FAILURE_DELAY_MS: u64 = 600;
 const RECOVERY_SUCCESSOR_IDLE_TIMEOUT_MS: u64 = 850;
 const SSE_KEEPALIVE_ENV: &str = "ROUTECODEX_HTTP_SSE_KEEPALIVE_MS";
 
+/// Consecutive-error ladder step the product owes before it may retry or switch
+/// to the declared successor, resolved from the product-owned table
+/// (`CONSECUTIVE_ERROR_BACKOFF_TABLE` in `routecodex-v3-error::backoff_chip`,
+/// ordinals are 1-based).
+///
+/// The measured product switch after one real 503 takes exactly one ladder step
+/// (`2_000ms`, observed 2.04s-2.10s in the Linux CI-equivalent container), and
+/// an eight-failure walk enters its successors at 2s / 7s / 16s / 25s / ...,
+/// i.e. `2s + 5s + 9s * 6 = 61s`. Every wall-clock bound below derives from this
+/// single product source so a ladder change moves the bounds with the product
+/// instead of leaving a hand-written wall clock behind.
+fn ladder_step(ordinal: u32) -> Duration {
+    Duration::from_millis(
+        routecodex_v3_error::backoff_chip::resolve_consecutive_error_backoff_ms(ordinal)
+            .expect("the product consecutive-error ladder must resolve every ordinal"),
+    )
+}
+
+/// Transport/scheduler allowance on top of one real ladder step: accept, write,
+/// read the 503, tear the attempt down. It is an allowance, never the proof, and
+/// it is strictly below the smallest non-zero ladder step (`2_000ms`), so a
+/// product that adds one more declared wait or one more ladder step lands
+/// outside every bound below.
+const LADDER_TRANSPORT_ALLOWANCE: Duration = Duration::from_millis(1_500);
+
+/// Bound for a switch that must happen after exactly one real 503.
+///
+/// `AGENTS.md` requires consecutive retryable errors to back off along the
+/// table-driven `2s -> 5s -> 9s` ladder before switching, so exactly one step
+/// (`2_000ms`) is legitimate. The bound `2_000 + 1_500 = 3_500ms` stays
+/// strictly below the next degradations, so this assertion falsifies:
+/// - stacking the policy-declared retry wait on the ladder: `2s + 2s = 4s > 3.5s`;
+/// - consuming two or more ladder steps: `2s + 5s = 7s > 3.5s`.
+fn one_ladder_step_bound() -> Duration {
+    ladder_step(1) + LADDER_TRANSPORT_ALLOWANCE
+}
+
+/// Bound for the successor at 0-based `index` to enter after the preceding
+/// 503 returned. Successor 0 enters without a preceding failure; successor
+/// `index >= 1` owes exactly the ladder step of that ordinal, so the gate is
+/// `ladder(index) + allowance`. Stacking a 2s declared retry wait on any
+/// candidate therefore exceeds its gate: `0+2s=2s > 1.5s`, `2s+2s=4s > 3.5s`,
+/// `5s+2s=7s > 6.5s`, `9s+2s=11s > 10.5s`.
+fn successor_entry_bound(index: usize) -> Duration {
+    ladder_step(u32::try_from(index).expect("candidate index must fit the ladder ordinal"))
+        + LADDER_TRANSPORT_ALLOWANCE
+}
+
+/// Client budget for a request that walks eight failing candidates before the
+/// ninth answers.
+///
+/// Each failed candidate consumes its own ladder step, so the walk legitimately
+/// costs `2s + 5s + 9s * 6 = 61s` (observed 61.12s Direct / 61.19s Relay). The
+/// budget derives from the product table and its single allowance stays below
+/// one ladder step, so stacking the declared retry wait on even one candidate
+/// costs `61s + 2s = 63s > 62.5s` and turns this red.
+fn eight_candidate_walk_budget() -> Duration {
+    (1..=8).map(ladder_step).sum::<Duration>() + LADDER_TRANSPORT_ALLOWANCE
+}
+
 struct EnvironmentValueGuard {
     key: &'static str,
     previous: Option<OsString>,
@@ -595,7 +655,6 @@ async fn run_issue0afb440_immediate_switch(relay: bool) {
         })
         .collect::<String>();
     const DECLARED_SWITCH_RETRY_BACKOFF_MS: u64 = 6_000;
-    const SWITCH_WITH_LADDER_BOUND: Duration = Duration::from_secs(5);
     let route_pools = r#"
 [route_groups.owned.pools.default]
 selection = { strategy = "priority" }
@@ -623,11 +682,8 @@ path = [
     .unwrap();
     let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
     let started = std::time::Instant::now();
-    let outcome = timeout(
-        SWITCH_WITH_LADDER_BOUND,
-        send_request(&client(), &endpoint, "target"),
-    )
-    .await;
+    let switch_bound = one_ladder_step_bound();
+    let outcome = timeout(switch_bound, send_request(&client(), &endpoint, "target")).await;
     let elapsed = started.elapsed();
     let failing_captures = failing.captures.lock().await.clone();
     let healthy_captures = healthy.captures.lock().await.clone();
@@ -639,10 +695,16 @@ path = [
 
     let outcome = outcome.unwrap_or_else(|_| {
         panic!(
-            "{} must switch after the real 503 without waiting for the declared {DECLARED_SWITCH_RETRY_BACKOFF_MS}ms retry; elapsed={elapsed:?}",
-            if relay { "Relay" } else { "Direct" }
+            "{} must switch after the real 503 by consuming only the first consecutive-error ladder step ({}ms) and without stacking the declared {DECLARED_SWITCH_RETRY_BACKOFF_MS}ms retry wait on top of it; bound={switch_bound:?} elapsed={elapsed:?}",
+            if relay { "Relay" } else { "Direct" },
+            ladder_step(1).as_millis()
         )
     });
+    assert!(
+        elapsed < switch_bound,
+        "{} must switch within one ladder step plus transport allowance, never by stacking the declared retry wait; bound={switch_bound:?} elapsed={elapsed:?}",
+        if relay { "Relay" } else { "Direct" }
+    );
     assert_eq!(
         failing_captures
             .iter()
@@ -2077,16 +2139,28 @@ targets = [
     for peer in peers.iter().take(8) {
         peer.reject_blocked.store(true, Ordering::SeqCst);
     }
-    let ladder_client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(90))
+    let walk_budget = eight_candidate_walk_budget();
+    let walk_client = reqwest::Client::builder()
+        .timeout(walk_budget)
         .build()
         .unwrap();
     let client_task =
-        tokio::spawn(async move { send_request(&ladder_client, &endpoint, "target").await });
+        tokio::spawn(async move { send_request(&walk_client, &endpoint, "target").await });
     for (index, peer) in peers.iter().take(8).enumerate() {
-        timeout(Duration::from_secs(15), peer.reject_entered.acquire())
+        // Successor `index` legitimately enters one ladder step after the
+        // preceding 503: the product backs off along the table-driven ladder
+        // before switching. Anchoring the gate on the product table keeps the
+        // ordering proof intact (a product that waits longer than the declared
+        // step still turns this red) while never pinning the gate to a
+        // hand-written wall clock that collides with the ladder's own step.
+        let gate_bound = successor_entry_bound(index);
+        timeout(gate_bound, peer.reject_entered.acquire())
             .await
-            .unwrap_or_else(|_| panic!("candidate {index} must enter before timeout"))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "candidate {index} must enter before timeout: gate bound={gate_bound:?} derived from the product ladder ordinal {index} plus transport allowance"
+                )
+            })
             .expect("candidate rejection gate must remain open")
             .forget();
         for (later_index, later_peer) in peers.iter().enumerate().skip(index + 1) {
@@ -2100,7 +2174,7 @@ targets = [
         }
         peer.reject_release.add_permits(1);
     }
-    let outcome = timeout(Duration::from_secs(90), client_task)
+    let outcome = timeout(walk_budget, client_task)
         .await
         .expect("client must complete after the rejection gates release")
         .expect("client task must not panic");
