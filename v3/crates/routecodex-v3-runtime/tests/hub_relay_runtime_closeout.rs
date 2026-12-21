@@ -45,7 +45,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
         Mutex,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const EXPECTED_RELAY_TRACE: [&str; 15] = [
@@ -2508,10 +2508,10 @@ async fn responses_relay_default_floor_projects_error_after_one_provider_failure
         .all(|(provider_id, _)| provider_id == "limited"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn responses_relay_default_floor_exhausts_without_in_provider_recovery() {
     let server_id = "responses_default_floor_terminal";
-    let started = std::time::Instant::now();
+    let started = tokio::time::Instant::now();
     let transport = ResponsesDefaultFloorFailsThenSucceedsTransport {
         captures: Mutex::new(Vec::new()),
         fail_count: 1,
@@ -2562,6 +2562,11 @@ async fn responses_relay_default_floor_exhausts_without_in_provider_recovery() {
     assert_eq!(observability.attempts, Some(1));
     let captures = transport.captures.lock().unwrap();
     assert_eq!(captures.len(), 1);
+    // A paused runtime clock makes this bound exact instead of a race: every
+    // virtual millisecond that passes is a real timer the request awaited (the
+    // product's own consecutive-error ladder starts at 2s), so a request that
+    // never enters a provider backoff cannot cross this bound no matter how
+    // loaded the machine is.
     assert!(
         started.elapsed() < Duration::from_secs(1),
         "the request has no other Provider and must complete without retry backoff"
@@ -2571,13 +2576,13 @@ async fn responses_relay_default_floor_exhausts_without_in_provider_recovery() {
         .all(|(provider_id, _)| provider_id == "limited"));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn responses_relay_provider_request_compat_failure_reselects_without_sending_failed_candidate(
 ) {
     let transport = ResponsesContextErrorThenSuccessTransport {
         captures: Mutex::new(Vec::new()),
     };
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let output = execute_v3_responses_relay_runtime_with_retry_policy(
         &responses_request_compat_reselect_manifest(),
         V3ResponsesRelayRuntimeInput {
@@ -2631,6 +2636,9 @@ async fn responses_relay_provider_request_compat_failure_reselects_without_sendi
     };
     assert_eq!(body["id"], "resp_context_retry");
     assert_eq!(body["status"], "completed");
+    // Paused-clock bound: only an awaited product timer can move this elapsed
+    // time, so a request-local projection failure that reselects immediately
+    // proves it never consumed a provider action gate delay.
     assert!(
         started.elapsed() < Duration::from_millis(1_000),
         "request projection failure must not consume provider action gate delay"
@@ -2642,7 +2650,7 @@ async fn responses_relay_provider_request_compat_failure_reselects_without_sendi
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn concurrent_provider_request_compat_failures_reselect_with_private_causes() {
     let manifest = responses_request_compat_storm_manifest();
     let provider_health =
@@ -2679,7 +2687,7 @@ async fn concurrent_provider_request_compat_failures_reselect_with_private_cause
         )
     };
 
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let (first, second) = tokio::join!(run("req-compat-storm-a"), run("req-compat-storm-b"));
     let first = first.expect("first compat failure must reach the error chain");
     let second = second.expect("second compat failure must reach the error chain");
@@ -2720,6 +2728,9 @@ async fn concurrent_provider_request_compat_failures_reselect_with_private_cause
         transport.sends.lock().unwrap().as_slice(),
         ["compat_storm_responses", "compat_storm_responses"]
     );
+    // Paused-clock bound (see the single-request case above): both requests can
+    // only cross it by awaiting a product timer, so passing here proves neither
+    // concurrent request-local projection failure entered a provider action wait.
     assert!(
         started.elapsed() < Duration::from_millis(1_000),
         "request-local projection failures must not enter provider action waits"

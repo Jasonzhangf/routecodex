@@ -2337,14 +2337,25 @@ where
                     $stream_obs,
                 ));
             }
-            consecutive_errors = consecutive_errors.saturating_add(1);
-            crate::operation_runner::plan_execution::sleep_consecutive_error_backoff(
-                consecutive_errors,
-                request_execution_control
-                    .attempt_budget()
-                    .residence_deadline(),
-            )
-            .await;
+            // The ladder is a provider-facing wait: it must only delay the next
+            // candidate for a failure that an actually dispatched provider
+            // attempt produced. `admit_dispatched_attempt` already treats
+            // `dispatched == false` as "no transport attempt" (no attempt cycle,
+            // `last_external_http` untouched) and such failures are recorded as
+            // request-local internal evidence (e.g. internal 598
+            // `provider_request_payload_invalid`) with no external status and no
+            // cooldown. Sleeping 2s before reselection there would turn a
+            // request-local projection failure into a provider action wait.
+            if active_attempt_dispatched {
+                consecutive_errors = consecutive_errors.saturating_add(1);
+                crate::operation_runner::plan_execution::sleep_consecutive_error_backoff(
+                    consecutive_errors,
+                    request_execution_control
+                        .attempt_budget()
+                        .residence_deadline(),
+                )
+                .await;
+            }
             continue;
         }};
     }
