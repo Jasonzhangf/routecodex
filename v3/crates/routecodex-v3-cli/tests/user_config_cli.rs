@@ -288,3 +288,54 @@ fn init_rejects_unknown_model_and_preserves_existing_config_without_force() {
     assert!(!repeated.status.success());
     assert_eq!(std::fs::read(&config).unwrap(), before);
 }
+
+#[test]
+fn config_check_accepts_main_sub_without_default_and_rejects_empty_routes() {
+    let home = tempfile::tempdir().expect("home");
+    write_provider(home.path());
+    let config = home.path().join("config.toml");
+    std::fs::write(
+        &config,
+        r#"version = 3
+[servers.main]
+bind = "127.0.0.1"
+port = 4444
+[servers.main.routes.main]
+selection = { strategy = "weighted" }
+tiers = [[{ use = "p1/m1", weight = 100 }]]
+[servers.main.routes.sub]
+selection = { strategy = "weighted" }
+tiers = [[{ use = "p1/m1", weight = 100 }]]
+[servers.main.routes.compact]
+tiers = [[{ use = "p1/m1" }]]
+"#,
+    )
+    .expect("write main/sub config");
+    let checked = Command::new(env!("CARGO_BIN_EXE_rccv3"))
+        .args(["config", "check", "--config", config.to_str().unwrap()])
+        .output()
+        .expect("config check main/sub");
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert!(String::from_utf8_lossy(&checked.stdout).contains("config ok: version=3 servers=1"));
+
+    std::fs::write(
+        &config,
+        r#"version = 3
+[servers.main]
+bind = "127.0.0.1"
+port = 4444
+[servers.main.routes.main]
+tiers = []
+"#,
+    )
+    .expect("write empty main config");
+    let rejected = Command::new(env!("CARGO_BIN_EXE_rccv3"))
+        .args(["config", "check", "--config", config.to_str().unwrap()])
+        .output()
+        .expect("config check empty main");
+    assert!(!rejected.status.success());
+}

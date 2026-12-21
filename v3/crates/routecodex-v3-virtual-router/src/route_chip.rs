@@ -134,6 +134,27 @@ pub const DEFAULT_CLASSIFIED_TIER_RULES: &[V3ClassifiedTierRuleRow] = &[
     (true, true, IMAGE_TIERS),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3CompactionPoolChoice {
+    UseCompactPool,
+    FallbackDefaultPool,
+}
+
+// @table:decisions object=CompactionPoolFallback module=virtual-router
+pub const DEFAULT_COMPACTION_POOL_FALLBACK_RULES: &[(bool, V3CompactionPoolChoice)] = &[
+    (true, V3CompactionPoolChoice::UseCompactPool),
+    (false, V3CompactionPoolChoice::FallbackDefaultPool),
+];
+
+pub fn resolve_compaction_pool_choice(has_non_empty_compact: bool) -> V3CompactionPoolChoice {
+    decide_one(
+        DEFAULT_COMPACTION_POOL_FALLBACK_RULES,
+        |(has_compact, _)| *has_compact == has_non_empty_compact,
+        |(_, choice)| *choice,
+    )
+    .expect("compaction pool choice rules cover every boolean value")
+}
+
 pub fn resolve_pool_path_with_rules(
     rules: &[V3PoolPathDecisionRow],
     ctx: &V3VirtualRouterOpContext,
@@ -607,18 +628,32 @@ fn chip_resolve_pool_tiers(
             tier_len = 1;
         }
         V3VirtualRouterPoolPath::CompactionPool => {
-            let idx = cold
-                .compact_pool_idx
-                .ok_or_else(|| "compaction pool missing in cold table".to_string())?;
-            let pool = cold
-                .pools
-                .get(idx as usize)
-                .ok_or_else(|| "compaction pool index out of bounds".to_string())?;
-            if pool.targets.is_empty() {
-                return Err("compaction pool is empty".to_string());
+            let compact_idx_non_empty = cold.compact_pool_idx.filter(|&idx| {
+                cold.pools
+                    .get(idx as usize)
+                    .is_some_and(|pool| !pool.targets.is_empty())
+            });
+            match resolve_compaction_pool_choice(compact_idx_non_empty.is_some()) {
+                V3CompactionPoolChoice::UseCompactPool => {
+                    tier_pool_indices[0] =
+                        compact_idx_non_empty.expect("non-empty compact pool selected");
+                    tier_len = 1;
+                }
+                V3CompactionPoolChoice::FallbackDefaultPool => {
+                    let default_idx = cold
+                        .default_pool_idx
+                        .ok_or_else(|| "default pool missing in cold table".to_string())?;
+                    let default_pool = cold
+                        .pools
+                        .get(default_idx as usize)
+                        .ok_or_else(|| "default pool index out of bounds".to_string())?;
+                    if default_pool.targets.is_empty() {
+                        return Err("default pool is empty".to_string());
+                    }
+                    tier_pool_indices[0] = default_idx;
+                    tier_len = 1;
+                }
             }
-            tier_pool_indices[0] = idx;
-            tier_len = 1;
         }
         V3VirtualRouterPoolPath::DirectModelPool => {
             tier_len = 0;
@@ -982,5 +1017,86 @@ mod tests {
             &direct_ctx,
         )
         .is_ok());
+    }
+
+    #[test]
+    fn route_chip_compaction_uses_explicit_compact_or_falls_back_to_default() {
+        let default_row = V3ColdPoolRow {
+            pool_id: "default".to_string(),
+            is_default: true,
+            has_match_rule: false,
+            precedence: 100,
+            entry_protocol_slot: None,
+            required_capability_mask: 0,
+            signal_slot_mask: 0,
+            min_input_tokens: None,
+            max_input_tokens: None,
+            strategy: V3SelectionStrategy::Priority,
+            targets: vec![V3ColdPoolTargetRow {
+                priority: 1,
+                weight: 1,
+            }],
+        };
+        let compact_non_empty = V3ColdPoolRow {
+            pool_id: "compact".to_string(),
+            is_default: false,
+            has_match_rule: true,
+            precedence: 10,
+            entry_protocol_slot: None,
+            required_capability_mask: 0,
+            signal_slot_mask: 1,
+            min_input_tokens: None,
+            max_input_tokens: None,
+            strategy: V3SelectionStrategy::Priority,
+            targets: vec![V3ColdPoolTargetRow {
+                priority: 1,
+                weight: 1,
+            }],
+        };
+        let compact_empty = V3ColdPoolRow {
+            targets: Vec::new(),
+            ..compact_non_empty.clone()
+        };
+        let hot = V3RouteHitHotInput {
+            turn_facts: V3RouteTurnFactsHot {
+                is_compaction: true,
+                ..V3RouteTurnFactsHot::default()
+            },
+            ..V3RouteHitHotInput::default()
+        };
+        let circuit = v3_route_classify_and_hit_circuit();
+
+        let cold_explicit = V3RouteClassifyAndHitColdTable {
+            pools: Arc::from([default_row.clone(), compact_non_empty]),
+            default_pool_idx: Some(0),
+            compact_pool_idx: Some(1),
+            ..V3RouteClassifyAndHitColdTable::default()
+        };
+        assert_eq!(
+            circuit.run(&cold_explicit, hot).unwrap().primary_pool_idx,
+            Some(1)
+        );
+
+        let cold_empty = V3RouteClassifyAndHitColdTable {
+            pools: Arc::from([default_row.clone(), compact_empty]),
+            default_pool_idx: Some(0),
+            compact_pool_idx: Some(1),
+            ..V3RouteClassifyAndHitColdTable::default()
+        };
+        assert_eq!(
+            circuit.run(&cold_empty, hot).unwrap().primary_pool_idx,
+            Some(0)
+        );
+
+        let cold_absent = V3RouteClassifyAndHitColdTable {
+            pools: Arc::from([default_row]),
+            default_pool_idx: Some(0),
+            compact_pool_idx: None,
+            ..V3RouteClassifyAndHitColdTable::default()
+        };
+        assert_eq!(
+            circuit.run(&cold_absent, hot).unwrap().primary_pool_idx,
+            Some(0)
+        );
     }
 }
