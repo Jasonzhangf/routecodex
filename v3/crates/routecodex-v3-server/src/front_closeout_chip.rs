@@ -77,9 +77,10 @@ const DEFAULT_FRONT_CLOSEOUT_INGRESS_PLA_ROWS: &[V3L0FlagPlaRow<FrontCloseoutIng
     (&[Some(false), Some(false), Some(false)], FrontCloseoutIngressGuardAction::Proceed),
 ];
 
-// @table:decisions object=FrontCloseoutIngressProjection module=server
 type FrontCloseoutIngressProjector =
     fn(V3FrontCloseoutCyclePhase) -> Option<V3FrontCloseoutTransition>;
+
+// @table:decisions object=FrontCloseoutIngressProjection module=server
 const FRONT_CLOSEOUT_INGRESS_ACTION_TABLE: &[(
     FrontCloseoutIngressGuardAction,
     FrontCloseoutIngressProjector,

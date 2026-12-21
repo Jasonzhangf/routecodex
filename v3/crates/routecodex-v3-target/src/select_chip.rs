@@ -958,8 +958,9 @@ pub const DEFAULT_REVIVAL_DECISION_RULES: &[V3RevivalDecisionRuleRow] = &[
     (false, Some(false), None,        None,        V3RevivalOutcomeKind::Reject),
 ];
 
-// @table:decisions object=CooldownRevivalProjection module=virtual-router-target
 type RevivalOutcomeProjector = fn(V3CandidateEligibilityVerdict, u64) -> V3CooldownRevivalDecision;
+
+// @table:decisions object=CooldownRevivalProjection module=virtual-router-target
 const REVIVAL_OUTCOME_PROJECTION_TABLE: &[(V3RevivalOutcomeKind, RevivalOutcomeProjector)] = &[
     (V3RevivalOutcomeKind::AdmitNormal, |_, _| {
         V3CooldownRevivalDecision::AdmittedNormal
