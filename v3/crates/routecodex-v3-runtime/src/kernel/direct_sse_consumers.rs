@@ -59,7 +59,14 @@ pub(crate) struct V3DirectSseContentConsumer {
     pub(crate) request_id: Option<String>,
     pub(crate) namespace_tool_identities:
         provider_compat_core::namespace_identity::NamespaceToolAliases,
-    pub(crate) responses_item_ids_by_call_id: std::collections::HashMap<String, String>,
+    /// First-seen Responses `item.id` per `(item type, call_id)`.
+    ///
+    /// One `call_id` may carry items of different types (for example a
+    /// `function_call` and a `custom_tool_call` produced by the same logical
+    /// call), so the type participates in the identity. Keying on `call_id`
+    /// alone would overwrite one item's id with the other's.
+    pub(crate) responses_item_ids_by_call_id:
+        std::collections::HashMap<(Option<String>, String), String>,
     pub(crate) responses_item_ids_by_output_index: std::collections::HashMap<u64, String>,
 }
 
@@ -195,7 +202,8 @@ impl V3DirectSseContentConsumer {
     /// Reconcile streaming Responses `item.id` / `item_id` values so terminal
     /// `response.completed` / `response.incomplete` / `response.done` outputs
     /// (and mid-stream argument deltas) keep the first-seen `item.id` for each
-    /// `call_id` when upstream providers regenerate random `item_*` IDs.
+    /// `(item type, call_id)` when upstream providers regenerate random
+    /// `item_*` IDs.
     fn reconcile_responses_sse_item_ids(&mut self, event: &mut serde_json::Value) {
         let Some(event_type) = event
             .get("type")
@@ -266,7 +274,17 @@ impl V3DirectSseContentConsumer {
         else {
             return;
         };
-        if let Some(prior_id) = self.responses_item_ids_by_call_id.get(&call_id) {
+        // The item kind is part of the identity: two items may legitimately
+        // share one `call_id` while being different kinds of tool call, and
+        // each must keep its own `id`. Keying on `call_id` alone lets the
+        // first-seen id overwrite the other kind's id.
+        let item_type = item
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
+        let identity_key = (item_type, call_id);
+        if let Some(prior_id) = self.responses_item_ids_by_call_id.get(&identity_key) {
             if current_id != *prior_id {
                 if let Some(id_slot) = item.get_mut("id") {
                     *id_slot = serde_json::Value::String(prior_id.clone());
@@ -279,7 +297,7 @@ impl V3DirectSseContentConsumer {
             }
         } else {
             self.responses_item_ids_by_call_id
-                .insert(call_id, current_id.clone());
+                .insert(identity_key, current_id.clone());
             if let Some(idx) = output_index {
                 self.responses_item_ids_by_output_index
                     .entry(idx)
