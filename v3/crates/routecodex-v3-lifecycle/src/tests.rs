@@ -3510,3 +3510,143 @@ fn interrupted_cross_declaration_restart_plan_is_discovered_and_reaped_cleanly()
     assert!(!prev_dir.join("pid.cache").exists());
     assert!(!prev_dir.join("control.json").exists());
 }
+
+#[test]
+fn terminal_cleanup_and_reap_accept_cross_digest_restart_plan_and_reject_unrelated_target() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config.toml");
+    let other_config = root.path().join("other.toml");
+    let old_owner = managed_test_declaration("v3-old-owner", &config, "d-old", "/tmp/rccv3", 45561);
+    let new_target =
+        managed_test_declaration("v3-new-target", &config, "d-new", "/tmp/rccv3", 45561);
+    let unrelated = managed_test_declaration(
+        "v3-unrelated",
+        &other_config,
+        "d-unrelated",
+        "/tmp/rccv3",
+        45562,
+    );
+
+    let owner_dir = root.path().join("instances").join(&old_owner.instance_id);
+    ensure_private_dir(&owner_dir).unwrap();
+    write_json_atomic(&owner_dir.join("instance.json"), &old_owner).unwrap();
+    write_status(
+        &owner_dir,
+        &old_owner.instance_id,
+        V3ManagedRunState::Stopped,
+        None,
+    )
+    .unwrap();
+    let cache = exited_test_cache(&old_owner, "nonce-cross");
+    write_json_atomic(&owner_dir.join("pid.cache"), &cache).unwrap();
+    write_json_atomic(
+        &owner_dir.join("control.json"),
+        &V3ManagedControlRecord {
+            schema_version: SCHEMA_VERSION,
+            instance_id: old_owner.instance_id.clone(),
+            start_nonce: cache.start_nonce.clone(),
+            socket_path: managed_control_socket_path(&old_owner.instance_id)
+                .display()
+                .to_string(),
+        },
+    )
+    .unwrap();
+
+    // Unrelated target declaration must still be rejected.
+    write_json_atomic(
+        &owner_dir.join(RESTART_PLAN_FILE),
+        &V3ManagedRestartPlanRecord {
+            schema_version: SCHEMA_VERSION,
+            instance_id: old_owner.instance_id.clone(),
+            start_nonce: cache.start_nonce.clone(),
+            executable_path: unrelated.executable_path.clone(),
+            target_declaration: Some(unrelated),
+            snapshots: false,
+            snapshot_direct: false,
+            snapshot_stages: None,
+            sse_dump: false,
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        verify_generation_restart_plan_for_owner(&owner_dir, &cache, &old_owner),
+        Err(V3LifecycleError::IdentityMismatch(_))
+    ));
+
+    // Valid cross-digest target declaration must be accepted and reaped.
+    write_json_atomic(
+        &owner_dir.join(RESTART_PLAN_FILE),
+        &V3ManagedRestartPlanRecord {
+            schema_version: SCHEMA_VERSION,
+            instance_id: old_owner.instance_id.clone(),
+            start_nonce: cache.start_nonce.clone(),
+            executable_path: new_target.executable_path.clone(),
+            target_declaration: Some(new_target),
+            snapshots: false,
+            snapshot_direct: false,
+            snapshot_stages: None,
+            sse_dump: false,
+        },
+    )
+    .unwrap();
+    assert!(verify_generation_restart_plan_for_owner(&owner_dir, &cache, &old_owner).unwrap());
+    reap_inactive_runtime_files(&owner_dir, &old_owner)
+        .expect("reaping cross-digest restart plan for exited owner must succeed");
+    assert!(!owner_dir.join(RESTART_PLAN_FILE).exists());
+    assert!(!owner_dir.join("pid.cache").exists());
+    assert!(!owner_dir.join("control.json").exists());
+}
+
+#[test]
+fn rejected_previous_release_transfer_cleans_target_dir_before_reap() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config.toml");
+    let prev = managed_test_declaration("v3-prev-live", &config, "d-old", "/tmp/rccv3", 45563);
+    let target = managed_test_declaration("v3-next-live", &config, "d-new", "/tmp/rccv3", 45563);
+
+    let prev_dir = root.path().join("instances").join(&prev.instance_id);
+    let target_dir = root.path().join("instances").join(&target.instance_id);
+    ensure_private_dir(&prev_dir).unwrap();
+    ensure_private_dir(&target_dir).unwrap();
+    write_json_atomic(&prev_dir.join("instance.json"), &prev).unwrap();
+
+    let sock_path = root
+        .path()
+        .join(format!("routecodex-{}.sock", prev.instance_id));
+    fs::write(&sock_path, b"").unwrap();
+    let my_pid = std::process::id();
+    let cache = V3ManagedPidCache {
+        schema_version: SCHEMA_VERSION,
+        instance_id: prev.instance_id.clone(),
+        pid: my_pid,
+        start_nonce: "nonce-live".into(),
+        process_start_token: process_start_token(my_pid).unwrap(),
+        started_at_epoch_ms: epoch_ms(),
+        retained_control: None,
+    };
+    write_json_atomic(&prev_dir.join("pid.cache"), &cache).unwrap();
+    write_json_atomic(
+        &prev_dir.join("control.json"),
+        &V3ManagedControlRecord {
+            schema_version: SCHEMA_VERSION,
+            instance_id: prev.instance_id.clone(),
+            start_nonce: cache.start_nonce.clone(),
+            socket_path: sock_path.display().to_string(),
+        },
+    )
+    .unwrap();
+
+    let guard = prepare_previous_release_restart_transfer(&prev_dir, &prev, &target_dir, &target)
+        .unwrap()
+        .expect("cross-instance transfer must create guard");
+    let transfer_path = target_dir.join(exec_restart::PREVIOUS_RELEASE_RESTART_FILE);
+    assert!(transfer_path.exists());
+
+    guard.reject();
+    assert!(
+        !transfer_path.exists(),
+        "reject() must remove transfer file immediately before relaunch/reap"
+    );
+    reap_inactive_runtime_files(&target_dir, &target)
+        .expect("reaping target dir immediately after reject() must succeed");
+}
