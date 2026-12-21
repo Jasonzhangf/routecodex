@@ -1669,6 +1669,10 @@ fn http_get_json(port: u16, path: &str) -> Value {
     })
 }
 
+fn pid_live(pid: u32) -> bool {
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+}
+
 fn wait_port(port: u16, open: bool) {
     let deadline = Instant::now() + PORT_STATE_TIMEOUT;
     loop {
@@ -4207,31 +4211,43 @@ fn issue36df127_start_replaces_unresponsive_aggregate_with_attached_admin() {
             0
         );
         replacement = Some(command().spawn().unwrap());
+        let parent_pid = u64::from(replacement.as_ref().unwrap().id());
+        let original_pid = u64::from(original.id());
         assert!(wait_for_child_exit(&mut original, Duration::from_secs(15)));
-        let replacement = replacement.as_mut().unwrap();
+        let mut ready_pid = None;
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
-            assert!(
-                replacement.try_wait().unwrap().is_none(),
-                "replacement exited before ready"
-            );
+            // `start` publishes the managed child from a short-lived CLI parent,
+            // so the parent's own exit says nothing about readiness. The cache
+            // must name a live process that is neither the CLI parent nor the
+            // stopped owner, and that process must own the listeners.
             let current = fs::read(instance_dir.join("pid.cache"))
                 .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-            if current.as_ref().and_then(|value| value["pid"].as_u64())
-                == Some(u64::from(replacement.id()))
-                && ports
-                    .iter()
-                    .all(|port| TcpStream::connect(("127.0.0.1", *port)).is_ok())
-            {
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .and_then(|value| value["pid"].as_u64());
+            if let Some(pid) = current.filter(|pid| {
+                *pid != parent_pid
+                    && *pid != original_pid
+                    && pid_live(u32::try_from(*pid).unwrap())
+                    && ports
+                        .iter()
+                        .all(|port| TcpStream::connect(("127.0.0.1", *port)).is_ok())
+            }) {
+                ready_pid = Some(pid);
                 break;
             }
             assert!(Instant::now() < deadline, "replacement never became ready");
             sleep(Duration::from_millis(50));
         }
+        let managed_pid = ready_pid.expect("published managed pid");
+        assert!(
+            !pid_live(u32::try_from(original_pid).unwrap()),
+            "replaced owner {original_pid} must be gone"
+        );
         for port in ports {
             assert_eq!(http_get_json(port, "/health")["status"], "ok");
         }
+        managed_pid
     }));
     let _ = original.kill();
     let _ = original.wait();

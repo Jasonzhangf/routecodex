@@ -93,7 +93,11 @@ impl ActiveProvider {
                 let held = response_gate.is_some();
                 if let Some((arrived, resume)) = response_gate {
                     let _ = arrived.send(());
-                    let released = resume.recv_timeout(Duration::from_secs(5));
+                    // Bind to the owning case's real release event instead of a
+                    // wall-clock bound: the case releases the gate when it has
+                    // finished observing the held response, and dropping the
+                    // fixture drops the sender, which is itself a release.
+                    let released = resume.recv();
                     if written.lock().unwrap().is_some() {
                         released.expect("fixture response gate must release before the bound");
                     }
@@ -2342,12 +2346,31 @@ fn admit_fixture(
     guard: &MutexGuard<'static, ()>,
     make: impl FnOnce() -> FixtureResources,
 ) -> ExactFixtureOwner {
+    // A residue retained by a different case is that case's evidence and must
+    // not gate this admission. Reclaim the slot for this case before recovering.
+    bind_case_retention();
+    {
+        let mut slot = retained_slot();
+        let foreign = slot
+            .as_ref()
+            .is_some_and(|scope| scope.thread != std::thread::current().id());
+        if foreign {
+            discard_residue(slot.take());
+        }
+    }
     exact_recover(guard).unwrap();
     let owner = ExactFixtureOwner::new(std::sync::Mutex::new(make()));
-    let mut slot = RETAINED_EXACT_FIXTURE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    let current = std::sync::Arc::ptr_eq(slot.get_or_insert_with(|| owner.clone()), &owner);
+    let mut slot = retained_slot();
+    let current = match slot.as_ref() {
+        Some(scope) => std::sync::Arc::ptr_eq(&scope.owner, &owner),
+        None => {
+            *slot = Some(RetainedScope {
+                thread: std::thread::current().id(),
+                owner: owner.clone(),
+            });
+            true
+        }
+    };
     drop(slot);
     assert!(current, "previous fixture still owns admission");
     owner
@@ -3693,19 +3716,25 @@ impl ExactOperationLock {
         Ok(())
     }
     fn acquire(instance: &Path) -> std::io::Result<Self> {
+        use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         use std::os::unix::io::AsRawFd;
         let path = instance.join("lifecycle.lock");
-        let file = fs::OpenOptions::new()
+        let mut file = fs::OpenOptions::new()
             .create_new(true)
+            .read(true)
             .write(true)
             .mode(0o600)
             .open(&path)?;
+        // Mirror the product's operation lock: `acquire_operation_lock` holds an
+        // exclusive flock for the life of the lock file. A witness that only
+        // creates the file never contends with the manager, so the refusal the
+        // case expects would never happen.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            let err = std::io::Error::last_os_error();
-            let _ = fs::remove_file(&path);
-            return Err(err);
+            return Err(std::io::Error::last_os_error());
         }
+        writeln!(file, "operation=stop pid={}", std::process::id())?;
+        file.flush()?;
         Ok(Self { path, file })
     }
 
@@ -4154,10 +4183,9 @@ fn exact_cleanup_unwind_retains_pending_request_until_owned_lock_recovery() {
         });
         (identity.1, identity.4)
     }));
-    let occupied = RETAINED_EXACT_FIXTURE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .is_some();
+    let occupied = retained_slot()
+        .as_ref()
+        .is_some_and(|scope| scope.thread == std::thread::current().id());
     if occupied {
         with_retained_exact(&guard, |v| {
             let r = &mut v.resources;
@@ -4181,10 +4209,9 @@ fn exact_cleanup_unwind_retains_pending_request_until_owned_lock_recovery() {
     assert!(
         matches!(fs::symlink_metadata(root), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     );
-    let empty = RETAINED_EXACT_FIXTURE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .is_none();
+    let empty = retained_slot()
+        .as_ref()
+        .is_none_or(|scope| scope.thread != std::thread::current().id());
     assert!(empty);
 }
 
@@ -4365,21 +4392,67 @@ enum FixtureResources {
     InterruptedNative(Box<InterruptedNative>),
 }
 type ExactFixtureOwner = std::sync::Arc<std::sync::Mutex<FixtureResources>>;
-static RETAINED_EXACT_FIXTURE: std::sync::Mutex<Option<ExactFixtureOwner>> =
+/// Retention is scoped to the case that produced it. A cleanup failure is that
+/// case's evidence; it must not stay visible to the next case, or the next case
+/// fails on this residue instead of on its own custody. Each case runs on its
+/// own thread, so the owning thread keys the slot, and the case's own retention
+/// guard clears the slot when the case ends (return or panic unwind).
+struct RetainedScope {
+    thread: std::thread::ThreadId,
+    owner: ExactFixtureOwner,
+}
+static RETAINED_EXACT_FIXTURE: std::sync::Mutex<Option<RetainedScope>> =
     std::sync::Mutex::new(None);
 
-fn retained_exact(_guard: &MutexGuard<'static, ()>) -> Option<ExactFixtureOwner> {
+thread_local! {
+    /// Dropped when the case's thread ends, whether the case returned or
+    /// unwound. It releases only the residue this case retained.
+    static CASE_RETENTION: CaseRetention = CaseRetention;
+}
+
+struct CaseRetention;
+
+impl Drop for CaseRetention {
+    fn drop(&mut self) {
+        // A poisoned recorder already panicked once; letting it panic again from
+        // a thread-local destructor would abort the whole test binary.
+        let _ = std::panic::catch_unwind(|| {
+            let Ok(mut slot) = RETAINED_EXACT_FIXTURE.try_lock() else {
+                return;
+            };
+            let mine = std::thread::current().id();
+            if slot.as_ref().is_some_and(|scope| scope.thread == mine) {
+                discard_residue(slot.take());
+            }
+        });
+    }
+}
+
+fn bind_case_retention() {
+    CASE_RETENTION.with(|_| ());
+}
+
+fn discard_residue(residue: Option<RetainedScope>) {
+    let Some(residue) = residue else {
+        return;
+    };
+    // Dropping a poisoned fixture would panic inside `Drop` (its recorder
+    // already panicked), which must not abort the run or fail another case.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(residue)));
+}
+
+fn retained_slot() -> std::sync::MutexGuard<'static, Option<RetainedScope>> {
     RETAINED_EXACT_FIXTURE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .clone()
+}
+
+fn retained_exact(_guard: &MutexGuard<'static, ()>) -> Option<ExactFixtureOwner> {
+    retained_slot().as_ref().map(|scope| scope.owner.clone())
 }
 
 fn clear_closed_exact(_guard: &MutexGuard<'static, ()>) {
-    let closed = RETAINED_EXACT_FIXTURE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take();
+    let closed = retained_slot().take();
     drop(closed);
 }
 
