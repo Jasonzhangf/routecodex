@@ -4,7 +4,7 @@
 //
 // Self-contained Node implementation mirroring AppSDK `chip-netlist.py build
 // --strict --require-registry --enforce-reuse --enforce-zero-branch`, plus
-// RouteCodex V3 monotonic governance floors (`circuit_pure_files >= 11`,
+// RouteCodex V3 monotonic governance floors (`circuit_pure_files >= 12`,
 // `reused_step_fns >= 4`, `L0 chips >= 4`, `single_chip_circuits == 0`).
 
 import fs from 'node:fs';
@@ -888,7 +888,7 @@ export function buildChipNetlist(root, options = {}) {
     files,
   );
 
-  const minPureFiles = options.minPureFiles ?? 11;
+  const minPureFiles = options.minPureFiles ?? 12;
   const minReusedSteps = options.minReusedSteps ?? 4;
   const minL0Chips = options.minL0Chips ?? 4;
   const ratchetErrors = [];
@@ -944,7 +944,7 @@ export function buildChipNetlist(root, options = {}) {
 
 function parseCliArgs(argv) {
   let root = null;
-  let minPureFiles = 11;
+  let minPureFiles = 12;
   let minReusedSteps = 4;
   let minL0Chips = 4;
   for (let i = 0; i < argv.length; i += 1) {

@@ -90,7 +90,7 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
     ChipRegistryRow {
         chip_id: "routecodex.v3.config.user_project",
         tier: "L1",
-        cold_policy: "",
+        cold_policy: "V3UserConfigProjectColdContext",
         in_port: "user-config-01-file-source",
         out_port: "config-02-authoring-projected",
         effect: "Pure",
@@ -150,7 +150,7 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
     ChipRegistryRow {
         chip_id: "routecodex.v3.protocol.harvest_and_seal",
         tier: "L1",
-        cold_policy: "",
+        cold_policy: "V3SealedSseDecodePolicyTable",
         in_port: "protocol-harvest-input",
         out_port: "sealed-step-envelope",
         effect: "Read",
@@ -160,7 +160,7 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
     ChipRegistryRow {
         chip_id: "routecodex.v3.protocol.wire_encode_sealed",
         tier: "L1",
-        cold_policy: "",
+        cold_policy: "V3SealedWireEncodePolicyTable",
         in_port: "wire-encode-request",
         out_port: "encoded-wire-envelope",
         effect: "Read",
@@ -200,7 +200,7 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
     ChipRegistryRow {
         chip_id: "v3.error.map_provider_failure",
         tier: "L1",
-        cold_policy: "ProviderFailureMappingColdTable",
+        cold_policy: "ProviderFailureMappingPolicy",
         in_port: "provider-failure-facts",
         out_port: "provider-failure-source-plan",
         effect: "Pure",
@@ -261,7 +261,7 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
     ChipRegistryRow {
         chip_id: "inference-sse-decode-chip",
         tier: "L1",
-        cold_policy: "",
+        cold_policy: "V3SealedSseDecodePolicyTable",
         in_port: "sse-data-lines",
         out_port: "decoded-message",
         effect: "Pure",
@@ -271,7 +271,7 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
     ChipRegistryRow {
         chip_id: "inference-wire-encode-chip",
         tier: "L1",
-        cold_policy: "",
+        cold_policy: "V3SealedWireEncodePolicyTable",
         in_port: "wire-encode-request",
         out_port: "encoded-wire-envelope",
         effect: "Read",

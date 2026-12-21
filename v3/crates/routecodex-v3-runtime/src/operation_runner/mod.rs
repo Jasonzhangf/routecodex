@@ -7,6 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::OnceLock;
 
+mod error_chain_chip;
 mod error_decision;
 pub use routecodex_v3_config::table_fsm;
 pub use table_fsm::{TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
