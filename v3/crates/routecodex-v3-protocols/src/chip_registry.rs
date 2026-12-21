@@ -120,7 +120,7 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
     ChipRegistryRow {
         chip_id: "routecodex.v3.lifecycle.exec_handoff",
         tier: "L1",
-        cold_policy: "",
+        cold_policy: "V3ExecHandoffColdPolicy",
         in_port: "exec-handoff-facts",
         out_port: "exec-handoff-decision",
         effect: "Pure",

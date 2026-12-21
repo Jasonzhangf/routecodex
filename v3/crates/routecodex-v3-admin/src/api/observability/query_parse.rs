@@ -173,7 +173,7 @@ impl RecordQuery {
 
     pub(crate) fn matches_dimensions(&self, row: &QueryRow) -> bool {
         if (self.port.is_some() || !self.ports.is_empty())
-            && !self.port.is_some_and(|port| row.scope.port == port)
+            && self.port.is_none_or(|port| row.scope.port != port)
             && !self.ports.contains(&row.scope.port)
         {
             return false;
@@ -187,10 +187,10 @@ impl RecordQuery {
             return false;
         }
         if (self.provider_id.is_some() || !self.provider_ids.is_empty())
-            && !self
+            && self
                 .provider_id
                 .as_deref()
-                .is_some_and(|value| meta_value("provider_id") == Some(value))
+                .is_none_or(|value| meta_value("provider_id") != Some(value))
             && !self
                 .provider_ids
                 .iter()

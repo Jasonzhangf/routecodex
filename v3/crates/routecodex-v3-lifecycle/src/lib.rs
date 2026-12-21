@@ -25,6 +25,7 @@ mod active_key_startup;
 use active_key_startup::*;
 mod control_plane;
 use control_plane::*;
+mod exec_handoff_chip;
 mod exec_restart;
 use exec_restart::*;
 mod foreground;

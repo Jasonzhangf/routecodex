@@ -1,4 +1,8 @@
 use super::*;
+use crate::exec_handoff_chip::{
+    v3_lifecycle_exec_handoff_chain, V3ExecHandoffChainState, V3ExecHandoffColdPolicy,
+    V3ExecHandoffDecision, V3ExecHandoffPlacementFacts, V3ExecHandoffProcessFacts,
+};
 
 pub(crate) const PREVIOUS_RELEASE_RESTART_FILE: &str = "previous-release-restart.json";
 
@@ -232,197 +236,6 @@ pub(crate) fn bind_previous_release_restart_transfer(
     }))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct V3ExecHandoffColdPolicy {
-    pub expected_schema_version: u16,
-    pub live_exec: bool,
-}
-
-#[allow(clippy::enum_variant_names)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum V3ExecHandoffChainState {
-    EnvelopeCheck {
-        transfer_schema: u16,
-        previous_schema: u16,
-        pid_schema: u16,
-        target_matches: bool,
-        distinct_valid_id: bool,
-        pid_identity_valid: bool,
-        listeners_exact_match: bool,
-        process_facts: Option<V3ExecHandoffProcessFacts>,
-    },
-    ProcessOwnershipCheck(V3ExecHandoffProcessFacts),
-    CheckpointPlacementCheck(V3ExecHandoffPlacementFacts),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct V3ExecHandoffProcessFacts {
-    pub right_process: bool,
-    pub previous_records_match: bool,
-    pub status_is_starting: bool,
-    pub stale_control_absent: bool,
-    pub target_records_consistent: bool,
-    pub placement: Option<V3ExecHandoffPlacementFacts>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct V3ExecHandoffPlacementFacts {
-    pub front_in_previous: bool,
-    pub provider_in_previous: bool,
-    pub front_already_at_target: bool,
-    pub existing_front_valid: bool,
-    pub pid_cache_exists: bool,
-    pub pid_cache_authorized: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum V3ExecHandoffDecision {
-    EnvelopeAccepted,
-    ProcessOwnershipAccepted,
-    RejectIdentity(&'static str),
-    CommitNormalization {
-        rename_front_to_target: bool,
-        write_target_instance: bool,
-        write_successor_pid_cache: bool,
-    },
-}
-
-type V3LifecycleExecHandoffChain = pipeline_runtime::ontology::StaticChain<
-    V3ExecHandoffColdPolicy,
-    V3ExecHandoffChainState,
-    V3ExecHandoffDecision,
-    3,
->;
-
-fn chip_exec_handoff_verify_envelope(
-    policy: &V3ExecHandoffColdPolicy,
-    state: V3ExecHandoffChainState,
-) -> Result<std::ops::ControlFlow<V3ExecHandoffDecision, V3ExecHandoffChainState>, String> {
-    use std::ops::ControlFlow::{Break, Continue};
-    let V3ExecHandoffChainState::EnvelopeCheck {
-        transfer_schema,
-        previous_schema,
-        pid_schema,
-        target_matches,
-        distinct_valid_id,
-        pid_identity_valid,
-        listeners_exact_match,
-        process_facts,
-    } = state
-    else {
-        return Ok(Continue(state));
-    };
-    let envelope_ok = transfer_schema == policy.expected_schema_version
-        && previous_schema == policy.expected_schema_version
-        && pid_schema == policy.expected_schema_version
-        && target_matches
-        && distinct_valid_id
-        && pid_identity_valid
-        && listeners_exact_match;
-    if !envelope_ok {
-        return Ok(Break(V3ExecHandoffDecision::RejectIdentity(
-            "invalid previous-release transfer",
-        )));
-    }
-    match process_facts {
-        Some(next) => Ok(Continue(V3ExecHandoffChainState::ProcessOwnershipCheck(
-            next,
-        ))),
-        None => Ok(Break(V3ExecHandoffDecision::EnvelopeAccepted)),
-    }
-}
-
-fn chip_exec_handoff_verify_process_ownership(
-    _policy: &V3ExecHandoffColdPolicy,
-    state: V3ExecHandoffChainState,
-) -> Result<std::ops::ControlFlow<V3ExecHandoffDecision, V3ExecHandoffChainState>, String> {
-    use std::ops::ControlFlow::{Break, Continue};
-    let V3ExecHandoffChainState::ProcessOwnershipCheck(facts) = state else {
-        return Ok(Continue(state));
-    };
-    if !facts.right_process
-        || !facts.previous_records_match
-        || !facts.status_is_starting
-        || !facts.stale_control_absent
-        || !facts.target_records_consistent
-    {
-        return Ok(Break(V3ExecHandoffDecision::RejectIdentity(
-            "previous-release exec transfer does not match the exact replacement process",
-        )));
-    }
-    match facts.placement {
-        Some(placement) => Ok(Continue(V3ExecHandoffChainState::CheckpointPlacementCheck(
-            placement,
-        ))),
-        None => Ok(Break(V3ExecHandoffDecision::ProcessOwnershipAccepted)),
-    }
-}
-
-fn chip_exec_handoff_plan_normalization(
-    policy: &V3ExecHandoffColdPolicy,
-    state: V3ExecHandoffChainState,
-) -> Result<std::ops::ControlFlow<V3ExecHandoffDecision, V3ExecHandoffChainState>, String> {
-    use std::ops::ControlFlow::Break;
-    let V3ExecHandoffChainState::CheckpointPlacementCheck(placement) = state else {
-        return Err("V3_EXEC_HANDOFF_INVALID_STEP_ORDER".into());
-    };
-    if (policy.live_exec && (!placement.front_in_previous || !placement.provider_in_previous))
-        || (placement.front_in_previous && !placement.provider_in_previous)
-    {
-        return Ok(Break(V3ExecHandoffDecision::RejectIdentity(
-            "previous-release target handoff already exists",
-        )));
-    }
-    if !placement.existing_front_valid {
-        return Ok(Break(V3ExecHandoffDecision::RejectIdentity(
-            "previous-release front identity differs",
-        )));
-    }
-    if placement.pid_cache_exists && (policy.live_exec || !placement.pid_cache_authorized) {
-        return Ok(Break(V3ExecHandoffDecision::RejectIdentity(
-            "previous-release target PID cache differs",
-        )));
-    }
-    Ok(Break(V3ExecHandoffDecision::CommitNormalization {
-        rename_front_to_target: !placement.front_already_at_target,
-        write_target_instance: !policy.live_exec,
-        write_successor_pid_cache: !policy.live_exec && !placement.pid_cache_exists,
-    }))
-}
-
-#[appsdk_chip_compiler::compile_chips]
-pub(crate) fn v3_lifecycle_exec_handoff_chain() -> V3LifecycleExecHandoffChain {
-    use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
-    StaticChain::bind_chips(
-        "routecodex.v3.lifecycle.exec_handoff",
-        "exec-handoff-facts",
-        "exec-handoff-decision",
-        [
-            Chip::new(
-                "verify_transfer_envelope",
-                "exec-handoff-facts",
-                "verified-transfer-envelope",
-                Effect::Pure,
-                chip_exec_handoff_verify_envelope,
-            ),
-            Chip::new(
-                "verify_process_ownership",
-                "verified-transfer-envelope",
-                "verified-process-ownership",
-                Effect::Pure,
-                chip_exec_handoff_verify_process_ownership,
-            ),
-            Chip::new(
-                "plan_handoff_normalization",
-                "verified-process-ownership",
-                "exec-handoff-decision",
-                Effect::Pure,
-                chip_exec_handoff_plan_normalization,
-            ),
-        ],
-    )
-}
-
 fn previous_transfer(
     dir: &Path,
     target: &V3ManagedInstanceDeclaration,
@@ -435,10 +248,7 @@ fn previous_transfer(
     let id = &transfer.previous.instance_id;
     let decision = v3_lifecycle_exec_handoff_chain()
         .run(
-            &V3ExecHandoffColdPolicy {
-                expected_schema_version: SCHEMA_VERSION,
-                live_exec: false,
-            },
+            &V3ExecHandoffColdPolicy::new(SCHEMA_VERSION, false),
             V3ExecHandoffChainState::EnvelopeCheck {
                 transfer_schema: transfer.schema_version,
                 previous_schema: transfer.previous.schema_version,
@@ -533,10 +343,7 @@ pub(crate) fn normalize_previous_release_handoff(
                 == target.instance_id);
     let ownership_decision = v3_lifecycle_exec_handoff_chain()
         .run(
-            &V3ExecHandoffColdPolicy {
-                expected_schema_version: SCHEMA_VERSION,
-                live_exec,
-            },
+            &V3ExecHandoffColdPolicy::new(SCHEMA_VERSION, live_exec),
             V3ExecHandoffChainState::ProcessOwnershipCheck(V3ExecHandoffProcessFacts {
                 right_process,
                 previous_records_match,
@@ -603,10 +410,7 @@ pub(crate) fn normalize_previous_release_handoff(
     };
     let placement_decision = v3_lifecycle_exec_handoff_chain()
         .run(
-            &V3ExecHandoffColdPolicy {
-                expected_schema_version: SCHEMA_VERSION,
-                live_exec,
-            },
+            &V3ExecHandoffColdPolicy::new(SCHEMA_VERSION, live_exec),
             V3ExecHandoffChainState::CheckpointPlacementCheck(V3ExecHandoffPlacementFacts {
                 front_in_previous: front.parent() == Some(&previous),
                 provider_in_previous: provider.parent() == Some(&previous),

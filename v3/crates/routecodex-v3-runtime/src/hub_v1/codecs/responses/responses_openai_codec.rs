@@ -447,7 +447,7 @@ fn project_responses_reasoning_to_chat_fields(
         request.insert("reasoning_context_policy".to_string(), context.clone());
     }
     if let Some(mode) = reasoning.get("mode").filter(|value| !value.is_null()) {
-        if !mode.as_str().is_some_and(|value| !value.trim().is_empty()) {
+        if mode.as_str().is_none_or(|value| value.trim().is_empty()) {
             return Err("Responses reasoning.mode must be a non-empty string".to_string());
         }
         request.insert("reasoning_mode".to_string(), mode.clone());
@@ -1160,7 +1160,7 @@ fn build_v3_openai_chat_tool_result_message(
     let extra_fields: Map<String, Value> = item
         .iter()
         .filter(|(key, _)| {
-            !matches!(
+            !(matches!(
                 key.as_str(),
                 "type"
                     | "id"
@@ -1171,7 +1171,7 @@ fn build_v3_openai_chat_tool_result_message(
                     | "output"
                     | "content"
                     | "routecodex_chat_extension"
-            ) && !(call_id.is_none() && matches!(key.as_str(), "name" | "namespace"))
+            ) || (call_id.is_none() && matches!(key.as_str(), "name" | "namespace")))
         })
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
