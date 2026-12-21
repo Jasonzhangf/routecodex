@@ -336,3 +336,53 @@ fn classified_pool_plan_respects_current_and_unprojected_history_images() {
         );
     }
 }
+
+#[test]
+fn compaction_uses_explicit_compact_pool_and_falls_back_to_default_when_empty() {
+    let router = V3VirtualRouter::default();
+
+    let explicit = manifest();
+    let classified = router
+        .classify_request(&explicit, "s", "/v1/responses/compact")
+        .unwrap();
+    let plan = router
+        .resolve_route_pool_plan(&explicit, classified)
+        .unwrap();
+    let hit = router.hit_opaque_target_plan_once(plan, 0).unwrap();
+    assert_eq!(hit.pool_id, "compact");
+    assert_eq!(hit.target_id.as_deref(), Some("compact-target"));
+
+    let mut empty_compact = manifest();
+    empty_compact
+        .route_groups
+        .get_mut("g")
+        .unwrap()
+        .pools
+        .get_mut("compact")
+        .unwrap()
+        .targets
+        .clear();
+    let classified = router
+        .classify_request(&empty_compact, "s", "/v1/responses/compact")
+        .unwrap();
+    let plan = router
+        .resolve_route_pool_plan(&empty_compact, classified)
+        .unwrap();
+    let hit = router.hit_opaque_target_plan_once(plan, 0).unwrap();
+    assert_eq!(hit.pool_id, "default");
+    assert_eq!(hit.target_id.as_deref(), Some("default-target"));
+
+    let mut absent_compact = manifest();
+    let group = absent_compact.route_groups.get_mut("g").unwrap();
+    group.compact_route_object = None;
+    group.pools.remove("compact");
+    let classified = router
+        .classify_request(&absent_compact, "s", "/v1/responses/compact")
+        .unwrap();
+    let plan = router
+        .resolve_route_pool_plan(&absent_compact, classified)
+        .unwrap();
+    let hit = router.hit_opaque_target_plan_once(plan, 0).unwrap();
+    assert_eq!(hit.pool_id, "default");
+    assert_eq!(hit.target_id.as_deref(), Some("default-target"));
+}

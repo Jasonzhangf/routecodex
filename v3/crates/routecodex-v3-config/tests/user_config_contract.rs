@@ -452,3 +452,261 @@ fn provider_priority_schedule_rejects_invalid_timezone_and_pool_tier() {
         })
         .is_err());
 }
+
+fn write_multi_model_config(label: &str, routes: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "routecodex-v3-user-config-{label}-{}-{}",
+        std::process::id(),
+        std::thread::current().name().unwrap_or("test")
+    ));
+    let _ = fs::remove_dir_all(&root);
+    let token_path = root.join("secrets").join("cc.token");
+    fs::create_dir_all(token_path.parent().unwrap()).unwrap();
+    fs::write(&token_path, "test-secret-not-for-projection\n").unwrap();
+    let provider_path = root.join("provider").join("cc").join("config.v2.toml");
+    fs::create_dir_all(provider_path.parent().unwrap()).unwrap();
+    fs::write(
+        provider_path,
+        format!(
+            r#"version = "2.0.0"
+providerId = "cc"
+
+[provider]
+id = "cc"
+enabled = true
+type = "responses"
+baseURL = "https://cc.invalid/v1"
+defaultModel = "m-main"
+compatibilityProfile = "chat:test"
+
+[provider.auth]
+type = "apikey"
+entries = [{{ alias = "key", tokenFile = "{}" }}]
+
+[provider.models."m-main"]
+wireName = "m-main"
+capabilities = ["text"]
+supportsStreaming = true
+
+[provider.models."m-main-2"]
+wireName = "m-main-2"
+capabilities = ["text"]
+supportsStreaming = true
+
+[provider.models."m-sub"]
+wireName = "m-sub"
+capabilities = ["text"]
+supportsStreaming = true
+
+[provider.models."m-shared"]
+wireName = "m-shared"
+capabilities = ["text"]
+supportsStreaming = true
+
+[provider.models."m-compact"]
+wireName = "m-compact"
+capabilities = ["text"]
+supportsStreaming = true
+
+[provider.models."m-think"]
+wireName = "m-think"
+capabilities = ["text"]
+supportsStreaming = true
+
+[provider.models."m-default"]
+wireName = "m-default"
+capabilities = ["text"]
+supportsStreaming = true
+"#,
+            token_path.display()
+        ),
+    )
+    .unwrap();
+    let config_path = root.join("config.toml");
+    fs::write(&config_path, user_config(routes)).unwrap();
+    config_path
+}
+
+#[test]
+fn main_and_sub_synthesize_default_with_main_precedence_and_dedup() {
+    let routes = r#"
+[servers.any-name.routes.main]
+selection = { strategy = "weighted" }
+tiers = [
+  [
+    { use = "cc/m-main", weight = 100 },
+    { use = "cc/m-shared", weight = 100 },
+  ],
+  [
+    { use = "cc/m-main-2", interface = "default", weight = 100 },
+  ],
+]
+
+[servers.any-name.routes.sub]
+tiers = [
+  [
+    { use = "cc/m-shared", weight = 50 },
+    { use = "cc/m-main-2", weight = 50 },
+  ],
+  [
+    { use = "cc/m-sub", weight = 100 },
+  ],
+]
+"#;
+    let config_path = write_multi_model_config("main-sub-dedup", routes);
+    let manifest = V3UserConfigStore::new(&config_path)
+        .load_manifest()
+        .expect("main+sub config must compile without explicit default");
+    let pools = &manifest.route_groups["any-name"].pools;
+
+    for pool_id in ["thinking", "coding"] {
+        assert_eq!(
+            pools[pool_id].selection.strategy,
+            routecodex_v3_config::V3SelectionStrategy::Weighted
+        );
+        let models: Vec<&str> = pools[pool_id]
+            .targets
+            .iter()
+            .map(|t| t.model.as_deref().unwrap())
+            .collect();
+        assert_eq!(models, vec!["m-main", "m-shared", "m-main-2"], "{pool_id}");
+    }
+    for pool_id in ["tools", "search", "web_search"] {
+        let models: Vec<&str> = pools[pool_id]
+            .targets
+            .iter()
+            .map(|t| t.model.as_deref().unwrap())
+            .collect();
+        assert_eq!(models, vec!["m-shared", "m-main-2", "m-sub"], "{pool_id}");
+    }
+    for pool_id in ["compact", "multimodal", "longcontext"] {
+        assert!(
+            pools[pool_id].targets.is_empty(),
+            "{pool_id} must stay empty when omitted"
+        );
+    }
+
+    let default_pool = &pools["default"];
+    assert_eq!(
+        default_pool.selection.strategy,
+        routecodex_v3_config::V3SelectionStrategy::Weighted
+    );
+    let default_summary: Vec<(&str, Option<&str>, i32, Option<u32>)> = default_pool
+        .targets
+        .iter()
+        .map(|t| {
+            (
+                t.model.as_deref().unwrap(),
+                t.interface.as_deref(),
+                t.priority.unwrap(),
+                t.weight,
+            )
+        })
+        .collect();
+    // Both overlapping entries in sub tier 1 (exact m-shared and wildcard m-main-2)
+    // are dropped, and the empty sub tier 1 is removed, leaving 3 tiers:
+    // main tier 1 (prio 3) -> main tier 2 (prio 2) -> sub tier 2 (prio 1).
+    assert_eq!(
+        default_summary,
+        vec![
+            ("m-main", None, 3, Some(100)),
+            ("m-shared", None, 3, Some(100)),
+            ("m-main-2", Some("default"), 2, Some(100)),
+            ("m-sub", None, 1, Some(100)),
+        ]
+    );
+    fs::remove_dir_all(config_path.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn main_only_and_sub_only_configs_synthesize_default_and_validate_boundaries() {
+    let main_only = write_multi_model_config(
+        "main-only",
+        "[servers.any-name.routes.main]\ntiers = [[{ use = \"cc/m-main\" }]]",
+    );
+    let manifest = V3UserConfigStore::new(&main_only).load_manifest().unwrap();
+    let pools = &manifest.route_groups["any-name"].pools;
+    assert_eq!(pools["default"].targets[0].model.as_deref(), Some("m-main"));
+    assert_eq!(
+        pools["thinking"].targets[0].model.as_deref(),
+        Some("m-main")
+    );
+    assert_eq!(pools["coding"].targets[0].model.as_deref(), Some("m-main"));
+    assert!(pools["tools"].targets.is_empty());
+    assert!(pools["compact"].targets.is_empty());
+    fs::remove_dir_all(main_only.parent().unwrap()).unwrap();
+
+    let sub_only = write_multi_model_config(
+        "sub-only",
+        "[servers.any-name.routes.sub]\ntiers = [[{ use = \"cc/m-sub\" }]]",
+    );
+    let manifest = V3UserConfigStore::new(&sub_only).load_manifest().unwrap();
+    let pools = &manifest.route_groups["any-name"].pools;
+    assert_eq!(pools["default"].targets[0].model.as_deref(), Some("m-sub"));
+    assert_eq!(pools["tools"].targets[0].model.as_deref(), Some("m-sub"));
+    assert_eq!(pools["search"].targets[0].model.as_deref(), Some("m-sub"));
+    assert_eq!(
+        pools["web_search"].targets[0].model.as_deref(),
+        Some("m-sub")
+    );
+    assert!(pools["thinking"].targets.is_empty());
+    fs::remove_dir_all(sub_only.parent().unwrap()).unwrap();
+
+    for invalid_routes in [
+        "",
+        "[servers.any-name.routes.main]\ntiers = []\n[servers.any-name.routes.sub]\ntiers = []",
+        "[servers.any-name.routes.main]\ntiers = []",
+        "[servers.any-name.routes.sub]\ntiers = []",
+        "[servers.any-name.routes.main]\nselection = { strategy = \"active_queue\" }\nactive_keys = { members = [{ provider = \"cc\", alias = \"key\" }] }\ntiers = [[{ use = \"cc/m-main\" }]]\n[servers.any-name.routes.sub]\ntiers = [[{ use = \"cc/m-sub\" }]]",
+    ] {
+        assert!(
+            parse_v3_user_config_02_routing(&user_config(invalid_routes)).is_err(),
+            "expected rejection for routes:\n{invalid_routes}"
+        );
+    }
+}
+
+#[test]
+fn explicit_pools_override_main_sub_projection_for_backward_compatibility() {
+    let routes = r#"
+[servers.any-name.routes.default]
+tiers = [[{ use = "cc/m-default" }]]
+
+[servers.any-name.routes.compact]
+tiers = [[{ use = "cc/m-compact" }]]
+
+[servers.any-name.routes.thinking]
+tiers = [[{ use = "cc/m-think" }]]
+
+[servers.any-name.routes.main]
+tiers = [[{ use = "cc/m-main" }]]
+
+[servers.any-name.routes.sub]
+tiers = [[{ use = "cc/m-sub" }]]
+"#;
+    let config_path = write_multi_model_config("explicit-override", routes);
+    let manifest = V3UserConfigStore::new(&config_path)
+        .load_manifest()
+        .unwrap();
+    let pools = &manifest.route_groups["any-name"].pools;
+    assert_eq!(
+        pools["default"].targets[0].model.as_deref(),
+        Some("m-default")
+    );
+    assert_eq!(
+        pools["compact"].targets[0].model.as_deref(),
+        Some("m-compact")
+    );
+    assert_eq!(
+        pools["thinking"].targets[0].model.as_deref(),
+        Some("m-think")
+    );
+    assert_eq!(pools["coding"].targets[0].model.as_deref(), Some("m-main"));
+    assert_eq!(pools["tools"].targets[0].model.as_deref(), Some("m-sub"));
+    assert_eq!(pools["search"].targets[0].model.as_deref(), Some("m-sub"));
+    assert_eq!(
+        pools["web_search"].targets[0].model.as_deref(),
+        Some("m-sub")
+    );
+    fs::remove_dir_all(config_path.parent().unwrap()).unwrap();
+}

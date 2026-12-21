@@ -392,19 +392,38 @@ fn resolve_compaction_pool_plan(
         .ok_or_else(|| {
             V3VirtualRouterError::RouteGroupMissing(classified.routing_group_id.clone())
         })?;
-    let compact_route_object = group.compact_route_object.as_deref().ok_or_else(|| {
-        V3VirtualRouterError::RouteObjectMissing {
-            group_id: classified.routing_group_id.clone(),
-            route_object: "compact".to_string(),
+    let compact_pool_id = match group.compact_route_object.as_deref() {
+        Some(compact_route_object) => Some(
+            group
+                .route_pool_for_object(compact_route_object)
+                .ok_or_else(|| V3VirtualRouterError::RouteObjectMissing {
+                    group_id: classified.routing_group_id.clone(),
+                    route_object: compact_route_object.to_string(),
+                })?,
+        ),
+        None => None,
+    };
+    let has_non_empty_compact = compact_pool_id
+        .and_then(|pool_id| group.pools.get(pool_id))
+        .is_some_and(|pool| !pool.targets.is_empty());
+    match route_chip::resolve_compaction_pool_choice(has_non_empty_compact) {
+        route_chip::V3CompactionPoolChoice::UseCompactPool => resolve_single_pool_plan(
+            manifest,
+            classified,
+            compact_pool_id.expect("non-empty compact pool selected"),
+        ),
+        route_chip::V3CompactionPoolChoice::FallbackDefaultPool => {
+            let default_pool = group.pools.get(DEFAULT_ROUTE).ok_or_else(|| {
+                V3VirtualRouterError::DefaultPoolMissing(classified.routing_group_id.clone())
+            })?;
+            if default_pool.targets.is_empty() {
+                return Err(V3VirtualRouterError::DefaultPoolEmpty(
+                    classified.routing_group_id,
+                ));
+            }
+            resolve_single_pool_plan(manifest, classified, DEFAULT_ROUTE)
         }
-    })?;
-    let compact_pool_id = group
-        .route_pool_for_object(compact_route_object)
-        .ok_or_else(|| V3VirtualRouterError::RouteObjectMissing {
-            group_id: classified.routing_group_id.clone(),
-            route_object: compact_route_object.to_string(),
-        })?;
-    resolve_single_pool_plan(manifest, classified, compact_pool_id)
+    }
 }
 
 fn resolve_classified_pool_plan(

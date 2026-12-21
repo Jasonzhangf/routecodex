@@ -19,6 +19,8 @@ use std::path::{Path, PathBuf};
 
 const STANDARD_ROUTE_POOLS: &[&str] = &[
     "default",
+    "main",
+    "sub",
     "compact",
     "thinking",
     "coding",
@@ -28,6 +30,180 @@ const STANDARD_ROUTE_POOLS: &[&str] = &[
     "search",
     "tools",
 ];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UserRouteDefaultSource {
+    ExplicitDefault,
+    SynthesizeMainThenSub,
+    SynthesizeMainOnly,
+    SynthesizeSubOnly,
+    MissingDefault,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct UserRouteDefaultSourceRule {
+    require_default: bool,
+    require_main: Option<bool>,
+    require_sub: Option<bool>,
+    source: UserRouteDefaultSource,
+}
+
+// @table:decisions object=UserRouteDefaultSource module=user-config
+const USER_ROUTE_DEFAULT_SOURCE_RULES: &[UserRouteDefaultSourceRule] = &[
+    UserRouteDefaultSourceRule {
+        require_default: true,
+        require_main: None,
+        require_sub: None,
+        source: UserRouteDefaultSource::ExplicitDefault,
+    },
+    UserRouteDefaultSourceRule {
+        require_default: false,
+        require_main: Some(true),
+        require_sub: Some(true),
+        source: UserRouteDefaultSource::SynthesizeMainThenSub,
+    },
+    UserRouteDefaultSourceRule {
+        require_default: false,
+        require_main: Some(true),
+        require_sub: Some(false),
+        source: UserRouteDefaultSource::SynthesizeMainOnly,
+    },
+    UserRouteDefaultSourceRule {
+        require_default: false,
+        require_main: Some(false),
+        require_sub: Some(true),
+        source: UserRouteDefaultSource::SynthesizeSubOnly,
+    },
+    UserRouteDefaultSourceRule {
+        require_default: false,
+        require_main: Some(false),
+        require_sub: Some(false),
+        source: UserRouteDefaultSource::MissingDefault,
+    },
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UserPoolFallbackAlias {
+    Main,
+    Sub,
+    None,
+}
+
+// @table:decisions object=UserRoutePoolProjection module=user-config
+const USER_ROUTE_POOL_PROJECTION_TABLE: &[(&str, UserPoolFallbackAlias)] = &[
+    ("thinking", UserPoolFallbackAlias::Main),
+    ("coding", UserPoolFallbackAlias::Main),
+    ("tools", UserPoolFallbackAlias::Sub),
+    ("search", UserPoolFallbackAlias::Sub),
+    ("web_search", UserPoolFallbackAlias::Sub),
+    ("compact", UserPoolFallbackAlias::None),
+    ("multimodal", UserPoolFallbackAlias::None),
+    ("longcontext", UserPoolFallbackAlias::None),
+];
+
+fn synthesize_default_user_route_pool(
+    server_id: &str,
+    routes: &BTreeMap<String, V3UserRoutePool>,
+) -> Result<V3UserRoutePool, V3ConfigError> {
+    let has_default = routes.contains_key("default");
+    let has_main = routes.contains_key("main");
+    let has_sub = routes.contains_key("sub");
+    let source = crate::table_fsm::decide_one(
+        USER_ROUTE_DEFAULT_SOURCE_RULES,
+        |row| {
+            row.require_default == has_default
+                && row.require_main.is_none_or(|flag| flag == has_main)
+                && row.require_sub.is_none_or(|flag| flag == has_sub)
+        },
+        |row| row.source,
+    )
+    .map_err(|_| validation("user route default source decision table missing or ambiguous"))?;
+
+    match source {
+        UserRouteDefaultSource::ExplicitDefault => Ok(routes["default"].clone()),
+        UserRouteDefaultSource::MissingDefault => Err(validation(format!(
+            "user config server {server_id:?} must declare default route pool or main/sub route pools"
+        ))),
+        UserRouteDefaultSource::SynthesizeMainOnly => {
+            let main = routes["main"].clone();
+            if main.tiers.is_empty() {
+                return Err(validation(format!(
+                    "user config pool {server_id}.default must contain at least one tier"
+                )));
+            }
+            Ok(main)
+        }
+        UserRouteDefaultSource::SynthesizeSubOnly => {
+            let sub = routes["sub"].clone();
+            if sub.tiers.is_empty() {
+                return Err(validation(format!(
+                    "user config pool {server_id}.default must contain at least one tier"
+                )));
+            }
+            Ok(sub)
+        }
+        UserRouteDefaultSource::SynthesizeMainThenSub => {
+            let main = &routes["main"];
+            let sub = &routes["sub"];
+            if main.active_keys.is_some() || sub.active_keys.is_some() {
+                return Err(validation(format!(
+                    "user config server {server_id:?} declares active_keys on main/sub without an explicit default route pool; declare routes.default explicitly"
+                )));
+            }
+            let mut seen = BTreeSet::<(String, String, Option<String>)>::new();
+            let mut tiers = Vec::with_capacity(main.tiers.len() + sub.tiers.len());
+            for tier in main.tiers.iter().chain(sub.tiers.iter()) {
+                let mut kept = Vec::with_capacity(tier.len());
+                for member in tier {
+                    let overlaps_wildcard = if member.interface.is_none() {
+                        seen.iter()
+                            .any(|(p, m, _)| p == &member.provider && m == &member.model)
+                    } else {
+                        seen.contains(&(member.provider.clone(), member.model.clone(), None))
+                    };
+                    if !overlaps_wildcard
+                        && seen.insert((
+                            member.provider.clone(),
+                            member.model.clone(),
+                            member.interface.clone(),
+                        ))
+                    {
+                        kept.push(member.clone());
+                    }
+                }
+                if !kept.is_empty() {
+                    tiers.push(kept);
+                }
+            }
+            if tiers.is_empty() {
+                return Err(validation(format!(
+                    "user config pool {server_id}.default must contain at least one tier"
+                )));
+            }
+            Ok(V3UserRoutePool {
+                selection: main.selection.clone(),
+                active_keys: None,
+                tiers,
+            })
+        }
+    }
+}
+
+fn resolve_projected_user_route_pool<'a>(
+    routes: &'a BTreeMap<String, V3UserRoutePool>,
+    pool_id: &str,
+) -> Option<&'a V3UserRoutePool> {
+    if let Some(explicit) = routes.get(pool_id) {
+        return Some(explicit);
+    }
+    let (_, alias) =
+        crate::table_fsm::select(USER_ROUTE_POOL_PROJECTION_TABLE, |(id, _)| *id == pool_id)?;
+    match alias {
+        UserPoolFallbackAlias::Main => routes.get("main"),
+        UserPoolFallbackAlias::Sub => routes.get("sub"),
+        UserPoolFallbackAlias::None => None,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3UserConfig01FileSource {
@@ -384,11 +560,6 @@ fn validate_v3_user_config_02_routing(
         if server_id.trim().is_empty() {
             return Err(validation("user config server id must not be empty"));
         }
-        if !server.routes.contains_key("default") {
-            return Err(validation(format!(
-                "user config server {server_id:?} must declare default route pool"
-            )));
-        }
         for (pool_id, pool) in &mut server.routes {
             if crate::table_fsm::select(STANDARD_ROUTE_POOLS, |pool| *pool == pool_id.as_str())
                 .is_none()
@@ -399,6 +570,7 @@ fn validate_v3_user_config_02_routing(
             }
             validate_pool(server_id, pool_id, pool)?;
         }
+        let _ = synthesize_default_user_route_pool(server_id, &server.routes)?;
     }
     Ok(parsed)
 }
@@ -453,33 +625,34 @@ fn project_validated_user_config_03_authoring(
                 )));
             }
         }
+        let default_user_pool = synthesize_default_user_route_pool(&server_id, &server.routes)?;
         let default_targets = compile_pool_targets(
-            server
-                .routes
-                .get("default")
-                .cloned()
-                .expect("validated default"),
+            default_user_pool.clone(),
             provider_catalogue,
             &server.provider_priority_schedule,
         )?;
         let mut group = template.clone();
         for (pool_id, pool) in &mut group.pools {
-            let user_pool = server.routes.get(pool_id);
-            pool.selection = user_pool
-                .map(|pool| pool.selection.clone())
-                .unwrap_or_default();
-            pool.active_keys = user_pool.and_then(|pool| pool.active_keys.clone());
-            pool.targets = if pool_id == "default" {
-                default_targets.clone()
-            } else if let Some(user_pool) = user_pool {
-                compile_pool_targets(
-                    user_pool.clone(),
-                    provider_catalogue,
-                    &server.provider_priority_schedule,
-                )?
+            if pool_id == "default" {
+                pool.selection = default_user_pool.selection.clone();
+                pool.active_keys = default_user_pool.active_keys.clone();
+                pool.targets = default_targets.clone();
             } else {
-                Vec::new()
-            };
+                let user_pool = resolve_projected_user_route_pool(&server.routes, pool_id);
+                pool.selection = user_pool
+                    .map(|pool| pool.selection.clone())
+                    .unwrap_or_default();
+                pool.active_keys = user_pool.and_then(|pool| pool.active_keys.clone());
+                pool.targets = if let Some(user_pool) = user_pool {
+                    compile_pool_targets(
+                        user_pool.clone(),
+                        provider_catalogue,
+                        &server.provider_priority_schedule,
+                    )?
+                } else {
+                    Vec::new()
+                };
+            }
         }
         internal.route_groups.insert(server_id.clone(), group);
         combined_servers.insert(
