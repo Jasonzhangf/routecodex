@@ -1197,7 +1197,7 @@ impl V3ManagedLifecycle {
         let response = match exchange {
             Ok(response) if response.accepted => response,
             Ok(response) => {
-                if let Some(transfer) = transfer.as_mut() {
+                if let Some(transfer) = transfer.take() {
                     transfer.reject();
                 }
                 let recovered_live_owner = recover_unreachable_live_control_owner(
@@ -1233,7 +1233,7 @@ impl V3ManagedLifecycle {
                 }
             }
             Err(error @ V3LifecycleError::NotRunning(_)) => {
-                if let Some(transfer) = transfer.as_mut() {
+                if let Some(transfer) = transfer.take() {
                     transfer.reject();
                 }
                 let recovered_live_owner = recover_unreachable_live_control_owner(

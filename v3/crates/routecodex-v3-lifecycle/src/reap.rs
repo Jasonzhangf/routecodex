@@ -97,7 +97,7 @@ fn classify_inactive_runtime(
     } else if socket || !terminal {
         return Ok(ReapState::Unverified);
     }
-    let plan = verify_generation_restart_plan(dir, &cache, expected)?;
+    let plan = verify_generation_restart_plan_for_owner(dir, &cache, expected)?;
     if socket {
         match std::os::unix::net::UnixStream::connect(managed_control_socket_path(
             &expected.instance_id,

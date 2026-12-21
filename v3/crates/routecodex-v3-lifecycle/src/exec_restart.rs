@@ -109,16 +109,17 @@ impl PreviousReleaseRestartGuard {
         self.cleanup = false;
     }
 
-    pub(crate) fn reject(&mut self) {
+    pub(crate) fn reject(mut self) {
         self.cleanup = true;
+        self.cleanup_now();
     }
-}
 
-impl Drop for PreviousReleaseRestartGuard {
-    fn drop(&mut self) {
+    fn cleanup_now(&mut self) {
         if !self.cleanup || !self.path.exists() {
+            self.cleanup = false;
             return;
         }
+        self.cleanup = false;
         let result = (|| -> Result<(), V3LifecycleError> {
             let current: PreviousReleaseRestartTransfer = read_json(&self.path)?;
             if current != self.transfer {
@@ -135,6 +136,12 @@ impl Drop for PreviousReleaseRestartGuard {
                 self.path.display()
             );
         }
+    }
+}
+
+impl Drop for PreviousReleaseRestartGuard {
+    fn drop(&mut self) {
+        self.cleanup_now();
     }
 }
 

@@ -18,7 +18,7 @@ pub(super) fn settle_terminal_restart_plan(
             && cache.start_nonce == nonce
             && reap::managed_control_matches_generation(declaration, &cache, &control)
         {
-            return remove_verified_generation_plan(dir, &cache, declaration);
+            return remove_verified_generation_plan_for_owner(dir, &cache, declaration);
         }
     }
     Err(V3LifecycleError::IdentityMismatch(
@@ -35,6 +35,46 @@ pub(super) fn remove_verified_generation_plan(
         fs::remove_file(dir.join(RESTART_PLAN_FILE))?;
     }
     Ok(())
+}
+
+pub(super) fn remove_verified_generation_plan_for_owner(
+    dir: &Path,
+    cache: &V3ManagedPidCache,
+    owner_declaration: &V3ManagedInstanceDeclaration,
+) -> Result<(), V3LifecycleError> {
+    if verify_generation_restart_plan_for_owner(dir, cache, owner_declaration)? {
+        fs::remove_file(dir.join(RESTART_PLAN_FILE))?;
+    }
+    Ok(())
+}
+
+pub(super) fn verify_generation_restart_plan_for_owner(
+    dir: &Path,
+    owner: &V3ManagedPidCache,
+    owner_declaration: &V3ManagedInstanceDeclaration,
+) -> Result<bool, V3LifecycleError> {
+    let path = dir.join(RESTART_PLAN_FILE);
+    if !regular_handoff_exists(&path)? {
+        return Ok(false);
+    }
+    let plan: V3ManagedRestartPlanRecord = read_json(&path)?;
+    let target_ok = match plan.target_declaration.as_ref() {
+        None => true,
+        Some(decl) => {
+            same_instance_declaration_except_executable_path(owner_declaration, decl)
+                || previous_owner_matches_restart_declaration(owner_declaration, decl)
+        }
+    };
+    if plan.schema_version != SCHEMA_VERSION
+        || plan.instance_id != owner.instance_id
+        || plan.start_nonce != owner.start_nonce
+        || !target_ok
+    {
+        return Err(V3LifecycleError::IdentityMismatch(
+            "restart plan differs from verified managed generation or target".into(),
+        ));
+    }
+    Ok(true)
 }
 
 pub(super) fn verify_generation_restart_plan(
