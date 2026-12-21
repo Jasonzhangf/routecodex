@@ -79,7 +79,7 @@ async fn responses_incomplete_upstream(
             b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_primary_incomplete\",\"status\":\"in_progress\"}}\n\n".to_vec(),
         ),
         Ok(
-            b"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_primary_incomplete\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n".to_vec(),
+            b"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_primary_incomplete\",\"status\":\"incomplete\",\"incomplete_details\":null,\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n".to_vec(),
         ),
     ];
     Response::builder()

@@ -2282,7 +2282,7 @@ fn positive_zombie_row(pid: u32, bytes: &[u8]) -> bool {
     let mut fields = row.split_ascii_whitespace();
     pid != 0
         && fields.next() == Some(pid.to_string().as_str())
-        && fields.next() == Some("Z")
+        && matches!(fields.next(), Some("Z" | "Z+"))
         && fields.next().is_none()
         && lines.next().is_none()
 }

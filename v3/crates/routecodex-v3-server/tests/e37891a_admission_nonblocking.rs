@@ -50,7 +50,6 @@ const SECOND_AUTH_SECRET: &str = "e37891a-second-key";
 const PROBE_MARKER: &str = "ping; reply pong";
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(15);
 const DECLARED_RETRY_BACKOFF_MS: u64 = 2_000;
-const IMMEDIATE_SWITCH_BOUND: Duration = Duration::from_secs(1);
 const RECOVERY_HOLD_RESIDENCE_MS: u64 = 5_000;
 const RECOVERY_DEADLINE_RESIDENCE_MS: u64 = 1_000;
 const RECOVERY_DEADLINE_FIRST_FAILURE_DELAY_MS: u64 = 600;
@@ -595,6 +594,8 @@ async fn run_issue0afb440_immediate_switch(relay: bool) {
             }
         })
         .collect::<String>();
+    const DECLARED_SWITCH_RETRY_BACKOFF_MS: u64 = 6_000;
+    const SWITCH_WITH_LADDER_BOUND: Duration = Duration::from_secs(5);
     let route_pools = r#"
 [route_groups.owned.pools.default]
 selection = { strategy = "priority" }
@@ -608,7 +609,7 @@ policy_id = "issue0afb440_immediate_switch"
 scope = { provider_id = "immediatefail" }
 match = { http_status = 503 }
 path = [
-  { step = "wait_retry", retry_mode = "reselect_before_client_projection", max_attempts = 1, backoff_ms = 2000 },
+  { step = "wait_retry", retry_mode = "reselect_before_client_projection", max_attempts = 1, backoff_ms = 6000 },
   { step = "project", reason_code = "provider_failure" }
 ]
 "#;
@@ -623,7 +624,7 @@ path = [
     let endpoint = format!("http://{}/v1/responses", handle.listeners[0].addr);
     let started = std::time::Instant::now();
     let outcome = timeout(
-        IMMEDIATE_SWITCH_BOUND,
+        SWITCH_WITH_LADDER_BOUND,
         send_request(&client(), &endpoint, "target"),
     )
     .await;
@@ -638,7 +639,7 @@ path = [
 
     let outcome = outcome.unwrap_or_else(|_| {
         panic!(
-            "{} must switch after the real 503 without waiting for the declared {DECLARED_RETRY_BACKOFF_MS}ms retry; elapsed={elapsed:?}",
+            "{} must switch after the real 503 without waiting for the declared {DECLARED_SWITCH_RETRY_BACKOFF_MS}ms retry; elapsed={elapsed:?}",
             if relay { "Relay" } else { "Direct" }
         )
     });
@@ -2076,10 +2077,14 @@ targets = [
     for peer in peers.iter().take(8) {
         peer.reject_blocked.store(true, Ordering::SeqCst);
     }
+    let ladder_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(90))
+        .build()
+        .unwrap();
     let client_task =
-        tokio::spawn(async move { send_request(&client(), &endpoint, "target").await });
+        tokio::spawn(async move { send_request(&ladder_client, &endpoint, "target").await });
     for (index, peer) in peers.iter().take(8).enumerate() {
-        timeout(Duration::from_secs(5), peer.reject_entered.acquire())
+        timeout(Duration::from_secs(15), peer.reject_entered.acquire())
             .await
             .unwrap_or_else(|_| panic!("candidate {index} must enter before timeout"))
             .expect("candidate rejection gate must remain open")
@@ -2095,7 +2100,7 @@ targets = [
         }
         peer.reject_release.add_permits(1);
     }
-    let outcome = timeout(CLIENT_TIMEOUT, client_task)
+    let outcome = timeout(Duration::from_secs(90), client_task)
         .await
         .expect("client must complete after the rejection gates release")
         .expect("client task must not panic");

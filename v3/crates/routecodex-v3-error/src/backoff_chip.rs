@@ -40,6 +40,54 @@ pub fn resolve_consecutive_error_backoff_ms(
     )
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V3ConsecutiveBackoffFacts {
+    pub attempt_dispatched: bool,
+    pub has_budget_for_backoff: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3ConsecutiveBackoffDecision {
+    SkipPreDispatch,
+    SkipNearResidenceDeadline,
+    ApplyLadder,
+}
+
+/// Static declarative eligibility table controlling whether a retryable failure
+/// consumes and sleeps the consecutive error backoff ladder.
+///
+/// Columns: `(attempt_dispatched, has_budget_for_backoff_opt, decision)`.
+// @table:decisions object=ConsecutiveErrorBackoffEligibility module=error-backoff
+pub const CONSECUTIVE_ERROR_BACKOFF_ELIGIBILITY_TABLE: &[(
+    bool,
+    Option<bool>,
+    V3ConsecutiveBackoffDecision,
+)] = &[
+    (false, None, V3ConsecutiveBackoffDecision::SkipPreDispatch),
+    (
+        true,
+        Some(false),
+        V3ConsecutiveBackoffDecision::SkipNearResidenceDeadline,
+    ),
+    (true, Some(true), V3ConsecutiveBackoffDecision::ApplyLadder),
+];
+
+/// Pure zero-IO chip resolving whether a failure should skip backoff before
+/// dispatch, skip backoff near the residence deadline, or apply the ladder via
+/// `routecodex_v3_fsm::decide_one`.
+pub fn resolve_consecutive_error_backoff_decision(
+    facts: &V3ConsecutiveBackoffFacts,
+) -> Result<V3ConsecutiveBackoffDecision, DecisionError> {
+    decide_one(
+        CONSECUTIVE_ERROR_BACKOFF_ELIGIBILITY_TABLE,
+        |&(dispatched, budget, _)| {
+            dispatched == facts.attempt_dispatched
+                && budget.is_none_or(|expected| expected == facts.has_budget_for_backoff)
+        },
+        |&(_, _, decision)| decision,
+    )
+}
+
 /// Pure zero-IO chip resolving the overload backoff duration in milliseconds
 /// for a declared `local = true` provider. Uses `custom_ladder` (1-based index,
 /// clamped to the last element) when provided and non-empty, otherwise evaluates
@@ -159,6 +207,42 @@ pub fn resolve_local_overload_retry(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consecutive_error_backoff_eligibility_table_covers_all_combinations() {
+        assert_eq!(
+            resolve_consecutive_error_backoff_decision(&V3ConsecutiveBackoffFacts {
+                attempt_dispatched: false,
+                has_budget_for_backoff: false,
+            })
+            .unwrap(),
+            V3ConsecutiveBackoffDecision::SkipPreDispatch
+        );
+        assert_eq!(
+            resolve_consecutive_error_backoff_decision(&V3ConsecutiveBackoffFacts {
+                attempt_dispatched: false,
+                has_budget_for_backoff: true,
+            })
+            .unwrap(),
+            V3ConsecutiveBackoffDecision::SkipPreDispatch
+        );
+        assert_eq!(
+            resolve_consecutive_error_backoff_decision(&V3ConsecutiveBackoffFacts {
+                attempt_dispatched: true,
+                has_budget_for_backoff: false,
+            })
+            .unwrap(),
+            V3ConsecutiveBackoffDecision::SkipNearResidenceDeadline
+        );
+        assert_eq!(
+            resolve_consecutive_error_backoff_decision(&V3ConsecutiveBackoffFacts {
+                attempt_dispatched: true,
+                has_budget_for_backoff: true,
+            })
+            .unwrap(),
+            V3ConsecutiveBackoffDecision::ApplyLadder
+        );
+    }
 
     #[test]
     fn consecutive_error_backoff_table_resolves_2s_5s_9s_ladder() {

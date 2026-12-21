@@ -59,7 +59,7 @@ pub(crate) struct V3DirectSseContentConsumer {
     pub(crate) request_id: Option<String>,
     pub(crate) namespace_tool_identities:
         provider_compat_core::namespace_identity::NamespaceToolAliases,
-    pub(crate) responses_item_ids_by_call_id: std::collections::HashMap<String, String>,
+    pub(crate) responses_item_ids_by_call_id: std::collections::HashMap<(String, String), String>,
     pub(crate) responses_item_ids_by_output_index: std::collections::HashMap<u64, String>,
 }
 
@@ -266,7 +266,13 @@ impl V3DirectSseContentConsumer {
         else {
             return;
         };
-        if let Some(prior_id) = self.responses_item_ids_by_call_id.get(&call_id) {
+        let item_type = item
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let key = (item_type, call_id);
+        if let Some(prior_id) = self.responses_item_ids_by_call_id.get(&key) {
             if current_id != *prior_id {
                 if let Some(id_slot) = item.get_mut("id") {
                     *id_slot = serde_json::Value::String(prior_id.clone());
@@ -279,7 +285,7 @@ impl V3DirectSseContentConsumer {
             }
         } else {
             self.responses_item_ids_by_call_id
-                .insert(call_id, current_id.clone());
+                .insert(key, current_id.clone());
             if let Some(idx) = output_index {
                 self.responses_item_ids_by_output_index
                     .entry(idx)

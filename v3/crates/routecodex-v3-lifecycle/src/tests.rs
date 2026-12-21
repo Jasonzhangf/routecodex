@@ -1496,6 +1496,7 @@ fn forced_signal_dispatch_reports_actual_outcomes() {
 #[test]
 fn forced_exit_requires_positive_zombie_row() {
     assert!(positive_zombie_row(42, b" 42 Z  \n"));
+    assert!(positive_zombie_row(42, b" 42 Z+  \n"));
     for row in [
         b"".as_slice(),
         b"41 Z",

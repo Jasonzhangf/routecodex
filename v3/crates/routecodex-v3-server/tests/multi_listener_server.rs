@@ -458,6 +458,9 @@ async fn estimated_turn_filter_respects_chat_compact_purpose_and_gemini_default_
     std::env::set_var("V3_SNAPALL_MATRIX_KEY", "estimated-turn-fixture");
     let (upstream, mut captures, shutdown) = start_controlled_snapall_upstream().await;
     let mut manifest = snapall_all_protocols_manifest(free_port(), free_port(), &upstream);
+    for server in manifest.servers.values_mut() {
+        server.direct_model_backup_to_default = false;
+    }
     set_snapall_entry_protocol_modes(&mut manifest, V3EntryProtocolExecutionMode::Direct);
     for (provider, model) in [("chat_ok", "chat-wire"), ("gemini_ok", "gemini-wire")] {
         manifest
@@ -725,6 +728,9 @@ async fn responses_session_turn_limit_skips_every_key_until_compact() {
             "exclude_at_estimated_turns = 99",
             relay,
         );
+        for server in manifest.servers.values_mut() {
+            server.direct_model_backup_to_default = false;
+        }
         let auth = &mut manifest.providers.get_mut("test").unwrap().auth;
         let mut sibling = auth.entries[0].clone();
         sibling.alias = "sibling".into();
@@ -1499,6 +1505,9 @@ async fn assert_estimated_turn_filter_through_responses(relay: bool, active: boo
         "exclude_at_estimated_turns = 99",
         relay,
     );
+    for server in manifest.servers.values_mut() {
+        server.direct_model_backup_to_default = false;
+    }
     manifest.debug.snapshots = false;
     if active {
         enable_turn_limit_active_keys(&mut manifest);
@@ -5950,25 +5959,23 @@ async fn p6_models_endpoint_projects_manifest_catalog_with_alias_capabilities() 
             .all(|model| model["id"] != "offroute-test"),
         "models endpoint must stay scoped to the current listener route group like V2, not every enabled manifest provider model"
     );
-    let direct = response["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|model| model["id"] == "test.offroute")
-        .expect(
-            "every enabled provider model must be addressable as provider.model for direct routing",
-        );
-    assert_eq!(direct["direct_route"], true);
-    assert_eq!(direct["provider_id"], "test");
-    assert_eq!(direct["canonical_model_id"], "offroute");
     assert!(
         response["data"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|model| model["id"] == "test.test"),
-        "routed models must also appear under their provider.model direct id"
+            .all(|model| model["id"] != "test.offroute"),
+        "unrouted provider model must not appear in direct catalog"
     );
+    let direct = response["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == "test.test")
+        .expect("routed models must also appear under their provider.model direct id");
+    assert_eq!(direct["direct_route"], true);
+    assert_eq!(direct["provider_id"], "test");
+    assert_eq!(direct["canonical_model_id"], "test");
     for id in [
         "gpt-5.6-sol",
         "gpt-5.6-terra",
