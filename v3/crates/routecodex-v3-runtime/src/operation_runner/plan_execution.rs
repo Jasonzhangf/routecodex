@@ -694,7 +694,9 @@ pub(crate) fn saturated_wait_policy(
         .unwrap_or(60_000);
     let queue_key = saturated
         .iter()
-        .find(|candidate| !wait_until_slot || (candidate.is_local && candidate.concurrency_wait_until_slot))
+        .find(|candidate| {
+            !wait_until_slot || (candidate.is_local && candidate.concurrency_wait_until_slot)
+        })
         .map(|candidate| format!("{}:{}", candidate.provider_id, candidate.auth_alias))
         .unwrap_or_else(|| "default".to_string());
     V3SaturatedWaitPolicy {
