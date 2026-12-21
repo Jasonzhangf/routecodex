@@ -2305,7 +2305,7 @@ fn owned_foreground_command(root: &TempDir, state: &Path, config: &Path, gated: 
     } else {
         managed_test_command(binary, state)
     };
-    cmd.args(["start", "--config"])
+    cmd.args(["start", "--foreground", "--config"])
         .arg(config)
         .env("HOME", root.path().join("home"))
         .env("ROUTECODEX_V3_STATE_DIR", state)
@@ -3696,12 +3696,18 @@ impl ExactOperationLock {
     }
     fn acquire(instance: &Path) -> std::io::Result<Self> {
         use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::io::AsRawFd;
         let path = instance.join("lifecycle.lock");
         let file = fs::OpenOptions::new()
             .create_new(true)
             .write(true)
             .mode(0o600)
             .open(&path)?;
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            let err = std::io::Error::last_os_error();
+            let _ = fs::remove_file(&path);
+            return Err(err);
+        }
         Ok(Self { path, file })
     }
 
@@ -5874,6 +5880,15 @@ fn aggregate_absent_locked(changed_dir: bool, changed_transfer: bool) {
     let predecessor_locked = if changed_dir {
         let lock_path = previous.join("lifecycle.lock");
         let lock = fs::File::create_new(&lock_path).unwrap();
+        {
+            use std::os::unix::io::AsRawFd;
+            assert_eq!(
+                unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                0,
+                "failed to hold exclusive flock on {}",
+                lock_path.display()
+            );
+        }
         let prior_front = fs::read(previous.join("front-handoff.json")).ok();
         let denied = restart().output().unwrap();
         let preserved = !denied.status.success()

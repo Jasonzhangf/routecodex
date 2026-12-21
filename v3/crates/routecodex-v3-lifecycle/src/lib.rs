@@ -1200,17 +1200,23 @@ impl V3ManagedLifecycle {
                 if let Some(transfer) = transfer.take() {
                     transfer.reject();
                 }
-                let recovered_live_owner = recover_unreachable_live_control_owner(
-                    &control_instance_dir,
-                    &control_declaration,
-                    deadline,
-                )
-                .await?;
-                match resolve_restart_recovery_action(
-                    RestartControlExchangeKind::Rejected,
-                    recovered_live_owner,
-                    false,
-                ) {
+                let exchange_kind = if restart_rejection_retains_live_owner(&response.message) {
+                    RestartControlExchangeKind::RejectedRetainOwner
+                } else {
+                    RestartControlExchangeKind::RejectedRecoverable
+                };
+                let recovered_live_owner =
+                    if exchange_kind == RestartControlExchangeKind::RejectedRecoverable {
+                        recover_unreachable_live_control_owner(
+                            &control_instance_dir,
+                            &control_declaration,
+                            deadline,
+                        )
+                        .await?
+                    } else {
+                        false
+                    };
+                match resolve_restart_recovery_action(exchange_kind, recovered_live_owner, false) {
                     RestartRecoveryAction::RelaunchRecoveredOwner => {
                         return self
                             .relaunch_recovered_owner(
@@ -1745,7 +1751,12 @@ impl V3ManagedLifecycle {
 enum RestartControlExchangeKind {
     Accepted,
     Unreachable,
-    Rejected,
+    RejectedRetainOwner,
+    RejectedRecoverable,
+}
+
+fn restart_rejection_retains_live_owner(message: &str) -> bool {
+    message.contains("original owner retained") || message.contains("persistence")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1786,13 +1797,19 @@ const RESTART_RECOVERY_TABLE: &[(
         RestartRecoveryAction::FailControlError,
     ),
     (
-        RestartControlExchangeKind::Rejected,
+        RestartControlExchangeKind::RejectedRetainOwner,
+        false,
+        false,
+        RestartRecoveryAction::FailControlError,
+    ),
+    (
+        RestartControlExchangeKind::RejectedRecoverable,
         true,
         false,
         RestartRecoveryAction::RelaunchRecoveredOwner,
     ),
     (
-        RestartControlExchangeKind::Rejected,
+        RestartControlExchangeKind::RejectedRecoverable,
         false,
         false,
         RestartRecoveryAction::FailControlError,
@@ -1808,8 +1825,11 @@ fn resolve_restart_recovery_action(
         if kind == exchange
             && (kind == RestartControlExchangeKind::Accepted
                 || (recovered == recovered_live_owner
-                    && (kind == RestartControlExchangeKind::Rejected
-                        || recovered
+                    && (matches!(
+                        kind,
+                        RestartControlExchangeKind::RejectedRetainOwner
+                            | RestartControlExchangeKind::RejectedRecoverable
+                    ) || recovered
                         || stale == stale_owned_unreachable)))
         {
             return action;
