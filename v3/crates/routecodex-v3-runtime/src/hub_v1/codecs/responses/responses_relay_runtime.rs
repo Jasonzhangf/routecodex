@@ -826,6 +826,12 @@ pub(crate) fn build_v3_server_resp_outbound_06_sse_transport_frames_from_resp05_
                                 &projected_item,
                                 &mut reasoning_progress_emitted,
                             );
+                            append_v3_responses_client_message_progress_frames(
+                                &mut frames,
+                                response_id,
+                                index,
+                                &projected_item,
+                            );
                             append_v3_responses_client_function_call_progress_frames(
                                 &mut frames,
                                 response_id,
@@ -1011,6 +1017,195 @@ fn append_v3_responses_client_reasoning_progress_frames(
             "part": {"type": "summary_text", "text": reasoning},
         }),
     ));
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum V3ResponsesClientMessagePartProgressAction {
+    EmitTextDeltaAndDone,
+    EmitEmptyTextPartDone,
+    SkipPart,
+}
+
+// @table:decisions object=ResponsesClientMessagePartProgress module=responses-relay
+const RESPONSES_CLIENT_MESSAGE_PART_PROGRESS_TABLE: &[(
+    bool,
+    bool,
+    V3ResponsesClientMessagePartProgressAction,
+)] = &[
+    (
+        true,
+        true,
+        V3ResponsesClientMessagePartProgressAction::EmitTextDeltaAndDone,
+    ),
+    (
+        true,
+        false,
+        V3ResponsesClientMessagePartProgressAction::EmitEmptyTextPartDone,
+    ),
+    (
+        false,
+        false,
+        V3ResponsesClientMessagePartProgressAction::SkipPart,
+    ),
+    (
+        false,
+        true,
+        V3ResponsesClientMessagePartProgressAction::SkipPart,
+    ),
+];
+
+pub(super) fn resolve_v3_responses_client_message_part_progress_action(
+    is_output_text: bool,
+    has_non_empty_text: bool,
+) -> V3ResponsesClientMessagePartProgressAction {
+    routecodex_v3_config::table_fsm::decide_one(
+        RESPONSES_CLIENT_MESSAGE_PART_PROGRESS_TABLE,
+        |&(part_is_text, part_non_empty, _)| {
+            part_is_text == is_output_text && part_non_empty == has_non_empty_text
+        },
+        |&(_, _, action)| action,
+    )
+    .expect("ResponsesClientMessagePartProgress table must cover all boolean combinations")
+}
+
+fn append_v3_responses_client_message_progress_frames(
+    frames: &mut Vec<Vec<u8>>,
+    response_id: &str,
+    output_index: usize,
+    item: &Value,
+) {
+    if item.get("type").and_then(Value::as_str) != Some("message") {
+        return;
+    }
+    let Some(content) = item.get("content").and_then(Value::as_array) else {
+        return;
+    };
+    let has_any_output_text = content.iter().any(|part| {
+        part.get("type").and_then(Value::as_str) == Some("output_text")
+            && part.get("text").and_then(Value::as_str).is_some()
+    });
+    if !has_any_output_text {
+        return;
+    }
+    let synthetic_item_id = format!("msg_{response_id}_{output_index}");
+    let item_id = item
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(synthetic_item_id.as_str());
+    let role = item
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("assistant");
+    frames.push(build_v3_runtime_sse_json_frame(
+        "response.output_item.added",
+        &json!({
+            "type": "response.output_item.added",
+            "response_id": response_id,
+            "output_index": output_index,
+            "item": {
+                "id": item_id,
+                "type": "message",
+                "role": role,
+                "status": "in_progress",
+                "content": [],
+            },
+        }),
+    ));
+    for (content_index, part) in content.iter().enumerate() {
+        let text = part.get("text").and_then(Value::as_str);
+        let is_output_text =
+            part.get("type").and_then(Value::as_str) == Some("output_text") && text.is_some();
+        let has_non_empty_text = text.is_some_and(|value| !value.is_empty());
+        match resolve_v3_responses_client_message_part_progress_action(
+            is_output_text,
+            has_non_empty_text,
+        ) {
+            V3ResponsesClientMessagePartProgressAction::SkipPart => continue,
+            V3ResponsesClientMessagePartProgressAction::EmitTextDeltaAndDone => {
+                let text_str = text.expect("text checked above");
+                frames.push(build_v3_runtime_sse_json_frame(
+                    "response.content_part.added",
+                    &json!({
+                        "type": "response.content_part.added",
+                        "response_id": response_id,
+                        "output_index": output_index,
+                        "item_id": item_id,
+                        "content_index": content_index,
+                        "part": {"type": "output_text", "text": ""},
+                    }),
+                ));
+                frames.push(build_v3_runtime_sse_json_frame(
+                    "response.output_text.delta",
+                    &json!({
+                        "type": "response.output_text.delta",
+                        "response_id": response_id,
+                        "output_index": output_index,
+                        "item_id": item_id,
+                        "content_index": content_index,
+                        "delta": text_str,
+                    }),
+                ));
+                frames.push(build_v3_runtime_sse_json_frame(
+                    "response.output_text.done",
+                    &json!({
+                        "type": "response.output_text.done",
+                        "response_id": response_id,
+                        "output_index": output_index,
+                        "item_id": item_id,
+                        "content_index": content_index,
+                        "text": text_str,
+                    }),
+                ));
+                frames.push(build_v3_runtime_sse_json_frame(
+                    "response.content_part.done",
+                    &json!({
+                        "type": "response.content_part.done",
+                        "response_id": response_id,
+                        "output_index": output_index,
+                        "item_id": item_id,
+                        "content_index": content_index,
+                        "part": part,
+                    }),
+                ));
+            }
+            V3ResponsesClientMessagePartProgressAction::EmitEmptyTextPartDone => {
+                frames.push(build_v3_runtime_sse_json_frame(
+                    "response.content_part.added",
+                    &json!({
+                        "type": "response.content_part.added",
+                        "response_id": response_id,
+                        "output_index": output_index,
+                        "item_id": item_id,
+                        "content_index": content_index,
+                        "part": {"type": "output_text", "text": ""},
+                    }),
+                ));
+                frames.push(build_v3_runtime_sse_json_frame(
+                    "response.output_text.done",
+                    &json!({
+                        "type": "response.output_text.done",
+                        "response_id": response_id,
+                        "output_index": output_index,
+                        "item_id": item_id,
+                        "content_index": content_index,
+                        "text": "",
+                    }),
+                ));
+                frames.push(build_v3_runtime_sse_json_frame(
+                    "response.content_part.done",
+                    &json!({
+                        "type": "response.content_part.done",
+                        "response_id": response_id,
+                        "output_index": output_index,
+                        "item_id": item_id,
+                        "content_index": content_index,
+                        "part": part,
+                    }),
+                ));
+            }
+        }
+    }
 }
 
 fn append_v3_responses_client_function_call_progress_frames(

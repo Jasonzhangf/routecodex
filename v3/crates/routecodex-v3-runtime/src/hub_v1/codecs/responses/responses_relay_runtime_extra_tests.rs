@@ -1514,3 +1514,166 @@ async fn responses_provider_sse_stream_output_without_identity_does_not_overwrit
         "terminal reasoning"
     );
 }
+
+#[tokio::test]
+async fn anthropic_split_text_around_tool_use_emits_output_text_deltas_for_all_message_items() {
+    let raw = br#"event: message_start
+data: {"type":"message_start","message":{"id":"msg_split","type":"message","role":"assistant","model":"minimax-m4","content":[],"stop_reason":null,"usage":{"input_tokens":10,"output_tokens":0}}}
+
+event: content_block_start
+data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\u6211\u5c06\u68c0"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":0}
+
+event: content_block_start
+data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_read_1","name":"read_file","input":{}}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"path\":\"/tmp/demo.txt\"}"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":1}
+
+event: content_block_start
+data: {"type":"content_block_start","index":2,"content_block":{"type":"text","text":""}}
+
+event: content_block_delta
+data: {"type":"content_block_delta","index":2,"delta":{"type":"text_delta","text":"\u67e5 /tmp/demo.txt \u8fd9\u4e2a\u6587\u4ef6\u7684\u5185\u5bb9\u3002\n\n"}}
+
+event: content_block_stop
+data: {"type":"content_block_stop","index":2}
+
+event: message_delta
+data: {"type":"message_delta","delta":{"stop_reason":"tool_use","stop_sequence":null},"usage":{"output_tokens":42}}
+
+event: message_stop
+data: {"type":"message_stop"}
+
+"#;
+    let response = materialize_v3_provider_sse_as_canonical_response(
+        V3HubProviderWireProtocol::Anthropic,
+        Box::pin(stream::iter(vec![Ok(raw.to_vec().into())])),
+    )
+    .await
+    .expect("split text + tool_use + text Anthropic stream must materialize");
+    let projected = collect_projected_sse(
+        build_v3_server_resp_outbound_06_sse_transport_frames_from_resp05(response),
+    )
+    .await
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()
+    .expect("Responses SSE projection must succeed");
+
+    let events: Vec<Value> = projected
+        .join("")
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+        .collect();
+
+    let deltas: Vec<(u64, String)> = events
+        .iter()
+        .filter(|event| event["type"] == "response.output_text.delta")
+        .map(|event| {
+            (
+                event["output_index"].as_u64().expect("output_index"),
+                event["delta"].as_str().expect("delta").to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        deltas,
+        vec![
+            (0, "我将检".to_owned()),
+            (2, "查 /tmp/demo.txt 这个文件的内容。\n\n".to_owned()),
+        ],
+        "expected output_text.delta for both message items: {events:?}"
+    );
+    let combined: String = deltas.iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(combined, "我将检查 /tmp/demo.txt 这个文件的内容。\n\n");
+
+    for expected_index in [0u64, 2u64] {
+        let pos = |event_type: &str| {
+            events
+                .iter()
+                .position(|event| {
+                    event["type"] == event_type
+                        && event["output_index"].as_u64() == Some(expected_index)
+                })
+                .unwrap_or_else(|| {
+                    panic!("missing {event_type} for output_index={expected_index}: {events:?}")
+                })
+        };
+        let added = pos("response.output_item.added");
+        let part_added = pos("response.content_part.added");
+        let delta = pos("response.output_text.delta");
+        let text_done = pos("response.output_text.done");
+        let part_done = pos("response.content_part.done");
+        let item_done = pos("response.output_item.done");
+        assert!(
+            added < part_added
+                && part_added < delta
+                && delta < text_done
+                && text_done < part_done
+                && part_done < item_done,
+            "unexpected event ordering for output_index={expected_index}: {events:?}"
+        );
+    }
+
+    let completed = events
+        .iter()
+        .find(|event| event["type"] == "response.completed")
+        .expect("response.completed");
+    let output = completed["response"]["output"]
+        .as_array()
+        .expect("completed output array");
+    assert_eq!(output.len(), 3);
+    assert_eq!(output[0]["type"], "message");
+    assert_eq!(output[0]["content"][0]["text"], "我将检");
+    assert_eq!(output[1]["type"], "function_call");
+    assert_eq!(output[1]["name"], "read_file");
+    assert_eq!(output[2]["type"], "message");
+    assert_eq!(
+        output[2]["content"][0]["text"],
+        "查 /tmp/demo.txt 这个文件的内容。\n\n"
+    );
+}
+
+#[test]
+fn responses_client_message_part_progress_table_covers_all_combinations() {
+    for (is_output_text, has_non_empty_text, expected) in [
+        (
+            true,
+            true,
+            V3ResponsesClientMessagePartProgressAction::EmitTextDeltaAndDone,
+        ),
+        (
+            true,
+            false,
+            V3ResponsesClientMessagePartProgressAction::EmitEmptyTextPartDone,
+        ),
+        (
+            false,
+            false,
+            V3ResponsesClientMessagePartProgressAction::SkipPart,
+        ),
+        (
+            false,
+            true,
+            V3ResponsesClientMessagePartProgressAction::SkipPart,
+        ),
+    ] {
+        assert_eq!(
+            resolve_v3_responses_client_message_part_progress_action(
+                is_output_text,
+                has_non_empty_text
+            ),
+            expected,
+            "mismatch for is_output_text={is_output_text} has_non_empty_text={has_non_empty_text}"
+        );
+    }
+}

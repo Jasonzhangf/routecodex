@@ -314,21 +314,20 @@ fn completed_terminal(events: &[Value]) -> &Value {
 }
 
 fn delivered_visible_text(events: &[Value]) -> String {
+    let deltas: String = events
+        .iter()
+        .filter(|event| event["type"] == "response.output_text.delta")
+        .filter_map(|event| event["delta"].as_str())
+        .collect();
+    if !deltas.is_empty() {
+        return deltas;
+    }
     events
         .iter()
         .filter(|event| {
-            event["type"] == "response.output_text.delta"
-                || (event["type"] == "response.output_item.done"
-                    && event["item"]["type"] == "message")
+            event["type"] == "response.output_item.done" && event["item"]["type"] == "message"
         })
         .flat_map(|event| {
-            if event["type"] == "response.output_text.delta" {
-                return event["delta"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .into_iter()
-                    .collect::<Vec<_>>();
-            }
             event["item"]["content"]
                 .as_array()
                 .into_iter()
