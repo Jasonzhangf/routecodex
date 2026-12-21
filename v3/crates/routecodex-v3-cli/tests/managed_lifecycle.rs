@@ -4738,6 +4738,7 @@ fn top_level_daemon_start_watch_restart_stop() {
     // 1. `rcc start` from an unrelated CWD (`/`) starts daemon in background and returns.
     let start = managed_test_command(binary, &state_root)
         .current_dir("/")
+        .env("ROUTECODEX_V3_STATE_DIR", &state_root)
         .env("TMPDIR", &temp_dir)
         .env("TMP", &temp_dir)
         .env("TEMP", &temp_dir)
@@ -4762,6 +4763,7 @@ fn top_level_daemon_start_watch_restart_stop() {
     // 2. `rcc watch` connects to the daemon log and prints the request output.
     let mut watch_child = managed_test_command(binary, &state_root)
         .current_dir("/")
+        .env("ROUTECODEX_V3_STATE_DIR", &state_root)
         .env("TMPDIR", &temp_dir)
         .env("TMP", &temp_dir)
         .env("TEMP", &temp_dir)
@@ -4776,6 +4778,7 @@ fn top_level_daemon_start_watch_restart_stop() {
     // 3. `rcc restart` stops & starts the daemon while running.
     let restart = managed_test_command(binary, &state_root)
         .current_dir("/")
+        .env("ROUTECODEX_V3_STATE_DIR", &state_root)
         .env("TMPDIR", &temp_dir)
         .env("TMP", &temp_dir)
         .env("TEMP", &temp_dir)
@@ -4795,6 +4798,7 @@ fn top_level_daemon_start_watch_restart_stop() {
     // 4. `rcc stop` stops the daemon; `--no-wait` watch exits cleanly.
     let stop = managed_test_command(binary, &state_root)
         .current_dir("/")
+        .env("ROUTECODEX_V3_STATE_DIR", &state_root)
         .env("TMPDIR", &temp_dir)
         .env("TMP", &temp_dir)
         .env("TEMP", &temp_dir)
@@ -4852,4 +4856,119 @@ fn top_level_daemon_start_watch_restart_stop() {
         .output()
         .unwrap();
     assert!(final_stop.status.success());
+}
+
+#[test]
+fn top_level_watch_follows_cross_declaration_exec_restart() {
+    let _guard = lifecycle_test_guard();
+    let root = TempDir::new().unwrap();
+    let state_root = root.path().join("state");
+    let ports = [free_port(), free_port()];
+    let raw_config = write_config_with_debug(&root, ports, true, false);
+    let binary = env!("CARGO_BIN_EXE_rccv3");
+    let temp_dir = root.path().join("tmp");
+    fs::create_dir_all(&temp_dir).unwrap();
+
+    let start = managed_test_command(binary, &state_root)
+        .current_dir("/")
+        .env("ROUTECODEX_V3_STATE_DIR", &state_root)
+        .env("TMPDIR", &temp_dir)
+        .env("TMP", &temp_dir)
+        .env("TEMP", &temp_dir)
+        .env("V3_MANAGED_TEST_KEY", SECRET)
+        .args(["start", "--config"])
+        .arg(&raw_config)
+        .output()
+        .unwrap();
+    assert!(
+        start.status.success(),
+        "daemon start failed: {}{}",
+        String::from_utf8_lossy(&start.stdout),
+        String::from_utf8_lossy(&start.stderr)
+    );
+    let old_instance = last_json(&start)["instance_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    for port in ports {
+        wait_port(port, true);
+    }
+
+    // Mutate the config file content so exec restart adopts a new declaration/instance_id.
+    let updated_config = format!(
+        "{}\n# cross-declaration-log-retarget\n",
+        fs::read_to_string(&raw_config).unwrap()
+    );
+    fs::write(&raw_config, updated_config).unwrap();
+
+    let restart = managed_test_command(binary, &state_root)
+        .current_dir("/")
+        .env("ROUTECODEX_V3_STATE_DIR", &state_root)
+        .env("TMPDIR", &temp_dir)
+        .env("TMP", &temp_dir)
+        .env("TEMP", &temp_dir)
+        .env("V3_MANAGED_TEST_KEY", SECRET)
+        .args(["restart", "--config"])
+        .arg(&raw_config)
+        .output()
+        .unwrap();
+    assert!(
+        restart.status.success(),
+        "daemon restart failed: {}{}",
+        String::from_utf8_lossy(&restart.stdout),
+        String::from_utf8_lossy(&restart.stderr)
+    );
+    let new_instance = last_json(&restart)["instance_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    send_responses_dry_run_request(ports[0], "retargeted-log-probe", root.path());
+
+    let mut watch_child = managed_test_command(binary, &state_root)
+        .current_dir("/")
+        .env("ROUTECODEX_V3_STATE_DIR", &state_root)
+        .env("TMPDIR", &temp_dir)
+        .env("TMP", &temp_dir)
+        .env("TEMP", &temp_dir)
+        .args(["watch", "--no-wait", "-n", "100", "--config"])
+        .arg(&raw_config)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+
+    let stop = managed_test_command(binary, &state_root)
+        .current_dir("/")
+        .env("ROUTECODEX_V3_STATE_DIR", &state_root)
+        .env("TMPDIR", &temp_dir)
+        .env("TMP", &temp_dir)
+        .env("TEMP", &temp_dir)
+        .args(["stop", "--config"])
+        .arg(&raw_config)
+        .output()
+        .unwrap();
+    assert!(stop.status.success());
+
+    assert!(
+        wait_for_child_exit(&mut watch_child, Duration::from_secs(5)),
+        "watch --no-wait must exit after daemon stops"
+    );
+    let watch_out = watch_child.wait_with_output().unwrap();
+    let watch_stdout = strip_ansi(&String::from_utf8_lossy(&watch_out.stdout));
+    assert!(
+        watch_stdout.contains("[/v1/responses]") && watch_stdout.contains("retargeted-log-probe"),
+        "old={old_instance} new={new_instance}; watch output missing retargeted request:\n{watch_stdout}"
+    );
+    let new_log = state_root
+        .join("instances")
+        .join(&new_instance)
+        .join("server.log");
+    let new_log_text = fs::read_to_string(&new_log).unwrap_or_default();
+    assert!(
+        new_log_text.contains("[/v1/responses]"),
+        "expected retargeted request inside {} (old={old_instance})",
+        new_log.display()
+    );
 }

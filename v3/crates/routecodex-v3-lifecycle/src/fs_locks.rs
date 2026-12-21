@@ -158,6 +158,34 @@ pub(crate) fn private_log_file(path: &Path) -> Result<File, V3LifecycleError> {
         .open(path)?)
 }
 
+/// Retargets inherited regular-file stdout/stderr onto `log_path` after an
+/// in-place `exec()` restart adopts a new instance directory. TTYs and pipes
+/// (e.g. foreground runs or test harnesses) are left untouched.
+pub(crate) fn retarget_regular_stdio_to_log(log_path: &Path) -> Result<(), V3LifecycleError> {
+    use std::os::unix::fs::MetadataExt;
+
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(libc::STDOUT_FILENO, &mut stat) } != 0 {
+        return Ok(());
+    }
+    if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
+        return Ok(());
+    }
+    let file = private_log_file(log_path)?;
+    let meta = file.metadata()?;
+    if meta.dev() == stat.st_dev as u64 && meta.ino() == stat.st_ino as u64 {
+        return Ok(());
+    }
+    let fd = file.as_raw_fd();
+    if unsafe { libc::dup2(fd, libc::STDOUT_FILENO) } < 0 {
+        return Err(V3LifecycleError::Io(std::io::Error::last_os_error()));
+    }
+    if unsafe { libc::dup2(fd, libc::STDERR_FILENO) } < 0 {
+        return Err(V3LifecycleError::Io(std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
 pub(crate) fn write_status(
     instance_dir: &Path,
     instance_id: &str,

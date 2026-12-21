@@ -1434,6 +1434,7 @@ impl V3ManagedLifecycle {
                 }
                 // Only a completed adoption transfers endpoint disposition to
                 // this startup. An interrupted transition needs both generations.
+                retarget_regular_stdio_to_log(&instance_dir.join("server.log"))?;
                 startup = Some(handoff.into_startup(handoff_path.clone()));
                 V3HooksSidecarSupervisor::cleanup_exec_owner(&instance_dir).await
             } else {

@@ -791,6 +791,30 @@ fn flush_stdout_best_effort() {
     let _ = io::stdout().flush();
 }
 
+fn resolve_watch_log_path(lifecycle: &V3ManagedLifecycle, instance_id: &str) -> PathBuf {
+    let primary = lifecycle.instance_log_path(instance_id);
+    if primary.exists() {
+        return primary;
+    }
+    let Some(instances_dir) = primary.parent().and_then(Path::parent) else {
+        return primary;
+    };
+    let Ok(entries) = std::fs::read_dir(instances_dir) else {
+        return primary;
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path().join("server.log"))
+        .filter(|path| path.is_file())
+        .filter_map(|path| {
+            let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .max_by_key(|(modified, _)| *modified)
+        .map(|(_, path)| path)
+        .unwrap_or(primary)
+}
+
 async fn run_watch(
     config: &Path,
     executable: &Path,
@@ -801,7 +825,7 @@ async fn run_watch(
 
     let lifecycle = V3ManagedLifecycle::new(config.to_path_buf())?;
     let initial_status = lifecycle.status(executable).await?;
-    let mut log_path = lifecycle.instance_log_path(&initial_status.instance_id);
+    let mut log_path = resolve_watch_log_path(&lifecycle, &initial_status.instance_id);
     let mut last_state = initial_status.state.clone();
     let mut last_instance_id = initial_status.instance_id.clone();
 
@@ -840,6 +864,11 @@ async fn run_watch(
                 break;
             }
             _ = poll_interval.tick() => {
+                let primary_log = lifecycle.instance_log_path(&last_instance_id);
+                if log_path != primary_log && primary_log.exists() {
+                    log_path = primary_log;
+                    offset = 0;
+                }
                 if let Ok(meta) = std::fs::metadata(&log_path) {
                     let len = meta.len();
                     if len < offset {
@@ -863,7 +892,7 @@ async fn run_watch(
                     if let Ok(status) = lifecycle.status(executable).await {
                         if status.state != last_state || status.instance_id != last_instance_id {
                             if status.instance_id != last_instance_id {
-                                log_path = lifecycle.instance_log_path(&status.instance_id);
+                                log_path = resolve_watch_log_path(&lifecycle, &status.instance_id);
                                 offset = 0;
                             }
                             println!(
