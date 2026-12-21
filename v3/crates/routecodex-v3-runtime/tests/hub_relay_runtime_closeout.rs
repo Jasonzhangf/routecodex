@@ -1098,9 +1098,17 @@ async fn responses_relay_sse_completed_without_provider_finish_reason_keeps_abse
             // Responses 客户端帧只由协议终态收口；不得追加 Chat Completions 的
             // [DONE] 终止符。
             assert!(!text.contains("data: [DONE]"));
+            let delta_pos = text
+                .find("event: response.output_text.delta")
+                .expect("Hub-projected SSE must emit response.output_text.delta for message items");
+            let item_done_pos = text
+                .find("event: response.output_item.done")
+                .expect("Hub-projected SSE must emit response.output_item.done");
             assert!(
-                !text.contains("event: response.output_text.delta"),
-                "Responses Relay client SSE transport must not raw-pass provider text event payloads around Hub: {text}"
+                delta_pos < item_done_pos
+                    && text.contains(r#""item_id":"msg_resp_completed_text_sse_0""#)
+                    && text.contains(r#""delta":"done""#),
+                "Responses Relay client SSE must emit Hub-projected text delta before output_item.done: {text}"
             );
         }
         V3ResponsesRelayClientBody::Json(_) => panic!("SSE request must project SSE stream"),
