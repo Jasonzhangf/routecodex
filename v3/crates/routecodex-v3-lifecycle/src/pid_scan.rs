@@ -466,6 +466,97 @@ pub(crate) fn process_start_token(pid: u32) -> Result<Option<String>, V3Lifecycl
     Ok(Some(format!("linux:{start_ticks}")))
 }
 
+/// Is `pid` a process that has terminated but has not been reaped by its parent
+/// yet (a zombie)?
+///
+/// A zombie still occupies the process table, so `kill(pid, 0)` keeps
+/// succeeding for it; the pid therefore answers "present" to every liveness
+/// probe that stops at that signal. It owns no sockets, no listeners and no
+/// generation state any more, so it must be classified as *exited* wherever the
+/// question is "does this generation still exist".
+///
+/// A merely stopped (`SIGSTOP`) or running process is **not** a zombie and must
+/// keep answering `false`. The macOS four-state matrix that separates these
+/// (`kill(pid,0)` / `proc_pidinfo` size): live `0`/`136`, stopped `0`/`136`,
+/// killed-unreaped `0`/`0`, reaped `ESRCH`/`0`.
+#[cfg(target_os = "macos")]
+pub(crate) fn terminated_but_unreaped(pid: u32) -> Result<bool, V3LifecycleError> {
+    if pid == 0 {
+        return Ok(false);
+    }
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = unsafe {
+        libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int,
+        )
+    };
+    // `proc_pidinfo` returns no row at all for a terminated-but-unreaped
+    // process, while a running or stopped one returns the full struct.
+    if size == 0 {
+        return Ok(true);
+    }
+    if size != std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int {
+        return Err(V3LifecycleError::Validation(format!(
+            "macOS process state for PID {pid} returned unexpected size {size}"
+        )));
+    }
+    Ok(false)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn terminated_but_unreaped(pid: u32) -> Result<bool, V3LifecycleError> {
+    if pid == 0 {
+        return Ok(false);
+    }
+    let stat_path = format!("/proc/{pid}/stat");
+    let mut stat = String::new();
+    let mut file = match File::open(&stat_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(V3LifecycleError::Io(error)),
+    };
+    file.read_to_string(&mut stat)
+        .map_err(V3LifecycleError::Io)?;
+    let Some((_, fields)) = stat.rsplit_once(") ") else {
+        return Err(V3LifecycleError::Validation(format!(
+            "Linux process stat for PID {pid} is malformed"
+        )));
+    };
+    // The third `/proc/<pid>/stat` field is the state code; `Z` is zombie.
+    let Some(state) = fields.split_whitespace().next() else {
+        return Err(V3LifecycleError::Validation(format!(
+            "Linux process stat for PID {pid} has no state field"
+        )));
+    };
+    Ok(state == "Z")
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub(crate) fn terminated_but_unreaped(pid: u32) -> Result<bool, V3LifecycleError> {
+    if pid == 0 {
+        return Ok(false);
+    }
+    let output = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "state="])
+        .output()
+        .map_err(|error| {
+            V3LifecycleError::Validation(format!(
+                "failed to discover process state for PID {pid}: {error}"
+            ))
+        })?;
+    if !output.status.success() {
+        // No row means no process; a query restriction must not be read as
+        // "terminated", so stay conservative and report a live pid.
+        return Ok(false);
+    }
+    let state = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    Ok(matches!(state.as_str(), "Z" | "Z+"))
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(crate) fn process_start_token(pid: u32) -> Result<Option<String>, V3LifecycleError> {
     if pid == 0 {

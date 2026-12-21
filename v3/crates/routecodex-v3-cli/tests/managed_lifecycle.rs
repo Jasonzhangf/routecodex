@@ -4183,7 +4183,11 @@ fn issue36df127_start_replaces_unresponsive_aggregate_with_attached_admin() {
     let config = write_config(&root, ports);
     let binary = env!("CARGO_BIN_EXE_rccv3");
     let admin_bind = format!("127.0.0.1:{admin_port}");
-    let command = || {
+    // A replacement that dies during startup must leave its real reason on disk:
+    // `Stdio::null()` turns any startup failure into an opaque readiness timeout.
+    let original_stderr = root.path().join("original.stderr.log");
+    let replacement_stderr = root.path().join("replacement.stderr.log");
+    let command = |stderr: &Path| {
         let mut command = managed_test_command(binary, &state_root);
         command
             .args(["start", "--foreground", "--snapall", "--config"])
@@ -4195,10 +4199,10 @@ fn issue36df127_start_replaces_unresponsive_aggregate_with_attached_admin() {
             .env("ROUTECODEX_V3_KILL_TIMEOUT_MS", "300")
             .env("V3_MANAGED_TEST_KEY", SECRET)
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::from(fs::File::create(stderr).unwrap()));
         command
     };
-    let mut original = command().spawn().unwrap();
+    let mut original = command(&original_stderr).spawn().unwrap();
     let mut replacement = None;
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         for port in ports.into_iter().chain([admin_port]) {
@@ -4206,40 +4210,78 @@ fn issue36df127_start_replaces_unresponsive_aggregate_with_attached_admin() {
         }
         let instance_dir = single_instance_dir(&state_root);
         wait_status_file_state(&instance_dir, "running");
+        let original_cache: Value =
+            serde_json::from_slice(&fs::read(instance_dir.join("pid.cache")).unwrap()).unwrap();
+        let original_pid = u64::from(original.id());
+        let original_nonce = original_cache["start_nonce"].as_str().unwrap().to_string();
+        // `start --foreground` replaces the CLI process in place (execve, see
+        // `foreground::exec_foreground_start`), so the pid the foreground CLI
+        // publishes for the running owner is the pid the test spawned. Pin that
+        // here so the readiness predicate below cannot drift back to a
+        // different (spawn-a-child) ownership model.
+        assert_eq!(
+            original_cache["pid"].as_u64(),
+            Some(original_pid),
+            "foreground start must publish its own pid, cache={original_cache}"
+        );
         assert_eq!(
             unsafe { libc::kill(original.id() as libc::pid_t, libc::SIGSTOP) },
             0
         );
-        replacement = Some(command().spawn().unwrap());
+        replacement = Some(command(&replacement_stderr).spawn().unwrap());
         let parent_pid = u64::from(replacement.as_ref().unwrap().id());
-        let original_pid = u64::from(original.id());
         assert!(wait_for_child_exit(&mut original, Duration::from_secs(15)));
-        let mut ready_pid = None;
         let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            // `start` publishes the managed child from a short-lived CLI parent,
-            // so the parent's own exit says nothing about readiness. The cache
-            // must name a live process that is neither the CLI parent nor the
-            // stopped owner, and that process must own the listeners.
-            let current = fs::read(instance_dir.join("pid.cache"))
+        let managed_pid = loop {
+            // Readiness is a *new generation* owning the listeners, not a
+            // different pid: the stopped owner must be gone, the published
+            // generation must differ from the owner the test just stopped, that
+            // process must be live, the instance must report `running`, and the
+            // replacement must hold all business listeners.
+            let cache = fs::read(instance_dir.join("pid.cache"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            let running = fs::read(instance_dir.join("status.json"))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .and_then(|value| value["pid"].as_u64());
-            if let Some(pid) = current.filter(|pid| {
-                *pid != parent_pid
-                    && *pid != original_pid
-                    && pid_live(u32::try_from(*pid).unwrap())
+                .is_some_and(|status| status["state"] == "running");
+            let published = cache.as_ref().and_then(|value| value["pid"].as_u64());
+            if let Some(pid) = published {
+                let published_generation = cache
+                    .as_ref()
+                    .and_then(|value| value["start_nonce"].as_str());
+                if pid == parent_pid
+                    && pid != original_pid
+                    && published_generation != Some(original_nonce.as_str())
+                    && pid_live(u32::try_from(pid).unwrap())
+                    && running
                     && ports
                         .iter()
                         .all(|port| TcpStream::connect(("127.0.0.1", *port)).is_ok())
-            }) {
-                ready_pid = Some(pid);
-                break;
+                {
+                    break pid;
+                }
             }
-            assert!(Instant::now() < deadline, "replacement never became ready");
+            assert!(
+                Instant::now() < deadline,
+                "replacement never became ready: replacement_pid={parent_pid} \
+                 original_owner_pid={original_pid} original_start_nonce={original_nonce} \
+                 pid_cache={} status={} original_stderr={:?} replacement_stderr={:?}\
+                 instance_files={:?} instance_dir={}",
+                fs::read_to_string(instance_dir.join("pid.cache")).unwrap_or_default(),
+                fs::read_to_string(instance_dir.join("status.json")).unwrap_or_default(),
+                fs::read_to_string(&original_stderr).unwrap_or_default(),
+                fs::read_to_string(&replacement_stderr).unwrap_or_default(),
+                fs::read_dir(&instance_dir)
+                    .map(|entries| entries
+                        .flatten()
+                        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>())
+                    .unwrap_or_default(),
+                instance_dir.display(),
+            );
             sleep(Duration::from_millis(50));
-        }
-        let managed_pid = ready_pid.expect("published managed pid");
+        };
         assert!(
             !pid_live(u32::try_from(original_pid).unwrap()),
             "replaced owner {original_pid} must be gone"

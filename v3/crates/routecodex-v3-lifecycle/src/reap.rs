@@ -274,7 +274,11 @@ pub(crate) fn managed_generation_has_exited(
         return Ok(false);
     }
     if unsafe { libc::kill(pid, 0) } == 0 {
-        return Ok(false);
+        // `kill(pid, 0)` also succeeds for a process that has terminated but
+        // whose parent has not reaped it yet: the zombie still holds the pid.
+        // Such a generation owns nothing any more and is exited. A running or
+        // merely stopped generation stays live.
+        return terminated_but_unreaped(cache.pid);
     }
     let error = std::io::Error::last_os_error();
     match error.raw_os_error() {

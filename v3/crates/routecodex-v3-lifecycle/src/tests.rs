@@ -1561,6 +1561,75 @@ impl Drop for ExitObservationChild {
     }
 }
 
+/// A managed generation that has been terminated but whose parent has not
+/// reaped it yet must read as *exited*.
+///
+/// `kill(pid, 0)` still succeeds for such a zombie because the pid stays in the
+/// process table, so the liveness decision has to look one level deeper. This
+/// pins the exact pair observed in the field: `kill(pid, 0) == 0` with no
+/// native process row. A running or merely `SIGSTOP`ped generation keeps its
+/// row and must stay "not exited".
+#[cfg(unix)]
+#[test]
+fn terminated_but_unreaped_generation_reads_as_exited() {
+    let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    let pid = child.id();
+    let cache = V3ManagedPidCache {
+        retained_control: None,
+        schema_version: SCHEMA_VERSION,
+        instance_id: "v3-unreaped-liveness".into(),
+        pid,
+        start_nonce: "unreaped-window".into(),
+        started_at_epoch_ms: epoch_ms(),
+        process_start_token: process_start_token(pid).unwrap(),
+    };
+    assert!(
+        cache.process_start_token.is_some(),
+        "a running generation must carry a start token"
+    );
+    assert!(
+        !managed_generation_has_exited(&cache).unwrap(),
+        "a running generation is not exited"
+    );
+
+    // A stopped generation still owns a native row, so it is live, not exited.
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) }, 0);
+    assert!(
+        !managed_generation_has_exited(&cache).unwrap(),
+        "a stopped generation is not exited"
+    );
+
+    // SIGKILL without reaping: the pid survives in the table so `kill(0)`
+    // keeps succeeding, while the native row disappears. That is the zombie
+    // window the takeover liveness check must classify as exited.
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) }, 0);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let signalled = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+        let row_gone = process_start_token(pid).unwrap().is_none();
+        if signalled && row_gone {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "child {pid} never reached the unreaped-zombie window: \
+             signalled={signalled} row_gone={row_gone}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        managed_generation_has_exited(&cache).unwrap(),
+        "a terminated but not yet reaped generation is exited, not live"
+    );
+
+    // Once the parent reaps it the pid is gone; the answer must stay "exited".
+    child.wait().unwrap();
+    assert!(
+        managed_generation_has_exited(&cache).unwrap(),
+        "a reaped generation is exited"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn forced_exit_observes_collection_between_native_queries() {
