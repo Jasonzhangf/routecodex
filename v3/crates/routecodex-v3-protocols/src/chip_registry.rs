@@ -80,7 +80,7 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
     ChipRegistryRow {
         chip_id: "routecodex.v3.config.publish_manifest",
         tier: "L1",
-        cold_policy: "",
+        cold_policy: "V3ConfigPublishManifestColdPolicy",
         in_port: "config-01-file-source",
         out_port: "config-05-manifest-published",
         effect: "Pure",
