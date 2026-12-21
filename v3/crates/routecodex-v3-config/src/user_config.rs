@@ -82,25 +82,6 @@ const USER_ROUTE_DEFAULT_SOURCE_RULES: &[UserRouteDefaultSourceRule] = &[
     },
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UserPoolFallbackAlias {
-    Main,
-    Sub,
-    None,
-}
-
-// @table:decisions object=UserRoutePoolProjection module=user-config
-const USER_ROUTE_POOL_PROJECTION_TABLE: &[(&str, UserPoolFallbackAlias)] = &[
-    ("thinking", UserPoolFallbackAlias::Main),
-    ("coding", UserPoolFallbackAlias::Main),
-    ("tools", UserPoolFallbackAlias::Sub),
-    ("search", UserPoolFallbackAlias::Sub),
-    ("web_search", UserPoolFallbackAlias::Sub),
-    ("compact", UserPoolFallbackAlias::None),
-    ("multimodal", UserPoolFallbackAlias::None),
-    ("longcontext", UserPoolFallbackAlias::None),
-];
-
 fn synthesize_default_user_route_pool(
     server_id: &str,
     routes: &BTreeMap<String, V3UserRoutePool>,
@@ -186,22 +167,6 @@ fn synthesize_default_user_route_pool(
                 tiers,
             })
         }
-    }
-}
-
-fn resolve_projected_user_route_pool<'a>(
-    routes: &'a BTreeMap<String, V3UserRoutePool>,
-    pool_id: &str,
-) -> Option<&'a V3UserRoutePool> {
-    if let Some(explicit) = routes.get(pool_id) {
-        return Some(explicit);
-    }
-    let (_, alias) =
-        crate::table_fsm::select(USER_ROUTE_POOL_PROJECTION_TABLE, |(id, _)| *id == pool_id)?;
-    match alias {
-        UserPoolFallbackAlias::Main => routes.get("main"),
-        UserPoolFallbackAlias::Sub => routes.get("sub"),
-        UserPoolFallbackAlias::None => None,
     }
 }
 
@@ -638,7 +603,7 @@ fn project_validated_user_config_03_authoring(
                 pool.active_keys = default_user_pool.active_keys.clone();
                 pool.targets = default_targets.clone();
             } else {
-                let user_pool = resolve_projected_user_route_pool(&server.routes, pool_id);
+                let user_pool = server.routes.get(pool_id);
                 pool.selection = user_pool
                     .map(|pool| pool.selection.clone())
                     .unwrap_or_default();

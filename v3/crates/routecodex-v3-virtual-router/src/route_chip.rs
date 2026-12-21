@@ -155,6 +155,22 @@ pub fn resolve_compaction_pool_choice(has_non_empty_compact: bool) -> V3Compacti
     .expect("compaction pool choice rules cover every boolean value")
 }
 
+// @table:decisions object=SimplifiedRoutePool module=virtual-router
+pub const ROUTE_SIGNAL_SIMPLIFIED_POOL_RULES: &[(&str, &str)] = &[
+    ("thinking", "main"),
+    ("coding", "main"),
+    ("tools", "sub"),
+    ("search", "sub"),
+    ("web_search", "sub"),
+];
+
+pub(crate) fn simplified_pool_for_signal(signal: &str) -> Option<&'static str> {
+    routecodex_v3_config::table_fsm::select(ROUTE_SIGNAL_SIMPLIFIED_POOL_RULES, |(key, _)| {
+        *key == signal
+    })
+    .map(|(_, pool)| *pool)
+}
+
 pub fn resolve_pool_path_with_rules(
     rules: &[V3PoolPathDecisionRow],
     ctx: &V3VirtualRouterOpContext,
@@ -421,8 +437,10 @@ impl Default for V3RouteClassifyAndHitColdTable {
                 "longcontext",
                 "coding",
                 "thinking",
+                "main",
                 "search",
                 "tools",
+                "sub",
                 "vision",
                 "web_search",
             ],
@@ -557,43 +575,59 @@ fn select_cold_pool_for_signal(
     hot: &V3RouteHitHotInput,
     signal_slot: u8,
 ) -> Result<Option<u16>, String> {
-    let signal_cap_bit = cold
+    let signal_name = cold
         .classifier
         .priority_order
         .get(signal_slot as usize)
-        .and_then(|signal_name| {
-            position(cold.capability_vocabulary, |cap| cap == signal_name).map(|slot| 1u32 << slot)
-        })
-        .unwrap_or(0);
-    let effective_caps = hot.request_capability_mask | signal_cap_bit;
+        .copied();
+    let find_cold_for = |cap_name: Option<&str>, target_pool_id: Option<&str>| {
+        let signal_cap_bit = cap_name
+            .and_then(|name| {
+                position(cold.capability_vocabulary, |cap| *cap == name).map(|slot| 1u32 << slot)
+            })
+            .unwrap_or(0);
+        let effective_caps = hot.request_capability_mask | signal_cap_bit;
 
-    precedence(cold.pools.as_ref(), |pool| {
-        if pool.is_default || !pool.has_match_rule || pool.targets.is_empty() {
-            return None;
-        }
-        let protocol_ok = pool
-            .entry_protocol_slot
-            .is_none_or(|slot| slot == hot.entry_protocol_slot);
-        let caps_ok =
-            (pool.required_capability_mask & effective_caps) == pool.required_capability_mask;
-        let min_ok = pool
-            .min_input_tokens
-            .is_none_or(|min_t| hot.current_turn_input_tokens >= min_t);
-        let max_ok = pool
-            .max_input_tokens
-            .is_none_or(|max_t| hot.current_turn_input_tokens <= max_t);
-        let signal_ok = (pool.signal_slot_mask & (1u16 << signal_slot)) != 0;
-        (protocol_ok && caps_ok && min_ok && max_ok && signal_ok).then_some(pool.precedence)
-    })
-    .map(|opt| {
-        opt.and_then(|winner| {
-            position(cold.pools.as_ref(), |row| row.pool_id == winner.pool_id).map(|idx| idx as u16)
+        precedence(cold.pools.as_ref(), |pool| {
+            if pool.is_default || !pool.has_match_rule || pool.targets.is_empty() {
+                return None;
+            }
+            let protocol_ok = pool
+                .entry_protocol_slot
+                .is_none_or(|slot| slot == hot.entry_protocol_slot);
+            let caps_ok =
+                (pool.required_capability_mask & effective_caps) == pool.required_capability_mask;
+            let min_ok = pool
+                .min_input_tokens
+                .is_none_or(|min_t| hot.current_turn_input_tokens >= min_t);
+            let max_ok = pool
+                .max_input_tokens
+                .is_none_or(|max_t| hot.current_turn_input_tokens <= max_t);
+            let signal_ok = match target_pool_id {
+                Some(id) => pool.pool_id == id,
+                None => (pool.signal_slot_mask & (1u16 << signal_slot)) != 0,
+            };
+            (protocol_ok && caps_ok && min_ok && max_ok && signal_ok).then_some(pool.precedence)
         })
-    })
-    .map_err(|ties| {
-        let ids: Vec<&str> = ties.into_iter().map(|p| p.pool_id.as_str()).collect();
-        format!("ambiguous matching pools in cold table: {ids:?}")
-    })
+        .map(|opt| {
+            opt.and_then(|winner| {
+                position(cold.pools.as_ref(), |row| row.pool_id == winner.pool_id)
+                    .map(|idx| idx as u16)
+            })
+        })
+        .map_err(|ties| {
+            let ids: Vec<&str> = ties.into_iter().map(|p| p.pool_id.as_str()).collect();
+            format!("ambiguous matching pools in cold table: {ids:?}")
+        })
+    };
+
+    if let Some(idx) = find_cold_for(signal_name, None)? {
+        return Ok(Some(idx));
+    }
+    if let Some(simplified) = signal_name.and_then(simplified_pool_for_signal) {
+        return find_cold_for(Some(simplified), Some(simplified));
+    }
+    Ok(None)
 }
 
 fn chip_resolve_pool_tiers(
