@@ -2471,17 +2471,23 @@ fn v3_entry_request_wants_sse(headers: &HeaderMap, payload: &Value) -> bool {
     v3_request_wants_sse(headers, payload)
 }
 
-fn build_v3_provider_failure_session_scope_for_request_with_payload(
+fn build_v3_provider_failure_session_scope_for_request_with_protocol(
     server: &V3ServerManifest,
+    entry_protocol: Option<&str>,
     headers: &HeaderMap,
     payload: Option<&Value>,
 ) -> Result<Option<V3ProviderFailureSessionScope>, String> {
-    let session_id = resolve_client_affinity_session_id(headers, payload)?;
-    session_id
-        .map(|session_id| {
-            V3ProviderFailureSessionScope::new(&server.id, &server.routing_group, &session_id)
-        })
-        .transpose()
+    let (session_id, route_affinity_key) =
+        resolve_client_scope_and_route_affinity(entry_protocol, headers, payload)?;
+    let Some(session_id) = session_id else {
+        return Ok(None);
+    };
+    let scope = V3ProviderFailureSessionScope::new(&server.id, &server.routing_group, &session_id)?;
+    let scope = match route_affinity_key {
+        Some(key) => scope.with_route_affinity_key(key)?,
+        None => scope,
+    };
+    Ok(Some(scope))
 }
 
 /// Get the provider-failure control scope without changing the client request.
@@ -2490,15 +2496,19 @@ fn build_v3_provider_failure_session_scope_for_request_with_payload(
 /// It is useful when present, but it is not a prerequisite for an ordinary
 /// request. Requests without one use their already allocated internal request
 /// id as a request-local control-scope key.
-fn get_failure_session_scope_with_payload(
+fn get_failure_session_scope_with_protocol(
     server: &V3ServerManifest,
+    entry_protocol: Option<&str>,
     headers: &HeaderMap,
     payload: Option<&Value>,
     request_id: &str,
 ) -> Result<V3ProviderFailureSessionScope, String> {
-    if let Some(scope) =
-        build_v3_provider_failure_session_scope_for_request_with_payload(server, headers, payload)?
-    {
+    if let Some(scope) = build_v3_provider_failure_session_scope_for_request_with_protocol(
+        server,
+        entry_protocol,
+        headers,
+        payload,
+    )? {
         return Ok(scope);
     }
     Ok(V3ProviderFailureSessionScope::new(
@@ -2514,7 +2524,7 @@ fn build_v3_provider_failure_session_scope_for_request(
     server: &V3ServerManifest,
     headers: &HeaderMap,
 ) -> Result<Option<V3ProviderFailureSessionScope>, String> {
-    build_v3_provider_failure_session_scope_for_request_with_payload(server, headers, None)
+    build_v3_provider_failure_session_scope_for_request_with_protocol(server, None, headers, None)
 }
 
 #[cfg(test)]
@@ -2523,7 +2533,7 @@ fn get_failure_session_scope(
     headers: &HeaderMap,
     request_id: &str,
 ) -> Result<V3ProviderFailureSessionScope, String> {
-    get_failure_session_scope_with_payload(server, headers, None, request_id)
+    get_failure_session_scope_with_protocol(server, None, headers, None, request_id)
 }
 
 /// Record private Chat Relay failure evidence through the shared serializer.

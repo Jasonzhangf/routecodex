@@ -540,7 +540,7 @@ pub(crate) fn observe_v3_target_successors(
     let request_scope = scope_owned.as_scope();
     let active = keys.map(|state| V3ActiveKeySelectionContext {
         listener_id: scope.server_id(),
-        session_id: scope.is_client_session().then_some(scope.session_id()),
+        session_id: scope.route_affinity_session_id(),
         state,
         excluded: &scope_owned.undispatched_skipped_identities,
     });
@@ -662,7 +662,7 @@ pub(crate) fn refresh_selected_dispatch(
     };
     let active_ctx = keys.map(|state| routecodex_v3_target::V3ActiveKeySelectionContext {
         listener_id: session.server_id(),
-        session_id: session.is_client_session().then_some(session.session_id()),
+        session_id: session.route_affinity_session_id(),
         state,
         excluded: &scope_owned.undispatched_skipped_identities,
     });
@@ -913,14 +913,14 @@ pub(crate) fn record_v3_route_affinity_success(
     let Some(state) = active_keys else {
         return;
     };
-    if !failure_session_scope.is_client_session() {
+    let Some(affinity_key) = failure_session_scope.route_affinity_session_id() else {
         return;
-    }
+    };
     state.record_route_affinity_success(
         failure_session_scope.server_id(),
         &selected.route.routing_group_id,
         &selected.route.pool_id,
-        failure_session_scope.session_id(),
+        affinity_key,
         &selected.candidate.active_key_identity(),
         now_ms,
     );

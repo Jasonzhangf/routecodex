@@ -365,8 +365,9 @@ pub(crate) async fn execute_responses_relay_websocket_output(
     payload: Value,
     protocol_plan: Option<&V3ResponsesProtocolExecutionPlan>,
 ) -> V3ResponsesDirectServerOutcome {
-    let provider_failure_session_scope = match get_failure_session_scope_with_payload(
+    let provider_failure_session_scope = match get_failure_session_scope_with_protocol(
         &state.server,
+        Some("responses"),
         headers,
         Some(&payload),
         &request_id,

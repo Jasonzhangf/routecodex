@@ -299,3 +299,151 @@ async fn weighted_pool_sticks_to_same_provider_key_model_and_fails_over_smoothly
 
     harness.shutdown().await;
 }
+
+#[tokio::test]
+async fn responses_prompt_cache_key_outranks_session_id_header_for_sticky_affinity() {
+    let _guard = LOCK.lock().await;
+    let harness = AffinityHarness::start().await;
+    let client = reqwest::Client::new();
+
+    // Part A: same prompt_cache_key across 6 distinct session-id headers must
+    // stick to one exact (provider, key, model).
+    let mut shared_pck_targets = BTreeSet::new();
+    for turn in 0..6 {
+        let resp = client
+            .post(format!("{}/v1/responses", harness.base))
+            .header("session-id", format!("sess-turn-{turn}"))
+            .json(&json!({
+                "model": "wire",
+                "prompt_cache_key": "pck-shared-across-sessions",
+                "input": format!("shared pck turn {turn}")
+            }))
+            .send()
+            .await
+            .expect("responses request with shared prompt_cache_key");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value = resp.json().await.expect("responses json");
+        let chosen = body["output"][0]["content"][0]["text"]
+            .as_str()
+            .expect("assistant text carrying upstream token")
+            .to_string();
+        shared_pck_targets.insert(chosen);
+    }
+    assert_eq!(
+        shared_pck_targets.len(),
+        1,
+        "all turns sharing prompt_cache_key across distinct session-id headers must stick to one provider:key, got {shared_pck_targets:?}"
+    );
+    let pinned = shared_pck_targets.into_iter().next().unwrap();
+
+    // Part B: 500 on pinned target fails over smoothly and rebinds by prompt_cache_key.
+    harness.upstream_state.lock().unwrap().fail_once_for = Some(pinned.clone());
+    let failover_resp = client
+        .post(format!("{}/v1/responses", harness.base))
+        .header("session-id", "sess-failover")
+        .json(&json!({
+            "model": "wire",
+            "prompt_cache_key": "pck-shared-across-sessions",
+            "input": "turn after 500"
+        }))
+        .send()
+        .await
+        .expect("failover responses request");
+    assert_eq!(failover_resp.status(), StatusCode::OK);
+    let failover_body: Value = failover_resp.json().await.expect("failover json");
+    let rebound = failover_body["output"][0]["content"][0]["text"]
+        .as_str()
+        .expect("rebound target")
+        .to_string();
+    assert_ne!(rebound, pinned, "500 must fail over to a healthy sibling");
+
+    let followup_resp = client
+        .post(format!("{}/v1/responses", harness.base))
+        .header("session-id", "sess-followup")
+        .json(&json!({
+            "model": "wire",
+            "prompt_cache_key": "pck-shared-across-sessions",
+            "input": "turn after rebind"
+        }))
+        .send()
+        .await
+        .expect("followup responses request");
+    assert_eq!(followup_resp.status(), StatusCode::OK);
+    let followup_body: Value = followup_resp.json().await.expect("followup json");
+    assert_eq!(
+        followup_body["output"][0]["content"][0]["text"].as_str(),
+        Some(rebound.as_str()),
+        "followup turn with same prompt_cache_key and new session-id must stick to rebound target"
+    );
+
+    // Part C: two distinct prompt_cache_key values sharing the same session-id
+    // maintain independent sticky bindings; failing over branch A does not
+    // rebind branch B away from its pinned target.
+    let mut branch_a_target = String::new();
+    let mut branch_b_target = String::new();
+    for (pck, slot) in [
+        ("pck-branch-a", &mut branch_a_target),
+        ("pck-branch-b", &mut branch_b_target),
+    ] {
+        let resp = client
+            .post(format!("{}/v1/responses", harness.base))
+            .header("session-id", "sess-split")
+            .json(&json!({
+                "model": "wire",
+                "prompt_cache_key": pck,
+                "input": format!("seed {pck}")
+            }))
+            .send()
+            .await
+            .expect("seed branch request");
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body: Value = resp.json().await.expect("seed branch json");
+        *slot = body["output"][0]["content"][0]["text"]
+            .as_str()
+            .expect("branch token")
+            .to_string();
+    }
+
+    // Fail over branch A (with a 500 on branch A's pinned target).
+    harness.upstream_state.lock().unwrap().fail_once_for = Some(branch_a_target.clone());
+    let branch_a_failover = client
+        .post(format!("{}/v1/responses", harness.base))
+        .header("session-id", "sess-split")
+        .json(&json!({
+            "model": "wire",
+            "prompt_cache_key": "pck-branch-a",
+            "input": "failover branch a"
+        }))
+        .send()
+        .await
+        .expect("branch a failover request");
+    assert_eq!(branch_a_failover.status(), StatusCode::OK);
+    let branch_a_failover_body: Value = branch_a_failover.json().await.expect("branch a json");
+    let branch_a_rebound = branch_a_failover_body["output"][0]["content"][0]["text"]
+        .as_str()
+        .expect("branch a rebound")
+        .to_string();
+    assert_ne!(branch_a_rebound, branch_a_target);
+
+    // Branch B must still stick to its original pinned target.
+    let branch_b_followup = client
+        .post(format!("{}/v1/responses", harness.base))
+        .header("session-id", "sess-split")
+        .json(&json!({
+            "model": "wire",
+            "prompt_cache_key": "pck-branch-b",
+            "input": "followup branch b"
+        }))
+        .send()
+        .await
+        .expect("branch b followup request");
+    assert_eq!(branch_b_followup.status(), StatusCode::OK);
+    let branch_b_followup_body: Value = branch_b_followup.json().await.expect("branch b json");
+    assert_eq!(
+        branch_b_followup_body["output"][0]["content"][0]["text"].as_str(),
+        Some(branch_b_target.as_str()),
+        "failing over pck-branch-a must not disturb pck-branch-b even when session-id is shared"
+    );
+
+    harness.shutdown().await;
+}

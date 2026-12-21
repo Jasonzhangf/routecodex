@@ -327,10 +327,7 @@ impl PlanExecutionOperator {
                         match (self.active_keys.as_deref(), excluded_active.as_ref()) {
                             (Some(state), Some(excluded)) => Some(V3ActiveKeySelectionContext {
                                 listener_id: self.failure_session_scope.server_id(),
-                                session_id: self
-                                    .failure_session_scope
-                                    .is_client_session()
-                                    .then_some(self.failure_session_scope.session_id()),
+                                session_id: self.failure_session_scope.route_affinity_session_id(),
                                 state,
                                 excluded,
                             }),

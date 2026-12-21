@@ -176,8 +176,9 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             error,
         ));
     }
-    let provider_failure_session_scope = match get_failure_session_scope_with_payload(
+    let provider_failure_session_scope = match get_failure_session_scope_with_protocol(
         &state.server,
+        Some(entry_protocol.as_str()),
         &request_headers,
         Some(&payload),
         &request_id,

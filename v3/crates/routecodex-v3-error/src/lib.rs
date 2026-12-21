@@ -450,6 +450,12 @@ pub struct V3ProviderFailureSessionScope {
     /// state, because it is a fresh key per request.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     client_session: bool,
+    /// Optional explicit key for route cache affinity and active-key sticky
+    /// selection (for example `prompt_cache_key` on `/v1/responses`).
+    /// Keeps `session_id` focused on the client session scope for logging and
+    /// session-bound control state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    route_affinity_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     transport_pipeline_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -479,6 +485,7 @@ impl V3ProviderFailureSessionScope {
             routing_group: required(routing_group.into(), "routing_group")?,
             session_id: required(session_id.into(), "session_id")?,
             client_session: true,
+            route_affinity_key: None,
             transport_pipeline_id: None,
             transport_port: None,
             transport_runtime_generation: None,
@@ -490,6 +497,20 @@ impl V3ProviderFailureSessionScope {
     pub fn as_request_local(mut self) -> Self {
         self.client_session = false;
         self
+    }
+
+    /// Sets an explicit route cache affinity key (for example
+    /// `prompt_cache_key` on `/v1/responses`) without altering `session_id`.
+    pub fn with_route_affinity_key(mut self, key: impl Into<String>) -> Result<Self, String> {
+        let key = key.into();
+        let trimmed = key.trim();
+        if trimmed.is_empty() {
+            return Err(
+                "provider failure session scope route_affinity_key cannot be empty".to_string(),
+            );
+        }
+        self.route_affinity_key = Some(trimmed.to_string());
+        Ok(self)
     }
 
     pub fn with_transport_handoff_scope(
@@ -524,6 +545,16 @@ impl V3ProviderFailureSessionScope {
     /// scope can carry sticky provider selection across requests.
     pub fn is_client_session(&self) -> bool {
         self.client_session
+    }
+
+    /// Key used for route cache affinity and active-key sticky selection.
+    /// Prefers an explicit route affinity key (for example `prompt_cache_key`
+    /// on `/v1/responses`), falling back to the client `session_id` when
+    /// `client_session` is true, and returning `None` for request-local scopes.
+    pub fn route_affinity_session_id(&self) -> Option<&str> {
+        self.route_affinity_key
+            .as_deref()
+            .or_else(|| self.client_session.then_some(self.session_id.as_str()))
     }
 
     pub fn transport_handoff_scope(&self) -> Option<(&str, u16, u64)> {
