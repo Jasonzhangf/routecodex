@@ -164,10 +164,7 @@ impl V3InFlightTracker {
     }
 
     /// Wait until either a slot is released or the FIFO queue changes.
-    pub async fn wait_slot_or_deadline(
-        &self,
-        deadline: Option<tokio::time::Instant>,
-    ) -> bool {
+    pub async fn wait_slot_or_deadline(&self, deadline: Option<tokio::time::Instant>) -> bool {
         let slot_notified = self.slot_released.notified();
         let fifo_notified = self.fifo_changed.notified();
         tokio::pin!(slot_notified);
@@ -420,7 +417,8 @@ mod tests {
 
         tracker.record_local_success("omlx:key1");
         assert!(tracker.local_backoff_until("omlx:key1").is_none());
-        let (o_reset, d_reset) = tracker.record_local_overload("omlx:key1", Some(&[50, 100]), resolve);
+        let (o_reset, d_reset) =
+            tracker.record_local_overload("omlx:key1", Some(&[50, 100]), resolve);
         assert_eq!((o_reset, d_reset), (1, Duration::from_millis(50)));
     }
 
