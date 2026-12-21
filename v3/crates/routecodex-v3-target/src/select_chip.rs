@@ -820,6 +820,19 @@ pub const DEFAULT_CANDIDATE_ELIGIBILITY_RULES: &[V3CandidateEligibilityRuleRow] 
     ("eligible", |_| true, Verdict::Eligible),
 ];
 
+// @table:decisions object=ConcurrencyWaitHealthEligibility module=virtual-router-target
+pub const CONCURRENCY_WAIT_HEALTH_ELIGIBILITY_TABLE: &[(bool, bool)] =
+    &[(true, true), (false, false)];
+
+pub fn concurrency_saturation_triggers_slot_wait(health_available: bool) -> bool {
+    decide_one(
+        CONCURRENCY_WAIT_HEALTH_ELIGIBILITY_TABLE,
+        |&(available, _)| available == health_available,
+        |&(_, wait_eligible)| wait_eligible,
+    )
+    .expect("concurrency wait health eligibility rules cover every boolean value")
+}
+
 pub fn resolve_candidate_eligibility_with_rules(
     rules: &[V3CandidateEligibilityRuleRow],
     facts: &V3CandidateLiveFacts,
@@ -1689,6 +1702,12 @@ mod tests {
             .unwrap();
         assert!(!select_entry.enabled);
         assert_eq!(select_entry.reason.as_deref(), Some(eval_err.as_str()));
+    }
+
+    #[test]
+    fn concurrency_wait_health_eligibility_excludes_unhealthy_candidates() {
+        assert!(concurrency_saturation_triggers_slot_wait(true));
+        assert!(!concurrency_saturation_triggers_slot_wait(false));
     }
 
     #[test]

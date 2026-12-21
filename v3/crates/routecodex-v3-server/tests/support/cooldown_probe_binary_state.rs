@@ -160,6 +160,7 @@ bind = "127.0.0.1"
 port = {port}
 routing_group = "default"
 endpoints = ["responses"]
+direct_model_backup_to_default = false
 {execution}
 [providers.primary]
 type = "responses"
@@ -763,7 +764,7 @@ async fn direct_tenth_429_crosses_120_seconds_while_in_flight_public_http() {
             .unwrap()
             .as_millis() as u64
     };
-    let first_429_ms = wall_now() - 115_000;
+    let first_429_ms = wall_now() - 90_000;
     let threshold = first_429_ms + 120_000;
     let clock = Arc::new(ObservationClock(AtomicU64::new(first_429_ms)));
     let mut managed = Managed::start_source_with_clock(

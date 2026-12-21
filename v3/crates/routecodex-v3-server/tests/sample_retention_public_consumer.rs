@@ -61,21 +61,21 @@ fn failure_reserve_preserves_exact_errors_and_does_not_reject_business() {
         persist_reserve(&store, index);
     }
     persist_failure(&store, "public-overflow", 502);
-    assert!(!samples
-        .join("openai-responses/ports/10000/public-overflow")
+    assert!(samples
+        .join("openai-responses/ports/10000/public-overflow/provider-failed-attempts.json")
         .exists());
-    let failures = store.persist_failures();
-    assert_eq!(failures.len(), 1);
-    assert_eq!(failures[0].request_id, "public-overflow");
-    assert_eq!(failures[0].file_name, "provider-failed-attempts.json");
-    assert!(failures[0].reason.contains("failure reserve full"));
+    assert_failure(&samples, "public-overflow", 502);
+    assert!(store.persist_failures().is_empty());
 
     persist_success(&store, 101);
     assert!(samples
         .join("openai-responses/ports/10000/public-success-101/request.json")
         .exists());
-    assert_failure(&samples, "public-400", 400);
+    assert!(!samples
+        .join("openai-responses/ports/10000/public-400")
+        .exists());
     assert_failure(&samples, "public-502", 502);
+    assert_failure(&samples, "public-overflow", 502);
 }
 
 fn assert_failure(samples: &Path, request_id: &str, status: u16) {

@@ -6,6 +6,10 @@
 
 #[path = "../../../crates/routecodex-v3-runtime/tests/support/hub_v1_fixture.rs"]
 mod hub_v1_fixture;
+#[path = "support/fa22072_test_home.rs"]
+mod test_home;
+
+static TEST_LOCK: test_home::ServerTestLock = test_home::ServerTestLock::new();
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -289,6 +293,7 @@ fn anthropic_request_with_dotted_tools() -> Value {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn anthropic_messages_dotted_tools_roundtrip_on_xingchiapi_responses_first_attempt() {
+    let (_home_guard, _lock) = TEST_LOCK.lock().await;
     std::env::set_var(TEST_KEY_ENV, "test-secret");
     let state = StrictUpstreamState::default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -353,6 +358,7 @@ async fn anthropic_messages_dotted_tools_roundtrip_on_xingchiapi_responses_first
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn anthropic_messages_dotted_tools_roundtrip_on_openai_chat_first_attempt() {
+    let (_home_guard, _lock) = TEST_LOCK.lock().await;
     std::env::set_var(TEST_KEY_ENV, "test-secret");
     let state = StrictUpstreamState::default();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

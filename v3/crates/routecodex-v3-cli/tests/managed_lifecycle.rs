@@ -1225,7 +1225,7 @@ fn inactive_recovery_requests_do_not_block_sigint_exit() {
     fs::write(&config, source.replacen(marker, &availability, 1)).unwrap();
     let mut server = OwnedServer(
         managed_test_command(env!("CARGO_BIN_EXE_rccv3"), &state_root)
-            .args(["start", "--config"])
+            .args(["start", "--foreground", "--config"])
             .arg(&config)
             .env("HOME", &home)
             .env("ROUTECODEX_V3_STATE_DIR", &state_root)
@@ -1340,7 +1340,7 @@ fn temporary_config_foreground_start_exits_after_config_removal() {
     let binary = env!("CARGO_BIN_EXE_rccv3");
 
     let mut start = managed_test_command(binary, &state_root)
-        .args(["start", "--config"])
+        .args(["start", "--foreground", "--config"])
         .arg(&temp_config)
         .env("ROUTECODEX_V3_STATE_DIR", &state_root)
         .env(
@@ -3835,6 +3835,7 @@ fn f8c64a9_restart_slow_observability_retains_responsive_owner() {
         command
     };
     let mut child = command("start")
+        .arg("--foreground")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -3911,6 +3912,7 @@ fn f8c64a9_shutdown_slow_writer_remains_pending_until_exit() {
     };
     let original_config = fs::read_to_string(&config).unwrap();
     let mut previous = command("start")
+        .arg("--foreground")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -3940,6 +3942,7 @@ fn f8c64a9_shutdown_slow_writer_remains_pending_until_exit() {
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     fs::write(&config, format!("{original_config}\n# second owner\n")).unwrap();
     let mut child = command("start")
+        .arg("--foreground")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -4169,7 +4172,7 @@ fn issue36df127_start_replaces_unresponsive_aggregate_with_attached_admin() {
     let command = || {
         let mut command = managed_test_command(binary, &state_root);
         command
-            .args(["start", "--snapall", "--config"])
+            .args(["start", "--foreground", "--snapall", "--config"])
             .arg(&config)
             .env("HOME", &home)
             .env("ROUTECODEX_V3_STATE_DIR", &state_root)

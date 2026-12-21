@@ -280,6 +280,30 @@ fn direct_consumer_preserves_native_reasoning_marker() {
 }
 
 #[test]
+fn direct_consumer_reconciles_item_ids_scoped_by_type_and_call_id() {
+    let mut consumer = V3DirectSseContentConsumer::default()
+        .with_provider_protocol(V3HubProviderWireProtocol::Responses);
+    let mut function_added = SseObjectFrame::from_json(
+        r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"function_item","type":"function_call","call_id":"dup","name":"lookup","arguments":""}}"#,
+    )
+    .unwrap();
+    let mut custom_added = SseObjectFrame::from_json(
+        r#"{"type":"response.output_item.added","output_index":1,"item":{"id":"custom_item","type":"custom_tool_call","call_id":"dup","name":"echo","input":""}}"#,
+    )
+    .unwrap();
+    let mut completed = SseObjectFrame::from_json(
+        r#"{"type":"response.completed","response":{"id":"resp_mixed","output":[{"id":"function_regen","type":"function_call","call_id":"dup","name":"lookup","arguments":"{}"},{"id":"custom_regen","type":"custom_tool_call","call_id":"dup","name":"echo","input":"hi"}]}}"#,
+    )
+    .unwrap();
+    consumer.consume(&mut function_added).unwrap();
+    consumer.consume(&mut custom_added).unwrap();
+    consumer.consume(&mut completed).unwrap();
+    let output = &completed.data_value().unwrap()["response"]["output"];
+    assert_eq!(output[0]["id"], "function_item");
+    assert_eq!(output[1]["id"], "custom_item");
+}
+
+#[test]
 fn direct_consumer_preserves_native_reasoning_done() {
     let mut consumer = V3DirectSseContentConsumer::default()
         .with_provider_protocol(V3HubProviderWireProtocol::Responses)
@@ -469,10 +493,7 @@ fn direct_consumer_reconciles_regenerated_function_call_item_ids_in_response_com
         consumer.consume(&mut delta_1).unwrap(),
         SseObjectConsumerAction::RewriteData
     );
-    assert_eq!(
-        delta_1.data_value().unwrap()["item_id"],
-        "item_stream_1"
-    );
+    assert_eq!(delta_1.data_value().unwrap()["item_id"], "item_stream_1");
 
     let mut done_1 = SseObjectFrame::from_json(
         r#"{"type":"response.output_item.done","output_index":0,"item":{"id":"item_stream_1","type":"function_call","status":"completed","call_id":"call_a","name":"get_a","arguments":"{\"x\":1}"}}"#,

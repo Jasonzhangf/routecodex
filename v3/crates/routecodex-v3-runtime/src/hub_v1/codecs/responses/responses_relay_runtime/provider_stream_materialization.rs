@@ -200,12 +200,10 @@ pub(super) async fn build_v3_hub_resp_inbound_02_from_provider_stream_events_for
         && anthropic_context.preserves_native_search_blocks()
         && crate::hub_v1::anthropic_response_has_native_search_result(&response));
     if !has_business_content {
-        return Err(
-            crate::hub_v1::empty_provider_attempt_failure_with_response(
-                provider_protocol,
-                Some(&response),
-            ),
-        );
+        return Err(crate::hub_v1::empty_provider_attempt_failure_with_response(
+            provider_protocol,
+            Some(&response),
+        ));
     }
     Ok(response)
 }

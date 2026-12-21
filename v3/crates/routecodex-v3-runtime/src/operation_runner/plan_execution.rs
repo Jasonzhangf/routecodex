@@ -694,7 +694,9 @@ pub(crate) fn saturated_wait_policy(
         .unwrap_or(60_000);
     let queue_key = saturated
         .iter()
-        .find(|candidate| !wait_until_slot || (candidate.is_local && candidate.concurrency_wait_until_slot))
+        .find(|candidate| {
+            !wait_until_slot || (candidate.is_local && candidate.concurrency_wait_until_slot)
+        })
         .map(|candidate| format!("{}:{}", candidate.provider_id, candidate.auth_alias))
         .unwrap_or_else(|| "default".to_string());
     V3SaturatedWaitPolicy {
@@ -722,6 +724,7 @@ pub(crate) async fn await_v3_plan_execution_with_control_deadline<
         }
     };
     tokio::select! {
+        biased;
         result = &mut planning => result,
         () = timeout_fut => {
             let stop = match raise_v3_source_via_err01(
@@ -739,24 +742,48 @@ pub(crate) async fn await_v3_plan_execution_with_control_deadline<
     }
 }
 
-pub(crate) async fn sleep_consecutive_error_backoff(
-    consecutive_error_ordinal: u32,
+pub(crate) async fn apply_consecutive_error_backoff(
+    attempt_dispatched: bool,
+    consecutive_errors: &mut u32,
     residence_deadline: std::time::Instant,
 ) {
+    let pre_decision =
+        routecodex_v3_error::backoff_chip::resolve_consecutive_error_backoff_decision(
+            &routecodex_v3_error::backoff_chip::V3ConsecutiveBackoffFacts {
+                attempt_dispatched,
+                has_budget_for_backoff: true,
+            },
+        );
+    if !matches!(
+        pre_decision,
+        Ok(routecodex_v3_error::backoff_chip::V3ConsecutiveBackoffDecision::ApplyLadder)
+    ) {
+        return;
+    }
+    *consecutive_errors = consecutive_errors.saturating_add(1);
     let Ok(backoff_ms) = routecodex_v3_error::backoff_chip::resolve_consecutive_error_backoff_ms(
-        consecutive_error_ordinal,
+        *consecutive_errors,
     ) else {
         return;
     };
     if backoff_ms == 0 {
         return;
     }
+    let backoff = std::time::Duration::from_millis(backoff_ms);
     let remaining = residence_deadline.saturating_duration_since(std::time::Instant::now());
-    if remaining.is_zero() {
-        return;
+    let budget_decision =
+        routecodex_v3_error::backoff_chip::resolve_consecutive_error_backoff_decision(
+            &routecodex_v3_error::backoff_chip::V3ConsecutiveBackoffFacts {
+                attempt_dispatched,
+                has_budget_for_backoff: remaining > backoff,
+            },
+        );
+    if matches!(
+        budget_decision,
+        Ok(routecodex_v3_error::backoff_chip::V3ConsecutiveBackoffDecision::ApplyLadder)
+    ) {
+        tokio::time::sleep(backoff).await;
     }
-    let delay = std::time::Duration::from_millis(backoff_ms).min(remaining);
-    tokio::time::sleep(delay).await;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

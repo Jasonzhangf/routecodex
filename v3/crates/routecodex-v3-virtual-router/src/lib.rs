@@ -546,19 +546,28 @@ fn select_best_matching_pool<'a>(
     facts: &V3RouterRequestFacts,
     route_signal: &str,
 ) -> Result<Option<&'a V3RoutePoolManifest>, V3VirtualRouterError> {
-    precedence(pools, |(pool_id, pool)| {
-        let rule = pool.match_rule.as_ref()?;
-        (*pool_id != DEFAULT_ROUTE
-            && !pool.targets.is_empty()
-            && pool_matches(rule, facts, route_signal)
-            && pool_route_signal_matches(pool_id, rule, route_signal))
-        .then_some(rule.precedence)
-    })
-    .map(|selected| selected.map(|(_, pool)| pool))
-    .map_err(|ties| V3VirtualRouterError::AmbiguousPoolMatches {
-        group_id: group_id.to_string(),
-        pool_ids: ties.into_iter().map(|(id, _)| id.clone()).collect(),
-    })
+    let find_for_signal = |signal: &str| {
+        precedence(pools, |(pool_id, pool)| {
+            let rule = pool.match_rule.as_ref()?;
+            (*pool_id != DEFAULT_ROUTE
+                && !pool.targets.is_empty()
+                && pool_matches(rule, facts, signal)
+                && pool_route_signal_matches(pool_id, rule, signal))
+            .then_some(rule.precedence)
+        })
+        .map(|selected| selected.map(|(_, pool)| pool))
+        .map_err(|ties| V3VirtualRouterError::AmbiguousPoolMatches {
+            group_id: group_id.to_string(),
+            pool_ids: ties.into_iter().map(|(id, _)| id.clone()).collect(),
+        })
+    };
+    if let Some(pool) = find_for_signal(route_signal)? {
+        return Ok(Some(pool));
+    }
+    if let Some(simplified) = route_chip::simplified_pool_for_signal(route_signal) {
+        return find_for_signal(simplified);
+    }
+    Ok(None)
 }
 
 /// Materialize the config-resolved provider/model only after the FSM selects it.

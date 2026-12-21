@@ -150,6 +150,7 @@ bind = "127.0.0.1"
 port = {port}
 routing_group = "direct_relay_handoff"
 endpoints = ["openai_chat"]
+direct_model_backup_to_default = false
 {execution}
 [providers.alpha]
 type = "openai_chat"

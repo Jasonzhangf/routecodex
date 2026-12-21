@@ -1,5 +1,5 @@
 use routecodex_v3_config::{
-    collect_v3_route_group_catalog_model_refs,
+    collect_v3_route_group_catalog_model_refs, collect_v3_route_group_provider_models,
     internal::{
         is_v3_hidden_codex_future_model, v3_builtin_catalog_model_ids, v3_builtin_model_defaults,
         V3BuiltinModelDefaults,
@@ -125,16 +125,13 @@ pub fn build_v3_models_catalog(
     // Direct-routing surface: expose `provider.model` only for enabled provider
     // models referenced by the current server's routing_group, so unrouted
     // providers/models are never leaked into this listener's catalog.
-    let routed_provider_models: BTreeSet<(&str, &str)> = scoped_models
-        .values()
-        .map(|model_ref| (model_ref.provider_id.as_str(), model_ref.model_id.as_str()))
-        .collect();
+    let routed_provider_models = collect_v3_route_group_provider_models(manifest, routing_group);
     for provider in manifest.providers.values() {
         if !provider.enabled {
             continue;
         }
         for model in provider.models.values() {
-            if !routed_provider_models.contains(&(provider.id.as_str(), model.id.as_str())) {
+            if !routed_provider_models.contains(&(provider.id.clone(), model.id.clone())) {
                 continue;
             }
             let direct_id = format!("{}.{}", provider.id, model.id);
@@ -157,8 +154,9 @@ pub fn build_v3_models_catalog(
         if let Some((provider_id, model_id)) = entry_id.split_once('/') {
             if let Some(provider) = manifest.providers.get(provider_id).filter(|p| p.enabled) {
                 if let Some(model) = provider.models.get(model_id) {
-                    if routed_provider_models.contains(&(provider.id.as_str(), model.id.as_str())) {
-                        let item = build_direct_provider_model_catalog_item(entry_id, provider, model);
+                    if routed_provider_models.contains(&(provider.id.clone(), model.id.clone())) {
+                        let item =
+                            build_direct_provider_model_catalog_item(entry_id, provider, model);
                         seen.insert(entry_id.to_string());
                         data.push(Value::Object(item));
                         continue;
@@ -488,11 +486,8 @@ wire_name = "m-unrouted"
         )
         .expect("compile");
 
-        let catalog = build_v3_models_catalog(
-            &manifest,
-            &manifest.servers["srv_a"].routing_group,
-            &[],
-        );
+        let catalog =
+            build_v3_models_catalog(&manifest, &manifest.servers["srv_a"].routing_group, &[]);
         let ids: Vec<&str> = catalog["data"]
             .as_array()
             .unwrap()
@@ -562,11 +557,8 @@ capabilities = ["text", "reasoning", "tools", "multimodal", "vision"]
         .expect("compile");
 
         let server = &manifest.servers["srv_10000"];
-        let catalog = build_v3_models_catalog(
-            &manifest,
-            &server.routing_group,
-            &server.expose_models,
-        );
+        let catalog =
+            build_v3_models_catalog(&manifest, &server.routing_group, &server.expose_models);
         let entries = catalog["data"].as_array().unwrap();
         let slash_entry = entries
             .iter()
@@ -580,5 +572,81 @@ capabilities = ["text", "reasoning", "tools", "multimodal", "vision"]
             .expect("auto entry");
         assert_eq!(auto_entry["input_modalities"], json!(["text", "image"]));
         assert_eq!(auto_entry["supports_image_detail_original"], json!(true));
+    }
+
+    #[test]
+    fn multi_provider_shared_model_exposes_direct_entry_for_every_routed_provider() {
+        let manifest = compile_v3_config_05_manifest(
+            parse_v3_config_02_authoring(
+                r#"
+version = 3
+
+[servers.srv_multi]
+bind = "127.0.0.1"
+port = 4444
+routing_group = "grp_multi"
+endpoints = ["responses"]
+[servers.srv_multi.execution]
+allowed_modes = ["direct", "relay"]
+allowed_invocation_sources = ["client", "dry_run"]
+allowed_transports = ["json", "sse"]
+[servers.srv_multi.execution.attempt_store]
+residence_timeout_ms = 5000
+
+[route_groups.grp_multi.pools.default]
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "p1", model = "shared", priority = 10 },
+  { kind = "provider_model", provider = "p2", model = "shared", priority = 5 },
+]
+
+[providers.p1]
+enabled = true
+type = "responses"
+base_url = "http://127.0.0.1:8101/v1"
+default_model = "shared"
+auth = { type = "api_key", entries = [{ alias = "k1", api_key = "sk-1" }] }
+[providers.p1.models.shared]
+wire_name = "shared"
+capabilities = ["text"]
+[providers.p1.models.unrouted]
+wire_name = "unrouted"
+capabilities = ["text"]
+
+[providers.p2]
+enabled = true
+type = "responses"
+base_url = "http://127.0.0.1:8102/v1"
+default_model = "shared"
+auth = { type = "api_key", entries = [{ alias = "k1", api_key = "sk-2" }] }
+[providers.p2.models.shared]
+wire_name = "shared"
+capabilities = ["text"]
+[providers.p2.models.unrouted]
+wire_name = "unrouted"
+capabilities = ["text"]
+"#,
+            )
+            .expect("parse"),
+        )
+        .expect("compile");
+
+        let catalog = build_v3_models_catalog(&manifest, "grp_multi", &[]);
+        let ids: BTreeSet<&str> = catalog["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|item| item["id"].as_str())
+            .collect();
+        assert!(ids.contains("p1.shared"), "missing p1.shared in {ids:?}");
+        assert!(ids.contains("p2.shared"), "missing p2.shared in {ids:?}");
+        assert!(
+            !ids.contains("p1.unrouted"),
+            "unexpected p1.unrouted in {ids:?}"
+        );
+        assert!(
+            !ids.contains("p2.unrouted"),
+            "unexpected p2.unrouted in {ids:?}"
+        );
     }
 }

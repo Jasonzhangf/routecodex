@@ -1496,6 +1496,7 @@ fn forced_signal_dispatch_reports_actual_outcomes() {
 #[test]
 fn forced_exit_requires_positive_zombie_row() {
     assert!(positive_zombie_row(42, b" 42 Z  \n"));
+    assert!(positive_zombie_row(42, b" 42 Z+  \n"));
     for row in [
         b"".as_slice(),
         b"41 Z",
@@ -2025,11 +2026,36 @@ fn restart_recovery_table_covers_unreachable_and_rejected_control_outcomes() {
         RestartRecoveryAction::FailControlError
     );
     assert_eq!(
-        resolve_restart_recovery_action(RestartControlExchangeKind::Rejected, true, false),
+        resolve_restart_recovery_action(
+            RestartControlExchangeKind::RejectedRetainOwner,
+            false,
+            false
+        ),
+        RestartRecoveryAction::FailControlError
+    );
+    assert!(restart_rejection_retains_live_owner(
+        "exec restart rejected; original owner retained: permission denied"
+    ));
+    assert!(restart_rejection_retains_live_owner(
+        "codex sample persistence shutdown failed"
+    ));
+    assert!(!restart_rejection_retains_live_owner(
+        "simulated owner reject"
+    ));
+    assert_eq!(
+        resolve_restart_recovery_action(
+            RestartControlExchangeKind::RejectedRecoverable,
+            true,
+            false
+        ),
         RestartRecoveryAction::RelaunchRecoveredOwner
     );
     assert_eq!(
-        resolve_restart_recovery_action(RestartControlExchangeKind::Rejected, false, false),
+        resolve_restart_recovery_action(
+            RestartControlExchangeKind::RejectedRecoverable,
+            false,
+            false
+        ),
         RestartRecoveryAction::FailControlError
     );
 }
@@ -2112,7 +2138,11 @@ async fn rejected_restart_control_recovers_live_owner_instead_of_identity_mismat
     .unwrap();
     assert!(recovered);
     assert_eq!(
-        resolve_restart_recovery_action(RestartControlExchangeKind::Rejected, recovered, false),
+        resolve_restart_recovery_action(
+            RestartControlExchangeKind::RejectedRecoverable,
+            recovered,
+            false
+        ),
         RestartRecoveryAction::RelaunchRecoveredOwner
     );
     assert!(!socket_path.exists());

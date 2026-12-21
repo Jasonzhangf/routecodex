@@ -717,11 +717,12 @@ impl ResponsesTransport for ResponsesIncompleteThenChatSuccessTransport {
                     b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"primary-partial-must-not-commit\"}\n\n".to_vec(),
                 ));
             }
-            frames.push(
-                Ok::<Vec<u8>, V3ProviderError>(
-                    b"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_primary_incomplete\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n".to_vec(),
-                ),
-            );
+            let incomplete_frame = if self.empty {
+                b"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_primary_incomplete\",\"status\":\"incomplete\",\"incomplete_details\":null,\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n".to_vec()
+            } else {
+                b"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_primary_incomplete\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":12}}}\n\n".to_vec()
+            };
+            frames.push(Ok::<Vec<u8>, V3ProviderError>(incomplete_frame));
             return Ok(V3ProviderResp14Raw::from_sse(
                 request.request_id().to_string(),
                 request.provider_id().to_string(),
