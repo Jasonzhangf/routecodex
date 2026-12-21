@@ -469,6 +469,12 @@ async fn estimated_turn_filter_respects_chat_compact_purpose_and_gemini_default_
             .unwrap()
             .exclude_at_estimated_turns = std::num::NonZeroU64::new(99);
     }
+    // The pinned `provider.model` identity is the unit under test: with the #856
+    // default backup tier still enabled the `default` pool's `responses_ok`
+    // target silently re-admits a request whose pinned identity was filtered.
+    for server in manifest.servers.values_mut() {
+        server.direct_model_backup_to_default = false;
+    }
     let (limited_url, mut limited, limited_shutdown) =
         start_controlled_terminal_upstream_with_body(
             StatusCode::BAD_REQUEST,
@@ -737,6 +743,12 @@ async fn responses_session_turn_limit_skips_every_key_until_compact() {
             .as_mut()
             .unwrap()
             .enabled = true;
+        // The explicit `test.test` pin is the unit under test: the #856 default
+        // backup tier would silently re-admit the `default` pool's sibling key
+        // and fallback provider after the pinned identity is exhausted.
+        for server in manifest.servers.values_mut() {
+            server.direct_model_backup_to_default = false;
+        }
         let mut compact_provider = manifest.providers["fallback"].clone();
         compact_provider.id = "compact_fixture".into();
         compact_provider.base_url = compact_url.clone();
@@ -1500,6 +1512,12 @@ async fn assert_estimated_turn_filter_through_responses(relay: bool, active: boo
         relay,
     );
     manifest.debug.snapshots = false;
+    // An explicit `provider.model` pin must stay the only candidate: the
+    // pinned identity is the unit under test, so the #856 default backup tier
+    // would silently rescue the pin through the unrelated `default` pool.
+    for server in manifest.servers.values_mut() {
+        server.direct_model_backup_to_default = false;
+    }
     if active {
         enable_turn_limit_active_keys(&mut manifest);
     }
@@ -5950,17 +5968,18 @@ async fn p6_models_endpoint_projects_manifest_catalog_with_alias_capabilities() 
             .all(|model| model["id"] != "offroute-test"),
         "models endpoint must stay scoped to the current listener route group like V2, not every enabled manifest provider model"
     );
-    let direct = response["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|model| model["id"] == "test.offroute")
-        .expect(
-            "every enabled provider model must be addressable as provider.model for direct routing",
-        );
-    assert_eq!(direct["direct_route"], true);
-    assert_eq!(direct["provider_id"], "test");
-    assert_eq!(direct["canonical_model_id"], "offroute");
+    // 直连面同样受路由组裁剪（b604052a8）：`p6_manifest` 的池集合只引用
+    // `test.test`，因此 `offroute` 虽然在 provider 上启用、却没有被本路由组引用，
+    // 不得作为直连 id 泄漏——这与上面 `offroute-test` 的裁剪断言是同一个契约。
+    assert!(
+        response["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|model| model["id"] != "test.offroute"),
+        "an unrouted provider model must not be addressable as provider.model: \
+         the direct surface is scoped to models referenced by the listener routing_group"
+    );
     assert!(
         response["data"]
             .as_array()

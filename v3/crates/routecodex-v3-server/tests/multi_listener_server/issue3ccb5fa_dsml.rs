@@ -921,7 +921,24 @@ async fn run_mode(case: DsmlCase, sse: bool, relay: bool) {
             "native reasoning was lost: {result}"
         );
         let call = calls[0];
-        assert_eq!(call["id"], "fc_terminal");
+        // The terminal output must agree with the `item.id` the client already
+        // saw on the wire for this `call_id` (`a48b7c7dd` reconciles regenerated
+        // upstream item ids to the first-seen one). Derive the expectation from
+        // the streamed frames instead of freezing either side's literal: if the
+        // terminal block ever stops reconciling, these two ids diverge and the
+        // round trip breaks for every client that keyed on the streamed id.
+        let streamed_item_id = wire
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter_map(|data| serde_json::from_str::<Value>(data).ok())
+            .filter(|event| event["type"] == "response.output_item.added")
+            .find(|event| event["item"]["call_id"] == "reordered_call")
+            .and_then(|event| event["item"]["id"].as_str().map(str::to_owned))
+            .expect("the streamed function call must announce its item id");
+        assert_eq!(
+            call["id"], streamed_item_id,
+            "terminal output must keep the item id the client already saw"
+        );
         assert_eq!(call["call_id"], "reordered_call");
         assert_eq!(
             serde_json::from_str::<Value>(call["arguments"].as_str().unwrap()).unwrap(),

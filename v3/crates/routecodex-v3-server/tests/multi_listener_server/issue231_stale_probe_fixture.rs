@@ -184,11 +184,13 @@ bind = "127.0.0.1"
 port = {port_a}
 routing_group = "default"
 endpoints = ["responses"]
+direct_model_backup_to_default = false
 [servers.b]
 bind = "127.0.0.1"
 port = {port_b}
 routing_group = "default"
 endpoints = ["responses"]
+direct_model_backup_to_default = false
 {hub_v1_server_execution}
 [providers.cooled]
 type = "responses"
