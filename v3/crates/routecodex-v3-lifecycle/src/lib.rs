@@ -1200,37 +1200,19 @@ impl V3ManagedLifecycle {
                 if let Some(transfer) = transfer.take() {
                     transfer.reject();
                 }
-                let recovered_live_owner = recover_unreachable_live_control_owner(
-                    &control_instance_dir,
-                    &control_declaration,
-                    deadline,
-                )
-                .await?;
-                match resolve_restart_recovery_action(
+                // A reachable, live owner that explicitly rejects the restart keeps
+                // custody of its process. Reject the prepared transfer, record the
+                // rejection and report the control error: the live owner must not be
+                // signalled, its control socket must not be removed, and no
+                // replacement may be launched on its behalf.
+                let _rejected = resolve_restart_recovery_action(
                     RestartControlExchangeKind::Rejected,
-                    recovered_live_owner,
                     false,
-                ) {
-                    RestartRecoveryAction::RelaunchRecoveredOwner => {
-                        return self
-                            .relaunch_recovered_owner(
-                                &control_instance_dir,
-                                &control_declaration,
-                                &instance_dir,
-                                &declaration,
-                                &manifest,
-                                executable_path.as_ref(),
-                                started_at,
-                                deadline,
-                                &mut observe,
-                            )
-                            .await;
-                    }
-                    RestartRecoveryAction::WaitReplacement => unreachable!(),
-                    RestartRecoveryAction::FailControlError => {
-                        return Err(V3LifecycleError::IdentityMismatch(response.message));
-                    }
-                }
+                    false,
+                );
+                debug_assert_eq!(_rejected, RestartRecoveryAction::FailControlError);
+                trace(&mut observe, "control rejected; preserving live owner");
+                return Err(V3LifecycleError::IdentityMismatch(response.message));
             }
             Err(error @ V3LifecycleError::NotRunning(_)) => {
                 if let Some(transfer) = transfer.take() {
@@ -1789,7 +1771,7 @@ const RESTART_RECOVERY_TABLE: &[(
         RestartControlExchangeKind::Rejected,
         true,
         false,
-        RestartRecoveryAction::RelaunchRecoveredOwner,
+        RestartRecoveryAction::FailControlError,
     ),
     (
         RestartControlExchangeKind::Rejected,

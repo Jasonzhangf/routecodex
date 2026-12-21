@@ -2026,7 +2026,9 @@ fn restart_recovery_table_covers_unreachable_and_rejected_control_outcomes() {
     );
     assert_eq!(
         resolve_restart_recovery_action(RestartControlExchangeKind::Rejected, true, false),
-        RestartRecoveryAction::RelaunchRecoveredOwner
+        RestartRecoveryAction::FailControlError,
+        "an explicit rejection is never a recovery trigger: a live owner that rejects \
+         the restart keeps custody, so the exchange must surface the control error"
     );
     assert_eq!(
         resolve_restart_recovery_action(RestartControlExchangeKind::Rejected, false, false),
@@ -2034,26 +2036,47 @@ fn restart_recovery_table_covers_unreachable_and_rejected_control_outcomes() {
     );
 }
 
+/// Regression guard (introduced by the reverted `5b4f0ffd0` restart table): a
+/// reachable, live owner that explicitly answers `accepted: false` keeps custody
+/// of its process. The restart must reject the prepared transfer, report the
+/// control error as `IdentityMismatch`, and leave the live owner untouched —
+/// no SIGTERM/SIGKILL, no control-socket removal, no relaunched replacement.
 #[tokio::test]
 #[cfg(unix)]
-async fn rejected_restart_control_recovers_live_owner_instead_of_identity_mismatch() {
+async fn rejected_restart_control_keeps_live_owner_and_reports_identity_mismatch() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let _guard = TEST_ENV_LOCK.lock_async().await;
+    std::env::set_var("V3_LIFECYCLE_TEST_KEY", "controlled-secret");
+
     let root = TempDir::new().unwrap();
-    let dir = root.path().join("instance");
-    ensure_private_dir(&dir).unwrap();
-    let config = root.path().join("config.toml");
-    let decl = managed_test_declaration("v3-rejected-live", &config, "d1", "/tmp/rccv3", 45556);
+    let port_listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = port_listener.local_addr().unwrap().port();
+    drop(port_listener);
+    let (config, executable, state) = fixture_with_port(&root, port);
+    let lifecycle = V3ManagedLifecycle::with_state_root(&config, &state);
+    let (decl, _) = lifecycle.declaration(&executable).unwrap();
+    let instance_dir = state.join("instances").join(&decl.instance_id);
+    ensure_private_dir(&instance_dir).unwrap();
+
+    // A real, live managed owner process with an authenticated start token.
     let output = std::process::Command::new("/bin/sh")
         .args(["-c", "/bin/sleep 30 </dev/null >/dev/null 2>&1 & echo $!"])
         .output()
         .unwrap();
     assert!(output.status.success());
-    let child_pid: u32 = String::from_utf8_lossy(&output.stdout)
+    let owner_pid: u32 = String::from_utf8_lossy(&output.stdout)
         .trim()
         .parse()
         .unwrap();
-    let token = process_start_token(child_pid).unwrap();
-    let socket_path = root.path().join("rejected.sock");
+    let token = process_start_token(owner_pid).unwrap();
+
+    // Per-case private control socket, derived from this case's instance id so
+    // the assertion that it survives cannot be confused with the shared
+    // process-wide control socket. The leaf must stay short: `sockaddr_un`'s
+    // `sun_path` is 104 bytes on macOS and the temp root alone already exceeds
+    // it.
+    let socket_path = Path::new("/tmp").join(format!("rccv3-rejected-{}.sock", decl.instance_id));
     let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
     let instance_id = decl.instance_id.clone();
     let server = tokio::spawn(async move {
@@ -2061,7 +2084,8 @@ async fn rejected_restart_control_recovers_live_owner_instead_of_identity_mismat
         let (read_half, mut write_half) = stream.into_split();
         let mut reader = BufReader::new(read_half);
         let mut line = String::new();
-        let _ = reader.read_line(&mut line).await.unwrap();
+        let received = reader.read_line(&mut line).await.unwrap();
+        assert!(received > 0, "restart control request must reach the owner");
         let response = ControlResponse {
             schema_version: SCHEMA_VERSION,
             instance_id,
@@ -2073,13 +2097,14 @@ async fn rejected_restart_control_recovers_live_owner_instead_of_identity_mismat
         bytes.push(b'\n');
         write_half.write_all(&bytes).await.unwrap();
     });
-    write_json_atomic(&dir.join("instance.json"), &decl).unwrap();
+
+    write_json_atomic(&instance_dir.join("instance.json"), &decl).unwrap();
     write_json_atomic(
-        &dir.join("pid.cache"),
+        &instance_dir.join("pid.cache"),
         &V3ManagedPidCache {
             schema_version: SCHEMA_VERSION,
             instance_id: decl.instance_id.clone(),
-            pid: child_pid,
+            pid: owner_pid,
             start_nonce: "n1".into(),
             retained_control: None,
             started_at_epoch_ms: 100,
@@ -2088,7 +2113,7 @@ async fn rejected_restart_control_recovers_live_owner_instead_of_identity_mismat
     )
     .unwrap();
     write_json_atomic(
-        &dir.join("control.json"),
+        &instance_dir.join("control.json"),
         &V3ManagedControlRecord {
             schema_version: SCHEMA_VERSION,
             instance_id: decl.instance_id.clone(),
@@ -2097,26 +2122,55 @@ async fn rejected_restart_control_recovers_live_owner_instead_of_identity_mismat
         },
     )
     .unwrap();
-
-    let response = send_control(&dir, &decl, ControlOperation::Restart)
-        .await
-        .unwrap();
-    server.await.unwrap();
-    assert!(!response.accepted);
-    let recovered = recover_unreachable_live_control_owner(
-        &dir,
-        &decl,
-        tokio::time::Instant::now() + Duration::from_secs(10),
+    write_status(
+        &instance_dir,
+        &decl.instance_id,
+        V3ManagedRunState::Running,
+        None,
     )
-    .await
     .unwrap();
-    assert!(recovered);
-    assert_eq!(
-        resolve_restart_recovery_action(RestartControlExchangeKind::Rejected, recovered, false),
-        RestartRecoveryAction::RelaunchRecoveredOwner
+    let pid_before = fs::read(instance_dir.join("pid.cache")).unwrap();
+    let status_before = fs::read(instance_dir.join("status.json")).unwrap();
+
+    let result = lifecycle
+        .restart(&executable, Duration::from_secs(10))
+        .await;
+    server.await.unwrap();
+
+    match result {
+        Err(V3LifecycleError::IdentityMismatch(message)) => assert_eq!(
+            message, "simulated owner reject",
+            "the control error must carry the owner's own rejection message"
+        ),
+        other => panic!(
+            "a live owner that rejects the restart must surface IdentityMismatch, got {other:?}"
+        ),
+    }
+    assert!(
+        pid_is_alive(owner_pid),
+        "an explicit rejection must not signal the live owner"
     );
-    assert!(!socket_path.exists());
-    assert!(!pid_is_alive(child_pid));
+    assert!(
+        socket_path.exists(),
+        "an explicit rejection must not remove the live owner's control socket"
+    );
+    assert_eq!(
+        fs::read(instance_dir.join("pid.cache")).unwrap(),
+        pid_before,
+        "an explicit rejection must not adopt or replace the live owner's pid cache"
+    );
+    assert_eq!(
+        fs::read(instance_dir.join("status.json")).unwrap(),
+        status_before,
+        "an explicit rejection must not publish replacement startup status"
+    );
+    assert!(
+        !instance_dir.join(RESTART_PLAN_FILE).exists(),
+        "the rejected exchange must not retain a restart plan for a replacement"
+    );
+
+    let _ = signal_explicit_pid(owner_pid, V3LifecycleSignal::Kill);
+    let _ = fs::remove_file(&socket_path);
 }
 
 #[test]

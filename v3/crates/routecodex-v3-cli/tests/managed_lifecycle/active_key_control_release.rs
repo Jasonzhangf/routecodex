@@ -2282,12 +2282,10 @@ fn direct_instance(state: &Path, config: &Path) -> std::io::Result<String> {
 }
 
 fn direct_socket_path(state: &Path, config: &Path) -> std::io::Result<PathBuf> {
-    Ok(Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../build-control/temp")
-        .join(format!(
-            "routecodex-{}.sock",
-            direct_instance(state, config)?
-        )))
+    Ok(managed_test_temp_dir(state).join(format!(
+        "routecodex-{}.sock",
+        direct_instance(state, config)?
+    )))
 }
 
 fn owned_foreground_command(root: &TempDir, state: &Path, config: &Path, gated: bool) -> Command {
@@ -2305,7 +2303,7 @@ fn owned_foreground_command(root: &TempDir, state: &Path, config: &Path, gated: 
     } else {
         managed_test_command(binary, state)
     };
-    cmd.args(["start", "--config"])
+    cmd.args(["start", "--foreground", "--config"])
         .arg(config)
         .env("HOME", root.path().join("home"))
         .env("ROUTECODEX_V3_STATE_DIR", state)
@@ -3898,12 +3896,10 @@ fn exact_launch_owner(
         if instances.next().is_some() || !instance.file_type()?.is_dir() {
             return Err(std::io::Error::other("ambiguous fixture instance"));
         }
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../build-control/temp")
-            .join(format!(
-                "routecodex-{}.sock",
-                instance.file_name().to_string_lossy()
-            ));
+        let path = managed_test_temp_dir(state).join(format!(
+            "routecodex-{}.sock",
+            instance.file_name().to_string_lossy()
+        ));
         let socket = match bound {
             None => bound.insert(ExactFixtureSocket::capture(path.clone())?),
             Some(socket) if socket.path == path => {
@@ -4548,12 +4544,10 @@ impl ExactFixtureResources {
         }
         let instance = single_instance_dir(&state);
         let socket = managed_socket(&managed_control(&instance));
-        let canonical = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../build-control/temp")
-            .join(format!(
-                "routecodex-{}.sock",
-                instance.file_name().unwrap().to_str().unwrap()
-            ));
+        let canonical = managed_test_temp_dir(&state).join(format!(
+            "routecodex-{}.sock",
+            instance.file_name().unwrap().to_str().unwrap()
+        ));
         assert_eq!(socket, canonical);
         let cache: Value =
             serde_json::from_slice(&fs::read(instance.join("pid.cache")).unwrap()).unwrap();
@@ -5874,6 +5868,7 @@ fn aggregate_absent_locked(changed_dir: bool, changed_transfer: bool) {
     let predecessor_locked = if changed_dir {
         let lock_path = previous.join("lifecycle.lock");
         let lock = fs::File::create_new(&lock_path).unwrap();
+        lock.lock().unwrap();
         let prior_front = fs::read(previous.join("front-handoff.json")).ok();
         let denied = restart().output().unwrap();
         let preserved = !denied.status.success()

@@ -674,15 +674,25 @@ fn wait_for_hooksd_marker(instance_dir: &Path, marker: &Path, label: &str) {
     }
 }
 
+fn managed_test_temp_dir(state_root: &Path) -> PathBuf {
+    // Private per-test temp root derived from this test's state root so managed
+    // control sockets never collide across tests. Keep the leaf name short so
+    // `sockaddr_un.sun_path` stays within the macOS 104-byte limit.
+    state_root
+        .parent()
+        .map(|parent| parent.join("t"))
+        .unwrap_or_else(|| state_root.join("t"))
+}
+
 fn managed_test_command(binary: &str, state_root: &Path) -> Command {
     let mut command = Command::new(binary);
-    let temp_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build-control/temp");
+    let temp_dir = managed_test_temp_dir(state_root);
     fs::create_dir_all(&temp_dir).unwrap();
     command
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .env("TMPDIR", "build-control/temp")
-        .env("TMP", "build-control/temp")
-        .env("TEMP", "build-control/temp")
+        .env("TMPDIR", &temp_dir)
+        .env("TMP", &temp_dir)
+        .env("TEMP", &temp_dir)
         .env(
             "ROUTECODEX_V3_PROVIDER_COOLDOWN_STATE",
             state_root.join("provider-cooldowns.json"),
