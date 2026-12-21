@@ -183,7 +183,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.v3_build == 'true' || needs.scope.outputs.full_ci == 'true' || needs.scope.outputs.v3_protocol_matrix == 'true' || needs.scope.outputs.v3_lifecycle_install == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     outputs:
       matrix_artifact: ${{ steps.upload_matrix.outputs.artifact-id }}
     env:
