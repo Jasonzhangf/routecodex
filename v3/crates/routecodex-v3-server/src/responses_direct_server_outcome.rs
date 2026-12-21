@@ -243,8 +243,9 @@ async fn execute_responses_direct_server_outcome_inner(
             );
         }
     };
-    let provider_failure_session_scope = match get_failure_session_scope_with_payload(
+    let provider_failure_session_scope = match get_failure_session_scope_with_protocol(
         &state.server,
+        Some("responses"),
         request_headers,
         Some(&payload),
         &request_id,

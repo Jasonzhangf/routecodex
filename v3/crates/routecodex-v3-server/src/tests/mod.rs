@@ -3652,6 +3652,103 @@ fn resolve_client_affinity_session_id_covers_four_primary_entry_points() {
 }
 
 #[test]
+fn resolve_client_affinity_decision_table_covers_all_32_combinations() {
+    for bits in 0u8..32 {
+        let mode = if bits & 1 != 0 {
+            V3AffinityIdentityMode::ResponsesRouteAffinity
+        } else {
+            V3AffinityIdentityMode::SessionScope
+        };
+        let has_pck = bits & 2 != 0;
+        let has_sess = bits & 4 != 0;
+        let has_conv = bits & 8 != 0;
+        let has_cc = bits & 16 != 0;
+
+        let expected = match mode {
+            V3AffinityIdentityMode::ResponsesRouteAffinity if has_pck => {
+                V3AffinityIdentitySource::PromptCacheKey
+            }
+            _ if has_sess && has_conv => V3AffinityIdentitySource::SessionAndConversation,
+            _ if has_sess => V3AffinityIdentitySource::SessionOnly,
+            _ if has_conv => V3AffinityIdentitySource::ConversationOnly,
+            V3AffinityIdentityMode::SessionScope if has_pck => {
+                V3AffinityIdentitySource::PromptCacheKey
+            }
+            _ if has_cc => V3AffinityIdentitySource::ClaudeCodeSession,
+            _ => V3AffinityIdentitySource::None,
+        };
+
+        let actual =
+            select_client_affinity_identity_source(mode, has_pck, has_sess, has_conv, has_cc);
+        assert_eq!(
+            actual, expected,
+            "mismatch for mode={mode:?} pck={has_pck} sess={has_sess} conv={has_conv} cc={has_cc}"
+        );
+    }
+}
+
+#[test]
+fn provider_failure_scope_with_protocol_prefers_prompt_cache_key_only_for_responses() {
+    let log_file = test_v3_console_log_file("provider-failure-scope-protocol-pck");
+    let state = test_v3_listener_state(&log_file, 5555);
+    let mut headers = HeaderMap::new();
+    headers.insert("session-id", HeaderValue::from_static("sess-1"));
+    headers.insert("conversation-id", HeaderValue::from_static("conv-2"));
+    let body_with_pck = json!({
+        "model": "gpt-6.1-sol",
+        "prompt_cache_key": "pck-primary",
+        "input": "hello"
+    });
+
+    // Responses with both session/conversation and prompt_cache_key:
+    // session_id stays on session scope, route affinity uses prompt_cache_key.
+    let resp_scope = get_failure_session_scope_with_protocol(
+        &state.server,
+        Some("responses"),
+        &headers,
+        Some(&body_with_pck),
+        "req-1",
+    )
+    .expect("responses scope");
+    assert_eq!(resp_scope.session_id(), "sess-1::conv-2");
+    assert_eq!(resp_scope.route_affinity_session_id(), Some("pck-primary"));
+
+    // Responses without prompt_cache_key falls back to session::conversation.
+    let body_no_pck = json!({"model": "gpt-6.1-sol", "input": "hello"});
+    let resp_fallback = get_failure_session_scope_with_protocol(
+        &state.server,
+        Some("responses"),
+        &headers,
+        Some(&body_no_pck),
+        "req-2",
+    )
+    .expect("responses fallback scope");
+    assert_eq!(resp_fallback.session_id(), "sess-1::conv-2");
+    assert_eq!(
+        resp_fallback.route_affinity_session_id(),
+        Some("sess-1::conv-2")
+    );
+
+    // Non-Responses protocols keep session_id ahead of prompt_cache_key.
+    for proto in ["openai_chat", "anthropic"] {
+        let mut single_header = HeaderMap::new();
+        single_header.insert("session-id", HeaderValue::from_static("sess-1"));
+        let scope = get_failure_session_scope_with_protocol(
+            &state.server,
+            Some(proto),
+            &single_header,
+            Some(&body_with_pck),
+            "req-3",
+        )
+        .expect("non-responses scope");
+        assert_eq!(scope.session_id(), "sess-1");
+        assert_eq!(scope.route_affinity_session_id(), Some("sess-1"));
+    }
+
+    let _ = fs::remove_file(log_file);
+}
+
+#[test]
 fn responses_paired_function_outputs_allow_fresh_protocol_plan() {
     let payload = json!({
         "input": [

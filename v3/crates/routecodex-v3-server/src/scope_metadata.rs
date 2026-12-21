@@ -121,23 +121,230 @@ pub(crate) fn extract_claude_code_session_id(payload: Option<&Value>) -> Option<
     None
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum V3AffinityIdentityMode {
+    SessionScope,
+    ResponsesRouteAffinity,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum V3AffinityIdentitySource {
+    PromptCacheKey,
+    SessionAndConversation,
+    SessionOnly,
+    ConversationOnly,
+    ClaudeCodeSession,
+    None,
+}
+
+type ClientAffinityKeyRule = (
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    V3AffinityIdentitySource,
+);
+
+// @table:decisions object=ClientAffinityIdentity module=server-scope
+const CLIENT_AFFINITY_KEY_RULES: &[ClientAffinityKeyRule] = &[
+    (
+        Some(true),
+        Some(true),
+        None,
+        None,
+        None,
+        V3AffinityIdentitySource::PromptCacheKey,
+    ),
+    (
+        Some(true),
+        Some(false),
+        Some(true),
+        Some(true),
+        None,
+        V3AffinityIdentitySource::SessionAndConversation,
+    ),
+    (
+        Some(true),
+        Some(false),
+        Some(true),
+        Some(false),
+        None,
+        V3AffinityIdentitySource::SessionOnly,
+    ),
+    (
+        Some(true),
+        Some(false),
+        Some(false),
+        Some(true),
+        None,
+        V3AffinityIdentitySource::ConversationOnly,
+    ),
+    (
+        Some(true),
+        Some(false),
+        Some(false),
+        Some(false),
+        Some(true),
+        V3AffinityIdentitySource::ClaudeCodeSession,
+    ),
+    (
+        Some(true),
+        Some(false),
+        Some(false),
+        Some(false),
+        Some(false),
+        V3AffinityIdentitySource::None,
+    ),
+    (
+        Some(false),
+        None,
+        Some(true),
+        Some(true),
+        None,
+        V3AffinityIdentitySource::SessionAndConversation,
+    ),
+    (
+        Some(false),
+        None,
+        Some(true),
+        Some(false),
+        None,
+        V3AffinityIdentitySource::SessionOnly,
+    ),
+    (
+        Some(false),
+        None,
+        Some(false),
+        Some(true),
+        None,
+        V3AffinityIdentitySource::ConversationOnly,
+    ),
+    (
+        Some(false),
+        Some(true),
+        Some(false),
+        Some(false),
+        None,
+        V3AffinityIdentitySource::PromptCacheKey,
+    ),
+    (
+        Some(false),
+        Some(false),
+        Some(false),
+        Some(false),
+        Some(true),
+        V3AffinityIdentitySource::ClaudeCodeSession,
+    ),
+    (
+        Some(false),
+        Some(false),
+        Some(false),
+        Some(false),
+        Some(false),
+        V3AffinityIdentitySource::None,
+    ),
+];
+
+pub(crate) fn select_client_affinity_identity_source(
+    mode: V3AffinityIdentityMode,
+    has_prompt_cache_key: bool,
+    has_session: bool,
+    has_conversation: bool,
+    has_claude_code: bool,
+) -> V3AffinityIdentitySource {
+    let prefer_pck = matches!(mode, V3AffinityIdentityMode::ResponsesRouteAffinity);
+    routecodex_v3_config::table_fsm::decide_one(
+        CLIENT_AFFINITY_KEY_RULES,
+        |&(rule_prefer, rule_pck, rule_sess, rule_conv, rule_cc, _)| {
+            rule_prefer.is_none_or(|v| v == prefer_pck)
+                && rule_pck.is_none_or(|v| v == has_prompt_cache_key)
+                && rule_sess.is_none_or(|v| v == has_session)
+                && rule_conv.is_none_or(|v| v == has_conversation)
+                && rule_cc.is_none_or(|v| v == has_claude_code)
+        },
+        |&(_, _, _, _, _, source)| source,
+    )
+    .expect("ClientAffinityIdentity table must cover all boolean combinations uniquely")
+}
+
+fn materialize_affinity_identity(
+    source: V3AffinityIdentitySource,
+    prompt_cache_key: Option<&str>,
+    session_id: Option<&str>,
+    conversation_id: Option<&str>,
+    claude_code: Option<&str>,
+) -> Option<String> {
+    match source {
+        V3AffinityIdentitySource::PromptCacheKey => prompt_cache_key.map(str::to_owned),
+        V3AffinityIdentitySource::SessionAndConversation => match (session_id, conversation_id) {
+            (Some(session), Some(conversation)) if session == conversation => {
+                Some(session.to_owned())
+            }
+            (Some(session), Some(conversation)) => Some(format!("{session}::{conversation}")),
+            _ => None,
+        },
+        V3AffinityIdentitySource::SessionOnly => session_id.map(str::to_owned),
+        V3AffinityIdentitySource::ConversationOnly => conversation_id.map(str::to_owned),
+        V3AffinityIdentitySource::ClaudeCodeSession => claude_code.map(str::to_owned),
+        V3AffinityIdentitySource::None => None,
+    }
+}
+
+pub(crate) fn resolve_client_scope_and_route_affinity(
+    entry_protocol: Option<&str>,
+    headers: &HeaderMap,
+    payload: Option<&Value>,
+) -> Result<(Option<String>, Option<String>), String> {
+    let (session_id, conversation_id) = responses_control_scope_headers(headers, payload)?;
+    let prompt_cache_key = read_first_scope_value(payload, BODY_PROMPT_CACHE_KEY_PATHS);
+    let claude_code = extract_claude_code_session_id(payload);
+    let session_source = select_client_affinity_identity_source(
+        V3AffinityIdentityMode::SessionScope,
+        prompt_cache_key.is_some(),
+        session_id.is_some(),
+        conversation_id.is_some(),
+        claude_code.is_some(),
+    );
+    let affinity_mode = if entry_protocol == Some("responses") {
+        V3AffinityIdentityMode::ResponsesRouteAffinity
+    } else {
+        V3AffinityIdentityMode::SessionScope
+    };
+    let affinity_source = select_client_affinity_identity_source(
+        affinity_mode,
+        prompt_cache_key.is_some(),
+        session_id.is_some(),
+        conversation_id.is_some(),
+        claude_code.is_some(),
+    );
+    let session_scope = materialize_affinity_identity(
+        session_source,
+        prompt_cache_key.as_deref(),
+        session_id.as_deref(),
+        conversation_id.as_deref(),
+        claude_code.as_deref(),
+    );
+    let route_affinity = materialize_affinity_identity(
+        affinity_source,
+        prompt_cache_key.as_deref(),
+        session_id.as_deref(),
+        conversation_id.as_deref(),
+        claude_code.as_deref(),
+    );
+    Ok((session_scope, route_affinity))
+}
+
 /// Resolve the stable client session/conversation identity across all primary
 /// entry points (codex, dsh, claude code, humanagent) without mutating the
 /// business payload.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn resolve_client_affinity_session_id(
     headers: &HeaderMap,
     payload: Option<&Value>,
 ) -> Result<Option<String>, String> {
-    let (session_id, conversation_id) = responses_control_scope_headers(headers, payload)?;
-    let combined = match (session_id, conversation_id) {
-        (Some(session), Some(conversation)) if session == conversation => Some(session),
-        (Some(session), Some(conversation)) => Some(format!("{session}::{conversation}")),
-        (Some(session), None) => Some(session),
-        (None, Some(conversation)) => Some(conversation),
-        (None, None) => read_first_scope_value(payload, BODY_PROMPT_CACHE_KEY_PATHS)
-            .or_else(|| extract_claude_code_session_id(payload)),
-    };
-    Ok(combined)
+    let (session_scope, _) = resolve_client_scope_and_route_affinity(None, headers, payload)?;
+    Ok(session_scope)
 }
 
 pub(crate) fn payload_input_has_function_call_output(input: Option<&Value>) -> bool {
