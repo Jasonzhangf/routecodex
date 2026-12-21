@@ -140,7 +140,7 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
     ChipRegistryRow {
         chip_id: "routecodex.v3.ontology.verify",
         tier: "L1",
-        cold_policy: "",
+        cold_policy: "V3OntologyVerifyColdPolicy",
         in_port: "verify-request",
         out_port: "verify-receipt",
         effect: "Read",
