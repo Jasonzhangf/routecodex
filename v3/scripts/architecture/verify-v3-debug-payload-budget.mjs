@@ -99,10 +99,19 @@ requireMatch(
   /pub const V3_CODEX_SAMPLE_REQUEST_RETENTION: usize = 100;/,
   "Codex-sample retention must default to 100 requests",
 );
+// The admission decision is table-driven (`SAMPLE_PERSIST_ADMISSION_RULES` +
+// `decide_sample_persist_admission`); the policy owner and the two call sites
+// still have to be the store itself, and the table still has to force-write
+// error evidence while ordinary samples stay disabled.
 requireMatch(
   sampleStore,
-  /fn should_persist[\s\S]*if !force \{\s*return self\.enabled && !self\.error_samples_only;[\s\S]*pub fn persist\([\s\S]*if !self\.should_persist\(force, status\)/,
+  /fn should_persist\(&self, force: bool, status: Option<u16>\) -> bool \{[\s\S]*?decide_sample_persist_admission\([\s\S]*?\)\s*\n    \}[\s\S]*pub fn persist\([\s\S]*if !self\.should_persist\(force, status\)/,
   "V3CodexSampleStore must own one capture policy and force-write error evidence even when disabled",
+);
+requireMatch(
+  sampleStore,
+  /const SAMPLE_PERSIST_ADMISSION_RULES[^=]*= &\[[\s\S]*?\(true, None, None, Some\(false\), true\)/,
+  "Forced error evidence must be admitted by the single capture policy even when sampling is disabled",
 );
 requireMatch(
   sampleStore,
