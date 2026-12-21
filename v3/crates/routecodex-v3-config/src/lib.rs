@@ -24,6 +24,7 @@ mod runtime_config;
 mod store;
 mod types;
 mod user_config;
+mod user_project_chip;
 pub use memory_raw_capture::{V3MemoryRawCaptureAuthoringConfig, V3MemoryRawCaptureManifest};
 pub use operation_runner_manifest::{
     compile_operation_runner_manifest_from_yaml, V3OperationRunnerManifestBundle,
@@ -40,6 +41,7 @@ pub use provider_priority_schedule::{
     V3ProviderPriorityScheduleEntryAuthoringConfig,
 };
 pub use runtime_config::{V3RuntimeAuthoringConfig, V3RuntimeManifest};
+pub use user_project_chip::{v3_config_user_project_circuit, V3UserConfigProjectColdContext};
 mod validate;
 #[cfg(test)]
 mod validate_auth_tests;
@@ -64,9 +66,8 @@ pub use types::*;
 pub use user_config::{
     generate_v3_user_config_02_routing, parse_v3_user_config_02_routing,
     project_v3_user_config_03_authoring, v3_config_user_project_chain_descriptor,
-    v3_config_user_project_circuit, V3UserConfig01FileSource, V3UserConfig02RoutingSelectionParsed,
-    V3UserConfigProjectColdContext, V3UserConfigStore, V3UserRouteMember, V3UserRoutePool,
-    V3UserServerAuthoringConfig,
+    V3UserConfig01FileSource, V3UserConfig02RoutingSelectionParsed, V3UserConfigStore,
+    V3UserRouteMember, V3UserRoutePool, V3UserServerAuthoringConfig,
 };
 
 use std::collections::{BTreeMap, BTreeSet};

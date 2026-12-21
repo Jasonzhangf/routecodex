@@ -3,6 +3,9 @@
 // projection into V3Config02AuthoringParsed; Config03-05 remain the unique
 // validation, registry, and Manifest compiler chain.
 
+pub use super::user_project_chip::{
+    v3_config_user_project_circuit, V3UserConfigProjectColdContext,
+};
 use crate::{
     compile_v3_config_05_manifest, ontology::describe_chip_inspection,
     provider_directory::V3Config02AuthoringResolved, store::build_v3_config_loaded_snapshot,
@@ -10,8 +13,7 @@ use crate::{
     V3Config05ManifestPublished, V3ConfigError, V3ConfigLoadedSnapshot,
     V3RoutePoolTargetAuthoringConfig, V3RouteTargetKind, V3SelectionPolicy,
 };
-use appsdk_chip_compiler::compile_chips;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::CompositeChip;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -443,99 +445,6 @@ pub fn generate_v3_user_config_02_routing(
     Ok(serialized)
 }
 
-#[derive(Debug, Clone)]
-pub struct V3UserConfigProjectColdContext {
-    pub internal_authoring: V3Config02AuthoringParsed,
-    pub provider_catalogue: BTreeMap<String, BTreeSet<String>>,
-    pub config_dir: Option<PathBuf>,
-}
-
-struct RawUserRoutingParsedPort(Result<V3UserConfig02RoutingSelectionParsed, V3ConfigError>);
-struct ValidatedUserRoutingPort(Result<V3UserConfig02RoutingSelectionParsed, V3ConfigError>);
-
-fn chip_parse_user_routing_toml(
-    _cold: &V3UserConfigProjectColdContext,
-    source: V3UserConfig01FileSource,
-) -> Result<RawUserRoutingParsedPort, String> {
-    Ok(RawUserRoutingParsedPort(
-        toml::from_str(&source.raw_toml).map_err(V3ConfigError::from),
-    ))
-}
-
-fn chip_validate_user_routing_pools(
-    _cold: &V3UserConfigProjectColdContext,
-    RawUserRoutingParsedPort(parsed): RawUserRoutingParsedPort,
-) -> Result<ValidatedUserRoutingPort, String> {
-    Ok(ValidatedUserRoutingPort(
-        parsed.and_then(validate_v3_user_config_02_routing),
-    ))
-}
-
-fn chip_project_user_authoring_config(
-    cold: &V3UserConfigProjectColdContext,
-    ValidatedUserRoutingPort(validated): ValidatedUserRoutingPort,
-) -> Result<Result<V3Config02AuthoringParsed, V3ConfigError>, String> {
-    let projected = validated.and_then(|user| {
-        let mut authoring = project_validated_user_config_03_authoring(
-            user,
-            cold.internal_authoring.clone(),
-            &cold.provider_catalogue,
-        )?;
-        if let Some(config_dir) = cold.config_dir.as_deref() {
-            if let Some(log_file) = authoring.debug.log_file.as_deref() {
-                let log_path = Path::new(log_file);
-                if log_path.is_relative() {
-                    authoring.debug.log_file =
-                        Some(config_dir.join(log_path).display().to_string());
-                }
-            }
-            authoring.debug.projection_drop_log_file = resolve_v3_projection_drop_log_file(
-                authoring.debug.projection_drop_log_file.as_deref(),
-                authoring.debug.log_file.as_deref(),
-                config_dir,
-            );
-        }
-        Ok(authoring)
-    });
-    Ok(projected)
-}
-
-#[compile_chips(typed)]
-pub fn v3_config_user_project_circuit() -> impl CompositeChip<
-    V3UserConfigProjectColdContext,
-    V3UserConfig01FileSource,
-    Result<V3Config02AuthoringParsed, V3ConfigError>,
-> {
-    StaticChain::bind_chips(
-        "routecodex.v3.config.user_project",
-        "user-config-01-file-source",
-        "config-02-authoring-projected",
-        [
-            Chip::new(
-                "parse_user_routing_toml",
-                "user-config-01-file-source",
-                "user-config-02-raw-parsed",
-                Effect::Pure,
-                chip_parse_user_routing_toml,
-            ),
-            Chip::new(
-                "validate_user_routing_pools",
-                "user-config-02-raw-parsed",
-                "user-config-02-validated",
-                Effect::Pure,
-                chip_validate_user_routing_pools,
-            ),
-            Chip::new(
-                "project_user_authoring_config",
-                "user-config-02-validated",
-                "config-02-authoring-projected",
-                Effect::Pure,
-                chip_project_user_authoring_config,
-            ),
-        ],
-    )
-}
-
 pub fn v3_config_user_project_chain_descriptor() -> serde_json::Value {
     describe_chip_inspection(&v3_config_user_project_circuit().inspect())
 }
@@ -546,7 +455,7 @@ pub fn parse_v3_user_config_02_routing(
     validate_v3_user_config_02_routing(toml::from_str(raw)?)
 }
 
-fn validate_v3_user_config_02_routing(
+pub(super) fn validate_v3_user_config_02_routing(
     mut parsed: V3UserConfig02RoutingSelectionParsed,
 ) -> Result<V3UserConfig02RoutingSelectionParsed, V3ConfigError> {
     if parsed.version != 3 {
@@ -584,7 +493,7 @@ pub fn project_v3_user_config_03_authoring(
     project_validated_user_config_03_authoring(user, internal, provider_catalogue)
 }
 
-fn project_validated_user_config_03_authoring(
+pub(super) fn project_validated_user_config_03_authoring(
     user: V3UserConfig02RoutingSelectionParsed,
     mut internal: V3Config02AuthoringParsed,
     provider_catalogue: &BTreeMap<String, BTreeSet<String>>,
@@ -892,7 +801,16 @@ fn parse_provider_model_ref(value: &str) -> Result<(&str, &str), &'static str> {
 
 /// 解析 stage-3 投影丢弃日志路径：显式配置的相对路径相对 config 目录；未配置时
 /// 默认落在已解析 debug log 同目录，没有 debug log 时落在 config 目录。
-fn resolve_v3_projection_drop_log_file(
+pub(super) fn normalize_user_log_file(config_dir: &Path, log_file: String) -> String {
+    let log_path = Path::new(&log_file);
+    if log_path.is_relative() {
+        config_dir.join(log_path).display().to_string()
+    } else {
+        log_file
+    }
+}
+
+pub(super) fn resolve_v3_projection_drop_log_file(
     configured: Option<&str>,
     resolved_log_file: Option<&str>,
     config_dir: &Path,
