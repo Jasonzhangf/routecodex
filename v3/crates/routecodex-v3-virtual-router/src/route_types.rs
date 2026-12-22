@@ -23,6 +23,13 @@ impl V3VirtualRouterState {
     pub const fn is_pool_resolved(self) -> bool {
         matches!(self, Self::PoolResolved { .. })
     }
+
+    pub const fn pool_path(self) -> Option<V3VirtualRouterPoolPath> {
+        match self {
+            Self::PoolResolved { path } => Some(path),
+            Self::Ingress | Self::Classified | Self::TargetHit => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
