@@ -122,14 +122,34 @@ pub(super) fn observe_v3_provider_sse(
 ///
 /// Each protocol supplies business facts. Missing output containers and
 /// envelope-only objects do not establish a business result.
-type ProviderAttemptBusinessHandler = fn(&Value) -> bool;
-type ProviderEventBusinessHandler = fn(&Value) -> bool;
-type ProviderEmptySummaryHandler = fn(&Value) -> String;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderAttemptAdapterKind {
+    Responses,
+    OpenAiChat,
+    Gemini,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderEventAdapterKind {
+    Responses,
+    Anthropic,
+    OpenAiChat,
+    Gemini,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderEmptySummaryKind {
+    Responses,
+    Anthropic,
+    OpenAiChat,
+    Gemini,
+}
+
 type ProviderBusinessContentHandlerRow = (
     V3HubProviderWireProtocol,
-    ProviderAttemptBusinessHandler,
-    ProviderEventBusinessHandler,
-    ProviderEmptySummaryHandler,
+    ProviderAttemptAdapterKind,
+    ProviderEventAdapterKind,
+    ProviderEmptySummaryKind,
 );
 
 fn v3_responses_event_has_deliverable_business_content(event: &Value) -> bool {
@@ -193,40 +213,80 @@ const PROVIDER_BUSINESS_CONTENT_HANDLERS: &[ProviderBusinessContentHandlerRow] =
     // canonical Responses response, so it shares the Responses attempt adapter.
     (
         V3HubProviderWireProtocol::Responses,
-        v3_responses_attempt_has_deliverable_business_content,
-        v3_responses_event_has_deliverable_business_content,
-        summarize_empty_responses_payload,
+        ProviderAttemptAdapterKind::Responses,
+        ProviderEventAdapterKind::Responses,
+        ProviderEmptySummaryKind::Responses,
     ),
     (
         V3HubProviderWireProtocol::Anthropic,
-        v3_responses_attempt_has_deliverable_business_content,
-        v3_anthropic_event_has_deliverable_business_content,
-        summarize_empty_anthropic_payload,
+        ProviderAttemptAdapterKind::Responses,
+        ProviderEventAdapterKind::Anthropic,
+        ProviderEmptySummaryKind::Anthropic,
     ),
     (
         V3HubProviderWireProtocol::OpenAiChat,
-        v3_openai_chat_attempt_has_deliverable_business_content,
-        v3_openai_chat_event_has_deliverable_business_content,
-        summarize_empty_openai_chat_payload,
+        ProviderAttemptAdapterKind::OpenAiChat,
+        ProviderEventAdapterKind::OpenAiChat,
+        ProviderEmptySummaryKind::OpenAiChat,
     ),
     // Gemini is a real provider protocol on the Relay/Direct JSON and Direct
     // SSE boundaries, so it is judged from the Gemini codec facts rather than
     // a blanket "always deliverable".
     (
         V3HubProviderWireProtocol::Gemini,
-        v3_gemini_attempt_has_deliverable_business_content,
-        v3_gemini_attempt_has_deliverable_business_content,
-        summarize_empty_gemini_payload,
+        ProviderAttemptAdapterKind::Gemini,
+        ProviderEventAdapterKind::Gemini,
+        ProviderEmptySummaryKind::Gemini,
     ),
 ];
 
 fn provider_business_content_handler(
     protocol: V3HubProviderWireProtocol,
-) -> &'static ProviderBusinessContentHandlerRow {
-    routecodex_v3_config::table_fsm::select(PROVIDER_BUSINESS_CONTENT_HANDLERS, |row| {
+) -> ProviderBusinessContentHandlerRow {
+    *routecodex_v3_config::table_fsm::select(PROVIDER_BUSINESS_CONTENT_HANDLERS, |row| {
         row.0 == protocol
     })
     .expect("provider business content handler table must cover every provider wire protocol")
+}
+
+fn provider_attempt_adapter_accepts(kind: ProviderAttemptAdapterKind, response: &Value) -> bool {
+    match kind {
+        ProviderAttemptAdapterKind::Responses => {
+            v3_responses_attempt_has_deliverable_business_content(response)
+        }
+        ProviderAttemptAdapterKind::OpenAiChat => {
+            v3_openai_chat_attempt_has_deliverable_business_content(response)
+        }
+        ProviderAttemptAdapterKind::Gemini => {
+            v3_gemini_attempt_has_deliverable_business_content(response)
+        }
+    }
+}
+
+fn provider_event_adapter_accepts(kind: ProviderEventAdapterKind, event: &Value) -> bool {
+    match kind {
+        ProviderEventAdapterKind::Responses => {
+            v3_responses_event_has_deliverable_business_content(event)
+        }
+        ProviderEventAdapterKind::Anthropic => {
+            v3_anthropic_event_has_deliverable_business_content(event)
+        }
+        ProviderEventAdapterKind::OpenAiChat => {
+            v3_openai_chat_event_has_deliverable_business_content(event)
+        }
+        ProviderEventAdapterKind::Gemini => {
+            v3_gemini_attempt_has_deliverable_business_content(event)
+        }
+    }
+}
+
+fn summarize_empty_provider_payload(kind: ProviderEmptySummaryKind, response: &Value) -> String {
+    match kind {
+        ProviderEmptySummaryKind::Responses => summarize_empty_responses_payload(response),
+        ProviderEmptySummaryKind::Anthropic => summarize_empty_anthropic_payload(response),
+        ProviderEmptySummaryKind::OpenAiChat => summarize_empty_openai_chat_payload(response),
+        ProviderEmptySummaryKind::Gemini => summarize_empty_gemini_payload(response),
+    }
 }
 
 /// The projected shape of an Anthropic `stop_reason=max_tokens` message. The
@@ -263,7 +323,7 @@ pub(crate) fn v3_provider_attempt_has_deliverable_business_content(
     protocol: V3HubProviderWireProtocol,
     response: &Value,
 ) -> bool {
-    (provider_business_content_handler(protocol).1)(response)
+    provider_attempt_adapter_accepts(provider_business_content_handler(protocol).1, response)
 }
 
 /// Gemini business content lives in `candidates[].content.parts[]`. This mirrors
@@ -374,7 +434,7 @@ pub(crate) fn summarize_empty_provider_attempt(
     protocol: V3HubProviderWireProtocol,
     response: &Value,
 ) -> String {
-    (provider_business_content_handler(protocol).3)(response)
+    summarize_empty_provider_payload(provider_business_content_handler(protocol).3, response)
 }
 
 fn summarize_empty_openai_chat_payload(response: &Value) -> String {
@@ -547,7 +607,7 @@ pub(crate) fn v3_provider_event_has_deliverable_business_content(
     protocol: V3HubProviderWireProtocol,
     event: &Value,
 ) -> bool {
-    (provider_business_content_handler(protocol).2)(event)
+    provider_event_adapter_accepts(provider_business_content_handler(protocol).2, event)
 }
 
 fn anthropic_deliverable_terminal(message: &Value) -> bool {
