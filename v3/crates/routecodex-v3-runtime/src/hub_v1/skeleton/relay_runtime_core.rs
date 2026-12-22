@@ -3959,7 +3959,9 @@ fn attach_stream_provider_status_if_applicable(
             )
         ) || code == Some(routecodex_v3_error::V3_TRANSIENT_TRANSPORT_HANG_CODE)
     };
-    let error_type = (failure.error_type_fn)(&failure.client_response);
+    let error_type = failure
+        .error_shape
+        .extract_error_type(&failure.client_response);
     let source_code = failure.attempt_source.as_ref().map(|s| s.code.as_str());
     let external_code = failure
         .attempt_source

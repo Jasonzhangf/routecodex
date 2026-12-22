@@ -43,15 +43,16 @@ use provider_compat_shared::{
 mod relay_runtime_shared;
 #[cfg(test)]
 pub(crate) use relay_runtime_shared::handle_provider_failure_with_response_code_and_active_keys;
+#[cfg(test)]
+pub(crate) use relay_runtime_shared::V3RelayErrorShape;
 pub(crate) use relay_runtime_shared::{
     bind_v3_selected_business_auth_kind, build_v3_relay_observability,
     build_v3_runtime_provider_failed_attempt_evidence_from_error,
     build_v3_runtime_provider_failed_attempt_evidence_from_response, error_output,
     external_http_witness_from_provider_error, external_http_witness_head,
-    extract_error_type_style, extract_message_type_style, provider_pool_exhausted_source,
-    provider_request_failure, provider_runtime_failure, provider_target,
-    push_sse_response_chain_trace, relay_external_kind_label, server_routing_group,
-    terminalize_provider_failure, wrap_v3_relay_client_sse_usage_observation,
+    provider_pool_exhausted_source, provider_request_failure, provider_runtime_failure,
+    provider_target, push_sse_response_chain_trace, relay_external_kind_label,
+    server_routing_group, terminalize_provider_failure, wrap_v3_relay_client_sse_usage_observation,
     V3RelayCommittedSseStream, V3RelayProjectedSseStream, V3RelayProviderFailure,
 };
 #[path = "hub_v1/skeleton/relay_runtime_core.rs"]

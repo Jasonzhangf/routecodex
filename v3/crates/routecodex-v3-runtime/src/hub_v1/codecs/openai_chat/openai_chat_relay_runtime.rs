@@ -1,3 +1,4 @@
+use super::relay_runtime_shared::V3RelayErrorShape;
 use super::*;
 use crate::hub_v1::relay_sse_hooks::V3RelaySseHookCatalog;
 use crate::nodes::{V3ClientBody, V3Resp15ClientPayload};
@@ -885,8 +886,7 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
         super::relay_runtime_shared::provider_request_failure_with_body(
             source_stage,
             json!({"error":{"type":error_type,"message":error.to_string()}}),
-            extract_error_type_style,
-            extract_message_type_style,
+            V3RelayErrorShape::TypeStyle,
         )
     }
 

@@ -1,5 +1,6 @@
 use super::anthropic_relay_runtime_codec::project_v3_anthropic_client_response_with_refill_prefix;
 use super::relay_runtime_shared::provider_response_governance_failure;
+use super::relay_runtime_shared::V3RelayErrorShape;
 use super::*;
 #[path = "anthropic_relay_runtime/response_closeout.rs"]
 mod response_closeout;
@@ -803,8 +804,7 @@ async fn anthropic_provider_stream_failure_from_closeout_error(
         terminal_disposition: failure.terminal_disposition,
         error_operator_fault: failure.error_operator_fault,
         failed_attempt_evidence: failure.failed_attempt_evidence,
-        error_type_fn: extract_error_type_style,
-        error_message_fn: extract_message_type_style,
+        error_shape: V3RelayErrorShape::TypeStyle,
     })
 }
 
