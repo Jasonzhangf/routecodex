@@ -749,71 +749,59 @@ fn parse_block(
     })
 }
 
-type AnthropicDeltaProjector = fn(
-    &mut V3AnthropicSseBlock,
-    &Value,
-    &Map<String, Value>,
-) -> Result<(), V3AnthropicSseTreeError>;
-
-fn project_text_delta(
-    block: &mut V3AnthropicSseBlock,
-    _delta: &Value,
-    object: &Map<String, Value>,
-) -> Result<(), V3AnthropicSseTreeError> {
-    let text = object
-        .get("text")
-        .and_then(Value::as_str)
-        .ok_or(V3AnthropicSseTreeError::TextDeltaRequired)?;
-    block.text.push_str(text);
-    Ok(())
-}
-
-fn project_input_json_delta(
-    block: &mut V3AnthropicSseBlock,
-    _delta: &Value,
-    object: &Map<String, Value>,
-) -> Result<(), V3AnthropicSseTreeError> {
-    let partial_json = object
-        .get("partial_json")
-        .and_then(Value::as_str)
-        .ok_or(V3AnthropicSseTreeError::InputJsonFragmentRequired)?;
-    block.input_json.push_str(partial_json);
-    Ok(())
-}
-
-fn project_thinking_delta(
-    block: &mut V3AnthropicSseBlock,
-    _delta: &Value,
-    object: &Map<String, Value>,
-) -> Result<(), V3AnthropicSseTreeError> {
-    let thinking = object
-        .get("thinking")
-        .and_then(Value::as_str)
-        .ok_or(V3AnthropicSseTreeError::ThinkingDeltaRequired)?;
-    block.thinking.push_str(thinking);
-    Ok(())
-}
-
-fn project_signature_delta(
-    block: &mut V3AnthropicSseBlock,
-    _delta: &Value,
-    object: &Map<String, Value>,
-) -> Result<(), V3AnthropicSseTreeError> {
-    let signature = object
-        .get("signature")
-        .and_then(Value::as_str)
-        .ok_or(V3AnthropicSseTreeError::SignatureDeltaRequired)?;
-    block.signature = Some(signature.to_owned());
-    Ok(())
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnthropicDeltaKind {
+    Text,
+    InputJson,
+    Thinking,
+    Signature,
 }
 
 // @table:decisions object=AnthropicDeltaProjector module=anthropic-sse
-const ANTHROPIC_DELTA_PROJECTORS: &[(&str, AnthropicDeltaProjector)] = &[
-    ("text_delta", project_text_delta),
-    ("input_json_delta", project_input_json_delta),
-    ("thinking_delta", project_thinking_delta),
-    ("signature_delta", project_signature_delta),
+const ANTHROPIC_DELTA_RULES: &[(&str, AnthropicDeltaKind)] = &[
+    ("text_delta", AnthropicDeltaKind::Text),
+    ("input_json_delta", AnthropicDeltaKind::InputJson),
+    ("thinking_delta", AnthropicDeltaKind::Thinking),
+    ("signature_delta", AnthropicDeltaKind::Signature),
 ];
+
+fn project_anthropic_delta(
+    block: &mut V3AnthropicSseBlock,
+    object: &Map<String, Value>,
+    kind: AnthropicDeltaKind,
+) -> Result<(), V3AnthropicSseTreeError> {
+    match kind {
+        AnthropicDeltaKind::Text => {
+            let text = object
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or(V3AnthropicSseTreeError::TextDeltaRequired)?;
+            block.text.push_str(text);
+        }
+        AnthropicDeltaKind::InputJson => {
+            let partial_json = object
+                .get("partial_json")
+                .and_then(Value::as_str)
+                .ok_or(V3AnthropicSseTreeError::InputJsonFragmentRequired)?;
+            block.input_json.push_str(partial_json);
+        }
+        AnthropicDeltaKind::Thinking => {
+            let thinking = object
+                .get("thinking")
+                .and_then(Value::as_str)
+                .ok_or(V3AnthropicSseTreeError::ThinkingDeltaRequired)?;
+            block.thinking.push_str(thinking);
+        }
+        AnthropicDeltaKind::Signature => {
+            let signature = object
+                .get("signature")
+                .and_then(Value::as_str)
+                .ok_or(V3AnthropicSseTreeError::SignatureDeltaRequired)?;
+            block.signature = Some(signature.to_owned());
+        }
+    }
+    Ok(())
+}
 
 fn apply_delta(
     block: &mut V3AnthropicSseBlock,
@@ -826,11 +814,11 @@ fn apply_delta(
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let projector = table_fsm::select(ANTHROPIC_DELTA_PROJECTORS, |(row_type, _)| {
+    let rule = table_fsm::select(ANTHROPIC_DELTA_RULES, |(row_type, _)| {
         *row_type == delta_type
     });
-    match projector {
-        Some(projector) => (projector.1)(block, delta, object),
+    match rule {
+        Some((_, kind)) => project_anthropic_delta(block, object, *kind),
         None => {
             block
                 .extensions
