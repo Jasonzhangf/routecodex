@@ -368,6 +368,16 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
         sealed_ref: "",
     },
     ChipRegistryRow {
+        chip_id: "routecodex.v3.server.handoff_closeout",
+        tier: "L1",
+        cold_policy: "V3FrontCloseoutColdPolicy",
+        in_port: "closeout-facts",
+        out_port: "closeout-next-state",
+        effect: "Pure",
+        owner: "routecodex-v3-server",
+        sealed_ref: "",
+    },
+    ChipRegistryRow {
         chip_id: "routecodex.v3.server.websocket_classify",
         tier: "L1",
         cold_policy: "V3WsClassifyColdPolicy",
