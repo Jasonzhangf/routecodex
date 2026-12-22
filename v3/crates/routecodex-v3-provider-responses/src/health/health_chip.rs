@@ -24,9 +24,7 @@ use routecodex_v3_config::ontology::describe_chip_inspection;
 use routecodex_v3_config::table_fsm::l0_chips::{
     l0_match_ordered_rule, V3L0MatchedRulePort, V3L0OrderedRulePolicy,
 };
-use routecodex_v3_config::table_fsm::{
-    decide_one, ordered, DecisionError, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
-};
+use routecodex_v3_config::table_fsm::{decide_one, ordered, DecisionError, TableFsmEnabledOp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -171,51 +169,290 @@ fn guard_cooldown_paid_diag(
     .map_err(str::to_owned)
 }
 
-fn apply_cooldown_plan(
-    _: V3CooldownLifecycleState,
-    plan: &V3CooldownTransitionPlan,
-) -> V3CooldownLifecycleState {
-    (*plan).target_state()
+fn plan_cooldown_paid_diag(
+    state: V3CooldownLifecycleState,
+    _: &V3CooldownOpContext,
+) -> V3CooldownTransitionPlan {
+    V3CooldownTransitionPlan::RunPaidDiagnostic {
+        preserve_state: state,
+    }
 }
 
-const COOLDOWN_OPERATOR_TABLE: TableFsmSpec<
-    V3CooldownLifecycleState,
-    V3CooldownOp,
-    V3CooldownOpContext,
-    V3CooldownTransitionPlan,
-> = TableFsmSpec {
-    is_terminal: |_| false,
-    terminal_reason: "",
-    rules: &[
-        TableFsmOpRule {
-            op: V3CooldownOp::Add,
-            guard: guard_cooldown_add,
-            plan: plan_cooldown_add,
-        },
-        TableFsmOpRule {
-            op: V3CooldownOp::Release,
-            guard: guard_cooldown_release,
-            plan: plan_cooldown_release,
-        },
-        TableFsmOpRule {
-            op: V3CooldownOp::EnableNextTrial,
-            guard: guard_cooldown_enable_trial,
-            plan: plan_cooldown_enable_trial,
-        },
-        TableFsmOpRule {
-            op: V3CooldownOp::PaidDiagnostic,
-            guard: guard_cooldown_paid_diag,
-            plan: |s, _| V3CooldownTransitionPlan::RunPaidDiagnostic { preserve_state: s },
-        },
-    ],
-    apply: apply_cooldown_plan,
-};
+#[derive(Debug, Clone, Copy)]
+struct CooldownTransitionRow {
+    from: V3CooldownLifecycleState,
+    op: V3CooldownOp,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    guard: &'static str,
+    to: V3CooldownLifecycleState,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    emit: &'static str,
+    guard_fn: fn(V3CooldownLifecycleState, &V3CooldownOpContext) -> Result<(), String>,
+    plan_fn: fn(V3CooldownLifecycleState, &V3CooldownOpContext) -> V3CooldownTransitionPlan,
+}
+
+const COOLDOWN_OPERATIONS: [V3CooldownOp; 4] = [
+    V3CooldownOp::Add,
+    V3CooldownOp::Release,
+    V3CooldownOp::EnableNextTrial,
+    V3CooldownOp::PaidDiagnostic,
+];
+
+// @table:transitions object=CooldownLifecycle module=provider-health initial=Routable,SessionCooldown
+const COOLDOWN_TRANSITIONS: &[CooldownTransitionRow] = &[
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Routable,
+        op: V3CooldownOp::Add,
+        guard: "auth_key_kind",
+        to: V3CooldownLifecycleState::AuthKeyCooldown,
+        emit: "cooldown.added",
+        guard_fn: guard_cooldown_add,
+        plan_fn: plan_cooldown_add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Routable,
+        op: V3CooldownOp::Add,
+        guard: "probe_kind",
+        to: V3CooldownLifecycleState::Blocked,
+        emit: "cooldown.added",
+        guard_fn: guard_cooldown_add,
+        plan_fn: plan_cooldown_add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::SessionCooldown,
+        op: V3CooldownOp::Add,
+        guard: "auth_key_kind",
+        to: V3CooldownLifecycleState::AuthKeyCooldown,
+        emit: "cooldown.added",
+        guard_fn: guard_cooldown_add,
+        plan_fn: plan_cooldown_add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::SessionCooldown,
+        op: V3CooldownOp::Add,
+        guard: "probe_kind",
+        to: V3CooldownLifecycleState::Blocked,
+        emit: "cooldown.added",
+        guard_fn: guard_cooldown_add,
+        plan_fn: plan_cooldown_add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::AuthKeyCooldown,
+        op: V3CooldownOp::Add,
+        guard: "auth_key_kind",
+        to: V3CooldownLifecycleState::AuthKeyCooldown,
+        emit: "cooldown.added",
+        guard_fn: guard_cooldown_add,
+        plan_fn: plan_cooldown_add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::AuthKeyCooldown,
+        op: V3CooldownOp::Add,
+        guard: "probe_kind",
+        to: V3CooldownLifecycleState::Blocked,
+        emit: "cooldown.added",
+        guard_fn: guard_cooldown_add,
+        plan_fn: plan_cooldown_add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Blocked,
+        op: V3CooldownOp::Add,
+        guard: "auth_key_kind",
+        to: V3CooldownLifecycleState::AuthKeyCooldown,
+        emit: "cooldown.added",
+        guard_fn: guard_cooldown_add,
+        plan_fn: plan_cooldown_add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Blocked,
+        op: V3CooldownOp::Add,
+        guard: "probe_kind",
+        to: V3CooldownLifecycleState::Blocked,
+        emit: "cooldown.added",
+        guard_fn: guard_cooldown_add,
+        plan_fn: plan_cooldown_add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Waiting,
+        op: V3CooldownOp::Add,
+        guard: "auth_key_kind",
+        to: V3CooldownLifecycleState::AuthKeyCooldown,
+        emit: "cooldown.added",
+        guard_fn: guard_cooldown_add,
+        plan_fn: plan_cooldown_add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Waiting,
+        op: V3CooldownOp::Add,
+        guard: "probe_kind",
+        to: V3CooldownLifecycleState::Blocked,
+        emit: "cooldown.added",
+        guard_fn: guard_cooldown_add,
+        plan_fn: plan_cooldown_add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Probing,
+        op: V3CooldownOp::Add,
+        guard: "auth_key_kind",
+        to: V3CooldownLifecycleState::AuthKeyCooldown,
+        emit: "cooldown.added",
+        guard_fn: guard_cooldown_add,
+        plan_fn: plan_cooldown_add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Probing,
+        op: V3CooldownOp::Add,
+        guard: "probe_kind",
+        to: V3CooldownLifecycleState::Blocked,
+        emit: "cooldown.added",
+        guard_fn: guard_cooldown_add,
+        plan_fn: plan_cooldown_add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::SessionCooldown,
+        op: V3CooldownOp::Release,
+        guard: "non_routable",
+        to: V3CooldownLifecycleState::Routable,
+        emit: "cooldown.released",
+        guard_fn: guard_cooldown_release,
+        plan_fn: plan_cooldown_release,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::AuthKeyCooldown,
+        op: V3CooldownOp::Release,
+        guard: "non_routable",
+        to: V3CooldownLifecycleState::Routable,
+        emit: "cooldown.released",
+        guard_fn: guard_cooldown_release,
+        plan_fn: plan_cooldown_release,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Blocked,
+        op: V3CooldownOp::Release,
+        guard: "non_routable",
+        to: V3CooldownLifecycleState::Routable,
+        emit: "cooldown.released",
+        guard_fn: guard_cooldown_release,
+        plan_fn: plan_cooldown_release,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Waiting,
+        op: V3CooldownOp::Release,
+        guard: "non_routable",
+        to: V3CooldownLifecycleState::Routable,
+        emit: "cooldown.released",
+        guard_fn: guard_cooldown_release,
+        plan_fn: plan_cooldown_release,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Probing,
+        op: V3CooldownOp::Release,
+        guard: "non_routable",
+        to: V3CooldownLifecycleState::Routable,
+        emit: "cooldown.released",
+        guard_fn: guard_cooldown_release,
+        plan_fn: plan_cooldown_release,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::AuthKeyCooldown,
+        op: V3CooldownOp::EnableNextTrial,
+        guard: "provider_cooldown",
+        to: V3CooldownLifecycleState::Waiting,
+        emit: "cooldown.next_trial",
+        guard_fn: guard_cooldown_enable_trial,
+        plan_fn: plan_cooldown_enable_trial,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Blocked,
+        op: V3CooldownOp::EnableNextTrial,
+        guard: "provider_cooldown",
+        to: V3CooldownLifecycleState::Waiting,
+        emit: "cooldown.next_trial",
+        guard_fn: guard_cooldown_enable_trial,
+        plan_fn: plan_cooldown_enable_trial,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Waiting,
+        op: V3CooldownOp::EnableNextTrial,
+        guard: "provider_cooldown",
+        to: V3CooldownLifecycleState::Waiting,
+        emit: "cooldown.next_trial",
+        guard_fn: guard_cooldown_enable_trial,
+        plan_fn: plan_cooldown_enable_trial,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Probing,
+        op: V3CooldownOp::EnableNextTrial,
+        guard: "probing_preserve",
+        to: V3CooldownLifecycleState::Probing,
+        emit: "cooldown.next_trial",
+        guard_fn: guard_cooldown_enable_trial,
+        plan_fn: plan_cooldown_enable_trial,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Routable,
+        op: V3CooldownOp::PaidDiagnostic,
+        guard: "provider_key_and_model",
+        to: V3CooldownLifecycleState::Routable,
+        emit: "cooldown.paid_diagnostic",
+        guard_fn: guard_cooldown_paid_diag,
+        plan_fn: plan_cooldown_paid_diag,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::AuthKeyCooldown,
+        op: V3CooldownOp::PaidDiagnostic,
+        guard: "provider_key_and_model",
+        to: V3CooldownLifecycleState::AuthKeyCooldown,
+        emit: "cooldown.paid_diagnostic",
+        guard_fn: guard_cooldown_paid_diag,
+        plan_fn: plan_cooldown_paid_diag,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Blocked,
+        op: V3CooldownOp::PaidDiagnostic,
+        guard: "provider_key_and_model",
+        to: V3CooldownLifecycleState::Blocked,
+        emit: "cooldown.paid_diagnostic",
+        guard_fn: guard_cooldown_paid_diag,
+        plan_fn: plan_cooldown_paid_diag,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Waiting,
+        op: V3CooldownOp::PaidDiagnostic,
+        guard: "provider_key_and_model",
+        to: V3CooldownLifecycleState::Waiting,
+        emit: "cooldown.paid_diagnostic",
+        guard_fn: guard_cooldown_paid_diag,
+        plan_fn: plan_cooldown_paid_diag,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Probing,
+        op: V3CooldownOp::PaidDiagnostic,
+        guard: "provider_key_and_model",
+        to: V3CooldownLifecycleState::Probing,
+        emit: "cooldown.paid_diagnostic",
+        guard_fn: guard_cooldown_paid_diag,
+        plan_fn: plan_cooldown_paid_diag,
+    },
+];
 
 pub fn enabled_cooldown_operations(
     state: V3CooldownLifecycleState,
     ctx: &V3CooldownOpContext,
 ) -> Vec<V3CooldownEnabledOp> {
-    COOLDOWN_OPERATOR_TABLE.enabled_operations(state, ctx)
+    COOLDOWN_OPERATIONS
+        .iter()
+        .map(|op| {
+            let guard = ordered(COOLDOWN_TRANSITIONS, |row| row.op == *op)
+                .ok_or_else(|| "cooldown operation is not declared".to_string())
+                .and_then(|row| (row.guard_fn)(state, ctx));
+            V3CooldownEnabledOp {
+                op: *op,
+                enabled: guard.is_ok(),
+                reason: guard.err(),
+            }
+        })
+        .collect()
 }
 
 pub fn evaluate_cooldown_transition(
@@ -223,14 +460,25 @@ pub fn evaluate_cooldown_transition(
     op: V3CooldownOp,
     ctx: &V3CooldownOpContext,
 ) -> Result<V3CooldownTransitionPlan, String> {
-    COOLDOWN_OPERATOR_TABLE.evaluate(state, op, ctx)
+    let rule = ordered(COOLDOWN_TRANSITIONS, |row| row.op == op)
+        .ok_or_else(|| format!("cooldown operation {op:?} is not declared"))?;
+    (rule.guard_fn)(state, ctx)?;
+    let plan = (rule.plan_fn)(state, ctx);
+    let next_state = plan.target_state();
+    decide_one(
+        COOLDOWN_TRANSITIONS,
+        |row| row.from == state && row.op == op && row.to == next_state,
+        |row| *row,
+    )
+    .map_err(|_| format!("cooldown transition {op:?} is not declared"))?;
+    Ok(plan)
 }
 
 pub fn apply_cooldown_transition(
-    state: V3CooldownLifecycleState,
+    _state: V3CooldownLifecycleState,
     plan: &V3CooldownTransitionPlan,
 ) -> V3CooldownLifecycleState {
-    COOLDOWN_OPERATOR_TABLE.apply(state, plan)
+    plan.target_state()
 }
 
 // --- Cold Policy Tables & Ladder Tables --------------------------------------
