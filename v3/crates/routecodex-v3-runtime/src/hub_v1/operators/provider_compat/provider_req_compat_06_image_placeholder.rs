@@ -1,3 +1,4 @@
+use crate::hub_v1::protocol_content_layout;
 use routecodex_v3_route_classifier::is_v3_inline_image_reference;
 use serde_json::{json, Value};
 
@@ -10,21 +11,18 @@ pub(super) fn project_default_text_attempt_images(
     payload: &mut Value,
     protocol: V3HubProviderWireProtocol,
 ) {
-    let (messages, content) = match protocol {
-        V3HubProviderWireProtocol::Responses => ("input", "content"),
-        V3HubProviderWireProtocol::OpenAiChat | V3HubProviderWireProtocol::Anthropic => {
-            ("messages", "content")
-        }
-        V3HubProviderWireProtocol::Gemini => ("contents", "parts"),
-    };
-    let Some(messages) = payload.get_mut(messages).and_then(Value::as_array_mut) else {
+    let layout = protocol_content_layout(protocol);
+    let Some(messages) = payload
+        .get_mut(layout.messages_field)
+        .and_then(Value::as_array_mut)
+    else {
         return;
     };
     for message in messages {
-        let text_type = match protocol {
-            V3HubProviderWireProtocol::Responses if message["role"] == "assistant" => "output_text",
-            V3HubProviderWireProtocol::Responses => "input_text",
-            _ => "text",
+        let text_type = if message["role"] == "assistant" {
+            layout.assistant_text_type
+        } else {
+            layout.default_text_type
         };
         if matches!(
             message["type"].as_str(),
@@ -36,12 +34,12 @@ pub(super) fn project_default_text_attempt_images(
             }
         }
         if protocol == V3HubProviderWireProtocol::OpenAiChat && message["role"] == "tool" {
-            if let Some(output) = message.get_mut(content) {
+            if let Some(output) = message.get_mut(layout.parts_field) {
                 project_tool_output(output, text_type);
             }
             continue;
         }
-        if let Some(parts) = message.get_mut(content).and_then(Value::as_array_mut) {
+        if let Some(parts) = message.get_mut(layout.parts_field).and_then(Value::as_array_mut) {
             if protocol == V3HubProviderWireProtocol::Gemini {
                 project_gemini_parts(parts);
                 continue;

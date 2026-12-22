@@ -10,7 +10,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::execution_control::V3AttemptSuccessReceipt;
-use crate::hub_v1::V3HubProviderWireProtocol;
+use crate::hub_v1::{protocol_content_layout, V3HubProviderWireProtocol};
 
 #[derive(Clone, Default)]
 struct ImageReferences {
@@ -138,13 +138,8 @@ impl V3ImageHistoryView {
         payload: &Value,
         protocol: V3HubProviderWireProtocol,
     ) -> V3AttemptImageReferences {
-        let (field, parts) = match protocol {
-            V3HubProviderWireProtocol::Responses => ("input", "content"),
-            V3HubProviderWireProtocol::OpenAiChat | V3HubProviderWireProtocol::Anthropic => {
-                ("messages", "content")
-            }
-            V3HubProviderWireProtocol::Gemini => ("contents", "parts"),
-        };
+        let layout = protocol_content_layout(protocol);
+        let (field, parts) = (layout.messages_field, layout.parts_field);
         let mut sent = ImageReferences::default();
         for item in payload[field].as_array().into_iter().flatten() {
             if is_responses_tool_output(item) {
