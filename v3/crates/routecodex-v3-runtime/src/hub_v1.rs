@@ -80,10 +80,22 @@ mod stream_transducer;
 pub(crate) use stream_transducer::SseStreamTransducer;
 #[path = "hub_v1/operators/outbound_format/client_metadata_projection.rs"]
 mod client_metadata_projection;
+#[path = "hub_v1/operators/outbound_format/outbound_format_policy_chip.rs"]
+mod outbound_format_policy_chip;
 #[path = "hub_v1/operators/outbound_format/request_outbound_builtin_tool_projection.rs"]
 mod request_outbound_builtin_tool_projection;
 #[path = "hub_v1/operators/outbound_format/request_outbound_format.rs"]
 mod request_outbound_format;
+pub(crate) use outbound_format_policy_chip::{
+    classify_chat_provider_tool_kind, classify_responses_text_format, emit_standard_stream,
+    function_tool_retained_fields, gemini_native_role, is_assistant_role,
+    is_gemini_excluded_tool_declaration_type, is_gemini_native_excluded_field,
+    is_gemini_reasoning_effort_level, is_gemini_tool_choice_field, is_hosted_tool_search_kind,
+    is_non_assistant_role, is_required_tool_choice_kind, is_retained_custom_tool_field,
+    is_retained_tool_result_part_type, is_retained_tool_search_field, is_system_instruction_role,
+    is_tool_result_role, is_unmapped_openai_search_kind, outbound_target_name, role_wire_alias,
+    supports_gemini_reasoning, ChatProviderToolKindClass, ResponsesTextFormatClass,
+};
 #[path = "hub_v1/operators/outbound_format/request_outbound_mcp_names.rs"]
 mod request_outbound_mcp_names;
 #[path = "hub_v1/operators/outbound_format/request_outbound_metadata.rs"]

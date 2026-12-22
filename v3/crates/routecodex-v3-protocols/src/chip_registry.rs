@@ -337,6 +337,16 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
         owner: "routecodex-v3-protocols",
         sealed_ref: "",
     },
+    ChipRegistryRow {
+        chip_id: "v3.hub_v1.outbound_format.transport_intent",
+        tier: "L1",
+        cold_policy: "V3OutboundFormatPolicyColdTable",
+        in_port: "transport-facts",
+        out_port: "transport-decision",
+        effect: "Pure",
+        owner: "routecodex-v3-runtime",
+        sealed_ref: "",
+    },
     // --- L1 Sealed WASM Chips ------------------------------------------------
     ChipRegistryRow {
         chip_id: "inference-sse-decode-chip",

@@ -118,10 +118,10 @@ fn project_gemini_chat_request_with_governed_tools(source: &mut Value) -> Result
         .into_iter()
         .flatten()
         .filter(|tool| {
-            !matches!(
-                tool.get("type").and_then(Value::as_str),
-                Some("namespace" | "function" | "custom")
-            )
+            !tool
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| super::is_gemini_excluded_tool_declaration_type(kind))
         })
         .cloned()
         .collect();
@@ -255,9 +255,9 @@ fn project_gemini_native_messages(
             .and_then(Value::as_u64)
             .map(|index| index as usize)
             .unwrap_or(message_index);
-        let native_role = if role == "assistant" { "model" } else { "user" };
+        let native_role = super::gemini_native_role(&role);
 
-        if role == "tool" {
+        if super::is_tool_result_role(&role) {
             let (part_index, function_response) = project_gemini_native_function_response(
                 &message_row,
                 content_index,
@@ -360,7 +360,7 @@ fn project_gemini_native_messages(
                 )
             })
             .unwrap_or((true, Map::new()));
-        if matches!(role.as_str(), "system" | "developer") {
+        if super::is_system_instruction_role(role.as_str()) {
             system_parts.extend(parts.into_iter().map(|(_, part)| part));
         } else if !parts.is_empty() {
             let content = add_gemini_native_content(
@@ -587,7 +587,7 @@ fn project_gemini_generic_messages(
             }
             parts.push(project_gemini_generic_tool_call(call)?);
         }
-        if role == "tool" {
+        if super::is_tool_result_role(&role) {
             let id = message.get("tool_call_id").and_then(Value::as_str);
             let name = id
                 .and_then(|id| call_names.get(id).map(String::as_str))
@@ -600,11 +600,11 @@ fn project_gemini_generic_messages(
             }
             parts = vec![json!({"functionResponse":native})];
         }
-        if matches!(role, "system" | "developer") {
+        if super::is_system_instruction_role(role) {
             system_parts.extend(parts);
         } else if !parts.is_empty() {
             contents
-                .push(json!({"role":if role == "assistant" {"model"} else {"user"},"parts":parts}));
+                .push(json!({"role":super::gemini_native_role(role),"parts":parts}));
         }
     }
     Ok(())
@@ -645,7 +645,7 @@ fn restore_gemini_native_request(
     })?;
     if let Some(fields) = record.get("fields").and_then(Value::as_object) {
         for (key, value) in fields {
-            if matches!(key.as_str(), "tools" | "toolConfig" | "generationConfig") {
+            if super::is_gemini_native_excluded_field(key.as_str()) {
                 continue;
             }
             let target = row.entry(key.clone()).or_insert_with(|| value.clone());
@@ -972,7 +972,7 @@ fn validate_gemini_preprojection_thinking_fields(
             .ok_or_else(|| {
                 "MalformedOutboundField target_protocol=gemini path=$.reasoning_effort".to_string()
             })?;
-        if !matches!(trimmed, "minimal" | "low" | "medium" | "high") {
+        if !super::is_gemini_reasoning_effort_level(trimmed) {
             drops.push(V3ProjectionDropRecord::new(
                 "gemini",
                 "$.reasoning_effort",
@@ -1171,8 +1171,8 @@ fn validate_gemini_thinking_level_value(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| format!("MalformedOutboundField target_protocol=gemini path={path}"))?;
-    match trimmed.to_ascii_lowercase().as_str() {
-        "minimal" | "low" | "medium" | "high" => Ok(true),
+    match super::is_gemini_reasoning_effort_level(trimmed.to_ascii_lowercase().as_str()) {
+        true => Ok(true),
         _ => {
             drops.push(V3ProjectionDropRecord::new(
                 "gemini",
@@ -1190,7 +1190,7 @@ fn gemini_selected_target_supports_reasoning(model_capabilities: &[String]) -> b
     model_capabilities
         .iter()
         .map(|capability| capability.trim())
-        .any(|capability| capability == "reasoning" || capability == "thinking")
+        .any(|capability| super::supports_gemini_reasoning(capability))
 }
 
 fn consume_gemini_routecodex_chat_extension(
@@ -1252,18 +1252,17 @@ fn project_gemini_reasoning_effort(
         .ok_or_else(|| {
             "MalformedOutboundField target_protocol=gemini path=$.reasoning_effort".to_string()
         })?;
-    let level = match value {
-        "minimal" | "low" | "medium" | "high" => value.to_ascii_uppercase(),
-        _ => {
-            drops.push(V3ProjectionDropRecord::new(
-                "gemini",
-                "$.reasoning_effort",
-                "unmapped_target_protocol_field_unrepresentable",
-                effort,
-                "project_gemini_reasoning_effort",
-            ));
-            return Ok(());
-        }
+    let level = if super::is_gemini_reasoning_effort_level(value) {
+        value.to_ascii_uppercase()
+    } else {
+        drops.push(V3ProjectionDropRecord::new(
+            "gemini",
+            "$.reasoning_effort",
+            "unmapped_target_protocol_field_unrepresentable",
+            effort,
+            "project_gemini_reasoning_effort",
+        ));
+        return Ok(());
     };
     let Some(generation_config) = row
         .entry("generationConfig".to_string())
@@ -1382,15 +1381,7 @@ fn validate_gemini_tool_choice_object_shape(
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) {
     for (key, value) in object {
-        if !matches!(
-            key.as_str(),
-            "type"
-                | "mode"
-                | "allowed_function_names"
-                | "allowedFunctionNames"
-                | "name"
-                | "function"
-        ) {
+        if !super::is_gemini_tool_choice_field(key.as_str()) {
             drops.push(V3ProjectionDropRecord::new(
                 "gemini",
                 format!("$.tool_choice.{key}"),

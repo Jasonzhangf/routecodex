@@ -360,7 +360,7 @@ fn append_gemini_content_turn(
     } else {
         Value::Array(content_parts)
     };
-    if hub_role == "assistant" {
+    if crate::hub_v1::is_assistant_role(hub_role) {
         if has_tool_calls || has_content_parts || has_content_records {
             let mut message = Map::new();
             message.insert("role".to_string(), Value::String("assistant".to_string()));

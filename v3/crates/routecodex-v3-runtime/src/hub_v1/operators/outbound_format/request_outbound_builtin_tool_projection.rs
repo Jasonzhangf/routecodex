@@ -11,10 +11,7 @@ use super::request_outbound_mcp_names::provider_function_name;
 use crate::projection_drop_log::V3ProjectionDropRecord;
 
 fn is_unmapped_openai_search_type(kind: Option<&str>) -> bool {
-    matches!(
-        kind,
-        Some("web_search" | "web_search_preview" | "web_search_preview_2025_03_11")
-    )
+    super::is_unmapped_openai_search_kind(kind)
 }
 
 fn is_hosted_web_search_choice(choice: &Value) -> bool {
@@ -26,13 +23,11 @@ fn is_hosted_web_search_choice(choice: &Value) -> bool {
 }
 
 fn choice_requires_tool(choice: &Value) -> bool {
-    matches!(
-        choice
-            .get("type")
-            .and_then(Value::as_str)
-            .or_else(|| choice.as_str()),
-        Some("required")
-    )
+    let kind = choice
+        .get("type")
+        .and_then(Value::as_str)
+        .or_else(|| choice.as_str());
+    super::is_required_tool_choice_kind(kind)
 }
 
 pub(super) fn omit_incompatible_native_search_declarations(
@@ -497,11 +492,18 @@ pub(super) fn normalize_openai_chat_provider_tool_with_drops(
         return Ok(Some(tool.clone()));
     };
     let path = format!("$.tools[{index}]");
-    match row.get("type").and_then(Value::as_str) {
-        Some("function") => normalize_openai_chat_function_tool(row, &path).map(Some),
-        Some("tool_search") => normalize_openai_chat_tool_search(row, &path, drops),
-        Some("custom") => normalize_openai_chat_custom_tool(row, &path, drops).map(Some),
-        _ => Ok(Some(tool.clone())),
+    let kind = row.get("type").and_then(Value::as_str);
+    match super::classify_chat_provider_tool_kind(kind) {
+        super::ChatProviderToolKindClass::Function => {
+            normalize_openai_chat_function_tool(row, &path).map(Some)
+        }
+        super::ChatProviderToolKindClass::ToolSearch => {
+            normalize_openai_chat_tool_search(row, &path, drops)
+        }
+        super::ChatProviderToolKindClass::Custom => {
+            normalize_openai_chat_custom_tool(row, &path, drops).map(Some)
+        }
+        super::ChatProviderToolKindClass::Unmapped => Ok(Some(tool.clone())),
     }
 }
 
@@ -519,7 +521,7 @@ fn normalize_openai_chat_custom_tool(
     // Responses/扩展形状，chat wire 无法表达，按协议收窄丢弃；其他未映射字段
     // 同样仅记录诊断并省略。
     for (key, value) in row {
-        if !matches!(key.as_str(), "type" | "name" | "description" | "format") {
+        if !super::is_retained_custom_tool_field(key.as_str()) {
             drops.push(V3ProjectionDropRecord::new(
                 "openai_chat",
                 format!("{path}.{key}"),
@@ -585,10 +587,7 @@ fn normalize_openai_chat_tool_search(
         }
     }
     for (key, value) in row {
-        if !matches!(
-            key.as_str(),
-            "type" | "execution" | "description" | "parameters"
-        ) {
+        if !super::is_retained_tool_search_field(key.as_str()) {
             drops.push(V3ProjectionDropRecord::new(
                 "openai_chat",
                 format!("{path}.{key}"),
@@ -609,11 +608,11 @@ fn normalize_openai_chat_tool_search(
 }
 
 fn is_explicit_hosted_tool_search_choice(choice: &Value) -> bool {
-    choice
+    let kind = choice
         .as_object()
         .and_then(|map| map.get("type"))
-        .and_then(Value::as_str)
-        == Some("tool_search")
+        .and_then(Value::as_str);
+    super::is_hosted_tool_search_kind(kind)
 }
 
 fn is_named_tool_search_choice(choice: &Value) -> bool {
@@ -654,8 +653,8 @@ fn normalize_openai_chat_function_tool(
     }
     let mut function = Map::new();
     for (key, value) in routecodex_v3_config::table_fsm::matching_map(
-        &["name", "description", "parameters", "strict"],
-        |&key| row.get(key).map(|value| (key, value)),
+        super::function_tool_retained_fields(),
+        |&(key, _)| row.get(key).map(|value| (key, value)),
     ) {
         function.insert(
             key.to_string(),
