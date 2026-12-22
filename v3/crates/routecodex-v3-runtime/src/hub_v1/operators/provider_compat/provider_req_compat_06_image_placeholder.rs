@@ -39,7 +39,10 @@ pub(super) fn project_default_text_attempt_images(
             }
             continue;
         }
-        if let Some(parts) = message.get_mut(layout.parts_field).and_then(Value::as_array_mut) {
+        if let Some(parts) = message
+            .get_mut(layout.parts_field)
+            .and_then(Value::as_array_mut)
+        {
             if protocol == V3HubProviderWireProtocol::Gemini {
                 project_gemini_parts(parts);
                 continue;

@@ -15,13 +15,7 @@ pub(crate) struct V3ProtocolContentLayout {
 }
 
 // @table:decisions object=ProviderWireContentLayout module=provider-wire
-const PROTOCOL_CONTENT_LAYOUT_TABLE: &[(
-    V3HubProviderWireProtocol,
-    &str,
-    &str,
-    &str,
-    &str,
-)] = &[
+const PROTOCOL_CONTENT_LAYOUT_TABLE: &[(V3HubProviderWireProtocol, &str, &str, &str, &str)] = &[
     (
         V3HubProviderWireProtocol::Responses,
         "input",

@@ -260,22 +260,65 @@ pub(crate) fn classify_v3_provider_sse_json_data(
     {
         return Ok(None);
     }
-    let outcome = match provider_protocol {
-        V3HubProviderWireProtocol::Responses => classify_v3_provider_responses_json_event(&event)?,
-        V3HubProviderWireProtocol::Anthropic => classify_v3_provider_anthropic_json_event(&event)?,
-        V3HubProviderWireProtocol::OpenAiChat => {
-            classify_v3_provider_openai_chat_json_event(&event)?
-        }
-        V3HubProviderWireProtocol::Gemini => classify_v3_provider_gemini_json_event(&event)?,
-    };
+    let outcome = (provider_sse_json_classifier(provider_protocol))(&event)?;
     Ok(Some(outcome))
 }
 
+type ProviderSseJsonClassifier = fn(&Value) -> Result<V3ProviderResponsesJsonFrameOutcome, String>;
+
+// @table:decisions object=ProviderSseJsonClassifier module=provider-sse
+const PROVIDER_SSE_JSON_CLASSIFIERS: &[(V3HubProviderWireProtocol, ProviderSseJsonClassifier)] = &[
+    (
+        V3HubProviderWireProtocol::Responses,
+        classify_v3_provider_responses_json_event,
+    ),
+    (
+        V3HubProviderWireProtocol::Anthropic,
+        classify_v3_provider_anthropic_json_event,
+    ),
+    (
+        V3HubProviderWireProtocol::OpenAiChat,
+        classify_v3_provider_openai_chat_json_event,
+    ),
+    (
+        V3HubProviderWireProtocol::Gemini,
+        classify_v3_provider_gemini_json_event,
+    ),
+];
+
+fn provider_sse_json_classifier(protocol: V3HubProviderWireProtocol) -> ProviderSseJsonClassifier {
+    routecodex_v3_config::table_fsm::select(PROVIDER_SSE_JSON_CLASSIFIERS, |row| row.0 == protocol)
+        .map(|row| row.1)
+        .expect("provider SSE JSON classifier table must cover every provider wire protocol")
+}
+
+// @table:decisions object=ProviderSseKeepaliveEventType module=provider-sse
+#[rustfmt::skip]
+const PROVIDER_SSE_KEEPALIVE_EVENT_TYPES: &[(&str, bool)] = &[
+    ("ping", true),
+    ("pong", true),
+    ("keepalive", true),
+    ("keep-alive", true),
+    ("heartbeat", true),
+];
+
+// @table:decisions object=ProviderSseKeepaliveText module=provider-sse
+#[rustfmt::skip]
+const PROVIDER_SSE_KEEPALIVE_TEXT_TOKENS: &[(&str, bool)] = &[
+    ("ping", true),
+    ("pong", true),
+    ("keep-alive", true),
+    ("keepalive", true),
+    ("heartbeat", true),
+    ("ok", true),
+];
+
 pub(crate) fn is_v3_provider_sse_transport_keepalive_event_type(event_type: &str) -> bool {
-    matches!(
-        event_type.trim().to_ascii_lowercase().as_str(),
-        "ping" | "pong" | "keepalive" | "keep-alive" | "heartbeat"
-    )
+    let normalized = event_type.trim().to_ascii_lowercase();
+    routecodex_v3_config::table_fsm::select(PROVIDER_SSE_KEEPALIVE_EVENT_TYPES, |row| {
+        row.0 == normalized
+    })
+    .is_some_and(|row| row.1)
 }
 
 fn has_non_keepalive_payload_fields(event: &Value) -> bool {
@@ -334,10 +377,10 @@ fn is_v3_provider_sse_protocol_neutral_keepalive_json_event(event: &Value) -> bo
 pub(crate) fn is_v3_provider_sse_keepalive_text(data: &str) -> bool {
     let token = data.trim().to_ascii_lowercase();
     token.is_empty()
-        || matches!(
-            token.as_str(),
-            "ping" | "pong" | "keep-alive" | "keepalive" | "heartbeat" | "ok"
-        )
+        || routecodex_v3_config::table_fsm::select(PROVIDER_SSE_KEEPALIVE_TEXT_TOKENS, |row| {
+            row.0 == token
+        })
+        .is_some_and(|row| row.1)
 }
 
 fn is_v3_provider_sse_keepalive_event_name(event_name: Option<&str>) -> bool {
@@ -487,6 +530,29 @@ pub(crate) fn is_v3_provider_sse_transport_keepalive_frame(fields: &[SseField]) 
     event.is_null() || is_v3_provider_sse_transport_keepalive_event(event_name, &event)
 }
 
+// @table:decisions object=ResponsesMessagePartField module=provider-sse
+#[rustfmt::skip]
+const RESPONSES_MESSAGE_PART_FIELDS: &[(&str, &str, bool)] = &[
+    ("output_text", "text", false),
+    ("reasoning_text", "text", false),
+    ("summary_text", "text", false),
+    ("refusal", "refusal", false),
+    ("output_audio", "transcript", false),
+    ("encrypted_content", "", true),
+];
+
+// @table:decisions object=ResponsesReasoningPartType module=provider-sse
+#[rustfmt::skip]
+const RESPONSES_REASONING_PART_TYPES: &[(&str, bool)] = &[
+    ("reasoning_text", true),
+    ("summary_text", true),
+];
+
+fn responses_message_part_field(part_type: &str) -> Option<(&'static str, bool)> {
+    routecodex_v3_config::table_fsm::select(RESPONSES_MESSAGE_PART_FIELDS, |row| row.0 == part_type)
+        .map(|row| (row.1, row.2))
+}
+
 pub(super) fn response_message_part_has_client_output(part: &Value) -> Result<bool, String> {
     if let Some(text) = part.as_str() {
         return Ok(!text.trim().is_empty());
@@ -498,18 +564,15 @@ pub(super) fn response_message_part_has_client_output(part: &Value) -> Result<bo
         .get("type")
         .and_then(Value::as_str)
         .ok_or_else(|| "provider Responses message content part requires type".to_string())?;
-    let field = match part_type {
-        "output_text" | "reasoning_text" | "summary_text" => "text",
-        "refusal" => "refusal",
-        "output_audio" => "transcript",
-        "encrypted_content" => return Ok(false),
-        other => {
-            eprintln!(
-                "[v3-sse-warning] protocol=responses stage=response_message_part part_type={other:?} reason=unregistered_part_ignored"
-            );
-            return Ok(false);
-        }
+    let Some((field, ignored)) = responses_message_part_field(part_type) else {
+        eprintln!(
+            "[v3-sse-warning] protocol=responses stage=response_message_part part_type={part_type:?} reason=unregistered_part_ignored"
+        );
+        return Ok(false);
     };
+    if ignored {
+        return Ok(false);
+    }
     let text = part.get(field).and_then(Value::as_str).ok_or_else(|| {
         format!("provider Responses {part_type} content part requires string field {field}")
     })?;
@@ -524,7 +587,11 @@ pub(super) fn response_reasoning_part_has_client_output(part: &Value) -> Result<
         .get("type")
         .and_then(Value::as_str)
         .ok_or_else(|| "provider Responses reasoning content part requires type".to_string())?;
-    if !matches!(part_type, "reasoning_text" | "summary_text") {
+    if routecodex_v3_config::table_fsm::select(RESPONSES_REASONING_PART_TYPES, |row| {
+        row.0 == part_type
+    })
+    .is_none()
+    {
         eprintln!(
             "[v3-sse-warning] protocol=responses stage=response_reasoning_part part_type={part_type:?} reason=unregistered_part_ignored"
         );

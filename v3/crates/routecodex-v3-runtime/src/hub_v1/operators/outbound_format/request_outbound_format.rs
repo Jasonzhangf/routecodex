@@ -327,41 +327,44 @@ pub(crate) fn build_v3_anthropic_provider_request_source_from_chat_canonical_wit
     payload: &Value,
     entry_protocol: V3HubEntryProtocol,
 ) -> Result<(Value, Vec<V3ProjectionDropRecord>), String> {
-    match entry_protocol {
-        V3HubEntryProtocol::Responses => {
-            if payload.get("messages").and_then(Value::as_array).is_some() {
-                return project_outbound_payload_for_target_protocol_with_drops(
-                    payload,
-                    V3OutboundTargetProtocol::Anthropic,
-                );
-            }
-            Err("Responses entry to Anthropic provider wire requires governed Chat extension messages".to_string())
-        }
-        V3HubEntryProtocol::Anthropic | V3HubEntryProtocol::OpenAiChat => {
-            if payload.get("messages").and_then(Value::as_array).is_some() {
-                return project_outbound_payload_for_target_protocol_with_drops(
-                    payload,
-                    V3OutboundTargetProtocol::Anthropic,
-                );
-            }
-            Err("Anthropic provider wire requires governed Chat/Anthropic messages".to_string())
-        }
-        V3HubEntryProtocol::Gemini => {
-            // Gemini 请求已在 ReqInbound02 归一化为 canonical Chat `messages`；这里
-            // 复用与 Anthropic/OpenAiChat 相同的标准 Anthropic projection，不再需要
-            // Gemini→Anthropic 成对 converter。
-            if payload.get("messages").and_then(Value::as_array).is_some() {
-                return project_outbound_payload_for_target_protocol_with_drops(
-                    payload,
-                    V3OutboundTargetProtocol::Anthropic,
-                );
-            }
-            Err(
-                "Gemini entry to Anthropic provider wire requires canonicalized Chat messages"
-                    .to_string(),
-            )
-        }
+    if payload.get("messages").and_then(Value::as_array).is_none() {
+        return Err(anthropic_outbound_entry_error(entry_protocol).to_string());
     }
+    // Gemini 请求已在 ReqInbound02 归一化为 canonical Chat `messages`；这里
+    // 复用与 Anthropic/OpenAiChat 相同的标准 Anthropic projection，不再需要
+    // Gemini→Anthropic 成对 converter。
+    project_outbound_payload_for_target_protocol_with_drops(
+        payload,
+        V3OutboundTargetProtocol::Anthropic,
+    )
+}
+
+// @table:decisions object=AnthropicOutboundEntryError module=outbound-format
+const ANTHROPIC_OUTBOUND_ENTRY_ERRORS: &[(V3HubEntryProtocol, &str)] = &[
+    (
+        V3HubEntryProtocol::Responses,
+        "Responses entry to Anthropic provider wire requires governed Chat extension messages",
+    ),
+    (
+        V3HubEntryProtocol::Anthropic,
+        "Anthropic provider wire requires governed Chat/Anthropic messages",
+    ),
+    (
+        V3HubEntryProtocol::OpenAiChat,
+        "Anthropic provider wire requires governed Chat/Anthropic messages",
+    ),
+    (
+        V3HubEntryProtocol::Gemini,
+        "Gemini entry to Anthropic provider wire requires canonicalized Chat messages",
+    ),
+];
+
+fn anthropic_outbound_entry_error(entry_protocol: V3HubEntryProtocol) -> &'static str {
+    routecodex_v3_config::table_fsm::select(ANTHROPIC_OUTBOUND_ENTRY_ERRORS, |row| {
+        row.0 == entry_protocol
+    })
+    .map(|row| row.1)
+    .expect("Anthropic outbound entry error table must cover every entry protocol")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -372,14 +375,18 @@ pub(crate) enum V3OutboundTargetProtocol {
     Gemini,
 }
 
+type OutboundProjectionTransform =
+    fn(&mut Value, bool, &mut Vec<V3ProjectionDropRecord>) -> Result<(), String>;
+
+struct OutboundProtocolHandler {
+    protocol: V3OutboundTargetProtocol,
+    name: &'static str,
+    transform: OutboundProjectionTransform,
+}
+
 impl V3OutboundTargetProtocol {
     fn as_str(self) -> &'static str {
-        match self {
-            Self::OpenAiChat => "openai_chat",
-            Self::OpenAiResponses => "responses",
-            Self::Anthropic => "anthropic",
-            Self::Gemini => "gemini",
-        }
+        outbound_protocol_handler(self).name
     }
 }
 
@@ -629,32 +636,89 @@ fn apply_outbound_projection_transforms(
             });
         }
     }
-    match target_protocol {
-        V3OutboundTargetProtocol::OpenAiResponses => {
-            omit_incompatible_native_search_declarations(projected, "responses", drops);
-            project_responses_request_chat_extension_to_openai_responses(projected)?;
-            if !preserve_responses_custom_tools {
-                project_openai_responses_custom_tools_to_function_schema(projected)?;
-            }
-            validate_openai_metadata(projected, "responses")?;
-            project_openai_responses_reasoning_extensions_to_reasoning(projected)?;
-        }
-        V3OutboundTargetProtocol::OpenAiChat => {
-            omit_incompatible_native_search_declarations(projected, "openai_chat", drops);
-            project_responses_request_chat_extension_to_openai_chat(projected, drops)?;
-            project_openai_client_metadata_to_metadata(projected, "openai_chat", drops)?;
-            validate_openai_metadata(projected, "openai_chat")?;
-            project_openai_chat_reasoning_summary_policy(projected)?;
-            project_openai_chat_reasoning_context_policy(projected)?;
-        }
-        V3OutboundTargetProtocol::Anthropic => {
-            project_chat_store_to_anthropic_wire(projected, drops)?;
-        }
-        V3OutboundTargetProtocol::Gemini => {
-            consume_gemini_transport_intent(projected)?;
-        }
-    }
+    let handler = outbound_protocol_handler(target_protocol);
+    (handler.transform)(projected, preserve_responses_custom_tools, drops)?;
     Ok(())
+}
+
+fn apply_openai_responses_projection(
+    projected: &mut Value,
+    preserve_responses_custom_tools: bool,
+    drops: &mut Vec<V3ProjectionDropRecord>,
+) -> Result<(), String> {
+    omit_incompatible_native_search_declarations(projected, "responses", drops);
+    project_responses_request_chat_extension_to_openai_responses(projected)?;
+    if !preserve_responses_custom_tools {
+        project_openai_responses_custom_tools_to_function_schema(projected)?;
+    }
+    validate_openai_metadata(projected, "responses")?;
+    project_openai_responses_reasoning_extensions_to_reasoning(projected)?;
+    Ok(())
+}
+
+fn apply_openai_chat_projection(
+    projected: &mut Value,
+    _preserve_responses_custom_tools: bool,
+    drops: &mut Vec<V3ProjectionDropRecord>,
+) -> Result<(), String> {
+    omit_incompatible_native_search_declarations(projected, "openai_chat", drops);
+    project_responses_request_chat_extension_to_openai_chat(projected, drops)?;
+    project_openai_client_metadata_to_metadata(projected, "openai_chat", drops)?;
+    validate_openai_metadata(projected, "openai_chat")?;
+    project_openai_chat_reasoning_summary_policy(projected)?;
+    project_openai_chat_reasoning_context_policy(projected)?;
+    Ok(())
+}
+
+fn apply_anthropic_projection(
+    projected: &mut Value,
+    _preserve_responses_custom_tools: bool,
+    drops: &mut Vec<V3ProjectionDropRecord>,
+) -> Result<(), String> {
+    project_chat_store_to_anthropic_wire(projected, drops)?;
+    Ok(())
+}
+
+fn apply_gemini_projection(
+    projected: &mut Value,
+    _preserve_responses_custom_tools: bool,
+    _drops: &mut Vec<V3ProjectionDropRecord>,
+) -> Result<(), String> {
+    consume_gemini_transport_intent(projected)?;
+    Ok(())
+}
+
+// @table:protocols object=OutboundProtocolHandler module=outbound-format
+const OUTBOUND_PROTOCOL_HANDLERS: &[OutboundProtocolHandler] = &[
+    OutboundProtocolHandler {
+        protocol: V3OutboundTargetProtocol::OpenAiResponses,
+        name: "responses",
+        transform: apply_openai_responses_projection,
+    },
+    OutboundProtocolHandler {
+        protocol: V3OutboundTargetProtocol::OpenAiChat,
+        name: "openai_chat",
+        transform: apply_openai_chat_projection,
+    },
+    OutboundProtocolHandler {
+        protocol: V3OutboundTargetProtocol::Anthropic,
+        name: "anthropic",
+        transform: apply_anthropic_projection,
+    },
+    OutboundProtocolHandler {
+        protocol: V3OutboundTargetProtocol::Gemini,
+        name: "gemini",
+        transform: apply_gemini_projection,
+    },
+];
+
+fn outbound_protocol_handler(
+    protocol: V3OutboundTargetProtocol,
+) -> &'static OutboundProtocolHandler {
+    routecodex_v3_config::table_fsm::select(OUTBOUND_PROTOCOL_HANDLERS, |row| {
+        row.protocol == protocol
+    })
+    .expect("outbound protocol handler table must cover every target protocol")
 }
 
 fn consume_gemini_transport_intent(projected: &mut Value) -> Result<(), String> {

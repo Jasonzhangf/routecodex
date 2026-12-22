@@ -1095,27 +1095,89 @@ fn v3_resp03_string_path(value: &Value, path: &[&str]) -> Option<String> {
     current.as_str().map(str::to_owned)
 }
 
+type Resp03GovernanceHandler = fn(
+    &V3HubRespInbound02Normalized,
+) -> Result<V3Resp03ProtocolGovernance, V3HubRelayResponseError>;
+type Resp03ThinkHarvestHandler = fn(&mut Value) -> bool;
+type Resp03ControlStripHandler =
+    fn(&mut Value, &ToolMarkupDeclarations) -> Result<bool, V3HubRelayResponseError>;
+
+struct Resp03ProtocolHandler {
+    protocol: V3HubProviderWireProtocol,
+    governance: Resp03GovernanceHandler,
+    think_harvest: Option<Resp03ThinkHarvestHandler>,
+    control_strip: Option<Resp03ControlStripHandler>,
+}
+
+fn resp03_responses_governance(
+    input: &V3HubRespInbound02Normalized,
+) -> Result<V3Resp03ProtocolGovernance, V3HubRelayResponseError> {
+    build_v3_responses_resp03_protocol_governance(input.provider_payload().as_ref())
+}
+
+fn resp03_openai_chat_governance(
+    input: &V3HubRespInbound02Normalized,
+) -> Result<V3Resp03ProtocolGovernance, V3HubRelayResponseError> {
+    build_v3_openai_chat_resp03_protocol_governance(input.provider_payload().as_ref())
+}
+
+fn resp03_gemini_governance(
+    input: &V3HubRespInbound02Normalized,
+) -> Result<V3Resp03ProtocolGovernance, V3HubRelayResponseError> {
+    build_v3_gemini_resp03_protocol_governance(
+        input.provider_payload().as_ref(),
+        input.provider_raw().transport_intent,
+    )
+}
+
+fn resp03_anthropic_governance(
+    _input: &V3HubRespInbound02Normalized,
+) -> Result<V3Resp03ProtocolGovernance, V3HubRelayResponseError> {
+    Err(V3HubRelayResponseError::ProviderProtocolResponseMalformed {
+        protocol: "anthropic",
+        reason: "Anthropic provider wire is not a Relay Chat Process response protocol",
+    })
+}
+
+// @table:protocols object=Resp03ProtocolHandler module=chat-process-resp
+const RESP03_PROTOCOL_HANDLERS: &[Resp03ProtocolHandler] = &[
+    Resp03ProtocolHandler {
+        protocol: V3HubProviderWireProtocol::Responses,
+        governance: resp03_responses_governance,
+        think_harvest: Some(harvest_v3_responses_think_blocks),
+        control_strip: Some(strip_v3_responses_control_markers),
+    },
+    Resp03ProtocolHandler {
+        protocol: V3HubProviderWireProtocol::OpenAiChat,
+        governance: resp03_openai_chat_governance,
+        think_harvest: Some(harvest_v3_openai_chat_think_blocks),
+        control_strip: Some(strip_v3_openai_chat_control_markers),
+    },
+    Resp03ProtocolHandler {
+        protocol: V3HubProviderWireProtocol::Gemini,
+        governance: resp03_gemini_governance,
+        think_harvest: Some(harvest_v3_gemini_think_blocks),
+        control_strip: None,
+    },
+    Resp03ProtocolHandler {
+        protocol: V3HubProviderWireProtocol::Anthropic,
+        governance: resp03_anthropic_governance,
+        think_harvest: None,
+        control_strip: None,
+    },
+];
+
+fn resp03_protocol_handler(protocol: V3HubProviderWireProtocol) -> &'static Resp03ProtocolHandler {
+    routecodex_v3_config::table_fsm::select(RESP03_PROTOCOL_HANDLERS, |handler| {
+        handler.protocol == protocol
+    })
+    .expect("resp03 protocol handler table must cover every provider wire protocol")
+}
+
 fn build_v3_resp03_protocol_governance(
     input: &V3HubRespInbound02Normalized,
 ) -> Result<V3Resp03ProtocolGovernance, V3HubRelayResponseError> {
-    match input.semantic_protocol() {
-        V3HubProviderWireProtocol::Responses => {
-            build_v3_responses_resp03_protocol_governance(input.provider_payload().as_ref())
-        }
-        V3HubProviderWireProtocol::OpenAiChat => {
-            build_v3_openai_chat_resp03_protocol_governance(input.provider_payload().as_ref())
-        }
-        V3HubProviderWireProtocol::Gemini => build_v3_gemini_resp03_protocol_governance(
-            input.provider_payload().as_ref(),
-            input.provider_raw().transport_intent,
-        ),
-        V3HubProviderWireProtocol::Anthropic => {
-            Err(V3HubRelayResponseError::ProviderProtocolResponseMalformed {
-                protocol: "anthropic",
-                reason: "Anthropic provider wire is not a Relay Chat Process response protocol",
-            })
-        }
-    }
+    (resp03_protocol_handler(input.semantic_protocol()).governance)(input)
 }
 
 fn build_v3_responses_resp03_protocol_governance(
@@ -1339,12 +1401,9 @@ fn harvest_v3_think_blocks_at_resp03(
         return input;
     }
     let mut next = input.provider_payload().as_ref().clone();
-    let changed = match input.semantic_protocol() {
-        V3HubProviderWireProtocol::Responses => harvest_v3_responses_think_blocks(&mut next),
-        V3HubProviderWireProtocol::OpenAiChat => harvest_v3_openai_chat_think_blocks(&mut next),
-        V3HubProviderWireProtocol::Gemini => harvest_v3_gemini_think_blocks(&mut next),
-        V3HubProviderWireProtocol::Anthropic => false,
-    };
+    let changed = resp03_protocol_handler(input.semantic_protocol())
+        .think_harvest
+        .is_some_and(|harvest| harvest(&mut next));
     if changed {
         *input.provider_payload_mut() = Arc::new(next);
     }
@@ -1363,14 +1422,9 @@ fn govern_v3_relay_control_markers_at_resp03(
     }
     let declarations = ToolMarkupDeclarations::default();
     let mut next = input.provider_payload().as_ref().clone();
-    let changed = match input.semantic_protocol() {
-        V3HubProviderWireProtocol::Responses => {
-            strip_v3_responses_control_markers(&mut next, &declarations)?
-        }
-        V3HubProviderWireProtocol::OpenAiChat => {
-            strip_v3_openai_chat_control_markers(&mut next, &declarations)?
-        }
-        V3HubProviderWireProtocol::Gemini | V3HubProviderWireProtocol::Anthropic => false,
+    let changed = match resp03_protocol_handler(input.semantic_protocol()).control_strip {
+        Some(strip) => strip(&mut next, &declarations)?,
+        None => false,
     };
     if changed {
         *input.provider_payload_mut() = Arc::new(next);
@@ -1419,6 +1473,62 @@ fn strip_v3_relay_control_marker_string(
     Ok(true)
 }
 
+// @table:decisions object=RelayControlTextPartKind module=chat-process-resp
+#[rustfmt::skip]
+const RELAY_CONTROL_TEXT_PART_KINDS: &[(&str, bool)] = &[
+    ("text", true),
+    ("output_text", true),
+    ("input_text", true),
+    ("refusal", true),
+];
+
+fn is_relay_control_text_part_kind(kind: Option<&str>) -> bool {
+    kind.is_none_or(|kind| {
+        routecodex_v3_config::table_fsm::select(RELAY_CONTROL_TEXT_PART_KINDS, |row| row.0 == kind)
+            .is_some()
+    })
+}
+
+type ResponsesControlItemUpdate = fn(
+    &mut serde_json::Map<String, Value>,
+    &ToolMarkupDeclarations,
+) -> Result<bool, V3HubRelayResponseError>;
+
+fn strip_responses_message_control_markers(
+    object: &mut serde_json::Map<String, Value>,
+    declarations: &ToolMarkupDeclarations,
+) -> Result<bool, V3HubRelayResponseError> {
+    let mut changed = false;
+    if let Some(text) = object.get_mut("text") {
+        changed |= strip_v3_relay_control_marker_string(text, declarations)?;
+    }
+    if let Some(content) = object.get_mut("content") {
+        changed |= strip_v3_relay_control_marker_content(content, declarations)?;
+    }
+    Ok(changed)
+}
+
+fn strip_responses_text_control_markers(
+    object: &mut serde_json::Map<String, Value>,
+    declarations: &ToolMarkupDeclarations,
+) -> Result<bool, V3HubRelayResponseError> {
+    let mut changed = false;
+    if let Some(text) = object.get_mut("text") {
+        changed |= strip_v3_relay_control_marker_string(text, declarations)?;
+    }
+    if let Some(refusal) = object.get_mut("refusal") {
+        changed |= strip_v3_relay_control_marker_string(refusal, declarations)?;
+    }
+    Ok(changed)
+}
+
+// @table:decisions object=ResponsesControlItemKind module=chat-process-resp
+const RESPONSES_CONTROL_ITEM_UPDATES: &[(&str, ResponsesControlItemUpdate)] = &[
+    ("message", strip_responses_message_control_markers),
+    ("output_text", strip_responses_text_control_markers),
+    ("refusal", strip_responses_text_control_markers),
+];
+
 fn strip_v3_relay_control_marker_content(
     value: &mut Value,
     declarations: &ToolMarkupDeclarations,
@@ -1433,16 +1543,9 @@ fn strip_v3_relay_control_marker_content(
                         changed |= strip_v3_relay_control_marker_string(part, declarations)?;
                     }
                     Value::Object(object) => {
-                        let text_part =
-                            object
-                                .get("type")
-                                .and_then(Value::as_str)
-                                .is_none_or(|kind| {
-                                    matches!(
-                                        kind,
-                                        "text" | "output_text" | "input_text" | "refusal"
-                                    )
-                                });
+                        let text_part = is_relay_control_text_part_kind(
+                            object.get("type").and_then(Value::as_str),
+                        );
                         if !text_part {
                             continue;
                         }
@@ -1502,25 +1605,15 @@ fn strip_v3_responses_control_markers(
             Value::String(_) => {
                 changed |= strip_v3_relay_control_marker_string(item, declarations)?;
             }
-            Value::Object(object) => match object.get("type").and_then(Value::as_str) {
-                Some("message") => {
-                    if let Some(text) = object.get_mut("text") {
-                        changed |= strip_v3_relay_control_marker_string(text, declarations)?;
-                    }
-                    if let Some(content) = object.get_mut("content") {
-                        changed |= strip_v3_relay_control_marker_content(content, declarations)?;
-                    }
+            Value::Object(object) => {
+                if let Some(update) =
+                    routecodex_v3_config::table_fsm::select(RESPONSES_CONTROL_ITEM_UPDATES, |row| {
+                        Some(row.0) == object.get("type").and_then(Value::as_str)
+                    })
+                {
+                    changed |= (update.1)(object, declarations)?;
                 }
-                Some("output_text" | "refusal") => {
-                    if let Some(text) = object.get_mut("text") {
-                        changed |= strip_v3_relay_control_marker_string(text, declarations)?;
-                    }
-                    if let Some(refusal) = object.get_mut("refusal") {
-                        changed |= strip_v3_relay_control_marker_string(refusal, declarations)?;
-                    }
-                }
-                _ => {}
-            },
+            }
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => {}
         }
     }
@@ -1674,27 +1767,59 @@ fn harvest_v3_responses_think_blocks(payload: &mut Value) -> bool {
     changed
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResponsesTextSlotKind {
+    Direct,
+    MessageParts,
+}
+
+// @table:decisions object=ResponsesTextSlotItem module=chat-process-resp
+#[rustfmt::skip]
+const RESPONSES_TEXT_SLOT_ITEMS: &[(&str, ResponsesTextSlotKind)] = &[
+    ("output_text", ResponsesTextSlotKind::Direct),
+    ("message", ResponsesTextSlotKind::MessageParts),
+];
+
+// @table:decisions object=ResponsesTextSlotPart module=chat-process-resp
+#[rustfmt::skip]
+const RESPONSES_TEXT_SLOT_PARTS: &[(&str, bool)] = &[
+    ("output_text", true),
+    ("text", true),
+];
+
+fn responses_text_slot_kind(item_type: Option<&str>) -> Option<ResponsesTextSlotKind> {
+    routecodex_v3_config::table_fsm::select(RESPONSES_TEXT_SLOT_ITEMS, |row| {
+        Some(row.0) == item_type
+    })
+    .map(|row| row.1)
+}
+
+fn is_responses_text_slot_part(part_type: Option<&str>) -> bool {
+    routecodex_v3_config::table_fsm::select(RESPONSES_TEXT_SLOT_PARTS, |row| {
+        Some(row.0) == part_type
+    })
+    .is_some_and(|row| row.1)
+}
+
 fn for_each_responses_text_slot(item: &Value, mut f: impl FnMut(&Map<String, Value>)) {
     let Some(row) = item.as_object() else {
         return;
     };
-    match row.get("type").and_then(Value::as_str) {
-        Some("output_text") => f(row),
-        Some("message") => {
-            if let Some(content) = row.get("content").and_then(Value::as_array) {
-                for part in content {
-                    if let Some(part_row) = part.as_object() {
-                        if matches!(
-                            part_row.get("type").and_then(Value::as_str),
-                            Some("output_text" | "text")
-                        ) {
-                            f(part_row);
-                        }
-                    }
+    let Some(kind) = responses_text_slot_kind(row.get("type").and_then(Value::as_str)) else {
+        return;
+    };
+    if kind == ResponsesTextSlotKind::Direct {
+        f(row);
+        return;
+    }
+    if let Some(content) = row.get("content").and_then(Value::as_array) {
+        for part in content {
+            if let Some(part_row) = part.as_object() {
+                if is_responses_text_slot_part(part_row.get("type").and_then(Value::as_str)) {
+                    f(part_row);
                 }
             }
         }
-        _ => {}
     }
 }
 
@@ -1702,23 +1827,21 @@ fn for_each_responses_text_slot_mut(item: &mut Value, mut f: impl FnMut(&mut Map
     let Some(row) = item.as_object_mut() else {
         return;
     };
-    match row.get("type").and_then(Value::as_str) {
-        Some("output_text") => f(row),
-        Some("message") => {
-            if let Some(content) = row.get_mut("content").and_then(Value::as_array_mut) {
-                for part in content {
-                    if let Some(part_row) = part.as_object_mut() {
-                        if matches!(
-                            part_row.get("type").and_then(Value::as_str),
-                            Some("output_text" | "text")
-                        ) {
-                            f(part_row);
-                        }
-                    }
+    let Some(kind) = responses_text_slot_kind(row.get("type").and_then(Value::as_str)) else {
+        return;
+    };
+    if kind == ResponsesTextSlotKind::Direct {
+        f(row);
+        return;
+    }
+    if let Some(content) = row.get_mut("content").and_then(Value::as_array_mut) {
+        for part in content {
+            if let Some(part_row) = part.as_object_mut() {
+                if is_responses_text_slot_part(part_row.get("type").and_then(Value::as_str)) {
+                    f(part_row);
                 }
             }
         }
-        _ => {}
     }
 }
 
@@ -1744,30 +1867,26 @@ fn is_v3_resp03_empty_visible_text_item(item: &Value) -> bool {
     let Some(row) = item.as_object() else {
         return false;
     };
-    match row.get("type").and_then(Value::as_str) {
-        Some("output_text") => row
+    let Some(kind) = responses_text_slot_kind(row.get("type").and_then(Value::as_str)) else {
+        return false;
+    };
+    if kind == ResponsesTextSlotKind::Direct {
+        return row
             .get("text")
             .and_then(Value::as_str)
-            .is_some_and(|text| text.trim().is_empty()),
-        Some("message") => row
-            .get("content")
-            .and_then(Value::as_array)
-            .is_some_and(|parts| {
-                parts.iter().all(|part| {
-                    part.as_object()
-                        .filter(|p| {
-                            matches!(
-                                p.get("type").and_then(Value::as_str),
-                                Some("output_text" | "text")
-                            )
-                        })
-                        .and_then(|p| p.get("text"))
-                        .and_then(Value::as_str)
-                        .is_some_and(|text| text.trim().is_empty())
-                })
-            }),
-        _ => false,
+            .is_some_and(|text| text.trim().is_empty());
     }
+    row.get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|parts| {
+            parts.iter().all(|part| {
+                part.as_object()
+                    .filter(|p| is_responses_text_slot_part(p.get("type").and_then(Value::as_str)))
+                    .and_then(|p| p.get("text"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.trim().is_empty())
+            })
+        })
 }
 
 fn append_v3_resp03_output_text_segments(output_text: &mut String, item: &Value) {

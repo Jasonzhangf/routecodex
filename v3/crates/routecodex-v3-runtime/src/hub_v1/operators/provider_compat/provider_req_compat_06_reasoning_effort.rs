@@ -132,7 +132,6 @@ fn lookup_reasoning_effort_projection(
     }
 }
 
-
 struct ReasoningEffortProtocolRow {
     protocol: V3HubProviderWireProtocol,
     effort_path: Option<&'static str>,
@@ -268,9 +267,9 @@ pub(super) fn project_reasoning_effort_for_selected_target_with_drops(
     let is_minimax = selected.compatibility_profile.as_deref() == Some("chat:minimax");
     let is_opencode_go_zen = selected.provider_id == "opencode-go-zen";
 
-    let Some(protocol_row) =
-        select(REASONING_EFFORT_PROTOCOL_TABLE, |row| row.protocol == provider_protocol)
-    else {
+    let Some(protocol_row) = select(REASONING_EFFORT_PROTOCOL_TABLE, |row| {
+        row.protocol == provider_protocol
+    }) else {
         return Ok(());
     };
     let Some(effort_path) = protocol_row.effort_path else {

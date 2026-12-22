@@ -1527,6 +1527,55 @@ fn read_v3_non_empty_str(value: Option<&Value>) -> Option<&str> {
         .filter(|value| !value.is_empty())
 }
 
+struct CodexToolSchemaDescriptor {
+    name: &'static str,
+    description: &'static str,
+    legacy_description: Option<&'static str>,
+    properties: &'static [&'static str],
+    required: &'static [&'static str],
+    integer_fields: &'static [&'static str],
+}
+
+// @table:decisions object=CodexToolSchemaDescriptor module=responses-codec
+const CODEX_TOOL_SCHEMA_DESCRIPTORS: &[CodexToolSchemaDescriptor] = &[
+    CodexToolSchemaDescriptor {
+        name: "exec_command",
+        description: "Runs a command in a PTY, returning output or a session ID.",
+        legacy_description: Some(
+            "Runs a command in a PTY, returning output or a session ID for ongoing interaction.",
+        ),
+        properties: &[
+            "cmd",
+            "justification",
+            "login",
+            "max_output_tokens",
+            "prefix_rule",
+            "sandbox_permissions",
+            "shell",
+            "tty",
+            "workdir",
+            "yield_time_ms",
+        ],
+        required: &["cmd"],
+        integer_fields: &["yield_time_ms", "max_output_tokens"],
+    },
+    CodexToolSchemaDescriptor {
+        name: "write_stdin",
+        description:
+            "Writes characters to an existing unified exec session and returns recent output.",
+        legacy_description: None,
+        properties: &["chars", "max_output_tokens", "session_id", "yield_time_ms"],
+        required: &["session_id"],
+        integer_fields: &["session_id", "yield_time_ms", "max_output_tokens"],
+    },
+];
+
+fn codex_tool_schema_descriptor(name: Option<&str>) -> Option<&'static CodexToolSchemaDescriptor> {
+    routecodex_v3_config::table_fsm::select(CODEX_TOOL_SCHEMA_DESCRIPTORS, |row| {
+        Some(row.name) == name
+    })
+}
+
 fn normalize_v3_codex_integer_tool_schema(tool: &mut Value) {
     let Some(tool_object) = tool.as_object_mut() else {
         return;
@@ -1541,38 +1590,13 @@ fn normalize_v3_codex_integer_tool_schema(tool: &mut Value) {
     let Some(tool_name) = tool_name else {
         return;
     };
-    let is_registered_codex_schema = match tool_name {
-        "exec_command" => is_registered_codex_tool_schema(
-            tool_object,
-            &[
-                "cmd",
-                "justification",
-                "login",
-                "max_output_tokens",
-                "prefix_rule",
-                "sandbox_permissions",
-                "shell",
-                "tty",
-                "workdir",
-                "yield_time_ms",
-            ],
-            &["cmd"],
-        ),
-        "write_stdin" => is_registered_codex_tool_schema(
-            tool_object,
-            &["chars", "max_output_tokens", "session_id", "yield_time_ms"],
-            &["session_id"],
-        ),
-        _ => false,
+    let Some(descriptor) = codex_tool_schema_descriptor(Some(tool_name)) else {
+        return;
     };
-    if !is_registered_codex_schema {
+    if !is_registered_codex_tool_schema(tool_object, descriptor.properties, descriptor.required) {
         return;
     }
-    let integer_fields: &[&str] = match tool_name {
-        "exec_command" => &["yield_time_ms", "max_output_tokens"],
-        "write_stdin" => &["session_id", "yield_time_ms", "max_output_tokens"],
-        _ => return,
-    };
+    let integer_fields = descriptor.integer_fields;
     let parameters = if tool_object.contains_key("parameters") {
         tool_object.get_mut("parameters")
     } else {
@@ -1609,20 +1633,14 @@ pub(crate) fn is_registered_codex_tool_schema(
     required_names: &[&str],
 ) -> bool {
     let tool_name = tool.get("name").and_then(Value::as_str);
-    let expected_description = match tool_name {
-        Some("exec_command") => Some("Runs a command in a PTY, returning output or a session ID."),
-        Some("write_stdin") => {
-            Some("Writes characters to an existing unified exec session and returns recent output.")
-        }
-        _ => None,
-    };
+    let descriptor = codex_tool_schema_descriptor(tool_name);
     let description = tool.get("description").and_then(Value::as_str);
-    let registered_description = description == expected_description
-        || (tool_name == Some("exec_command")
-            && description
-                == Some(
-                    "Runs a command in a PTY, returning output or a session ID for ongoing interaction.",
-                ));
+    let registered_description = descriptor.is_some_and(|descriptor| {
+        description == Some(descriptor.description)
+            || descriptor
+                .legacy_description
+                .is_some_and(|legacy| description == Some(legacy))
+    });
     if !tool.keys().all(|key| {
         matches!(
             key.as_str(),
