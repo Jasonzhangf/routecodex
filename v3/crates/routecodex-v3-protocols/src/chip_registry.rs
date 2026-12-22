@@ -108,6 +108,16 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
         sealed_ref: "",
     },
     ChipRegistryRow {
+        chip_id: "routecodex.v3.config.provider_concurrency_validation",
+        tier: "L1",
+        cold_policy: "V3ConcurrencyValidationColdPolicy",
+        in_port: "concurrency-validation-input",
+        out_port: "concurrency-validation-verdict",
+        effect: "Pure",
+        owner: "routecodex-v3-config",
+        sealed_ref: "",
+    },
+    ChipRegistryRow {
         chip_id: "routecodex.v3.health.record_and_schedule_probe",
         tier: "L1",
         cold_policy: "V3HealthColdTable",

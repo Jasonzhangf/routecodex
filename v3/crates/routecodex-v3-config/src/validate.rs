@@ -7,6 +7,8 @@ use crate::{memory_raw_capture::compile_memory_raw_capture, runtime_config::comp
 mod auth;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::validate_concurrency_chip::V3ConcurrencyValidationVerdict as V3ProviderConcurrencyValidationVerdict;
+
 pub(crate) fn validate_schema(
     authoring: V3Config02AuthoringParsed,
 ) -> Result<V3Config03SchemaValidated, V3ConfigError> {
@@ -175,6 +177,37 @@ fn digest_hex(digest: impl AsRef<[u8]>) -> String {
 }
 pub(crate) const HUB_V1_ENTRY_PROTOCOLS: [&str; 4] =
     ["responses", "anthropic", "gemini", "openai_chat"];
+
+// @table:decisions object=ActiveKeySelectionStrategy module=config
+const ACTIVE_KEY_SELECTION_STRATEGIES: &[(V3SelectionStrategy, &str)] = &[
+    (V3SelectionStrategy::ActiveQueue, "active_queue"),
+    (V3SelectionStrategy::RoundRobin, "round_robin"),
+    (V3SelectionStrategy::Sticky, "sticky"),
+];
+
+// @table:decisions object=RouteRequiredCapability module=config
+const ROUTE_REQUIRED_CAPABILITIES: &[(&str, &str)] = &[
+    ("text", "text"),
+    ("reasoning", "reasoning"),
+    ("thinking", "thinking"),
+    ("coding", "coding"),
+    ("main", "main"),
+    ("sub", "sub"),
+    ("longcontext", "longcontext"),
+    ("tools", "tools"),
+    ("search", "search"),
+    ("web_search", "web_search"),
+    ("multimodal", "multimodal"),
+    ("vision", "vision"),
+    ("tool_outputs", "tool_outputs"),
+];
+
+// @table:decisions object=ForbiddenCapabilityName module=config
+const FORBIDDEN_CAPABILITIES: &[(&str, &str)] = &[("streaming", "streaming")];
+
+fn is_forbidden_capability(capability: &str) -> bool {
+    crate::table_fsm::select(FORBIDDEN_CAPABILITIES, |entry| entry.0 == capability).is_some()
+}
 
 fn hub_protocol_position(protocol: &str) -> Option<usize> {
     crate::table_fsm::position(&HUB_V1_ENTRY_PROTOCOLS, |entry| *entry == protocol)
@@ -681,7 +714,7 @@ fn compile_providers(
             }
         }
         if let Some(concurrency) = &provider.concurrency {
-            let verdict = resolve_provider_concurrency_validation(
+            let verdict = super::validate_concurrency_chip::resolve_concurrency_validation(
                 provider.local,
                 concurrency.wait_until_slot,
                 concurrency.backoff_ladder_ms.as_deref(),
@@ -942,7 +975,7 @@ fn compile_models(
         }
         let mut capabilities = BTreeSet::new();
         for capability in &model.capabilities {
-            if capability == "streaming" {
+            if is_forbidden_capability(capability) {
                 return Err(validation(format!(
                     "provider {provider_id} model {id} capability streaming is a transport intent, not a model capability; use supports_streaming"
                 )));
@@ -1280,12 +1313,11 @@ fn validate_active_keys(
         }
         return Ok(());
     };
-    if !matches!(
-        pool.selection.strategy,
-        V3SelectionStrategy::ActiveQueue
-            | V3SelectionStrategy::RoundRobin
-            | V3SelectionStrategy::Sticky
-    ) {
+    if crate::table_fsm::select(ACTIVE_KEY_SELECTION_STRATEGIES, |entry| {
+        entry.0 == pool.selection.strategy
+    })
+    .is_none()
+    {
         return Err(validation(
             "active_keys supports active_queue, round_robin, or sticky selection only",
         ));
@@ -1455,7 +1487,7 @@ fn compile_pool_match(
     if authoring
         .required_capabilities
         .iter()
-        .any(|capability| capability == "streaming")
+        .any(|capability| is_forbidden_capability(capability))
     {
         return Err(validation(format!(
             "route group {group_id} pool {pool_id} required_capabilities streaming is a transport intent, not a route capability"
@@ -1466,21 +1498,7 @@ fn compile_pool_match(
         pool_id,
         "required_capabilities",
         authoring.required_capabilities,
-        Some(&[
-            "text",
-            "reasoning",
-            "thinking",
-            "coding",
-            "main",
-            "sub",
-            "longcontext",
-            "tools",
-            "search",
-            "web_search",
-            "multimodal",
-            "vision",
-            "tool_outputs",
-        ]),
+        Some(ROUTE_REQUIRED_CAPABILITIES),
     )?;
     let entry_protocol = match authoring.entry_protocol {
         Some(protocol) if hub_protocol_position(&protocol).is_some() => Some(protocol),
@@ -1506,7 +1524,7 @@ fn unique_sorted_nonempty_values(
     pool_id: &str,
     field: &str,
     values: Vec<String>,
-    allowed: Option<&[&str]>,
+    allowed: Option<&[(&str, &str)]>,
 ) -> Result<Vec<String>, V3ConfigError> {
     let mut unique = BTreeSet::new();
     for value in values {
@@ -1516,7 +1534,7 @@ fn unique_sorted_nonempty_values(
             )));
         }
         if allowed.is_some_and(|allowed| {
-            crate::table_fsm::select(allowed, |entry| *entry == value).is_none()
+            crate::table_fsm::select(allowed, |entry| entry.0 == value).is_none()
         }) {
             return Err(validation(format!(
                 "route group {group_id} pool {pool_id} pool match {field} contains unknown value {value}"
@@ -1699,76 +1717,6 @@ fn require_id(kind: &str, id: &str) -> Result<(), V3ConfigError> {
     } else {
         Ok(())
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum V3ProviderConcurrencyValidationVerdict {
-    Valid,
-    RejectRemoteLocalOnly,
-    RejectEmptyLadder,
-    RejectZeroLadder,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct V3ProviderConcurrencyValidationFacts {
-    is_local: bool,
-    wait_until_slot: bool,
-    has_ladder: bool,
-    ladder_empty: bool,
-    ladder_has_zero: bool,
-}
-
-type V3ProviderConcurrencyValidationRuleRow = (
-    &'static str,
-    fn(&V3ProviderConcurrencyValidationFacts) -> bool,
-    V3ProviderConcurrencyValidationVerdict,
-);
-
-// @table:decisions object=ProviderConcurrencyConfigValidation module=config
-const PROVIDER_CONCURRENCY_VALIDATION_TABLE: &[V3ProviderConcurrencyValidationRuleRow] = &[
-    (
-        "remote_provider_uses_local_only_fields",
-        |f| !f.is_local && (f.wait_until_slot || f.has_ladder),
-        V3ProviderConcurrencyValidationVerdict::RejectRemoteLocalOnly,
-    ),
-    (
-        "empty_backoff_ladder",
-        |f| f.is_local && f.has_ladder && f.ladder_empty,
-        V3ProviderConcurrencyValidationVerdict::RejectEmptyLadder,
-    ),
-    (
-        "zero_backoff_ladder_entry",
-        |f| f.is_local && f.has_ladder && !f.ladder_empty && f.ladder_has_zero,
-        V3ProviderConcurrencyValidationVerdict::RejectZeroLadder,
-    ),
-    (
-        "valid_concurrency_config",
-        |f| {
-            !(f.has_ladder || (!f.is_local && f.wait_until_slot))
-                || (f.is_local && !f.ladder_empty && !f.ladder_has_zero)
-        },
-        V3ProviderConcurrencyValidationVerdict::Valid,
-    ),
-];
-
-fn resolve_provider_concurrency_validation(
-    is_local: bool,
-    wait_until_slot: bool,
-    backoff_ladder_ms: Option<&[u64]>,
-) -> V3ProviderConcurrencyValidationVerdict {
-    let facts = V3ProviderConcurrencyValidationFacts {
-        is_local,
-        wait_until_slot,
-        has_ladder: backoff_ladder_ms.is_some(),
-        ladder_empty: backoff_ladder_ms.is_some_and(|l| l.is_empty()),
-        ladder_has_zero: backoff_ladder_ms.is_some_and(|l| l.contains(&0)),
-    };
-    routecodex_v3_fsm::decide_one(
-        PROVIDER_CONCURRENCY_VALIDATION_TABLE,
-        |&(_, matches, _)| matches(&facts),
-        |&(_, _, verdict)| verdict,
-    )
-    .expect("ProviderConcurrencyConfigValidation table must match exactly one row")
 }
 
 #[cfg(test)]

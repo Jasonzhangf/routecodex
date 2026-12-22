@@ -18,6 +18,25 @@ export const PROVIDER_TYPES = [
   { value: "gemini", label: "gemini (generateContent)" },
 ];
 
+// @table:decisions object=ProviderTypeInference module=providers
+const PROVIDER_TYPE_INFERENCE = Object.freeze([
+  { state: "provider_type", op: "anthropic", needles: ["anthropic", "claude"] },
+  { state: "provider_type", op: "gemini", needles: ["generativelanguage", "gemini"] },
+  { state: "provider_type", op: "responses", needles: ["/responses"] },
+]);
+
+const DEFAULT_PROVIDER_TYPE = "openai_chat";
+
+/** Suggest a provider protocol from the endpoint/model text. The first matching
+ *  needle wins; the backend compile chain remains the authority. */
+export function inferProviderType(baseUrl, model) {
+  const text = `${baseUrl} ${model}`.toLowerCase();
+  const hit = PROVIDER_TYPE_INFERENCE.find((row) =>
+    row.needles.some((needle) => text.includes(needle)),
+  );
+  return hit ? hit.op : DEFAULT_PROVIDER_TYPE;
+}
+
 export const state = {
   providers: [],
   overview: null,

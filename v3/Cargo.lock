@@ -1219,6 +1219,7 @@ dependencies = [
 name = "routecodex-v3-admin"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "axum",
  "chrono",
  "chrono-tz",
@@ -1306,6 +1307,7 @@ dependencies = [
 name = "routecodex-v3-debug"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "bytes",
  "routecodex-v3-config",
  "serde",

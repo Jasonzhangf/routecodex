@@ -13,5 +13,6 @@ bytes.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 routecodex-v3-config = { path = "../routecodex-v3-config" }
+routecodex-v3-fsm = { package = "appsdk-table-engine", path = "../routecodex-v3-fsm" }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "macros"] }
