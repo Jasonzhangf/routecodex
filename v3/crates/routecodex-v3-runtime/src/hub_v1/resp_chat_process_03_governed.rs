@@ -992,6 +992,7 @@ struct V3Resp03ProtocolGovernance {
     tool_calls: Vec<V3HubResponseToolCall>,
 }
 
+// @table:decisions object=V3Resp03FinishReasonPaths module=runtime-hub
 const V3_RESP03_FINISH_REASON_PATHS: &[&[&str]] = &[
     &["finish_reason"],
     &["finishReason"],
@@ -1005,6 +1006,7 @@ const V3_RESP03_FINISH_REASON_PATHS: &[&[&str]] = &[
     &["candidates", "0", "finishReason"],
 ];
 
+// @table:decisions object=V3Resp03ReasonAliases module=runtime-hub
 const V3_RESP03_REASON_ALIASES: &[(&str, V3Resp03FinishReasonBranch)] = &[
     ("tool_calls", V3Resp03FinishReasonBranch::ToolCall),
     ("tool_call", V3Resp03FinishReasonBranch::ToolCall),
@@ -1015,6 +1017,7 @@ const V3_RESP03_REASON_ALIASES: &[(&str, V3Resp03FinishReasonBranch)] = &[
     ("STOP", V3Resp03FinishReasonBranch::Stop),
 ];
 
+// @table:decisions object=V3ResponsesStatusTerminalityTable module=runtime-hub
 const V3_RESPONSES_STATUS_TERMINALITY_TABLE: &[(&str, V3HubResponseTerminality)] = &[
     ("completed", V3HubResponseTerminality::Terminal),
     ("incomplete", V3HubResponseTerminality::Terminal),
@@ -2174,6 +2177,7 @@ enum ResponsesToolThinkingStreamAction {
     StripOutputItemDone,
 }
 
+// @table:decisions object=ResponsesToolThinkingEventTable module=runtime-hub
 const RESPONSES_TOOL_THINKING_EVENT_TABLE: &[(&str, ResponsesToolThinkingStreamAction)] = &[
     (
         "response.created",

@@ -31,6 +31,7 @@ enum ResponsesInputItemKind {
     Unsupported,
 }
 
+// @table:decisions object=ResponsesInputItemKinds module=runtime-codecs
 const RESPONSES_INPUT_ITEM_KINDS: &[(&str, ResponsesInputItemKind)] = &[
     ("additional_tools", ResponsesInputItemKind::AdditionalTools),
     ("message", ResponsesInputItemKind::Message),

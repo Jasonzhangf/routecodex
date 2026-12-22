@@ -41,6 +41,7 @@ enum AnthropicThinkingModeClass {
     Unsupported,
 }
 
+// @table:decisions object=AnthropicThinkingModeClasses module=runtime-codecs
 const ANTHROPIC_THINKING_MODE_CLASSES: &[(&str, AnthropicThinkingModeClass)] = &[
     ("enabled", AnthropicThinkingModeClass::Enabled),
     ("adaptive", AnthropicThinkingModeClass::Adaptive),

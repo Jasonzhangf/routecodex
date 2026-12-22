@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 // Native field, canonical field, optional Chat alias. On output the Chat
 // alias wins when both spellings occur, preserving the original row order.
+// @table:decisions object=GeminiUsageFields module=runtime-codecs
 const GEMINI_USAGE_FIELDS: &[(&str, &str, Option<&str>)] = &[
     ("promptTokenCount", "input_tokens", Some("prompt_tokens")),
     (

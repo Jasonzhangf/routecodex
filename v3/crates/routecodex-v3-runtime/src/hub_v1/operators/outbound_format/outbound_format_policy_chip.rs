@@ -27,6 +27,7 @@ const OUTBOUND_TARGET_NAMES: &[(V3OutboundTargetProtocol, &str)] = &[
 const SYSTEM_INSTRUCTION_ROLES: &[(&str, bool)] = &[("system", true), ("developer", true)];
 const NON_ASSISTANT_ROLES: &[(&str, bool)] =
     &[("user", true), ("system", true), ("developer", true)];
+// @table:decisions object=ToolResultRoles module=runtime-outbound
 const TOOL_RESULT_ROLES: &[(&str, bool)] = &[("tool", true)];
 
 // @table:decisions object=ResponsesTextFormatClass module=outbound-format
@@ -38,6 +39,7 @@ pub(crate) enum ResponsesTextFormatClass {
     Unsupported,
 }
 
+// @table:decisions object=ResponsesTextFormatClasses module=runtime-outbound
 const RESPONSES_TEXT_FORMAT_CLASSES: &[(&str, ResponsesTextFormatClass)] = &[
     ("text", ResponsesTextFormatClass::Text),
     ("json_object", ResponsesTextFormatClass::JsonObject),
@@ -76,6 +78,7 @@ pub(crate) enum ChatProviderToolKindClass {
     Unmapped,
 }
 
+// @table:decisions object=ChatProviderToolKindClasses module=runtime-outbound
 const CHAT_PROVIDER_TOOL_KIND_CLASSES: &[(&str, ChatProviderToolKindClass)] = &[
     ("function", ChatProviderToolKindClass::Function),
     ("tool_search", ChatProviderToolKindClass::ToolSearch),
@@ -89,12 +92,14 @@ const CUSTOM_TOOL_RETAINED_FIELDS: &[(&str, bool)] = &[
     ("description", true),
     ("format", true),
 ];
+// @table:decisions object=ToolSearchRetainedFields module=runtime-outbound
 const TOOL_SEARCH_RETAINED_FIELDS: &[(&str, bool)] = &[
     ("type", true),
     ("execution", true),
     ("description", true),
     ("parameters", true),
 ];
+// @table:decisions object=FunctionToolRetainedFields module=runtime-outbound
 const FUNCTION_TOOL_RETAINED_FIELDS: &[(&str, bool)] = &[
     ("name", true),
     ("description", true),

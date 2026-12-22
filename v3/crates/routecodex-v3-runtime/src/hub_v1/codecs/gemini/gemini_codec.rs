@@ -13,6 +13,7 @@ pub type V3GeminiProviderWirePayload = V3ProtocolCodecEnvelope<ProviderWireTag>;
 pub type V3GeminiHubResponseSemantic = V3ProtocolCodecEnvelope<HubResponseTag>;
 pub type V3GeminiClientProjection = V3ProtocolCodecEnvelope<ClientProjectionTag>;
 
+// @table:decisions object=GeminiFunctionCallingModeTable module=runtime-codecs
 const GEMINI_FUNCTION_CALLING_MODE_TABLE: &[(&str, V3GeminiChatToolChoicePolicy)] = &[
     ("AUTO", V3GeminiChatToolChoicePolicy::Auto),
     ("ANY", V3GeminiChatToolChoicePolicy::Required),
@@ -40,6 +41,7 @@ struct GeminiGenerationScalarSpec {
     kind: GeminiScalarKind,
 }
 
+// @table:decisions object=GeminiGenerationScalarTable module=runtime-codecs
 const GEMINI_GENERATION_SCALAR_TABLE: &[GeminiGenerationScalarSpec] = &[
     GeminiGenerationScalarSpec {
         provider_field: "temperature",

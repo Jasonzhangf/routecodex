@@ -21,6 +21,7 @@ enum ResponsesProviderEventRule {
     ContinueBuffering,
 }
 
+// @table:decisions object=ResponsesProviderEventTable module=runtime-sse
 const RESPONSES_PROVIDER_EVENT_TABLE: &[(&str, ResponsesProviderEventRule)] = &[
     ("error", ResponsesProviderEventRule::ErrorEvent),
     ("response.error", ResponsesProviderEventRule::ErrorEvent),
