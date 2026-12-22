@@ -6,8 +6,24 @@ use std::collections::{HashMap, HashSet};
 
 use super::harvest::*;
 
-type CarrierKindUpdate = fn(&mut CarrierKinds);
-type DeliveredEventUpdate = fn(&mut DeliveredItem, usize, &Value);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CarrierKindUpdate {
+    PartAdded,
+    Delta,
+    TextDone,
+    PartDone,
+    ItemDone,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeliveredEventUpdate {
+    ItemAdded,
+    ItemDone,
+    PartAdded,
+    TextDelta,
+    TextDone,
+    PartDone,
+}
 
 #[derive(Clone, Copy)]
 struct ResponsesEventRule {
@@ -21,49 +37,48 @@ struct ResponsesEventRule {
     delivered: Option<DeliveredEventUpdate>,
 }
 
-fn mark_part_added(kinds: &mut CarrierKinds) {
-    kinds.part_added = true;
-}
-fn mark_delta(kinds: &mut CarrierKinds) {
-    kinds.delta = true;
-}
-fn mark_text_done(kinds: &mut CarrierKinds) {
-    kinds.text_done = true;
-}
-fn mark_part_done(kinds: &mut CarrierKinds) {
-    kinds.part_done = true;
-}
-fn mark_item_done(kinds: &mut CarrierKinds) {
-    kinds.item_done = true;
+fn apply_carrier_kind_update(update: CarrierKindUpdate, kinds: &mut CarrierKinds) {
+    match update {
+        CarrierKindUpdate::PartAdded => kinds.part_added = true,
+        CarrierKindUpdate::Delta => kinds.delta = true,
+        CarrierKindUpdate::TextDone => kinds.text_done = true,
+        CarrierKindUpdate::PartDone => kinds.part_done = true,
+        CarrierKindUpdate::ItemDone => kinds.item_done = true,
+    }
 }
 
-fn delivered_item_added(slot: &mut DeliveredItem, _: usize, _: &Value) {
-    slot.added = true;
-}
-fn delivered_item_done(slot: &mut DeliveredItem, _: usize, _: &Value) {
-    slot.done = true;
-}
-fn delivered_part_added(slot: &mut DeliveredItem, content_index: usize, _: &Value) {
-    slot.parts.entry(content_index).or_default().added = true;
-}
-fn delivered_text_delta(slot: &mut DeliveredItem, content_index: usize, event: &Value) {
-    if let Some(delta) = event["delta"].as_str() {
-        slot.parts
-            .entry(content_index)
-            .or_default()
-            .text
-            .push_str(delta);
+fn apply_delivered_event_update(
+    update: DeliveredEventUpdate,
+    slot: &mut DeliveredItem,
+    content_index: usize,
+    event: &Value,
+) {
+    match update {
+        DeliveredEventUpdate::ItemAdded => slot.added = true,
+        DeliveredEventUpdate::ItemDone => slot.done = true,
+        DeliveredEventUpdate::PartAdded => {
+            slot.parts.entry(content_index).or_default().added = true;
+        }
+        DeliveredEventUpdate::TextDelta => {
+            if let Some(delta) = event["delta"].as_str() {
+                slot.parts
+                    .entry(content_index)
+                    .or_default()
+                    .text
+                    .push_str(delta);
+            }
+        }
+        DeliveredEventUpdate::TextDone => {
+            let part = slot.parts.entry(content_index).or_default();
+            if let Some(text) = event["text"].as_str() {
+                part.text = text.to_owned();
+            }
+            part.text_done = true;
+        }
+        DeliveredEventUpdate::PartDone => {
+            slot.parts.entry(content_index).or_default().part_done = true;
+        }
     }
-}
-fn delivered_text_done(slot: &mut DeliveredItem, content_index: usize, event: &Value) {
-    let part = slot.parts.entry(content_index).or_default();
-    if let Some(text) = event["text"].as_str() {
-        part.text = text.to_owned();
-    }
-    part.text_done = true;
-}
-fn delivered_part_done(slot: &mut DeliveredItem, content_index: usize, _: &Value) {
-    slot.parts.entry(content_index).or_default().part_done = true;
 }
 
 // @table:decisions object=ResponsesToolMarkupEvent module=protocol-tool-markup
@@ -76,7 +91,7 @@ const RESPONSES_EVENT_RULES: &[ResponsesEventRule] = &[
         terminal: false,
         message_association: false,
         carrier_kind: None,
-        delivered: Some(delivered_item_added),
+        delivered: Some(DeliveredEventUpdate::ItemAdded),
     },
     ResponsesEventRule {
         event_type: "response.output_item.done",
@@ -85,8 +100,8 @@ const RESPONSES_EVENT_RULES: &[ResponsesEventRule] = &[
         early_snapshot: false,
         terminal: false,
         message_association: false,
-        carrier_kind: Some(mark_item_done),
-        delivered: Some(delivered_item_done),
+        carrier_kind: Some(CarrierKindUpdate::ItemDone),
+        delivered: Some(DeliveredEventUpdate::ItemDone),
     },
     ResponsesEventRule {
         event_type: "response.content_part.added",
@@ -95,8 +110,8 @@ const RESPONSES_EVENT_RULES: &[ResponsesEventRule] = &[
         early_snapshot: false,
         terminal: false,
         message_association: true,
-        carrier_kind: Some(mark_part_added),
-        delivered: Some(delivered_part_added),
+        carrier_kind: Some(CarrierKindUpdate::PartAdded),
+        delivered: Some(DeliveredEventUpdate::PartAdded),
     },
     ResponsesEventRule {
         event_type: "response.content_part.done",
@@ -105,8 +120,8 @@ const RESPONSES_EVENT_RULES: &[ResponsesEventRule] = &[
         early_snapshot: false,
         terminal: false,
         message_association: true,
-        carrier_kind: Some(mark_part_done),
-        delivered: Some(delivered_part_done),
+        carrier_kind: Some(CarrierKindUpdate::PartDone),
+        delivered: Some(DeliveredEventUpdate::PartDone),
     },
     ResponsesEventRule {
         event_type: "response.output_text.delta",
@@ -115,8 +130,8 @@ const RESPONSES_EVENT_RULES: &[ResponsesEventRule] = &[
         early_snapshot: false,
         terminal: false,
         message_association: true,
-        carrier_kind: Some(mark_delta),
-        delivered: Some(delivered_text_delta),
+        carrier_kind: Some(CarrierKindUpdate::Delta),
+        delivered: Some(DeliveredEventUpdate::TextDelta),
     },
     ResponsesEventRule {
         event_type: "response.output_text.done",
@@ -125,8 +140,8 @@ const RESPONSES_EVENT_RULES: &[ResponsesEventRule] = &[
         early_snapshot: false,
         terminal: false,
         message_association: true,
-        carrier_kind: Some(mark_text_done),
-        delivered: Some(delivered_text_done),
+        carrier_kind: Some(CarrierKindUpdate::TextDone),
+        delivered: Some(DeliveredEventUpdate::TextDone),
     },
     ResponsesEventRule {
         event_type: "response.created",
@@ -1235,7 +1250,7 @@ fn original_carrier_kinds(
         if let Some(update) =
             responses_event_rule(event["type"].as_str()).and_then(|rule| rule.carrier_kind)
         {
-            update(slot);
+            apply_carrier_kind_update(update, slot);
         }
     }
     kinds
@@ -1276,7 +1291,7 @@ fn delivered_carrier_state(
         if let Some(update) =
             responses_event_rule(event["type"].as_str()).and_then(|rule| rule.delivered)
         {
-            update(slot, content_index, event);
+            apply_delivered_event_update(update, slot, content_index, event);
         }
     }
     delivered
