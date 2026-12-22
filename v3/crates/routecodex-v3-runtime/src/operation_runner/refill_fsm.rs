@@ -133,24 +133,64 @@ fn refill_state_is_delivered(state: V3RefillChainState) -> bool {
     cmp::eq(state, V3RefillChainState::Delivered)
 }
 
-type RefillStateRow = (fn(V3RefillChainState) -> bool, RefillTableState);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefillStateProbe {
+    Initial,
+    RefillRound,
+    Delivered,
+}
+
+type RefillStateRow = (RefillStateProbe, RefillTableState);
 
 const REFILL_STATE_ROWS: &[RefillStateRow] = &[
-    (refill_state_is_initial, RefillTableState::InitialRound),
-    (refill_state_is_refill_round, RefillTableState::RefillRound),
-    (refill_state_is_delivered, RefillTableState::Delivered),
+    (RefillStateProbe::Initial, RefillTableState::InitialRound),
+    (RefillStateProbe::RefillRound, RefillTableState::RefillRound),
+    (RefillStateProbe::Delivered, RefillTableState::Delivered),
 ];
 
+fn refill_state_probe(kind: RefillStateProbe, state: V3RefillChainState) -> bool {
+    let initial = refill_state_is_initial(state);
+    let delivered = refill_state_is_delivered(state);
+    mux::mux2(
+        cmp::eq(kind, RefillStateProbe::Initial),
+        initial,
+        mux::mux2(
+            cmp::eq(kind, RefillStateProbe::RefillRound),
+            refill_state_is_refill_round(state),
+            delivered,
+        ),
+    )
+}
+
 fn refill_to_table_state(state: V3RefillChainState) -> RefillTableState {
-    select(REFILL_STATE_ROWS, |row| (row.0)(state))
+    select(REFILL_STATE_ROWS, |row| refill_state_probe(row.0, state))
         .map_or(RefillTableState::InitialRound, |row| row.1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefillGuardKind {
+    RequestContinuation,
+    DeliverFinal,
+}
+
+fn refill_guard(
+    kind: RefillGuardKind,
+    state: V3RefillChainState,
+    ctx: &V3RefillOpContext,
+) -> Result<(), String> {
+    mux::mux2_lazy(
+        cmp::eq(kind, RefillGuardKind::RequestContinuation),
+        (),
+        |_| guard_request_continuation(state, ctx),
+        |_| guard_deliver_final(state, ctx),
+    )
 }
 
 #[derive(Debug, Clone, Copy)]
 struct RefillTransition {
     from: RefillTableState,
     op: V3RefillOp,
-    guard: fn(V3RefillChainState, &V3RefillOpContext) -> Result<(), String>,
+    guard: RefillGuardKind,
     #[allow(dead_code)] // declarative transition metadata for table extraction
     to: RefillTableState,
     emit: &'static str,
@@ -161,28 +201,28 @@ const REFILL_TRANSITIONS: &[RefillTransition] = &[
     RefillTransition {
         from: RefillTableState::InitialRound,
         op: V3RefillOp::RequestContinuation,
-        guard: guard_request_continuation,
+        guard: RefillGuardKind::RequestContinuation,
         to: RefillTableState::RefillRound,
         emit: "refill.continue",
     },
     RefillTransition {
         from: RefillTableState::InitialRound,
         op: V3RefillOp::DeliverFinal,
-        guard: guard_deliver_final,
+        guard: RefillGuardKind::DeliverFinal,
         to: RefillTableState::Delivered,
         emit: "refill.deliver_final",
     },
     RefillTransition {
         from: RefillTableState::RefillRound,
         op: V3RefillOp::RequestContinuation,
-        guard: guard_request_continuation,
+        guard: RefillGuardKind::RequestContinuation,
         to: RefillTableState::RefillRound,
         emit: "refill.continue",
     },
     RefillTransition {
         from: RefillTableState::RefillRound,
         op: V3RefillOp::DeliverFinal,
-        guard: guard_deliver_final,
+        guard: RefillGuardKind::DeliverFinal,
         to: RefillTableState::Delivered,
         emit: "refill.deliver_final",
     },
@@ -200,14 +240,25 @@ fn plan_refill_delivery(_ctx: &V3RefillOpContext) -> V3RefillTransitionPlan {
     V3RefillTransitionPlan::DeliverFinal
 }
 
-type RefillPlanRow = (
-    &'static str,
-    fn(&V3RefillOpContext) -> V3RefillTransitionPlan,
-);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefillPlanKind {
+    ContinueRefill,
+    DeliverFinal,
+}
+
+fn project_refill_plan(kind: RefillPlanKind, ctx: &V3RefillOpContext) -> V3RefillTransitionPlan {
+    mux::mux2(
+        cmp::eq(kind, RefillPlanKind::ContinueRefill),
+        plan_refill_continuation(ctx),
+        plan_refill_delivery(ctx),
+    )
+}
+
+type RefillPlanRow = (&'static str, RefillPlanKind);
 
 const REFILL_PLAN_ROWS: &[RefillPlanRow] = &[
-    ("refill.continue", plan_refill_continuation),
-    ("refill.deliver_final", plan_refill_delivery),
+    ("refill.continue", RefillPlanKind::ContinueRefill),
+    ("refill.deliver_final", RefillPlanKind::DeliverFinal),
 ];
 
 fn refill_deny_reason(
@@ -219,7 +270,7 @@ fn refill_deny_reason(
     let guard_error = select(REFILL_TRANSITIONS, |row| {
         row.from == table_state && row.op == op
     })
-    .and_then(|row| (row.guard)(state, ctx).err());
+    .and_then(|row| refill_guard(row.guard, state, ctx).err());
     guard_error.unwrap_or_else(|| {
         mux::mux2(
             is_refill_terminal(state),
@@ -362,7 +413,9 @@ pub fn enabled_refill_operations(
         .iter()
         .map(|&op| {
             let allowed = select(REFILL_TRANSITIONS, |row| {
-                row.from == table_state && row.op == op && (row.guard)(state, ctx).is_ok()
+                row.from == table_state
+                    && row.op == op
+                    && refill_guard(row.guard, state, ctx).is_ok()
             })
             .is_some();
             V3RefillEnabledOp {
@@ -382,12 +435,14 @@ pub fn evaluate_refill_transition(
     let table_state = refill_to_table_state(state);
     let row = decide_one(
         REFILL_TRANSITIONS,
-        |row| row.from == table_state && row.op == op && (row.guard)(state, ctx).is_ok(),
+        |row| {
+            row.from == table_state && row.op == op && refill_guard(row.guard, state, ctx).is_ok()
+        },
         |row| *row,
     )
     .map_err(|_| refill_deny_reason(state, op, ctx))?;
     select(REFILL_PLAN_ROWS, |candidate| candidate.0 == row.emit)
-        .map(|candidate| (candidate.1)(ctx))
+        .map(|candidate| project_refill_plan(candidate.1, ctx))
         .ok_or_else(|| "refill transition has no plan projection".to_string())
 }
 
