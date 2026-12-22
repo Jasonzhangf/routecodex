@@ -630,7 +630,10 @@ fn attempt_recovery_action_table_mutation_changes_action_and_conflict_preserves_
             .expect("mutated table still resolves uniquely"),
         V3AttemptRecoveryAction::None
     );
-    assert_eq!(mutated_episode.budget, AttemptRecoveryBudgetState::Fresh);
+    assert_eq!(
+        mutated_episode.budget,
+        AttemptRecoveryBudgetState::RecoveryBudgetFresh
+    );
 
     // Conflicting rules fail cleanly with Ambiguous and never mutate budget state.
     let mut conflicting_rules = ATTEMPT_RECOVERY_ACTION_RULES.to_vec();
@@ -656,7 +659,7 @@ fn attempt_recovery_action_table_mutation_changes_action_and_conflict_preserves_
     );
     assert_eq!(
         conflict_episode.budget,
-        AttemptRecoveryBudgetState::Fresh,
+        AttemptRecoveryBudgetState::RecoveryBudgetFresh,
         "conflicting table decision must not mutate budget state"
     );
 
@@ -668,7 +671,7 @@ fn attempt_recovery_action_table_mutation_changes_action_and_conflict_preserves_
     ));
     assert_eq!(
         compat_episode.budget,
-        AttemptRecoveryBudgetState::CompatUsed
+        AttemptRecoveryBudgetState::RecoveryBudgetCompatUsed
     );
     assert_eq!(
         compat_episode.action(400, true, body_400, &req_payload, true),
@@ -676,6 +679,6 @@ fn attempt_recovery_action_table_mutation_changes_action_and_conflict_preserves_
     );
     assert_eq!(
         compat_episode.budget,
-        AttemptRecoveryBudgetState::CompatUsed
+        AttemptRecoveryBudgetState::RecoveryBudgetCompatUsed
     );
 }
