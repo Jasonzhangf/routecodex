@@ -1680,16 +1680,23 @@ pub(crate) fn v3_console_char_display_width(character: char) -> usize {
     console::char_display_width(character)
 }
 
+// @table:decisions object=ConsoleEntryProtocolLabel module=console
+const CONSOLE_ENTRY_PROTOCOL_LABELS: &[(&str, &str)] = &[
+    ("/v1/responses", "responses"),
+    ("/v1/messages", "anthropic"),
+    ("/v1/chat/completions", "openai_chat"),
+    ("/v1beta/models", "gemini"),
+    ("/v1beta/models:generateContent", "gemini"),
+    ("/v1beta/models:streamGenerateContent", "gemini"),
+];
+
 pub(crate) fn format_v3_console_entry_protocol_label(entry_protocol_or_endpoint: &str) -> String {
-    let entry = match entry_protocol_or_endpoint.trim() {
-        "/v1/responses" => "responses",
-        "/v1/messages" => "anthropic",
-        "/v1/chat/completions" => "openai_chat",
-        "/v1beta/models"
-        | "/v1beta/models:generateContent"
-        | "/v1beta/models:streamGenerateContent" => "gemini",
-        value => value,
-    };
+    let endpoint = entry_protocol_or_endpoint.trim();
+    let entry = routecodex_v3_config::table_fsm::select(CONSOLE_ENTRY_PROTOCOL_LABELS, |row| {
+        row.0 == endpoint
+    })
+    .map(|row| row.1)
+    .unwrap_or(endpoint);
     format_v3_console_safe_label(entry)
 }
 

@@ -3285,6 +3285,7 @@ targets = [
     );
     assert_eq!(state.primary_hits.load(Ordering::SeqCst), 4);
     assert_eq!(state.backup_hits.load(Ordering::SeqCst), 1);
+    let listen_port_text = listen_port.to_string();
     let sse_drops = std::fs::read_to_string(&drop_log).unwrap();
     let scoped_drop_kinds: Vec<_> = sse_drops
         .lines()
@@ -3293,7 +3294,7 @@ targets = [
         .filter(|record| {
             record["target_protocol"] == "responses"
                 && record["provider_id"] == "anthropic_primary"
-                && record["entry_port"] == listen_port.to_string()
+                && record["entry_port"].as_str() == Some(listen_port_text.as_str())
                 && record["request_id"]
                     .as_str()
                     .is_some_and(|id| !id.is_empty())
