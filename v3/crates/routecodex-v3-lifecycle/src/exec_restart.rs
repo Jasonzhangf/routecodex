@@ -578,10 +578,12 @@ pub(crate) fn previous_owner_matches_restart_declaration(
     published: &V3ManagedInstanceDeclaration,
     expected: &V3ManagedInstanceDeclaration,
 ) -> bool {
-    published.instance_id != expected.instance_id
-        && ((reap::same_managed_config_path(&published.config_path, &expected.config_path)
-            && listener_sets_overlap(&published.listeners, &expected.listeners))
-            || listener_sets_exactly_match(&published.listeners, &expected.listeners))
+    previous_owner_eligible(
+        published.instance_id == expected.instance_id,
+        reap::same_managed_config_path(&published.config_path, &expected.config_path),
+        listener_sets_overlap(&published.listeners, &expected.listeners),
+        listener_sets_exactly_match(&published.listeners, &expected.listeners),
+    )
 }
 
 fn listener_sets_exactly_match(
