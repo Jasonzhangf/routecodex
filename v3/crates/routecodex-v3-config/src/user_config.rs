@@ -643,10 +643,11 @@ fn collect_user_provider_models(
     referenced
 }
 
-type UserPoolActiveKeysValidator = fn(&str, &str) -> Result<(), V3ConfigError>;
-
-fn accept_pool_active_keys(_server_id: &str, _pool_id: &str) -> Result<(), V3ConfigError> {
-    Ok(())
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UserPoolActiveKeysDecision {
+    Accept,
+    RequireActiveKeys,
+    RequireActiveQueueStrategy,
 }
 
 fn reject_pool_requires_active_keys(server_id: &str, pool_id: &str) -> Result<(), V3ConfigError> {
@@ -667,17 +668,17 @@ fn reject_pool_active_keys_requires_queue_strategy(
 // Row key: (selection strategy, pool declares `active_keys`).
 // @table:decisions object=UserPoolActiveKeysRule module=user-config
 #[rustfmt::skip]
-const USER_POOL_ACTIVE_KEYS_RULES: &[(&crate::V3SelectionStrategy, bool, UserPoolActiveKeysValidator)] = &[
-    (&crate::V3SelectionStrategy::ActiveQueue, false, reject_pool_requires_active_keys),
-    (&crate::V3SelectionStrategy::ActiveQueue, true,  accept_pool_active_keys),
-    (&crate::V3SelectionStrategy::Priority,    false, accept_pool_active_keys),
-    (&crate::V3SelectionStrategy::Priority,    true,  reject_pool_active_keys_requires_queue_strategy),
-    (&crate::V3SelectionStrategy::Weighted,    false, accept_pool_active_keys),
-    (&crate::V3SelectionStrategy::Weighted,    true,  reject_pool_active_keys_requires_queue_strategy),
-    (&crate::V3SelectionStrategy::RoundRobin,  false, accept_pool_active_keys),
-    (&crate::V3SelectionStrategy::RoundRobin,  true,  accept_pool_active_keys),
-    (&crate::V3SelectionStrategy::Sticky,      false, accept_pool_active_keys),
-    (&crate::V3SelectionStrategy::Sticky,      true,  accept_pool_active_keys),
+const USER_POOL_ACTIVE_KEYS_RULES: &[(&crate::V3SelectionStrategy, bool, UserPoolActiveKeysDecision)] = &[
+    (&crate::V3SelectionStrategy::ActiveQueue, false, UserPoolActiveKeysDecision::RequireActiveKeys),
+    (&crate::V3SelectionStrategy::ActiveQueue, true,  UserPoolActiveKeysDecision::Accept),
+    (&crate::V3SelectionStrategy::Priority,    false, UserPoolActiveKeysDecision::Accept),
+    (&crate::V3SelectionStrategy::Priority,    true,  UserPoolActiveKeysDecision::RequireActiveQueueStrategy),
+    (&crate::V3SelectionStrategy::Weighted,    false, UserPoolActiveKeysDecision::Accept),
+    (&crate::V3SelectionStrategy::Weighted,    true,  UserPoolActiveKeysDecision::RequireActiveQueueStrategy),
+    (&crate::V3SelectionStrategy::RoundRobin,  false, UserPoolActiveKeysDecision::Accept),
+    (&crate::V3SelectionStrategy::RoundRobin,  true,  UserPoolActiveKeysDecision::Accept),
+    (&crate::V3SelectionStrategy::Sticky,      false, UserPoolActiveKeysDecision::Accept),
+    (&crate::V3SelectionStrategy::Sticky,      true,  UserPoolActiveKeysDecision::Accept),
 ];
 
 fn validate_pool(
@@ -697,15 +698,23 @@ fn validate_pool(
     }
 
     let has_active_keys = pool.active_keys.is_some();
-    let validate_active_keys = crate::table_fsm::decide_one(
+    let active_keys_decision = crate::table_fsm::decide_one(
         USER_POOL_ACTIVE_KEYS_RULES,
         |(strategy, declared, _)| {
             **strategy == pool.selection.strategy && *declared == has_active_keys
         },
-        |(_, _, validate)| *validate,
+        |(_, _, decision)| *decision,
     )
     .map_err(|_| validation("user pool active keys decision table missing or ambiguous"))?;
-    validate_active_keys(server_id, pool_id)?;
+    match active_keys_decision {
+        UserPoolActiveKeysDecision::Accept => {}
+        UserPoolActiveKeysDecision::RequireActiveKeys => {
+            reject_pool_requires_active_keys(server_id, pool_id)?;
+        }
+        UserPoolActiveKeysDecision::RequireActiveQueueStrategy => {
+            reject_pool_active_keys_requires_queue_strategy(server_id, pool_id)?;
+        }
+    }
 
     let mut pool_members = BTreeSet::new();
     for (tier_index, tier) in pool.tiers.iter_mut().enumerate() {
