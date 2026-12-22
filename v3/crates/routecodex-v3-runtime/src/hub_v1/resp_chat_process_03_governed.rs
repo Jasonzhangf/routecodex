@@ -1579,10 +1579,11 @@ fn is_relay_control_text_part_kind(kind: Option<&str>) -> bool {
     })
 }
 
-type ResponsesControlItemUpdate = fn(
-    &mut serde_json::Map<String, Value>,
-    &ToolMarkupDeclarations,
-) -> Result<bool, V3HubRelayResponseError>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResponsesControlItemUpdateKind {
+    Message,
+    Text,
+}
 
 fn strip_responses_message_control_markers(
     object: &mut serde_json::Map<String, Value>,
@@ -1612,11 +1613,26 @@ fn strip_responses_text_control_markers(
     Ok(changed)
 }
 
+fn apply_responses_control_item_update(
+    kind: ResponsesControlItemUpdateKind,
+    object: &mut serde_json::Map<String, Value>,
+    declarations: &ToolMarkupDeclarations,
+) -> Result<bool, V3HubRelayResponseError> {
+    match kind {
+        ResponsesControlItemUpdateKind::Message => {
+            strip_responses_message_control_markers(object, declarations)
+        }
+        ResponsesControlItemUpdateKind::Text => {
+            strip_responses_text_control_markers(object, declarations)
+        }
+    }
+}
+
 // @table:decisions object=ResponsesControlItemKind module=chat-process-resp
-const RESPONSES_CONTROL_ITEM_UPDATES: &[(&str, ResponsesControlItemUpdate)] = &[
-    ("message", strip_responses_message_control_markers),
-    ("output_text", strip_responses_text_control_markers),
-    ("refusal", strip_responses_text_control_markers),
+const RESPONSES_CONTROL_ITEM_UPDATES: &[(&str, ResponsesControlItemUpdateKind)] = &[
+    ("message", ResponsesControlItemUpdateKind::Message),
+    ("output_text", ResponsesControlItemUpdateKind::Text),
+    ("refusal", ResponsesControlItemUpdateKind::Text),
 ];
 
 fn strip_v3_relay_control_marker_content(
@@ -1701,7 +1717,7 @@ fn strip_v3_responses_control_markers(
                         Some(row.0) == object.get("type").and_then(Value::as_str)
                     })
                 {
-                    changed |= (update.1)(object, declarations)?;
+                    changed |= apply_responses_control_item_update(update.1, object, declarations)?;
                 }
             }
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => {}
