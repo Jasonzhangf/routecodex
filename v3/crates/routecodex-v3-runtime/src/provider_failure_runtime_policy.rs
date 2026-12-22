@@ -2727,6 +2727,7 @@ fn relay_failure_event_label(
 ) -> &'static str {
     use routecodex_v3_error::V3Error05ExecutionAction as Action;
     // Relay diagnostics only. No row grants a retry or a health mutation.
+    // @table:decisions object=RelayFailureDiagnosticLabel module=failure-policy
     const LABELS: &[(Action, Option<bool>, Option<&str>)] = &[
         (Action::Reselect, None, Some("switch_provider")),
         (
