@@ -33,15 +33,21 @@ const STANDARD_ROUTE_POOLS: &[&str] = &[
     "tools",
 ];
 
-type UserRouteDefaultProjector =
-    fn(&str, &BTreeMap<String, V3UserRoutePool>) -> Result<V3UserRoutePool, V3ConfigError>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UserRouteDefaultProjectorKind {
+    ExplicitDefault,
+    SynthesizeMainThenSub,
+    SynthesizeMainOnly,
+    SynthesizeSubOnly,
+    MissingDefault,
+}
 
 #[derive(Clone, Copy)]
 struct UserRouteDefaultSourceRule {
     require_default: bool,
     require_main: Option<bool>,
     require_sub: Option<bool>,
-    project: UserRouteDefaultProjector,
+    project: UserRouteDefaultProjectorKind,
 }
 
 fn project_explicit_default_route_pool(
@@ -140,33 +146,57 @@ const USER_ROUTE_DEFAULT_SOURCE_RULES: &[UserRouteDefaultSourceRule] = &[
         require_default: true,
         require_main: None,
         require_sub: None,
-        project: project_explicit_default_route_pool,
+        project: UserRouteDefaultProjectorKind::ExplicitDefault,
     },
     UserRouteDefaultSourceRule {
         require_default: false,
         require_main: Some(true),
         require_sub: Some(true),
-        project: project_synthesize_main_then_sub_pool,
+        project: UserRouteDefaultProjectorKind::SynthesizeMainThenSub,
     },
     UserRouteDefaultSourceRule {
         require_default: false,
         require_main: Some(true),
         require_sub: Some(false),
-        project: project_synthesize_main_only_pool,
+        project: UserRouteDefaultProjectorKind::SynthesizeMainOnly,
     },
     UserRouteDefaultSourceRule {
         require_default: false,
         require_main: Some(false),
         require_sub: Some(true),
-        project: project_synthesize_sub_only_pool,
+        project: UserRouteDefaultProjectorKind::SynthesizeSubOnly,
     },
     UserRouteDefaultSourceRule {
         require_default: false,
         require_main: Some(false),
         require_sub: Some(false),
-        project: project_missing_default_route_pool,
+        project: UserRouteDefaultProjectorKind::MissingDefault,
     },
 ];
+
+fn project_user_route_default_pool(
+    kind: UserRouteDefaultProjectorKind,
+    server_id: &str,
+    routes: &BTreeMap<String, V3UserRoutePool>,
+) -> Result<V3UserRoutePool, V3ConfigError> {
+    match kind {
+        UserRouteDefaultProjectorKind::ExplicitDefault => {
+            project_explicit_default_route_pool(server_id, routes)
+        }
+        UserRouteDefaultProjectorKind::SynthesizeMainThenSub => {
+            project_synthesize_main_then_sub_pool(server_id, routes)
+        }
+        UserRouteDefaultProjectorKind::SynthesizeMainOnly => {
+            project_synthesize_main_only_pool(server_id, routes)
+        }
+        UserRouteDefaultProjectorKind::SynthesizeSubOnly => {
+            project_synthesize_sub_only_pool(server_id, routes)
+        }
+        UserRouteDefaultProjectorKind::MissingDefault => {
+            project_missing_default_route_pool(server_id, routes)
+        }
+    }
+}
 
 fn synthesize_default_user_route_pool(
     server_id: &str,
@@ -185,7 +215,7 @@ fn synthesize_default_user_route_pool(
         |row| row,
     )
     .map_err(|_| validation("user route default source decision table missing or ambiguous"))?;
-    (rule.project)(server_id, routes)
+    project_user_route_default_pool(rule.project, server_id, routes)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
