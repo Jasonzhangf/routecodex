@@ -56,12 +56,7 @@ pub(crate) fn append_status_detail(base: Option<&str>, update: String) -> String
 }
 
 pub(crate) fn is_control_client_disconnect(error: &std::io::Error) -> bool {
-    matches!(
-        error.kind(),
-        std::io::ErrorKind::BrokenPipe
-            | std::io::ErrorKind::UnexpectedEof
-            | std::io::ErrorKind::ConnectionReset
-    )
+    control_client_disconnect_kind(error.kind())
 }
 
 /// Backoff between retries of a transient control-socket accept failure.
@@ -978,11 +973,7 @@ pub(crate) async fn run_managed_control_loop(
             let cleanup_complete =
                 report.control_cleanup_failures.is_empty() && custody_error.is_none();
             let final_listener = aggregate_handle.listener_release_is_complete();
-            let state = if final_listener {
-                V3ManagedRunState::Stopping
-            } else {
-                V3ManagedRunState::Running
-            };
+            let state = release_listener_settlement_state(final_listener);
             let mut message = if final_listener {
                 format!("released final listener ports {released}; managed foreground exiting")
             } else {
@@ -1047,12 +1038,10 @@ pub(crate) async fn run_managed_control_loop(
             }
             continue;
         }
-        let state = if should_stop {
-            V3ManagedRunState::Stopping
-        } else if should_restart {
-            V3ManagedRunState::Starting
-        } else {
+        let state = if !valid {
             V3ManagedRunState::Running
+        } else {
+            control_operation_response_state(request.operation)
         };
         let response = ControlResponse {
             schema_version: SCHEMA_VERSION,
@@ -1242,7 +1231,7 @@ pub(crate) async fn send_control_without_timeout(
 }
 
 pub(crate) fn is_business_listener_declaration(listener: &V3ManagedListenerDeclaration) -> bool {
-    listener.server_id != "admin_webui"
+    is_business_listener_scope(&listener.server_id)
 }
 
 pub(crate) fn business_listener_declarations(

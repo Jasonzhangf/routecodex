@@ -6,6 +6,10 @@
 //! - Cold table `&V3HealthColdTable` adjudicated by `appsdk-table-engine`
 //! - Hot ports strictly `<= 128` bytes (`Copy`, zero heap).
 
+pub use super::health_plan::{
+    V3EpisodeStreakBinding, V3HealthStreakCounter, V3HealthStreakTag, V3StreakMutationKind,
+    V3StreakMutationPlan,
+};
 pub use super::health_types::{
     V3CooldownEntryKind, V3CooldownLifecycleState, V3CooldownTierSlot, V3CooldownTransitionPlan,
     V3EpisodePlan, V3FailureActionHotFields, V3HealthHotEvent, V3HealthParameterClass,
@@ -525,6 +529,12 @@ pub struct V3HealthRecordHotInput {
     pub max_probe_interval_ms: Option<u64>,
     pub now_ms: u64,
     pub cooldown_stage: u8,
+    /// Prior snapshot of the counted streaks, captured before adjudication so
+    /// the pure fold selects the active counter without a host-side kind match.
+    pub prior_policy_streak: u32,
+    pub prior_http_403_streak: u32,
+    pub prior_auth_quota_streak: u32,
+    pub prior_failure_streak: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -537,7 +547,6 @@ pub struct V3HealthRuleResolvedPort {
     pub updates_history: bool,
     pub is_probe_completion: bool,
     pub advisory_probe: bool,
-    pub hot: V3HealthRecordHotInput,
 }
 
 pub type V3HealthMatchedRulePort =
@@ -577,6 +586,17 @@ pub struct V3HealthScheduleDecision {
     pub next_probe_at_ms: Option<u64>,
     pub next_probe_failure_count: u8,
     pub next_cooldown_stage: u8,
+    /// Complete typed streak mutation plan adjudicated by the pure circuit.
+    pub streak_mutation: V3StreakMutationPlan,
+    /// Episode streak binding for the counted failure kinds, when the shared
+    /// episode must record the same counted streak next value.
+    pub episode_binding: Option<V3EpisodeStreakBinding>,
+    /// The resolved kind advanced the matched policy slot.
+    pub policy_slot_kind: bool,
+    /// The resolved kind is the HTTP 429 rate-limit streak.
+    pub rate_limit_kind: bool,
+    /// The resolved kind belongs to the provider-correlation counted set.
+    pub correlation_eligible: bool,
 }
 
 const _: () = assert!(std::mem::size_of::<V3HealthRecordHotInput>() <= 128);
@@ -837,6 +857,159 @@ const HEALTH_PARAMETER_PROJECTOR_TABLE: &[(
     ),
 ];
 
+// @table:decisions object=ProviderStreakPriorCounter module=provider-health
+const PRIOR_COUNTER_TABLE: &[(V3HealthStreakTag, V3HealthStreakCounter)] = &[
+    (
+        V3HealthStreakTag::PolicySlot,
+        V3HealthStreakCounter::PolicySlot,
+    ),
+    (V3HealthStreakTag::Http403, V3HealthStreakCounter::Http403),
+    (
+        V3HealthStreakTag::ImmediateAuth,
+        V3HealthStreakCounter::ImmediateAuth,
+    ),
+    (
+        V3HealthStreakTag::GenericRecoverable,
+        V3HealthStreakCounter::GenericRecoverable,
+    ),
+];
+
+type PriorAccessor = fn(&V3HealthRecordHotInput) -> u32;
+
+// @table:decisions object=ProviderStreakPriorAccessor module=provider-health
+const PRIOR_ACCESSOR_TABLE: &[(V3HealthStreakCounter, PriorAccessor)] = &[
+    (V3HealthStreakCounter::PolicySlot, |hot| {
+        hot.prior_policy_streak
+    }),
+    (V3HealthStreakCounter::Http403, |hot| {
+        hot.prior_http_403_streak
+    }),
+    (V3HealthStreakCounter::ImmediateAuth, |hot| {
+        hot.prior_auth_quota_streak
+    }),
+    (V3HealthStreakCounter::GenericRecoverable, |hot| {
+        hot.prior_failure_streak
+    }),
+];
+
+/// Select the prior active streak from the host snapshot by the adjudicated
+/// kind; non-incrementing kinds read zero.
+fn prior_streak_snapshot(kind: V3HealthStreakKind, hot: &V3HealthRecordHotInput) -> u32 {
+    let counter = decide_one(
+        PRIOR_COUNTER_TABLE,
+        |(candidate, _)| cmp::eq(*candidate, kind.tag()),
+        |(_, counter)| *counter,
+    );
+    let accessor = counter.map_or(None, |candidate| {
+        decide_one(
+            PRIOR_ACCESSOR_TABLE,
+            |(entry, _)| cmp::eq(*entry, candidate),
+            |(_, accessor)| *accessor,
+        )
+        .ok()
+    });
+    accessor.map(|accessor| accessor(hot)).unwrap_or(0)
+}
+
+// Row: streak tag, mutation kind, counted counter, policy-slot kind,
+// rate-limit kind, correlation eligible.
+type StreakPlanRow = (
+    V3HealthStreakTag,
+    V3StreakMutationKind,
+    Option<V3HealthStreakCounter>,
+    bool,
+    bool,
+    bool,
+);
+
+// @table:decisions object=ProviderStreakMutation module=provider-health
+const STREAK_PLAN_TABLE: &[StreakPlanRow] = &[
+    (
+        V3HealthStreakTag::None,
+        V3StreakMutationKind::Leave,
+        None,
+        false,
+        false,
+        false,
+    ),
+    (
+        V3HealthStreakTag::RateLimit,
+        V3StreakMutationKind::RateLimit,
+        None,
+        false,
+        true,
+        false,
+    ),
+    (
+        V3HealthStreakTag::PolicySlot,
+        V3StreakMutationKind::PolicySlot,
+        None,
+        true,
+        false,
+        false,
+    ),
+    (
+        V3HealthStreakTag::Http403,
+        V3StreakMutationKind::Counted,
+        Some(V3HealthStreakCounter::Http403),
+        false,
+        false,
+        true,
+    ),
+    (
+        V3HealthStreakTag::ImmediateAuth,
+        V3StreakMutationKind::Counted,
+        Some(V3HealthStreakCounter::ImmediateAuth),
+        false,
+        false,
+        true,
+    ),
+    (
+        V3HealthStreakTag::GenericRecoverable,
+        V3StreakMutationKind::Counted,
+        Some(V3HealthStreakCounter::GenericRecoverable),
+        false,
+        false,
+        true,
+    ),
+];
+
+/// Adjudicate the complete typed streak plan from the resolved kind and next
+/// active streak. The host applies the returned plan without a second kind match.
+fn plan_streak_output(
+    kind: V3HealthStreakKind,
+    next_active_streak: u32,
+) -> (
+    V3StreakMutationPlan,
+    Option<V3EpisodeStreakBinding>,
+    bool,
+    bool,
+    bool,
+) {
+    let (mutation_kind, counted_counter, policy_slot_kind, rate_limit_kind, correlation_eligible) =
+        decide_one(
+            STREAK_PLAN_TABLE,
+            |(candidate, _, _, _, _, _)| cmp::eq(*candidate, kind.tag()),
+            |(_, mutation, counter, policy, rate, correlation)| {
+                (*mutation, *counter, *policy, *rate, *correlation)
+            },
+        )
+        .expect("streak plan cold table covers every streak tag");
+    let streak_mutation =
+        V3StreakMutationPlan::from_parts(mutation_kind, counted_counter, next_active_streak);
+    let episode_binding = counted_counter.map(|counter| V3EpisodeStreakBinding {
+        counter,
+        next: next_active_streak,
+    });
+    (
+        streak_mutation,
+        episode_binding,
+        policy_slot_kind,
+        rate_limit_kind,
+        correlation_eligible,
+    )
+}
+
 fn chip_fold_streak_and_cooldown_ladder(
     cold: &V3HealthColdTable,
     V3L0MatchedRulePort { hot, rule }: V3HealthMatchedRulePort,
@@ -891,9 +1064,10 @@ fn chip_fold_streak_and_cooldown_ladder(
                 base_cooldown_ms,
             )
             .map_err(|_| "cooldown tier cold table ambiguous or incomplete".to_string())?;
+            let prior_streak = prior_streak_snapshot(streak_kind, &hot);
             let next_active_streak = mux::mux2(
                 streak_kind.increments_active_streak(),
-                hot.current_streak_for_mode.saturating_add(1),
+                prior_streak.saturating_add(1),
                 0,
             );
             Ok(V3HealthFoldedPort {
@@ -971,6 +1145,11 @@ fn chip_schedule_episode_and_probe(
                 next_probe_at_ms: Some(f.now_ms.saturating_add(probe_interval_ms)),
                 next_probe_failure_count: f.next_probe_failure_count,
                 next_cooldown_stage: f.current_cooldown_stage,
+                streak_mutation: V3StreakMutationPlan::Leave,
+                episode_binding: None,
+                policy_slot_kind: false,
+                rate_limit_kind: false,
+                correlation_eligible: false,
             })
         },
         |(cold_table, f)| {
@@ -991,6 +1170,11 @@ fn chip_schedule_episode_and_probe(
                         next_probe_at_ms: None,
                         next_probe_failure_count: port.next_probe_failure_count,
                         next_cooldown_stage: port.current_cooldown_stage,
+                        streak_mutation: V3StreakMutationPlan::Leave,
+                        episode_binding: None,
+                        policy_slot_kind: false,
+                        rate_limit_kind: false,
+                        correlation_eligible: false,
                     })
                 },
                 |(ct, port)| {
@@ -1025,6 +1209,13 @@ fn chip_schedule_episode_and_probe(
                         mux::gate_opt(starts, port.now_ms.saturating_add(start_interval));
                     let next_cooldown_stage =
                         mux::mux2(starts, port.tier_next_stage, port.current_cooldown_stage);
+                    let (
+                        streak_mutation,
+                        episode_binding,
+                        policy_slot_kind,
+                        rate_limit_kind,
+                        correlation_eligible,
+                    ) = plan_streak_output(port.streak_kind, port.next_active_streak);
 
                     Ok(V3HealthScheduleDecision {
                         updates_history: true,
@@ -1039,6 +1230,11 @@ fn chip_schedule_episode_and_probe(
                         next_probe_at_ms,
                         next_probe_failure_count: port.next_probe_failure_count,
                         next_cooldown_stage,
+                        streak_mutation,
+                        episode_binding,
+                        policy_slot_kind,
+                        rate_limit_kind,
+                        correlation_eligible,
                     })
                 },
             )
@@ -1081,6 +1277,27 @@ pub fn v3_health_record_and_schedule_probe_circuit(
 
 pub fn v3_health_record_and_schedule_probe_chain_descriptor() -> Value {
     describe_chip_inspection(&v3_health_record_and_schedule_probe_circuit().inspect())
+}
+
+/// Pure classification stage: resolve the ordered rule and fold the streak and
+/// cooldown ladder. The host shell observes episode state, then calls
+/// [`schedule_episode_and_probe`] for the complete typed plan; the full chain is
+/// adjudicated once, with no second host-side kind match.
+pub fn classify_failure_action(
+    cold: &V3HealthColdTable,
+    hot: V3HealthRecordHotInput,
+) -> Result<V3HealthFoldedPort, String> {
+    let matched = l0_match_ordered_rule(cold, hot)?;
+    chip_fold_streak_and_cooldown_ladder(cold, matched)
+}
+
+/// Pure schedule stage: produce the complete typed decision plan from the folded
+/// facts without re-deriving the streak kind or episode binding.
+pub fn schedule_episode_and_probe(
+    cold: &V3HealthColdTable,
+    folded: V3HealthFoldedPort,
+) -> Result<V3HealthScheduleDecision, String> {
+    chip_schedule_episode_and_probe(cold, folded)
 }
 
 #[cfg(test)]
@@ -1147,6 +1364,10 @@ mod tests {
             max_probe_interval_ms: None,
             now_ms: 10_000,
             cooldown_stage: 0,
+            prior_policy_streak: 0,
+            prior_http_403_streak: 0,
+            prior_auth_quota_streak: 0,
+            prior_failure_streak: 0,
         };
 
         let circuit = v3_health_record_and_schedule_probe_circuit();

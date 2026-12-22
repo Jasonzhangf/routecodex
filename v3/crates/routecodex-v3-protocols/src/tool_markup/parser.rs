@@ -237,6 +237,7 @@ fn line_content(line: &str) -> &str {
 
 /// Exact demonstrated standalone protocol labels. The bool is tool-intent.
 fn removable_label(content: &str) -> Option<bool> {
+    // @table:decisions object=ToolMarkupRemovableLabel module=tool-markup
     const LABELS: &[(&[&str], bool)] = &[
         (&[OPEN, ASCII_TOOL_CALLS], true),
         (&[CLOSE, ORPHAN_TOOL_CLOSE, BARE_DSML], false),
@@ -298,17 +299,21 @@ fn render_function_arguments(arguments: &[(String, String)]) -> String {
 fn render_alternate_value(text: &str, kind: Option<ToolMarkupParamKind>) -> String {
     let valid_json = serde_json::from_str::<IgnoredAny>(text).is_ok();
     let number = matches!(text.as_bytes().first().copied(), Some(b'-' | b'0'..=b'9')) && valid_json;
-    let string = || serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned());
-    match kind {
-        Some(ToolMarkupParamKind::String) => string(),
-        Some(ToolMarkupParamKind::Number) if number => text.to_owned(),
-        Some(ToolMarkupParamKind::Boolean) if matches!(text, "true" | "false") => text.to_owned(),
-        Some(ToolMarkupParamKind::Array) if text.starts_with('[') && valid_json => text.to_owned(),
-        Some(ToolMarkupParamKind::Object) if text.starts_with('{') && valid_json => text.to_owned(),
-        Some(ToolMarkupParamKind::Other) | None if valid_json && !text.starts_with('"') => {
-            text.to_owned()
+    let boolean = matches!(text, "true" | "false");
+    let facts = super::alternate_value_chip::AlternateValueFacts {
+        kind,
+        valid_json,
+        number,
+        boolean,
+        starts_array: text.starts_with('['),
+        starts_object: text.starts_with('{'),
+        starts_quote: text.starts_with('"'),
+    };
+    match super::alternate_value_chip::render_alternate_value(facts) {
+        super::alternate_value_chip::AlternateValueRender::Raw => text.to_owned(),
+        super::alternate_value_chip::AlternateValueRender::Quote => {
+            serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
         }
-        _ => string(),
     }
 }
 
@@ -597,11 +602,19 @@ fn declared_function_tool_call_start(
         .is_some_and(|identity| identity.kind == ToolMarkupKind::Function)
 }
 
+// @table:decisions object=ToolMarkupQwenBoundary module=tool-markup
+const QWEN_OTHER_BOUNDARY_MARKERS: &[(&str, &str)] = &[
+    (QWEN_CALL_BEGIN, QWEN_CALL_BEGIN),
+    (QWEN_ARG_BEGIN, QWEN_ARG_BEGIN),
+    (QWEN_SECTION_BEGIN, QWEN_SECTION_BEGIN),
+    (QWEN_SECTION_END, QWEN_SECTION_END),
+];
+
 fn starts_with_qwen_other_boundary(text: &str) -> bool {
-    text.starts_with(QWEN_CALL_BEGIN)
-        || text.starts_with(QWEN_ARG_BEGIN)
-        || text.starts_with(QWEN_SECTION_BEGIN)
-        || text.starts_with(QWEN_SECTION_END)
+    table_fsm::select(QWEN_OTHER_BOUNDARY_MARKERS, |marker| {
+        text.starts_with(marker.0)
+    })
+    .is_some()
 }
 
 fn find_qwen_call_end(text: &str, start: usize) -> Option<usize> {

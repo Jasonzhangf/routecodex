@@ -19,6 +19,42 @@ use super::client_metadata_projection::unsupported_client_metadata_paths;
 use crate::projection_drop_log::{V3ProjectionDropContext, V3ProjectionDropRecord};
 use std::collections::{HashMap, HashSet};
 
+// @table:decisions object=AnthropicSummaryPolicy module=anthropic-codec
+const ANTHROPIC_SUMMARY_POLICIES: &[(&str, bool)] =
+    &[("auto", true), ("concise", true), ("detailed", true)];
+
+// @table:decisions object=AnthropicThinkingDisplay module=anthropic-codec
+const ANTHROPIC_THINKING_DISPLAYS: &[(&str, bool)] = &[("summarized", true), ("omitted", true)];
+
+fn in_anthropic_set(allowed: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(allowed, |(candidate, _)| *candidate == value)
+        .map(|(_, keep)| *keep)
+        .unwrap_or(false)
+}
+
+// @table:decisions object=AnthropicThinkingModeClass module=anthropic-codec
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnthropicThinkingModeClass {
+    Enabled,
+    Adaptive,
+    Disabled,
+    Unsupported,
+}
+
+const ANTHROPIC_THINKING_MODE_CLASSES: &[(&str, AnthropicThinkingModeClass)] = &[
+    ("enabled", AnthropicThinkingModeClass::Enabled),
+    ("adaptive", AnthropicThinkingModeClass::Adaptive),
+    ("disabled", AnthropicThinkingModeClass::Disabled),
+];
+
+fn classify_anthropic_thinking_mode(mode: &str) -> AnthropicThinkingModeClass {
+    routecodex_v3_config::table_fsm::select(ANTHROPIC_THINKING_MODE_CLASSES, |(candidate, _)| {
+        *candidate == mode
+    })
+    .map(|(_, class)| *class)
+    .unwrap_or(AnthropicThinkingModeClass::Unsupported)
+}
+
 #[path = "anthropic_codec/message_encoding.rs"]
 mod message_encoding;
 #[path = "anthropic_codec/namespace_tool_names.rs"]
@@ -650,7 +686,7 @@ fn responses_reasoning_fields_as_anthropic_thinking(
     if let Some(summary_policy) = summary_policy {
         if !summary_policy
             .as_str()
-            .is_some_and(|value| matches!(value, "auto" | "concise" | "detailed"))
+            .is_some_and(|value| in_anthropic_set(ANTHROPIC_SUMMARY_POLICIES, value))
         {
             return Err(V3AnthropicCodecError::MalformedField {
                 field: "reasoning_summary_policy",
@@ -682,8 +718,8 @@ fn responses_reasoning_fields_as_anthropic_thinking(
         }
     };
     let mut thinking = Map::new();
-    match mode {
-        "enabled" => {
+    match classify_anthropic_thinking_mode(mode) {
+        AnthropicThinkingModeClass::Enabled => {
             let budget = explicit_budget.ok_or(V3AnthropicCodecError::MalformedField {
                 field: "reasoning_budget_tokens",
             })?;
@@ -706,7 +742,7 @@ fn responses_reasoning_fields_as_anthropic_thinking(
             thinking.insert("type".to_string(), Value::String("enabled".to_string()));
             thinking.insert("budget_tokens".to_string(), json!(budget));
         }
-        "adaptive" => {
+        AnthropicThinkingModeClass::Adaptive => {
             if explicit_budget.is_some() {
                 return Err(V3AnthropicCodecError::MalformedField {
                     field: "reasoning_budget_tokens",
@@ -714,7 +750,7 @@ fn responses_reasoning_fields_as_anthropic_thinking(
             }
             thinking.insert("type".to_string(), Value::String("adaptive".to_string()));
         }
-        "disabled" => {
+        AnthropicThinkingModeClass::Disabled => {
             if explicit_budget.is_some_and(|budget| budget != 0)
                 || display.is_some()
                 || summary_policy.is_some()
@@ -725,7 +761,7 @@ fn responses_reasoning_fields_as_anthropic_thinking(
             }
             thinking.insert("type".to_string(), Value::String("disabled".to_string()));
         }
-        _ => {
+        AnthropicThinkingModeClass::Unsupported => {
             return Err(V3AnthropicCodecError::MalformedField {
                 field: "reasoning_thinking_mode",
             });
@@ -734,7 +770,7 @@ fn responses_reasoning_fields_as_anthropic_thinking(
     if let Some(display) = display {
         if !display
             .as_str()
-            .is_some_and(|value| matches!(value, "summarized" | "omitted"))
+            .is_some_and(|value| in_anthropic_set(ANTHROPIC_THINKING_DISPLAYS, value))
         {
             return Err(V3AnthropicCodecError::MalformedField {
                 field: "reasoning_display_policy",
@@ -1318,5 +1354,42 @@ fn into_object(value: Value) -> Result<Map<String, Value>, V3AnthropicCodecError
     match value {
         Value::Object(object) => Ok(object),
         _ => Err(V3AnthropicCodecError::PayloadNotObject),
+    }
+}
+
+#[cfg(test)]
+mod classification_tests {
+    use super::*;
+
+    #[test]
+    fn thinking_modes_classify_and_unknown_rejects() {
+        assert_eq!(
+            classify_anthropic_thinking_mode("enabled"),
+            AnthropicThinkingModeClass::Enabled
+        );
+        assert_eq!(
+            classify_anthropic_thinking_mode("adaptive"),
+            AnthropicThinkingModeClass::Adaptive
+        );
+        assert_eq!(
+            classify_anthropic_thinking_mode("disabled"),
+            AnthropicThinkingModeClass::Disabled
+        );
+        assert_eq!(
+            classify_anthropic_thinking_mode("foreground"),
+            AnthropicThinkingModeClass::Unsupported
+        );
+    }
+
+    #[test]
+    fn summary_policy_and_display_sets_are_closed() {
+        for policy in ["auto", "concise", "detailed"] {
+            assert!(in_anthropic_set(ANTHROPIC_SUMMARY_POLICIES, policy));
+        }
+        assert!(!in_anthropic_set(ANTHROPIC_SUMMARY_POLICIES, "verbose"));
+        for display in ["summarized", "omitted"] {
+            assert!(in_anthropic_set(ANTHROPIC_THINKING_DISPLAYS, display));
+        }
+        assert!(!in_anthropic_set(ANTHROPIC_THINKING_DISPLAYS, "full"));
     }
 }

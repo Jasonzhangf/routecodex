@@ -27,6 +27,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
+// @table:decisions object=ProviderWriteAction module=admin
+const PROVIDER_WRITE_ACTIONS: &[(bool, &str, &str)] = &[
+    (false, "provider.create", "webui provider create"),
+    (true, "provider.update", "webui provider update"),
+];
+
+/// Resolve the revision action and default reason for an existing or new
+/// provider write. The table covers both existence states.
+fn write_action_for(existed: bool) -> (&'static str, &'static str) {
+    routecodex_v3_fsm::select(PROVIDER_WRITE_ACTIONS, |&(state, _, _)| state == existed)
+        .map(|&(_, action, reason)| (action, reason))
+        .expect("ProviderWriteAction table covers both existence states")
+}
+
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/providers/validate", post(validate_provider))
@@ -152,18 +166,8 @@ fn write_provider(
                 error,
             )
         })?;
-    let action = if existed {
-        "provider.update"
-    } else {
-        "provider.create"
-    };
-    let reason = request.reason.unwrap_or_else(|| {
-        if existed {
-            "webui provider update".to_string()
-        } else {
-            "webui provider create".to_string()
-        }
-    });
+    let (action, default_reason) = write_action_for(existed);
+    let reason = request.reason.unwrap_or_else(|| default_reason.to_string());
     let revision = state
         .store
         .revision_store()
@@ -614,12 +618,9 @@ async fn import_providers(
                 continue;
             }
             let existed = source_sha256 != "absent";
+            let (action, _) = write_action_for(existed);
             let revision = state.store.revision_store().append(
-                if existed {
-                    "provider.update"
-                } else {
-                    "provider.create"
-                },
+                action,
                 &format!("provider/{id}/{V2_PROVIDER_CONFIG_FILE_NAME}"),
                 &reason,
                 backup.as_deref(),
@@ -866,4 +867,21 @@ async fn bind_provider_to_route(
         "revision_seq": outcome.revision.seq,
         "servers": user_route_groups_from_selection(&selection),
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_action_table_covers_both_existence_states() {
+        assert_eq!(
+            write_action_for(false),
+            ("provider.create", "webui provider create")
+        );
+        assert_eq!(
+            write_action_for(true),
+            ("provider.update", "webui provider update")
+        );
+    }
 }

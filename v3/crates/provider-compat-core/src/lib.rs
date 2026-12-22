@@ -28,6 +28,7 @@ pub use restore::{restore_response_compat, restore_sse_event_compat, CompatResto
 pub use unsupported_parameter::{recognize_unsupported_parameter, resolve_optional_path};
 
 pub mod namespace_identity;
+pub mod namespace_identity_chip;
 pub mod namespace_tools;
 pub mod opencode_zen_tcm;
 #[cfg(test)]

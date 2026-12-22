@@ -1,5 +1,6 @@
 // feature_id: v3.route_classifier_local_owner
 mod active_turn;
+pub mod active_turn_signals_chip;
 mod policy;
 mod route;
 mod shell;

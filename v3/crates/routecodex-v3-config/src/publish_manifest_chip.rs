@@ -50,11 +50,8 @@ fn chip_publish_config_05_manifest(
 }
 
 #[appsdk_chip_compiler::compile_chips(typed)]
-pub fn v3_config_publish_manifest_circuit() -> impl CompositeChip<
-    V3ConfigPublishManifestColdPolicy,
-    V3Config01FileSource,
-    Result<V3Config05ManifestPublished, V3ConfigError>,
-> {
+#[rustfmt::skip]
+pub fn v3_config_publish_manifest_circuit() -> impl CompositeChip<V3ConfigPublishManifestColdPolicy, V3Config01FileSource, Result<V3Config05ManifestPublished, V3ConfigError>> {
     use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
     StaticChain::bind_chips(
         "routecodex.v3.config.publish_manifest",

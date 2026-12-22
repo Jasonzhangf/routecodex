@@ -7,6 +7,17 @@ use crate::protocol_tables::{map_value as table_map_value, V3TableDirection, V3T
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
+// @table:decisions object=OpenAiLocalWebSearchName module=openai-chat-codec
+const LOCAL_WEB_SEARCH_TOOL_NAMES: &[(&str, bool)] = &[("websearch", true), ("web_search", true)];
+
+fn is_local_web_search_tool_name(name: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(LOCAL_WEB_SEARCH_TOOL_NAMES, |(candidate, _)| {
+        *candidate == name
+    })
+    .map(|(_, keep)| *keep)
+    .unwrap_or(false)
+}
+
 pub type V3OpenAiChatCodecStage = V3ProtocolCodecStage;
 pub type V3OpenAiChatCodecTrace = V3ProtocolCodecTrace;
 pub type V3OpenAiChatHubRequestSemantic = V3ProtocolCodecEnvelope<HubRequestTag>;
@@ -474,7 +485,7 @@ impl V3OpenAiChatAnthropicSseTransducer {
             .get("name")
             .and_then(Value::as_str)
             .ok_or_else(|| "Anthropic tool_use is missing name".to_string())?;
-        if self.local_web_search && matches!(name, "websearch" | "web_search") {
+        if self.local_web_search && is_local_web_search_tool_name(name) {
             return Err("ROUTECODEX_GOVERNANCE_REJECTED: Anthropic web_search has no Chat result projection".to_string());
         }
         let id = block

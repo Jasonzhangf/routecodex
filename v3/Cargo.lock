@@ -989,7 +989,9 @@ dependencies = [
 name = "provider-compat-core"
 version = "0.1.0"
 dependencies = [
+ "appsdk-chip-compiler",
  "appsdk-table-engine",
+ "pipeline_runtime",
  "regex",
  "serde",
  "serde_json",
@@ -1219,6 +1221,7 @@ dependencies = [
 name = "routecodex-v3-admin"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "axum",
  "chrono",
  "chrono-tz",
@@ -1306,6 +1309,7 @@ dependencies = [
 name = "routecodex-v3-debug"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "bytes",
  "routecodex-v3-config",
  "serde",
@@ -1422,7 +1426,9 @@ dependencies = [
 name = "routecodex-v3-route-classifier"
 version = "0.1.0"
 dependencies = [
+ "appsdk-chip-compiler",
  "appsdk-table-engine",
+ "pipeline_runtime",
  "serde_json",
  "shlex",
 ]

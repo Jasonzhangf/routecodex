@@ -14,6 +14,86 @@ pub(super) const RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION: &str = "responses_nativ
 pub(super) use tool_output::{
     canonical_content as responses_tool_output_content, image_url as responses_image_url,
 };
+
+// @table:decisions object=ResponsesInputItemKind module=responses-openai-codec
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResponsesInputItemKind {
+    AdditionalTools,
+    Message,
+    OutputText,
+    Reasoning,
+    AssistantToolCall,
+    ToolResult,
+    ToolSearchCall,
+    ToolSearchOutput,
+    AgentMessage,
+    Compaction,
+    Unsupported,
+}
+
+const RESPONSES_INPUT_ITEM_KINDS: &[(&str, ResponsesInputItemKind)] = &[
+    ("additional_tools", ResponsesInputItemKind::AdditionalTools),
+    ("message", ResponsesInputItemKind::Message),
+    ("output_text", ResponsesInputItemKind::OutputText),
+    ("reasoning", ResponsesInputItemKind::Reasoning),
+    ("function_call", ResponsesInputItemKind::AssistantToolCall),
+    ("tool_call", ResponsesInputItemKind::AssistantToolCall),
+    (
+        "custom_tool_call",
+        ResponsesInputItemKind::AssistantToolCall,
+    ),
+    ("function_call_output", ResponsesInputItemKind::ToolResult),
+    ("tool_call_output", ResponsesInputItemKind::ToolResult),
+    (
+        "custom_tool_call_output",
+        ResponsesInputItemKind::ToolResult,
+    ),
+    ("tool_result", ResponsesInputItemKind::ToolResult),
+    ("tool_message", ResponsesInputItemKind::ToolResult),
+    ("tool_search_call", ResponsesInputItemKind::ToolSearchCall),
+    (
+        "tool_search_output",
+        ResponsesInputItemKind::ToolSearchOutput,
+    ),
+    ("agent_message", ResponsesInputItemKind::AgentMessage),
+    ("compaction", ResponsesInputItemKind::Compaction),
+];
+
+fn classify_responses_input_item_kind(item_type: &str) -> ResponsesInputItemKind {
+    routecodex_v3_config::table_fsm::select(RESPONSES_INPUT_ITEM_KINDS, |(candidate, _)| {
+        candidate == &item_type
+    })
+    .map(|(_, kind)| *kind)
+    .unwrap_or(ResponsesInputItemKind::Unsupported)
+}
+
+// @table:decisions object=ResponsesManagedToolDeclarationType module=responses-openai-codec
+const RESPONSES_MANAGED_TOOL_DECLARATION_TYPES: &[(&str, bool)] =
+    &[("namespace", true), ("function", true), ("custom", true)];
+
+// @table:decisions object=ResponsesOpaquePartType module=responses-openai-codec
+const RESPONSES_OPAQUE_PART_TYPES: &[(&str, bool)] = &[("encrypted_content", true)];
+
+fn in_managed_declaration_types(kind: Option<&str>) -> bool {
+    kind.is_some_and(|kind| {
+        routecodex_v3_config::table_fsm::select(
+            RESPONSES_MANAGED_TOOL_DECLARATION_TYPES,
+            |(candidate, _)| *candidate == kind,
+        )
+        .map(|(_, keep)| *keep)
+        .unwrap_or(false)
+    })
+}
+
+fn is_opaque_part_type(part_type: Option<&str>) -> bool {
+    part_type.is_some_and(|part_type| {
+        routecodex_v3_config::table_fsm::select(RESPONSES_OPAQUE_PART_TYPES, |(candidate, _)| {
+            *candidate == part_type
+        })
+        .map(|(_, keep)| *keep)
+        .unwrap_or(false)
+    })
+}
 pub(crate) fn build_v3_chat_canonical_request_from_responses_payload(
     payload: &Value,
 ) -> Result<Value, String> {
@@ -90,8 +170,8 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
             turn_assistant_tail_index = None;
             continue;
         }
-        match item_type {
-            "additional_tools" => {
+        match classify_responses_input_item_kind(item_type) {
+            ResponsesInputItemKind::AdditionalTools => {
                 let embedded = item.get("tools").and_then(Value::as_array).ok_or_else(|| {
                     "Responses additional_tools.tools must be an array before OpenAI Chat encoding"
                         .to_string()
@@ -101,15 +181,12 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                     // stay here, such as the native discovery declaration and
                     // hosted tools. Identity declarations are already merged
                     // into one effective declaration per client identity.
-                    if !matches!(
-                        tool.get("type").and_then(Value::as_str),
-                        Some("namespace" | "function" | "custom")
-                    ) {
+                    if !in_managed_declaration_types(tool.get("type").and_then(Value::as_str)) {
                         tools.push(tool.clone());
                     }
                 }
             }
-            "message" => {
+            ResponsesInputItemKind::Message => {
                 let is_assistant_message = item
                     .get("role")
                     .and_then(Value::as_str)
@@ -133,7 +210,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                     turn_assistant_tail_index = None;
                 }
             }
-            "output_text" => {
+            ResponsesInputItemKind::OutputText => {
                 let mut message = build_v3_openai_chat_assistant_output_text_message(item);
                 if native_responses && pending_tool_message_index.is_some() {
                     attach_native_responses_input_order(&mut message, input_index);
@@ -147,7 +224,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                 )?;
                 turn_assistant_tail_index = Some(messages.len() - 1);
             }
-            "reasoning" => {
+            ResponsesInputItemKind::Reasoning => {
                 if let Some(mut message) = build_v3_openai_chat_assistant_reasoning_message(item) {
                     if native_responses && pending_tool_message_index.is_some() {
                         attach_native_responses_input_order(&mut message, input_index);
@@ -162,7 +239,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                     turn_assistant_tail_index = Some(messages.len() - 1);
                 }
             }
-            "function_call" | "tool_call" | "custom_tool_call" => {
+            ResponsesInputItemKind::AssistantToolCall => {
                 let mut message = build_v3_openai_chat_assistant_tool_call_message(item)?;
                 if native_responses {
                     message["tool_calls"][0]["routecodex_chat_extension"]
@@ -177,11 +254,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                 )?;
                 turn_assistant_tail_index = None;
             }
-            "function_call_output"
-            | "tool_call_output"
-            | "custom_tool_call_output"
-            | "tool_result"
-            | "tool_message" => {
+            ResponsesInputItemKind::ToolResult => {
                 let mut message = build_v3_openai_chat_tool_result_message(item, native_responses)?;
                 if native_responses {
                     message["routecodex_chat_extension"]["responses_tool_input_order"] =
@@ -196,7 +269,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                 )?;
                 turn_assistant_tail_index = None;
             }
-            "tool_search_call" => {
+            ResponsesInputItemKind::ToolSearchCall => {
                 let assistant = build_v3_openai_chat_tool_search_call_message(
                     item,
                     read_v3_non_empty_str(item.get("call_id")).ok_or_else(|| {
@@ -213,7 +286,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                 )?;
                 turn_assistant_tail_index = None;
             }
-            "tool_search_output" => {
+            ResponsesInputItemKind::ToolSearchOutput => {
                 let call_id = read_v3_non_empty_str(item.get("call_id")).ok_or_else(|| {
                     "Responses tool_search_output is missing call_id before Chat canonicalization"
                         .to_string()
@@ -232,7 +305,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                     tool_result,
                 )?;
             }
-            "agent_message" => {
+            ResponsesInputItemKind::AgentMessage => {
                 // Chat has no native agent item. Keep its complete business
                 // association for Responses projection, alongside visible Chat
                 // content. Only this decoded native item creates the carrier.
@@ -243,10 +316,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                         parts
                             .iter()
                             .filter(|part| {
-                                !matches!(
-                                    part.get("type").and_then(Value::as_str),
-                                    Some("encrypted_content")
-                                )
+                                !is_opaque_part_type(part.get("type").and_then(Value::as_str))
                             })
                             .cloned()
                             .collect::<Vec<Value>>()
@@ -274,16 +344,16 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                 )?;
                 turn_assistant_tail_index = None;
             }
-            "compaction" => {
+            ResponsesInputItemKind::Compaction => {
                 // Client session-compaction marker. Its encrypted_content is Fernet
                 // ciphertext of prior context and must be discarded here, never
                 // encoded into provider messages: retaining it would pollute the
                 // conversation history rendered to the provider. Mirrors the
                 // encrypted-reasoning discard rule applied at response ingress.
             }
-            other => {
+            ResponsesInputItemKind::Unsupported => {
                 return Err(format!(
-                    "unsupported Responses input item type for OpenAI Chat provider encoding: {other}"
+                    "unsupported Responses input item type for OpenAI Chat provider encoding: {item_type}"
                 ));
             }
         }
@@ -1747,3 +1817,60 @@ mod responses_openai_codec_tests;
 
 #[cfg(test)]
 mod responses_openai_codec_extra_tests;
+
+#[cfg(test)]
+mod classification_tests {
+    use super::*;
+
+    #[test]
+    fn known_input_item_types_classify_to_their_kind() {
+        let cases = [
+            ("additional_tools", ResponsesInputItemKind::AdditionalTools),
+            ("message", ResponsesInputItemKind::Message),
+            ("output_text", ResponsesInputItemKind::OutputText),
+            ("reasoning", ResponsesInputItemKind::Reasoning),
+            ("function_call", ResponsesInputItemKind::AssistantToolCall),
+            ("tool_call", ResponsesInputItemKind::AssistantToolCall),
+            (
+                "custom_tool_call",
+                ResponsesInputItemKind::AssistantToolCall,
+            ),
+            ("function_call_output", ResponsesInputItemKind::ToolResult),
+            ("tool_call_output", ResponsesInputItemKind::ToolResult),
+            (
+                "custom_tool_call_output",
+                ResponsesInputItemKind::ToolResult,
+            ),
+            ("tool_result", ResponsesInputItemKind::ToolResult),
+            ("tool_message", ResponsesInputItemKind::ToolResult),
+            ("tool_search_call", ResponsesInputItemKind::ToolSearchCall),
+            (
+                "tool_search_output",
+                ResponsesInputItemKind::ToolSearchOutput,
+            ),
+            ("agent_message", ResponsesInputItemKind::AgentMessage),
+            ("compaction", ResponsesInputItemKind::Compaction),
+        ];
+        for (item_type, expected) in cases {
+            assert_eq!(
+                classify_responses_input_item_kind(item_type),
+                expected,
+                "item type {item_type}"
+            );
+        }
+        assert_eq!(
+            classify_responses_input_item_kind("unknown_item"),
+            ResponsesInputItemKind::Unsupported
+        );
+    }
+
+    #[test]
+    fn managed_declaration_and_opaque_part_sets_are_closed() {
+        for kind in ["namespace", "function", "custom"] {
+            assert!(in_managed_declaration_types(Some(kind)));
+        }
+        assert!(!in_managed_declaration_types(Some("web_search")));
+        assert!(is_opaque_part_type(Some("encrypted_content")));
+        assert!(!is_opaque_part_type(Some("text")));
+    }
+}

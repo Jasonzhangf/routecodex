@@ -888,7 +888,7 @@ export function buildChipNetlist(root, options = {}) {
     files,
   );
 
-  const minPureFiles = options.minPureFiles ?? 18;
+  const minPureFiles = options.minPureFiles ?? 30;
   const minReusedSteps = options.minReusedSteps ?? 4;
   const minL0Chips = options.minL0Chips ?? 4;
   const ratchetErrors = [];
@@ -944,7 +944,7 @@ export function buildChipNetlist(root, options = {}) {
 
 function parseCliArgs(argv) {
   let root = null;
-  let minPureFiles = 18;
+  let minPureFiles = 30;
   let minReusedSteps = 4;
   let minL0Chips = 4;
   for (let i = 0; i < argv.length; i += 1) {

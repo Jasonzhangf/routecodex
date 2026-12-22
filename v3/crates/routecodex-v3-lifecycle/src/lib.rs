@@ -28,6 +28,8 @@ use control_plane::*;
 mod exec_handoff_chip;
 mod exec_restart;
 use exec_restart::*;
+mod lifecycle_policy;
+use lifecycle_policy::*;
 mod foreground;
 use foreground::*;
 mod fs_locks;

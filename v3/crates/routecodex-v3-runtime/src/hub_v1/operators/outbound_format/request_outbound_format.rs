@@ -1,3 +1,4 @@
+use super::ResponsesTextFormatClass;
 use super::V3HubEntryProtocol;
 use serde_json::{json, Map, Value};
 
@@ -9,10 +10,7 @@ pub(crate) fn project_standard_request_transport_intent(
     target: super::V3HubProviderWireProtocol,
     intent: super::V3HubTransportIntent,
 ) {
-    if entry == V3HubEntryProtocol::Gemini
-        && target != super::V3HubProviderWireProtocol::Gemini
-        && intent == super::V3HubTransportIntent::Sse
-    {
+    if super::emit_standard_stream(entry, target, intent) {
         if let Some(row) = payload.as_object_mut() {
             row.insert("stream".into(), Value::Bool(true));
         }
@@ -178,14 +176,10 @@ fn normalize_responses_input_content_parts(payload: &mut Value) {
         return;
     };
     for item in items {
-        let is_non_assistant_message =
-            item.get("role")
-                .and_then(Value::as_str)
-                .is_some_and(|role| {
-                    role.eq_ignore_ascii_case("user")
-                        || role.eq_ignore_ascii_case("system")
-                        || role.eq_ignore_ascii_case("developer")
-                });
+        let is_non_assistant_message = item
+            .get("role")
+            .and_then(Value::as_str)
+            .is_some_and(|role| super::is_non_assistant_role(&role.to_ascii_lowercase()));
         if !is_non_assistant_message {
             continue;
         }
@@ -222,7 +216,7 @@ fn responses_input_accepts_system_instruction_prefix(payload: &Value) -> bool {
                     || item
                         .get("role")
                         .and_then(Value::as_str)
-                        .is_some_and(|role| matches!(role, "user" | "system" | "developer"))
+                        .is_some_and(|role| super::is_non_assistant_role(role))
             })
         })
 }
@@ -256,10 +250,10 @@ fn lift_responses_instructions_into_input(payload: &mut Value, instructions: Str
 
 fn responses_input_item_is_system_message(item: &Value) -> bool {
     item.get("type").and_then(Value::as_str) == Some("message")
-        && matches!(
-            item.get("role").and_then(Value::as_str),
-            Some("system" | "developer")
-        )
+        && item
+            .get("role")
+            .and_then(Value::as_str)
+            .is_some_and(|role| super::is_system_instruction_role(role))
 }
 
 fn responses_system_message_contains(item: &Value, needle: &str) -> bool {
@@ -380,13 +374,12 @@ type OutboundProjectionTransform =
 
 struct OutboundProtocolHandler {
     protocol: V3OutboundTargetProtocol,
-    name: &'static str,
     transform: OutboundProjectionTransform,
 }
 
 impl V3OutboundTargetProtocol {
     fn as_str(self) -> &'static str {
-        outbound_protocol_handler(self).name
+        super::outbound_target_name(self)
     }
 }
 
@@ -692,22 +685,18 @@ fn apply_gemini_projection(
 const OUTBOUND_PROTOCOL_HANDLERS: &[OutboundProtocolHandler] = &[
     OutboundProtocolHandler {
         protocol: V3OutboundTargetProtocol::OpenAiResponses,
-        name: "responses",
         transform: apply_openai_responses_projection,
     },
     OutboundProtocolHandler {
         protocol: V3OutboundTargetProtocol::OpenAiChat,
-        name: "openai_chat",
         transform: apply_openai_chat_projection,
     },
     OutboundProtocolHandler {
         protocol: V3OutboundTargetProtocol::Anthropic,
-        name: "anthropic",
         transform: apply_anthropic_projection,
     },
     OutboundProtocolHandler {
         protocol: V3OutboundTargetProtocol::Gemini,
-        name: "gemini",
         transform: apply_gemini_projection,
     },
 ];
@@ -842,8 +831,8 @@ fn project_responses_text_format_to_openai_chat_response_format(
         "MalformedOutboundField target_protocol=openai_chat path=$.request.text.format.type"
             .to_string()
     })?;
-    match format_type {
-        "text" => {
+    match super::classify_responses_text_format(format_type) {
+        ResponsesTextFormatClass::Text => {
             if let Some(existing) = row.get("response_format") {
                 let existing_type = existing
                     .as_object()
@@ -859,7 +848,7 @@ fn project_responses_text_format_to_openai_chat_response_format(
             record_unmapped_responses_text_format_keys(format, &["type"], drops);
             Ok(())
         }
-        "json_object" => {
+        ResponsesTextFormatClass::JsonObject => {
             record_unmapped_responses_text_format_keys(format, &["type"], drops);
             insert_unless_matching(
                 row,
@@ -868,7 +857,7 @@ fn project_responses_text_format_to_openai_chat_response_format(
                 "openai_chat",
             )
         }
-        "json_schema" => {
+        ResponsesTextFormatClass::JsonSchema => {
             record_unmapped_responses_text_format_keys(
                 format,
                 &["type", "name", "description", "schema", "strict"],
@@ -921,7 +910,7 @@ fn project_responses_text_format_to_openai_chat_response_format(
                 "openai_chat",
             )
         }
-        _ => Err(format!(
+        ResponsesTextFormatClass::Unsupported => Err(format!(
             "MalformedOutboundField target_protocol=openai_chat path=$.request.text.format.type unsupported={format_type}"
         )),
     }
@@ -1068,6 +1057,7 @@ fn project_openai_responses_reasoning_extensions_to_reasoning(
         return Ok(());
     };
     let mut fields = Vec::new();
+    // @table:decisions object=ResponsesReasoningField module=outbound-format
     const REASONING_FIELDS: &[(&str, &str, &[&str])] = &[
         ("reasoning_effort", "effort", &[]),
         (
@@ -1391,20 +1381,21 @@ fn normalize_openai_chat_messages_payload(
     };
     if let Some(instructions) = instructions {
         let already_visible = messages.iter().any(|message| {
-            matches!(
-                message.get("role").and_then(Value::as_str),
-                Some("system" | "developer")
-            ) && message
-                .get("content")
+            message
+                .get("role")
                 .and_then(Value::as_str)
-                .is_some_and(|content| content.contains(&instructions))
+                .is_some_and(|role| super::is_system_instruction_role(role))
+                && message
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|content| content.contains(&instructions))
         });
         if !already_visible {
             if let Some(system_message) = messages.iter_mut().find(|message| {
-                matches!(
-                    message.get("role").and_then(Value::as_str),
-                    Some("system" | "developer")
-                )
+                message
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .is_some_and(|role| super::is_system_instruction_role(role))
             }) {
                 if let Some(system_row) = system_message.as_object_mut() {
                     match system_row.get_mut("content") {
@@ -1460,12 +1451,13 @@ fn normalize_openai_chat_messages_payload(
         // xmcc2) reject `developer` role with HTTP 400, accepting only
         // `system`. The `developer` role is an OpenAI extension; standard
         // Chat Completions providers expect `system` for instruction messages.
-        if message_row
+        let role_alias = message_row
             .get("role")
             .and_then(Value::as_str)
-            .is_some_and(|role| role.eq_ignore_ascii_case("developer"))
-        {
-            message_row.insert("role".to_string(), Value::String("system".to_string()));
+            .map(str::to_ascii_lowercase)
+            .and_then(|role| super::role_wire_alias(&role));
+        if let Some(alias) = role_alias {
+            message_row.insert("role".to_string(), Value::String(alias.to_string()));
         }
         let Some(content) = message_row.get_mut("content") else {
             continue;
@@ -1486,14 +1478,21 @@ fn normalize_openai_chat_messages_payload(
         .into_iter()
         .zip(synthesized_tool_text)
     {
-        if message.get("role").and_then(Value::as_str) == Some("tool") {
+        if message
+            .get("role")
+            .and_then(Value::as_str)
+            .is_some_and(|role| super::is_tool_result_role(role))
+        {
             if let Some(content) = message.get_mut("content") {
                 if let Some(parts) = content.as_array_mut() {
                     parts.retain(|part| {
-                        if matches!(
-                            part.get("type").and_then(Value::as_str),
-                            Some("image_url" | "file")
-                        ) {
+                        let retained =
+                            part.get("type")
+                                .and_then(Value::as_str)
+                                .is_some_and(|part_type| {
+                                    super::is_retained_tool_result_part_type(part_type)
+                                });
+                        if retained {
                             images.push(part.clone());
                             false
                         } else {

@@ -383,11 +383,8 @@ fn chip_project_request_execution_plan(
 }
 
 #[compile_chips(typed)]
-fn request_execution_policy_circuit() -> impl CompositeChip<
-    RequestExecutionPolicyColdTable,
-    RequestExecutionPolicyHotInput,
-    RequestExecutionPolicyOutcome,
-> {
+#[rustfmt::skip]
+fn request_execution_policy_circuit() -> impl CompositeChip<RequestExecutionPolicyColdTable, RequestExecutionPolicyHotInput, RequestExecutionPolicyOutcome> {
     StaticChain::bind_chips(
         "v3.operation_runner.policy.request_execution",
         "request-execution-context",

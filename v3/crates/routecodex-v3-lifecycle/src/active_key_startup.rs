@@ -346,17 +346,21 @@ pub(crate) fn exited_restart_handoff_requires_reconciliation(
     dir: &Path,
     target: &V3ManagedInstanceDeclaration,
 ) -> Result<bool, V3LifecycleError> {
-    let path = dir.join(FRONT_HANDOFF_FILE);
-    if !listener_set_is_available(&target.listeners) {
+    let listeners_available = listener_set_is_available(&target.listeners);
+    if !listeners_available {
         return Ok(false);
     }
-    if exec_restart::interrupted_legacy_transfer(dir, target)?.is_some() {
-        return Ok(true);
-    }
-    Ok(
-        matches!(read_front_handoff(&path)?, Some(FrontHandoff::Exact(handoff))
-        if handoff.declaration == *target && !pid_is_alive(handoff.origin.pid)),
-    )
+    let interrupted_legacy = exec_restart::interrupted_legacy_transfer(dir, target)?.is_some();
+    let exact_exited = matches!(
+        read_front_handoff(&dir.join(FRONT_HANDOFF_FILE))?,
+        Some(FrontHandoff::Exact(handoff))
+            if handoff.declaration == *target && !pid_is_alive(handoff.origin.pid)
+    );
+    Ok(exited_handoff_requires_reconciliation(
+        listeners_available,
+        interrupted_legacy,
+        exact_exited,
+    ))
 }
 
 pub(crate) enum ExitedHandoffRecovery {

@@ -24,6 +24,47 @@ const ALNUM_LOWER_TABLE: [u8; 256] = {
     table
 };
 
+// @table:decisions object=CredentialFieldClassification module=debug
+const CREDENTIAL_FIELD_EXACT: &[(&str, &str)] = &[
+    ("authorization", "authorization"),
+    ("proxyauthorization", "proxyauthorization"),
+    ("cookie", "cookie"),
+    ("setcookie", "setcookie"),
+    ("apikey", "apikey"),
+    ("xapikey", "xapikey"),
+    ("accesstoken", "accesstoken"),
+    ("refreshtoken", "refreshtoken"),
+    ("idtoken", "idtoken"),
+    ("token", "token"),
+    ("clientsecret", "clientsecret"),
+    ("password", "password"),
+    ("credential", "credential"),
+    ("credentials", "credentials"),
+    ("authentication", "authentication"),
+    ("authenticationdiagnostics", "authenticationdiagnostics"),
+];
+
+// @table:decisions object=CredentialFieldClassification module=debug
+const CREDENTIAL_FIELD_EXCLUDED: &[(&str, &str)] = &[("keyalias", "keyalias")];
+
+// @table:decisions object=CredentialFieldClassification module=debug
+const CREDENTIAL_FIELD_SUFFIXES: &[(&str, &str)] =
+    &[("token", "token"), ("secret", "secret"), ("key", "key")];
+
+// @table:decisions object=GenericQuerySecret module=debug
+const GENERIC_QUERY_SECRETS: &[(&str, &str)] = &[
+    ("key", "key"),
+    ("secret", "secret"),
+    ("signature", "signature"),
+    ("sig", "sig"),
+    ("x-amz-credential", "x-amz-credential"),
+    ("x-amz-signature", "x-amz-signature"),
+];
+
+fn table_contains(table: &[(&str, &str)], candidate: &str) -> bool {
+    routecodex_v3_fsm::select(table, |entry| entry.0 == candidate).is_some()
+}
+
 pub fn is_credential_field(name: &str) -> bool {
     if name.len() < 3 {
         return false;
@@ -55,43 +96,25 @@ pub fn is_credential_field(name: &str) -> bool {
         return false;
     }
     if len <= 25 {
-        let compact = &buf[..len];
-        if matches!(
-            compact,
-            b"authorization"
-                | b"proxyauthorization"
-                | b"cookie"
-                | b"setcookie"
-                | b"apikey"
-                | b"xapikey"
-                | b"accesstoken"
-                | b"refreshtoken"
-                | b"idtoken"
-                | b"token"
-                | b"clientsecret"
-                | b"password"
-                | b"credential"
-                | b"credentials"
-                | b"authentication"
-                | b"authenticationdiagnostics"
-        ) {
+        let compact = std::str::from_utf8(&buf[..len]).unwrap_or_default();
+        if table_contains(CREDENTIAL_FIELD_EXACT, compact) {
             return true;
         }
-        if compact == b"keyalias" {
+        if table_contains(CREDENTIAL_FIELD_EXCLUDED, compact) {
             return false;
         }
     }
     let suffix = &tail[..tail_len];
-    suffix.ends_with(b"token") || suffix.ends_with(b"secret") || suffix.ends_with(b"key")
+    CREDENTIAL_FIELD_SUFFIXES
+        .iter()
+        .any(|candidate| suffix.ends_with(candidate.0.as_bytes()))
 }
 
 fn is_generic_query_secret(key: &str) -> bool {
-    key.eq_ignore_ascii_case("key")
-        || key.eq_ignore_ascii_case("secret")
-        || key.eq_ignore_ascii_case("signature")
-        || key.eq_ignore_ascii_case("sig")
-        || key.eq_ignore_ascii_case("x-amz-credential")
-        || key.eq_ignore_ascii_case("x-amz-signature")
+    routecodex_v3_fsm::select(GENERIC_QUERY_SECRETS, |entry| {
+        key.eq_ignore_ascii_case(entry.0)
+    })
+    .is_some()
 }
 
 const DFA_NODE_LIMIT: usize = 2048;
@@ -898,6 +921,41 @@ mod tests {
             "key_alias",
         ] {
             assert!(!is_credential_field(field), "{field}");
+        }
+    }
+
+    #[test]
+    fn credential_table_entries_match_legacy_classification() {
+        for field in CREDENTIAL_FIELD_EXACT {
+            assert!(
+                is_credential_field(field.0),
+                "exact table entry {}",
+                field.0
+            );
+            assert!(
+                legacy_is_credential_field(field.0),
+                "exact table entry {} legacy",
+                field.0
+            );
+        }
+        for field in CREDENTIAL_FIELD_EXCLUDED {
+            assert!(
+                !is_credential_field(field.0),
+                "excluded table entry {}",
+                field.0
+            );
+            assert!(
+                !legacy_is_credential_field(field.0),
+                "excluded table entry {} legacy",
+                field.0
+            );
+        }
+        for secret in GENERIC_QUERY_SECRETS {
+            assert!(
+                is_generic_query_secret(secret.0),
+                "generic query secret {}",
+                secret.0
+            );
         }
     }
 
