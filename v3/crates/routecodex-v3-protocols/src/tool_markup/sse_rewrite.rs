@@ -180,6 +180,17 @@ const RESPONSES_EVENT_RULES: &[ResponsesEventRule] = &[
     },
 ];
 
+// @table:decisions object=ResponsesMessageItemType module=tool-markup
+const RESPONSES_MESSAGE_ITEM_TYPES: &[(&str, &str)] = &[("message", "message")];
+// @table:decisions object=ResponsesFunctionCallItemType module=tool-markup
+const RESPONSES_FUNCTION_CALL_ITEM_TYPES: &[(&str, &str)] = &[("function_call", "function_call")];
+// @table:decisions object=ResponsesTextPartType module=tool-markup
+const RESPONSES_TEXT_PART_TYPES: &[(&str, &str)] = &[("output_text", "output_text")];
+
+fn known_wire_type(value: Option<&str>, table: &[(&str, &str)]) -> bool {
+    table_fsm::select(table, |entry| Some(entry.0) == value).is_some()
+}
+
 fn responses_event_rule(event_type: Option<&str>) -> Option<&'static ResponsesEventRule> {
     table_fsm::select(RESPONSES_EVENT_RULES, |rule| {
         Some(rule.event_type) == event_type
@@ -335,15 +346,20 @@ impl TerminalAssociation {
 }
 
 fn event_requires_message_association(event: &Value) -> bool {
-    if let Some(item) = event.get("item") {
-        return item["type"] == "message";
-    }
-    if event.get("part").is_some() {
-        return event
-            .get("part")
-            .is_some_and(|part| part["type"] == "output_text");
-    }
-    responses_event_rule(event["type"].as_str()).is_some_and(|rule| rule.message_association)
+    let item = event.get("item");
+    let part = event.get("part");
+    let facts = super::message_association_chip::MessageAssociationFacts {
+        has_item: item.is_some(),
+        item_is_message: item.is_some_and(|item| {
+            known_wire_type(item["type"].as_str(), RESPONSES_MESSAGE_ITEM_TYPES)
+        }),
+        has_part: part.is_some(),
+        part_is_output_text: part
+            .is_some_and(|part| known_wire_type(part["type"].as_str(), RESPONSES_TEXT_PART_TYPES)),
+        rule_association: responses_event_rule(event["type"].as_str())
+            .is_some_and(|rule| rule.message_association),
+    };
+    super::message_association_chip::requires_message_association(facts)
 }
 
 fn projected_terminal_index(index: usize, plans: &[Replacement]) -> usize {
@@ -371,7 +387,7 @@ fn rewrite_snapshot(
     for item in original {
         if let Some(index) = association.item_index(&item) {
             associated.push((index, item));
-        } else if item["type"] == "message" {
+        } else if known_wire_type(item["type"].as_str(), RESPONSES_MESSAGE_ITEM_TYPES) {
             return false;
         } else {
             if !associated.is_empty() {
@@ -1084,7 +1100,7 @@ fn push_event(output: &mut Vec<Vec<u8>>, sequence: &mut u64, mut event: Value) -
 fn emit_item(output: &mut Vec<Vec<u8>>, sequence: &mut u64, index: usize, item: &Value) -> bool {
     let mut added = item.clone();
     added["status"] = "in_progress".into();
-    if item["type"] == "function_call" {
+    if known_wire_type(item["type"].as_str(), RESPONSES_FUNCTION_CALL_ITEM_TYPES) {
         added["arguments"] = "".into();
     } else {
         added["content"] = json!([]);
@@ -1096,7 +1112,7 @@ fn emit_item(output: &mut Vec<Vec<u8>>, sequence: &mut u64, index: usize, item: 
     ) {
         return false;
     }
-    if item["type"] == "function_call" {
+    if known_wire_type(item["type"].as_str(), RESPONSES_FUNCTION_CALL_ITEM_TYPES) {
         for kind in [
             "response.function_call_arguments.delta",
             "response.function_call_arguments.done",
@@ -1114,7 +1130,7 @@ fn emit_item(output: &mut Vec<Vec<u8>>, sequence: &mut u64, index: usize, item: 
     } else if let Some(parts) = item["content"].as_array() {
         for (ci, part) in parts.iter().enumerate() {
             let mut added_part = part.clone();
-            if part["type"] == "output_text" {
+            if known_wire_type(part["type"].as_str(), RESPONSES_TEXT_PART_TYPES) {
                 added_part["text"] = "".into();
             }
             if !push_event(
@@ -1124,7 +1140,7 @@ fn emit_item(output: &mut Vec<Vec<u8>>, sequence: &mut u64, index: usize, item: 
             ) {
                 return false;
             }
-            if part["type"] == "output_text" {
+            if known_wire_type(part["type"].as_str(), RESPONSES_TEXT_PART_TYPES) {
                 if !push_event(
                     output,
                     sequence,
@@ -1310,7 +1326,7 @@ fn resume_emitted_items(
         let part_state = delivered.parts.get(&content_index);
         if kinds.part_added && !part_state.is_some_and(|part_state| part_state.added) {
             let mut added_part = part.clone();
-            if part["type"] == "output_text" {
+            if known_wire_type(part["type"].as_str(), RESPONSES_TEXT_PART_TYPES) {
                 added_part["text"] = "".into();
             }
             if !push_event(
@@ -1321,7 +1337,7 @@ fn resume_emitted_items(
                 return false;
             }
         }
-        if part["type"] == "output_text" {
+        if known_wire_type(part["type"].as_str(), RESPONSES_TEXT_PART_TYPES) {
             let text = part["text"].as_str().unwrap_or_default();
             let Some(remaining) =
                 text.strip_prefix(part_state.map_or("", |part_state| part_state.text.as_str()))

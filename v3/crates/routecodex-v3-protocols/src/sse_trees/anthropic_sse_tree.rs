@@ -7,6 +7,7 @@ use crate::sse_trees::sse_terminal_fsm::{
     V3UpstreamSseProtocol, V3UpstreamSseStreamOp, V3UpstreamSseStreamPhase,
     V3UpstreamSseTerminalKind,
 };
+use routecodex_v3_config::table_fsm;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use thiserror::Error;
@@ -25,6 +26,7 @@ enum AnthropicSseEventAction {
     Error,
 }
 
+// @table:decisions object=AnthropicSseEvent module=anthropic-sse
 const ANTHROPIC_SSE_EVENT_TABLE: &[SseEventTableRow<AnthropicSseEventAction>] = &[
     SseEventTableRow {
         event_type: "ping",
@@ -166,39 +168,18 @@ pub struct V3AnthropicSseReducerState {
     pub extensions: Vec<V3AnthropicSseExtension>,
 }
 
-enum StoppedBlockDeltaAction {
-    ApplyInPlace,
-    Ignore,
-    AppendSyntheticStoppedBlock(V3AnthropicSseBlockKind),
-    Reject,
-}
+use super::anthropic_stopped_delta_policy::StoppedBlockDeltaAction;
 
 fn classify_stopped_block_delta(
     block_kind: &V3AnthropicSseBlockKind,
     delta_type: &str,
     is_empty_payload: bool,
 ) -> StoppedBlockDeltaAction {
-    match (delta_type, block_kind) {
-        ("signature_delta", V3AnthropicSseBlockKind::Thinking) => {
-            StoppedBlockDeltaAction::ApplyInPlace
-        }
-        ("signature_delta", _) => StoppedBlockDeltaAction::Ignore,
-        ("text_delta" | "thinking_delta" | "input_json_delta", _) if is_empty_payload => {
-            StoppedBlockDeltaAction::Ignore
-        }
-        ("text_delta", V3AnthropicSseBlockKind::Text)
-        | ("thinking_delta", V3AnthropicSseBlockKind::Thinking) => {
-            StoppedBlockDeltaAction::ApplyInPlace
-        }
-        ("text_delta", _) => {
-            StoppedBlockDeltaAction::AppendSyntheticStoppedBlock(V3AnthropicSseBlockKind::Text)
-        }
-        ("thinking_delta", _) => {
-            StoppedBlockDeltaAction::AppendSyntheticStoppedBlock(V3AnthropicSseBlockKind::Thinking)
-        }
-        ("input_json_delta", _) => StoppedBlockDeltaAction::Reject,
-        (_, _) => StoppedBlockDeltaAction::ApplyInPlace,
-    }
+    super::anthropic_stopped_delta_policy::classify_stopped_block_delta(
+        block_kind,
+        delta_type,
+        is_empty_payload,
+    )
 }
 
 impl V3AnthropicSseReducerState {
@@ -576,16 +557,14 @@ impl V3AnthropicSseReducerState {
 }
 
 fn block_kind_name(kind: &V3AnthropicSseBlockKind) -> String {
-    match kind {
-        V3AnthropicSseBlockKind::Text => "text",
-        V3AnthropicSseBlockKind::ToolUse => "tool_use",
-        V3AnthropicSseBlockKind::Thinking => "thinking",
-        V3AnthropicSseBlockKind::RedactedThinking => "redacted_thinking",
-        V3AnthropicSseBlockKind::ServerToolUse => "server_tool_use",
-        V3AnthropicSseBlockKind::WebSearchToolResult => "web_search_tool_result",
-        V3AnthropicSseBlockKind::Extension(value) => value,
-    }
-    .to_owned()
+    table_fsm::select(ANTHROPIC_BLOCK_KINDS, |row| {
+        std::mem::discriminant(&row.1) == std::mem::discriminant(kind)
+    })
+    .map(|row| row.0.to_owned())
+    .unwrap_or_else(|| match kind {
+        V3AnthropicSseBlockKind::Extension(value) => value.to_owned(),
+        _ => String::new(),
+    })
 }
 
 impl V3AnthropicSseUsage {
@@ -708,6 +687,25 @@ const ANTHROPIC_DELTA_EMPTY_PAYLOAD_FIELDS: &[(&str, &str)] = &[
     ("input_json_delta", "partial_json"),
 ];
 
+// @table:decisions object=AnthropicBlockNativeField module=anthropic-sse
+const ANTHROPIC_BLOCK_NATIVE_FIELDS: &[(V3AnthropicSseBlockKind, &[&str])] = &[
+    (V3AnthropicSseBlockKind::Text, &["type", "text"]),
+    (
+        V3AnthropicSseBlockKind::ToolUse,
+        &["type", "id", "name", "input"],
+    ),
+    (
+        V3AnthropicSseBlockKind::ServerToolUse,
+        &["type", "id", "name", "input"],
+    ),
+    (
+        V3AnthropicSseBlockKind::Thinking,
+        &["type", "thinking", "signature"],
+    ),
+    (V3AnthropicSseBlockKind::RedactedThinking, &["type", "data"]),
+    (V3AnthropicSseBlockKind::WebSearchToolResult, &["type"]),
+];
+
 fn parse_block(
     index: usize,
     value: &Value,
@@ -730,17 +728,11 @@ fn parse_block(
     // so fields outside the block's native shape are preserved as opaque
     // extensions instead of rejecting the whole stream. Required reasoning
     // content stays a typed error in the canonical projection.
-    let native_fields: &[&str] = match kind {
-        V3AnthropicSseBlockKind::Text => &["type", "text"],
-        V3AnthropicSseBlockKind::ToolUse | V3AnthropicSseBlockKind::ServerToolUse => {
-            &["type", "id", "name", "input"]
-        }
-        V3AnthropicSseBlockKind::Thinking => &["type", "thinking", "signature"],
-        V3AnthropicSseBlockKind::RedactedThinking => &["type", "data"],
-        V3AnthropicSseBlockKind::WebSearchToolResult | V3AnthropicSseBlockKind::Extension(_) => {
-            &["type"]
-        }
-    };
+    let native_fields: &[&str] = table_fsm::select(ANTHROPIC_BLOCK_NATIVE_FIELDS, |row| {
+        std::mem::discriminant(&row.0) == std::mem::discriminant(&kind)
+    })
+    .map(|row| row.1)
+    .unwrap_or(&["type"]);
     Ok(V3AnthropicSseBlock {
         index,
         kind,
@@ -757,6 +749,72 @@ fn parse_block(
     })
 }
 
+type AnthropicDeltaProjector = fn(
+    &mut V3AnthropicSseBlock,
+    &Value,
+    &Map<String, Value>,
+) -> Result<(), V3AnthropicSseTreeError>;
+
+fn project_text_delta(
+    block: &mut V3AnthropicSseBlock,
+    _delta: &Value,
+    object: &Map<String, Value>,
+) -> Result<(), V3AnthropicSseTreeError> {
+    let text = object
+        .get("text")
+        .and_then(Value::as_str)
+        .ok_or(V3AnthropicSseTreeError::TextDeltaRequired)?;
+    block.text.push_str(text);
+    Ok(())
+}
+
+fn project_input_json_delta(
+    block: &mut V3AnthropicSseBlock,
+    _delta: &Value,
+    object: &Map<String, Value>,
+) -> Result<(), V3AnthropicSseTreeError> {
+    let partial_json = object
+        .get("partial_json")
+        .and_then(Value::as_str)
+        .ok_or(V3AnthropicSseTreeError::InputJsonFragmentRequired)?;
+    block.input_json.push_str(partial_json);
+    Ok(())
+}
+
+fn project_thinking_delta(
+    block: &mut V3AnthropicSseBlock,
+    _delta: &Value,
+    object: &Map<String, Value>,
+) -> Result<(), V3AnthropicSseTreeError> {
+    let thinking = object
+        .get("thinking")
+        .and_then(Value::as_str)
+        .ok_or(V3AnthropicSseTreeError::ThinkingDeltaRequired)?;
+    block.thinking.push_str(thinking);
+    Ok(())
+}
+
+fn project_signature_delta(
+    block: &mut V3AnthropicSseBlock,
+    _delta: &Value,
+    object: &Map<String, Value>,
+) -> Result<(), V3AnthropicSseTreeError> {
+    let signature = object
+        .get("signature")
+        .and_then(Value::as_str)
+        .ok_or(V3AnthropicSseTreeError::SignatureDeltaRequired)?;
+    block.signature = Some(signature.to_owned());
+    Ok(())
+}
+
+// @table:decisions object=AnthropicDeltaProjector module=anthropic-sse
+const ANTHROPIC_DELTA_PROJECTORS: &[(&str, AnthropicDeltaProjector)] = &[
+    ("text_delta", project_text_delta),
+    ("input_json_delta", project_input_json_delta),
+    ("thinking_delta", project_thinking_delta),
+    ("signature_delta", project_signature_delta),
+];
+
 fn apply_delta(
     block: &mut V3AnthropicSseBlock,
     delta: &Value,
@@ -764,41 +822,22 @@ fn apply_delta(
     let object = delta
         .as_object()
         .ok_or(V3AnthropicSseTreeError::DeltaNotObject)?;
-    match object
+    let delta_type = object
         .get("type")
         .and_then(Value::as_str)
-        .unwrap_or_default()
-    {
-        "text_delta" => block.text.push_str(
-            object
-                .get("text")
-                .and_then(Value::as_str)
-                .ok_or(V3AnthropicSseTreeError::TextDeltaRequired)?,
-        ),
-        "input_json_delta" => block.input_json.push_str(
-            object
-                .get("partial_json")
-                .and_then(Value::as_str)
-                .ok_or(V3AnthropicSseTreeError::InputJsonFragmentRequired)?,
-        ),
-        "thinking_delta" => block.thinking.push_str(
-            object
-                .get("thinking")
-                .and_then(Value::as_str)
-                .ok_or(V3AnthropicSseTreeError::ThinkingDeltaRequired)?,
-        ),
-        "signature_delta" => {
-            let signature = object
-                .get("signature")
-                .and_then(Value::as_str)
-                .ok_or(V3AnthropicSseTreeError::SignatureDeltaRequired)?;
-            block.signature = Some(signature.to_owned());
+        .unwrap_or_default();
+    let projector = table_fsm::select(ANTHROPIC_DELTA_PROJECTORS, |(row_type, _)| {
+        *row_type == delta_type
+    });
+    match projector {
+        Some(projector) => (projector.1)(block, delta, object),
+        None => {
+            block
+                .extensions
+                .extend(collect_extensions_from_value(delta, &["type"]));
+            Ok(())
         }
-        _delta_type => block
-            .extensions
-            .extend(collect_extensions_from_value(delta, &["type"])),
     }
-    Ok(())
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]

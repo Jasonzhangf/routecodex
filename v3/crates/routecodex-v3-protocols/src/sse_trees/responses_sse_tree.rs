@@ -14,6 +14,7 @@ use thiserror::Error;
 pub type V3ResponsesSseTransportObject = V3SseTransportObject;
 pub type V3ResponsesSseExtension = V3SseExtension;
 
+// @table:decisions object=ResponsesOutputItemKind module=responses-sse
 const RESPONSES_OUTPUT_ITEM_KIND_TABLE: &[(&str, V3ResponsesSseOutputItemKind)] = &[
     ("output_text", V3ResponsesSseOutputItemKind::OutputText),
     ("refusal", V3ResponsesSseOutputItemKind::Refusal),
@@ -57,6 +58,7 @@ const RESPONSES_OUTPUT_ITEM_KIND_TABLE: &[(&str, V3ResponsesSseOutputItemKind)] 
     ),
 ];
 
+// @table:decisions object=ResponsesContentKind module=responses-sse
 const RESPONSES_CONTENT_KIND_TABLE: &[(&str, V3ResponsesSseContentKind)] = &[
     (
         "response.output_text.delta",
@@ -118,6 +120,7 @@ enum ResponsesReducerAction {
     ReasoningSummaryTextDone,
 }
 
+// @table:decisions object=ResponsesReducerEvent module=responses-sse
 const RESPONSES_REDUCER_EVENT_TABLE: &[SseEventTableRow<ResponsesReducerAction>] = &[
     SseEventTableRow {
         event_type: "response.created",

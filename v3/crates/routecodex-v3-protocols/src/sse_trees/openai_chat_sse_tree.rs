@@ -1,3 +1,4 @@
+use super::openai_chat_delta_policy as openai_delta_policy;
 use crate::sse_trees::sse_table_engine::{
     collect_extensions_from_map, insert_extensions, insert_opt_str, insert_opt_u64, json_str,
     json_u64, step_upstream_sse_phase, V3SseExtension, V3SseTransportObject,
@@ -757,56 +758,81 @@ fn classify_choice(choice: &Value) -> Result<V3OpenAiChatSseChoice, V3OpenAiChat
         .get("tool_calls")
         .and_then(Value::as_array)
         .is_some_and(|calls| !calls.is_empty());
-    let semantic_delta = if has_tool_calls {
-        let tool_calls = delta_object
-            .get("tool_calls")
-            .and_then(Value::as_array)
-            .ok_or(V3OpenAiChatSseTreeError::ToolCallNotObject)?;
-        let calls = tool_calls
-            .iter()
-            .map(|call| {
-                let call_object = call
-                    .as_object()
-                    .ok_or(V3OpenAiChatSseTreeError::ToolCallNotObject)?;
-                let function = call_object.get("function").and_then(Value::as_object);
-                Ok(V3OpenAiChatSseToolCall {
-                    position: call_object
-                        .get("index")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0) as usize,
-                    call_id: json_str(call_object, "id"),
-                    name: function.and_then(|value| json_str(value, "name")),
-                    arguments: function.and_then(|value| argument_text_field(value, "arguments")),
-                    extensions: tool_call_extensions(call_object, &["index", "id", "function"]),
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        V3OpenAiChatSseDelta::ToolCalls(calls)
-    } else if let Some(value) = delta_object.get("content").and_then(Value::as_str) {
-        V3OpenAiChatSseDelta::Text(value.to_owned())
-    } else if let Some(value) = delta_object
+    let has_content = delta_object
+        .get("content")
+        .and_then(Value::as_str)
+        .is_some();
+    let has_reasoning = delta_object
         .get("reasoning_content")
         .or_else(|| delta_object.get("reasoning"))
         .and_then(Value::as_str)
-    {
-        V3OpenAiChatSseDelta::Reasoning(value.to_owned())
-    } else if let Some(value) = delta_object.get("refusal").and_then(Value::as_str) {
-        V3OpenAiChatSseDelta::Refusal(value.to_owned())
-    } else if let Some(value) = delta_object.get("role").and_then(Value::as_str) {
-        V3OpenAiChatSseDelta::Role(value.to_owned())
-    } else {
-        V3OpenAiChatSseDelta::Empty
+        .is_some();
+    let has_refusal = delta_object
+        .get("refusal")
+        .and_then(Value::as_str)
+        .is_some();
+    let has_role = delta_object.get("role").and_then(Value::as_str).is_some();
+    let decision = openai_delta_policy::classify_openai_chat_delta(
+        openai_delta_policy::OpenAiChatDeltaFacts {
+            has_tool_calls,
+            has_content,
+            has_reasoning,
+            has_refusal,
+            has_role,
+        },
+    );
+    let semantic_delta = match decision.kind {
+        openai_delta_policy::OpenAiChatDeltaKind::ToolCalls => {
+            let tool_calls = delta_object
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .ok_or(V3OpenAiChatSseTreeError::ToolCallNotObject)?;
+            let calls = tool_calls
+                .iter()
+                .map(|call| {
+                    let call_object = call
+                        .as_object()
+                        .ok_or(V3OpenAiChatSseTreeError::ToolCallNotObject)?;
+                    let function = call_object.get("function").and_then(Value::as_object);
+                    Ok(V3OpenAiChatSseToolCall {
+                        position: call_object
+                            .get("index")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as usize,
+                        call_id: json_str(call_object, "id"),
+                        name: function.and_then(|value| json_str(value, "name")),
+                        arguments: function
+                            .and_then(|value| argument_text_field(value, "arguments")),
+                        extensions: tool_call_extensions(call_object, &["index", "id", "function"]),
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            V3OpenAiChatSseDelta::ToolCalls(calls)
+        }
+        openai_delta_policy::OpenAiChatDeltaKind::Text => {
+            let value = delta_object.get("content").and_then(Value::as_str);
+            V3OpenAiChatSseDelta::Text(value.unwrap_or_default().to_owned())
+        }
+        openai_delta_policy::OpenAiChatDeltaKind::Reasoning => {
+            let value = delta_object
+                .get("reasoning_content")
+                .or_else(|| delta_object.get("reasoning"))
+                .and_then(Value::as_str);
+            V3OpenAiChatSseDelta::Reasoning(value.unwrap_or_default().to_owned())
+        }
+        openai_delta_policy::OpenAiChatDeltaKind::Refusal => {
+            let value = delta_object.get("refusal").and_then(Value::as_str);
+            V3OpenAiChatSseDelta::Refusal(value.unwrap_or_default().to_owned())
+        }
+        openai_delta_policy::OpenAiChatDeltaKind::Role => {
+            let value = delta_object.get("role").and_then(Value::as_str);
+            V3OpenAiChatSseDelta::Role(value.unwrap_or_default().to_owned())
+        }
+        openai_delta_policy::OpenAiChatDeltaKind::Empty => V3OpenAiChatSseDelta::Empty,
     };
     // Only the primary semantic field is consumed. Co-located fields remain
     // available to both wire projection and complete-response materialization.
-    let consumed: &[&str] = match &semantic_delta {
-        V3OpenAiChatSseDelta::Text(_) => &["content"],
-        V3OpenAiChatSseDelta::Reasoning(_) => &["reasoning_content", "reasoning"],
-        V3OpenAiChatSseDelta::Refusal(_) => &["refusal"],
-        V3OpenAiChatSseDelta::Role(_) => &["role"],
-        V3OpenAiChatSseDelta::ToolCall(_) | V3OpenAiChatSseDelta::ToolCalls(_) => &["tool_calls"],
-        V3OpenAiChatSseDelta::Empty => &[],
-    };
+    let consumed: &[&str] = decision.consumed;
     let delta_extensions = collect_extensions_from_map(delta_object, consumed);
     let extensions = collect_extensions_from_map(object, &["index", "delta", "finish_reason"]);
     let finish_reason = match object.get("finish_reason") {
