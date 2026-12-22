@@ -260,36 +260,66 @@ pub(crate) fn classify_v3_provider_sse_json_data(
     {
         return Ok(None);
     }
-    let outcome = (provider_sse_json_classifier(provider_protocol))(&event)?;
+    let outcome =
+        classify_provider_sse_json_event(provider_sse_json_classifier(provider_protocol), &event)?;
     Ok(Some(outcome))
 }
 
-type ProviderSseJsonClassifier = fn(&Value) -> Result<V3ProviderResponsesJsonFrameOutcome, String>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderSseJsonClassifierKind {
+    Responses,
+    Anthropic,
+    OpenAiChat,
+    Gemini,
+}
 
 // @table:decisions object=ProviderSseJsonClassifier module=provider-sse
-const PROVIDER_SSE_JSON_CLASSIFIERS: &[(V3HubProviderWireProtocol, ProviderSseJsonClassifier)] = &[
+const PROVIDER_SSE_JSON_CLASSIFIERS: &[(
+    V3HubProviderWireProtocol,
+    ProviderSseJsonClassifierKind,
+)] = &[
     (
         V3HubProviderWireProtocol::Responses,
-        classify_v3_provider_responses_json_event,
+        ProviderSseJsonClassifierKind::Responses,
     ),
     (
         V3HubProviderWireProtocol::Anthropic,
-        classify_v3_provider_anthropic_json_event,
+        ProviderSseJsonClassifierKind::Anthropic,
     ),
     (
         V3HubProviderWireProtocol::OpenAiChat,
-        classify_v3_provider_openai_chat_json_event,
+        ProviderSseJsonClassifierKind::OpenAiChat,
     ),
     (
         V3HubProviderWireProtocol::Gemini,
-        classify_v3_provider_gemini_json_event,
+        ProviderSseJsonClassifierKind::Gemini,
     ),
 ];
 
-fn provider_sse_json_classifier(protocol: V3HubProviderWireProtocol) -> ProviderSseJsonClassifier {
+fn provider_sse_json_classifier(
+    protocol: V3HubProviderWireProtocol,
+) -> ProviderSseJsonClassifierKind {
     routecodex_v3_config::table_fsm::select(PROVIDER_SSE_JSON_CLASSIFIERS, |row| row.0 == protocol)
         .map(|row| row.1)
         .expect("provider SSE JSON classifier table must cover every provider wire protocol")
+}
+
+fn classify_provider_sse_json_event(
+    kind: ProviderSseJsonClassifierKind,
+    event: &Value,
+) -> Result<V3ProviderResponsesJsonFrameOutcome, String> {
+    match kind {
+        ProviderSseJsonClassifierKind::Responses => {
+            classify_v3_provider_responses_json_event(event)
+        }
+        ProviderSseJsonClassifierKind::Anthropic => {
+            classify_v3_provider_anthropic_json_event(event)
+        }
+        ProviderSseJsonClassifierKind::OpenAiChat => {
+            classify_v3_provider_openai_chat_json_event(event)
+        }
+        ProviderSseJsonClassifierKind::Gemini => classify_v3_provider_gemini_json_event(event),
+    }
 }
 
 // @table:decisions object=ProviderSseKeepaliveEventType module=provider-sse
