@@ -822,59 +822,68 @@ enum V3ConcurrencyWaitAction {
 
 type V3ConcurrencyWaitRuleRow = (
     &'static str,
-    fn(&V3ConcurrencyWaitFacts) -> bool,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
     V3ConcurrencyWaitAction,
 );
 
 // @table:decisions object=ConcurrencyWaitStep module=runtime-concurrency
+#[rustfmt::skip]
 const CONCURRENCY_WAIT_STEP_TABLE: &[V3ConcurrencyWaitRuleRow] = &[
     (
         "local_wait_enqueue_ticket",
-        |f| f.wait_until_slot && !f.has_matching_ticket,
+        Some(true), Some(false), None, None, None,
         V3ConcurrencyWaitAction::EnqueueFifoAndRetryLoop,
     ),
     (
         "local_wait_not_tried_as_head",
-        |f| f.wait_until_slot && f.has_matching_ticket && !f.tried_as_fifo_head,
+        Some(true), Some(true), Some(false), None, None,
         V3ConcurrencyWaitAction::RetryLoopAfterFifoHeadWait,
     ),
     (
         "local_wait_sleep_active_backoff",
-        |f| {
-            f.wait_until_slot
-                && f.has_matching_ticket
-                && f.tried_as_fifo_head
-                && f.has_active_local_backoff
-        },
+        Some(true), Some(true), Some(true), Some(true), None,
         V3ConcurrencyWaitAction::SleepLocalBackoffThenRetry,
     ),
     (
         "local_wait_await_slot_unbounded",
-        |f| {
-            f.wait_until_slot
-                && f.has_matching_ticket
-                && f.tried_as_fifo_head
-                && !f.has_active_local_backoff
-        },
+        Some(true), Some(true), Some(true), Some(false), None,
         V3ConcurrencyWaitAction::AwaitSlotUnboundedThenRetry,
     ),
     (
         "bounded_wait_deadline_expired",
-        |f| !f.wait_until_slot && f.deadline_expired,
+        Some(false), None, None, None, Some(true),
         V3ConcurrencyWaitAction::FailDeadlineExpired,
     ),
     (
         "bounded_wait_await_slot_until_deadline",
-        |f| !f.wait_until_slot && !f.deadline_expired,
+        Some(false), None, None, None, Some(false),
         V3ConcurrencyWaitAction::AwaitSlotUntilDeadline,
     ),
 ];
 
+fn concurrency_wait_rule_matches(
+    row: &V3ConcurrencyWaitRuleRow,
+    facts: &V3ConcurrencyWaitFacts,
+) -> bool {
+    let (_, wait_until_slot, has_matching_ticket, tried_as_fifo_head, active_backoff, deadline, _) =
+        *row;
+    let flag_matches = |expected: Option<bool>, actual: bool| expected.is_none_or(|v| v == actual);
+    flag_matches(wait_until_slot, facts.wait_until_slot)
+        && flag_matches(has_matching_ticket, facts.has_matching_ticket)
+        && flag_matches(tried_as_fifo_head, facts.tried_as_fifo_head)
+        && flag_matches(active_backoff, facts.has_active_local_backoff)
+        && flag_matches(deadline, facts.deadline_expired)
+}
+
 fn resolve_concurrency_wait_step(facts: &V3ConcurrencyWaitFacts) -> V3ConcurrencyWaitAction {
     routecodex_v3_config::table_fsm::decide_one(
         CONCURRENCY_WAIT_STEP_TABLE,
-        |&(_, matches, _)| matches(facts),
-        |&(_, _, action)| action,
+        |row| concurrency_wait_rule_matches(row, facts),
+        |&(_, _, _, _, _, _, action)| action,
     )
     .expect("ConcurrencyWaitStep table must match exactly one row")
 }
