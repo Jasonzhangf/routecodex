@@ -147,11 +147,30 @@ fn plan_select_relay() -> V3ExecutionModeTransitionPlan {
     V3ExecutionModeTransitionPlan::CommitRelay
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExecutionModeGuardKind {
+    SelectDirect,
+    SelectRelay,
+}
+
+fn resolve_execution_mode_guard(
+    kind: ExecutionModeGuardKind,
+    state: V3ExecutionModePlanState,
+    ctx: &V3ExecutionModePlanContext,
+) -> Result<(), String> {
+    mux::mux2_lazy(
+        cmp::eq(kind, ExecutionModeGuardKind::SelectDirect),
+        (),
+        |_| guard_select_direct(state, ctx),
+        |_| guard_select_relay(state, ctx),
+    )
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ExecutionModeTransition {
     from: V3ExecutionModePlanState,
     op: V3ExecutionModePlanOp,
-    guard: fn(V3ExecutionModePlanState, &V3ExecutionModePlanContext) -> Result<(), String>,
+    guard: ExecutionModeGuardKind,
     #[allow(dead_code)] // declarative transition metadata for table extraction
     to: V3ExecutionModePlanState,
     emit: &'static str,
@@ -162,14 +181,14 @@ const EXECUTION_MODE_TRANSITIONS: &[ExecutionModeTransition] = &[
     ExecutionModeTransition {
         from: V3ExecutionModePlanState::Unplanned,
         op: V3ExecutionModePlanOp::SelectDirect,
-        guard: guard_select_direct,
+        guard: ExecutionModeGuardKind::SelectDirect,
         to: V3ExecutionModePlanState::PlannedDirect,
         emit: "execution_mode.commit_direct",
     },
     ExecutionModeTransition {
         from: V3ExecutionModePlanState::Unplanned,
         op: V3ExecutionModePlanOp::SelectRelay,
-        guard: guard_select_relay,
+        guard: ExecutionModeGuardKind::SelectRelay,
         to: V3ExecutionModePlanState::PlannedRelay,
         emit: "execution_mode.commit_relay",
     },
@@ -180,11 +199,31 @@ const EXECUTION_MODE_OPS: &[V3ExecutionModePlanOp] = &[
     V3ExecutionModePlanOp::SelectRelay,
 ];
 
-type ExecutionModePlanRow = (&'static str, fn() -> V3ExecutionModeTransitionPlan);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExecutionModePlanKind {
+    CommitDirect,
+    CommitRelay,
+}
+
+fn project_execution_mode_plan(kind: ExecutionModePlanKind) -> V3ExecutionModeTransitionPlan {
+    mux::mux2(
+        cmp::eq(kind, ExecutionModePlanKind::CommitDirect),
+        plan_select_direct(),
+        plan_select_relay(),
+    )
+}
+
+type ExecutionModePlanRow = (&'static str, ExecutionModePlanKind);
 
 const EXECUTION_MODE_PLAN_ROWS: &[ExecutionModePlanRow] = &[
-    ("execution_mode.commit_direct", plan_select_direct),
-    ("execution_mode.commit_relay", plan_select_relay),
+    (
+        "execution_mode.commit_direct",
+        ExecutionModePlanKind::CommitDirect,
+    ),
+    (
+        "execution_mode.commit_relay",
+        ExecutionModePlanKind::CommitRelay,
+    ),
 ];
 
 const EXECUTION_MODE_PLAN_STATE_ROWS: &[(
@@ -209,7 +248,7 @@ fn execution_mode_deny_reason(
     let guard_error = select(EXECUTION_MODE_TRANSITIONS, |row| {
         row.from == state && row.op == op
     })
-    .and_then(|row| (row.guard)(state, ctx).err());
+    .and_then(|row| resolve_execution_mode_guard(row.guard, state, ctx).err());
     guard_error.unwrap_or_else(|| {
         mux::mux2(
             is_execution_mode_terminal(state),
@@ -228,17 +267,37 @@ fn execution_mode_transition_allowed(
 ) -> bool {
     decide_one(
         transitions,
-        |row| row.from == state && row.op == op && (row.guard)(state, ctx).is_ok(),
+        |row| {
+            row.from == state
+                && row.op == op
+                && resolve_execution_mode_guard(row.guard, state, ctx).is_ok()
+        },
         |row| *row,
     )
     .is_ok()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExecutionModeMatchKind {
+    NativeCompact,
+    ResponsesProcessChat,
+    SameProtocol,
+    CrossProtocol,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExecutionModeRejectionMessageKind {
+    NativeCompact,
+    ResponsesProcessChat,
+    SameProtocol,
+    CrossProtocol,
+}
+
 pub(crate) struct ExecutionModeResolutionRule {
-    matches: fn(&V3ExecutionModePlanContext) -> bool,
+    matches: ExecutionModeMatchKind,
     candidates: &'static [(V3ExecutionModePlanOp, V3Execution11ProtocolDecisionMode)],
     rejection_code: &'static str,
-    rejection_message: fn(&V3ExecutionModePlanContext) -> String,
+    rejection_message: ExecutionModeRejectionMessageKind,
 }
 
 const DIRECT_ONLY_CANDIDATES: &[(V3ExecutionModePlanOp, V3Execution11ProtocolDecisionMode)] = &[(
@@ -300,30 +359,78 @@ fn msg_cross_protocol_rejected(ctx: &V3ExecutionModePlanContext) -> String {
 // @table:decisions object=ExecutionModeResolution module=runtime
 const EXECUTION_MODE_RESOLUTION_RULES: &[ExecutionModeResolutionRule] = &[
     ExecutionModeResolutionRule {
-        matches: match_native_compact,
+        matches: ExecutionModeMatchKind::NativeCompact,
         candidates: DIRECT_ONLY_CANDIDATES,
         rejection_code: "native_compact_direct_not_allowed",
-        rejection_message: msg_native_compact_rejected,
+        rejection_message: ExecutionModeRejectionMessageKind::NativeCompact,
     },
     ExecutionModeResolutionRule {
-        matches: match_responses_process_chat,
+        matches: ExecutionModeMatchKind::ResponsesProcessChat,
         candidates: RELAY_ONLY_CANDIDATES,
         rejection_code: "responses_process_chat_relay_not_allowed",
-        rejection_message: msg_responses_process_chat_rejected,
+        rejection_message: ExecutionModeRejectionMessageKind::ResponsesProcessChat,
     },
     ExecutionModeResolutionRule {
-        matches: match_same_protocol,
+        matches: ExecutionModeMatchKind::SameProtocol,
         candidates: SAME_PROTOCOL_CANDIDATES,
         rejection_code: "protocol_same_execution_mode_not_allowed",
-        rejection_message: msg_same_protocol_rejected,
+        rejection_message: ExecutionModeRejectionMessageKind::SameProtocol,
     },
     ExecutionModeResolutionRule {
-        matches: match_cross_protocol,
+        matches: ExecutionModeMatchKind::CrossProtocol,
         candidates: RELAY_ONLY_CANDIDATES,
         rejection_code: "protocol_mismatch_relay_not_allowed",
-        rejection_message: msg_cross_protocol_rejected,
+        rejection_message: ExecutionModeRejectionMessageKind::CrossProtocol,
     },
 ];
+
+fn resolve_execution_mode_match(
+    kind: ExecutionModeMatchKind,
+    ctx: &V3ExecutionModePlanContext,
+) -> bool {
+    mux::mux2(
+        cmp::eq(kind, ExecutionModeMatchKind::NativeCompact),
+        match_native_compact(ctx),
+        mux::mux2(
+            cmp::eq(kind, ExecutionModeMatchKind::ResponsesProcessChat),
+            match_responses_process_chat(ctx),
+            mux::mux2(
+                cmp::eq(kind, ExecutionModeMatchKind::SameProtocol),
+                match_same_protocol(ctx),
+                match_cross_protocol(ctx),
+            ),
+        ),
+    )
+}
+
+fn resolve_execution_mode_rejection_message(
+    kind: ExecutionModeRejectionMessageKind,
+    ctx: &V3ExecutionModePlanContext,
+) -> String {
+    mux::mux2_lazy(
+        cmp::eq(kind, ExecutionModeRejectionMessageKind::NativeCompact),
+        (),
+        |_| msg_native_compact_rejected(ctx),
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(
+                    kind,
+                    ExecutionModeRejectionMessageKind::ResponsesProcessChat,
+                ),
+                (),
+                |_| msg_responses_process_chat_rejected(ctx),
+                |_| {
+                    mux::mux2_lazy(
+                        cmp::eq(kind, ExecutionModeRejectionMessageKind::SameProtocol),
+                        (),
+                        |_| msg_same_protocol_rejected(ctx),
+                        |_| msg_cross_protocol_rejected(ctx),
+                    )
+                },
+            )
+        },
+    )
+}
 
 pub(crate) struct ExecutionModePolicyColdTable {
     resolution_rules: &'static [ExecutionModeResolutionRule],
@@ -348,7 +455,7 @@ impl V3L0OrderedRulePolicy<V3ExecutionModePlanContext, ExecutionModeResolutionRu
         rule: &ExecutionModeResolutionRule,
         hot: &V3ExecutionModePlanContext,
     ) -> bool {
-        (rule.matches)(hot)
+        resolve_execution_mode_match(rule.matches, hot)
     }
 
     fn no_match_error(&self) -> &'static str {
@@ -378,7 +485,7 @@ fn chip_commit_execution_mode_decision(
     .map(|(_, mode)| *mode)
     .ok_or_else(|| V3ExecutionModeRejection {
         code: rule.rejection_code,
-        message: (rule.rejection_message)(&ctx),
+        message: resolve_execution_mode_rejection_message(rule.rejection_message, &ctx),
     }))
 }
 
@@ -438,14 +545,18 @@ pub fn evaluate_execution_mode_transition(
 ) -> Result<V3ExecutionModeTransitionPlan, String> {
     let row = decide_one(
         EXECUTION_MODE_TRANSITIONS,
-        |row| row.from == state && row.op == op && (row.guard)(state, ctx).is_ok(),
+        |row| {
+            row.from == state
+                && row.op == op
+                && resolve_execution_mode_guard(row.guard, state, ctx).is_ok()
+        },
         |row| *row,
     )
     .map_err(|_| execution_mode_deny_reason(state, op, ctx))?;
     select(EXECUTION_MODE_PLAN_ROWS, |candidate| {
         candidate.0 == row.emit
     })
-    .map(|candidate| (candidate.1)())
+    .map(|candidate| project_execution_mode_plan(candidate.1))
     .ok_or_else(|| "execution mode transition has no plan projection".to_string())
 }
 
