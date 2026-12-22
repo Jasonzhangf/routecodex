@@ -88,7 +88,7 @@ const directWireBuilder = /\bproject_v3_direct_responses_wire_before_transport\(
 const projectArc = /project:\s*\|body,[^|]+\|[\s\S]*?project_responses_direct_standard_request\(\s*body,/u;
 const compatArc = /compat:\s*\|body,[^|]+\|[\s\S]*?adjust_direct_provider_request\(\s*body,/u;
 const wireArc = /encode:\s*\|body,[^|]+\|[\s\S]*?encode_responses_direct_provider_wire\(\s*policy\.request_id\.clone\(\),\s*&policy\.target\.candidate,\s*policy\.request_purpose\s*==\s*crate::nodes::V3RequestPurpose::NativeCompaction,\s*body,\s*namespace,\s*binding,?\s*\)/u;
-if (!directOutbound.includes('(self.request_hooks)().run(')
+if (!directOutbound.includes('responses_direct_outbound_hooks().run(')
     || !projectArc.test(directHooks)
     || !compatArc.test(directHooks)
     || !wireArc.test(directHooks)
