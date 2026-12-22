@@ -313,6 +313,36 @@ pub(super) fn responses_input_array_as_anthropic_messages(
     Ok(messages)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResponsesInputItemKind {
+    Reasoning,
+    ToolCall,
+    ToolOutput,
+    Message,
+}
+
+// @table:decisions object=ResponsesInputItemKindTable module=anthropic-codec
+const RESPONSES_INPUT_ITEM_KINDS: &[(&str, ResponsesInputItemKind)] = &[
+    ("reasoning", ResponsesInputItemKind::Reasoning),
+    ("function_call", ResponsesInputItemKind::ToolCall),
+    ("custom_tool_call", ResponsesInputItemKind::ToolCall),
+    ("tool_call", ResponsesInputItemKind::ToolCall),
+    ("function_call_output", ResponsesInputItemKind::ToolOutput),
+    (
+        "custom_tool_call_output",
+        ResponsesInputItemKind::ToolOutput,
+    ),
+    ("tool_call_output", ResponsesInputItemKind::ToolOutput),
+];
+
+fn responses_input_item_kind(object: &Map<String, Value>) -> ResponsesInputItemKind {
+    routecodex_v3_config::table_fsm::select(RESPONSES_INPUT_ITEM_KINDS, |(item_type, _)| {
+        object.get("type").and_then(Value::as_str) == Some(*item_type)
+    })
+    .map(|(_, kind)| *kind)
+    .unwrap_or(ResponsesInputItemKind::Message)
+}
+
 pub(super) fn responses_input_item_as_anthropic_messages(
     item: &Value,
     messages: &mut Vec<Value>,
@@ -323,31 +353,29 @@ pub(super) fn responses_input_item_as_anthropic_messages(
         .ok_or(V3AnthropicCodecError::MalformedField {
             field: "input item",
         })?;
-    match object.get("type").and_then(Value::as_str) {
-        Some("reasoning") => {
+    match responses_input_item_kind(object) {
+        ResponsesInputItemKind::Reasoning => {
             messages.push(json!({
                 "role":"assistant",
                 "content":[project_v3_responses_reasoning_item_as_anthropic_content(item)?]
             }));
             Ok(())
         }
-        Some("function_call") | Some("custom_tool_call") | Some("tool_call") => {
+        ResponsesInputItemKind::ToolCall => {
             messages.push(json!({
                 "role":"assistant",
                 "content":[responses_tool_call_as_anthropic_tool_use(object)?]
             }));
             Ok(())
         }
-        Some("function_call_output")
-        | Some("custom_tool_call_output")
-        | Some("tool_call_output") => {
+        ResponsesInputItemKind::ToolOutput => {
             messages.push(json!({
                 "role":"user",
                 "content":[responses_tool_output_as_anthropic_tool_result(object)?]
             }));
             Ok(())
         }
-        _ => {
+        ResponsesInputItemKind::Message => {
             let role = object.get("role").and_then(Value::as_str).unwrap_or("user");
             if role == "system" || role == "developer" {
                 append_responses_instruction_part(system_parts, object.get("content"));
@@ -373,17 +401,15 @@ pub(super) fn responses_input_item_type(item: &Value) -> Option<&str> {
 }
 
 pub(super) fn is_responses_tool_call_item(item: &Value) -> bool {
-    matches!(
-        responses_input_item_type(item),
-        Some("function_call" | "custom_tool_call" | "tool_call")
-    )
+    item.as_object()
+        .map(responses_input_item_kind)
+        .is_some_and(|kind| kind == ResponsesInputItemKind::ToolCall)
 }
 
 pub(super) fn is_responses_tool_output_item(item: &Value) -> bool {
-    matches!(
-        responses_input_item_type(item),
-        Some("function_call_output" | "custom_tool_call_output" | "tool_call_output")
-    )
+    item.as_object()
+        .map(responses_input_item_kind)
+        .is_some_and(|kind| kind == ResponsesInputItemKind::ToolOutput)
 }
 
 pub(super) fn responses_tool_call_id_value(object: &Map<String, Value>) -> Value {
