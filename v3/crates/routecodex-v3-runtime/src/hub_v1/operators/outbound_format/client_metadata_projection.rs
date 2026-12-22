@@ -1,23 +1,27 @@
 use serde_json::Map;
 
-const REGISTERED_CLIENT_METADATA_KEYS: &[&str] = &[
-    "user_id",
-    "session_id",
-    "thread_id",
-    "turn_id",
-    "forked_from_thread_id",
-    "parent_turn_id",
-    "root_turn_id",
-    "x-codex-installation-id",
-    "x-codex-turn-metadata",
-    "x-codex-window-id",
-    "x-codex-parent-thread-id",
-    "x-openai-subagent",
+// @table:decisions object=RegisteredClientMetadataKey module=outbound-format
+const REGISTERED_CLIENT_METADATA_KEYS: &[(&str, bool)] = &[
+    ("user_id", true),
+    ("session_id", true),
+    ("thread_id", true),
+    ("turn_id", true),
+    ("forked_from_thread_id", true),
+    ("parent_turn_id", true),
+    ("root_turn_id", true),
+    ("x-codex-installation-id", true),
+    ("x-codex-turn-metadata", true),
+    ("x-codex-window-id", true),
+    ("x-codex-parent-thread-id", true),
+    ("x-openai-subagent", true),
 ];
 
 pub(super) fn is_supported_client_metadata_key(key: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(REGISTERED_CLIENT_METADATA_KEYS, |&field| field == key)
-        .is_some()
+    routecodex_v3_config::table_fsm::select(REGISTERED_CLIENT_METADATA_KEYS, |(field, _)| {
+        *field == key
+    })
+    .map(|(_, keep)| *keep)
+    .unwrap_or(false)
 }
 
 pub(super) fn unsupported_client_metadata_paths(
