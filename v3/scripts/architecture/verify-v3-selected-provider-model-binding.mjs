@@ -12,6 +12,7 @@ const failures = [];
 const files = {
   owner: 'v3/crates/routecodex-v3-runtime/src/selected_provider_model_binding.rs',
   direct: 'v3/crates/routecodex-v3-runtime/src/hooks.rs',
+  providerFailureChip: 'v3/crates/routecodex-v3-runtime/src/hooks/provider_failure_chip.rs',
   relay: 'v3/crates/routecodex-v3-runtime/src/hub_v1/req_outbound_07_provider_semantic.rs',
   compat: 'v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_compat_06_provider_compat.rs',
   providerWire: 'v3/crates/routecodex-v3-provider-responses/src/wire.rs',
@@ -100,7 +101,7 @@ if (!directOutbound.includes('(self.request_hooks)().run(')
     || !directWireBuilder.test(directWire)) {
   failures.push(`${files.direct}: Direct must bind selected model before Provider12 wire build`);
 }
-requireText(text.direct, files.direct, 'provider_model_binding_mismatch');
+requireText(text.providerFailureChip, files.providerFailureChip, 'provider_model_binding_mismatch');
 requireText(text.direct, files.direct, 'V3ErrorSourceKind::RuntimeFailure');
 
 const relayBuilderStart = text.relay.indexOf('fn project_v3_operation_runner_standard_provider_request');
