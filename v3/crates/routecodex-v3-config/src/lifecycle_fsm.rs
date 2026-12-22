@@ -126,32 +126,41 @@ pub fn derive_managed_display_state(
     mux::mux2(live, "running", mux::mux2(stale_running, "stopped", other))
 }
 
-type LifecycleGuardFn = fn(&V3ManagedLifecycleOpContext) -> bool;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LifecycleGuard {
+    Always,
+    PidDead,
+    PidNotDead,
+    RestartReady,
+}
 
 #[derive(Debug, Clone, Copy)]
 struct LifecycleTransition {
     from: LifecycleTableState,
     op: V3ManagedLifecycleOp,
-    guard: LifecycleGuardFn,
+    guard: LifecycleGuard,
     to: LifecycleTableState,
     #[allow(dead_code)] // declarative transition metadata for table extraction
     emit: &'static str,
 }
 
-fn guard_always(_: &V3ManagedLifecycleOpContext) -> bool {
-    true
-}
-
-fn guard_pid_dead(ctx: &V3ManagedLifecycleOpContext) -> bool {
-    cmp::eq(ctx.pid_alive, Some(false))
-}
-
-fn guard_pid_not_dead(ctx: &V3ManagedLifecycleOpContext) -> bool {
-    cmp::ne(ctx.pid_alive, Some(false))
-}
-
-fn guard_restart_ready(ctx: &V3ManagedLifecycleOpContext) -> bool {
-    logic::and(ctx.config_match, cmp::ne(ctx.pid_alive, Some(false)))
+fn lifecycle_guard_allows(guard: LifecycleGuard, ctx: &V3ManagedLifecycleOpContext) -> bool {
+    let is_always = cmp::eq(guard, LifecycleGuard::Always);
+    let is_pid_dead = cmp::eq(guard, LifecycleGuard::PidDead);
+    let is_pid_not_dead = cmp::eq(guard, LifecycleGuard::PidNotDead);
+    mux::mux2(
+        is_always,
+        true,
+        mux::mux2(
+            is_pid_dead,
+            cmp::eq(ctx.pid_alive, Some(false)),
+            mux::mux2(
+                is_pid_not_dead,
+                cmp::ne(ctx.pid_alive, Some(false)),
+                logic::and(ctx.config_match, cmp::ne(ctx.pid_alive, Some(false))),
+            ),
+        ),
+    )
 }
 
 // @table:transitions object=ManagedRuntimeInstance module=lifecycle-fsm initial=Absent terminal=Stopped,Failed
@@ -159,119 +168,119 @@ const LIFECYCLE_TRANSITIONS: &[LifecycleTransition] = &[
     LifecycleTransition {
         from: LifecycleTableState::Absent,
         op: V3ManagedLifecycleOp::Status,
-        guard: guard_always,
+        guard: LifecycleGuard::Always,
         to: LifecycleTableState::Absent,
         emit: "lifecycle.status",
     },
     LifecycleTransition {
         from: LifecycleTableState::Starting,
         op: V3ManagedLifecycleOp::Status,
-        guard: guard_always,
+        guard: LifecycleGuard::Always,
         to: LifecycleTableState::Starting,
         emit: "lifecycle.status",
     },
     LifecycleTransition {
         from: LifecycleTableState::Running,
         op: V3ManagedLifecycleOp::Status,
-        guard: guard_always,
+        guard: LifecycleGuard::Always,
         to: LifecycleTableState::Running,
         emit: "lifecycle.status",
     },
     LifecycleTransition {
         from: LifecycleTableState::Stopping,
         op: V3ManagedLifecycleOp::Status,
-        guard: guard_always,
+        guard: LifecycleGuard::Always,
         to: LifecycleTableState::Stopping,
         emit: "lifecycle.status",
     },
     LifecycleTransition {
         from: LifecycleTableState::Stopped,
         op: V3ManagedLifecycleOp::Status,
-        guard: guard_always,
+        guard: LifecycleGuard::Always,
         to: LifecycleTableState::Stopped,
         emit: "lifecycle.status",
     },
     LifecycleTransition {
         from: LifecycleTableState::Failed,
         op: V3ManagedLifecycleOp::Status,
-        guard: guard_always,
+        guard: LifecycleGuard::Always,
         to: LifecycleTableState::Failed,
         emit: "lifecycle.status",
     },
     LifecycleTransition {
         from: LifecycleTableState::Absent,
         op: V3ManagedLifecycleOp::Start,
-        guard: guard_always,
+        guard: LifecycleGuard::Always,
         to: LifecycleTableState::Starting,
         emit: "lifecycle.starting",
     },
     LifecycleTransition {
         from: LifecycleTableState::Stopped,
         op: V3ManagedLifecycleOp::Start,
-        guard: guard_always,
+        guard: LifecycleGuard::Always,
         to: LifecycleTableState::Starting,
         emit: "lifecycle.starting",
     },
     LifecycleTransition {
         from: LifecycleTableState::Failed,
         op: V3ManagedLifecycleOp::Start,
-        guard: guard_always,
+        guard: LifecycleGuard::Always,
         to: LifecycleTableState::Starting,
         emit: "lifecycle.starting",
     },
     LifecycleTransition {
         from: LifecycleTableState::Starting,
         op: V3ManagedLifecycleOp::Start,
-        guard: guard_pid_dead,
+        guard: LifecycleGuard::PidDead,
         to: LifecycleTableState::Starting,
         emit: "lifecycle.starting",
     },
     LifecycleTransition {
         from: LifecycleTableState::Running,
         op: V3ManagedLifecycleOp::Start,
-        guard: guard_pid_dead,
+        guard: LifecycleGuard::PidDead,
         to: LifecycleTableState::Starting,
         emit: "lifecycle.starting",
     },
     LifecycleTransition {
         from: LifecycleTableState::Stopping,
         op: V3ManagedLifecycleOp::Start,
-        guard: guard_pid_dead,
+        guard: LifecycleGuard::PidDead,
         to: LifecycleTableState::Starting,
         emit: "lifecycle.starting",
     },
     LifecycleTransition {
         from: LifecycleTableState::Running,
         op: V3ManagedLifecycleOp::Restart,
-        guard: guard_restart_ready,
+        guard: LifecycleGuard::RestartReady,
         to: LifecycleTableState::Starting,
         emit: "lifecycle.restarting",
     },
     LifecycleTransition {
         from: LifecycleTableState::Running,
         op: V3ManagedLifecycleOp::ReleasePorts,
-        guard: guard_pid_not_dead,
+        guard: LifecycleGuard::PidNotDead,
         to: LifecycleTableState::Running,
         emit: "lifecycle.ports_released",
     },
     LifecycleTransition {
         from: LifecycleTableState::Stopping,
         op: V3ManagedLifecycleOp::ReleasePorts,
-        guard: guard_pid_not_dead,
+        guard: LifecycleGuard::PidNotDead,
         to: LifecycleTableState::Stopping,
         emit: "lifecycle.ports_released",
     },
     LifecycleTransition {
         from: LifecycleTableState::Starting,
         op: V3ManagedLifecycleOp::Stop,
-        guard: guard_pid_not_dead,
+        guard: LifecycleGuard::PidNotDead,
         to: LifecycleTableState::Stopping,
         emit: "lifecycle.stopping",
     },
     LifecycleTransition {
         from: LifecycleTableState::Running,
         op: V3ManagedLifecycleOp::Stop,
-        guard: guard_pid_not_dead,
+        guard: LifecycleGuard::PidNotDead,
         to: LifecycleTableState::Stopping,
         emit: "lifecycle.stopping",
     },
@@ -285,51 +294,60 @@ const LIFECYCLE_OPS: &[V3ManagedLifecycleOp] = &[
     V3ManagedLifecycleOp::Stop,
 ];
 
-type LifecyclePlanCtor = fn(Option<V3ManagedRunState>) -> V3ManagedLifecycleTransitionPlan;
-
-fn plan_status(_: Option<V3ManagedRunState>) -> V3ManagedLifecycleTransitionPlan {
-    V3ManagedLifecycleTransitionPlan::ReadStatus
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LifecyclePlanKind {
+    Status,
+    Start,
+    Restart,
+    ReleasePorts,
+    Stop,
 }
 
-fn plan_start(next: Option<V3ManagedRunState>) -> V3ManagedLifecycleTransitionPlan {
-    V3ManagedLifecycleTransitionPlan::StartInstance {
-        next_state: next.unwrap_or(V3ManagedRunState::Starting),
-    }
-}
-
-fn plan_restart(next: Option<V3ManagedRunState>) -> V3ManagedLifecycleTransitionPlan {
-    V3ManagedLifecycleTransitionPlan::RestartInstance {
-        next_state: next.unwrap_or(V3ManagedRunState::Starting),
-    }
-}
-
-fn plan_release_ports(next: Option<V3ManagedRunState>) -> V3ManagedLifecycleTransitionPlan {
-    V3ManagedLifecycleTransitionPlan::ReleasePorts {
-        next_state: next.unwrap_or(V3ManagedRunState::Stopping),
-    }
-}
-
-fn plan_stop(next: Option<V3ManagedRunState>) -> V3ManagedLifecycleTransitionPlan {
-    V3ManagedLifecycleTransitionPlan::StopInstance {
-        next_state: next.unwrap_or(V3ManagedRunState::Stopping),
-    }
-}
-
-const PLAN_CTORS: &[(V3ManagedLifecycleOp, LifecyclePlanCtor)] = &[
-    (V3ManagedLifecycleOp::Status, plan_status),
-    (V3ManagedLifecycleOp::Start, plan_start),
-    (V3ManagedLifecycleOp::Restart, plan_restart),
-    (V3ManagedLifecycleOp::ReleasePorts, plan_release_ports),
-    (V3ManagedLifecycleOp::Stop, plan_stop),
+const PLAN_KINDS: &[(V3ManagedLifecycleOp, LifecyclePlanKind)] = &[
+    (V3ManagedLifecycleOp::Status, LifecyclePlanKind::Status),
+    (V3ManagedLifecycleOp::Start, LifecyclePlanKind::Start),
+    (V3ManagedLifecycleOp::Restart, LifecyclePlanKind::Restart),
+    (
+        V3ManagedLifecycleOp::ReleasePorts,
+        LifecyclePlanKind::ReleasePorts,
+    ),
+    (V3ManagedLifecycleOp::Stop, LifecyclePlanKind::Stop),
 ];
 
 fn plan_for(
     op: V3ManagedLifecycleOp,
     next_state: Option<V3ManagedRunState>,
 ) -> V3ManagedLifecycleTransitionPlan {
-    select(PLAN_CTORS, |row| row.0 == op)
-        .map(|row| (row.1)(next_state))
-        .unwrap_or(V3ManagedLifecycleTransitionPlan::ReadStatus)
+    let kind = select(PLAN_KINDS, |row| row.0 == op).map_or(LifecyclePlanKind::Status, |row| row.1);
+    let is_status = cmp::eq(kind, LifecyclePlanKind::Status);
+    let is_start = cmp::eq(kind, LifecyclePlanKind::Start);
+    let is_restart = cmp::eq(kind, LifecyclePlanKind::Restart);
+    let is_release_ports = cmp::eq(kind, LifecyclePlanKind::ReleasePorts);
+    mux::mux2(
+        is_status,
+        V3ManagedLifecycleTransitionPlan::ReadStatus,
+        mux::mux2(
+            is_start,
+            V3ManagedLifecycleTransitionPlan::StartInstance {
+                next_state: mux::mux_opt(next_state, V3ManagedRunState::Starting),
+            },
+            mux::mux2(
+                is_restart,
+                V3ManagedLifecycleTransitionPlan::RestartInstance {
+                    next_state: mux::mux_opt(next_state, V3ManagedRunState::Starting),
+                },
+                mux::mux2(
+                    is_release_ports,
+                    V3ManagedLifecycleTransitionPlan::ReleasePorts {
+                        next_state: mux::mux_opt(next_state, V3ManagedRunState::Stopping),
+                    },
+                    V3ManagedLifecycleTransitionPlan::StopInstance {
+                        next_state: mux::mux_opt(next_state, V3ManagedRunState::Stopping),
+                    },
+                ),
+            ),
+        ),
+    )
 }
 
 fn transition_row<'a>(
@@ -343,7 +361,7 @@ fn transition_row<'a>(
         logic::and3(
             cmp::eq(row.from, table_state),
             cmp::eq(row.op, op),
-            (row.guard)(ctx),
+            lifecycle_guard_allows(row.guard, ctx),
         )
     })
 }
@@ -448,7 +466,7 @@ pub fn evaluate_lifecycle_transition(
             logic::and3(
                 cmp::eq(row.from, table_state),
                 cmp::eq(row.op, op),
-                (row.guard)(ctx),
+                lifecycle_guard_allows(row.guard, ctx),
             )
         },
         |row| *row,
