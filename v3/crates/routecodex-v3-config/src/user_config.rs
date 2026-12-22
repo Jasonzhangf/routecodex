@@ -33,21 +33,105 @@ const STANDARD_ROUTE_POOLS: &[&str] = &[
     "tools",
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UserRouteDefaultSource {
-    ExplicitDefault,
-    SynthesizeMainThenSub,
-    SynthesizeMainOnly,
-    SynthesizeSubOnly,
-    MissingDefault,
-}
+type UserRouteDefaultProjector =
+    fn(&str, &BTreeMap<String, V3UserRoutePool>) -> Result<V3UserRoutePool, V3ConfigError>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 struct UserRouteDefaultSourceRule {
     require_default: bool,
     require_main: Option<bool>,
     require_sub: Option<bool>,
-    source: UserRouteDefaultSource,
+    project: UserRouteDefaultProjector,
+}
+
+fn project_explicit_default_route_pool(
+    _server_id: &str,
+    routes: &BTreeMap<String, V3UserRoutePool>,
+) -> Result<V3UserRoutePool, V3ConfigError> {
+    Ok(routes["default"].clone())
+}
+
+fn project_missing_default_route_pool(
+    server_id: &str,
+    _routes: &BTreeMap<String, V3UserRoutePool>,
+) -> Result<V3UserRoutePool, V3ConfigError> {
+    Err(validation(format!(
+        "user config server {server_id:?} must declare default route pool or main/sub route pools"
+    )))
+}
+
+fn project_synthesize_main_only_pool(
+    server_id: &str,
+    routes: &BTreeMap<String, V3UserRoutePool>,
+) -> Result<V3UserRoutePool, V3ConfigError> {
+    let main = routes["main"].clone();
+    if main.tiers.is_empty() {
+        return Err(validation(format!(
+            "user config pool {server_id}.default must contain at least one tier"
+        )));
+    }
+    Ok(main)
+}
+
+fn project_synthesize_sub_only_pool(
+    server_id: &str,
+    routes: &BTreeMap<String, V3UserRoutePool>,
+) -> Result<V3UserRoutePool, V3ConfigError> {
+    let sub = routes["sub"].clone();
+    if sub.tiers.is_empty() {
+        return Err(validation(format!(
+            "user config pool {server_id}.default must contain at least one tier"
+        )));
+    }
+    Ok(sub)
+}
+
+fn project_synthesize_main_then_sub_pool(
+    server_id: &str,
+    routes: &BTreeMap<String, V3UserRoutePool>,
+) -> Result<V3UserRoutePool, V3ConfigError> {
+    let main = &routes["main"];
+    let sub = &routes["sub"];
+    if main.active_keys.is_some() || sub.active_keys.is_some() {
+        return Err(validation(format!(
+            "user config server {server_id:?} declares active_keys on main/sub without an explicit default route pool; declare routes.default explicitly"
+        )));
+    }
+    let mut seen = BTreeSet::<(String, String, Option<String>)>::new();
+    let mut tiers = Vec::with_capacity(main.tiers.len() + sub.tiers.len());
+    for tier in main.tiers.iter().chain(sub.tiers.iter()) {
+        let mut kept = Vec::with_capacity(tier.len());
+        for member in tier {
+            let overlaps_wildcard = if member.interface.is_none() {
+                seen.iter()
+                    .any(|(p, m, _)| p == &member.provider && m == &member.model)
+            } else {
+                seen.contains(&(member.provider.clone(), member.model.clone(), None))
+            };
+            if !overlaps_wildcard
+                && seen.insert((
+                    member.provider.clone(),
+                    member.model.clone(),
+                    member.interface.clone(),
+                ))
+            {
+                kept.push(member.clone());
+            }
+        }
+        if !kept.is_empty() {
+            tiers.push(kept);
+        }
+    }
+    if tiers.is_empty() {
+        return Err(validation(format!(
+            "user config pool {server_id}.default must contain at least one tier"
+        )));
+    }
+    Ok(V3UserRoutePool {
+        selection: main.selection.clone(),
+        active_keys: None,
+        tiers,
+    })
 }
 
 // @table:decisions object=UserRouteDefaultSource module=user-config
@@ -56,51 +140,44 @@ const USER_ROUTE_DEFAULT_SOURCE_RULES: &[UserRouteDefaultSourceRule] = &[
         require_default: true,
         require_main: None,
         require_sub: None,
-        source: UserRouteDefaultSource::ExplicitDefault,
+        project: project_explicit_default_route_pool,
     },
     UserRouteDefaultSourceRule {
         require_default: false,
         require_main: Some(true),
         require_sub: Some(true),
-        source: UserRouteDefaultSource::SynthesizeMainThenSub,
+        project: project_synthesize_main_then_sub_pool,
     },
     UserRouteDefaultSourceRule {
         require_default: false,
         require_main: Some(true),
         require_sub: Some(false),
-        source: UserRouteDefaultSource::SynthesizeMainOnly,
+        project: project_synthesize_main_only_pool,
     },
     UserRouteDefaultSourceRule {
         require_default: false,
         require_main: Some(false),
         require_sub: Some(true),
-        source: UserRouteDefaultSource::SynthesizeSubOnly,
+        project: project_synthesize_sub_only_pool,
     },
     UserRouteDefaultSourceRule {
         require_default: false,
         require_main: Some(false),
         require_sub: Some(false),
-        source: UserRouteDefaultSource::MissingDefault,
+        project: project_missing_default_route_pool,
     },
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UserPoolFallbackAlias {
-    Main,
-    Sub,
-    None,
-}
-
 // @table:decisions object=UserRoutePoolProjection module=user-config
-const USER_ROUTE_POOL_PROJECTION_TABLE: &[(&str, UserPoolFallbackAlias)] = &[
-    ("thinking", UserPoolFallbackAlias::Main),
-    ("coding", UserPoolFallbackAlias::Main),
-    ("tools", UserPoolFallbackAlias::Sub),
-    ("search", UserPoolFallbackAlias::Sub),
-    ("web_search", UserPoolFallbackAlias::Sub),
-    ("compact", UserPoolFallbackAlias::None),
-    ("multimodal", UserPoolFallbackAlias::None),
-    ("longcontext", UserPoolFallbackAlias::None),
+const USER_ROUTE_POOL_PROJECTION_TABLE: &[(&str, Option<&str>)] = &[
+    ("thinking", Some("main")),
+    ("coding", Some("main")),
+    ("tools", Some("sub")),
+    ("search", Some("sub")),
+    ("web_search", Some("sub")),
+    ("compact", None),
+    ("multimodal", None),
+    ("longcontext", None),
 ];
 
 fn synthesize_default_user_route_pool(
@@ -110,85 +187,17 @@ fn synthesize_default_user_route_pool(
     let has_default = routes.contains_key("default");
     let has_main = routes.contains_key("main");
     let has_sub = routes.contains_key("sub");
-    let source = crate::table_fsm::decide_one(
+    let rule = crate::table_fsm::decide_one(
         USER_ROUTE_DEFAULT_SOURCE_RULES,
         |row| {
             row.require_default == has_default
                 && row.require_main.is_none_or(|flag| flag == has_main)
                 && row.require_sub.is_none_or(|flag| flag == has_sub)
         },
-        |row| row.source,
+        |row| row,
     )
     .map_err(|_| validation("user route default source decision table missing or ambiguous"))?;
-
-    match source {
-        UserRouteDefaultSource::ExplicitDefault => Ok(routes["default"].clone()),
-        UserRouteDefaultSource::MissingDefault => Err(validation(format!(
-            "user config server {server_id:?} must declare default route pool or main/sub route pools"
-        ))),
-        UserRouteDefaultSource::SynthesizeMainOnly => {
-            let main = routes["main"].clone();
-            if main.tiers.is_empty() {
-                return Err(validation(format!(
-                    "user config pool {server_id}.default must contain at least one tier"
-                )));
-            }
-            Ok(main)
-        }
-        UserRouteDefaultSource::SynthesizeSubOnly => {
-            let sub = routes["sub"].clone();
-            if sub.tiers.is_empty() {
-                return Err(validation(format!(
-                    "user config pool {server_id}.default must contain at least one tier"
-                )));
-            }
-            Ok(sub)
-        }
-        UserRouteDefaultSource::SynthesizeMainThenSub => {
-            let main = &routes["main"];
-            let sub = &routes["sub"];
-            if main.active_keys.is_some() || sub.active_keys.is_some() {
-                return Err(validation(format!(
-                    "user config server {server_id:?} declares active_keys on main/sub without an explicit default route pool; declare routes.default explicitly"
-                )));
-            }
-            let mut seen = BTreeSet::<(String, String, Option<String>)>::new();
-            let mut tiers = Vec::with_capacity(main.tiers.len() + sub.tiers.len());
-            for tier in main.tiers.iter().chain(sub.tiers.iter()) {
-                let mut kept = Vec::with_capacity(tier.len());
-                for member in tier {
-                    let overlaps_wildcard = if member.interface.is_none() {
-                        seen.iter()
-                            .any(|(p, m, _)| p == &member.provider && m == &member.model)
-                    } else {
-                        seen.contains(&(member.provider.clone(), member.model.clone(), None))
-                    };
-                    if !overlaps_wildcard
-                        && seen.insert((
-                            member.provider.clone(),
-                            member.model.clone(),
-                            member.interface.clone(),
-                        ))
-                    {
-                        kept.push(member.clone());
-                    }
-                }
-                if !kept.is_empty() {
-                    tiers.push(kept);
-                }
-            }
-            if tiers.is_empty() {
-                return Err(validation(format!(
-                    "user config pool {server_id}.default must contain at least one tier"
-                )));
-            }
-            Ok(V3UserRoutePool {
-                selection: main.selection.clone(),
-                active_keys: None,
-                tiers,
-            })
-        }
-    }
+    (rule.project)(server_id, routes)
 }
 
 fn resolve_projected_user_route_pool<'a>(
@@ -198,13 +207,9 @@ fn resolve_projected_user_route_pool<'a>(
     if let Some(explicit) = routes.get(pool_id) {
         return Some(explicit);
     }
-    let (_, alias) =
+    let (_, fallback_pool) =
         crate::table_fsm::select(USER_ROUTE_POOL_PROJECTION_TABLE, |(id, _)| *id == pool_id)?;
-    match alias {
-        UserPoolFallbackAlias::Main => routes.get("main"),
-        UserPoolFallbackAlias::Sub => routes.get("sub"),
-        UserPoolFallbackAlias::None => None,
-    }
+    fallback_pool.and_then(|pool| routes.get(pool))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -662,6 +667,43 @@ fn collect_user_provider_models(
     referenced
 }
 
+type UserPoolActiveKeysValidator = fn(&str, &str) -> Result<(), V3ConfigError>;
+
+fn accept_pool_active_keys(_server_id: &str, _pool_id: &str) -> Result<(), V3ConfigError> {
+    Ok(())
+}
+
+fn reject_pool_requires_active_keys(server_id: &str, pool_id: &str) -> Result<(), V3ConfigError> {
+    Err(validation(format!(
+        "user config pool {server_id}.{pool_id} active_queue requires active_keys"
+    )))
+}
+
+fn reject_pool_active_keys_requires_queue_strategy(
+    server_id: &str,
+    pool_id: &str,
+) -> Result<(), V3ConfigError> {
+    Err(validation(format!(
+        "user config pool {server_id}.{pool_id} active_keys supports active_queue, round_robin, or sticky selection only"
+    )))
+}
+
+// Row key: (selection strategy, pool declares `active_keys`).
+// @table:decisions object=UserPoolActiveKeysRule module=user-config
+#[rustfmt::skip]
+const USER_POOL_ACTIVE_KEYS_RULES: &[(&crate::V3SelectionStrategy, bool, UserPoolActiveKeysValidator)] = &[
+    (&crate::V3SelectionStrategy::ActiveQueue, false, reject_pool_requires_active_keys),
+    (&crate::V3SelectionStrategy::ActiveQueue, true,  accept_pool_active_keys),
+    (&crate::V3SelectionStrategy::Priority,    false, accept_pool_active_keys),
+    (&crate::V3SelectionStrategy::Priority,    true,  reject_pool_active_keys_requires_queue_strategy),
+    (&crate::V3SelectionStrategy::Weighted,    false, accept_pool_active_keys),
+    (&crate::V3SelectionStrategy::Weighted,    true,  reject_pool_active_keys_requires_queue_strategy),
+    (&crate::V3SelectionStrategy::RoundRobin,  false, accept_pool_active_keys),
+    (&crate::V3SelectionStrategy::RoundRobin,  true,  accept_pool_active_keys),
+    (&crate::V3SelectionStrategy::Sticky,      false, accept_pool_active_keys),
+    (&crate::V3SelectionStrategy::Sticky,      true,  accept_pool_active_keys),
+];
+
 fn validate_pool(
     server_id: &str,
     pool_id: &str,
@@ -678,22 +720,16 @@ fn validate_pool(
         )));
     }
 
-    match (&pool.selection.strategy, pool.active_keys.as_ref()) {
-        (crate::V3SelectionStrategy::ActiveQueue, None) => {
-            return Err(validation(format!(
-                "user config pool {server_id}.{pool_id} active_queue requires active_keys"
-            )))
-        }
-        (
-            crate::V3SelectionStrategy::Priority | crate::V3SelectionStrategy::Weighted,
-            Some(_),
-        ) => {
-            return Err(validation(format!(
-                "user config pool {server_id}.{pool_id} active_keys supports active_queue, round_robin, or sticky selection only"
-            )))
-        }
-        _ => {}
-    }
+    let has_active_keys = pool.active_keys.is_some();
+    let validate_active_keys = crate::table_fsm::decide_one(
+        USER_POOL_ACTIVE_KEYS_RULES,
+        |(strategy, declared, _)| {
+            **strategy == pool.selection.strategy && *declared == has_active_keys
+        },
+        |(_, _, validate)| *validate,
+    )
+    .map_err(|_| validation("user pool active keys decision table missing or ambiguous"))?;
+    validate_active_keys(server_id, pool_id)?;
 
     let mut pool_members = BTreeSet::new();
     for (tier_index, tier) in pool.tiers.iter_mut().enumerate() {
