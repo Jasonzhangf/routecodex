@@ -113,11 +113,8 @@ impl table_fsm::l0_chips::V3L0ArcOutputGatePolicy<(Value, V3Error05ExecutionDeci
 }
 
 #[compile_chips(typed)]
-pub(super) fn precompiled_error_02_to_05_circuit() -> impl CompositeChip<
-    V3PrecompiledErrorDecisionContext,
-    V3Error01SourceRaised,
-    (Value, V3Error05ExecutionDecision),
-> {
+#[rustfmt::skip]
+pub(super) fn precompiled_error_02_to_05_circuit() -> impl CompositeChip<V3PrecompiledErrorDecisionContext, V3Error01SourceRaised, (Value, V3Error05ExecutionDecision)> {
     use table_fsm::l0_chips::{l0_project_json_payload, l0_validate_arc_output};
     StaticChain::bind_chips(
         "v3.operation_runner.error.error_err02_to_error_err05",
@@ -220,11 +217,8 @@ impl table_fsm::l0_chips::V3L0ArcOutputGatePolicy<(Value, V3Error06ClientProject
 }
 
 #[compile_chips(typed)]
-pub(super) fn precompiled_error_06_terminal_circuit() -> impl CompositeChip<
-    V3PrecompiledErrorTerminalContext,
-    V3Error05TerminalDecision,
-    (Value, V3Error06ClientProjected),
-> {
+#[rustfmt::skip]
+pub(super) fn precompiled_error_06_terminal_circuit() -> impl CompositeChip<V3PrecompiledErrorTerminalContext, V3Error05TerminalDecision, (Value, V3Error06ClientProjected)> {
     use table_fsm::l0_chips::{l0_project_json_payload, l0_validate_arc_output};
     StaticChain::bind_chips(
         "v3.operation_runner.error.error_err06_client_projected",

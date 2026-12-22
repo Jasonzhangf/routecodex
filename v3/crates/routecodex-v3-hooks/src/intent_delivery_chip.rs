@@ -486,15 +486,9 @@ fn chip_hooks_settle_send_attempt(
     projector((intent_id, attempt_result))
 }
 
-type V3HooksIntentDeliveryChain = pipeline_runtime::ontology::StaticChain<
-    V3HooksIntentDeliveryColdPolicy,
-    V3HooksIntentDeliveryState,
-    V3HooksIntentDeliveryPlan,
-    3,
->;
-
 #[compile_chips]
-pub fn v3_hooks_intent_delivery_chain() -> V3HooksIntentDeliveryChain {
+#[rustfmt::skip]
+pub fn v3_hooks_intent_delivery_chain() -> StaticChain<V3HooksIntentDeliveryColdPolicy, V3HooksIntentDeliveryState, V3HooksIntentDeliveryPlan, 3> {
     StaticChain::bind_chips(
         "routecodex.v3.hooks.intent_delivery",
         "hooks-intent-delivery-input",

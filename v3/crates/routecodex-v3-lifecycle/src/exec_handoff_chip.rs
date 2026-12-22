@@ -454,15 +454,9 @@ impl
     }
 }
 
-type V3LifecycleExecHandoffChain = pipeline_runtime::ontology::StaticChain<
-    V3ExecHandoffColdPolicy,
-    V3ExecHandoffChainState,
-    V3ExecHandoffDecision,
-    3,
->;
-
 #[compile_chips]
-pub(crate) fn v3_lifecycle_exec_handoff_chain() -> V3LifecycleExecHandoffChain {
+#[rustfmt::skip]
+pub(crate) fn v3_lifecycle_exec_handoff_chain() -> StaticChain<V3ExecHandoffColdPolicy, V3ExecHandoffChainState, V3ExecHandoffDecision, 3> {
     StaticChain::bind_chips(
         "routecodex.v3.lifecycle.exec_handoff",
         "exec-handoff-facts",

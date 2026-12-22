@@ -70,11 +70,8 @@ fn chip_project_user_authoring_config(
 }
 
 #[compile_chips(typed)]
-pub fn v3_config_user_project_circuit() -> impl CompositeChip<
-    V3UserConfigProjectColdContext,
-    V3UserConfig01FileSource,
-    Result<V3Config02AuthoringParsed, V3ConfigError>,
-> {
+#[rustfmt::skip]
+pub fn v3_config_user_project_circuit() -> impl CompositeChip<V3UserConfigProjectColdContext, V3UserConfig01FileSource, Result<V3Config02AuthoringParsed, V3ConfigError>> {
     StaticChain::bind_chips(
         "routecodex.v3.config.user_project",
         "user-config-01-file-source",

@@ -91,6 +91,75 @@ struct V3FieldFamilyRelation {
     to: &'static str,
 }
 
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy)]
+struct ProtocolFieldFamilyObjectRow {
+    object: &'static str,
+    id_field: &'static str,
+    authority_store: &'static str,
+    derived_views: &'static str,
+    owner: &'static str,
+    stateful: bool,
+}
+
+#[allow(dead_code)]
+impl ProtocolFieldFamilyObjectRow {
+    const fn new(
+        object: &'static str,
+        id_field: &'static str,
+        authority_store: &'static str,
+        derived_views: &'static str,
+        owner: &'static str,
+        stateful: bool,
+    ) -> Self {
+        Self {
+            object,
+            id_field,
+            authority_store,
+            derived_views,
+            owner,
+            stateful,
+        }
+    }
+}
+
+// @table:objects module=protocol-field-families
+#[allow(dead_code)]
+const FIELD_FAMILY_OBJECTS: &[ProtocolFieldFamilyObjectRow] = &[
+    ProtocolFieldFamilyObjectRow::new(
+        "openai_chat",
+        "protocol",
+        "field_map.json",
+        "protocol_tables::field_map",
+        "routecodex-v3-protocols",
+        false,
+    ),
+    ProtocolFieldFamilyObjectRow::new(
+        "responses_item_id",
+        "hub_field",
+        "field_map.json",
+        "chat_extension.responses_item_id",
+        "routecodex-v3-protocols",
+        false,
+    ),
+    ProtocolFieldFamilyObjectRow::new(
+        "responses_status",
+        "hub_field",
+        "field_map.json",
+        "chat_extension.responses_status",
+        "routecodex-v3-protocols",
+        false,
+    ),
+    ProtocolFieldFamilyObjectRow::new(
+        "responses_execution",
+        "hub_field",
+        "field_map.json",
+        "chat_extension.responses_execution",
+        "routecodex-v3-protocols",
+        false,
+    ),
+];
+
 // @table:relations object=V3FieldEntry module=protocol-field-families
 const FIELD_FAMILY_RELATIONS: &[V3FieldFamilyRelation] = &[
     V3FieldFamilyRelation {
@@ -1061,6 +1130,26 @@ mod tests {
                 .unwrap(),
             Some("output_tokens")
         );
+    }
+
+    #[test]
+    fn field_family_relations_reference_declared_objects() {
+        for relation in FIELD_FAMILY_RELATIONS {
+            assert!(
+                FIELD_FAMILY_OBJECTS
+                    .iter()
+                    .any(|object| object.object == relation.from),
+                "missing field family source object: {}",
+                relation.from
+            );
+            assert!(
+                FIELD_FAMILY_OBJECTS
+                    .iter()
+                    .any(|object| object.object == relation.to),
+                "missing field family target object: {}",
+                relation.to
+            );
+        }
     }
 
     #[test]
