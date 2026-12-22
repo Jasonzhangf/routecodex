@@ -1,6 +1,6 @@
 use super::{is_v3_deepseek_v4_compat_model, V3HubProviderWireProtocol, V3ProviderCompatError};
 use crate::projection_drop_log::V3ProjectionDropRecord;
-use routecodex_v3_config::table_fsm::{decide_one, DecisionError};
+use routecodex_v3_config::table_fsm::{decide_one, select, DecisionError};
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,6 +132,125 @@ fn lookup_reasoning_effort_projection(
     }
 }
 
+
+struct ReasoningEffortProtocolRow {
+    protocol: V3HubProviderWireProtocol,
+    effort_path: Option<&'static str>,
+    target_protocol: &'static str,
+    json_path: &'static str,
+    minimax_cleanup: fn(&mut Value, &str),
+    drop_cleanup: fn(&mut Value),
+    apply_effort: fn(&mut Value, &str),
+}
+
+// @table:decisions object=ReasoningEffortProtocol module=provider-compat
+const REASONING_EFFORT_PROTOCOL_TABLE: &[ReasoningEffortProtocolRow] = &[
+    ReasoningEffortProtocolRow {
+        protocol: V3HubProviderWireProtocol::Responses,
+        effort_path: Some("/reasoning/effort"),
+        target_protocol: "responses",
+        json_path: "$.reasoning.effort",
+        minimax_cleanup: minimax_cleanup_noop,
+        drop_cleanup: drop_cleanup_responses,
+        apply_effort: apply_effort_responses,
+    },
+    ReasoningEffortProtocolRow {
+        protocol: V3HubProviderWireProtocol::OpenAiChat,
+        effort_path: Some("/reasoning_effort"),
+        target_protocol: "openai_chat",
+        json_path: "$.reasoning_effort",
+        minimax_cleanup: minimax_cleanup_chat,
+        drop_cleanup: drop_cleanup_chat,
+        apply_effort: apply_effort_chat,
+    },
+    ReasoningEffortProtocolRow {
+        protocol: V3HubProviderWireProtocol::Anthropic,
+        effort_path: Some("/output_config/effort"),
+        target_protocol: "anthropic",
+        json_path: "$.output_config.effort",
+        minimax_cleanup: minimax_cleanup_anthropic,
+        drop_cleanup: drop_cleanup_noop,
+        apply_effort: apply_effort_unreachable,
+    },
+    ReasoningEffortProtocolRow {
+        protocol: V3HubProviderWireProtocol::Gemini,
+        effort_path: None,
+        target_protocol: "gemini",
+        json_path: "$.generationConfig.thinkingConfig.thinkingLevel",
+        minimax_cleanup: minimax_cleanup_noop,
+        drop_cleanup: drop_cleanup_noop,
+        apply_effort: apply_effort_unreachable,
+    },
+];
+
+fn minimax_cleanup_noop(_: &mut Value, _: &str) {}
+
+fn minimax_cleanup_chat(payload: &mut Value, _: &str) {
+    if let Some(root) = payload.as_object_mut() {
+        root.remove("reasoning_effort");
+    }
+}
+
+fn minimax_cleanup_anthropic(payload: &mut Value, effort: &str) {
+    if let Some(root) = payload.as_object_mut() {
+        if let Some(output_config) = root.get_mut("output_config").and_then(Value::as_object_mut) {
+            output_config.remove("effort");
+            if output_config.is_empty() {
+                root.remove("output_config");
+            }
+        }
+        if effort != "none" {
+            root.insert(
+                "thinking".to_string(),
+                serde_json::json!({"type":"adaptive"}),
+            );
+        }
+    }
+}
+
+fn drop_cleanup_noop(_: &mut Value) {}
+
+fn drop_cleanup_responses(payload: &mut Value) {
+    if let Some(root) = payload.as_object_mut() {
+        let remove_reasoning = root
+            .get_mut("reasoning")
+            .and_then(Value::as_object_mut)
+            .map(|reasoning| {
+                reasoning.remove("effort");
+                reasoning.is_empty()
+            })
+            .unwrap_or(false);
+        if remove_reasoning {
+            root.remove("reasoning");
+        }
+    }
+}
+
+fn drop_cleanup_chat(payload: &mut Value) {
+    if let Some(root) = payload.as_object_mut() {
+        root.remove("reasoning_effort");
+    }
+}
+
+fn apply_effort_responses(payload: &mut Value, projected: &str) {
+    if let Some(reasoning) = payload.get_mut("reasoning").and_then(Value::as_object_mut) {
+        reasoning.insert("effort".to_string(), Value::String(projected.to_string()));
+    }
+}
+
+fn apply_effort_chat(payload: &mut Value, projected: &str) {
+    if let Some(root) = payload.as_object_mut() {
+        root.insert(
+            "reasoning_effort".to_string(),
+            Value::String(projected.to_string()),
+        );
+    }
+}
+
+fn apply_effort_unreachable(_: &mut Value, _: &str) {
+    unreachable!("standard Anthropic effort returned before provider compat projection")
+}
+
 pub(super) fn project_reasoning_effort_for_selected_target_with_drops(
     payload: &mut Value,
     selected: &routecodex_v3_target::V3TargetCandidate,
@@ -149,11 +268,13 @@ pub(super) fn project_reasoning_effort_for_selected_target_with_drops(
     let is_minimax = selected.compatibility_profile.as_deref() == Some("chat:minimax");
     let is_opencode_go_zen = selected.provider_id == "opencode-go-zen";
 
-    let effort_path = match provider_protocol {
-        V3HubProviderWireProtocol::Responses => "/reasoning/effort",
-        V3HubProviderWireProtocol::OpenAiChat => "/reasoning_effort",
-        V3HubProviderWireProtocol::Anthropic => "/output_config/effort",
-        V3HubProviderWireProtocol::Gemini => return Ok(()),
+    let Some(protocol_row) =
+        select(REASONING_EFFORT_PROTOCOL_TABLE, |row| row.protocol == provider_protocol)
+    else {
+        return Ok(());
+    };
+    let Some(effort_path) = protocol_row.effort_path else {
+        return Ok(());
     };
     let Some(raw_effort) = payload.pointer(effort_path).cloned() else {
         return Ok(());
@@ -175,32 +296,7 @@ pub(super) fn project_reasoning_effort_for_selected_target_with_drops(
         .to_ascii_lowercase();
 
     if is_minimax {
-        match provider_protocol {
-            V3HubProviderWireProtocol::Anthropic => {
-                if let Some(root) = payload.as_object_mut() {
-                    if let Some(output_config) =
-                        root.get_mut("output_config").and_then(Value::as_object_mut)
-                    {
-                        output_config.remove("effort");
-                        if output_config.is_empty() {
-                            root.remove("output_config");
-                        }
-                    }
-                    if effort != "none" {
-                        root.insert(
-                            "thinking".to_string(),
-                            serde_json::json!({"type":"adaptive"}),
-                        );
-                    }
-                }
-            }
-            V3HubProviderWireProtocol::OpenAiChat => {
-                if let Some(root) = payload.as_object_mut() {
-                    root.remove("reasoning_effort");
-                }
-            }
-            _ => {}
-        }
+        (protocol_row.minimax_cleanup)(payload, effort.as_str());
         return Ok(());
     }
 
@@ -236,66 +332,18 @@ pub(super) fn project_reasoning_effort_for_selected_target_with_drops(
     })?;
 
     let Some(projected) = projected else {
-        let (target_protocol, json_path) = match provider_protocol {
-            V3HubProviderWireProtocol::Responses => ("responses", "$.reasoning.effort"),
-            V3HubProviderWireProtocol::OpenAiChat => ("openai_chat", "$.reasoning_effort"),
-            V3HubProviderWireProtocol::Anthropic => ("anthropic", "$.output_config.effort"),
-            V3HubProviderWireProtocol::Gemini => {
-                ("gemini", "$.generationConfig.thinkingConfig.thinkingLevel")
-            }
-        };
         drops.push(V3ProjectionDropRecord::new(
-            target_protocol,
-            json_path,
+            protocol_row.target_protocol,
+            protocol_row.json_path,
             "unmapped_target_protocol_field_unrepresentable",
             raw_effort,
             "project_reasoning_effort_for_selected_target_with_drops",
         ));
-        match provider_protocol {
-            V3HubProviderWireProtocol::Responses => {
-                if let Some(root) = payload.as_object_mut() {
-                    let remove_reasoning = root
-                        .get_mut("reasoning")
-                        .and_then(Value::as_object_mut)
-                        .map(|reasoning| {
-                            reasoning.remove("effort");
-                            reasoning.is_empty()
-                        })
-                        .unwrap_or(false);
-                    if remove_reasoning {
-                        root.remove("reasoning");
-                    }
-                }
-            }
-            V3HubProviderWireProtocol::OpenAiChat => {
-                if let Some(root) = payload.as_object_mut() {
-                    root.remove("reasoning_effort");
-                }
-            }
-            V3HubProviderWireProtocol::Anthropic | V3HubProviderWireProtocol::Gemini => {}
-        }
+        (protocol_row.drop_cleanup)(payload);
         return Ok(());
     };
 
-    match provider_protocol {
-        V3HubProviderWireProtocol::Responses => {
-            if let Some(reasoning) = payload.get_mut("reasoning").and_then(Value::as_object_mut) {
-                reasoning.insert("effort".to_string(), Value::String(projected.to_string()));
-            }
-        }
-        V3HubProviderWireProtocol::OpenAiChat => {
-            if let Some(root) = payload.as_object_mut() {
-                root.insert(
-                    "reasoning_effort".to_string(),
-                    Value::String(projected.to_string()),
-                );
-            }
-        }
-        V3HubProviderWireProtocol::Anthropic => {
-            unreachable!("standard Anthropic effort returned before provider compat projection")
-        }
-        V3HubProviderWireProtocol::Gemini => unreachable!(),
-    }
+    (protocol_row.apply_effort)(payload, projected);
     Ok(())
 }
 
