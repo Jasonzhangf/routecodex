@@ -365,7 +365,8 @@ where
     Out: serde::Serialize,
 {
     let projected = cold.project_payload(input)?;
-    let value = serde_json::to_value(&projected).map_err(|error| cold.serialization_error(error))?;
+    let value =
+        serde_json::to_value(&projected).map_err(|error| cold.serialization_error(error))?;
     Ok((value, projected))
 }
 

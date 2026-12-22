@@ -76,10 +76,11 @@ fn chip_precompiled_err04_exhaustion(
     Ok(exhaustion)
 }
 
-impl table_fsm::l0_chips::V3L0JsonProjectionPolicy<
-    V3Error04TargetExhaustionDecision,
-    V3Error05ExecutionDecision,
-> for V3PrecompiledErrorDecisionContext
+impl
+    table_fsm::l0_chips::V3L0JsonProjectionPolicy<
+        V3Error04TargetExhaustionDecision,
+        V3Error05ExecutionDecision,
+    > for V3PrecompiledErrorDecisionContext
 {
     fn project_payload(
         &self,
@@ -175,10 +176,11 @@ pub(super) struct V3PrecompiledErrorTerminalContext {
     pub decision_projection: Value,
 }
 
-impl table_fsm::l0_chips::V3L0JsonProjectionPolicy<
-    V3Error05TerminalDecision,
-    V3Error06ClientProjected,
-> for V3PrecompiledErrorTerminalContext
+impl
+    table_fsm::l0_chips::V3L0JsonProjectionPolicy<
+        V3Error05TerminalDecision,
+        V3Error06ClientProjected,
+    > for V3PrecompiledErrorTerminalContext
 {
     fn project_payload(
         &self,

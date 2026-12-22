@@ -137,11 +137,6 @@ pub(super) struct ProviderFailureMappedPlan {
     pub(super) attachment: ProviderFailurePlannedAttachment,
 }
 
-struct MatchedProviderFailurePort {
-    facts: ProviderFailureFacts,
-    row: &'static ProviderFailureMappingRow,
-}
-
 type StageResolver = fn(&ProviderFailureFacts) -> &'static str;
 type CodeResolver = fn(&ProviderFailureFacts) -> String;
 type AttachmentResolver =
@@ -474,18 +469,31 @@ fn chip_validate_provider_failure_facts(
     Ok(facts)
 }
 
-fn chip_match_provider_failure_rule(
-    ctx: &ProviderFailureMappingPolicy,
-    facts: ProviderFailureFacts,
-) -> Result<MatchedProviderFailurePort, String> {
-    let row = table_fsm::decide_one(ctx.rows, |r| r.0 == facts.class, |r| r)
-        .map_err(|_| "PROVIDER_FAILURE_MAPPING_DECISION_ERROR".to_string())?;
-    Ok(MatchedProviderFailurePort { facts, row })
+impl table_fsm::l0_chips::V3L0OrderedRulePolicy<ProviderFailureFacts, ProviderFailureMappingRow>
+    for ProviderFailureMappingPolicy
+{
+    fn ordered_rules(&self) -> &'static [ProviderFailureMappingRow] {
+        self.rows
+    }
+
+    fn rule_accepts(&self, row: &ProviderFailureMappingRow, facts: &ProviderFailureFacts) -> bool {
+        row.0 == facts.class
+    }
+
+    fn no_match_error(&self) -> &'static str {
+        "PROVIDER_FAILURE_MAPPING_DECISION_ERROR"
+    }
 }
 
 fn chip_project_provider_failure_plan(
     _ctx: &ProviderFailureMappingPolicy,
-    MatchedProviderFailurePort { facts, row }: MatchedProviderFailurePort,
+    table_fsm::l0_chips::V3L0MatchedRulePort {
+        hot: facts,
+        rule: row,
+    }: table_fsm::l0_chips::V3L0MatchedRulePort<
+        ProviderFailureFacts,
+        ProviderFailureMappingRow,
+    >,
 ) -> Result<ProviderFailureMappedPlan, String> {
     let (_, source_kind, resolve_stage, resolve_direct, resolve_external, resolve_attachment) =
         *row;
@@ -520,11 +528,11 @@ pub(super) fn provider_failure_mapping_circuit(
                 chip_validate_provider_failure_facts,
             ),
             Chip::new(
-                "match_provider_failure_rule",
+                "routecodex.v3.l0.match_ordered_rule",
                 "validated-provider-failure-facts",
                 "matched-provider-failure-rule",
                 Effect::Pure,
-                chip_match_provider_failure_rule,
+                table_fsm::l0_chips::l0_match_ordered_rule,
             ),
             Chip::new(
                 "project_provider_failure_plan",
