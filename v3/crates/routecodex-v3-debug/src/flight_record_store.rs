@@ -260,15 +260,6 @@ fn prepare_and_write(
         serde_json::to_vec_pretty(&manifest)
             .map_err(|_| FlightRecordFailure::SanitizationFailed)?,
     );
-    let _guard =
-        lock_v3_codex_sample_filesystem(root).map_err(|_| FlightRecordFailure::WriteFailed)?;
-    if matches!(
-        admit_v3_codex_sample_failure(root, None, SystemTime::now())
-            .map_err(|_| FlightRecordFailure::WriteFailed)?,
-        V3CodexSampleRetentionAdmission::FailureReserveFull
-    ) {
-        return Err(FlightRecordFailure::DiskQuotaRejected);
-    }
     let dir = v3_codex_sample_request_dir_in(
         root,
         capture.port,
@@ -282,6 +273,15 @@ fn prepare_and_write(
             .as_str()
             .ok_or(FlightRecordFailure::SanitizationFailed)?,
     );
+    let _guard =
+        lock_v3_codex_sample_filesystem(root).map_err(|_| FlightRecordFailure::WriteFailed)?;
+    if matches!(
+        admit_v3_codex_sample_failure(root, Some(&dir), SystemTime::now())
+            .map_err(|_| FlightRecordFailure::WriteFailed)?,
+        V3CodexSampleRetentionAdmission::FailureReserveFull
+    ) {
+        return Err(FlightRecordFailure::DiskQuotaRejected);
+    }
     let parent = dir.parent().ok_or(FlightRecordFailure::WriteFailed)?;
     private_dirs(root, parent).map_err(|_| FlightRecordFailure::WriteFailed)?;
     static NEXT: AtomicU64 = AtomicU64::new(0);

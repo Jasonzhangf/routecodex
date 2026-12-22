@@ -1471,6 +1471,8 @@ fn compile_pool_match(
             "reasoning",
             "thinking",
             "coding",
+            "main",
+            "sub",
             "longcontext",
             "tools",
             "search",

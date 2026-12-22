@@ -1201,36 +1201,35 @@ impl V3ManagedLifecycle {
                 if let Some(transfer) = transfer.take() {
                     transfer.reject();
                 }
-                let recovered_live_owner = recover_unreachable_live_control_owner(
-                    &control_instance_dir,
-                    &control_declaration,
-                    deadline,
-                )
-                .await?;
-                match resolve_restart_recovery_action(
-                    RestartControlExchangeKind::Rejected,
-                    recovered_live_owner,
+                // A reachable owner that answered `accepted: false` still owns
+                // its generation: the answer itself proves it is live and holds
+                // custody. Recovery must never run on that owner.
+                // `recover_unreachable_live_control_owner` would SIGTERM/SIGKILL
+                // the answering pid and unlink the control socket it just
+                // replied on; the following `reap_inactive_runtime_files` would
+                // then classify the now-unmatched generation as `Unverified`
+                // and report "refusing to reap an unverified managed
+                // generation" instead of the owner's own rejection.
+                //
+                // Every rejection producer in the control plane reports
+                // `state: Running`, so the reply itself is the liveness proof.
+                // The rejection therefore always retains custody; a relaunch is
+                // reachable only from the `NotRunning` branch below, which is
+                // entered exclusively when the owner did not answer at all.
+                let action = resolve_restart_recovery_action(
+                    RestartControlExchangeKind::RejectedRetainOwner,
                     false,
-                ) {
-                    RestartRecoveryAction::RelaunchRecoveredOwner => {
-                        return self
-                            .relaunch_recovered_owner(
-                                &control_instance_dir,
-                                &control_declaration,
-                                &instance_dir,
-                                &declaration,
-                                &manifest,
-                                executable_path.as_ref(),
-                                started_at,
-                                deadline,
-                                &mut observe,
-                            )
-                            .await;
-                    }
-                    RestartRecoveryAction::WaitReplacement => unreachable!(),
+                    false,
+                );
+                debug_assert_eq!(action, RestartRecoveryAction::FailControlError);
+                match action {
                     RestartRecoveryAction::FailControlError => {
                         return Err(V3LifecycleError::IdentityMismatch(response.message));
                     }
+                    RestartRecoveryAction::RelaunchRecoveredOwner
+                    | RestartRecoveryAction::WaitReplacement => unreachable!(
+                        "a rejected exchange retains custody; the table must never relaunch an owner that answered"
+                    ),
                 }
             }
             Err(error @ V3LifecycleError::NotRunning(_)) => {
@@ -1746,7 +1745,8 @@ impl V3ManagedLifecycle {
 enum RestartControlExchangeKind {
     Accepted,
     Unreachable,
-    Rejected,
+    RejectedRetainOwner,
+    RejectedRecoverable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1787,13 +1787,19 @@ const RESTART_RECOVERY_TABLE: &[(
         RestartRecoveryAction::FailControlError,
     ),
     (
-        RestartControlExchangeKind::Rejected,
+        RestartControlExchangeKind::RejectedRetainOwner,
+        false,
+        false,
+        RestartRecoveryAction::FailControlError,
+    ),
+    (
+        RestartControlExchangeKind::RejectedRecoverable,
         true,
         false,
         RestartRecoveryAction::RelaunchRecoveredOwner,
     ),
     (
-        RestartControlExchangeKind::Rejected,
+        RestartControlExchangeKind::RejectedRecoverable,
         false,
         false,
         RestartRecoveryAction::FailControlError,
@@ -1809,8 +1815,11 @@ fn resolve_restart_recovery_action(
         if kind == exchange
             && (kind == RestartControlExchangeKind::Accepted
                 || (recovered == recovered_live_owner
-                    && (kind == RestartControlExchangeKind::Rejected
-                        || recovered
+                    && (matches!(
+                        kind,
+                        RestartControlExchangeKind::RejectedRetainOwner
+                            | RestartControlExchangeKind::RejectedRecoverable
+                    ) || recovered
                         || stale == stale_owned_unreachable)))
         {
             return action;
@@ -2263,7 +2272,7 @@ fn positive_zombie_row(pid: u32, bytes: &[u8]) -> bool {
     let mut fields = row.split_ascii_whitespace();
     pid != 0
         && fields.next() == Some(pid.to_string().as_str())
-        && fields.next() == Some("Z")
+        && matches!(fields.next(), Some("Z" | "Z+"))
         && fields.next().is_none()
         && lines.next().is_none()
 }

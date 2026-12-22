@@ -559,27 +559,34 @@ tiers = [
         .expect("main+sub config must compile without explicit default");
     let pools = &manifest.route_groups["any-name"].pools;
 
-    for pool_id in ["thinking", "coding"] {
-        assert_eq!(
-            pools[pool_id].selection.strategy,
-            routecodex_v3_config::V3SelectionStrategy::Weighted
-        );
-        let models: Vec<&str> = pools[pool_id]
-            .targets
-            .iter()
-            .map(|t| t.model.as_deref().unwrap())
-            .collect();
-        assert_eq!(models, vec!["m-main", "m-shared", "m-main-2"], "{pool_id}");
-    }
-    for pool_id in ["tools", "search", "web_search"] {
-        let models: Vec<&str> = pools[pool_id]
-            .targets
-            .iter()
-            .map(|t| t.model.as_deref().unwrap())
-            .collect();
-        assert_eq!(models, vec!["m-shared", "m-main-2", "m-sub"], "{pool_id}");
-    }
-    for pool_id in ["compact", "multimodal", "longcontext"] {
+    assert_eq!(
+        pools["main"].selection.strategy,
+        routecodex_v3_config::V3SelectionStrategy::Weighted
+    );
+    let main_models: Vec<&str> = pools["main"]
+        .targets
+        .iter()
+        .map(|t| t.model.as_deref().unwrap())
+        .collect();
+    assert_eq!(main_models, vec!["m-main", "m-shared", "m-main-2"]);
+
+    let sub_models: Vec<&str> = pools["sub"]
+        .targets
+        .iter()
+        .map(|t| t.model.as_deref().unwrap())
+        .collect();
+    assert_eq!(sub_models, vec!["m-shared", "m-main-2", "m-sub"]);
+
+    for pool_id in [
+        "thinking",
+        "coding",
+        "tools",
+        "search",
+        "web_search",
+        "compact",
+        "multimodal",
+        "longcontext",
+    ] {
         assert!(
             pools[pool_id].targets.is_empty(),
             "{pool_id} must stay empty when omitted"
@@ -627,11 +634,10 @@ fn main_only_and_sub_only_configs_synthesize_default_and_validate_boundaries() {
     let manifest = V3UserConfigStore::new(&main_only).load_manifest().unwrap();
     let pools = &manifest.route_groups["any-name"].pools;
     assert_eq!(pools["default"].targets[0].model.as_deref(), Some("m-main"));
-    assert_eq!(
-        pools["thinking"].targets[0].model.as_deref(),
-        Some("m-main")
-    );
-    assert_eq!(pools["coding"].targets[0].model.as_deref(), Some("m-main"));
+    assert_eq!(pools["main"].targets[0].model.as_deref(), Some("m-main"));
+    assert!(pools["sub"].targets.is_empty());
+    assert!(pools["thinking"].targets.is_empty());
+    assert!(pools["coding"].targets.is_empty());
     assert!(pools["tools"].targets.is_empty());
     assert!(pools["compact"].targets.is_empty());
     fs::remove_dir_all(main_only.parent().unwrap()).unwrap();
@@ -643,12 +649,11 @@ fn main_only_and_sub_only_configs_synthesize_default_and_validate_boundaries() {
     let manifest = V3UserConfigStore::new(&sub_only).load_manifest().unwrap();
     let pools = &manifest.route_groups["any-name"].pools;
     assert_eq!(pools["default"].targets[0].model.as_deref(), Some("m-sub"));
-    assert_eq!(pools["tools"].targets[0].model.as_deref(), Some("m-sub"));
-    assert_eq!(pools["search"].targets[0].model.as_deref(), Some("m-sub"));
-    assert_eq!(
-        pools["web_search"].targets[0].model.as_deref(),
-        Some("m-sub")
-    );
+    assert_eq!(pools["sub"].targets[0].model.as_deref(), Some("m-sub"));
+    assert!(pools["main"].targets.is_empty());
+    assert!(pools["tools"].targets.is_empty());
+    assert!(pools["search"].targets.is_empty());
+    assert!(pools["web_search"].targets.is_empty());
     assert!(pools["thinking"].targets.is_empty());
     fs::remove_dir_all(sub_only.parent().unwrap()).unwrap();
 
@@ -701,12 +706,11 @@ tiers = [[{ use = "cc/m-sub" }]]
         pools["thinking"].targets[0].model.as_deref(),
         Some("m-think")
     );
-    assert_eq!(pools["coding"].targets[0].model.as_deref(), Some("m-main"));
-    assert_eq!(pools["tools"].targets[0].model.as_deref(), Some("m-sub"));
-    assert_eq!(pools["search"].targets[0].model.as_deref(), Some("m-sub"));
-    assert_eq!(
-        pools["web_search"].targets[0].model.as_deref(),
-        Some("m-sub")
-    );
+    assert_eq!(pools["main"].targets[0].model.as_deref(), Some("m-main"));
+    assert_eq!(pools["sub"].targets[0].model.as_deref(), Some("m-sub"));
+    assert!(pools["coding"].targets.is_empty());
+    assert!(pools["tools"].targets.is_empty());
+    assert!(pools["search"].targets.is_empty());
+    assert!(pools["web_search"].targets.is_empty());
     fs::remove_dir_all(config_path.parent().unwrap()).unwrap();
 }

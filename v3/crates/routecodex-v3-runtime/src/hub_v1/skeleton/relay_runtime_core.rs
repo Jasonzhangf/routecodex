@@ -2337,9 +2337,9 @@ where
                     $stream_obs,
                 ));
             }
-            consecutive_errors = consecutive_errors.saturating_add(1);
-            crate::operation_runner::plan_execution::sleep_consecutive_error_backoff(
-                consecutive_errors,
+            crate::operation_runner::plan_execution::apply_consecutive_error_backoff(
+                active_attempt_dispatched,
+                &mut consecutive_errors,
                 request_execution_control
                     .attempt_budget()
                     .residence_deadline(),

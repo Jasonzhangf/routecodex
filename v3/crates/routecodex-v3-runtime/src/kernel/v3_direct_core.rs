@@ -1171,9 +1171,9 @@ where
                             retry_selected = None;
                             continue;
                         }
-                        consecutive_errors = consecutive_errors.saturating_add(1);
-                        crate::operation_runner::plan_execution::sleep_consecutive_error_backoff(
-                            consecutive_errors,
+                        crate::operation_runner::plan_execution::apply_consecutive_error_backoff(
+                            $dispatched,
+                            &mut consecutive_errors,
                             attempt_budget.residence_deadline(),
                         )
                         .await;

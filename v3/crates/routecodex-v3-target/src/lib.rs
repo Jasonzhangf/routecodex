@@ -879,13 +879,25 @@ impl V3TargetInterpreter {
                             candidate.auth_alias,
                             candidate.model_id
                         ),
-                        V3CandidateEligibilityVerdict::ConcurrencySaturated => format!(
-                            "{}:{}:{}:{}:provider_concurrency_saturated",
-                            candidate.provider_id,
-                            candidate.interface_id,
-                            candidate.auth_alias,
-                            candidate.model_id
-                        ),
+                        V3CandidateEligibilityVerdict::ConcurrencySaturated => {
+                            if select_chip::concurrency_saturation_triggers_slot_wait(
+                                facts.health_available,
+                            ) {
+                                format!(
+                                    "{}:{}:{}:{}:provider_concurrency_saturated",
+                                    candidate.provider_id,
+                                    candidate.interface_id,
+                                    candidate.auth_alias,
+                                    candidate.model_id
+                                )
+                            } else {
+                                format_candidate_scheduling_unavailable(
+                                    candidate,
+                                    &projection,
+                                    facts.health_block_kind,
+                                )
+                            }
+                        }
                         V3CandidateEligibilityVerdict::AccountRotationNotCurrent => format!(
                             "{}:{}:{}:{}:account_rotation_not_current",
                             candidate.provider_id,

@@ -333,6 +333,88 @@ pub fn is_v3_route_group_single_provider_visible_model(
         .is_some_and(|providers| providers.len() == 1)
 }
 
+/// 收集路由组内所有可达的 `(provider_id, model_id)` 组合（含 forwarder 展开），
+/// 供 `/v1/models` 直连目录按完整身份精确曝光，不因多个 provider 共用同一
+/// `visible_id` 而丢失其他 provider 的直连条目。
+pub fn collect_v3_route_group_provider_models(
+    manifest: &V3Config05ManifestPublished,
+    routing_group: &str,
+) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
+    let Some(group) = manifest.route_groups.get(routing_group) else {
+        return out;
+    };
+    let mut visiting_forwarders = BTreeSet::new();
+    for pool in group.pools.values() {
+        for target in &pool.targets {
+            collect_v3_provider_models_from_target(
+                manifest,
+                target,
+                &mut visiting_forwarders,
+                &mut out,
+            );
+        }
+    }
+    out
+}
+
+fn collect_v3_provider_models_from_target(
+    manifest: &V3Config05ManifestPublished,
+    target: &V3RoutePoolTargetManifest,
+    visiting_forwarders: &mut BTreeSet<String>,
+    out: &mut BTreeSet<(String, String)>,
+) {
+    match target.kind {
+        V3RouteTargetKind::ProviderModel => {
+            let (Some(provider_id), Some(model_id)) =
+                (target.provider.as_ref(), target.model.as_ref())
+            else {
+                return;
+            };
+            let Some(provider) = manifest.providers.get(provider_id) else {
+                return;
+            };
+            if !provider.enabled {
+                return;
+            }
+            if provider.models.contains_key(model_id) {
+                out.insert((provider_id.clone(), model_id.clone()));
+            }
+        }
+        V3RouteTargetKind::Forwarder => {
+            let Some(forwarder_id) = target.id.as_ref() else {
+                return;
+            };
+            if !visiting_forwarders.insert(forwarder_id.clone()) {
+                return;
+            }
+            if let Some(forwarder) = manifest.forwarders.get(forwarder_id) {
+                if forwarder.enabled {
+                    for child in &forwarder.targets {
+                        let route_target = V3RoutePoolTargetManifest {
+                            kind: child.kind.clone(),
+                            id: child.id.clone(),
+                            provider: child.provider.clone(),
+                            model: child.model.clone(),
+                            key: child.key.clone(),
+                            interface: child.interface.clone(),
+                            priority: child.priority,
+                            weight: child.weight,
+                        };
+                        collect_v3_provider_models_from_target(
+                            manifest,
+                            &route_target,
+                            visiting_forwarders,
+                            out,
+                        );
+                    }
+                }
+            }
+            visiting_forwarders.remove(forwarder_id);
+        }
+    }
+}
+
 fn collect_v3_visible_provider_ids_from_target(
     manifest: &V3Config05ManifestPublished,
     target: &V3RoutePoolTargetManifest,

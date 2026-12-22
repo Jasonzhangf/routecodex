@@ -921,7 +921,7 @@ async fn run_mode(case: DsmlCase, sse: bool, relay: bool) {
             "native reasoning was lost: {result}"
         );
         let call = calls[0];
-        assert_eq!(call["id"], "fc_terminal");
+        assert_eq!(call["id"], "fc_wire");
         assert_eq!(call["call_id"], "reordered_call");
         assert_eq!(
             serde_json::from_str::<Value>(call["arguments"].as_str().unwrap()).unwrap(),

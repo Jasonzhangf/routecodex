@@ -386,3 +386,93 @@ fn compaction_uses_explicit_compact_pool_and_falls_back_to_default_when_empty() 
     assert_eq!(hit.pool_id, "default");
     assert_eq!(hit.target_id.as_deref(), Some("default-target"));
 }
+
+#[test]
+fn simplified_main_and_sub_pools_are_selected_directly_with_legacy_override() {
+    let router = V3VirtualRouter::default();
+    let mut base = manifest();
+    let pools = &mut base.route_groups.get_mut("g").unwrap().pools;
+    for (pool_id, precedence) in [("main", 4), ("sub", 31)] {
+        pools.insert(
+            pool_id.into(),
+            V3RoutePoolManifest {
+                id: pool_id.into(),
+                active_keys: None,
+                selection: V3SelectionPolicy::default(),
+                match_rule: Some(V3RoutePoolMatchManifest {
+                    precedence,
+                    entry_protocol: None,
+                    models: Vec::new(),
+                    required_capabilities: vec![pool_id.into()],
+                    min_input_tokens: None,
+                    max_input_tokens: None,
+                }),
+                route_object: None,
+                features: BTreeMap::new(),
+                targets: vec![target(&format!("{pool_id}-target"))],
+            },
+        );
+    }
+
+    for (candidates, expected_pool, expected_target) in [
+        (vec!["thinking", "default"], "main", "main-target"),
+        (vec!["coding", "default"], "main", "main-target"),
+        (vec!["tools", "default"], "sub", "sub-target"),
+        (vec!["search", "default"], "sub", "sub-target"),
+        (vec!["web_search", "default"], "sub", "sub-target"),
+        (
+            vec!["longcontext", "coding", "default"],
+            "main",
+            "main-target",
+        ),
+    ] {
+        let mut facts = V3RouterRequestFacts::from_endpoint("/v1/responses");
+        facts.route_classification.route_name = candidates[0].into();
+        facts.route_classification.candidates = candidates.into_iter().map(String::from).collect();
+        let classified = router
+            .classify_request_with_facts(&base, "s", "/v1/responses", facts)
+            .unwrap();
+        let plan = router.resolve_route_pool_plan(&base, classified).unwrap();
+        let hit = router.hit_opaque_target_plan_once(plan, 0).unwrap();
+        assert_eq!(hit.pool_id, expected_pool);
+        assert_eq!(hit.target_id.as_deref(), Some(expected_target));
+    }
+
+    let mut with_explicit_thinking = base;
+    with_explicit_thinking
+        .route_groups
+        .get_mut("g")
+        .unwrap()
+        .pools
+        .insert(
+            "thinking".into(),
+            V3RoutePoolManifest {
+                id: "thinking".into(),
+                active_keys: None,
+                selection: V3SelectionPolicy::default(),
+                match_rule: Some(V3RoutePoolMatchManifest {
+                    precedence: 2,
+                    entry_protocol: None,
+                    models: Vec::new(),
+                    required_capabilities: vec!["thinking".into()],
+                    min_input_tokens: None,
+                    max_input_tokens: None,
+                }),
+                route_object: None,
+                features: BTreeMap::new(),
+                targets: vec![target("thinking-target")],
+            },
+        );
+    let mut facts = V3RouterRequestFacts::from_endpoint("/v1/responses");
+    facts.route_classification.route_name = "thinking".into();
+    facts.route_classification.candidates = vec!["thinking".into(), "default".into()];
+    let classified = router
+        .classify_request_with_facts(&with_explicit_thinking, "s", "/v1/responses", facts)
+        .unwrap();
+    let plan = router
+        .resolve_route_pool_plan(&with_explicit_thinking, classified)
+        .unwrap();
+    let hit = router.hit_opaque_target_plan_once(plan, 0).unwrap();
+    assert_eq!(hit.pool_id, "thinking");
+    assert_eq!(hit.target_id.as_deref(), Some("thinking-target"));
+}

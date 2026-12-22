@@ -63,6 +63,14 @@ targets = []
 match = { precedence = 3, required_capabilities = ["coding"] }
 targets = []
 
+[route_groups.routecodex_v3_4444.pools.main]
+match = { precedence = 4, required_capabilities = ["main"] }
+targets = []
+
+[route_groups.routecodex_v3_4444.pools.sub]
+match = { precedence = 31, required_capabilities = ["sub"] }
+targets = []
+
 [route_groups.routecodex_v3_4444.pools.tools]
 match = { precedence = 30, required_capabilities = ["tools"] }
 targets = []
