@@ -2438,7 +2438,7 @@ fn record_and_emit_v3_error_projection(
 fn responses_client_identity_headers(headers: &HeaderMap) -> Vec<(String, String)> {
     V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES
         .iter()
-        .copied()
+        .map(|(name, _)| *name)
         .filter(|name| {
             !headers
                 .get_all("connection")

@@ -451,12 +451,12 @@ fn compile_entry_protocol_bindings(
                 expected_patterns
             )));
         }
-        if crate::table_fsm::select(EXECUTION_MODES, |mode| *mode == binding.execution_mode)
+        if crate::table_fsm::select(EXECUTION_MODES, |(_, mode)| *mode == binding.execution_mode)
             .is_none()
         {
             let expected = EXECUTION_MODES
                 .iter()
-                .map(|mode| mode.as_str())
+                .map(|(name, _)| *name)
                 .collect::<Vec<_>>()
                 .join(" or ");
             return Err(validation(format!(
