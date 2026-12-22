@@ -133,10 +133,47 @@ const DEFAULT_HOOKS_SETTLE_RULES: &[V3HooksSettleRuleRow] = &[
     (Some(false), Some(false), V3HooksSettleOutcome::FailSession),
 ];
 
-type HooksDedupProjector =
-    fn(
-        V3HooksIntentDeliveryState,
-    ) -> Result<ControlFlow<V3HooksIntentDeliveryPlan, V3HooksIntentDeliveryState>, String>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HooksDedupProjectorKind {
+    PassThrough,
+    AdmitPending,
+    RejectConflict,
+    ReplayOutcome,
+    RejectPriorIncomplete,
+}
+
+fn project_hooks_dedup(
+    kind: HooksDedupProjectorKind,
+    state: V3HooksIntentDeliveryState,
+) -> Result<ControlFlow<V3HooksIntentDeliveryPlan, V3HooksIntentDeliveryState>, String> {
+    mux::mux2_lazy(
+        cmp::eq(kind, HooksDedupProjectorKind::PassThrough),
+        state,
+        |state| project_dedup_pass_through(state),
+        |state| {
+            mux::mux2_lazy(
+                cmp::eq(kind, HooksDedupProjectorKind::AdmitPending),
+                state,
+                |state| project_dedup_admit_pending(state),
+                |state| {
+                    mux::mux2_lazy(
+                        cmp::eq(kind, HooksDedupProjectorKind::RejectConflict),
+                        state,
+                        |state| project_dedup_reject_conflict(state),
+                        |state| {
+                            mux::mux2_lazy(
+                                cmp::eq(kind, HooksDedupProjectorKind::ReplayOutcome),
+                                state,
+                                |state| project_dedup_replay_outcome(state),
+                                |state| project_dedup_reject_prior_incomplete(state),
+                            )
+                        },
+                    )
+                },
+            )
+        },
+    )
+}
 
 fn project_dedup_pass_through(
     state: V3HooksIntentDeliveryState,
@@ -190,17 +227,26 @@ fn project_dedup_reject_prior_incomplete(
 }
 
 // @table:decisions object=HooksDedupProjection module=hooks
-const HOOKS_DEDUP_PROJECTORS: &[(V3HooksDedupPla, HooksDedupProjector)] = &[
-    (V3HooksDedupPla::PassThrough, project_dedup_pass_through),
-    (V3HooksDedupPla::AdmitPending, project_dedup_admit_pending),
+const HOOKS_DEDUP_PROJECTORS: &[(V3HooksDedupPla, HooksDedupProjectorKind)] = &[
+    (
+        V3HooksDedupPla::PassThrough,
+        HooksDedupProjectorKind::PassThrough,
+    ),
+    (
+        V3HooksDedupPla::AdmitPending,
+        HooksDedupProjectorKind::AdmitPending,
+    ),
     (
         V3HooksDedupPla::RejectConflict,
-        project_dedup_reject_conflict,
+        HooksDedupProjectorKind::RejectConflict,
     ),
-    (V3HooksDedupPla::ReplayOutcome, project_dedup_replay_outcome),
+    (
+        V3HooksDedupPla::ReplayOutcome,
+        HooksDedupProjectorKind::ReplayOutcome,
+    ),
     (
         V3HooksDedupPla::RejectPriorIncomplete,
-        project_dedup_reject_prior_incomplete,
+        HooksDedupProjectorKind::RejectPriorIncomplete,
     ),
 ];
 
@@ -239,10 +285,10 @@ impl
         let projector = decide_one(
             HOOKS_DEDUP_PROJECTORS,
             |(tag, _)| cmp::eq(*tag, decision),
-            |(_, projector)| *projector,
+            |(_, kind)| *kind,
         )
         .map_err(|_| "hooks dedup projector table ambiguous".to_string())?;
-        projector(input)
+        project_hooks_dedup(projector, input)
     }
 
     fn pla_error(&self) -> &'static str {
@@ -255,10 +301,47 @@ type ReadinessData = (
     SessionStatus,
     Option<Result<SendAttemptEvidence, AppServerError>>,
 );
-type HooksReadinessProjector =
-    fn(
-        ReadinessData,
-    ) -> Result<ControlFlow<V3HooksIntentDeliveryPlan, V3HooksIntentDeliveryState>, String>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HooksReadinessProjectorKind {
+    DeferIdleOnly,
+    FailUnknownSession,
+    FailDisconnected,
+    PassToSettle,
+    ProceedToSend,
+}
+
+fn project_hooks_readiness(
+    kind: HooksReadinessProjectorKind,
+    data: ReadinessData,
+) -> Result<ControlFlow<V3HooksIntentDeliveryPlan, V3HooksIntentDeliveryState>, String> {
+    mux::mux2_lazy(
+        cmp::eq(kind, HooksReadinessProjectorKind::DeferIdleOnly),
+        data,
+        |data| project_readiness_defer_idle_only(data),
+        |data| {
+            mux::mux2_lazy(
+                cmp::eq(kind, HooksReadinessProjectorKind::FailUnknownSession),
+                data,
+                |data| project_readiness_fail_unknown(data),
+                |data| {
+                    mux::mux2_lazy(
+                        cmp::eq(kind, HooksReadinessProjectorKind::FailDisconnected),
+                        data,
+                        |data| project_readiness_fail_disconnected(data),
+                        |data| {
+                            mux::mux2_lazy(
+                                cmp::eq(kind, HooksReadinessProjectorKind::PassToSettle),
+                                data,
+                                |data| project_readiness_pass_to_settle(data),
+                                |data| project_readiness_proceed_to_send(data),
+                            )
+                        },
+                    )
+                },
+            )
+        },
+    )
+}
 
 fn project_readiness_defer_idle_only(
     (intent, _status, _attempt_result): ReadinessData,
@@ -309,26 +392,26 @@ fn project_readiness_proceed_to_send(
 }
 
 // @table:decisions object=HooksReadinessProjection module=hooks
-const HOOKS_READINESS_PROJECTORS: &[(V3HooksReadinessOutcome, HooksReadinessProjector)] = &[
+const HOOKS_READINESS_PROJECTORS: &[(V3HooksReadinessOutcome, HooksReadinessProjectorKind)] = &[
     (
         V3HooksReadinessOutcome::DeferIdleOnly,
-        project_readiness_defer_idle_only,
+        HooksReadinessProjectorKind::DeferIdleOnly,
     ),
     (
         V3HooksReadinessOutcome::FailUnknownSession,
-        project_readiness_fail_unknown,
+        HooksReadinessProjectorKind::FailUnknownSession,
     ),
     (
         V3HooksReadinessOutcome::FailDisconnected,
-        project_readiness_fail_disconnected,
+        HooksReadinessProjectorKind::FailDisconnected,
     ),
     (
         V3HooksReadinessOutcome::PassToSettle,
-        project_readiness_pass_to_settle,
+        HooksReadinessProjectorKind::PassToSettle,
     ),
     (
         V3HooksReadinessOutcome::ProceedToSend,
-        project_readiness_proceed_to_send,
+        HooksReadinessProjectorKind::ProceedToSend,
     ),
 ];
 
@@ -372,17 +455,38 @@ fn chip_hooks_gate_session_readiness(
     let projector = decide_one(
         HOOKS_READINESS_PROJECTORS,
         |(tag, _)| cmp::eq(*tag, outcome),
-        |(_, projector)| *projector,
+        |(_, kind)| *kind,
     )
     .map_err(|_| "hooks readiness projector table ambiguous".to_string())?;
-    projector((intent, status, attempt_result))
+    project_hooks_readiness(projector, (intent, status, attempt_result))
 }
 
 type SettleData = (String, Result<SendAttemptEvidence, AppServerError>);
-type HooksSettleProjector =
-    fn(
-        SettleData,
-    ) -> Result<ControlFlow<V3HooksIntentDeliveryPlan, V3HooksIntentDeliveryState>, String>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HooksSettleProjectorKind {
+    CommitSent,
+    CommitUnknownDelivery,
+    FailSession,
+}
+
+fn project_hooks_settle(
+    kind: HooksSettleProjectorKind,
+    data: SettleData,
+) -> Result<ControlFlow<V3HooksIntentDeliveryPlan, V3HooksIntentDeliveryState>, String> {
+    mux::mux2_lazy(
+        cmp::eq(kind, HooksSettleProjectorKind::CommitSent),
+        data,
+        |data| project_settle_commit_sent(data),
+        |data| {
+            mux::mux2_lazy(
+                cmp::eq(kind, HooksSettleProjectorKind::CommitUnknownDelivery),
+                data,
+                |data| project_settle_commit_unknown(data),
+                |data| project_settle_fail_session(data),
+            )
+        },
+    )
+}
 
 fn project_settle_commit_sent(
     (_intent_id, attempt_result): SettleData,
@@ -433,15 +537,18 @@ fn project_settle_fail_session(
 }
 
 // @table:decisions object=HooksSettleProjection module=hooks
-const HOOKS_SETTLE_PROJECTORS: &[(V3HooksSettleOutcome, HooksSettleProjector)] = &[
-    (V3HooksSettleOutcome::CommitSent, project_settle_commit_sent),
+const HOOKS_SETTLE_PROJECTORS: &[(V3HooksSettleOutcome, HooksSettleProjectorKind)] = &[
+    (
+        V3HooksSettleOutcome::CommitSent,
+        HooksSettleProjectorKind::CommitSent,
+    ),
     (
         V3HooksSettleOutcome::CommitUnknownDelivery,
-        project_settle_commit_unknown,
+        HooksSettleProjectorKind::CommitUnknownDelivery,
     ),
     (
         V3HooksSettleOutcome::FailSession,
-        project_settle_fail_session,
+        HooksSettleProjectorKind::FailSession,
     ),
 ];
 
@@ -480,10 +587,10 @@ fn chip_hooks_settle_send_attempt(
     let projector = decide_one(
         HOOKS_SETTLE_PROJECTORS,
         |(tag, _)| cmp::eq(*tag, outcome),
-        |(_, projector)| *projector,
+        |(_, kind)| *kind,
     )
     .map_err(|_| "hooks settle projector table ambiguous".to_string())?;
-    projector((intent_id, attempt_result))
+    project_hooks_settle(projector, (intent_id, attempt_result))
 }
 
 #[compile_chips]
