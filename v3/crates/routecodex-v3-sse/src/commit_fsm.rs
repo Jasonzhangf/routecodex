@@ -388,35 +388,42 @@ fn client_commit_from_table_state(state: ClientCommitTableState) -> Option<V3Cli
     select(CLIENT_COMMIT_STATE_ROWS, |row| row.1 == state).map(|row| row.0)
 }
 
-type ClientCommitGuardFn = fn(&V3ClientSseOutcomeContext) -> bool;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClientCommitGuard {
+    Always,
+    ProtocolError,
+    TransportError,
+    SseSuccess,
+    FramedSuccess,
+}
 
 #[derive(Debug, Clone, Copy)]
 struct ClientCommitTransition {
     from: ClientCommitTableState,
     op: V3ClientSseCommitOp,
-    guard: ClientCommitGuardFn,
+    guard: ClientCommitGuard,
     to: ClientCommitTableState,
     emit: &'static str,
 }
 
-fn client_guard_always(_: &V3ClientSseOutcomeContext) -> bool {
-    true
-}
-
-fn client_guard_protocol_error(ctx: &V3ClientSseOutcomeContext) -> bool {
-    ctx.has_protocol_error_sidecar
-}
-
-fn client_guard_transport_error(ctx: &V3ClientSseOutcomeContext) -> bool {
-    !ctx.has_protocol_error_sidecar && !ctx.is_http_success
-}
-
-fn client_guard_sse_success(ctx: &V3ClientSseOutcomeContext) -> bool {
-    !ctx.has_protocol_error_sidecar && ctx.is_http_success && ctx.is_event_stream_content_type
-}
-
-fn client_guard_framed_success(ctx: &V3ClientSseOutcomeContext) -> bool {
-    !ctx.has_protocol_error_sidecar && ctx.is_http_success && !ctx.is_event_stream_content_type
+fn client_commit_guard_allows(guard: ClientCommitGuard, ctx: &V3ClientSseOutcomeContext) -> bool {
+    match guard {
+        ClientCommitGuard::Always => true,
+        ClientCommitGuard::ProtocolError => ctx.has_protocol_error_sidecar,
+        ClientCommitGuard::TransportError => {
+            !ctx.has_protocol_error_sidecar && !ctx.is_http_success
+        }
+        ClientCommitGuard::SseSuccess => {
+            !ctx.has_protocol_error_sidecar
+                && ctx.is_http_success
+                && ctx.is_event_stream_content_type
+        }
+        ClientCommitGuard::FramedSuccess => {
+            !ctx.has_protocol_error_sidecar
+                && ctx.is_http_success
+                && !ctx.is_event_stream_content_type
+        }
+    }
 }
 
 // @table:transitions object=ClientSseCommitState module=sse initial=AwaitOutcome terminal=ClientFinished
@@ -424,126 +431,126 @@ const CLIENT_SSE_COMMIT_TRANSITIONS: &[ClientCommitTransition] = &[
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcome,
         op: V3ClientSseCommitOp::SendKeepalive,
-        guard: client_guard_always,
+        guard: ClientCommitGuard::Always,
         to: ClientCommitTableState::AwaitOutcomeKeepalive,
         emit: "client.emit_keepalive",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcome,
         op: V3ClientSseCommitOp::AcceptOutcome,
-        guard: client_guard_protocol_error,
+        guard: ClientCommitGuard::ProtocolError,
         to: ClientCommitTableState::ClientFinished,
         emit: "client.protocol_error_finish",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcome,
         op: V3ClientSseCommitOp::AcceptOutcome,
-        guard: client_guard_transport_error,
+        guard: ClientCommitGuard::TransportError,
         to: ClientCommitTableState::ClientFinished,
         emit: "client.transport_error_finish",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcome,
         op: V3ClientSseCommitOp::AcceptOutcome,
-        guard: client_guard_sse_success,
+        guard: ClientCommitGuard::SseSuccess,
         to: ClientCommitTableState::DrainingSse,
         emit: "client.commit_drain_sse",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcome,
         op: V3ClientSseCommitOp::AcceptOutcome,
-        guard: client_guard_framed_success,
+        guard: ClientCommitGuard::FramedSuccess,
         to: ClientCommitTableState::FramingCommittedPayload,
         emit: "client.commit_frame_non_sse",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcome,
         op: V3ClientSseCommitOp::AbortTransport,
-        guard: client_guard_always,
+        guard: ClientCommitGuard::Always,
         to: ClientCommitTableState::ClientFinished,
         emit: "client.abort_transport",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcomeKeepalive,
         op: V3ClientSseCommitOp::SendKeepalive,
-        guard: client_guard_always,
+        guard: ClientCommitGuard::Always,
         to: ClientCommitTableState::AwaitOutcomeKeepalive,
         emit: "client.emit_keepalive",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcomeKeepalive,
         op: V3ClientSseCommitOp::AcceptOutcome,
-        guard: client_guard_protocol_error,
+        guard: ClientCommitGuard::ProtocolError,
         to: ClientCommitTableState::ClientFinished,
         emit: "client.protocol_error_finish",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcomeKeepalive,
         op: V3ClientSseCommitOp::AcceptOutcome,
-        guard: client_guard_transport_error,
+        guard: ClientCommitGuard::TransportError,
         to: ClientCommitTableState::ClientFinished,
         emit: "client.transport_error_finish",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcomeKeepalive,
         op: V3ClientSseCommitOp::AcceptOutcome,
-        guard: client_guard_sse_success,
+        guard: ClientCommitGuard::SseSuccess,
         to: ClientCommitTableState::DrainingSse,
         emit: "client.commit_drain_sse",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcomeKeepalive,
         op: V3ClientSseCommitOp::AcceptOutcome,
-        guard: client_guard_framed_success,
+        guard: ClientCommitGuard::FramedSuccess,
         to: ClientCommitTableState::FramingCommittedPayload,
         emit: "client.commit_frame_non_sse",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcomeKeepalive,
         op: V3ClientSseCommitOp::AbortTransport,
-        guard: client_guard_always,
+        guard: ClientCommitGuard::Always,
         to: ClientCommitTableState::ClientFinished,
         emit: "client.abort_transport",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::DrainingSse,
         op: V3ClientSseCommitOp::EmitBusinessChunk,
-        guard: client_guard_always,
+        guard: ClientCommitGuard::Always,
         to: ClientCommitTableState::DrainingSse,
         emit: "client.business_chunk",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::DrainingSse,
         op: V3ClientSseCommitOp::FinishClean,
-        guard: client_guard_always,
+        guard: ClientCommitGuard::Always,
         to: ClientCommitTableState::ClientFinished,
         emit: "client.finish_clean",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::DrainingSse,
         op: V3ClientSseCommitOp::AbortTransport,
-        guard: client_guard_always,
+        guard: ClientCommitGuard::Always,
         to: ClientCommitTableState::ClientFinished,
         emit: "client.abort_transport",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::FramingCommittedPayload,
         op: V3ClientSseCommitOp::EmitBusinessChunk,
-        guard: client_guard_always,
+        guard: ClientCommitGuard::Always,
         to: ClientCommitTableState::FramingCommittedPayload,
         emit: "client.business_chunk",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::FramingCommittedPayload,
         op: V3ClientSseCommitOp::FinishClean,
-        guard: client_guard_always,
+        guard: ClientCommitGuard::Always,
         to: ClientCommitTableState::ClientFinished,
         emit: "client.finish_clean",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::FramingCommittedPayload,
         op: V3ClientSseCommitOp::AbortTransport,
-        guard: client_guard_always,
+        guard: ClientCommitGuard::Always,
         to: ClientCommitTableState::ClientFinished,
         emit: "client.abort_transport",
     },
@@ -586,7 +593,7 @@ fn client_commit_row(
     let table_state = client_commit_to_table_state(phase);
     decide_one(
         CLIENT_SSE_COMMIT_TRANSITIONS,
-        |row| row.from == table_state && row.op == op && (row.guard)(ctx),
+        |row| row.from == table_state && row.op == op && client_commit_guard_allows(row.guard, ctx),
         |row| *row,
     )
     .map_err(|_| client_commit_deny_reason(phase, op))
@@ -601,7 +608,9 @@ pub fn enabled_client_sse_commit_operations(
         .iter()
         .map(|&op| {
             let allowed = select(CLIENT_SSE_COMMIT_TRANSITIONS, |row| {
-                row.from == table_state && row.op == op && (row.guard)(&ctx)
+                row.from == table_state
+                    && row.op == op
+                    && client_commit_guard_allows(row.guard, &ctx)
             })
             .is_some();
             if allowed {
