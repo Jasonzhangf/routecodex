@@ -20,9 +20,7 @@ use routecodex_v3_config::table_fsm::l0_chips::{
     l0_weighted_candidate_pick, V3L0CandidateLane, V3L0CandidatePickPolicy, V3L0PickRequest,
     V3L0PickResult, V3L0PickStrategy,
 };
-use routecodex_v3_config::table_fsm::{
-    decide_one, ordered, DecisionError, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
-};
+use routecodex_v3_config::table_fsm::{decide_one, ordered, DecisionError, TableFsmEnabledOp};
 use routecodex_v3_config::V3ActiveKeyFailureAction;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -246,41 +244,208 @@ fn apply_active_plan(
     (*plan).apply_to(state)
 }
 
-const ACTIVE_KEY_MEMBER_TABLE: TableFsmSpec<
-    V3ActiveKeyMemberState,
-    V3ActiveKeyMemberOp,
-    ActiveKeyEvalCtx,
-    V3ActiveKeyTransitionPlan,
-> = TableFsmSpec {
-    is_terminal: |_| false,
-    terminal_reason: "",
-    rules: &[
-        TableFsmOpRule {
-            op: V3ActiveKeyMemberOp::Select,
-            guard: guard_active_select,
-            plan: |_, _| V3ActiveKeyTransitionPlan::Select,
-        },
-        TableFsmOpRule {
-            op: V3ActiveKeyMemberOp::RecordSuccess,
-            guard: guard_active_record_success,
-            plan: plan_active_record_success,
-        },
-        TableFsmOpRule {
-            op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
-            guard: guard_active_record_failure,
-            plan: plan_active_record_failure,
-        },
-        TableFsmOpRule {
-            op: V3ActiveKeyMemberOp::Release,
-            guard: guard_active_release,
-            plan: |_, _| V3ActiveKeyTransitionPlan::ReleaseToTail {
-                increment_generation: true,
-                reset_failures: true,
-            },
-        },
-    ],
-    apply: apply_active_plan,
-};
+fn plan_active_select(
+    _: V3ActiveKeyMemberState,
+    _: &ActiveKeyEvalCtx,
+) -> V3ActiveKeyTransitionPlan {
+    V3ActiveKeyTransitionPlan::Select
+}
+
+fn plan_active_release(
+    _: V3ActiveKeyMemberState,
+    _: &ActiveKeyEvalCtx,
+) -> V3ActiveKeyTransitionPlan {
+    V3ActiveKeyTransitionPlan::ReleaseToTail {
+        increment_generation: true,
+        reset_failures: true,
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActiveKeyMemberTransition {
+    from: V3ActiveKeyStateTag,
+    op: V3ActiveKeyMemberOp,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    guard: &'static str,
+    to: V3ActiveKeyStateTag,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    emit: &'static str,
+    guard_fn: fn(V3ActiveKeyMemberState, &ActiveKeyEvalCtx) -> Result<(), String>,
+    plan_fn: fn(V3ActiveKeyMemberState, &ActiveKeyEvalCtx) -> V3ActiveKeyTransitionPlan,
+}
+
+const ACTIVE_KEY_MEMBER_OPS: [V3ActiveKeyMemberOp; 4] = [
+    V3ActiveKeyMemberOp::Select,
+    V3ActiveKeyMemberOp::RecordSuccess,
+    V3ActiveKeyMemberOp::RecordDeliveryFailure,
+    V3ActiveKeyMemberOp::Release,
+];
+
+// @table:transitions object=ActiveKeyMemberLifecycle module=virtual-router-target initial=Unconfigured terminal=Unconfigured
+const ACTIVE_KEY_MEMBER_TRANSITIONS: &[ActiveKeyMemberTransition] = &[
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Active,
+        op: V3ActiveKeyMemberOp::Select,
+        guard: "current_state",
+        to: V3ActiveKeyStateTag::Active,
+        emit: "active_key.selected",
+        guard_fn: guard_active_select,
+        plan_fn: plan_active_select,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::FailingStreak,
+        op: V3ActiveKeyMemberOp::Select,
+        guard: "current_state",
+        to: V3ActiveKeyStateTag::FailingStreak,
+        emit: "active_key.selected",
+        guard_fn: guard_active_select,
+        plan_fn: plan_active_select,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Active,
+        op: V3ActiveKeyMemberOp::RecordSuccess,
+        guard: "reset_active",
+        to: V3ActiveKeyStateTag::Active,
+        emit: "active_key.success",
+        guard_fn: guard_active_record_success,
+        plan_fn: plan_active_record_success,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Active,
+        op: V3ActiveKeyMemberOp::RecordSuccess,
+        guard: "to_failing_streak",
+        to: V3ActiveKeyStateTag::FailingStreak,
+        emit: "active_key.success",
+        guard_fn: guard_active_record_success,
+        plan_fn: plan_active_record_success,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Active,
+        op: V3ActiveKeyMemberOp::RecordSuccess,
+        guard: "to_held",
+        to: V3ActiveKeyStateTag::Held,
+        emit: "active_key.success",
+        guard_fn: guard_active_record_success,
+        plan_fn: plan_active_record_success,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::FailingStreak,
+        op: V3ActiveKeyMemberOp::RecordSuccess,
+        guard: "reset_active",
+        to: V3ActiveKeyStateTag::Active,
+        emit: "active_key.success",
+        guard_fn: guard_active_record_success,
+        plan_fn: plan_active_record_success,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::FailingStreak,
+        op: V3ActiveKeyMemberOp::RecordSuccess,
+        guard: "to_failing_streak",
+        to: V3ActiveKeyStateTag::FailingStreak,
+        emit: "active_key.success",
+        guard_fn: guard_active_record_success,
+        plan_fn: plan_active_record_success,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::FailingStreak,
+        op: V3ActiveKeyMemberOp::RecordSuccess,
+        guard: "to_held",
+        to: V3ActiveKeyStateTag::Held,
+        emit: "active_key.success",
+        guard_fn: guard_active_record_success,
+        plan_fn: plan_active_record_success,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Active,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_failing_streak",
+        to: V3ActiveKeyStateTag::FailingStreak,
+        emit: "active_key.failure",
+        guard_fn: guard_active_record_failure,
+        plan_fn: plan_active_record_failure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Active,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_held",
+        to: V3ActiveKeyStateTag::Held,
+        emit: "active_key.failure",
+        guard_fn: guard_active_record_failure,
+        plan_fn: plan_active_record_failure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Active,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_active",
+        to: V3ActiveKeyStateTag::Active,
+        emit: "active_key.failure",
+        guard_fn: guard_active_record_failure,
+        plan_fn: plan_active_record_failure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::FailingStreak,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_failing_streak",
+        to: V3ActiveKeyStateTag::FailingStreak,
+        emit: "active_key.failure",
+        guard_fn: guard_active_record_failure,
+        plan_fn: plan_active_record_failure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::FailingStreak,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_held",
+        to: V3ActiveKeyStateTag::Held,
+        emit: "active_key.failure",
+        guard_fn: guard_active_record_failure,
+        plan_fn: plan_active_record_failure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::FailingStreak,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_active",
+        to: V3ActiveKeyStateTag::Active,
+        emit: "active_key.failure",
+        guard_fn: guard_active_record_failure,
+        plan_fn: plan_active_record_failure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Held,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_failing_streak",
+        to: V3ActiveKeyStateTag::FailingStreak,
+        emit: "active_key.failure",
+        guard_fn: guard_active_record_failure,
+        plan_fn: plan_active_record_failure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Held,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_held",
+        to: V3ActiveKeyStateTag::Held,
+        emit: "active_key.failure",
+        guard_fn: guard_active_record_failure,
+        plan_fn: plan_active_record_failure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Held,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_active",
+        to: V3ActiveKeyStateTag::Active,
+        emit: "active_key.failure",
+        guard_fn: guard_active_record_failure,
+        plan_fn: plan_active_record_failure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Held,
+        op: V3ActiveKeyMemberOp::Release,
+        guard: "held_release",
+        to: V3ActiveKeyStateTag::Active,
+        emit: "active_key.released",
+        guard_fn: guard_active_release,
+        plan_fn: plan_active_release,
+    },
+];
 
 pub fn enabled_active_key_operations_with_rules(
     success_rules: &'static [V3ActiveKeySuccessRuleRow],
@@ -293,7 +458,19 @@ pub fn enabled_active_key_operations_with_rules(
         success_rules,
         delivery_rules,
     };
-    ACTIVE_KEY_MEMBER_TABLE.enabled_operations(state, &eval)
+    ACTIVE_KEY_MEMBER_OPS
+        .iter()
+        .map(|op| {
+            let guard = ordered(ACTIVE_KEY_MEMBER_TRANSITIONS, |row| row.op == *op)
+                .ok_or_else(|| "active key operation is not declared".to_string())
+                .and_then(|row| (row.guard_fn)(state, &eval));
+            V3ActiveKeyEnabledOp {
+                op: *op,
+                enabled: guard.is_ok(),
+                reason: guard.err(),
+            }
+        })
+        .collect()
 }
 
 pub fn enabled_active_key_operations(
@@ -320,7 +497,18 @@ pub fn evaluate_active_key_transition_with_rules(
         success_rules,
         delivery_rules,
     };
-    ACTIVE_KEY_MEMBER_TABLE.evaluate(state, op, &eval)
+    let rule = ordered(ACTIVE_KEY_MEMBER_TRANSITIONS, |row| row.op == op)
+        .ok_or_else(|| format!("active key operation {op:?} is not declared"))?;
+    (rule.guard_fn)(state, &eval)?;
+    let plan = (rule.plan_fn)(state, &eval);
+    let next_tag = apply_active_plan(state, &plan).tag();
+    decide_one(
+        ACTIVE_KEY_MEMBER_TRANSITIONS,
+        |row| row.from == state.tag() && row.op == op && row.to == next_tag,
+        |row| *row,
+    )
+    .map_err(|_| format!("active key transition {op:?} is not declared for {next_tag:?}"))?;
+    Ok(plan)
 }
 
 pub fn evaluate_active_key_transition(
@@ -341,7 +529,7 @@ pub fn apply_active_key_transition(
     state: V3ActiveKeyMemberState,
     plan: &V3ActiveKeyTransitionPlan,
 ) -> V3ActiveKeyMemberState {
-    ACTIVE_KEY_MEMBER_TABLE.apply(state, plan)
+    apply_active_plan(state, plan)
 }
 
 // --- Target Bucket Strategy, Eligibility, Cooldown Revival & Dispatch --------
