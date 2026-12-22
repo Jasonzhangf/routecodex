@@ -126,13 +126,47 @@ pub(super) fn observe_v3_provider_sse(
 ///
 /// Each protocol supplies business facts. Missing output containers and
 /// envelope-only objects do not establish a business result.
+/// The projected shape of an Anthropic `stop_reason=max_tokens` message. The
+/// projection consumes the native `stop_reason`, so a zero-content output-cap
+/// truncation reaches the admission boundary as a canonical Responses body with
+/// `incomplete_details.reason=max_output_tokens` and an empty `output`. Only
+/// `V3AnthropicTerminalKind::MaxTokens` produces that reason, i.e. the provider
+/// itself declared the cap, so the truncation stays deliverable even when no
+/// token was emitted before the cap. A Responses-origin `max_output_tokens`
+/// attempt keeps the payload requirement, because there the reason alone is not
+/// proof that the model produced anything.
+fn v3_anthropic_projected_output_cap_truncation(response: &Value) -> bool {
+    response.get("stop_reason").is_none()
+        && v3_responses_incomplete_reason(response) == Some("max_output_tokens")
+}
+
+/// Admission that keeps the source protocol's terminal witness when a native
+/// provider attempt has already been projected into the canonical Responses
+/// shape. The projection consumes the Anthropic `stop_reason`, so judging the
+/// projected body as a Responses attempt would lose the fact that the provider
+/// declared an output cap.
+pub(crate) fn v3_provider_attempt_has_deliverable_business_content_for_source(
+    source_protocol: V3HubProviderWireProtocol,
+    semantic_protocol: V3HubProviderWireProtocol,
+    response: &Value,
+) -> bool {
+    v3_provider_attempt_has_deliverable_business_content(semantic_protocol, response)
+        || (source_protocol == V3HubProviderWireProtocol::Anthropic
+            && semantic_protocol == V3HubProviderWireProtocol::Responses
+            && v3_anthropic_projected_output_cap_truncation(response))
+}
+
 pub(crate) fn v3_provider_attempt_has_deliverable_business_content(
     protocol: V3HubProviderWireProtocol,
     response: &Value,
 ) -> bool {
     match protocol {
         // The Anthropic materializer already projects the complete message to a
-        // canonical Responses response, so it shares the Responses adapter.
+        // canonical Responses response, so it shares the Responses adapter. The
+        // projection consumes the native `stop_reason`, so a boundary that also
+        // knows the source protocol uses
+        // `v3_provider_attempt_has_deliverable_business_content_for_source` to
+        // keep a provider-declared output-cap truncation deliverable.
         V3HubProviderWireProtocol::Responses | V3HubProviderWireProtocol::Anthropic => {
             v3_responses_attempt_has_deliverable_business_content(response)
         }
@@ -387,13 +421,37 @@ pub(crate) fn v3_provider_json_attempt_has_deliverable_business_content(
     protocol: V3HubProviderWireProtocol,
     response: &Value,
 ) -> bool {
-    if protocol == V3HubProviderWireProtocol::Anthropic
-        && response.get("content").is_some()
-        && response.get("output").is_none()
-    {
-        return v3_anthropic_message_has_deliverable_business_content(response);
+    if protocol == V3HubProviderWireProtocol::Anthropic {
+        if response.get("content").is_some() && response.get("output").is_none() {
+            return v3_anthropic_message_has_deliverable_business_content(response);
+        }
+        // The Relay materializer projects the Anthropic message into the
+        // canonical Responses shape before admission, which consumes the native
+        // `stop_reason`. Judging that projected body with the Anthropic adapter
+        // would look for `content`, find none, and reselect a real
+        // provider-declared output-cap truncation as an empty attempt.
+        if v3_anthropic_projected_output_cap_truncation(response) {
+            return true;
+        }
     }
     v3_provider_attempt_has_deliverable_business_content(protocol, response)
+}
+
+/// Source-aware variant of the JSON admission judge. The Relay materializer
+/// projects a native Anthropic message into the canonical Responses shape before
+/// this boundary, which replaces `semantic_protocol` with `Responses` and
+/// consumes the native `stop_reason`. A boundary that still knows the source wire
+/// protocol keeps a provider-declared output-cap truncation deliverable instead
+/// of reselecting it as an empty attempt.
+pub(crate) fn v3_provider_json_attempt_has_deliverable_business_content_for_source(
+    source_protocol: V3HubProviderWireProtocol,
+    semantic_protocol: V3HubProviderWireProtocol,
+    response: &Value,
+) -> bool {
+    v3_provider_json_attempt_has_deliverable_business_content(semantic_protocol, response)
+        || (source_protocol == V3HubProviderWireProtocol::Anthropic
+            && semantic_protocol == V3HubProviderWireProtocol::Responses
+            && v3_anthropic_projected_output_cap_truncation(response))
 }
 
 /// Business facts from a single validated provider event. The attempt owner

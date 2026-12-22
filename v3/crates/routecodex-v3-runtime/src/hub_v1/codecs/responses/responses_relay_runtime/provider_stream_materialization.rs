@@ -193,12 +193,22 @@ pub(super) async fn build_v3_hub_resp_inbound_02_from_provider_stream_events_for
     // carries no deliverable business content is an internal 502 for the Error
     // chain, never a normal empty completion. The judgment is shared across
     // protocols and reads the whole accumulated response, not the last frame.
-    let has_business_content = crate::hub_v1::v3_provider_attempt_has_deliverable_business_content(
-        provider_protocol,
-        &response,
-    ) || (provider_protocol == V3HubProviderWireProtocol::Anthropic
-        && anthropic_context.preserves_native_search_blocks()
-        && crate::hub_v1::anthropic_response_has_native_search_result(&response));
+    // An Anthropic attempt is materialized into the canonical Responses shape
+    // before this judgment, which consumes the native `stop_reason`. The source
+    // protocol keeps a provider-declared output-cap truncation deliverable.
+    let semantic_protocol = if provider_protocol == V3HubProviderWireProtocol::Anthropic {
+        V3HubProviderWireProtocol::Responses
+    } else {
+        provider_protocol
+    };
+    let has_business_content =
+        crate::hub_v1::v3_provider_attempt_has_deliverable_business_content_for_source(
+            provider_protocol,
+            semantic_protocol,
+            &response,
+        ) || (provider_protocol == V3HubProviderWireProtocol::Anthropic
+            && anthropic_context.preserves_native_search_blocks()
+            && crate::hub_v1::anthropic_response_has_native_search_result(&response));
     if !has_business_content {
         return Err(crate::hub_v1::empty_provider_attempt_failure_with_response(
             provider_protocol,
