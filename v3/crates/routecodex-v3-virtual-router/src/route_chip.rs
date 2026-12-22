@@ -330,6 +330,7 @@ fn plan_router_hit_target(
     V3VirtualRouterTransitionPlan::CommitTargetHit
 }
 
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RouterTablePhase {
     RouterIngress,

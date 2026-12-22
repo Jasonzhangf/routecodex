@@ -335,10 +335,12 @@ fn plan_upstream_sse_reach_terminal(
     }
 }
 
-const UPSTREAM_SSE_PLAN_ROWS: &[(
-    &str,
+type UpstreamSsePlanRow = (
+    &'static str,
     fn(V3UpstreamSseStreamPhase, &V3UpstreamSseOpContext) -> V3UpstreamSseTransitionPlan,
-)] = &[
+);
+
+const UPSTREAM_SSE_PLAN_ROWS: &[UpstreamSsePlanRow] = &[
     (
         "sse.upstream.enter_streaming",
         plan_upstream_sse_enter_streaming,

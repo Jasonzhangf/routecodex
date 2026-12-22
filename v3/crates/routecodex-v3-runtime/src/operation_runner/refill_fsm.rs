@@ -133,7 +133,9 @@ fn refill_state_is_delivered(state: V3RefillChainState) -> bool {
     cmp::eq(state, V3RefillChainState::Delivered)
 }
 
-const REFILL_STATE_ROWS: &[(fn(V3RefillChainState) -> bool, RefillTableState)] = &[
+type RefillStateRow = (fn(V3RefillChainState) -> bool, RefillTableState);
+
+const REFILL_STATE_ROWS: &[RefillStateRow] = &[
     (refill_state_is_initial, RefillTableState::InitialRound),
     (refill_state_is_refill_round, RefillTableState::RefillRound),
     (refill_state_is_delivered, RefillTableState::Delivered),
@@ -198,7 +200,12 @@ fn plan_refill_delivery(_ctx: &V3RefillOpContext) -> V3RefillTransitionPlan {
     V3RefillTransitionPlan::DeliverFinal
 }
 
-const REFILL_PLAN_ROWS: &[(&str, fn(&V3RefillOpContext) -> V3RefillTransitionPlan)] = &[
+type RefillPlanRow = (
+    &'static str,
+    fn(&V3RefillOpContext) -> V3RefillTransitionPlan,
+);
+
+const REFILL_PLAN_ROWS: &[RefillPlanRow] = &[
     ("refill.continue", plan_refill_continuation),
     ("refill.deliver_final", plan_refill_delivery),
 ];

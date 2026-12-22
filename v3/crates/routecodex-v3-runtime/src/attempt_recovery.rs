@@ -46,6 +46,7 @@ pub(crate) fn capture_snapshot_stage(manifest: &V3Config05ManifestPublished, sta
         })
 }
 
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum AttemptRecoveryBudgetState {
     #[default]

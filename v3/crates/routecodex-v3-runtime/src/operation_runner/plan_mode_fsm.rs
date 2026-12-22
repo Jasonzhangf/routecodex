@@ -180,7 +180,9 @@ const EXECUTION_MODE_OPS: &[V3ExecutionModePlanOp] = &[
     V3ExecutionModePlanOp::SelectRelay,
 ];
 
-const EXECUTION_MODE_PLAN_ROWS: &[(&str, fn() -> V3ExecutionModeTransitionPlan)] = &[
+type ExecutionModePlanRow = (&'static str, fn() -> V3ExecutionModeTransitionPlan);
+
+const EXECUTION_MODE_PLAN_ROWS: &[ExecutionModePlanRow] = &[
     ("execution_mode.commit_direct", plan_select_direct),
     ("execution_mode.commit_relay", plan_select_relay),
 ];
