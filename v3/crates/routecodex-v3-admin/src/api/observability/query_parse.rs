@@ -3,8 +3,68 @@ use super::dto::{QueryRow, RecordQuery};
 use super::provider_usage::{CalendarPeriod, ProviderUsageQuery, ProviderUsageSourceFilters};
 use super::row_projection::{attempt_status_code, row_error_origin_opt, row_status_code};
 use axum::extract::RawQuery;
+use routecodex_v3_config::table_fsm::select;
 use serde_json::Value;
 use std::collections::HashMap;
+
+type QueryParamApplier = fn(&mut RecordQuery, &str) -> Result<(), String>;
+
+// @table:decisions object=RecordQueryParameter module=observability
+const RECORD_QUERY_PARAMETER_TABLE: &[(&str, QueryParamApplier)] = &[
+    ("page", apply_query_page),
+    ("page_size", apply_query_page_size),
+    ("range", apply_query_range),
+    ("sort_by", apply_query_sort_by),
+    ("sort_order", apply_query_sort_order),
+    ("time_from_ms", apply_query_time_from_ms),
+    ("time_to_ms", apply_query_time_to_ms),
+    ("port", apply_query_port),
+    ("provider", apply_query_provider),
+    ("provider_id", apply_query_provider_id),
+    ("ports", apply_query_ports),
+    ("provider_ids", apply_query_provider_ids),
+    ("include_provider_usage", apply_query_include_provider_usage),
+    ("model", apply_query_model),
+    ("endpoint", apply_query_endpoint),
+    ("route", apply_query_route),
+    ("entry_protocol", apply_query_entry_protocol),
+    ("execution_mode", apply_query_execution_mode),
+    ("transport", apply_query_transport),
+    ("status", apply_query_status),
+    ("response_type", apply_query_response_type),
+    ("error_category", apply_query_error_category),
+    ("error_status_code", apply_query_error_status_code),
+    ("error_origin", apply_query_error_origin),
+    ("session", apply_query_session),
+    ("search", apply_query_search),
+    ("timezone_offset_minutes", apply_query_timezone_offset_minutes),
+    ("from", apply_query_from),
+    ("to", apply_query_to),
+];
+
+type QuerySortProjector = fn(&QueryRow) -> String;
+
+// @table:decisions object=RecordQuerySortKey module=observability
+const RECORD_QUERY_SORT_KEY_TABLE: &[(&str, QuerySortProjector)] = &[
+    ("result", sort_result),
+    ("scope.port", sort_scope_port),
+    ("meta.entry_protocol", sort_meta_entry_protocol),
+    ("meta.endpoint", sort_meta_endpoint),
+    ("meta.route_reason", sort_meta_route_reason),
+    ("meta.provider", sort_meta_provider),
+    ("meta.finish_reason", sort_meta_finish_reason),
+    ("updated_epoch_ms", sort_updated_epoch_ms),
+    ("finished_epoch_ms", sort_finished_epoch_ms),
+    ("duration_ms", sort_duration_ms),
+    ("timing_internal_ms", sort_timing_internal_ms),
+    ("attempts", sort_attempts),
+    ("failed_attempts", sort_failed_attempts),
+    ("switches", sort_switches),
+    ("usage_input_tokens", sort_usage_input_tokens),
+    ("usage_output_tokens", sort_usage_output_tokens),
+    ("usage_total_tokens", sort_usage_total_tokens),
+    ("usage_cached_tokens", sort_usage_cached_tokens),
+];
 
 impl RecordQuery {
     pub(crate) fn from_params(
@@ -25,123 +85,10 @@ impl RecordQuery {
             if value.is_empty() {
                 continue;
             }
-            match key.as_str() {
-                "page" => {
-                    query.page = value
-                        .parse()
-                        .map_err(|_| format!("invalid page: {value}"))?
-                }
-                "page_size" => {
-                    query.page_size = value
-                        .parse()
-                        .map_err(|_| format!("invalid page_size: {value}"))?
-                }
-                "range" => {
-                    if !matches!(value, "today" | "week" | "month" | "all") {
-                        return Err(format!("invalid range: {value}"));
-                    }
-                    query.range = value.to_string();
-                }
-                "sort_by" => {
-                    if !matches!(
-                        value,
-                        "started_epoch_ms"
-                            | "updated_epoch_ms"
-                            | "finished_epoch_ms"
-                            | "duration_ms"
-                            | "attempts"
-                            | "failed_attempts"
-                            | "switches"
-                            | "usage_input_tokens"
-                            | "usage_output_tokens"
-                            | "usage_total_tokens"
-                            | "usage_cached_tokens"
-                            | "result"
-                            | "scope.port"
-                            | "meta.entry_protocol"
-                            | "meta.endpoint"
-                            | "meta.route_reason"
-                            | "meta.provider"
-                            | "meta.finish_reason"
-                            | "timing_internal_ms"
-                    ) {
-                        return Err(format!("invalid sort field: {value}"));
-                    }
-                    query.sort_by = value.to_string();
-                }
-                "sort_order" => {
-                    query.sort_desc = match value {
-                        "asc" => false,
-                        "desc" => true,
-                        _ => return Err(format!("invalid sort order: {value}")),
-                    }
-                }
-                "time_from_ms" => {
-                    query.time_from_ms = Some(
-                        value
-                            .parse()
-                            .map_err(|_| format!("invalid time_from_ms: {value}"))?,
-                    )
-                }
-                "time_to_ms" => {
-                    query.time_to_ms = Some(
-                        value
-                            .parse()
-                            .map_err(|_| format!("invalid time_to_ms: {value}"))?,
-                    )
-                }
-                "port" => {
-                    query.port = Some(
-                        value
-                            .parse()
-                            .map_err(|_| format!("invalid port: {value}"))?,
-                    )
-                }
-                "provider" => query.provider = Some(value.to_string()),
-                "provider_id" => query.provider_id = Some(value.to_string()),
-                "ports" => {
-                    query.ports = serde_json::from_str::<Vec<u16>>(value)
-                        .map_err(|_| format!("invalid ports: {value}"))?
-                }
-                "provider_ids" => {
-                    query.provider_ids = parse_json_string_array(value, "provider_ids")?
-                }
-                "include_provider_usage" => {
-                    query.skip_provider_usage = !value
-                        .parse::<bool>()
-                        .map_err(|_| format!("invalid include_provider_usage: {value}"))?;
-                }
-                "model" => query.model = Some(value.to_string()),
-                "endpoint" => query.endpoint = Some(value.to_string()),
-                "route" => query.route = Some(value.to_string()),
-                "entry_protocol" => query.entry_protocol = Some(value.to_string()),
-                "execution_mode" => query.execution_mode = Some(value.to_string()),
-                "transport" => query.transport = Some(value.to_string()),
-                "status" => query.status = Some(value.to_string()),
-                "response_type" => query.response_type = Some(value.to_string()),
-                "error_category" => query.error_category = Some(value.to_string()),
-                "error_status_code" => {
-                    if !matches!(value, "unknown" | "network") && value.parse::<u16>().is_err() {
-                        return Err(format!("invalid error_status_code: {value}"));
-                    }
-                    query.error_status_code = Some(value.to_string());
-                }
-                "error_origin" => {
-                    if !matches!(value, "upstream" | "local" | "unknown") {
-                        return Err(format!("invalid error_origin: {value}"));
-                    }
-                    query.error_origin = Some(value.to_string());
-                }
-                "session" => query.session = Some(value.to_string()),
-                "search" => query.search = Some(value.to_string()),
-                "timezone_offset_minutes" => {
-                    query.timezone_offset_minutes = value
-                        .parse()
-                        .map_err(|_| format!("invalid timezone_offset_minutes: {value}"))?
-                }
-                "from" => query.time_from_ms = Some(parse_unix_ms(value, "from")?),
-                "to" => query.time_to_ms = Some(parse_unix_ms(value, "to")?),
-                _ => {}
+            if let Some((_, apply)) =
+                select(RECORD_QUERY_PARAMETER_TABLE, |row| row.0 == key.as_str())
+            {
+                apply(&mut query, value)?;
             }
         }
         query.usage = ProviderUsageQuery::from_params(params)?;
@@ -388,44 +335,247 @@ impl RecordQuery {
     }
 
     pub(crate) fn sort_key(&self, row: &QueryRow) -> (String, u64) {
-        let usage_number = |field: &str| -> u64 {
-            row.usage
-                .as_ref()
-                .and_then(|usage| usage.get(field))
-                .and_then(Value::as_u64)
-                .unwrap_or(0)
-        };
-        let meta_text = |name: &str| -> String {
-            row.meta
-                .get(name)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string()
-        };
-        let numeric = |value: u64| -> String { format!("{value:020}") };
-        let primary = match self.sort_by.as_str() {
-            "result" => row.result.clone().unwrap_or_default(),
-            "scope.port" => numeric(row.scope.port as u64),
-            "meta.entry_protocol" => meta_text("entry_protocol"),
-            "meta.endpoint" => meta_text("endpoint"),
-            "meta.route_reason" => meta_text("route_reason"),
-            "meta.provider" => meta_text("provider"),
-            "meta.finish_reason" => meta_text("finish_reason"),
-            "updated_epoch_ms" => numeric(row.updated_epoch_ms),
-            "finished_epoch_ms" => numeric(row.finished_epoch_ms.unwrap_or(u64::MAX)),
-            "duration_ms" => numeric(row.duration_ms.unwrap_or(u64::MAX)),
-            "timing_internal_ms" => numeric(row.timing_internal_ms.unwrap_or(0)),
-            "attempts" => numeric(row.attempts),
-            "failed_attempts" => numeric(row.failed_attempts),
-            "switches" => numeric(row.switches),
-            "usage_input_tokens" => numeric(usage_number("input_tokens")),
-            "usage_output_tokens" => numeric(usage_number("output_tokens")),
-            "usage_total_tokens" => numeric(usage_number("total_tokens")),
-            "usage_cached_tokens" => numeric(usage_number("cached_tokens")),
-            _ => numeric(row.started_epoch_ms),
-        };
+        let primary = select(RECORD_QUERY_SORT_KEY_TABLE, |entry| {
+            entry.0 == self.sort_by.as_str()
+        })
+        .map_or_else(
+            || numeric_text(row.started_epoch_ms),
+            |entry| (entry.1)(row),
+        );
         (primary, row.updated_epoch_ms)
     }
+}
+
+
+fn numeric_text(value: u64) -> String {
+    format!("{value:020}")
+}
+
+fn usage_number(row: &QueryRow, field: &str) -> u64 {
+    row.usage
+        .as_ref()
+        .and_then(|usage| usage.get(field))
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+fn meta_text(row: &QueryRow, name: &str) -> String {
+    row.meta
+        .get(name)
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn sort_result(row: &QueryRow) -> String {
+    row.result.clone().unwrap_or_default()
+}
+fn sort_scope_port(row: &QueryRow) -> String {
+    numeric_text(row.scope.port as u64)
+}
+fn sort_meta_entry_protocol(row: &QueryRow) -> String {
+    meta_text(row, "entry_protocol")
+}
+fn sort_meta_endpoint(row: &QueryRow) -> String {
+    meta_text(row, "endpoint")
+}
+fn sort_meta_route_reason(row: &QueryRow) -> String {
+    meta_text(row, "route_reason")
+}
+fn sort_meta_provider(row: &QueryRow) -> String {
+    meta_text(row, "provider")
+}
+fn sort_meta_finish_reason(row: &QueryRow) -> String {
+    meta_text(row, "finish_reason")
+}
+fn sort_updated_epoch_ms(row: &QueryRow) -> String {
+    numeric_text(row.updated_epoch_ms)
+}
+fn sort_finished_epoch_ms(row: &QueryRow) -> String {
+    numeric_text(row.finished_epoch_ms.unwrap_or(u64::MAX))
+}
+fn sort_duration_ms(row: &QueryRow) -> String {
+    numeric_text(row.duration_ms.unwrap_or(u64::MAX))
+}
+fn sort_timing_internal_ms(row: &QueryRow) -> String {
+    numeric_text(row.timing_internal_ms.unwrap_or(0))
+}
+fn sort_attempts(row: &QueryRow) -> String {
+    numeric_text(row.attempts)
+}
+fn sort_failed_attempts(row: &QueryRow) -> String {
+    numeric_text(row.failed_attempts)
+}
+fn sort_switches(row: &QueryRow) -> String {
+    numeric_text(row.switches)
+}
+fn sort_usage_input_tokens(row: &QueryRow) -> String {
+    numeric_text(usage_number(row, "input_tokens"))
+}
+fn sort_usage_output_tokens(row: &QueryRow) -> String {
+    numeric_text(usage_number(row, "output_tokens"))
+}
+fn sort_usage_total_tokens(row: &QueryRow) -> String {
+    numeric_text(usage_number(row, "total_tokens"))
+}
+fn sort_usage_cached_tokens(row: &QueryRow) -> String {
+    numeric_text(usage_number(row, "cached_tokens"))
+}
+
+fn parse_query_u64(query_value: &str, field: &str) -> Result<u64, String> {
+    query_value
+        .parse()
+        .map_err(|_| format!("invalid {field}: {query_value}"))
+}
+
+fn apply_query_page(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.page = parse_query_u64(value, "page")?;
+    Ok(())
+}
+fn apply_query_page_size(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.page_size = parse_query_u64(value, "page_size")?;
+    Ok(())
+}
+fn apply_query_range(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    if !matches!(value, "today" | "week" | "month" | "all") {
+        return Err(format!("invalid range: {value}"));
+    }
+    query.range = value.to_string();
+    Ok(())
+}
+fn apply_query_sort_by(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    let known = select(RECORD_QUERY_SORT_KEY_TABLE, |entry| entry.0 == value).is_some()
+        || value == "started_epoch_ms";
+    if !known {
+        return Err(format!("invalid sort field: {value}"));
+    }
+    query.sort_by = value.to_string();
+    Ok(())
+}
+fn apply_query_sort_order(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.sort_desc = match value {
+        "asc" => false,
+        "desc" => true,
+        _ => return Err(format!("invalid sort order: {value}")),
+    };
+    Ok(())
+}
+fn apply_query_time_from_ms(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.time_from_ms = Some(parse_query_u64(value, "time_from_ms")?);
+    Ok(())
+}
+fn apply_query_time_to_ms(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.time_to_ms = Some(parse_query_u64(value, "time_to_ms")?);
+    Ok(())
+}
+fn apply_query_port(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.port = Some(
+        value
+            .parse()
+            .map_err(|_| format!("invalid port: {value}"))?,
+    );
+    Ok(())
+}
+fn apply_query_provider(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.provider = Some(value.to_string());
+    Ok(())
+}
+fn apply_query_provider_id(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.provider_id = Some(value.to_string());
+    Ok(())
+}
+fn apply_query_ports(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.ports = serde_json::from_str::<Vec<u16>>(value)
+        .map_err(|_| format!("invalid ports: {value}"))?;
+    Ok(())
+}
+fn apply_query_provider_ids(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.provider_ids = parse_json_string_array(value, "provider_ids")?;
+    Ok(())
+}
+fn apply_query_include_provider_usage(
+    query: &mut RecordQuery,
+    value: &str,
+) -> Result<(), String> {
+    query.skip_provider_usage = !value
+        .parse::<bool>()
+        .map_err(|_| format!("invalid include_provider_usage: {value}"))?;
+    Ok(())
+}
+fn apply_query_model(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.model = Some(value.to_string());
+    Ok(())
+}
+fn apply_query_endpoint(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.endpoint = Some(value.to_string());
+    Ok(())
+}
+fn apply_query_route(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.route = Some(value.to_string());
+    Ok(())
+}
+fn apply_query_entry_protocol(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.entry_protocol = Some(value.to_string());
+    Ok(())
+}
+fn apply_query_execution_mode(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.execution_mode = Some(value.to_string());
+    Ok(())
+}
+fn apply_query_transport(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.transport = Some(value.to_string());
+    Ok(())
+}
+fn apply_query_status(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.status = Some(value.to_string());
+    Ok(())
+}
+fn apply_query_response_type(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.response_type = Some(value.to_string());
+    Ok(())
+}
+fn apply_query_error_category(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.error_category = Some(value.to_string());
+    Ok(())
+}
+fn apply_query_error_status_code(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    if !matches!(value, "unknown" | "network") && value.parse::<u16>().is_err() {
+        return Err(format!("invalid error_status_code: {value}"));
+    }
+    query.error_status_code = Some(value.to_string());
+    Ok(())
+}
+fn apply_query_error_origin(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    if !matches!(value, "upstream" | "local" | "unknown") {
+        return Err(format!("invalid error_origin: {value}"));
+    }
+    query.error_origin = Some(value.to_string());
+    Ok(())
+}
+fn apply_query_session(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.session = Some(value.to_string());
+    Ok(())
+}
+fn apply_query_search(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.search = Some(value.to_string());
+    Ok(())
+}
+fn apply_query_timezone_offset_minutes(
+    query: &mut RecordQuery,
+    value: &str,
+) -> Result<(), String> {
+    query.timezone_offset_minutes = value
+        .parse()
+        .map_err(|_| format!("invalid timezone_offset_minutes: {value}"))?;
+    Ok(())
+}
+fn apply_query_from(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.time_from_ms = Some(parse_unix_ms(value, "from")?);
+    Ok(())
+}
+fn apply_query_to(query: &mut RecordQuery, value: &str) -> Result<(), String> {
+    query.time_to_ms = Some(parse_unix_ms(value, "to")?);
+    Ok(())
 }
 
 pub(crate) fn query_params(raw_query: &RawQuery) -> HashMap<String, String> {
@@ -450,9 +600,11 @@ pub(crate) fn parse_unix_ms(value: &str, name: &str) -> Result<u64, String> {
 pub(crate) fn parse_query_params(raw: &str) -> std::collections::HashMap<String, String> {
     raw.split('&')
         .filter(|part| !part.is_empty())
-        .map(|part| match part.split_once('=') {
-            Some((key, value)) => (urldecode_component(key), urldecode_component(value)),
-            None => (urldecode_component(part), String::new()),
+        .map(|part| {
+            part.split_once('=').map_or_else(
+                || (urldecode_component(part), String::new()),
+                |(key, value)| (urldecode_component(key), urldecode_component(value)),
+            )
         })
         .collect()
 }
