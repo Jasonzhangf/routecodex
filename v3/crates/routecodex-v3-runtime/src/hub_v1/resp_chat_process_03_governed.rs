@@ -680,27 +680,9 @@ pub enum V3HubRelayResponseError {
     UnharvestableToolMarkup,
 }
 
-type V3NormalizeHookFn = fn(
-    V3ProviderRespInbound01Raw,
-    Option<&Value>,
-    Option<&str>,
-) -> Result<V3HubRespInbound02Normalized, V3HubRelayResponseError>;
-type V3CompleteChatSseHookFn =
-    fn(
-        &[bytes::Bytes],
-        Option<usize>,
-        &V3HubRelaySerializedToolContext,
-    ) -> Result<Option<(Vec<Vec<u8>>, usize)>, super::V3RelayCompleteResponseError>;
-
 #[derive(Debug, Clone, Copy)]
 pub struct V3HubRelayResponseHookRegistry {
-    normalize: V3NormalizeHookFn,
-    govern: fn(
-        V3HubRespInbound02Normalized,
-        &V3HubRelayResponseHookProfile,
-    ) -> Result<V3HubRespChatProcess03Outcome, V3HubRelayResponseError>,
     typed_sse_catalog: V3RelaySseHookCatalog,
-    complete_chat_sse: V3CompleteChatSseHookFn,
 }
 
 impl V3HubRelayResponseHookRegistry {
@@ -717,7 +699,7 @@ impl V3HubRelayResponseHookRegistry {
         chat_request: Option<&Value>,
         request_id: Option<&str>,
     ) -> Result<V3HubRespInbound02Normalized, V3HubRelayResponseError> {
-        (self.normalize)(input, chat_request, request_id)
+        normalize_v3_hub_relay_response(input, chat_request, request_id)
     }
 
     pub fn govern(
@@ -725,7 +707,7 @@ impl V3HubRelayResponseHookRegistry {
         input: V3HubRespInbound02Normalized,
         profile: &V3HubRelayResponseHookProfile,
     ) -> Result<V3HubRespChatProcess03Outcome, V3HubRelayResponseError> {
-        (self.govern)(input, profile)
+        govern_v3_hub_relay_response(input, profile)
     }
 
     pub(crate) fn typed_sse_catalog(&self) -> V3RelaySseHookCatalog {
@@ -740,18 +722,18 @@ impl V3HubRelayResponseHookRegistry {
         let source_terminal = builder.last_marked_terminal_frame_index();
         let context = V3HubRelaySerializedToolContext::from_registry(namespace_registry);
         builder.rewrite_complete_attempt(|frames| {
-            (self.complete_chat_sse)(frames, source_terminal, &context)
+            super::resp_chat_process_complete_chat_sse::govern_complete_chat_sse_with_context(
+                frames,
+                source_terminal,
+                &context,
+            )
         })
     }
 }
 
 pub fn compile_v3_hub_relay_response_hooks() -> V3HubRelayResponseHookRegistry {
     V3HubRelayResponseHookRegistry {
-        normalize: normalize_v3_hub_relay_response,
-        govern: govern_v3_hub_relay_response,
         typed_sse_catalog: V3RelaySseHookCatalog::new(),
-        complete_chat_sse:
-            super::resp_chat_process_complete_chat_sse::govern_complete_chat_sse_with_context,
     }
 }
 
