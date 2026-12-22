@@ -343,11 +343,12 @@ impl V3AnthropicSseReducerState {
             return Ok(());
         }
         if let std::collections::btree_map::Entry::Vacant(e) = self.blocks.entry(index) {
-            let kind = match event.pointer("/delta/type").and_then(Value::as_str) {
-                Some("thinking_delta") => Some(V3AnthropicSseBlockKind::Thinking),
-                Some("text_delta") => Some(V3AnthropicSseBlockKind::Text),
-                _ => None,
-            };
+            let delta_type = event.pointer("/delta/type").and_then(Value::as_str);
+            let kind =
+                routecodex_v3_config::table_fsm::select(ANTHROPIC_DELTA_BLOCK_START_KINDS, |row| {
+                    Some(row.0) == delta_type
+                })
+                .map(|row| row.1.clone());
             if let Some(kind) = kind {
                 e.insert(V3AnthropicSseBlock {
                     index,
@@ -377,14 +378,11 @@ impl V3AnthropicSseReducerState {
                 .get("type")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let is_empty_payload = match delta_type {
-                "text_delta" => delta_obj.get("text").and_then(Value::as_str) == Some(""),
-                "thinking_delta" => delta_obj.get("thinking").and_then(Value::as_str) == Some(""),
-                "input_json_delta" => {
-                    delta_obj.get("partial_json").and_then(Value::as_str) == Some("")
-                }
-                _ => false,
-            };
+            let is_empty_payload = routecodex_v3_config::table_fsm::select(
+                ANTHROPIC_DELTA_EMPTY_PAYLOAD_FIELDS,
+                |row| row.0 == delta_type,
+            )
+            .is_some_and(|row| delta_obj.get(row.1).and_then(Value::as_str) == Some(""));
             let block_kind = self.blocks[&index].kind.clone();
             return match classify_stopped_block_delta(&block_kind, delta_type, is_empty_payload) {
                 StoppedBlockDeltaAction::Ignore => Ok(()),
@@ -681,6 +679,35 @@ fn parse_usage(value: &Value) -> Result<V3AnthropicSseUsage, V3AnthropicSseTreeE
     })
 }
 
+// @table:decisions object=AnthropicSseBlockKind module=anthropic-sse
+const ANTHROPIC_BLOCK_KINDS: &[(&str, V3AnthropicSseBlockKind)] = &[
+    ("text", V3AnthropicSseBlockKind::Text),
+    ("tool_use", V3AnthropicSseBlockKind::ToolUse),
+    ("thinking", V3AnthropicSseBlockKind::Thinking),
+    (
+        "redacted_thinking",
+        V3AnthropicSseBlockKind::RedactedThinking,
+    ),
+    ("server_tool_use", V3AnthropicSseBlockKind::ServerToolUse),
+    (
+        "web_search_tool_result",
+        V3AnthropicSseBlockKind::WebSearchToolResult,
+    ),
+];
+
+// @table:decisions object=AnthropicDeltaBlockStartKind module=anthropic-sse
+const ANTHROPIC_DELTA_BLOCK_START_KINDS: &[(&str, V3AnthropicSseBlockKind)] = &[
+    ("thinking_delta", V3AnthropicSseBlockKind::Thinking),
+    ("text_delta", V3AnthropicSseBlockKind::Text),
+];
+
+// @table:decisions object=AnthropicDeltaEmptyPayloadField module=anthropic-sse
+const ANTHROPIC_DELTA_EMPTY_PAYLOAD_FIELDS: &[(&str, &str)] = &[
+    ("text_delta", "text"),
+    ("thinking_delta", "thinking"),
+    ("input_json_delta", "partial_json"),
+];
+
 fn parse_block(
     index: usize,
     value: &Value,
@@ -694,15 +721,10 @@ fn parse_block(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or(V3AnthropicSseTreeError::MissingContentBlockType(index))?;
-    let kind = match content_type {
-        "text" => V3AnthropicSseBlockKind::Text,
-        "tool_use" => V3AnthropicSseBlockKind::ToolUse,
-        "thinking" => V3AnthropicSseBlockKind::Thinking,
-        "redacted_thinking" => V3AnthropicSseBlockKind::RedactedThinking,
-        "server_tool_use" => V3AnthropicSseBlockKind::ServerToolUse,
-        "web_search_tool_result" => V3AnthropicSseBlockKind::WebSearchToolResult,
-        other => V3AnthropicSseBlockKind::Extension(other.to_owned()),
-    };
+    let kind =
+        routecodex_v3_config::table_fsm::select(ANTHROPIC_BLOCK_KINDS, |row| row.0 == content_type)
+            .map(|row| row.1.clone())
+            .unwrap_or_else(|| V3AnthropicSseBlockKind::Extension(content_type.to_owned()));
     // Reasoning blocks carry provider-defined extension fields (for example
     // `cache_control`). They are business data a compatible target can carry,
     // so fields outside the block's native shape are preserved as opaque

@@ -153,16 +153,21 @@ pub enum ToolMarkupParamKind {
     Other,
 }
 
+// @table:decisions object=ToolMarkupParamKindDeclared module=tool-markup
+const TOOL_MARKUP_PARAM_KINDS: &[(&str, ToolMarkupParamKind)] = &[
+    ("string", ToolMarkupParamKind::String),
+    ("integer", ToolMarkupParamKind::Number),
+    ("number", ToolMarkupParamKind::Number),
+    ("boolean", ToolMarkupParamKind::Boolean),
+    ("array", ToolMarkupParamKind::Array),
+    ("object", ToolMarkupParamKind::Object),
+];
+
 impl ToolMarkupParamKind {
     pub fn declared(value: &str) -> Self {
-        match value {
-            "string" => Self::String,
-            "integer" | "number" => Self::Number,
-            "boolean" => Self::Boolean,
-            "array" => Self::Array,
-            "object" => Self::Object,
-            _ => Self::Other,
-        }
+        table_fsm::select(TOOL_MARKUP_PARAM_KINDS, |row| row.0 == value)
+            .map(|row| row.1)
+            .unwrap_or(Self::Other)
     }
 }
 

@@ -1107,6 +1107,32 @@ impl fmt::Display for V3ResponsesSseOutputItemKind {
     }
 }
 
+// @table:decisions object=ResponsesSseOutputItemPayloadField module=responses-sse
+const RESPONSES_OUTPUT_ITEM_PAYLOAD_FIELDS: &[(V3ResponsesSseOutputItemKind, &[&str])] = &[
+    (V3ResponsesSseOutputItemKind::OutputText, &["text"]),
+    (V3ResponsesSseOutputItemKind::Refusal, &["refusal"]),
+    (V3ResponsesSseOutputItemKind::Message, &["content"]),
+    (
+        V3ResponsesSseOutputItemKind::Reasoning,
+        &["summary", "content"],
+    ),
+    (
+        V3ResponsesSseOutputItemKind::FunctionCall,
+        &["call_id", "name", "arguments"],
+    ),
+    (
+        V3ResponsesSseOutputItemKind::CustomToolCall,
+        &["call_id", "name", "input"],
+    ),
+];
+
+// @table:decisions object=ResponsesSseOutputItemRewriteField module=responses-sse
+const RESPONSES_OUTPUT_ITEM_REWRITE_FIELDS: &[(V3ResponsesSseOutputItemKind, &str)] = &[
+    (V3ResponsesSseOutputItemKind::OutputText, "text"),
+    (V3ResponsesSseOutputItemKind::FunctionCall, "arguments"),
+    (V3ResponsesSseOutputItemKind::CustomToolCall, "input"),
+];
+
 pub fn classify_v3_responses_sse_output_item(
     item: &Value,
 ) -> Result<V3ResponsesSseOutputItem, V3ResponsesSseTreeError> {
@@ -1150,15 +1176,12 @@ pub fn classify_v3_responses_sse_output_item(
             &["type", "id", "output_index", "status"],
         )),
     };
-    let payload_fields: &[&str] = match kind {
-        V3ResponsesSseOutputItemKind::OutputText => &["text"],
-        V3ResponsesSseOutputItemKind::Refusal => &["refusal"],
-        V3ResponsesSseOutputItemKind::Message => &["content"],
-        V3ResponsesSseOutputItemKind::Reasoning => &["summary", "content"],
-        V3ResponsesSseOutputItemKind::FunctionCall => &["call_id", "name", "arguments"],
-        V3ResponsesSseOutputItemKind::CustomToolCall => &["call_id", "name", "input"],
-        _ => &[],
-    };
+    let payload_fields: &[&str] =
+        routecodex_v3_config::table_fsm::select(RESPONSES_OUTPUT_ITEM_PAYLOAD_FIELDS, |row| {
+            row.0 == kind
+        })
+        .map(|row| row.1)
+        .unwrap_or(&[]);
     let mut consumed_fields = vec!["type", "id", "output_index", "status"];
     consumed_fields.extend_from_slice(payload_fields);
     let extensions = collect_extensions_from_map(object, &consumed_fields);
@@ -1234,22 +1257,18 @@ fn apply_typed_content_rewrite(
     kind: V3ResponsesSseOutputItemKind,
     rewritten: &str,
 ) {
+    if let Some(field) =
+        routecodex_v3_config::table_fsm::select(RESPONSES_OUTPUT_ITEM_REWRITE_FIELDS, |row| {
+            row.0 == kind
+        })
+        .map(|row| row.1)
+    {
+        if let Some(object) = item.as_object_mut() {
+            object.insert(field.to_owned(), Value::String(rewritten.to_owned()));
+        }
+        return;
+    }
     match kind {
-        V3ResponsesSseOutputItemKind::OutputText => {
-            if let Some(object) = item.as_object_mut() {
-                object.insert("text".to_owned(), Value::String(rewritten.to_owned()));
-            }
-        }
-        V3ResponsesSseOutputItemKind::FunctionCall => {
-            if let Some(object) = item.as_object_mut() {
-                object.insert("arguments".to_owned(), Value::String(rewritten.to_owned()));
-            }
-        }
-        V3ResponsesSseOutputItemKind::CustomToolCall => {
-            if let Some(object) = item.as_object_mut() {
-                object.insert("input".to_owned(), Value::String(rewritten.to_owned()));
-            }
-        }
         V3ResponsesSseOutputItemKind::Message => {
             if let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) {
                 for part in content {

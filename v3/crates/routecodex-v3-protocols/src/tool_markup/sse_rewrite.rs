@@ -6,6 +6,202 @@ use std::collections::{HashMap, HashSet};
 
 use super::harvest::*;
 
+type CarrierKindUpdate = fn(&mut CarrierKinds);
+type DeliveredEventUpdate = fn(&mut DeliveredItem, usize, &Value);
+
+#[derive(Clone, Copy)]
+struct ResponsesEventRule {
+    event_type: &'static str,
+    carrier: bool,
+    snapshot: bool,
+    early_snapshot: bool,
+    terminal: bool,
+    message_association: bool,
+    carrier_kind: Option<CarrierKindUpdate>,
+    delivered: Option<DeliveredEventUpdate>,
+}
+
+fn mark_part_added(kinds: &mut CarrierKinds) {
+    kinds.part_added = true;
+}
+fn mark_delta(kinds: &mut CarrierKinds) {
+    kinds.delta = true;
+}
+fn mark_text_done(kinds: &mut CarrierKinds) {
+    kinds.text_done = true;
+}
+fn mark_part_done(kinds: &mut CarrierKinds) {
+    kinds.part_done = true;
+}
+fn mark_item_done(kinds: &mut CarrierKinds) {
+    kinds.item_done = true;
+}
+
+fn delivered_item_added(slot: &mut DeliveredItem, _: usize, _: &Value) {
+    slot.added = true;
+}
+fn delivered_item_done(slot: &mut DeliveredItem, _: usize, _: &Value) {
+    slot.done = true;
+}
+fn delivered_part_added(slot: &mut DeliveredItem, content_index: usize, _: &Value) {
+    slot.parts.entry(content_index).or_default().added = true;
+}
+fn delivered_text_delta(slot: &mut DeliveredItem, content_index: usize, event: &Value) {
+    if let Some(delta) = event["delta"].as_str() {
+        slot.parts
+            .entry(content_index)
+            .or_default()
+            .text
+            .push_str(delta);
+    }
+}
+fn delivered_text_done(slot: &mut DeliveredItem, content_index: usize, event: &Value) {
+    let part = slot.parts.entry(content_index).or_default();
+    if let Some(text) = event["text"].as_str() {
+        part.text = text.to_owned();
+    }
+    part.text_done = true;
+}
+fn delivered_part_done(slot: &mut DeliveredItem, content_index: usize, _: &Value) {
+    slot.parts.entry(content_index).or_default().part_done = true;
+}
+
+// @table:decisions object=ResponsesToolMarkupEvent module=protocol-tool-markup
+const RESPONSES_EVENT_RULES: &[ResponsesEventRule] = &[
+    ResponsesEventRule {
+        event_type: "response.output_item.added",
+        carrier: true,
+        snapshot: false,
+        early_snapshot: false,
+        terminal: false,
+        message_association: false,
+        carrier_kind: None,
+        delivered: Some(delivered_item_added),
+    },
+    ResponsesEventRule {
+        event_type: "response.output_item.done",
+        carrier: true,
+        snapshot: false,
+        early_snapshot: false,
+        terminal: false,
+        message_association: false,
+        carrier_kind: Some(mark_item_done),
+        delivered: Some(delivered_item_done),
+    },
+    ResponsesEventRule {
+        event_type: "response.content_part.added",
+        carrier: true,
+        snapshot: false,
+        early_snapshot: false,
+        terminal: false,
+        message_association: true,
+        carrier_kind: Some(mark_part_added),
+        delivered: Some(delivered_part_added),
+    },
+    ResponsesEventRule {
+        event_type: "response.content_part.done",
+        carrier: true,
+        snapshot: false,
+        early_snapshot: false,
+        terminal: false,
+        message_association: true,
+        carrier_kind: Some(mark_part_done),
+        delivered: Some(delivered_part_done),
+    },
+    ResponsesEventRule {
+        event_type: "response.output_text.delta",
+        carrier: true,
+        snapshot: false,
+        early_snapshot: false,
+        terminal: false,
+        message_association: true,
+        carrier_kind: Some(mark_delta),
+        delivered: Some(delivered_text_delta),
+    },
+    ResponsesEventRule {
+        event_type: "response.output_text.done",
+        carrier: true,
+        snapshot: false,
+        early_snapshot: false,
+        terminal: false,
+        message_association: true,
+        carrier_kind: Some(mark_text_done),
+        delivered: Some(delivered_text_done),
+    },
+    ResponsesEventRule {
+        event_type: "response.created",
+        carrier: false,
+        snapshot: true,
+        early_snapshot: true,
+        terminal: false,
+        message_association: false,
+        carrier_kind: None,
+        delivered: None,
+    },
+    ResponsesEventRule {
+        event_type: "response.in_progress",
+        carrier: false,
+        snapshot: true,
+        early_snapshot: true,
+        terminal: false,
+        message_association: false,
+        carrier_kind: None,
+        delivered: None,
+    },
+    ResponsesEventRule {
+        event_type: "response.queued",
+        carrier: false,
+        snapshot: true,
+        early_snapshot: true,
+        terminal: false,
+        message_association: false,
+        carrier_kind: None,
+        delivered: None,
+    },
+    ResponsesEventRule {
+        event_type: "response.completed",
+        carrier: false,
+        snapshot: true,
+        early_snapshot: false,
+        terminal: true,
+        message_association: false,
+        carrier_kind: None,
+        delivered: None,
+    },
+    ResponsesEventRule {
+        event_type: "response.incomplete",
+        carrier: false,
+        snapshot: true,
+        early_snapshot: false,
+        terminal: true,
+        message_association: false,
+        carrier_kind: None,
+        delivered: None,
+    },
+];
+
+fn responses_event_rule(event_type: Option<&str>) -> Option<&'static ResponsesEventRule> {
+    table_fsm::select(RESPONSES_EVENT_RULES, |rule| {
+        Some(rule.event_type) == event_type
+    })
+}
+
+fn is_carrier_event(event_type: Option<&str>) -> bool {
+    responses_event_rule(event_type).is_some_and(|rule| rule.carrier)
+}
+
+fn is_snapshot_event(event_type: Option<&str>) -> bool {
+    responses_event_rule(event_type).is_some_and(|rule| rule.snapshot)
+}
+
+fn is_early_snapshot_event(event_type: Option<&str>) -> bool {
+    responses_event_rule(event_type).is_some_and(|rule| rule.early_snapshot)
+}
+
+fn is_terminal_event(event_type: Option<&str>) -> bool {
+    responses_event_rule(event_type).is_some_and(|rule| rule.terminal)
+}
+
 pub fn event_has_unrepresentable_extension(event: &Value) -> bool {
     event.as_object().is_some_and(|object| {
         object.keys().any(|key| {
@@ -147,15 +343,7 @@ fn event_requires_message_association(event: &Value) -> bool {
             .get("part")
             .is_some_and(|part| part["type"] == "output_text");
     }
-    matches!(
-        event["type"].as_str(),
-        Some(
-            "response.content_part.added"
-                | "response.content_part.done"
-                | "response.output_text.delta"
-                | "response.output_text.done"
-        )
-    )
+    responses_event_rule(event["type"].as_str()).is_some_and(|rule| rule.message_association)
 }
 
 fn projected_terminal_index(index: usize, plans: &[Replacement]) -> usize {
@@ -241,12 +429,8 @@ pub fn rewrite_v3_direct_dsml_attempt(
         return Ok(None);
     }
     let Some(terminal) = events.iter().position(|(_, v)| {
-        v.as_ref().is_some_and(|v| {
-            matches!(
-                v["type"].as_str(),
-                Some("response.completed" | "response.incomplete")
-            )
-        })
+        v.as_ref()
+            .is_some_and(|v| is_terminal_event(v["type"].as_str()))
     }) else {
         if events
             .iter()
@@ -272,17 +456,7 @@ pub fn rewrite_v3_direct_dsml_attempt(
         let Some(event) = value.as_ref() else {
             continue;
         };
-        let carrier = matches!(
-            event["type"].as_str(),
-            Some(
-                "response.output_item.added"
-                    | "response.output_item.done"
-                    | "response.content_part.added"
-                    | "response.content_part.done"
-                    | "response.output_text.delta"
-                    | "response.output_text.done"
-            )
-        );
+        let carrier = is_carrier_event(event["type"].as_str());
         if carrier && event_has_unrepresentable_extension(event) {
             if let Some(index) = association.event_index(event) {
                 protected.insert(index);
@@ -292,16 +466,7 @@ pub fn rewrite_v3_direct_dsml_attempt(
                 unbound_wire_indexes.push(index as usize);
             }
         }
-        let snapshot = matches!(
-            event["type"].as_str(),
-            Some(
-                "response.created"
-                    | "response.in_progress"
-                    | "response.queued"
-                    | "response.completed"
-                    | "response.incomplete"
-            )
-        );
+        let snapshot = is_snapshot_event(event["type"].as_str());
         if carrier || snapshot {
             continue;
         }
@@ -381,17 +546,7 @@ pub fn rewrite_v3_direct_dsml_attempt(
             .find(|(_, plan)| Some(plan.old) == index)
         {
             // Known item/content events are replaced together. Unknown extension events survive.
-            if matches!(
-                event["type"].as_str(),
-                Some(
-                    "response.output_item.added"
-                        | "response.output_item.done"
-                        | "response.content_part.added"
-                        | "response.content_part.done"
-                        | "response.output_text.delta"
-                        | "response.output_text.done"
-                )
-            ) {
+            if is_carrier_event(event["type"].as_str()) {
                 let transport = frame.frame().fields().iter().filter(|f| !matches!(f, SseField::Named{name,..} if name == "event" || name == "data")).cloned().collect::<Vec<_>>();
                 if !transport.is_empty() {
                     let Some(encoded) = encode_fields(transport) else {
@@ -435,10 +590,7 @@ pub fn rewrite_v3_direct_dsml_attempt(
             }
             event["response"] = response.clone();
             terminal_index = output.len();
-        } else if matches!(
-            event["type"].as_str(),
-            Some("response.created" | "response.in_progress" | "response.queued")
-        ) {
+        } else if is_early_snapshot_event(event["type"].as_str()) {
             if let Some(snapshot_response) = event.get_mut("response") {
                 if let Some(snapshot) = snapshot_response
                     .get_mut("output")
@@ -1064,13 +1216,10 @@ fn original_carrier_kinds(
             continue;
         }
         let slot = kinds.entry(index).or_default();
-        match event["type"].as_str() {
-            Some("response.content_part.added") => slot.part_added = true,
-            Some("response.output_text.delta") => slot.delta = true,
-            Some("response.output_text.done") => slot.text_done = true,
-            Some("response.content_part.done") => slot.part_done = true,
-            Some("response.output_item.done") => slot.item_done = true,
-            _ => {}
+        if let Some(update) =
+            responses_event_rule(event["type"].as_str()).and_then(|rule| rule.carrier_kind)
+        {
+            update(slot);
         }
     }
     kinds
@@ -1108,34 +1257,10 @@ fn delivered_carrier_state(
             .as_u64()
             .and_then(|index| usize::try_from(index).ok())
             .unwrap_or(0);
-        match event["type"].as_str() {
-            Some("response.output_item.added") => {
-                slot.added = true;
-            }
-            Some("response.output_item.done") => slot.done = true,
-            Some("response.content_part.added") => {
-                slot.parts.entry(content_index).or_default().added = true;
-            }
-            Some("response.output_text.delta") => {
-                if let Some(delta) = event["delta"].as_str() {
-                    slot.parts
-                        .entry(content_index)
-                        .or_default()
-                        .text
-                        .push_str(delta);
-                }
-            }
-            Some("response.output_text.done") => {
-                let part = slot.parts.entry(content_index).or_default();
-                if let Some(text) = event["text"].as_str() {
-                    part.text = text.to_owned();
-                }
-                part.text_done = true;
-            }
-            Some("response.content_part.done") => {
-                slot.parts.entry(content_index).or_default().part_done = true;
-            }
-            _ => {}
+        if let Some(update) =
+            responses_event_rule(event["type"].as_str()).and_then(|rule| rule.delivered)
+        {
+            update(slot, content_index, event);
         }
     }
     delivered
