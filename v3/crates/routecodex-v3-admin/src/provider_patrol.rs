@@ -103,51 +103,135 @@ enum PatrolLifecycleOp {
     EndRun,
 }
 
-const PATROL_LIFECYCLE_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
-    PatrolLifecycleState,
-    PatrolLifecycleOp,
-    (),
-    PatrolLifecycleState,
-> = routecodex_v3_config::table_fsm::TableFsmSpec {
-    is_terminal: |_| false,
-    terminal_reason: "",
-    rules: &[
-        routecodex_v3_config::table_fsm::TableFsmOpRule {
-            op: PatrolLifecycleOp::StartLoop,
-            guard: |_, _| Ok(()),
-            plan: |s, _| match s {
-                PatrolLifecycleState::Running { .. } => {
-                    PatrolLifecycleState::Running { loop_started: true }
-                }
-                _ => PatrolLifecycleState::LoopIdle,
-            },
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PatrolLifecyclePhase {
+    PatrolIdle,
+    PatrolLoopIdle,
+    PatrolRunningUnlooped,
+    PatrolRunningLooped,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PatrolLifecycleTransition {
+    from: PatrolLifecyclePhase,
+    op: PatrolLifecycleOp,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    guard: &'static str,
+    to: PatrolLifecyclePhase,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    emit: &'static str,
+}
+
+// @table:transitions object=PatrolLifecycle module=admin initial=PatrolIdle
+const PATROL_LIFECYCLE_TRANSITIONS: &[PatrolLifecycleTransition] = &[
+    PatrolLifecycleTransition {
+        from: PatrolLifecyclePhase::PatrolIdle,
+        op: PatrolLifecycleOp::StartLoop,
+        guard: "always",
+        to: PatrolLifecyclePhase::PatrolLoopIdle,
+        emit: "patrol.loop_started",
+    },
+    PatrolLifecycleTransition {
+        from: PatrolLifecyclePhase::PatrolLoopIdle,
+        op: PatrolLifecycleOp::StartLoop,
+        guard: "always",
+        to: PatrolLifecyclePhase::PatrolLoopIdle,
+        emit: "patrol.loop_started",
+    },
+    PatrolLifecycleTransition {
+        from: PatrolLifecyclePhase::PatrolRunningUnlooped,
+        op: PatrolLifecycleOp::StartLoop,
+        guard: "always",
+        to: PatrolLifecyclePhase::PatrolRunningLooped,
+        emit: "patrol.loop_started",
+    },
+    PatrolLifecycleTransition {
+        from: PatrolLifecyclePhase::PatrolRunningLooped,
+        op: PatrolLifecycleOp::StartLoop,
+        guard: "always",
+        to: PatrolLifecyclePhase::PatrolRunningLooped,
+        emit: "patrol.loop_started",
+    },
+    PatrolLifecycleTransition {
+        from: PatrolLifecyclePhase::PatrolIdle,
+        op: PatrolLifecycleOp::BeginRun,
+        guard: "not_running",
+        to: PatrolLifecyclePhase::PatrolRunningUnlooped,
+        emit: "patrol.run_started",
+    },
+    PatrolLifecycleTransition {
+        from: PatrolLifecyclePhase::PatrolLoopIdle,
+        op: PatrolLifecycleOp::BeginRun,
+        guard: "not_running",
+        to: PatrolLifecyclePhase::PatrolRunningLooped,
+        emit: "patrol.run_started",
+    },
+    PatrolLifecycleTransition {
+        from: PatrolLifecyclePhase::PatrolRunningUnlooped,
+        op: PatrolLifecycleOp::EndRun,
+        guard: "running",
+        to: PatrolLifecyclePhase::PatrolIdle,
+        emit: "patrol.run_ended",
+    },
+    PatrolLifecycleTransition {
+        from: PatrolLifecyclePhase::PatrolRunningLooped,
+        op: PatrolLifecycleOp::EndRun,
+        guard: "running",
+        to: PatrolLifecyclePhase::PatrolLoopIdle,
+        emit: "patrol.run_ended",
+    },
+];
+
+fn patrol_lifecycle_phase(state: PatrolLifecycleState) -> PatrolLifecyclePhase {
+    match state {
+        PatrolLifecycleState::Idle => PatrolLifecyclePhase::PatrolIdle,
+        PatrolLifecycleState::LoopIdle => PatrolLifecyclePhase::PatrolLoopIdle,
+        PatrolLifecycleState::Running {
+            loop_started: false,
+        } => PatrolLifecyclePhase::PatrolRunningUnlooped,
+        PatrolLifecycleState::Running { loop_started: true } => {
+            PatrolLifecyclePhase::PatrolRunningLooped
+        }
+    }
+}
+
+fn patrol_lifecycle_state(phase: PatrolLifecyclePhase) -> PatrolLifecycleState {
+    match phase {
+        PatrolLifecyclePhase::PatrolIdle => PatrolLifecycleState::Idle,
+        PatrolLifecyclePhase::PatrolLoopIdle => PatrolLifecycleState::LoopIdle,
+        PatrolLifecyclePhase::PatrolRunningUnlooped => PatrolLifecycleState::Running {
+            loop_started: false,
         },
-        routecodex_v3_config::table_fsm::TableFsmOpRule {
-            op: PatrolLifecycleOp::BeginRun,
-            guard: |s, _| match s {
-                PatrolLifecycleState::Running { .. } => Err("patrol batch already running".into()),
-                _ => Ok(()),
-            },
-            plan: |s, _| PatrolLifecycleState::Running {
-                loop_started: matches!(s, PatrolLifecycleState::LoopIdle),
-            },
+        PatrolLifecyclePhase::PatrolRunningLooped => {
+            PatrolLifecycleState::Running { loop_started: true }
+        }
+    }
+}
+
+fn patrol_lifecycle_deny_reason(state: PatrolLifecycleState, op: PatrolLifecycleOp) -> String {
+    match op {
+        PatrolLifecycleOp::BeginRun => "patrol batch already running".to_string(),
+        PatrolLifecycleOp::EndRun => "patrol batch is not running".to_string(),
+        PatrolLifecycleOp::StartLoop => match state {
+            PatrolLifecycleState::Running { .. } => "patrol batch already running".to_string(),
+            _ => "patrol batch is not running".to_string(),
         },
-        routecodex_v3_config::table_fsm::TableFsmOpRule {
-            op: PatrolLifecycleOp::EndRun,
-            guard: |s, _| match s {
-                PatrolLifecycleState::Running { .. } => Ok(()),
-                _ => Err("patrol batch is not running".into()),
-            },
-            plan: |s, _| match s {
-                PatrolLifecycleState::Running { loop_started: true } => {
-                    PatrolLifecycleState::LoopIdle
-                }
-                _ => PatrolLifecycleState::Idle,
-            },
-        },
-    ],
-    apply: |_, &next| next,
-};
+    }
+}
+
+fn evaluate_patrol_lifecycle_transition(
+    state: PatrolLifecycleState,
+    op: PatrolLifecycleOp,
+) -> Result<PatrolLifecycleState, String> {
+    let phase = patrol_lifecycle_phase(state);
+    routecodex_v3_config::table_fsm::decide_one(
+        PATROL_LIFECYCLE_TRANSITIONS,
+        |row| row.from == phase && row.op == op,
+        |row| *row,
+    )
+    .map(|row| patrol_lifecycle_state(row.to))
+    .map_err(|_| patrol_lifecycle_deny_reason(state, op))
+}
 
 pub struct PatrolRuntime {
     pub config_path: PathBuf,
@@ -339,9 +423,9 @@ impl PatrolRuntime {
 
     fn transition_lifecycle(&self, op: PatrolLifecycleOp) -> bool {
         let mut state = self.lifecycle.lock().expect("patrol lifecycle lock");
-        match PATROL_LIFECYCLE_FSM.evaluate(*state, op, &()) {
+        match evaluate_patrol_lifecycle_transition(*state, op) {
             Ok(next) => {
-                *state = PATROL_LIFECYCLE_FSM.apply(*state, &next);
+                *state = next;
                 true
             }
             Err(_) => false,
