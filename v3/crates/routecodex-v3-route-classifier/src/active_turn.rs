@@ -3,6 +3,12 @@ use std::collections::BTreeSet;
 
 use routecodex_v3_fsm::select;
 
+use crate::active_turn_signals_chip::{
+    classify_part_kind, classify_responses_kind, classify_responses_role,
+    classify_turn_tool_category, is_image_carrier_type, is_image_object_key,
+    is_non_user_output_type, is_text_like_type, is_user_entry_type, tool_call_type_name,
+    DEFAULT_ACTIVE_TURN_COLD_POLICY,
+};
 use crate::{classify_tool_call, RouteToolCallClassification};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -469,18 +475,7 @@ fn extract_chat_user_text(entry: &ChatTurnEntry) -> String {
 }
 
 fn classify_category(category: &str) -> Option<RouteToolCallClassification> {
-    if matches!(
-        category,
-        "thinking" | "coding" | "search" | "websearch" | "other"
-    ) {
-        Some(RouteToolCallClassification {
-            category: category.to_string(),
-            name: String::new(),
-            snippet: None,
-        })
-    } else {
-        None
-    }
+    classify_turn_tool_category(&DEFAULT_ACTIVE_TURN_COLD_POLICY, category)
 }
 
 fn push_tool_category(categories: &mut Vec<String>, category: &str) {
@@ -603,33 +598,10 @@ const CHAT_TURN_ROLE_NAMES: &[(&str, ChatTurnRole)] = &[
     ("system", ChatTurnRole::System),
 ];
 
-// @table:decisions object=ResponsesTurnRoleName module=route-classifier
-const RESPONSES_TURN_ROLE_NAMES: &[(&str, ResponsesTurnRole)] = &[
-    ("user", ResponsesTurnRole::User),
-    ("assistant", ResponsesTurnRole::Assistant),
-    ("tool", ResponsesTurnRole::Tool),
-    ("system", ResponsesTurnRole::System),
-];
-
 // @table:decisions object=GeminiTurnRoleName module=route-classifier
 const GEMINI_TURN_ROLE_NAMES: &[(&str, GeminiTurnRole)] = &[
     ("user", GeminiTurnRole::User),
     ("model", GeminiTurnRole::Assistant),
-];
-
-// @table:decisions object=ResponsesTurnKindName module=route-classifier
-const RESPONSES_TURN_KIND_NAMES: &[(&str, ResponsesTurnKind)] = &[
-    ("input_text", ResponsesTurnKind::Text),
-    ("output_text", ResponsesTurnKind::Text),
-    ("text", ResponsesTurnKind::Text),
-    ("function_call", ResponsesTurnKind::ToolCall),
-    ("tool_call", ResponsesTurnKind::ToolCall),
-    ("custom_tool_call", ResponsesTurnKind::ToolCall),
-    ("function_call_output", ResponsesTurnKind::ToolOutput),
-    ("tool_call_output", ResponsesTurnKind::ToolOutput),
-    ("custom_tool_call_output", ResponsesTurnKind::ToolOutput),
-    ("compaction", ResponsesTurnKind::Compaction),
-    ("reasoning", ResponsesTurnKind::Reasoning),
 ];
 
 fn chat_role(role: Option<&str>) -> ChatTurnRole {
@@ -659,17 +631,18 @@ fn project_chat_parts(value: Option<&Value>, tool_output: bool) -> Vec<TurnPart>
 
 #[inline]
 fn is_tool_output_part_obj(obj: &serde_json::Map<String, Value>) -> bool {
-    if obj.get("functionResponse").is_some() || obj.get("function_response").is_some() {
-        return true;
-    }
-    obj.get("type").and_then(Value::as_str).is_some_and(|t| {
-        let trimmed = t.trim();
-        trimmed.eq_ignore_ascii_case("tool_result")
-            || trimmed.eq_ignore_ascii_case("tool_output")
-            || trimmed.eq_ignore_ascii_case("function_call_output")
-            || trimmed.eq_ignore_ascii_case("function_response")
-            || trimmed.eq_ignore_ascii_case("functionresponse")
-    })
+    let has_response_key =
+        obj.get("functionResponse").is_some() || obj.get("function_response").is_some();
+    let type_value = obj
+        .get("type")
+        .and_then(Value::as_str)
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    has_response_key
+        || matches!(
+            classify_part_kind(&DEFAULT_ACTIVE_TURN_COLD_POLICY, &type_value, false, false),
+            TurnPartKind::ToolOutput
+        )
 }
 
 fn project_chat_part(value: &Value) -> TurnPart {
@@ -682,19 +655,14 @@ fn project_chat_part(value: &Value) -> TurnPart {
             .unwrap_or_default();
         let function_call = obj.get("functionCall").or_else(|| obj.get("function_call"));
         if type_value.contains("image") {
-            part.kind = TurnPartKind::Image;
             part.has_image = true;
         }
-        if matches!(
-            type_value.as_str(),
-            "tool_call" | "tool_use" | "function_call" | "functioncall"
-        ) || function_call.is_some()
-        {
-            part.kind = TurnPartKind::ToolCall;
-        }
-        if is_tool_output_part_obj(obj) {
-            part.kind = TurnPartKind::ToolOutput;
-        }
+        part.kind = classify_part_kind(
+            &DEFAULT_ACTIVE_TURN_COLD_POLICY,
+            &type_value,
+            function_call.is_some(),
+            obj.get("functionResponse").is_some() || obj.get("function_response").is_some(),
+        );
         if part.kind == TurnPartKind::Text || part.kind == TurnPartKind::Other {
             if let Some(text) = obj.get("text").and_then(Value::as_str) {
                 part.text = text.to_string();
@@ -779,26 +747,18 @@ fn project_responses_entry(value: &Value) -> ResponsesTurnEntry {
 
 fn responses_role_for_value(value: &Value) -> ResponsesTurnRole {
     let kind = responses_kind_for_value(value);
-    if kind == ResponsesTurnKind::ToolOutput {
-        return ResponsesTurnRole::Tool;
-    }
-    if is_responses_user_entry(value) {
-        return ResponsesTurnRole::User;
-    }
-    if let Some(role) = value.get("role").and_then(Value::as_str) {
-        let normalized = role.trim().to_ascii_lowercase();
-        return select(RESPONSES_TURN_ROLE_NAMES, |row| row.0 == normalized)
-            .map(|row| row.1)
-            .unwrap_or(ResponsesTurnRole::Other);
-    }
-    if value.get("type").and_then(Value::as_str) == Some("output_text") {
-        return ResponsesTurnRole::Assistant;
-    }
-    match kind {
-        ResponsesTurnKind::ToolCall | ResponsesTurnKind::Reasoning => ResponsesTurnRole::Assistant,
-        ResponsesTurnKind::ToolOutput => ResponsesTurnRole::Tool,
-        _ => ResponsesTurnRole::Other,
-    }
+    let role_str = value
+        .get("role")
+        .and_then(Value::as_str)
+        .map(|role| role.trim().to_ascii_lowercase());
+    let is_output_text = value.get("type").and_then(Value::as_str) == Some("output_text");
+    classify_responses_role(
+        &DEFAULT_ACTIVE_TURN_COLD_POLICY,
+        kind,
+        role_str.as_deref(),
+        is_responses_user_entry(value),
+        is_output_text,
+    )
 }
 
 /// Allocation-free predicate matching `responses_role_for_value(value) == ResponsesTurnRole::User`.
@@ -807,11 +767,9 @@ pub fn is_responses_user_entry(value: &Value) -> bool {
         .get("type")
         .and_then(Value::as_str)
         .map(str::trim)
-        .unwrap_or("");
-    if type_trimmed.eq_ignore_ascii_case("function_call_output")
-        || type_trimmed.eq_ignore_ascii_case("tool_call_output")
-        || type_trimmed.eq_ignore_ascii_case("custom_tool_call_output")
-    {
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if is_non_user_output_type(&DEFAULT_ACTIVE_TURN_COLD_POLICY, &type_trimmed) {
         return false;
     }
     if let Some(role) = value.get("role").and_then(Value::as_str) {
@@ -820,10 +778,7 @@ pub fn is_responses_user_entry(value: &Value) -> bool {
     if value.get("type").and_then(Value::as_str) == Some("output_text") {
         return false;
     }
-    type_trimmed.eq_ignore_ascii_case("input_text")
-        || type_trimmed.eq_ignore_ascii_case("output_text")
-        || type_trimmed.eq_ignore_ascii_case("text")
-        || type_trimmed.eq_ignore_ascii_case("image")
+    is_user_entry_type(&DEFAULT_ACTIVE_TURN_COLD_POLICY, &type_trimmed)
         || contains_ascii_ignore_case(type_trimmed.as_bytes(), b"input_image")
         || contains_ascii_ignore_case(type_trimmed.as_bytes(), b"output_image")
 }
@@ -843,15 +798,7 @@ fn responses_kind_for_value(value: &Value) -> ResponsesTurnKind {
         .and_then(Value::as_str)
         .map(|value| value.trim().to_ascii_lowercase())
         .unwrap_or_default();
-    if type_value == "image"
-        || type_value.contains("input_image")
-        || type_value.contains("output_image")
-    {
-        return ResponsesTurnKind::Image;
-    }
-    select(RESPONSES_TURN_KIND_NAMES, |row| row.0 == type_value)
-        .map(|row| row.1)
-        .unwrap_or(ResponsesTurnKind::Other)
+    classify_responses_kind(&DEFAULT_ACTIVE_TURN_COLD_POLICY, &type_value)
 }
 
 fn responses_user_text(value: &Value) -> String {
@@ -910,7 +857,7 @@ fn tool_category_from_call_value(value: &Value) -> Option<String> {
         .pointer("/function/name")
         .or_else(|| value.get("name"))
         .and_then(Value::as_str)
-        .or_else(|| (entry_type == "web_search_call").then_some("web_search"))?;
+        .or_else(|| tool_call_type_name(&DEFAULT_ACTIVE_TURN_COLD_POLICY, &entry_type))?;
     let arguments = value
         .pointer("/function/arguments")
         .or_else(|| value.get("arguments"))
@@ -978,19 +925,15 @@ fn value_contains_image(value: &Value) -> bool {
                 .and_then(Value::as_str)
                 .map(|value| value.trim().to_ascii_lowercase())
                 .unwrap_or_default();
-            if matches!(type_value.as_str(), "text" | "input_text" | "output_text") {
+            if is_text_like_type(&DEFAULT_ACTIVE_TURN_COLD_POLICY, &type_value) {
                 return false;
             }
             if type_value.contains("image") {
                 return true;
             }
-            if values.contains_key("image_url") {
-                return true;
-            }
-            if values.contains_key("inline_data")
-                || values.contains_key("file_data")
-                || values.contains_key("inlineData")
-                || values.contains_key("fileData")
+            if values
+                .keys()
+                .any(|key| is_image_object_key(&DEFAULT_ACTIVE_TURN_COLD_POLICY, key))
             {
                 return true;
             }
@@ -1004,18 +947,12 @@ fn value_contains_image(value: &Value) -> bool {
             }
             // Only a tool-output carrier may encode image parts as JSON text
             // or a bare reference. Native message strings remain ordinary text.
-            if matches!(
-                type_value.as_str(),
-                "function_call_output"
-                    | "tool_call_output"
-                    | "custom_tool_call_output"
-                    | "tool_result"
-                    | "tool_output"
-            ) && routecodex_v3_fsm::matching_map(&["content", "output"], |field| {
-                values.get(*field)
-            })
-            .filter_map(Value::as_str)
-            .any(string_carries_image)
+            if is_image_carrier_type(&DEFAULT_ACTIVE_TURN_COLD_POLICY, &type_value)
+                && routecodex_v3_fsm::matching_map(&["content", "output"], |field| {
+                    values.get(*field)
+                })
+                .filter_map(Value::as_str)
+                .any(string_carries_image)
             {
                 return true;
             }

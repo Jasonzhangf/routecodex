@@ -277,6 +277,26 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
         owner: "routecodex-v3-runtime",
         sealed_ref: "",
     },
+    ChipRegistryRow {
+        chip_id: "routecodex.v3.route.active_turn_signals",
+        tier: "L1",
+        cold_policy: "V3ActiveTurnColdPolicy",
+        in_port: "active-turn-facts",
+        out_port: "active-turn-signal-flags",
+        effect: "Pure",
+        owner: "routecodex-v3-route-classifier",
+        sealed_ref: "",
+    },
+    ChipRegistryRow {
+        chip_id: "routecodex.v3.namespace_identity.wire_name",
+        tier: "L1",
+        cold_policy: "V3NamespaceIdentityColdPolicy",
+        in_port: "namespace-identity-facts",
+        out_port: "namespace-wire-name",
+        effect: "Pure",
+        owner: "provider-compat-core",
+        sealed_ref: "",
+    },
     // --- L1 Sealed WASM Chips ------------------------------------------------
     ChipRegistryRow {
         chip_id: "inference-sse-decode-chip",
