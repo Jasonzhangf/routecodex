@@ -8,6 +8,8 @@ use axum::extract::ConnectInfo;
 use axum::http::{Request, Response};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
+use pipeline_runtime::ontology::CompositeChip;
+use pipeline_runtime::operators::{cmp, mux};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -113,13 +115,27 @@ impl V3FrontFrameSequence {
 }
 
 fn observe_next(next: &mut u64, sequence: u64) -> V3FrontFrameDecision {
-    match sequence.cmp(next) {
-        std::cmp::Ordering::Equal => {
-            *next = next.saturating_add(1);
-            V3FrontFrameDecision::New
-        }
-        std::cmp::Ordering::Less => V3FrontFrameDecision::Duplicate,
-        std::cmp::Ordering::Greater => V3FrontFrameDecision::OutOfOrder,
+    use crate::restart_handoff_chip::{
+        v3_server_handoff_sequence_circuit, V3SequenceDecision, V3SequenceFacts,
+        DEFAULT_SEQUENCE_COLD_POLICY,
+    };
+
+    let output = v3_server_handoff_sequence_circuit()
+        .run(
+            &DEFAULT_SEQUENCE_COLD_POLICY,
+            V3SequenceFacts {
+                next: *next,
+                sequence,
+            },
+        )
+        .expect("Front frame sequence decision table must resolve");
+    if output.advance {
+        *next = next.saturating_add(1);
+    }
+    match output.decision {
+        V3SequenceDecision::New => V3FrontFrameDecision::New,
+        V3SequenceDecision::Duplicate => V3FrontFrameDecision::Duplicate,
+        V3SequenceDecision::OutOfOrder => V3FrontFrameDecision::OutOfOrder,
     }
 }
 
@@ -158,22 +174,22 @@ const FRONT_CLOSEOUT_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
         routecodex_v3_config::table_fsm::TableFsmOpRule {
             op: V3FrontCloseoutOp::SendFrame,
             guard: |s, _| {
-                if s == V3FrontCloseoutState::Open {
-                    Ok(())
-                } else {
-                    Err("stable front request is already closed out".into())
-                }
+                mux::require(
+                    cmp::eq(s, V3FrontCloseoutState::Open),
+                    "stable front request is already closed out",
+                )
+                .map_err(|err| err.to_string())
             },
             plan: |s, _| s,
         },
         routecodex_v3_config::table_fsm::TableFsmOpRule {
             op: V3FrontCloseoutOp::SendTerminal,
             guard: |s, _| {
-                if s == V3FrontCloseoutState::Open {
-                    Ok(())
-                } else {
-                    Err("stable front terminal closeout already committed".into())
-                }
+                mux::require(
+                    cmp::eq(s, V3FrontCloseoutState::Open),
+                    "stable front terminal closeout already committed",
+                )
+                .map_err(|err| err.to_string())
             },
             plan: |_, _| V3FrontCloseoutState::TerminalSent,
         },
