@@ -1,6 +1,6 @@
 // @chip:circuit-pure
 //! Pure zero-IO policy operator for Request Execution Mode Planning,
-//! driven by `table_fsm::TableFsmSpec`, `@table:decisions`, shared `L0`
+//! driven by declared `@table:transitions`, `@table:decisions`, shared `L0`
 //! ordered-rule chip `routecodex.v3.l0.match_ordered_rule`, and zero-branch
 //! AppSDK combinational operators (`cmp`, `logic`, `mux`).
 
@@ -8,7 +8,7 @@ use super::table_fsm::l0_chips::{
     l0_match_ordered_rule, V3L0MatchedRulePort, V3L0OrderedRulePolicy,
 };
 use super::table_fsm::{
-    eval_deny_guards, ordered, DenyGuard, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
+    decide_one, eval_deny_guards, ordered, select, DenyGuard, TableFsmEnabledOp,
 };
 use crate::hub_v1::V3HubProviderWireProtocol;
 use crate::nodes::V3Execution11ProtocolDecisionMode;
@@ -132,10 +132,7 @@ fn guard_select_direct(
     eval_deny_guards(ctx, SELECT_DIRECT_DENY_GUARDS)
 }
 
-fn plan_select_direct(
-    _state: V3ExecutionModePlanState,
-    _ctx: &V3ExecutionModePlanContext,
-) -> V3ExecutionModeTransitionPlan {
+fn plan_select_direct() -> V3ExecutionModeTransitionPlan {
     V3ExecutionModeTransitionPlan::CommitDirect
 }
 
@@ -146,46 +143,94 @@ fn guard_select_relay(
     eval_deny_guards(ctx, SELECT_RELAY_DENY_GUARDS)
 }
 
-fn plan_select_relay(
-    _state: V3ExecutionModePlanState,
-    _ctx: &V3ExecutionModePlanContext,
-) -> V3ExecutionModeTransitionPlan {
+fn plan_select_relay() -> V3ExecutionModeTransitionPlan {
     V3ExecutionModeTransitionPlan::CommitRelay
 }
 
-fn fold_execution_mode_plan(
-    _state: V3ExecutionModePlanState,
-    plan: &V3ExecutionModeTransitionPlan,
-) -> V3ExecutionModePlanState {
-    mux::mux2(
-        cmp::eq(*plan, V3ExecutionModeTransitionPlan::CommitDirect),
-        V3ExecutionModePlanState::PlannedDirect,
-        V3ExecutionModePlanState::PlannedRelay,
-    )
+#[derive(Debug, Clone, Copy)]
+struct ExecutionModeTransition {
+    from: V3ExecutionModePlanState,
+    op: V3ExecutionModePlanOp,
+    guard: fn(V3ExecutionModePlanState, &V3ExecutionModePlanContext) -> Result<(), String>,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    to: V3ExecutionModePlanState,
+    emit: &'static str,
 }
 
-const PLAN_MODE_FSM: TableFsmSpec<
-    V3ExecutionModePlanState,
-    V3ExecutionModePlanOp,
-    V3ExecutionModePlanContext,
+// @table:transitions object=ExecutionModePlan module=runtime initial=Unplanned terminal=PlannedDirect,PlannedRelay
+const EXECUTION_MODE_TRANSITIONS: &[ExecutionModeTransition] = &[
+    ExecutionModeTransition {
+        from: V3ExecutionModePlanState::Unplanned,
+        op: V3ExecutionModePlanOp::SelectDirect,
+        guard: guard_select_direct,
+        to: V3ExecutionModePlanState::PlannedDirect,
+        emit: "execution_mode.commit_direct",
+    },
+    ExecutionModeTransition {
+        from: V3ExecutionModePlanState::Unplanned,
+        op: V3ExecutionModePlanOp::SelectRelay,
+        guard: guard_select_relay,
+        to: V3ExecutionModePlanState::PlannedRelay,
+        emit: "execution_mode.commit_relay",
+    },
+];
+
+const EXECUTION_MODE_OPS: &[V3ExecutionModePlanOp] = &[
+    V3ExecutionModePlanOp::SelectDirect,
+    V3ExecutionModePlanOp::SelectRelay,
+];
+
+const EXECUTION_MODE_PLAN_ROWS: &[(&str, fn() -> V3ExecutionModeTransitionPlan)] = &[
+    ("execution_mode.commit_direct", plan_select_direct),
+    ("execution_mode.commit_relay", plan_select_relay),
+];
+
+const EXECUTION_MODE_PLAN_STATE_ROWS: &[(
     V3ExecutionModeTransitionPlan,
-> = TableFsmSpec {
-    is_terminal: is_execution_mode_terminal,
-    terminal_reason: "execution mode is already planned",
-    rules: &[
-        TableFsmOpRule {
-            op: V3ExecutionModePlanOp::SelectDirect,
-            guard: guard_select_direct,
-            plan: plan_select_direct,
-        },
-        TableFsmOpRule {
-            op: V3ExecutionModePlanOp::SelectRelay,
-            guard: guard_select_relay,
-            plan: plan_select_relay,
-        },
-    ],
-    apply: fold_execution_mode_plan,
-};
+    V3ExecutionModePlanState,
+)] = &[
+    (
+        V3ExecutionModeTransitionPlan::CommitDirect,
+        V3ExecutionModePlanState::PlannedDirect,
+    ),
+    (
+        V3ExecutionModeTransitionPlan::CommitRelay,
+        V3ExecutionModePlanState::PlannedRelay,
+    ),
+];
+
+fn execution_mode_deny_reason(
+    state: V3ExecutionModePlanState,
+    op: V3ExecutionModePlanOp,
+    ctx: &V3ExecutionModePlanContext,
+) -> String {
+    let guard_error = select(EXECUTION_MODE_TRANSITIONS, |row| {
+        row.from == state && row.op == op
+    })
+    .and_then(|row| (row.guard)(state, ctx).err());
+    guard_error.unwrap_or_else(|| {
+        mux::mux2(
+            is_execution_mode_terminal(state),
+            "execution mode is already planned",
+            "execution mode transition is not allowed in the current state",
+        )
+        .to_string()
+    })
+}
+
+fn execution_mode_transition_allowed(
+    transitions: &[ExecutionModeTransition],
+    state: V3ExecutionModePlanState,
+    op: V3ExecutionModePlanOp,
+    ctx: &V3ExecutionModePlanContext,
+) -> bool {
+    decide_one(
+        transitions,
+        |row| row.from == state && row.op == op && (row.guard)(state, ctx).is_ok(),
+        |row| *row,
+    )
+    .is_ok()
+}
 
 pub(crate) struct ExecutionModeResolutionRule {
     matches: fn(&V3ExecutionModePlanContext) -> bool,
@@ -278,22 +323,15 @@ const EXECUTION_MODE_RESOLUTION_RULES: &[ExecutionModeResolutionRule] = &[
     },
 ];
 
-type ExecutionModeTableFsm = TableFsmSpec<
-    V3ExecutionModePlanState,
-    V3ExecutionModePlanOp,
-    V3ExecutionModePlanContext,
-    V3ExecutionModeTransitionPlan,
->;
-
 pub(crate) struct ExecutionModePolicyColdTable {
     resolution_rules: &'static [ExecutionModeResolutionRule],
-    fsm: &'static ExecutionModeTableFsm,
+    transitions: &'static [ExecutionModeTransition],
 }
 
 const DEFAULT_EXECUTION_MODE_COLD_TABLE: ExecutionModePolicyColdTable =
     ExecutionModePolicyColdTable {
         resolution_rules: EXECUTION_MODE_RESOLUTION_RULES,
-        fsm: &PLAN_MODE_FSM,
+        transitions: EXECUTION_MODE_TRANSITIONS,
     };
 
 impl V3L0OrderedRulePolicy<V3ExecutionModePlanContext, ExecutionModeResolutionRule>
@@ -328,9 +366,12 @@ fn chip_commit_execution_mode_decision(
     V3L0MatchedRulePort { hot: ctx, rule }: MatchedExecutionModeRulePort,
 ) -> Result<ExecutionModeOutcome, String> {
     Ok(ordered(rule.candidates, |(op, _)| {
-        cold.fsm
-            .evaluate(V3ExecutionModePlanState::Unplanned, *op, &ctx)
-            .is_ok()
+        execution_mode_transition_allowed(
+            cold.transitions,
+            V3ExecutionModePlanState::Unplanned,
+            *op,
+            &ctx,
+        )
     })
     .map(|(_, mode)| *mode)
     .ok_or_else(|| V3ExecutionModeRejection {
@@ -374,7 +415,18 @@ pub fn enabled_execution_mode_operations(
     state: V3ExecutionModePlanState,
     ctx: &V3ExecutionModePlanContext,
 ) -> Vec<V3ExecutionModeEnabledOp> {
-    PLAN_MODE_FSM.enabled_operations(state, ctx)
+    EXECUTION_MODE_OPS
+        .iter()
+        .map(|&op| {
+            let allowed =
+                execution_mode_transition_allowed(EXECUTION_MODE_TRANSITIONS, state, op, ctx);
+            V3ExecutionModeEnabledOp {
+                op,
+                enabled: allowed,
+                reason: (!allowed).then(|| execution_mode_deny_reason(state, op, ctx)),
+            }
+        })
+        .collect()
 }
 
 pub fn evaluate_execution_mode_transition(
@@ -382,14 +434,25 @@ pub fn evaluate_execution_mode_transition(
     op: V3ExecutionModePlanOp,
     ctx: &V3ExecutionModePlanContext,
 ) -> Result<V3ExecutionModeTransitionPlan, String> {
-    PLAN_MODE_FSM.evaluate(state, op, ctx)
+    let row = decide_one(
+        EXECUTION_MODE_TRANSITIONS,
+        |row| row.from == state && row.op == op && (row.guard)(state, ctx).is_ok(),
+        |row| *row,
+    )
+    .map_err(|_| execution_mode_deny_reason(state, op, ctx))?;
+    select(EXECUTION_MODE_PLAN_ROWS, |candidate| {
+        candidate.0 == row.emit
+    })
+    .map(|candidate| (candidate.1)())
+    .ok_or_else(|| "execution mode transition has no plan projection".to_string())
 }
 
 pub fn apply_execution_mode_transition(
-    state: V3ExecutionModePlanState,
+    _state: V3ExecutionModePlanState,
     plan: &V3ExecutionModeTransitionPlan,
 ) -> V3ExecutionModePlanState {
-    PLAN_MODE_FSM.apply(state, plan)
+    select(EXECUTION_MODE_PLAN_STATE_ROWS, |row| row.0 == *plan)
+        .map_or(V3ExecutionModePlanState::PlannedRelay, |row| row.1)
 }
 
 pub fn resolve_execution_mode_plan(
@@ -464,5 +527,52 @@ mod tests {
             resolve_execution_mode_plan(&compact_ctx).unwrap_err().code,
             "native_compact_direct_not_allowed"
         );
+    }
+
+    #[test]
+    fn execution_mode_transition_table_drives_transition_and_enabled_operations() {
+        let ctx = V3ExecutionModePlanContext {
+            entry_protocol: V3HubProviderWireProtocol::Responses,
+            selected_provider_protocol: V3HubProviderWireProtocol::Responses,
+            direct_allowed: true,
+            relay_allowed: false,
+            responses_process_requires_relay: false,
+            native_compact: false,
+        };
+        let plan = evaluate_execution_mode_transition(
+            V3ExecutionModePlanState::Unplanned,
+            V3ExecutionModePlanOp::SelectDirect,
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(plan, V3ExecutionModeTransitionPlan::CommitDirect);
+        assert_eq!(
+            apply_execution_mode_transition(V3ExecutionModePlanState::Unplanned, &plan),
+            V3ExecutionModePlanState::PlannedDirect
+        );
+        assert_eq!(
+            evaluate_execution_mode_transition(
+                V3ExecutionModePlanState::PlannedDirect,
+                V3ExecutionModePlanOp::SelectRelay,
+                &ctx,
+            )
+            .unwrap_err(),
+            "execution mode is already planned"
+        );
+        assert_eq!(
+            evaluate_execution_mode_transition(
+                V3ExecutionModePlanState::Unplanned,
+                V3ExecutionModePlanOp::SelectRelay,
+                &ctx,
+            )
+            .unwrap_err(),
+            "relay execution mode is not allowed by policy"
+        );
+        let planned_ops =
+            enabled_execution_mode_operations(V3ExecutionModePlanState::PlannedDirect, &ctx);
+        assert!(planned_ops.iter().all(|op| !op.enabled));
+        assert!(planned_ops
+            .iter()
+            .all(|op| op.reason.as_deref() == Some("execution mode is already planned")));
     }
 }
