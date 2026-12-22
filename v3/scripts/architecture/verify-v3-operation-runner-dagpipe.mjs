@@ -95,8 +95,7 @@ if (!/\bv3_dagpipe_inspect_report\s*\(/u.test(cliMainSource)) {
 }
 for (const compileChipRel of [
   'v3/crates/routecodex-v3-config/src/ontology.rs',
-  'v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs',
-  'v3/crates/routecodex-v3-runtime/src/operation_runner/precompiled.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/error_chain_chip.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/plan_mode_fsm.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/refill_fsm.rs',
 ]) {

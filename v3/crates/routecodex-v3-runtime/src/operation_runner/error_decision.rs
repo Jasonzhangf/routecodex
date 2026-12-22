@@ -1,21 +1,19 @@
-use super::operators::execute_v3_operation_runner_error_err06_client_projected;
-use super::precompiled::{
-    native_request_response_chain_descriptors, precompiled_error_02_to_05_circuit,
-    run_direct_typed_error_stage, run_precompiled_error_02_to_05, validate_prepared_node_input,
-    validate_prepared_node_output, V3PrecompiledErrorDecisionContext,
+pub(super) use super::error_chain_chip::run_precompiled_error_06_terminal;
+use super::error_chain_chip::{
+    precompiled_error_02_to_05_circuit, precompiled_error_06_terminal_circuit,
+    run_precompiled_error_02_to_05, V3PrecompiledErrorDecisionContext,
 };
+use super::operators::execute_v3_operation_runner_error_err06_client_projected;
+use super::precompiled::{native_request_response_chain_descriptors, run_direct_typed_error_stage};
 use super::{compiled_graph_node_ids, OperationRunnerError, V3OperationGraph};
-use appsdk_chip_compiler::compile_chips;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::CompositeChip;
 use routecodex_v3_config::ontology::describe_chip_inspection;
 use routecodex_v3_error::{
     build_v3_error_03_target_local_action_from_v3_error_02,
     build_v3_error_04_target_exhaustion_decision_with_provider_availability,
     build_v3_error_05_execution_decision_from_v3_error_04,
-    build_v3_error_06_client_projected_from_v3_error_05,
     try_build_v3_error_02_classified_from_v3_error_01, V3Error01SourceRaised,
-    V3Error05ExecutionDecision, V3Error05TerminalDecision, V3Error06ClientProjected,
-    V3ErrorActionScope,
+    V3Error05ExecutionDecision, V3Error06ClientProjected, V3ErrorActionScope,
 };
 use serde_json::{json, Value};
 
@@ -89,64 +87,6 @@ pub(crate) fn run_v3_error_06_terminal_projection_operator(
     };
     execute_v3_operation_runner_error_err06_client_projected(decision_projection, terminal)
         .map(Some)
-}
-
-struct V3PrecompiledErrorTerminalContext {
-    decision_projection: Value,
-}
-
-fn chip_precompiled_err06_project_terminal(
-    ctx: &V3PrecompiledErrorTerminalContext,
-    terminal: V3Error05TerminalDecision,
-) -> Result<(Value, V3Error06ClientProjected), String> {
-    validate_prepared_node_input(
-        V3OperationGraph::Error,
-        "error_err06_client_projected",
-        &ctx.decision_projection,
-    )?;
-    let projected = build_v3_error_06_client_projected_from_v3_error_05(terminal);
-    let projection = serde_json::to_value(&projected)
-        .map_err(|error| format!("Error06 projection serialization failed: {error}"))?;
-    validate_prepared_node_output(
-        V3OperationGraph::Error,
-        "error_err06_client_projected",
-        &projection,
-    )?;
-    #[cfg(feature = "test-hooks")]
-    super::precompiled::record_error_completion("error_err06_client_projected");
-    Ok((projection, projected))
-}
-
-#[compile_chips(typed)]
-fn precompiled_error_06_terminal_circuit() -> impl CompositeChip<
-    V3PrecompiledErrorTerminalContext,
-    V3Error05TerminalDecision,
-    (Value, V3Error06ClientProjected),
-> {
-    StaticChain::bind_chips(
-        "v3.operation_runner.error.error_err06_client_projected",
-        "error-execution-decision",
-        "internal-error-outcome",
-        [Chip::new(
-            "error_err06_client_projected",
-            "error-execution-decision",
-            "internal-error-outcome",
-            Effect::Read,
-            chip_precompiled_err06_project_terminal,
-        )],
-    )
-}
-
-pub(super) fn run_precompiled_error_06_terminal(
-    decision_projection: Value,
-    terminal: V3Error05TerminalDecision,
-) -> Result<(Value, V3Error06ClientProjected), OperationRunnerError> {
-    let ctx = V3PrecompiledErrorTerminalContext {
-        decision_projection,
-    };
-    precompiled_error_06_terminal_circuit()
-        .run(&ctx, terminal)
-        .map_err(OperationRunnerError::new)
 }
 
 pub fn v3_dagpipe_inspect_report() -> Result<Value, OperationRunnerError> {

@@ -1,7 +1,12 @@
+// @chip:circuit-pure
 //! Pure zero-IO policy operator for Request Execution Mode Planning,
-//! driven by `table_fsm::TableFsmSpec`, `@table:decisions`, and a native
-//! `pipeline_runtime::ontology::bind_chips` chain.
+//! driven by `table_fsm::TableFsmSpec`, `@table:decisions`, shared `L0`
+//! ordered-rule chip `routecodex.v3.l0.match_ordered_rule`, and zero-branch
+//! AppSDK combinational operators (`cmp`, `logic`, `mux`).
 
+use super::table_fsm::l0_chips::{
+    l0_match_ordered_rule, V3L0MatchedRulePort, V3L0OrderedRulePolicy,
+};
 use super::table_fsm::{
     eval_deny_guards, ordered, DenyGuard, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
 };
@@ -9,6 +14,7 @@ use crate::hub_v1::V3HubProviderWireProtocol;
 use crate::nodes::V3Execution11ProtocolDecisionMode;
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic, mux};
 use routecodex_v3_config::ontology::describe_chip_inspection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -56,19 +62,25 @@ pub struct V3ExecutionModeRejection {
 type ExecutionModeDenyGuard = DenyGuard<V3ExecutionModePlanContext>;
 
 fn deny_direct_compact_disallowed(ctx: &V3ExecutionModePlanContext) -> bool {
-    ctx.native_compact && !ctx.direct_allowed
+    logic::and(ctx.native_compact, logic::not(ctx.direct_allowed))
 }
 
 fn deny_direct_responses_process_chat(ctx: &V3ExecutionModePlanContext) -> bool {
-    !ctx.native_compact && ctx.responses_process_requires_relay
+    logic::and(
+        logic::not(ctx.native_compact),
+        ctx.responses_process_requires_relay,
+    )
 }
 
 fn deny_direct_cross_protocol(ctx: &V3ExecutionModePlanContext) -> bool {
-    !ctx.native_compact && ctx.entry_protocol != ctx.selected_provider_protocol
+    logic::and(
+        logic::not(ctx.native_compact),
+        cmp::ne(ctx.entry_protocol, ctx.selected_provider_protocol),
+    )
 }
 
 fn deny_direct_policy_disallowed(ctx: &V3ExecutionModePlanContext) -> bool {
-    !ctx.direct_allowed
+    logic::not(ctx.direct_allowed)
 }
 
 fn deny_relay_native_compact(ctx: &V3ExecutionModePlanContext) -> bool {
@@ -76,7 +88,7 @@ fn deny_relay_native_compact(ctx: &V3ExecutionModePlanContext) -> bool {
 }
 
 fn deny_relay_policy_disallowed(ctx: &V3ExecutionModePlanContext) -> bool {
-    !ctx.relay_allowed
+    logic::not(ctx.relay_allowed)
 }
 
 const SELECT_DIRECT_DENY_GUARDS: &[ExecutionModeDenyGuard] = &[
@@ -110,7 +122,7 @@ const SELECT_RELAY_DENY_GUARDS: &[ExecutionModeDenyGuard] = &[
 ];
 
 fn is_execution_mode_terminal(state: V3ExecutionModePlanState) -> bool {
-    !matches!(state, V3ExecutionModePlanState::Unplanned)
+    cmp::ne(state, V3ExecutionModePlanState::Unplanned)
 }
 
 fn guard_select_direct(
@@ -145,10 +157,11 @@ fn fold_execution_mode_plan(
     _state: V3ExecutionModePlanState,
     plan: &V3ExecutionModeTransitionPlan,
 ) -> V3ExecutionModePlanState {
-    match *plan {
-        V3ExecutionModeTransitionPlan::CommitDirect => V3ExecutionModePlanState::PlannedDirect,
-        V3ExecutionModeTransitionPlan::CommitRelay => V3ExecutionModePlanState::PlannedRelay,
-    }
+    mux::mux2(
+        cmp::eq(*plan, V3ExecutionModeTransitionPlan::CommitDirect),
+        V3ExecutionModePlanState::PlannedDirect,
+        V3ExecutionModePlanState::PlannedRelay,
+    )
 }
 
 const PLAN_MODE_FSM: TableFsmSpec<
@@ -174,7 +187,7 @@ const PLAN_MODE_FSM: TableFsmSpec<
     apply: fold_execution_mode_plan,
 };
 
-struct ExecutionModeResolutionRule {
+pub(crate) struct ExecutionModeResolutionRule {
     matches: fn(&V3ExecutionModePlanContext) -> bool,
     candidates: &'static [(V3ExecutionModePlanOp, V3Execution11ProtocolDecisionMode)],
     rejection_code: &'static str,
@@ -211,7 +224,7 @@ fn match_responses_process_chat(ctx: &V3ExecutionModePlanContext) -> bool {
 }
 
 fn match_same_protocol(ctx: &V3ExecutionModePlanContext) -> bool {
-    ctx.entry_protocol == ctx.selected_provider_protocol
+    cmp::eq(ctx.entry_protocol, ctx.selected_provider_protocol)
 }
 
 fn match_cross_protocol(_ctx: &V3ExecutionModePlanContext) -> bool {
@@ -272,7 +285,7 @@ type ExecutionModeTableFsm = TableFsmSpec<
     V3ExecutionModeTransitionPlan,
 >;
 
-struct ExecutionModePolicyColdTable {
+pub(crate) struct ExecutionModePolicyColdTable {
     resolution_rules: &'static [ExecutionModeResolutionRule],
     fsm: &'static ExecutionModeTableFsm,
 }
@@ -283,37 +296,44 @@ const DEFAULT_EXECUTION_MODE_COLD_TABLE: ExecutionModePolicyColdTable =
         fsm: &PLAN_MODE_FSM,
     };
 
-struct MatchedExecutionModeRulePort {
-    ctx: V3ExecutionModePlanContext,
-    rule: &'static ExecutionModeResolutionRule,
+impl V3L0OrderedRulePolicy<V3ExecutionModePlanContext, ExecutionModeResolutionRule>
+    for ExecutionModePolicyColdTable
+{
+    fn ordered_rules(&self) -> &'static [ExecutionModeResolutionRule] {
+        self.resolution_rules
+    }
+
+    fn rule_accepts(
+        &self,
+        rule: &ExecutionModeResolutionRule,
+        hot: &V3ExecutionModePlanContext,
+    ) -> bool {
+        (rule.matches)(hot)
+    }
+
+    fn no_match_error(&self) -> &'static str {
+        "EXECUTION_MODE_POLICY_NO_MATCHING_RULE"
+    }
 }
 
+type MatchedExecutionModeRulePort =
+    V3L0MatchedRulePort<V3ExecutionModePlanContext, ExecutionModeResolutionRule>;
 type ExecutionModeOutcome = Result<V3Execution11ProtocolDecisionMode, V3ExecutionModeRejection>;
 
 const _: () = assert!(std::mem::size_of::<V3ExecutionModePlanContext>() <= 128);
 const _: () = assert!(std::mem::size_of::<MatchedExecutionModeRulePort>() <= 128);
 
-fn chip_match_execution_mode_rule(
-    cold: &ExecutionModePolicyColdTable,
-    ctx: V3ExecutionModePlanContext,
-) -> Result<MatchedExecutionModeRulePort, String> {
-    let rule = ordered(cold.resolution_rules, |row| (row.matches)(&ctx))
-        .ok_or_else(|| "EXECUTION_MODE_POLICY_NO_MATCHING_RULE".to_string())?;
-    Ok(MatchedExecutionModeRulePort { ctx, rule })
-}
-
 fn chip_commit_execution_mode_decision(
     cold: &ExecutionModePolicyColdTable,
-    MatchedExecutionModeRulePort { ctx, rule }: MatchedExecutionModeRulePort,
+    V3L0MatchedRulePort { hot: ctx, rule }: MatchedExecutionModeRulePort,
 ) -> Result<ExecutionModeOutcome, String> {
-    if let Some((_, mode)) = ordered(rule.candidates, |(op, _)| {
+    Ok(ordered(rule.candidates, |(op, _)| {
         cold.fsm
             .evaluate(V3ExecutionModePlanState::Unplanned, *op, &ctx)
             .is_ok()
-    }) {
-        return Ok(Ok(*mode));
-    }
-    Ok(Err(V3ExecutionModeRejection {
+    })
+    .map(|(_, mode)| *mode)
+    .ok_or_else(|| V3ExecutionModeRejection {
         code: rule.rejection_code,
         message: (rule.rejection_message)(&ctx),
     }))
@@ -329,11 +349,11 @@ fn execution_mode_policy_circuit(
         "execution-mode-decision",
         [
             Chip::new(
-                "match_execution_mode_rule",
+                "routecodex.v3.l0.match_ordered_rule",
                 "execution-mode-context",
                 "matched-execution-mode-rule",
                 Effect::Pure,
-                chip_match_execution_mode_rule,
+                l0_match_ordered_rule,
             ),
             Chip::new(
                 "commit_execution_mode_decision",

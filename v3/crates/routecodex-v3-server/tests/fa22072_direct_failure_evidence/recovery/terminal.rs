@@ -83,7 +83,7 @@ async fn fa22072_seeded_relay_terminal_failure_evidence_public_entry() {
                 let status = response.status();
                 let content_type = response.headers().get("content-type");
                 if status != StatusCode::OK
-                    || !content_type.is_some_and(|header| header == "text/event-stream")
+                    || content_type.is_none_or(|header| header != "text/event-stream")
                 {
                     controls.push(format!(
                         "{label}: expected a committed SSE head, got {status} {content_type:?}"
@@ -132,8 +132,8 @@ async fn fa22072_seeded_relay_terminal_failure_evidence_public_entry() {
                 let content_type = response.headers().get("content-type");
                 let source = response.headers().get("x-owned-provider");
                 if status != StatusCode::SERVICE_UNAVAILABLE
-                    || !content_type.is_some_and(|header| header == "application/json")
-                    || !source.is_some_and(|header| header == "beta")
+                    || content_type.is_none_or(|header| header != "application/json")
+                    || source.is_none_or(|header| header != "beta")
                 {
                     controls.push(format!(
                         "{label}: Beta 503 lost status or headers: {status} {content_type:?} {source:?}"

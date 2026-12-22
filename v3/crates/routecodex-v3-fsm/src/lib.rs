@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
 
+pub mod l0_chips;
 mod table;
 pub use table::{authorize, execute, find_rule, transition, Step, TransitionRule};
 /// Const registries cannot use a closure in a const fn. Apply the same

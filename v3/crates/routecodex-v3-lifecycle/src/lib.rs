@@ -25,6 +25,7 @@ mod active_key_startup;
 use active_key_startup::*;
 mod control_plane;
 use control_plane::*;
+mod exec_handoff_chip;
 mod exec_restart;
 use exec_restart::*;
 mod foreground;
@@ -1277,7 +1278,7 @@ impl V3ManagedLifecycle {
         debug_assert_eq!(_accepted, RestartRecoveryAction::WaitReplacement);
         observe(V3ManagedLifecycleObservation::RestartControlAccepted {
             instance_id: response.instance_id.clone(),
-            state: response.state.clone(),
+            state: response.state,
             message: response.message.clone(),
         });
         trace(&mut observe, "waiting for replacement");

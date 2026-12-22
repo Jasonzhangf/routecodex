@@ -1,6 +1,8 @@
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
+use routecodex_v3_fsm::select;
+
 use crate::{classify_tool_call, RouteToolCallClassification};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -593,17 +595,50 @@ fn project_chat_tool_calls(value: Option<&Value>) -> Vec<ChatToolCall> {
         .collect()
 }
 
+// @table:decisions object=ChatTurnRoleName module=route-classifier
+const CHAT_TURN_ROLE_NAMES: &[(&str, ChatTurnRole)] = &[
+    ("user", ChatTurnRole::User),
+    ("assistant", ChatTurnRole::Assistant),
+    ("tool", ChatTurnRole::Tool),
+    ("system", ChatTurnRole::System),
+];
+
+// @table:decisions object=ResponsesTurnRoleName module=route-classifier
+const RESPONSES_TURN_ROLE_NAMES: &[(&str, ResponsesTurnRole)] = &[
+    ("user", ResponsesTurnRole::User),
+    ("assistant", ResponsesTurnRole::Assistant),
+    ("tool", ResponsesTurnRole::Tool),
+    ("system", ResponsesTurnRole::System),
+];
+
+// @table:decisions object=GeminiTurnRoleName module=route-classifier
+const GEMINI_TURN_ROLE_NAMES: &[(&str, GeminiTurnRole)] = &[
+    ("user", GeminiTurnRole::User),
+    ("model", GeminiTurnRole::Assistant),
+];
+
+// @table:decisions object=ResponsesTurnKindName module=route-classifier
+const RESPONSES_TURN_KIND_NAMES: &[(&str, ResponsesTurnKind)] = &[
+    ("input_text", ResponsesTurnKind::Text),
+    ("output_text", ResponsesTurnKind::Text),
+    ("text", ResponsesTurnKind::Text),
+    ("function_call", ResponsesTurnKind::ToolCall),
+    ("tool_call", ResponsesTurnKind::ToolCall),
+    ("custom_tool_call", ResponsesTurnKind::ToolCall),
+    ("function_call_output", ResponsesTurnKind::ToolOutput),
+    ("tool_call_output", ResponsesTurnKind::ToolOutput),
+    ("custom_tool_call_output", ResponsesTurnKind::ToolOutput),
+    ("compaction", ResponsesTurnKind::Compaction),
+    ("reasoning", ResponsesTurnKind::Reasoning),
+];
+
 fn chat_role(role: Option<&str>) -> ChatTurnRole {
-    match role
-        .map(|value| value.trim().to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("user") => ChatTurnRole::User,
-        Some("assistant") => ChatTurnRole::Assistant,
-        Some("tool") => ChatTurnRole::Tool,
-        Some("system") => ChatTurnRole::System,
-        _ => ChatTurnRole::Other,
-    }
+    let normalized = role.map(|value| value.trim().to_ascii_lowercase());
+    select(CHAT_TURN_ROLE_NAMES, |row| {
+        Some(row.0) == normalized.as_deref()
+    })
+    .map(|row| row.1)
+    .unwrap_or(ChatTurnRole::Other)
 }
 
 fn project_chat_parts(value: Option<&Value>, tool_output: bool) -> Vec<TurnPart> {
@@ -751,13 +786,10 @@ fn responses_role_for_value(value: &Value) -> ResponsesTurnRole {
         return ResponsesTurnRole::User;
     }
     if let Some(role) = value.get("role").and_then(Value::as_str) {
-        return match role.trim().to_ascii_lowercase().as_str() {
-            "user" => ResponsesTurnRole::User,
-            "assistant" => ResponsesTurnRole::Assistant,
-            "tool" => ResponsesTurnRole::Tool,
-            "system" => ResponsesTurnRole::System,
-            _ => ResponsesTurnRole::Other,
-        };
+        let normalized = role.trim().to_ascii_lowercase();
+        return select(RESPONSES_TURN_ROLE_NAMES, |row| row.0 == normalized)
+            .map(|row| row.1)
+            .unwrap_or(ResponsesTurnRole::Other);
     }
     if value.get("type").and_then(Value::as_str) == Some("output_text") {
         return ResponsesTurnRole::Assistant;
@@ -817,28 +849,9 @@ fn responses_kind_for_value(value: &Value) -> ResponsesTurnKind {
     {
         return ResponsesTurnKind::Image;
     }
-    if type_value == "input_text" || type_value == "output_text" || type_value == "text" {
-        return ResponsesTurnKind::Text;
-    }
-    if matches!(
-        type_value.as_str(),
-        "function_call" | "tool_call" | "custom_tool_call"
-    ) {
-        return ResponsesTurnKind::ToolCall;
-    }
-    if matches!(
-        type_value.as_str(),
-        "function_call_output" | "tool_call_output" | "custom_tool_call_output"
-    ) {
-        return ResponsesTurnKind::ToolOutput;
-    }
-    if type_value == "compaction" {
-        return ResponsesTurnKind::Compaction;
-    }
-    if type_value == "reasoning" {
-        return ResponsesTurnKind::Reasoning;
-    }
-    ResponsesTurnKind::Other
+    select(RESPONSES_TURN_KIND_NAMES, |row| row.0 == type_value)
+        .map(|row| row.1)
+        .unwrap_or(ResponsesTurnKind::Other)
 }
 
 fn responses_user_text(value: &Value) -> String {
@@ -926,17 +939,16 @@ fn project_gemini_entries(contents: &[Value]) -> Vec<GeminiTurnEntry> {
         .iter()
         .map(|content| {
             let parts = project_chat_parts(content.get("parts"), false);
-            let role = match content.get("role").and_then(Value::as_str) {
-                Some("user")
-                    if parts
-                        .iter()
-                        .any(|part| part.kind == TurnPartKind::ToolOutput) =>
-                {
-                    GeminiTurnRole::Tool
-                }
-                Some("user") => GeminiTurnRole::User,
-                Some("model") => GeminiTurnRole::Assistant,
-                _ => GeminiTurnRole::Other,
+            let raw_role = content.get("role").and_then(Value::as_str);
+            let has_tool_output = parts
+                .iter()
+                .any(|part| part.kind == TurnPartKind::ToolOutput);
+            let role = if raw_role == Some("user") && has_tool_output {
+                GeminiTurnRole::Tool
+            } else {
+                select(GEMINI_TURN_ROLE_NAMES, |row| Some(row.0) == raw_role)
+                    .map(|row| row.1)
+                    .unwrap_or(GeminiTurnRole::Other)
             };
             GeminiTurnEntry { role, parts }
         })

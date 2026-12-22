@@ -1744,8 +1744,8 @@ const PROVIDER_CONCURRENCY_VALIDATION_TABLE: &[V3ProviderConcurrencyValidationRu
     (
         "valid_concurrency_config",
         |f| {
-            (!f.is_local && !f.wait_until_slot && !f.has_ladder)
-                || (f.is_local && (!f.has_ladder || (!f.ladder_empty && !f.ladder_has_zero)))
+            !(f.has_ladder || (!f.is_local && f.wait_until_slot))
+                || (f.is_local && !f.ladder_empty && !f.ladder_has_zero)
         },
         V3ProviderConcurrencyValidationVerdict::Valid,
     ),

@@ -118,13 +118,13 @@ pub(crate) fn raise_v3_source_via_err01(
     let message = message.into();
     let original_source = match &source_input {
         V3Err01SourceInput::Plain => build_v3_error_01_source_raised(
-            source_kind.clone(),
+            source_kind,
             source_stage,
             code.clone(),
             message.clone(),
         ),
         V3Err01SourceInput::Internal(internal_code) => build_v3_error_01_source_raised_internal(
-            source_kind.clone(),
+            source_kind,
             source_stage,
             code.clone(),
             message.clone(),
@@ -134,7 +134,7 @@ pub(crate) fn raise_v3_source_via_err01(
             routecodex_v3_error::build_v3_relay_client_frame_store_source(cause.clone())
         }
         V3Err01SourceInput::External(external_error) => build_v3_error_01_source_raised_external(
-            source_kind.clone(),
+            source_kind,
             source_stage,
             code.clone(),
             message.clone(),
@@ -2636,7 +2636,7 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         message: &message,
         matched_policy,
         health_error_code_override: (is_real_http_failure && (400..=599).contains(&status))
-            .then(|| error_type.as_deref())
+            .then_some(error_type.as_deref())
             .flatten(),
         attempt_source: initial_source,
         normalize_active_key_dispatched: (active_keys.is_some()

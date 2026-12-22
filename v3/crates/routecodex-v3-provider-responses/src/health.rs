@@ -1,4 +1,5 @@
 pub mod health_chip;
+mod health_types;
 mod manual;
 mod persistence;
 mod probe_schedule;

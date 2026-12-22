@@ -711,31 +711,62 @@ fn starts_with_ignore_ascii_case(haystack: &[u8], prefix: &[u8]) -> bool {
     haystack.len() >= prefix.len() && haystack[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
+// @table:decisions object=TokenEstimationMediaPayloadKey module=token-estimation
+#[rustfmt::skip]
+const TOKEN_ESTIMATION_MEDIA_PAYLOAD_KEYS: &[(&str, bool)] = &[
+    ("inlineData", true),
+    ("inline_data", true),
+    ("fileData", true),
+    ("file_data", true),
+];
+
+// @table:decisions object=TokenEstimationMediaType module=token-estimation
+#[rustfmt::skip]
+const TOKEN_ESTIMATION_MEDIA_TYPES: &[(&str, bool)] = &[
+    ("input_image", true),
+    ("image_url", true),
+    ("input_video", true),
+    ("video_url", true),
+    ("input_audio", true),
+    ("audio_url", true),
+    ("image", true),
+    ("video", true),
+    ("audio", true),
+];
+
+// @table:decisions object=TokenEstimationMediaUrlKey module=token-estimation
+#[rustfmt::skip]
+const TOKEN_ESTIMATION_MEDIA_URL_KEYS: &[(&str, bool)] = &[
+    ("image_url", true),
+    ("video_url", true),
+    ("audio_url", true),
+    ("url", true),
+    ("data", true),
+];
+
 #[inline]
 fn is_media_object(map: &serde_json::Map<String, Value>) -> bool {
-    if map.contains_key("inlineData")
-        || map.contains_key("inline_data")
-        || map.contains_key("fileData")
-        || map.contains_key("file_data")
-    {
+    if map.keys().any(|key| {
+        routecodex_v3_config::table_fsm::select(TOKEN_ESTIMATION_MEDIA_PAYLOAD_KEYS, |row| {
+            row.0 == key
+        })
+        .is_some_and(|row| row.1)
+    }) {
         return true;
     }
     if let Some(kind) = map.get("type").and_then(Value::as_str) {
-        if kind.eq_ignore_ascii_case("input_image")
-            || kind.eq_ignore_ascii_case("image_url")
-            || kind.eq_ignore_ascii_case("input_video")
-            || kind.eq_ignore_ascii_case("video_url")
-            || kind.eq_ignore_ascii_case("input_audio")
-            || kind.eq_ignore_ascii_case("audio_url")
-            || kind.eq_ignore_ascii_case("image")
-            || kind.eq_ignore_ascii_case("video")
-            || kind.eq_ignore_ascii_case("audio")
+        if routecodex_v3_config::table_fsm::select(TOKEN_ESTIMATION_MEDIA_TYPES, |row| {
+            row.0.eq_ignore_ascii_case(kind)
+        })
+        .is_some_and(|row| row.1)
         {
             return true;
         }
     }
-    for key in ["image_url", "video_url", "audio_url", "url", "data"] {
-        if let Some(value) = map.get(key) {
+    for row in
+        routecodex_v3_config::table_fsm::matching(&TOKEN_ESTIMATION_MEDIA_URL_KEYS, |row| row.1)
+    {
+        if let Some(value) = map.get(row.0) {
             if let Some(text) = value.as_str() {
                 if is_data_media_uri_cursor(text.as_bytes(), false) {
                     return true;
@@ -922,6 +953,71 @@ fn count_message(message: &Value, count: &mut ByteCount) {
     }
 }
 
+type ResponsesContextCounter = fn(&serde_json::Map<String, Value>, &mut ByteCount);
+
+fn count_responses_message_item(map: &serde_json::Map<String, Value>, count: &mut ByteCount) {
+    if let Some(role) = map.get("role").and_then(Value::as_str) {
+        count.add_text(role);
+    }
+    if let Some(content) = map.get("content") {
+        count_content(content, count);
+    }
+}
+
+fn count_responses_function_call_item(map: &serde_json::Map<String, Value>, count: &mut ByteCount) {
+    for key in ["name", "arguments"] {
+        if let Some(value) = map.get(key).and_then(Value::as_str) {
+            count.add_text(value);
+        }
+    }
+}
+
+fn count_responses_output_item(map: &serde_json::Map<String, Value>, count: &mut ByteCount) {
+    if let Some(output) = map.get("output") {
+        count_content(output, count);
+    }
+}
+
+fn count_responses_custom_tool_call_item(
+    map: &serde_json::Map<String, Value>,
+    count: &mut ByteCount,
+) {
+    if let Some(name) = map.get("name").and_then(Value::as_str) {
+        count.add_text(name);
+    }
+    if let Some(input) = map.get("input") {
+        count_content(input, count);
+    }
+}
+
+fn count_responses_reasoning_item(map: &serde_json::Map<String, Value>, count: &mut ByteCount) {
+    if let Some(summary) = map.get("summary") {
+        count_content(summary, count);
+    }
+    if let Some(content) = map.get("content") {
+        count_content(content, count);
+    }
+}
+
+fn count_responses_text_item(map: &serde_json::Map<String, Value>, count: &mut ByteCount) {
+    if let Some(text) = map.get("text") {
+        count_content(text, count);
+    }
+}
+
+// @table:decisions object=ResponsesContextItemCounter module=token-estimation
+const RESPONSES_CONTEXT_ITEM_COUNTERS: &[(&str, ResponsesContextCounter)] = &[
+    ("message", count_responses_message_item),
+    ("function_call", count_responses_function_call_item),
+    ("function_call_output", count_responses_output_item),
+    ("tool_call_output", count_responses_output_item),
+    ("custom_tool_call", count_responses_custom_tool_call_item),
+    ("custom_tool_call_output", count_responses_output_item),
+    ("reasoning", count_responses_reasoning_item),
+    ("input_text", count_responses_text_item),
+    ("text", count_responses_text_item),
+];
+
 fn count_responses_context(value: &Value, count: &mut ByteCount) {
     match value {
         Value::Object(map) => {
@@ -931,54 +1027,14 @@ fn count_responses_context(value: &Value, count: &mut ByteCount) {
                 }
                 return;
             }
-            match map.get("type").and_then(Value::as_str) {
-                Some("message") => {
-                    if let Some(role) = map.get("role").and_then(Value::as_str) {
-                        count.add_text(role);
-                    }
-                    if let Some(content) = map.get("content") {
-                        count_content(content, count);
-                    }
-                }
-                Some("function_call") => {
-                    for key in ["name", "arguments"] {
-                        if let Some(value) = map.get(key).and_then(Value::as_str) {
-                            count.add_text(value);
-                        }
-                    }
-                }
-                Some("function_call_output") | Some("tool_call_output") => {
-                    if let Some(output) = map.get("output") {
-                        count_content(output, count);
-                    }
-                }
-                Some("custom_tool_call") => {
-                    if let Some(name) = map.get("name").and_then(Value::as_str) {
-                        count.add_text(name);
-                    }
-                    if let Some(input) = map.get("input") {
-                        count_content(input, count);
-                    }
-                }
-                Some("custom_tool_call_output") => {
-                    if let Some(output) = map.get("output") {
-                        count_content(output, count);
-                    }
-                }
-                Some("reasoning") => {
-                    if let Some(summary) = map.get("summary") {
-                        count_content(summary, count);
-                    }
-                    if let Some(content) = map.get("content") {
-                        count_content(content, count);
-                    }
-                }
-                Some("input_text") | Some("text") => {
-                    if let Some(text) = map.get("text") {
-                        count_content(text, count);
-                    }
-                }
-                _ => count_structured(value, count),
+            if let Some(counter) =
+                routecodex_v3_config::table_fsm::select(RESPONSES_CONTEXT_ITEM_COUNTERS, |row| {
+                    Some(row.0) == map.get("type").and_then(Value::as_str)
+                })
+            {
+                (counter.1)(map, count);
+            } else {
+                count_structured(value, count);
             }
         }
         Value::Array(items) => {

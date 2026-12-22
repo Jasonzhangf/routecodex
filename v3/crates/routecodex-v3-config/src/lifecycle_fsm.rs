@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! Pure zero-IO FSM operator for managed runtime lifecycle instances.
 //!
 //! Single source of truth shared by `routecodex-v3-lifecycle` and
@@ -7,7 +8,8 @@
 //! (`derive_managed_display_state`), and deterministic state folding
 //! (`apply_lifecycle_transition`).
 
-use crate::table_fsm::{TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
+use crate::table_fsm::{select, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
+use pipeline_runtime::operators::{logic, mux};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -56,37 +58,44 @@ pub enum V3ManagedLifecycleTransitionPlan {
     StopInstance { next_state: V3ManagedRunState },
 }
 
+// @table:decisions object=ManagedRunStateLabel module=lifecycle-fsm
+const MANAGED_RUN_STATE_TABLE: &[(V3ManagedRunState, &str)] = &[
+    (V3ManagedRunState::Starting, "starting"),
+    (V3ManagedRunState::Running, "running"),
+    (V3ManagedRunState::Stopping, "stopping"),
+    (V3ManagedRunState::Stopped, "stopped"),
+    (V3ManagedRunState::Failed, "failed"),
+];
+
 pub fn parse_managed_run_state(raw: Option<&str>) -> Option<V3ManagedRunState> {
-    match raw?.trim().to_ascii_lowercase().as_str() {
-        "starting" => Some(V3ManagedRunState::Starting),
-        "running" => Some(V3ManagedRunState::Running),
-        "stopping" => Some(V3ManagedRunState::Stopping),
-        "stopped" => Some(V3ManagedRunState::Stopped),
-        "failed" => Some(V3ManagedRunState::Failed),
-        _ => None,
-    }
+    let normalized = raw?.trim().to_ascii_lowercase();
+    select(MANAGED_RUN_STATE_TABLE, |row| row.1 == normalized).map(|row| row.0)
 }
 
 pub fn managed_run_state_label(state: V3ManagedRunState) -> &'static str {
-    match state {
-        V3ManagedRunState::Starting => "starting",
-        V3ManagedRunState::Running => "running",
-        V3ManagedRunState::Stopping => "stopping",
-        V3ManagedRunState::Stopped => "stopped",
-        V3ManagedRunState::Failed => "failed",
-    }
+    select(MANAGED_RUN_STATE_TABLE, |row| row.0 == state).map_or("stopped", |row| row.1)
 }
 
 pub fn derive_managed_display_state(
     state: Option<V3ManagedRunState>,
     pid_alive: Option<bool>,
 ) -> &'static str {
-    match state {
-        Some(V3ManagedRunState::Running) if pid_alive == Some(true) => "running",
-        Some(V3ManagedRunState::Running) => "stopped",
-        Some(other) => managed_run_state_label(other),
-        None => "stopped",
-    }
+    let running = state == Some(V3ManagedRunState::Running);
+    let live = logic::and(running, pid_alive == Some(true));
+    let stale_running = logic::and(running, pid_alive != Some(true));
+    let other = state.map_or("stopped", managed_run_state_label);
+    mux::mux2(live, "running", mux::mux2(stale_running, "stopped", other))
+}
+
+fn plan_next_state(plan: &V3ManagedLifecycleTransitionPlan) -> Option<V3ManagedRunState> {
+    let (V3ManagedLifecycleTransitionPlan::StartInstance { next_state }
+    | V3ManagedLifecycleTransitionPlan::RestartInstance { next_state }
+    | V3ManagedLifecycleTransitionPlan::ReleasePorts { next_state }
+    | V3ManagedLifecycleTransitionPlan::StopInstance { next_state }) = plan
+    else {
+        return None;
+    };
+    Some(*next_state)
 }
 
 const LIFECYCLE_FSM: TableFsmSpec<
@@ -106,20 +115,22 @@ const LIFECYCLE_FSM: TableFsmSpec<
         TableFsmOpRule {
             op: V3ManagedLifecycleOp::Start,
             guard: |s, c| {
-                let process_live = c.pid_alive != Some(false)
-                    && matches!(
+                let process_live = logic::and(
+                    c.pid_alive != Some(false),
+                    matches!(
                         s,
                         Some(
                             V3ManagedRunState::Starting
                                 | V3ManagedRunState::Running
                                 | V3ManagedRunState::Stopping
                         )
-                    );
-                if process_live {
-                    Err("managed instance is already active".into())
-                } else {
-                    Ok(())
-                }
+                    ),
+                );
+                mux::require(
+                    logic::not(process_live),
+                    "managed instance is already active",
+                )
+                .map_err(str::to_owned)
             },
             plan: |_, _| V3ManagedLifecycleTransitionPlan::StartInstance {
                 next_state: V3ManagedRunState::Starting,
@@ -127,21 +138,31 @@ const LIFECYCLE_FSM: TableFsmSpec<
         },
         TableFsmOpRule {
             op: V3ManagedLifecycleOp::Restart,
-            guard: |s, c| match s {
-                Some(V3ManagedRunState::Running) if !c.config_match => {
-                    Err("managed instance config does not match served config".into())
-                }
-                Some(V3ManagedRunState::Running) if c.pid_alive == Some(false) => {
-                    Err("managed process is not alive".into())
-                }
-                Some(V3ManagedRunState::Running) => Ok(()),
-                Some(V3ManagedRunState::Starting) => {
-                    Err("managed instance is still starting".into())
-                }
-                Some(V3ManagedRunState::Stopping) => Err("managed instance is stopping".into()),
-                Some(V3ManagedRunState::Stopped | V3ManagedRunState::Failed) | None => {
-                    Err("managed instance is not running".into())
-                }
+            guard: |s, c| {
+                let running = matches!(s, Some(V3ManagedRunState::Running));
+                let starting = matches!(s, Some(V3ManagedRunState::Starting));
+                let stopping = matches!(s, Some(V3ManagedRunState::Stopping));
+                let config_error = logic::and(running, logic::not(c.config_match));
+                let dead_error = logic::and3(running, c.config_match, c.pid_alive == Some(false));
+                let allowed = logic::and3(running, c.config_match, c.pid_alive != Some(false));
+                let message = mux::mux2(
+                    config_error,
+                    "managed instance config does not match served config",
+                    mux::mux2(
+                        dead_error,
+                        "managed process is not alive",
+                        mux::mux2(
+                            starting,
+                            "managed instance is still starting",
+                            mux::mux2(
+                                stopping,
+                                "managed instance is stopping",
+                                "managed instance is not running",
+                            ),
+                        ),
+                    ),
+                );
+                mux::require(allowed, message).map_err(str::to_owned)
             },
             plan: |_, _| V3ManagedLifecycleTransitionPlan::RestartInstance {
                 next_state: V3ManagedRunState::Starting,
@@ -149,13 +170,19 @@ const LIFECYCLE_FSM: TableFsmSpec<
         },
         TableFsmOpRule {
             op: V3ManagedLifecycleOp::ReleasePorts,
-            guard: |s, c| match s {
-                Some(V3ManagedRunState::Running | V3ManagedRunState::Stopping)
-                    if c.pid_alive != Some(false) =>
-                {
-                    Ok(())
-                }
-                _ => Err("managed instance has no live listener ports to release".into()),
+            guard: |s, c| {
+                let live_target = logic::and(
+                    matches!(
+                        s,
+                        Some(V3ManagedRunState::Running | V3ManagedRunState::Stopping)
+                    ),
+                    c.pid_alive != Some(false),
+                );
+                mux::require(
+                    live_target,
+                    "managed instance has no live listener ports to release",
+                )
+                .map_err(str::to_owned)
             },
             plan: |s, _| V3ManagedLifecycleTransitionPlan::ReleasePorts {
                 next_state: s.unwrap_or(V3ManagedRunState::Stopping),
@@ -163,29 +190,28 @@ const LIFECYCLE_FSM: TableFsmSpec<
         },
         TableFsmOpRule {
             op: V3ManagedLifecycleOp::Stop,
-            guard: |s, c| match s {
-                Some(V3ManagedRunState::Starting | V3ManagedRunState::Running)
-                    if c.pid_alive != Some(false) =>
-                {
-                    Ok(())
-                }
-                Some(V3ManagedRunState::Stopping) => {
-                    Err("managed instance is already stopping".into())
-                }
-                _ => Err("managed instance is not running".into()),
+            guard: |s, c| {
+                let stoppable = logic::and(
+                    matches!(
+                        s,
+                        Some(V3ManagedRunState::Starting | V3ManagedRunState::Running)
+                    ),
+                    c.pid_alive != Some(false),
+                );
+                let stopping = matches!(s, Some(V3ManagedRunState::Stopping));
+                let message = mux::mux2(
+                    stopping,
+                    "managed instance is already stopping",
+                    "managed instance is not running",
+                );
+                mux::require(stoppable, message).map_err(str::to_owned)
             },
             plan: |_, _| V3ManagedLifecycleTransitionPlan::StopInstance {
                 next_state: V3ManagedRunState::Stopping,
             },
         },
     ],
-    apply: |state, plan| match *plan {
-        V3ManagedLifecycleTransitionPlan::ReadStatus => state,
-        V3ManagedLifecycleTransitionPlan::StartInstance { next_state }
-        | V3ManagedLifecycleTransitionPlan::RestartInstance { next_state }
-        | V3ManagedLifecycleTransitionPlan::ReleasePorts { next_state }
-        | V3ManagedLifecycleTransitionPlan::StopInstance { next_state } => Some(next_state),
-    },
+    apply: |state, plan| plan_next_state(plan).or(state),
 };
 
 pub fn enabled_lifecycle_operations(

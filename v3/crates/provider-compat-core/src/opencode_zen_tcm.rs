@@ -67,24 +67,43 @@ PRAGMA_LINE: /[ \t]*\/\/ @exec:[^\r\n]*/
 NEWLINE: /\r?\n/
 SOURCE: /[\s\S]+/"#;
 
+struct ZenNativeToolSpec {
+    tool: ZenNativeTool,
+    name: &'static str,
+    parameter: &'static str,
+    template: &'static str,
+    description: &'static str,
+}
+
+// @table:decisions object=ZenNativeToolSpec module=provider-compat-core
+const ZEN_NATIVE_TOOL_SPECS: &[ZenNativeToolSpec] = &[
+    ZenNativeToolSpec {
+        tool: ZenNativeTool::Bash,
+        name: "bash",
+        parameter: "command",
+        template: BASH,
+        description: "Execute a shell command through the client's functions.exec tools.exec_command API. Returns the actual stdout/stderr, exit status, session and truncation receipt.",
+    },
+    ZenNativeToolSpec {
+        tool: ZenNativeTool::Read,
+        name: "read",
+        parameter: "filePath",
+        template: READ,
+        description: "Read a file with a safely quoted cat command through the client's functions.exec tools.exec_command API. Returns its actual execution receipt; no line numbering, offset/limit or image decoding is provided.",
+    },
+];
+
+fn zen_native_tool_spec(tool: ZenNativeTool) -> &'static ZenNativeToolSpec {
+    routecodex_v3_fsm::select(ZEN_NATIVE_TOOL_SPECS, |row| row.tool == tool)
+        .expect("zen native tool spec table must cover every tool")
+}
+
 impl ZenNativeTool {
     fn name(self) -> &'static str {
-        match self {
-            Self::Bash => "bash",
-            Self::Read => "read",
-        }
+        zen_native_tool_spec(self).name
     }
     fn template(self) -> &'static str {
-        match self {
-            Self::Bash => BASH,
-            Self::Read => READ,
-        }
-    }
-    fn parameter(self) -> &'static str {
-        match self {
-            Self::Bash => "command",
-            Self::Read => "filePath",
-        }
+        zen_native_tool_spec(self).template
     }
 }
 
@@ -99,8 +118,9 @@ pub fn encode_native_call(call: &ZenNativeCall) -> String {
 
 pub fn decode_canonical_native_call(input: &str) -> Option<ZenNativeCall> {
     let source = input.strip_prefix(PREFIX)?;
-    for tool in [ZenNativeTool::Bash, ZenNativeTool::Read] {
-        let Some(literal) = source.strip_suffix(tool.template()) else {
+    for spec in ZEN_NATIVE_TOOL_SPECS {
+        let tool = spec.tool;
+        let Some(literal) = source.strip_suffix(spec.template) else {
             continue;
         };
         let Ok(mut values) = serde_json::from_str::<Vec<Value>>(literal) else {
@@ -247,12 +267,9 @@ fn executor_choice_allowed(choice: Option<&Value>, name: &str) -> bool {
 }
 
 fn declaration(tool: ZenNativeTool) -> Value {
-    let parameter = tool.parameter();
-    let description = match tool {
-        ZenNativeTool::Bash => "Execute a shell command through the client's functions.exec tools.exec_command API. Returns the actual stdout/stderr, exit status, session and truncation receipt.",
-        ZenNativeTool::Read => "Read a file with a safely quoted cat command through the client's functions.exec tools.exec_command API. Returns its actual execution receipt; no line numbering, offset/limit or image decoding is provided.",
-    };
-    json!({"type":"function","function":{"name":tool.name(),"description":description,"parameters":{"type":"object","properties":{parameter:{"type":"string"}},"required":[parameter],"additionalProperties":false}}})
+    let spec = zen_native_tool_spec(tool);
+    let parameter = spec.parameter;
+    json!({"type":"function","function":{"name":spec.name,"description":spec.description,"parameters":{"type":"object","properties":{parameter:{"type":"string"}},"required":[parameter],"additionalProperties":false}}})
 }
 
 pub fn apply_opencode_zen_tcm_request(payload: &mut Value, binding: &OpencodeZenTcmBridgeBinding) {

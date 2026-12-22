@@ -24,17 +24,31 @@ pub enum NativeAppServerMethod {
     ThreadTurnsList,
 }
 
+// @table:decisions object=NativeAppServerMethodName module=hooks-appserver
+const NATIVE_APP_SERVER_METHOD_NAMES: &[(NativeAppServerMethod, &str)] = &[
+    (NativeAppServerMethod::Initialize, "initialize"),
+    (NativeAppServerMethod::ThreadRead, "thread/read"),
+    (
+        NativeAppServerMethod::ThreadLoadedList,
+        "thread/loaded/list",
+    ),
+    (NativeAppServerMethod::ThreadQueueAdd, "thread/queue/add"),
+    (
+        NativeAppServerMethod::ThreadQueueStart,
+        "thread/queue/start",
+    ),
+    (
+        NativeAppServerMethod::ThreadTimelineList,
+        "thread/timeline/list",
+    ),
+    (NativeAppServerMethod::ThreadTurnsList, "thread/turns/list"),
+];
+
 impl NativeAppServerMethod {
     pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::Initialize => "initialize",
-            Self::ThreadRead => "thread/read",
-            Self::ThreadLoadedList => "thread/loaded/list",
-            Self::ThreadQueueAdd => "thread/queue/add",
-            Self::ThreadQueueStart => "thread/queue/start",
-            Self::ThreadTimelineList => "thread/timeline/list",
-            Self::ThreadTurnsList => "thread/turns/list",
-        }
+        routecodex_v3_fsm::select(NATIVE_APP_SERVER_METHOD_NAMES, |row| row.0 == *self)
+            .map(|row| row.1)
+            .expect("native app-server method table must cover every method")
     }
 }
 
@@ -200,6 +214,16 @@ impl NativeThreadItem {
     }
 }
 
+// @table:decisions object=HooksSessionStateName module=hooks-appserver
+const HOOKS_SESSION_STATE_NAMES: &[(&str, SessionState)] = &[
+    ("idle", SessionState::Idle),
+    ("working", SessionState::Working),
+    ("stopping", SessionState::Stopping),
+    ("disconnected", SessionState::Disconnected),
+    ("unknown", SessionState::Unknown),
+    ("notLoaded", SessionState::Unknown),
+];
+
 pub fn normalize_session_state(raw: &serde_json::Value) -> SessionState {
     let state = raw
         .get("type")
@@ -209,14 +233,9 @@ pub fn normalize_session_state(raw: &serde_json::Value) -> SessionState {
         .unwrap_or("unknown")
         .replace("active", "working")
         .replace("systemError", "failed");
-    match state.as_str() {
-        "idle" => SessionState::Idle,
-        "working" => SessionState::Working,
-        "stopping" => SessionState::Stopping,
-        "disconnected" => SessionState::Disconnected,
-        "unknown" | "notLoaded" => SessionState::Unknown,
-        _ => SessionState::Unknown,
-    }
+    routecodex_v3_fsm::select(HOOKS_SESSION_STATE_NAMES, |row| row.0 == state)
+        .map(|row| row.1)
+        .unwrap_or(SessionState::Unknown)
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

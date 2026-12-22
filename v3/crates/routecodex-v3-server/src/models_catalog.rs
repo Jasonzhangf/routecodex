@@ -266,31 +266,34 @@ fn default_builtin_v3_model_capabilities(model_id: &str) -> BTreeSet<String> {
 /// reasoning 级别列表构建（effort 顺序来自内部配置 internal.toml
 /// [builtin_catalog_models.defaults].reasoning_efforts，描述文案是静态 UI 模板）。
 /// 非内置预设模型固定暴露 4 级（low/medium/high/xhigh）。
+// @table:decisions object=ReasoningEffortDescription module=models-catalog
+const REASONING_EFFORT_DESCRIPTIONS: &[(&str, &str)] = &[
+    ("low", "Fast responses with lighter reasoning"),
+    (
+        "medium",
+        "Balances speed and reasoning depth for everyday tasks",
+    ),
+    ("high", "Greater reasoning depth for complex problems"),
+    ("xhigh", "Extra high reasoning depth for complex problems"),
+    ("max", "Maximum reasoning depth for the hardest tasks"),
+    ("ultra", "Ultra reasoning depth for frontier-grade tasks"),
+];
+
 fn build_v3_supported_reasoning_levels(efforts: &[String], has_preset: bool) -> Value {
     let effort_order: Vec<&str> = if has_preset {
         efforts.iter().map(String::as_str).collect()
     } else {
         vec!["low", "medium", "high", "xhigh"]
     };
-    let descriptions = [
-        ("low", "Fast responses with lighter reasoning"),
-        (
-            "medium",
-            "Balances speed and reasoning depth for everyday tasks",
-        ),
-        ("high", "Greater reasoning depth for complex problems"),
-        ("xhigh", "Extra high reasoning depth for complex problems"),
-        ("max", "Maximum reasoning depth for the hardest tasks"),
-        ("ultra", "Ultra reasoning depth for frontier-grade tasks"),
-    ];
     Value::Array(
         effort_order
             .iter()
             .map(|effort| {
-                let description = descriptions
-                    .iter()
-                    .find(|(key, _)| key == effort)
-                    .map(|(_, desc)| *desc)
+                let description =
+                    routecodex_v3_config::table_fsm::select(REASONING_EFFORT_DESCRIPTIONS, |row| {
+                        row.0 == *effort
+                    })
+                    .map(|row| row.1)
                     .unwrap_or("Reasoning depth for complex tasks");
                 json!({"effort": effort, "description": description})
             })

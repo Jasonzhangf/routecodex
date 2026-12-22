@@ -5,9 +5,9 @@ use serde_json::{Map, Value};
 // @table:decisions object=ProviderOutputCapProtocolSpec module=provider-compat
 const PROVIDER_OUTPUT_CAP_PROTOCOL_TABLE: &[(
     V3HubProviderWireProtocol,
-    Option<&'static str>,
-    &'static str,
-    &'static [&'static str],
+    Option<&str>,
+    &str,
+    &[&str],
 )] = &[
     (
         V3HubProviderWireProtocol::Responses,

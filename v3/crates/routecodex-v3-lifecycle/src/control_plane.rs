@@ -77,21 +77,38 @@ const CONTROL_ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(50);
 /// EINTR, EMFILE/ENFILE, ECONNABORTED, EPROTO, or ENETDOWN must not escalate
 /// into a managed-runtime failure. Anything else (for example the listener fd
 /// is gone or is no longer a socket) stays fatal.
+// @table:decisions object=ControlAcceptTransientErrorKind module=lifecycle
+const CONTROL_ACCEPT_TRANSIENT_ERROR_KINDS: &[(std::io::ErrorKind, bool)] = &[
+    (std::io::ErrorKind::Interrupted, true),
+    (std::io::ErrorKind::ConnectionAborted, true),
+];
+
+#[cfg(unix)]
+// @table:decisions object=ControlAcceptTransientErrno module=lifecycle
+const CONTROL_ACCEPT_TRANSIENT_ERRNOS: &[(i32, bool)] = &[
+    (libc::EMFILE, true),
+    (libc::ENFILE, true),
+    (libc::EPROTO, true),
+    (libc::ENETDOWN, true),
+];
+
 pub(crate) fn control_accept_error_is_transient(error: &V3LifecycleError) -> bool {
     let V3LifecycleError::Io(error) = error else {
         return false;
     };
-    if matches!(
-        error.kind(),
-        std::io::ErrorKind::Interrupted | std::io::ErrorKind::ConnectionAborted
-    ) {
+    if routecodex_v3_fsm::select(CONTROL_ACCEPT_TRANSIENT_ERROR_KINDS, |row| {
+        row.0 == error.kind()
+    })
+    .is_some_and(|row| row.1)
+    {
         return true;
     }
     #[cfg(unix)]
-    if matches!(
-        error.raw_os_error(),
-        Some(libc::EMFILE) | Some(libc::ENFILE) | Some(libc::EPROTO) | Some(libc::ENETDOWN)
-    ) {
+    if routecodex_v3_fsm::select(CONTROL_ACCEPT_TRANSIENT_ERRNOS, |row| {
+        Some(row.0) == error.raw_os_error()
+    })
+    .is_some_and(|row| row.1)
+    {
         return true;
     }
     false
@@ -311,7 +328,7 @@ pub(crate) fn observe_status_if_changed<F>(
 ) where
     F: FnMut(V3ManagedLifecycleObservation),
 {
-    let current = (status.state.clone(), status.detail.clone());
+    let current = (status.state, status.detail.clone());
     if last_observed_status.as_ref() == Some(&current) {
         return;
     }
@@ -994,7 +1011,7 @@ pub(crate) async fn run_managed_control_loop(
                 write_status(
                     instance_dir,
                     &declaration.instance_id,
-                    state.clone(),
+                    state,
                     Some(append_status_detail(previous.as_deref(), message.clone())),
                 )
             })();
@@ -1041,7 +1058,7 @@ pub(crate) async fn run_managed_control_loop(
             schema_version: SCHEMA_VERSION,
             instance_id: declaration.instance_id.clone(),
             accepted: valid,
-            state: state.clone(),
+            state,
             message: if valid {
                 "identity verified".to_string()
             } else {

@@ -202,6 +202,21 @@ const ATTEMPT_RECOVERY_ACTION_RULES: &[AttemptRecoveryActionRule] = &[
 pub(crate) struct Episode {
     budget: AttemptRecoveryBudgetState,
 }
+// @table:decisions object=AttemptRecoveryStatusClass module=attempt-recovery
+#[rustfmt::skip]
+const ATTEMPT_RECOVERY_STATUS_CLASS_TABLE: &[(u16, AttemptRecoveryStatusClass)] = &[
+    (400, AttemptRecoveryStatusClass::UnsupportedParameterCandidate),
+    (422, AttemptRecoveryStatusClass::UnsupportedParameterCandidate),
+    (401, AttemptRecoveryStatusClass::Unauthorized),
+];
+
+fn attempt_recovery_status_class(status: u16) -> AttemptRecoveryStatusClass {
+    routecodex_v3_config::table_fsm::select(ATTEMPT_RECOVERY_STATUS_CLASS_TABLE, |row| {
+        row.0 == status
+    })
+    .map_or(AttemptRecoveryStatusClass::Other, |row| row.1)
+}
+
 impl Episode {
     fn try_consume(&mut self, op: AttemptRecoveryBudgetOp) -> bool {
         match ATTEMPT_RECOVERY_BUDGET_FSM.evaluate(self.budget, op, &()) {
@@ -222,11 +237,7 @@ impl Episode {
         payload: &Value,
         oauth: bool,
     ) -> Result<V3AttemptRecoveryAction, routecodex_v3_config::table_fsm::DecisionError> {
-        let status_class = match status {
-            400 | 422 => AttemptRecoveryStatusClass::UnsupportedParameterCandidate,
-            401 => AttemptRecoveryStatusClass::Unauthorized,
-            _ => AttemptRecoveryStatusClass::Other,
-        };
+        let status_class = attempt_recovery_status_class(status);
         let unsupported_path = (complete
             && status_class == AttemptRecoveryStatusClass::UnsupportedParameterCandidate)
             .then(|| {

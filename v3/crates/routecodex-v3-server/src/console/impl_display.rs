@@ -77,17 +77,30 @@ pub(crate) fn read_v3_console_response_status(value: &Value) -> Option<String> {
         .or_else(|| read_v3_console_string_path(value, &["message", "status"]))
 }
 
+// @table:decisions object=ConsoleFinishReasonPath module=console
+const CONSOLE_FINISH_REASON_PATHS: &[(&str, &[&str])] = &[
+    ("finish_reason", &["finish_reason"]),
+    ("finishReason", &["finishReason"]),
+    ("stop_reason", &["stop_reason"]),
+    ("stopReason", &["stopReason"]),
+    ("response.finish_reason", &["response", "finish_reason"]),
+    ("response.finishReason", &["response", "finishReason"]),
+    ("response.stop_reason", &["response", "stop_reason"]),
+    ("response.stopReason", &["response", "stopReason"]),
+    (
+        "choices.0.finish_reason",
+        &["choices", "0", "finish_reason"],
+    ),
+    (
+        "candidates.0.finishReason",
+        &["candidates", "0", "finishReason"],
+    ),
+];
+
 pub(crate) fn read_v3_console_finish_reason(value: &Value) -> Option<String> {
-    read_v3_console_string_path(value, &["finish_reason"])
-        .or_else(|| read_v3_console_string_path(value, &["finishReason"]))
-        .or_else(|| read_v3_console_string_path(value, &["stop_reason"]))
-        .or_else(|| read_v3_console_string_path(value, &["stopReason"]))
-        .or_else(|| read_v3_console_string_path(value, &["response", "finish_reason"]))
-        .or_else(|| read_v3_console_string_path(value, &["response", "finishReason"]))
-        .or_else(|| read_v3_console_string_path(value, &["response", "stop_reason"]))
-        .or_else(|| read_v3_console_string_path(value, &["response", "stopReason"]))
-        .or_else(|| read_v3_console_string_path(value, &["choices", "0", "finish_reason"]))
-        .or_else(|| read_v3_console_string_path(value, &["candidates", "0", "finishReason"]))
+    CONSOLE_FINISH_REASON_PATHS
+        .iter()
+        .find_map(|(_, path)| read_v3_console_string_path(value, path))
 }
 
 pub(crate) fn infer_v3_console_finish_reason_from_response_status(

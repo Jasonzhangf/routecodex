@@ -1,12 +1,25 @@
-//! AppSDK Gateway Chip Candidate: `routecodex.v3.target.select_and_lease_key`.
+// @chip:circuit-pure
+//! AppSDK Gateway Chip: `routecodex.v3.target.select_and_lease_key`.
 //!
-//! Replaces `TARGET_SCHEDULER_FSM` and `ACTIVE_KEY_FSM` with an `Effect::Pure`
-//! 3-chip `CompositeChip` driven strictly by read-only `&V3TargetSelectColdTable`
-//! (`appsdk-table-engine`) and `<= 128` byte zero-copy hot ports.
+//! - 100% `Effect::Pure`, zero imperative `if`/`match` branches, zero locks/IO
+//! - Reuses shared `L0` chip `routecodex.v3.l0.weighted_candidate_pick`
+//! - Pure declarative `@table:decisions` PLA tables (zero closures)
+//! - Hot ports strictly `<= 128` bytes.
 
+pub use super::active_keys::{
+    V3ActiveKeyMemberOp, V3ActiveKeyMemberState, V3ActiveKeyStateTag, V3ActiveKeyTransitionPlan,
+    V3CandidateEligibilityVerdict, V3CooldownRevivalDecision, V3DispatchAuthorization,
+    V3HealthBlockKind, V3ScopedFactState, V3TargetSchedulerState, V3TargetSchedulerTransitionPlan,
+    V3TargetSelectLeaseOutcome, V3TargetSelectionStrategy,
+};
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{arith, cmp, logic, lut, mux};
 use routecodex_v3_config::ontology::describe_chip_inspection;
+use routecodex_v3_config::table_fsm::l0_chips::{
+    l0_weighted_candidate_pick, V3L0CandidateLane, V3L0CandidatePickPolicy, V3L0PickRequest,
+    V3L0PickResult, V3L0PickStrategy,
+};
 use routecodex_v3_config::table_fsm::{
     decide_one, ordered, DecisionError, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
 };
@@ -20,44 +33,6 @@ use std::sync::Arc;
 pub const V3_ACTIVE_KEY_FAILURE_THRESHOLD: u32 = 4;
 
 pub type V3ActiveKeyEnabledOp = TableFsmEnabledOp<V3ActiveKeyMemberOp>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum V3ActiveKeyMemberOp {
-    Select,
-    RecordSuccess,
-    RecordDeliveryFailure,
-    Release,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum V3ActiveKeyMemberState {
-    Unconfigured,
-    Active,
-    Degraded { consecutive_failures: u32 },
-    Held,
-}
-
-impl V3ActiveKeyMemberState {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Unconfigured => "unconfigured",
-            Self::Active => "active",
-            Self::Degraded { .. } => "degraded",
-            Self::Held => "held",
-        }
-    }
-
-    pub fn consecutive_failures(self) -> u32 {
-        match self {
-            Self::Degraded {
-                consecutive_failures,
-            } => consecutive_failures,
-            Self::Unconfigured | Self::Active | Self::Held => 0,
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct V3ActiveKeyOpContext {
@@ -84,43 +59,22 @@ impl Default for V3ActiveKeyOpContext {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3ActiveKeyTransitionPlan {
-    Select,
-    ResetFailure,
-    ResetFailureAndBindSession,
-    IncrementFailure {
-        next_failures: u32,
-    },
-    ThresholdTransition {
-        action: V3ActiveKeyFailureAction,
-        next_state: V3ActiveKeyMemberState,
-        increment_generation: bool,
-        invalidate_sessions: bool,
-        persist_hold: bool,
-    },
-    ReleaseToTail {
-        increment_generation: bool,
-        reset_failures: bool,
-    },
-}
-
 pub fn derive_active_key_member_state(
     configured: bool,
     held: bool,
     consecutive_failures: u32,
 ) -> V3ActiveKeyMemberState {
-    if !configured {
-        V3ActiveKeyMemberState::Unconfigured
-    } else if held {
-        V3ActiveKeyMemberState::Held
-    } else if consecutive_failures > 0 {
-        V3ActiveKeyMemberState::Degraded {
-            consecutive_failures,
-        }
-    } else {
-        V3ActiveKeyMemberState::Active
-    }
+    mux::priority_mux(
+        [
+            (logic::not(configured), V3ActiveKeyMemberState::Unconfigured),
+            (held, V3ActiveKeyMemberState::Held),
+            (
+                cmp::gt(consecutive_failures, 0),
+                V3ActiveKeyMemberState::with_consecutive_failures(consecutive_failures),
+            ),
+        ],
+        V3ActiveKeyMemberState::Active,
+    )
 }
 
 pub type V3ActiveKeySuccessRuleRow = (bool, Option<bool>, V3ActiveKeyTransitionPlan);
@@ -179,6 +133,119 @@ struct ActiveKeyEvalCtx {
     delivery_rules: &'static [V3ActiveKeyDeliveryRuleRow],
 }
 
+fn guard_active_select(state: V3ActiveKeyMemberState, _: &ActiveKeyEvalCtx) -> Result<(), String> {
+    let tag = state.tag();
+    mux::require(
+        cmp::ne(tag, V3ActiveKeyStateTag::Unconfigured),
+        "active key member is not configured in this scope",
+    )
+    .map_err(str::to_owned)?;
+    mux::require(
+        cmp::ne(tag, V3ActiveKeyStateTag::Held),
+        "active key member is currently held",
+    )
+    .map_err(str::to_owned)
+}
+
+fn guard_active_record_success(
+    state: V3ActiveKeyMemberState,
+    eval: &ActiveKeyEvalCtx,
+) -> Result<(), String> {
+    let tag = state.tag();
+    let c = &eval.op_ctx;
+    mux::require(
+        cmp::ne(tag, V3ActiveKeyStateTag::Unconfigured),
+        "active key member is not configured in this scope",
+    )
+    .map_err(str::to_owned)?;
+    mux::require(
+        cmp::ne(tag, V3ActiveKeyStateTag::Held),
+        "held member cannot accept a stale business success",
+    )
+    .map_err(str::to_owned)?;
+    mux::require(logic::not(c.stale), "selection generation is stale").map_err(str::to_owned)?;
+    mux::require(
+        c.episode_dispatch_active,
+        "episode has no active uncompleted dispatch",
+    )
+    .map_err(str::to_owned)
+}
+
+fn plan_active_record_success(
+    _: V3ActiveKeyMemberState,
+    eval: &ActiveKeyEvalCtx,
+) -> V3ActiveKeyTransitionPlan {
+    let c = &eval.op_ctx;
+    let current = c
+        .binding_revision
+        .is_some_and(|r| cmp::le(r, c.selection_revision));
+    decide_one(
+        eval.success_rules,
+        |(sticky, fresh, _)| logic::and(cmp::eq(*sticky, c.sticky), lut::cell_eq(*fresh, current)),
+        |(_, _, plan)| *plan,
+    )
+    .expect("one active key success plan")
+}
+
+fn guard_active_record_failure(
+    state: V3ActiveKeyMemberState,
+    eval: &ActiveKeyEvalCtx,
+) -> Result<(), String> {
+    let c = &eval.op_ctx;
+    mux::require(
+        cmp::ne(state.tag(), V3ActiveKeyStateTag::Unconfigured),
+        "active key member is not configured in this scope",
+    )
+    .map_err(str::to_owned)?;
+    mux::require(logic::not(c.stale), "selection generation is stale").map_err(str::to_owned)?;
+    mux::require(
+        c.episode_dispatch_active,
+        "episode has no active uncompleted dispatch",
+    )
+    .map_err(str::to_owned)
+}
+
+fn plan_active_record_failure(
+    state: V3ActiveKeyMemberState,
+    eval: &ActiveKeyEvalCtx,
+) -> V3ActiveKeyTransitionPlan {
+    let c = &eval.op_ctx;
+    let next_failures = state.consecutive_failures().saturating_add(1);
+    let threshold = arith::max_u32(c.failure_threshold, 1);
+    decide_one(
+        eval.delivery_rules,
+        |(reached, action, _)| {
+            logic::and(
+                cmp::eq(*reached, cmp::ge(next_failures, threshold)),
+                lut::cell_eq(*action, c.on_failure),
+            )
+        },
+        |row| (row.2)(next_failures),
+    )
+    .expect("one active key delivery plan")
+}
+
+fn guard_active_release(state: V3ActiveKeyMemberState, _: &ActiveKeyEvalCtx) -> Result<(), String> {
+    let tag = state.tag();
+    mux::require(
+        cmp::ne(tag, V3ActiveKeyStateTag::Unconfigured),
+        "active key member is not configured in this scope",
+    )
+    .map_err(str::to_owned)?;
+    mux::require(
+        cmp::eq(tag, V3ActiveKeyStateTag::Held),
+        "active key member is not currently held",
+    )
+    .map_err(str::to_owned)
+}
+
+fn apply_active_plan(
+    state: V3ActiveKeyMemberState,
+    plan: &V3ActiveKeyTransitionPlan,
+) -> V3ActiveKeyMemberState {
+    (*plan).apply_to(state)
+}
+
 const ACTIVE_KEY_MEMBER_TABLE: TableFsmSpec<
     V3ActiveKeyMemberState,
     V3ActiveKeyMemberOp,
@@ -190,103 +257,29 @@ const ACTIVE_KEY_MEMBER_TABLE: TableFsmSpec<
     rules: &[
         TableFsmOpRule {
             op: V3ActiveKeyMemberOp::Select,
-            guard: |s, _| match s {
-                V3ActiveKeyMemberState::Active | V3ActiveKeyMemberState::Degraded { .. } => Ok(()),
-                V3ActiveKeyMemberState::Held => Err("active key member is currently held".into()),
-                V3ActiveKeyMemberState::Unconfigured => {
-                    Err("active key member is not configured in this scope".into())
-                }
-            },
+            guard: guard_active_select,
             plan: |_, _| V3ActiveKeyTransitionPlan::Select,
         },
         TableFsmOpRule {
             op: V3ActiveKeyMemberOp::RecordSuccess,
-            guard: |s, eval| {
-                let c = &eval.op_ctx;
-                if matches!(s, V3ActiveKeyMemberState::Unconfigured) {
-                    Err("active key member is not configured in this scope".into())
-                } else if matches!(s, V3ActiveKeyMemberState::Held) {
-                    Err("held member cannot accept a stale business success".into())
-                } else if c.stale {
-                    Err("selection generation is stale".into())
-                } else if !c.episode_dispatch_active {
-                    Err("episode has no active uncompleted dispatch".into())
-                } else {
-                    Ok(())
-                }
-            },
-            plan: |_, eval| {
-                let c = &eval.op_ctx;
-                let current = c
-                    .binding_revision
-                    .is_some_and(|r| r <= c.selection_revision);
-                decide_one(
-                    eval.success_rules,
-                    |(sticky, fresh, _)| {
-                        *sticky == c.sticky && fresh.is_none_or(|value| value == current)
-                    },
-                    |(_, _, plan)| *plan,
-                )
-                .expect("one active key success plan")
-            },
+            guard: guard_active_record_success,
+            plan: plan_active_record_success,
         },
         TableFsmOpRule {
             op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
-            guard: |s, eval| {
-                let c = &eval.op_ctx;
-                if matches!(s, V3ActiveKeyMemberState::Unconfigured) {
-                    Err("active key member is not configured in this scope".into())
-                } else if c.stale {
-                    Err("selection generation is stale".into())
-                } else if !c.episode_dispatch_active {
-                    Err("episode has no active uncompleted dispatch".into())
-                } else {
-                    Ok(())
-                }
-            },
-            plan: |s, eval| {
-                let c = &eval.op_ctx;
-                let next_failures = s.consecutive_failures().saturating_add(1);
-                decide_one(
-                    eval.delivery_rules,
-                    |(reached, action, _)| {
-                        *reached == (next_failures >= c.failure_threshold.max(1))
-                            && action.is_none_or(|a| a == c.on_failure)
-                    },
-                    |row| (row.2)(next_failures),
-                )
-                .expect("one active key delivery plan")
-            },
+            guard: guard_active_record_failure,
+            plan: plan_active_record_failure,
         },
         TableFsmOpRule {
             op: V3ActiveKeyMemberOp::Release,
-            guard: |s, _| match s {
-                V3ActiveKeyMemberState::Held => Ok(()),
-                V3ActiveKeyMemberState::Active | V3ActiveKeyMemberState::Degraded { .. } => {
-                    Err("active key member is not currently held".into())
-                }
-                V3ActiveKeyMemberState::Unconfigured => {
-                    Err("active key member is not configured in this scope".into())
-                }
-            },
+            guard: guard_active_release,
             plan: |_, _| V3ActiveKeyTransitionPlan::ReleaseToTail {
                 increment_generation: true,
                 reset_failures: true,
             },
         },
     ],
-    apply: |state, plan| match *plan {
-        V3ActiveKeyTransitionPlan::Select => state,
-        V3ActiveKeyTransitionPlan::ResetFailure
-        | V3ActiveKeyTransitionPlan::ResetFailureAndBindSession => V3ActiveKeyMemberState::Active,
-        V3ActiveKeyTransitionPlan::IncrementFailure { next_failures } => {
-            V3ActiveKeyMemberState::Degraded {
-                consecutive_failures: next_failures,
-            }
-        }
-        V3ActiveKeyTransitionPlan::ThresholdTransition { next_state, .. } => next_state,
-        V3ActiveKeyTransitionPlan::ReleaseToTail { .. } => V3ActiveKeyMemberState::Active,
-    },
+    apply: apply_active_plan,
 };
 
 pub fn enabled_active_key_operations_with_rules(
@@ -353,26 +346,6 @@ pub fn apply_active_key_transition(
 
 // --- Target Bucket Strategy, Eligibility, Cooldown Revival & Dispatch --------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum V3TargetSchedulerState {
-    #[default]
-    ScanningBuckets,
-    Selected {
-        strategy: V3TargetSelectionStrategy,
-    },
-    TargetExhausted,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum V3TargetSelectionStrategy {
-    ActiveKeyQueue,
-    RouteAffinitySticky,
-    RouteAffinityHrw,
-    DeterministicWeightedSample,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum V3TargetSchedulerOp {
@@ -394,13 +367,6 @@ pub struct V3TargetSchedulerOpContext {
     pub has_session_id: bool,
     pub route_affinity_enabled: bool,
     pub sticky_affinity_hit: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3TargetSchedulerTransitionPlan {
-    SelectCandidate { strategy: V3TargetSelectionStrategy },
-    DropBucketAndContinue,
-    ExhaustTarget,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -490,14 +456,18 @@ pub const DEFAULT_BUCKET_STRATEGY_RULES: &[V3BucketStrategyRuleRow] = &[
 ];
 
 fn bucket_row_matches(row: &V3BucketStrategyRuleRow, ctx: &V3TargetSchedulerOpContext) -> bool {
-    let affinity_ok = !ctx.is_active_pool && ctx.has_session_id && ctx.route_affinity_enabled;
-    row.has_bucket == ctx.has_bucket
-        && row.is_active_pool.is_none_or(|v| v == ctx.is_active_pool)
-        && row
-            .active_available
-            .is_none_or(|v| v == ctx.active_selection_available)
-        && row.affinity_eligible.is_none_or(|v| v == affinity_ok)
-        && row.sticky_hit.is_none_or(|v| v == ctx.sticky_affinity_hit)
+    let affinity_ok = logic::and3(
+        logic::not(ctx.is_active_pool),
+        ctx.has_session_id,
+        ctx.route_affinity_enabled,
+    );
+    logic::all(&[
+        cmp::eq(row.has_bucket, ctx.has_bucket),
+        lut::cell_eq(row.is_active_pool, ctx.is_active_pool),
+        lut::cell_eq(row.active_available, ctx.active_selection_available),
+        lut::cell_eq(row.affinity_eligible, affinity_ok),
+        lut::cell_eq(row.sticky_hit, ctx.sticky_affinity_hit),
+    ])
 }
 
 pub fn resolve_bucket_selection_action_with_rules(
@@ -505,10 +475,10 @@ pub fn resolve_bucket_selection_action_with_rules(
     state: V3TargetSchedulerState,
     ctx: &V3TargetSchedulerOpContext,
 ) -> V3TargetSchedulerTransitionPlan {
-    let scanning = matches!(state, V3TargetSchedulerState::ScanningBuckets);
+    let scanning = state.is_scanning();
     decide_one(
         rules,
-        |row| scanning && bucket_row_matches(row, ctx),
+        |row| logic::and(scanning, bucket_row_matches(row, ctx)),
         |row| row.plan,
     )
     .expect("bucket selection requires exactly one enabled transition")
@@ -526,14 +496,11 @@ fn evaluate_bucket_strategy_row(
     row: &V3BucketStrategyRuleRow,
     ctx: &V3TargetSchedulerOpContext,
 ) -> Result<V3TargetSchedulerTransitionPlan, &'static str> {
-    if !matches!(state, V3TargetSchedulerState::ScanningBuckets) {
-        return Err("scheduler already reached terminal state");
-    }
-    if bucket_row_matches(row, ctx) {
-        Ok(row.plan)
-    } else {
-        Err(row.deny_reason)
-    }
+    mux::require(
+        state.is_scanning(),
+        "scheduler already reached terminal state",
+    )?;
+    mux::select_result(bucket_row_matches(row, ctx), row.plan, row.deny_reason)
 }
 
 pub fn enabled_target_scheduler_operations_with_rules(
@@ -543,17 +510,20 @@ pub fn enabled_target_scheduler_operations_with_rules(
 ) -> Vec<V3TargetSchedulerEnabledOp> {
     rules
         .iter()
-        .map(|row| match evaluate_bucket_strategy_row(state, row, ctx) {
-            Ok(_) => TableFsmEnabledOp {
-                op: row.op,
-                enabled: true,
-                reason: None,
-            },
-            Err(reason) => TableFsmEnabledOp {
-                op: row.op,
-                enabled: false,
-                reason: Some(reason.to_string()),
-            },
+        .map(|row| {
+            mux::mux_result_lazy(
+                evaluate_bucket_strategy_row(state, row, ctx),
+                |_| TableFsmEnabledOp {
+                    op: row.op,
+                    enabled: true,
+                    reason: None,
+                },
+                |reason| TableFsmEnabledOp {
+                    op: row.op,
+                    enabled: false,
+                    reason: Some(reason.to_string()),
+                },
+            )
         })
         .collect()
 }
@@ -571,8 +541,8 @@ pub fn evaluate_target_scheduler_transition_with_rules(
     op: V3TargetSchedulerOp,
     ctx: &V3TargetSchedulerOpContext,
 ) -> Result<V3TargetSchedulerTransitionPlan, String> {
-    let row =
-        ordered(rules, |r| r.op == op).ok_or_else(|| "unknown scheduler operation".to_string())?;
+    let row = ordered(rules, |r| cmp::eq(r.op, op))
+        .ok_or_else(|| "unknown scheduler operation".to_string())?;
     evaluate_bucket_strategy_row(state, row, ctx).map_err(str::to_owned)
 }
 
@@ -588,40 +558,7 @@ pub fn apply_target_scheduler_transition(
     _state: V3TargetSchedulerState,
     plan: &V3TargetSchedulerTransitionPlan,
 ) -> V3TargetSchedulerState {
-    match *plan {
-        V3TargetSchedulerTransitionPlan::SelectCandidate { strategy } => {
-            V3TargetSchedulerState::Selected { strategy }
-        }
-        V3TargetSchedulerTransitionPlan::DropBucketAndContinue => {
-            V3TargetSchedulerState::ScanningBuckets
-        }
-        V3TargetSchedulerTransitionPlan::ExhaustTarget => V3TargetSchedulerState::TargetExhausted,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum V3ScopedFactState {
-    #[default]
-    NotApplicable,
-    Allowed,
-    Blocked,
-    Unknown,
-}
-
-impl V3ScopedFactState {
-    pub const fn is_blocked(self) -> bool {
-        matches!(self, Self::Blocked | Self::Unknown)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum V3HealthBlockKind {
-    #[default]
-    None,
-    RevivableAutoCooldown {
-        until_ms: u64,
-    },
-    HardBlocked,
+    (*plan).into_scheduler_state()
 }
 
 pub const DEFAULT_AUTOMATIC_COOLDOWN_SCOPES: &[&str] = &[
@@ -635,17 +572,24 @@ pub type V3HealthBlockRuleRow = (
     fn(u64) -> V3HealthBlockKind,
 );
 
-const HARD_HEALTH_BLOCK: fn(u64) -> V3HealthBlockKind = |_| V3HealthBlockKind::HardBlocked;
-const CLEAR_HEALTH_BLOCK: fn(u64) -> V3HealthBlockKind = |_| V3HealthBlockKind::None;
-const AUTO_HEALTH_BLOCK: fn(u64) -> V3HealthBlockKind =
-    |until_ms| V3HealthBlockKind::RevivableAutoCooldown { until_ms };
+fn make_hard_health_block(_: u64) -> V3HealthBlockKind {
+    V3HealthBlockKind::HardBlocked
+}
+
+fn make_clear_health_block(_: u64) -> V3HealthBlockKind {
+    V3HealthBlockKind::None
+}
+
+fn make_auto_health_block(until_ms: u64) -> V3HealthBlockKind {
+    V3HealthBlockKind::RevivableAutoCooldown { until_ms }
+}
 
 // @table:decisions object=HealthBlock module=virtual-router-target
 pub const DEFAULT_HEALTH_BLOCK_RULES: &[V3HealthBlockRuleRow] = &[
-    (true, (None, None), HARD_HEALTH_BLOCK),
-    (false, (Some(true), None), CLEAR_HEALTH_BLOCK),
-    (false, (Some(false), Some(true)), AUTO_HEALTH_BLOCK),
-    (false, (Some(false), Some(false)), HARD_HEALTH_BLOCK),
+    (true, (None, None), make_hard_health_block),
+    (false, (Some(true), None), make_clear_health_block),
+    (false, (Some(false), Some(true)), make_auto_health_block),
+    (false, (Some(false), Some(false)), make_hard_health_block),
 ];
 
 pub fn resolve_health_block_with_rules(
@@ -656,18 +600,22 @@ pub fn resolve_health_block_with_rules(
     scopes: &[String],
     deadline: Option<u64>,
 ) -> V3HealthBlockKind {
-    let automatic = !scopes.is_empty()
-        && scopes
-            .iter()
-            .all(|scope| ordered(automatic_cooldown_scopes, |name| *name == scope).is_some());
+    let automatic = logic::and(
+        logic::not(scopes.is_empty()),
+        scopes.iter().all(|scope| {
+            ordered(automatic_cooldown_scopes, |name| cmp::eq(*name, scope)).is_some()
+        }),
+    );
     decide_one(
         health_block_rules,
         |(held, (ready, auto_only), _)| {
-            *held == manual
-                && ready.is_none_or(|r| r == available)
-                && auto_only.is_none_or(|a| a == automatic)
+            logic::and3(
+                cmp::eq(*held, manual),
+                lut::cell_eq(*ready, available),
+                lut::cell_eq(*auto_only, automatic),
+            )
         },
-        |row| (row.2)(deadline.unwrap_or(0)),
+        |row| (row.2)(mux::mux_opt(deadline, 0)),
     )
     .expect("one health block classification")
 }
@@ -686,22 +634,6 @@ pub(super) fn resolve_health_block(
         scopes,
         deadline,
     )
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3CandidateEligibilityVerdict {
-    Eligible,
-    ProviderDisabled,
-    ProtocolCapabilityIncompatible,
-    ProviderExcludedForRequest,
-    ExcludedAttemptOrKey,
-    SessionBlockedUntilCompact,
-    TurnLimitExceeded,
-    AccountRotationNotCurrent,
-    ActivePoolUnselectable,
-    AvailabilityInactive,
-    ConcurrencySaturated,
-    HealthBlocked,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -755,51 +687,97 @@ pub type V3CandidateEligibilityRuleRow = (
 
 use V3CandidateEligibilityVerdict as Verdict;
 
+fn pred_provider_disabled(f: &V3CandidateLiveFacts) -> bool {
+    logic::or(
+        logic::not(f.provider_enabled),
+        logic::not(f.interface_enabled),
+    )
+}
+fn pred_protocol_incompatible(f: &V3CandidateLiveFacts) -> bool {
+    logic::not(f.supports_request_protocol_constraint)
+}
+fn pred_request_provider_excluded(f: &V3CandidateLiveFacts) -> bool {
+    f.request_provider_exclusion.is_blocked()
+}
+fn pred_identity_excluded(f: &V3CandidateLiveFacts) -> bool {
+    f.undispatched_identity_or_episode.is_blocked()
+}
+fn pred_session_compact_blocked(f: &V3CandidateLiveFacts) -> bool {
+    f.session_compact_gate.is_blocked()
+}
+fn pred_turn_limit_exceeded(f: &V3CandidateLiveFacts) -> bool {
+    logic::not(f.within_estimated_turn_limit)
+}
+fn pred_account_not_current(f: &V3CandidateLiveFacts) -> bool {
+    logic::not(f.account_rotation_current)
+}
+fn pred_active_pool_unselectable(f: &V3CandidateLiveFacts) -> bool {
+    logic::not(f.active_pool_selectable)
+}
+fn pred_availability_inactive(f: &V3CandidateLiveFacts) -> bool {
+    logic::not(f.within_availability_window)
+}
+fn pred_local_fifo_blocked(f: &V3CandidateLiveFacts) -> bool {
+    f.local_fifo_or_backoff_blocked
+}
+fn pred_concurrency_saturated(f: &V3CandidateLiveFacts) -> bool {
+    logic::and(
+        cmp::gt(f.max_in_flight, 0),
+        cmp::ge(f.in_flight, f.max_in_flight as usize),
+    )
+}
+fn pred_health_blocked(f: &V3CandidateLiveFacts) -> bool {
+    logic::not(f.health_available)
+}
+fn pred_always_eligible(_: &V3CandidateLiveFacts) -> bool {
+    true
+}
+
 // @table:decisions object=TargetCandidate module=virtual-router-target
 pub const DEFAULT_CANDIDATE_ELIGIBILITY_RULES: &[V3CandidateEligibilityRuleRow] = &[
     (
         "provider_or_interface_disabled",
-        |f| !f.provider_enabled || !f.interface_enabled,
+        pred_provider_disabled,
         Verdict::ProviderDisabled,
     ),
     (
         "protocol_capability_incompatible",
-        |f| !f.supports_request_protocol_constraint,
+        pred_protocol_incompatible,
         Verdict::ProtocolCapabilityIncompatible,
     ),
     (
         "request_provider_excluded",
-        |f| f.request_provider_exclusion.is_blocked(),
+        pred_request_provider_excluded,
         Verdict::ProviderExcludedForRequest,
     ),
     (
         "undispatched_identity_or_episode_excluded",
-        |f| f.undispatched_identity_or_episode.is_blocked(),
+        pred_identity_excluded,
         Verdict::ExcludedAttemptOrKey,
     ),
     (
         "session_blocked_until_compact",
-        |f| f.session_compact_gate.is_blocked(),
+        pred_session_compact_blocked,
         Verdict::SessionBlockedUntilCompact,
     ),
     (
         "estimated_turn_limit_exceeded",
-        |f| !f.within_estimated_turn_limit,
+        pred_turn_limit_exceeded,
         Verdict::TurnLimitExceeded,
     ),
     (
         "account_rotation_not_current",
-        |f| !f.account_rotation_current,
+        pred_account_not_current,
         Verdict::AccountRotationNotCurrent,
     ),
     (
         "active_pool_unselectable",
-        |f| !f.active_pool_selectable,
+        pred_active_pool_unselectable,
         Verdict::ActivePoolUnselectable,
     ),
     (
         "availability_window_inactive",
-        |f| !f.within_availability_window,
+        pred_availability_inactive,
         Verdict::AvailabilityInactive,
     ),
     (
@@ -815,20 +793,20 @@ pub const DEFAULT_CANDIDATE_ELIGIBILITY_RULES: &[V3CandidateEligibilityRuleRow] 
     ),
     (
         "local_fifo_or_backoff_blocked",
-        |f| f.local_fifo_or_backoff_blocked,
+        pred_local_fifo_blocked,
         Verdict::ConcurrencySaturated,
     ),
     (
         "concurrency_saturated",
-        |f| f.max_in_flight > 0 && f.in_flight >= f.max_in_flight as usize,
+        pred_concurrency_saturated,
         Verdict::ConcurrencySaturated,
     ),
     (
         "health_blocked",
-        |f| !f.health_available,
+        pred_health_blocked,
         Verdict::HealthBlocked,
     ),
-    ("eligible", |_| true, Verdict::Eligible),
+    ("eligible", pred_always_eligible, Verdict::Eligible),
 ];
 
 // @table:decisions object=ConcurrencyWaitHealthEligibility module=virtual-router-target
@@ -848,7 +826,7 @@ pub fn resolve_candidate_eligibility_with_rules(
     rules: &[V3CandidateEligibilityRuleRow],
     facts: &V3CandidateLiveFacts,
 ) -> V3CandidateEligibilityVerdict {
-    ordered(rules, |(_, matches, _)| matches(facts))
+    ordered(rules, |(_, matches_fn, _)| matches_fn(facts))
         .expect("candidate eligibility requires a terminal row")
         .2
 }
@@ -865,38 +843,25 @@ pub struct V3RevivalPermission {
     pub mark_revival: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3DispatchAuthorization {
-    Reject,
-    Dispatch,
-    AcquireTrial,
-}
-
-type DispatchFacts = (bool, Option<bool>, bool);
-pub type V3DispatchAuthRuleRow = (fn(DispatchFacts) -> bool, V3DispatchAuthorization);
+/// Pure declarative PLA row for `TargetDispatch`:
+/// `(selected_via_revival, current_health, normal_alternative, authorization)`.
+pub type V3DispatchAuthRuleRow = (
+    Option<bool>,
+    Option<Option<bool>>,
+    Option<bool>,
+    V3DispatchAuthorization,
+);
 
 // @table:decisions object=TargetDispatch module=virtual-router-target
+#[rustfmt::skip]
 pub const DEFAULT_DISPATCH_AUTH_RULES: &[V3DispatchAuthRuleRow] = &[
-    (
-        |(_, health, _)| health.is_none(),
-        V3DispatchAuthorization::Reject,
-    ),
-    (
-        |facts| matches!(facts, (true, Some(_), true)),
-        V3DispatchAuthorization::Reject,
-    ),
-    (
-        |facts| matches!(facts, (false, Some(false), _)),
-        V3DispatchAuthorization::Reject,
-    ),
-    (
-        |facts| matches!(facts, (true, Some(false), false)),
-        V3DispatchAuthorization::Dispatch,
-    ),
-    (
-        |facts| matches!(facts, (false, Some(true), _) | (true, Some(true), false)),
-        V3DispatchAuthorization::AcquireTrial,
-    ),
+    (None,        Some(None),        None,        V3DispatchAuthorization::Reject),
+    (Some(true),  Some(Some(true)),  Some(true),  V3DispatchAuthorization::Reject),
+    (Some(true),  Some(Some(false)), Some(true),  V3DispatchAuthorization::Reject),
+    (Some(false), Some(Some(false)), None,        V3DispatchAuthorization::Reject),
+    (Some(true),  Some(Some(false)), Some(false), V3DispatchAuthorization::Dispatch),
+    (Some(false), Some(Some(true)),  None,        V3DispatchAuthorization::AcquireTrial),
+    (Some(true),  Some(Some(true)),  Some(false), V3DispatchAuthorization::AcquireTrial),
 ];
 
 pub fn authorize_dispatch_with_rules(
@@ -907,8 +872,14 @@ pub fn authorize_dispatch_with_rules(
 ) -> Result<V3DispatchAuthorization, DecisionError> {
     decide_one(
         rules,
-        |(matches, _)| matches((selected_via_revival, current_health, normal_alternative)),
-        |row| row.1,
+        |(revival_cell, health_cell, alt_cell, _)| {
+            logic::and3(
+                lut::cell_eq(*revival_cell, selected_via_revival),
+                lut::cell_eq(*health_cell, current_health),
+                lut::cell_eq(*alt_cell, normal_alternative),
+            )
+        },
+        |(_, _, _, auth)| *auth,
     )
 }
 
@@ -958,9 +929,11 @@ pub fn revival_permission_with_rules(
     decide_one(
         rules,
         |(single, (normal, manual), _)| {
-            *single == (admitted_count == 1)
-                && normal.is_none_or(|value| value == has_normal)
-                && manual.is_none_or(|value| value == manual_entry)
+            logic::and3(
+                cmp::eq(*single, cmp::eq(admitted_count, 1)),
+                lut::cell_eq(*normal, has_normal),
+                lut::cell_eq(*manual, manual_entry),
+            )
         },
         |row| row.2,
     )
@@ -981,89 +954,78 @@ pub(super) fn revival_permission(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3CooldownRevivalDecision {
-    AdmittedNormal,
-    AdmittedCooldownRevival { cooldown_until_ms: u64 },
-    Rejected(V3CandidateEligibilityVerdict),
+pub enum V3RevivalOutcomeKind {
+    AdmitNormal,
+    AdmitCooldownRevival,
+    Reject,
 }
 
 type RevivalFacts = (V3CandidateEligibilityVerdict, V3HealthBlockKind, bool);
 
-#[derive(Debug, Clone, Copy)]
-pub struct V3RevivalDecisionRuleRow {
-    pub matches: fn(RevivalFacts) -> bool,
-    pub plan: fn(RevivalFacts) -> V3CooldownRevivalDecision,
-}
-
-fn reject_revival((verdict, _, _): RevivalFacts) -> V3CooldownRevivalDecision {
-    V3CooldownRevivalDecision::Rejected(verdict)
-}
-
-fn admit_revival((_, kind, _): RevivalFacts) -> V3CooldownRevivalDecision {
-    let V3HealthBlockKind::RevivableAutoCooldown { until_ms } = kind else {
-        unreachable!("the revival rule requires an automatic cooldown")
-    };
-    V3CooldownRevivalDecision::AdmittedCooldownRevival {
-        cooldown_until_ms: until_ms,
-    }
-}
+/// Pure declarative PLA row for `CooldownRevival`:
+/// `(is_eligible, is_health_blocked, is_auto_cooldown, allow_revival, outcome_kind)`.
+pub type V3RevivalDecisionRuleRow = (
+    bool,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    V3RevivalOutcomeKind,
+);
 
 // @table:decisions object=CooldownRevival module=virtual-router-target
+#[rustfmt::skip]
 pub const DEFAULT_REVIVAL_DECISION_RULES: &[V3RevivalDecisionRuleRow] = &[
-    V3RevivalDecisionRuleRow {
-        matches: |facts| facts.0 == Verdict::Eligible,
-        plan: |_| V3CooldownRevivalDecision::AdmittedNormal,
-    },
-    V3RevivalDecisionRuleRow {
-        matches: |facts| {
-            matches!(
-                facts,
-                (
-                    Verdict::HealthBlocked,
-                    V3HealthBlockKind::RevivableAutoCooldown { .. },
-                    true
-                )
-            )
+    (true,  None,        None,        None,        V3RevivalOutcomeKind::AdmitNormal),
+    (false, Some(true),  Some(true),  Some(true),  V3RevivalOutcomeKind::AdmitCooldownRevival),
+    (false, Some(true),  Some(true),  Some(false), V3RevivalOutcomeKind::Reject),
+    (false, Some(true),  Some(false), None,        V3RevivalOutcomeKind::Reject),
+    (false, Some(false), None,        None,        V3RevivalOutcomeKind::Reject),
+];
+
+type RevivalOutcomeProjector = fn(V3CandidateEligibilityVerdict, u64) -> V3CooldownRevivalDecision;
+
+// @table:decisions object=CooldownRevivalProjection module=virtual-router-target
+const REVIVAL_OUTCOME_PROJECTION_TABLE: &[(V3RevivalOutcomeKind, RevivalOutcomeProjector)] = &[
+    (V3RevivalOutcomeKind::AdmitNormal, |_, _| {
+        V3CooldownRevivalDecision::AdmittedNormal
+    }),
+    (
+        V3RevivalOutcomeKind::AdmitCooldownRevival,
+        |_, cooldown_until_ms| V3CooldownRevivalDecision::AdmittedCooldownRevival {
+            cooldown_until_ms,
         },
-        plan: admit_revival,
-    },
-    V3RevivalDecisionRuleRow {
-        matches: |facts| {
-            matches!(
-                facts,
-                (
-                    Verdict::HealthBlocked,
-                    V3HealthBlockKind::RevivableAutoCooldown { .. },
-                    false
-                )
-            )
-        },
-        plan: reject_revival,
-    },
-    V3RevivalDecisionRuleRow {
-        matches: |facts| {
-            matches!(
-                facts,
-                (
-                    Verdict::HealthBlocked,
-                    V3HealthBlockKind::HardBlocked | V3HealthBlockKind::None,
-                    _
-                )
-            )
-        },
-        plan: reject_revival,
-    },
-    V3RevivalDecisionRuleRow {
-        matches: |facts| !matches!(facts.0, Verdict::Eligible | Verdict::HealthBlocked),
-        plan: reject_revival,
-    },
+    ),
+    (V3RevivalOutcomeKind::Reject, |verdict, _| {
+        V3CooldownRevivalDecision::Rejected(verdict)
+    }),
 ];
 
 pub fn decide_revival_with_rules(
     rules: &[V3RevivalDecisionRuleRow],
-    facts: RevivalFacts,
+    (base_verdict, health_block_kind, allow_revival): RevivalFacts,
 ) -> Result<V3CooldownRevivalDecision, DecisionError> {
-    decide_one(rules, |row| (row.matches)(facts), |row| (row.plan)(facts))
+    let is_eligible = cmp::eq(base_verdict, Verdict::Eligible);
+    let is_health_blocked = cmp::eq(base_verdict, Verdict::HealthBlocked);
+    let until_opt = health_block_kind.auto_cooldown_until_ms();
+    let is_auto_cooldown = cmp::is_some(&until_opt);
+    let outcome_kind = decide_one(
+        rules,
+        |(elig, hblock, auto_cd, allow, _)| {
+            logic::and4(
+                cmp::eq(*elig, is_eligible),
+                lut::cell_eq(*hblock, is_health_blocked),
+                lut::cell_eq(*auto_cd, is_auto_cooldown),
+                lut::cell_eq(*allow, allow_revival),
+            )
+        },
+        |(_, _, _, _, kind)| *kind,
+    )?;
+    let projector = decide_one(
+        REVIVAL_OUTCOME_PROJECTION_TABLE,
+        |(candidate, _)| cmp::eq(*candidate, outcome_kind),
+        |(_, func)| *func,
+    )?;
+    Ok(projector(base_verdict, mux::mux_opt(until_opt, 0)))
 }
 
 pub fn resolve_cooldown_revival_decision(
@@ -1169,32 +1131,10 @@ pub struct V3CandidateSelectedPort {
     pub active_member_state: V3ActiveKeyMemberState,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3TargetSelectLeaseOutcome {
-    SelectedAndLeased {
-        strategy: V3TargetSelectionStrategy,
-        chosen_slot: u16,
-        candidate_idx: u16,
-        selected_via_revival: bool,
-        dispatch_authorization: V3DispatchAuthorization,
-    },
-    DropActiveBucket,
-    Exhausted,
-}
-
 const _: () = assert!(std::mem::size_of::<V3TargetSelectHotInput>() <= 128);
 const _: () = assert!(std::mem::size_of::<V3BucketAdjudicatedPort>() <= 128);
 const _: () = assert!(std::mem::size_of::<V3CandidateSelectedPort>() <= 128);
 const _: () = assert!(std::mem::size_of::<V3TargetSelectLeaseOutcome>() <= 128);
-
-fn fnv1a_pair(seed: u64, identity_hash: u64) -> u64 {
-    let mut h = 0xcbf29ce484222325u64 ^ seed;
-    for b in identity_hash.to_le_bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x100000001b3);
-    }
-    h
-}
 
 fn chip_adjudicate_bucket_eligibility(
     cold: &V3TargetSelectColdTable,
@@ -1208,42 +1148,45 @@ fn chip_adjudicate_bucket_eligibility(
     )
     .map_err(|_| "revival permission table ambiguous or incomplete".to_string())?;
 
-    let mut admitted_mask = 0u64;
-    let mut revival_mask = 0u64;
-    let mut admitted_count = 0u16;
-    let mut has_normal_alternative = hot.has_normal_in_pool;
-
-    for (slot, snap) in hot.bucket_snapshots.iter().enumerate().take(64) {
-        let mut facts = snap.live_facts;
-        if let Some(cold_cand) = cold.candidates.get(snap.candidate_idx as usize) {
-            if facts.max_in_flight == 0 && cold_cand.max_in_flight > 0 {
-                facts.max_in_flight = cold_cand.max_in_flight;
-            }
-        }
-        let base_verdict = resolve_candidate_eligibility_with_rules(cold.eligibility_rules, &facts);
-        let revival = decide_revival_with_rules(
-            cold.revival_decision_rules,
-            (base_verdict, facts.health_block_kind, permission.allow),
-        )
-        .map_err(|_| "revival decision table ambiguous or incomplete".to_string())?;
-        match revival {
-            V3CooldownRevivalDecision::AdmittedNormal => {
-                admitted_mask |= 1u64 << slot;
-                admitted_count = admitted_count.saturating_add(1);
-                has_normal_alternative = true;
-            }
-            V3CooldownRevivalDecision::AdmittedCooldownRevival { cooldown_until_ms } => {
-                if hot.now_ms >= cooldown_until_ms || permission.allow {
-                    admitted_mask |= 1u64 << slot;
-                    admitted_count = admitted_count.saturating_add(1);
-                    if permission.mark_revival {
-                        revival_mask |= 1u64 << slot;
-                    }
-                }
-            }
-            V3CooldownRevivalDecision::Rejected(_) => {}
-        }
-    }
+    let (admitted_mask, revival_mask, admitted_count, has_normal_alternative) =
+        hot.bucket_snapshots.iter().enumerate().take(64).try_fold(
+            (0u64, 0u64, 0u16, hot.has_normal_in_pool),
+            |(adm_mask, rev_mask, adm_cnt, has_norm), (slot, snap)| {
+                let mut facts = snap.live_facts;
+                let cold_max = cold
+                    .candidates
+                    .get(snap.candidate_idx as usize)
+                    .map_or(0, |c| c.max_in_flight);
+                facts.max_in_flight = mux::mux2(
+                    logic::and(cmp::eq(facts.max_in_flight, 0), cmp::gt(cold_max, 0)),
+                    cold_max,
+                    facts.max_in_flight,
+                );
+                let base_verdict =
+                    resolve_candidate_eligibility_with_rules(cold.eligibility_rules, &facts);
+                let revival = decide_revival_with_rules(
+                    cold.revival_decision_rules,
+                    (base_verdict, facts.health_block_kind, permission.allow),
+                )
+                .map_err(|_| "revival decision table ambiguous or incomplete".to_string())?;
+                let (admitted, is_normal, is_revival) = revival.evaluate_admission(
+                    hot.now_ms,
+                    permission.allow,
+                    permission.mark_revival,
+                );
+                let bit = 1u64 << slot;
+                let next_adm_mask = mux::mux2(admitted, adm_mask | bit, adm_mask);
+                let next_rev_mask = mux::mux2(is_revival, rev_mask | bit, rev_mask);
+                let next_adm_cnt = adm_cnt.saturating_add(u16::from(admitted));
+                let next_has_norm = logic::or(has_norm, is_normal);
+                Ok::<(u64, u64, u16, bool), String>((
+                    next_adm_mask,
+                    next_rev_mask,
+                    next_adm_cnt,
+                    next_has_norm,
+                ))
+            },
+        )?;
 
     Ok(V3BucketAdjudicatedPort {
         bucket_snapshots: hot.bucket_snapshots,
@@ -1267,14 +1210,22 @@ fn find_admitted_slot(
 ) -> Option<usize> {
     let target = target_candidate_idx?;
     snapshots.iter().enumerate().take(64).find_map(|(slot, s)| {
-        ((admitted_mask & (1u64 << slot)) != 0 && s.candidate_idx == target).then_some(slot)
+        let ok = logic::and(
+            cmp::ne(admitted_mask & (1u64 << slot), 0),
+            cmp::eq(s.candidate_idx, target),
+        );
+        mux::gate_opt(ok, slot)
     })
 }
 
-fn chip_select_bucket_strategy_and_candidate(
+fn evaluate_bucket_plan_for_port(
     cold: &V3TargetSelectColdTable,
-    port: V3BucketAdjudicatedPort,
-) -> Result<V3CandidateSelectedPort, String> {
+    port: &V3BucketAdjudicatedPort,
+) -> (
+    Option<usize>,
+    Option<usize>,
+    V3TargetSchedulerTransitionPlan,
+) {
     let active_slot = find_admitted_slot(
         &port.bucket_snapshots,
         port.admitted_mask,
@@ -1295,144 +1246,237 @@ fn chip_select_bucket_strategy_and_candidate(
         port.admitted_mask,
         port.sticky_candidate_idx,
     );
-
     let ctx = V3TargetSchedulerOpContext {
-        has_bucket: port.admitted_count > 0,
+        has_bucket: cmp::gt(port.admitted_count, 0),
         is_active_pool: port.is_active_pool,
-        active_selection_available: active_slot.is_some(),
-        has_session_id: port.session_affinity_hash.is_some(),
+        active_selection_available: cmp::is_some(&active_slot),
+        has_session_id: cmp::is_some(&port.session_affinity_hash),
         route_affinity_enabled: port.route_affinity_enabled,
-        sticky_affinity_hit: sticky_slot.is_some(),
+        sticky_affinity_hit: cmp::is_some(&sticky_slot),
     };
     let plan = resolve_bucket_selection_action_with_rules(
         cold.bucket_strategy_rules,
         V3TargetSchedulerState::ScanningBuckets,
         &ctx,
     );
+    (active_slot, sticky_slot, plan)
+}
 
-    let V3TargetSchedulerTransitionPlan::SelectCandidate { strategy } = plan else {
-        return Ok(V3CandidateSelectedPort {
-            plan,
-            chosen_slot: None,
-            candidate_idx: None,
-            via_revival: false,
-            current_health_ok: None,
-            has_normal_alternative: port.has_normal_alternative,
-            is_active_pool: port.is_active_pool,
-            active_member_state: V3ActiveKeyMemberState::Unconfigured,
-        });
-    };
+type TargetPickRequestBuilderFn =
+    fn(&V3BucketAdjudicatedPort, Option<usize>, Option<usize>) -> Result<V3L0PickRequest, String>;
 
-    let chosen_slot = match strategy {
-        V3TargetSelectionStrategy::ActiveKeyQueue => {
-            active_slot.ok_or_else(|| "active key slot missing".to_string())?
-        }
-        V3TargetSelectionStrategy::RouteAffinitySticky => {
-            sticky_slot.ok_or_else(|| "sticky affinity slot missing".to_string())?
-        }
-        V3TargetSelectionStrategy::RouteAffinityHrw => {
-            let session_hash = port
-                .session_affinity_hash
-                .ok_or_else(|| "HRW requires session affinity hash".to_string())?;
-            let mut best_slot = 0usize;
-            let mut best_score = 0u128;
-            let mut found = false;
-            for (slot, snap) in port.bucket_snapshots.iter().enumerate().take(64) {
-                if (port.admitted_mask & (1u64 << slot)) == 0 {
-                    continue;
-                }
-                let cold_row = cold.candidates.get(snap.candidate_idx as usize);
-                let id_hash = cold_row.map_or(snap.candidate_idx as u64, |r| r.identity_hash);
-                let weight = if snap.effective_weight_milli > 0 {
-                    snap.effective_weight_milli
-                } else {
-                    cold_row.map_or(1_000, |r| r.base_weight_milli.max(1))
-                };
-                let score = (fnv1a_pair(session_hash, id_hash) as u128)
-                    .saturating_mul(u128::from(weight.max(1)));
-                if !found || score > best_score {
-                    found = true;
-                    best_score = score;
-                    best_slot = slot;
-                }
-            }
-            best_slot
-        }
-        V3TargetSelectionStrategy::DeterministicWeightedSample => {
-            let mut total_weight = 0u64;
-            for (slot, snap) in port.bucket_snapshots.iter().enumerate().take(64) {
-                if (port.admitted_mask & (1u64 << slot)) == 0 {
-                    continue;
-                }
-                let cold_w = cold
-                    .candidates
-                    .get(snap.candidate_idx as usize)
-                    .map_or(1_000, |r| r.base_weight_milli.max(1));
-                let w = if snap.effective_weight_milli > 0 {
-                    snap.effective_weight_milli
-                } else {
-                    cold_w
-                };
-                total_weight = total_weight.saturating_add(w);
-            }
-            let mut point = port.deterministic_sample % total_weight.max(1);
-            let mut selected = 0usize;
-            for (slot, snap) in port.bucket_snapshots.iter().enumerate().take(64) {
-                if (port.admitted_mask & (1u64 << slot)) == 0 {
-                    continue;
-                }
-                let cold_w = cold
-                    .candidates
-                    .get(snap.candidate_idx as usize)
-                    .map_or(1_000, |r| r.base_weight_milli.max(1));
-                let w = if snap.effective_weight_milli > 0 {
-                    snap.effective_weight_milli
-                } else {
-                    cold_w
-                };
-                selected = slot;
-                if point < w {
-                    break;
-                }
-                point = point.saturating_sub(w);
-            }
-            selected
-        }
-    };
-
-    let chosen = &port.bucket_snapshots[chosen_slot];
-    let via_revival = (port.revival_mask & (1u64 << chosen_slot)) != 0;
-    Ok(V3CandidateSelectedPort {
-        plan,
-        chosen_slot: Some(chosen_slot as u16),
-        candidate_idx: Some(chosen.candidate_idx),
-        via_revival,
-        current_health_ok: Some(chosen.live_facts.health_available),
-        has_normal_alternative: port.has_normal_alternative && !via_revival,
-        is_active_pool: port.is_active_pool,
-        active_member_state: chosen.active_member_state,
+fn build_active_queue_pick(
+    port: &V3BucketAdjudicatedPort,
+    active_slot: Option<usize>,
+    _sticky_slot: Option<usize>,
+) -> Result<V3L0PickRequest, String> {
+    let slot = mux::require_some(active_slot, "active key slot missing").map_err(str::to_owned)?;
+    Ok(V3L0PickRequest {
+        strategy: V3L0PickStrategy::DirectSlot,
+        candidate_count: port.bucket_snapshots.len().min(64),
+        direct_slot: Some(slot),
+        rr_cursor: 0,
+        sample: port.deterministic_sample,
+        session_seed: 0,
     })
+}
+
+fn build_sticky_pick(
+    port: &V3BucketAdjudicatedPort,
+    _active_slot: Option<usize>,
+    sticky_slot: Option<usize>,
+) -> Result<V3L0PickRequest, String> {
+    let slot =
+        mux::require_some(sticky_slot, "sticky affinity slot missing").map_err(str::to_owned)?;
+    Ok(V3L0PickRequest {
+        strategy: V3L0PickStrategy::DirectSlot,
+        candidate_count: port.bucket_snapshots.len().min(64),
+        direct_slot: Some(slot),
+        rr_cursor: 0,
+        sample: port.deterministic_sample,
+        session_seed: 0,
+    })
+}
+
+fn build_hrw_pick(
+    port: &V3BucketAdjudicatedPort,
+    _active_slot: Option<usize>,
+    _sticky_slot: Option<usize>,
+) -> Result<V3L0PickRequest, String> {
+    let session_seed = mux::require_some(
+        port.session_affinity_hash,
+        "HRW requires session affinity hash",
+    )
+    .map_err(str::to_owned)?;
+    Ok(V3L0PickRequest {
+        strategy: V3L0PickStrategy::HrwAffinity,
+        candidate_count: port.bucket_snapshots.len().min(64),
+        direct_slot: None,
+        rr_cursor: 0,
+        sample: port.deterministic_sample,
+        session_seed,
+    })
+}
+
+fn build_weighted_pick(
+    port: &V3BucketAdjudicatedPort,
+    _active_slot: Option<usize>,
+    _sticky_slot: Option<usize>,
+) -> Result<V3L0PickRequest, String> {
+    Ok(V3L0PickRequest {
+        strategy: V3L0PickStrategy::WeightedSample,
+        candidate_count: port.bucket_snapshots.len().min(64),
+        direct_slot: None,
+        rr_cursor: 0,
+        sample: port.deterministic_sample,
+        session_seed: 0,
+    })
+}
+
+// @table:decisions object=TargetPickStrategyMap module=virtual-router-target
+const TARGET_PICK_REQUEST_TABLE: &[(V3TargetSelectionStrategy, TargetPickRequestBuilderFn)] = &[
+    (
+        V3TargetSelectionStrategy::ActiveKeyQueue,
+        build_active_queue_pick,
+    ),
+    (
+        V3TargetSelectionStrategy::RouteAffinitySticky,
+        build_sticky_pick,
+    ),
+    (V3TargetSelectionStrategy::RouteAffinityHrw, build_hrw_pick),
+    (
+        V3TargetSelectionStrategy::DeterministicWeightedSample,
+        build_weighted_pick,
+    ),
+];
+
+impl V3L0CandidatePickPolicy<V3BucketAdjudicatedPort, V3CandidateSelectedPort>
+    for V3TargetSelectColdTable
+{
+    fn prepare_pick(&self, port: &V3BucketAdjudicatedPort) -> Result<V3L0PickRequest, String> {
+        let (active_slot, sticky_slot, plan) = evaluate_bucket_plan_for_port(self, port);
+        mux::mux_opt_lazy(
+            plan.selected_strategy(),
+            |strategy| {
+                let builder = decide_one(
+                    TARGET_PICK_REQUEST_TABLE,
+                    |(candidate, _)| cmp::eq(*candidate, strategy),
+                    |(_, func)| *func,
+                )
+                .map_err(|_| "target pick strategy table incomplete".to_string())?;
+                builder(port, active_slot, sticky_slot)
+            },
+            || {
+                Ok(V3L0PickRequest {
+                    strategy: V3L0PickStrategy::PassthroughNone,
+                    candidate_count: 0,
+                    direct_slot: None,
+                    rr_cursor: 0,
+                    sample: 0,
+                    session_seed: 0,
+                })
+            },
+        )
+    }
+
+    fn candidate_lane(&self, port: &V3BucketAdjudicatedPort, slot: usize) -> V3L0CandidateLane {
+        let eligible = cmp::ne(port.admitted_mask & (1u64 << slot), 0);
+        port.bucket_snapshots.get(slot).map_or(
+            V3L0CandidateLane {
+                eligible: false,
+                priority: 0,
+                weight: 1,
+                identity_hash: slot as u64,
+            },
+            |snap| {
+                let cold_row = self.candidates.get(snap.candidate_idx as usize);
+                let identity_hash =
+                    cold_row.map_or(u64::from(snap.candidate_idx), |r| r.identity_hash);
+                let cold_weight =
+                    cold_row.map_or(1_000, |r| arith::max_u64(r.base_weight_milli, 1));
+                let weight = mux::mux2(
+                    cmp::gt(snap.effective_weight_milli, 0),
+                    snap.effective_weight_milli,
+                    cold_weight,
+                );
+                V3L0CandidateLane {
+                    eligible,
+                    priority: 0,
+                    weight,
+                    identity_hash,
+                }
+            },
+        )
+    }
+
+    fn finalize_pick(
+        &self,
+        port: V3BucketAdjudicatedPort,
+        picked: V3L0PickResult,
+    ) -> Result<V3CandidateSelectedPort, String> {
+        let (_, _, plan) = evaluate_bucket_plan_for_port(self, &port);
+        mux::mux_opt_lazy(
+            plan.selected_strategy(),
+            |_| {
+                let chosen_slot = mux::require_some(
+                    picked.chosen_index,
+                    "selected bucket strategy produced no candidate index",
+                )
+                .map_err(str::to_owned)?;
+                let chosen = &port.bucket_snapshots[chosen_slot];
+                let via_revival = cmp::ne(port.revival_mask & (1u64 << chosen_slot), 0);
+                Ok(V3CandidateSelectedPort {
+                    plan,
+                    chosen_slot: Some(chosen_slot as u16),
+                    candidate_idx: Some(chosen.candidate_idx),
+                    via_revival,
+                    current_health_ok: Some(chosen.live_facts.health_available),
+                    has_normal_alternative: logic::and(
+                        port.has_normal_alternative,
+                        logic::not(via_revival),
+                    ),
+                    is_active_pool: port.is_active_pool,
+                    active_member_state: chosen.active_member_state,
+                })
+            },
+            || {
+                Ok(V3CandidateSelectedPort {
+                    plan,
+                    chosen_slot: None,
+                    candidate_idx: None,
+                    via_revival: false,
+                    current_health_ok: None,
+                    has_normal_alternative: port.has_normal_alternative,
+                    is_active_pool: port.is_active_pool,
+                    active_member_state: V3ActiveKeyMemberState::Unconfigured,
+                })
+            },
+        )
+    }
 }
 
 fn chip_lease_key_and_authorize_dispatch(
     cold: &V3TargetSelectColdTable,
     selected: V3CandidateSelectedPort,
 ) -> Result<V3TargetSelectLeaseOutcome, String> {
-    match selected.plan {
-        V3TargetSchedulerTransitionPlan::DropBucketAndContinue => {
-            Ok(V3TargetSelectLeaseOutcome::DropActiveBucket)
-        }
-        V3TargetSchedulerTransitionPlan::ExhaustTarget => Ok(V3TargetSelectLeaseOutcome::Exhausted),
-        V3TargetSchedulerTransitionPlan::SelectCandidate { strategy } => {
-            if selected.is_active_pool {
-                evaluate_active_key_transition_with_rules(
-                    cold.active_key_success_rules,
-                    cold.active_key_delivery_rules,
-                    selected.active_member_state,
-                    V3ActiveKeyMemberOp::Select,
-                    &V3ActiveKeyOpContext::default(),
-                )?;
-            }
+    mux::mux_opt_lazy(
+        selected.plan.selected_strategy(),
+        |strategy| {
+            mux::mux2_lazy(
+                selected.is_active_pool,
+                (cold, selected.active_member_state),
+                |(cold_table, member_state)| {
+                    evaluate_active_key_transition_with_rules(
+                        cold_table.active_key_success_rules,
+                        cold_table.active_key_delivery_rules,
+                        member_state,
+                        V3ActiveKeyMemberOp::Select,
+                        &V3ActiveKeyOpContext::default(),
+                    )
+                    .map(|_| ())
+                },
+                |_| Ok(()),
+            )?;
             let dispatch_authorization = authorize_dispatch_with_rules(
                 cold.dispatch_auth_rules,
                 selected.via_revival,
@@ -1442,13 +1486,14 @@ fn chip_lease_key_and_authorize_dispatch(
             .map_err(|_| "dispatch authorization table ambiguous".to_string())?;
             Ok(V3TargetSelectLeaseOutcome::SelectedAndLeased {
                 strategy,
-                chosen_slot: selected.chosen_slot.unwrap_or(0),
-                candidate_idx: selected.candidate_idx.unwrap_or(0),
+                chosen_slot: mux::mux_opt(selected.chosen_slot, 0),
+                candidate_idx: mux::mux_opt(selected.candidate_idx, 0),
                 selected_via_revival: selected.via_revival,
                 dispatch_authorization,
             })
-        }
-    }
+        },
+        || Ok(selected.plan.non_selected_lease_outcome()),
+    )
 }
 
 #[compile_chips(typed)]
@@ -1468,11 +1513,11 @@ pub fn v3_target_select_and_lease_key_circuit(
                 chip_adjudicate_bucket_eligibility,
             ),
             Chip::new(
-                "select_bucket_strategy_and_candidate",
+                "routecodex.v3.l0.weighted_candidate_pick",
                 "bucket-adjudicated",
                 "candidate-selected",
                 Effect::Pure,
-                chip_select_bucket_strategy_and_candidate,
+                l0_weighted_candidate_pick,
             ),
             Chip::new(
                 "lease_key_and_authorize_dispatch",
@@ -1568,14 +1613,6 @@ mod tests {
         assert!(std::mem::size_of::<V3BucketAdjudicatedPort>() <= 128);
         assert!(std::mem::size_of::<V3CandidateSelectedPort>() <= 128);
         assert!(std::mem::size_of::<V3TargetSelectLeaseOutcome>() <= 128);
-        eprintln!(
-            "[wave5-evidence] target.select_and_lease_key size_of(bytes): LiveFacts={} HotInput={} BucketPort={} SelectedPort={} Outcome={}",
-            std::mem::size_of::<V3CandidateLiveFacts>(),
-            std::mem::size_of::<V3TargetSelectHotInput>(),
-            std::mem::size_of::<V3BucketAdjudicatedPort>(),
-            std::mem::size_of::<V3CandidateSelectedPort>(),
-            std::mem::size_of::<V3TargetSelectLeaseOutcome>(),
-        );
 
         let cold_first_heavy = V3TargetSelectColdTable {
             candidates: Arc::from([

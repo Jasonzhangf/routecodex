@@ -529,7 +529,7 @@ async fn bare_no_delivery_requires_verified_stopped_baseline() {
         Some(V3ManagedRunState::Failed),
         Some(V3ManagedRunState::Stopped),
     ] {
-        if let Some(state) = state.clone() {
+        if let Some(state) = state {
             write_status(
                 &dir,
                 &declaration.instance_id,
@@ -1878,7 +1878,7 @@ fn assert_expired_restart_budget_preserves_terminal_state(state: V3ManagedRunSta
     write_status(
         &instance_dir,
         &published.instance_id,
-        state.clone(),
+        state,
         Some("terminal state before expired restart".to_string()),
     )
     .unwrap();

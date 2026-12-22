@@ -51,6 +51,55 @@ pub(crate) struct ProviderUsageQuery {
     pub resolved_to_ms: Option<u64>,
 }
 
+// @table:decisions object=ProviderUsageView module=provider-usage
+const USAGE_VIEW_TABLE: &[(&str, UsageView)] = &[
+    ("", UsageView::Requests),
+    ("requests", UsageView::Requests),
+    ("attempts", UsageView::Attempts),
+    ("all", UsageView::All),
+];
+
+// @table:decisions object=ProviderUsageCalendarPeriod module=provider-usage
+const CALENDAR_PERIOD_TABLE: &[(&str, CalendarPeriod)] = &[
+    ("", CalendarPeriod::Day),
+    ("day", CalendarPeriod::Day),
+    ("week", CalendarPeriod::Week),
+    ("month", CalendarPeriod::Month),
+    ("all", CalendarPeriod::All),
+    ("custom", CalendarPeriod::Custom),
+];
+
+// @table:decisions object=ProviderUsageDefaultGrain module=provider-usage
+const DEFAULT_USAGE_GRAIN_BY_PERIOD: &[(CalendarPeriod, UsageGrain)] = &[
+    (CalendarPeriod::Day, UsageGrain::Hour),
+    (CalendarPeriod::Week, UsageGrain::Day),
+    (CalendarPeriod::Month, UsageGrain::Day),
+    (CalendarPeriod::All, UsageGrain::Day),
+    (CalendarPeriod::Custom, UsageGrain::Day),
+];
+
+// @table:decisions object=ProviderUsageExplicitGrain module=provider-usage
+const EXPLICIT_USAGE_GRAIN_TABLE: &[(&str, UsageGrain)] = &[
+    ("day", UsageGrain::Day),
+    ("week", UsageGrain::Week),
+    ("month", UsageGrain::Month),
+    ("hour", UsageGrain::Hour),
+];
+
+// @table:decisions object=ProviderUsageGrainLabel module=provider-usage
+const USAGE_GRAIN_LABELS: &[(UsageGrain, &str)] = &[
+    (UsageGrain::Day, "day"),
+    (UsageGrain::Week, "week"),
+    (UsageGrain::Month, "month"),
+    (UsageGrain::Hour, "hour"),
+];
+
+fn usage_grain_label(grain: UsageGrain) -> &'static str {
+    routecodex_v3_config::table_fsm::select(USAGE_GRAIN_LABELS, |row| row.0 == grain)
+        .map(|row| row.1)
+        .expect("usage grain label table must cover every grain")
+}
+
 impl ProviderUsageQuery {
     pub(super) fn from_params(params: &HashMap<String, String>) -> Result<Option<Self>, String> {
         let has_new_params = [
@@ -69,23 +118,24 @@ impl ProviderUsageQuery {
         if !has_new_params {
             return Ok(None);
         }
-        let view = match params.get("view").map(String::as_str).unwrap_or_default() {
-            "" | "requests" => UsageView::Requests,
-            "attempts" => UsageView::Attempts,
-            "all" => UsageView::All,
-            value => return Err(format!("invalid view: {value}")),
+        let view_value = params.get("view").map(String::as_str).unwrap_or_default();
+        let Some(view) =
+            routecodex_v3_config::table_fsm::select(USAGE_VIEW_TABLE, |row| row.0 == view_value)
+                .map(|row| row.1)
+        else {
+            return Err(format!("invalid view: {view_value}"));
         };
-        let calendar_period = match params
+        let period_value = params
             .get("calendar_period")
             .map(String::as_str)
-            .unwrap_or_default()
-        {
-            "" | "day" => CalendarPeriod::Day,
-            "week" => CalendarPeriod::Week,
-            "month" => CalendarPeriod::Month,
-            "all" => CalendarPeriod::All,
-            "custom" => CalendarPeriod::Custom,
-            value => return Err(format!("invalid calendar_period: {value}")),
+            .unwrap_or_default();
+        let Some(calendar_period) =
+            routecodex_v3_config::table_fsm::select(CALENDAR_PERIOD_TABLE, |row| {
+                row.0 == period_value
+            })
+            .map(|row| row.1)
+        else {
+            return Err(format!("invalid calendar_period: {period_value}"));
         };
         let timezone = params
             .get("timezone")
@@ -105,17 +155,23 @@ impl ProviderUsageQuery {
             NaiveDate::parse_from_str(anchor_date, "%Y-%m-%d")
                 .map_err(|_| format!("invalid anchor_date: {anchor_date}"))?;
         }
-        let grain = match params.get("grain").map(String::as_str).unwrap_or_default() {
-            "" => match calendar_period {
-                CalendarPeriod::Day => UsageGrain::Hour,
-                CalendarPeriod::Week | CalendarPeriod::Month => UsageGrain::Day,
-                CalendarPeriod::All | CalendarPeriod::Custom => UsageGrain::Day,
-            },
-            "day" => UsageGrain::Day,
-            "week" => UsageGrain::Week,
-            "month" => UsageGrain::Month,
-            "hour" => UsageGrain::Hour,
-            value => return Err(format!("invalid grain: {value}")),
+        let grain_value = params.get("grain").map(String::as_str).unwrap_or_default();
+        let grain = if grain_value.is_empty() {
+            routecodex_v3_config::table_fsm::select(DEFAULT_USAGE_GRAIN_BY_PERIOD, |row| {
+                row.0 == calendar_period
+            })
+            .map(|row| row.1)
+            .unwrap_or(UsageGrain::Day)
+        } else {
+            let Some(grain) =
+                routecodex_v3_config::table_fsm::select(EXPLICIT_USAGE_GRAIN_TABLE, |row| {
+                    row.0 == grain_value
+                })
+                .map(|row| row.1)
+            else {
+                return Err(format!("invalid grain: {grain_value}"));
+            };
+            grain
         };
         Ok(Some(Self {
             view,
@@ -812,12 +868,7 @@ pub(super) fn build_provider_usage(
         timeseries,
         range: json!({
             "timezone": query.timezone,
-            "grain": match query.grain {
-                UsageGrain::Day => "day",
-                UsageGrain::Week => "week",
-                UsageGrain::Month => "month",
-                UsageGrain::Hour => "hour",
-            },
+            "grain": usage_grain_label(query.grain),
             "as_of_ms": now_ms,
             "resolved_from_ms": from_ms,
             "resolved_to_ms": to_ms,

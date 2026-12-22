@@ -345,16 +345,58 @@ pub(super) fn merge_v3_obs_request_meta(
     }
 }
 
+enum ObsErrorChainCodeSource {
+    None,
+    ErrorClass,
+    Status,
+}
+
+struct ObsErrorChainNodeSpec {
+    node: &'static str,
+    state: &'static str,
+    code: ObsErrorChainCodeSource,
+}
+
+// @table:decisions object=ObsErrorChainNodeSpec module=webui-observability
+const OBS_ERROR_CHAIN_NODE_SPECS: &[ObsErrorChainNodeSpec] = &[
+    ObsErrorChainNodeSpec {
+        node: "V3Error01SourceRaised",
+        state: "raised",
+        code: ObsErrorChainCodeSource::None,
+    },
+    ObsErrorChainNodeSpec {
+        node: "V3Error02Classified",
+        state: "classified",
+        code: ObsErrorChainCodeSource::ErrorClass,
+    },
+    ObsErrorChainNodeSpec {
+        node: "V3Error03TargetLocalAction",
+        state: "action_planned",
+        code: ObsErrorChainCodeSource::None,
+    },
+    ObsErrorChainNodeSpec {
+        node: "V3Error04TargetExhaustionDecision",
+        state: "exhaustion_decided",
+        code: ObsErrorChainCodeSource::None,
+    },
+    ObsErrorChainNodeSpec {
+        node: "V3Error05ExecutionDecision",
+        state: "execution_decided",
+        code: ObsErrorChainCodeSource::None,
+    },
+    ObsErrorChainNodeSpec {
+        node: "V3Error06ClientProjected",
+        state: "projected",
+        code: ObsErrorChainCodeSource::Status,
+    },
+];
+
+fn v3_obs_error_chain_node_spec(node: &str) -> Option<&'static ObsErrorChainNodeSpec> {
+    routecodex_v3_config::table_fsm::select(OBS_ERROR_CHAIN_NODE_SPECS, |row| row.node == node)
+}
+
 fn v3_obs_error_chain_node_state(node: &str) -> &'static str {
-    match node {
-        "V3Error01SourceRaised" => "raised",
-        "V3Error02Classified" => "classified",
-        "V3Error03TargetLocalAction" => "action_planned",
-        "V3Error04TargetExhaustionDecision" => "exhaustion_decided",
-        "V3Error05ExecutionDecision" => "execution_decided",
-        "V3Error06ClientProjected" => "projected",
-        _ => "unknown",
-    }
+    v3_obs_error_chain_node_spec(node).map_or("unknown", |spec| spec.state)
 }
 
 pub(crate) fn build_v3_obs_error_chain(
@@ -365,10 +407,10 @@ pub(crate) fn build_v3_obs_error_chain(
     chain
         .iter()
         .map(|node| {
-            let code = match *node {
-                "V3Error02Classified" => error_class.map(str::to_string),
-                "V3Error06ClientProjected" => Some(status.to_string()),
-                _ => None,
+            let code = match v3_obs_error_chain_node_spec(node).map(|spec| &spec.code) {
+                Some(ObsErrorChainCodeSource::ErrorClass) => error_class.map(str::to_string),
+                Some(ObsErrorChainCodeSource::Status) => Some(status.to_string()),
+                Some(ObsErrorChainCodeSource::None) | None => None,
             };
             V3ObsErrorChainNode {
                 node: (*node).to_string(),

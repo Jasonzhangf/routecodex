@@ -4407,7 +4407,7 @@ static RETAINED_EXACT_FIXTURE: std::sync::Mutex<Option<RetainedScope>> =
 thread_local! {
     /// Dropped when the case's thread ends, whether the case returned or
     /// unwound. It releases only the residue this case retained.
-    static CASE_RETENTION: CaseRetention = CaseRetention;
+    static CASE_RETENTION: CaseRetention = const { CaseRetention };
 }
 
 struct CaseRetention;

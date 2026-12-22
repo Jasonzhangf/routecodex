@@ -7983,7 +7983,7 @@ async fn assert_anthropic_roundtrip_at_public_entries(
     let tool_output = ["lookup", "result", "42"]
         .into_iter()
         .take(limit as usize)
-        .last()
+        .next_back()
         .unwrap();
     assert_eq!(tool_output, "42");
 
@@ -11199,19 +11199,16 @@ async fn responses_provider_concurrency_wait_timeout_returns_502() {
         .header("thread-id", "concurrency-timeout-third")
         .json(&json!({"model":"client-test","input":"held","stream":true}))
         .send();
-    match timeout(Duration::from_secs(2), third)
+    if let Ok(response) = timeout(Duration::from_secs(2), third)
         .await
         .expect("third request must time out after acquire_timeout_ms")
     {
-        Ok(response) => {
-            let status = response.status();
-            let body_res = response.text().await;
-            assert!(
-                status == StatusCode::BAD_GATEWAY || body_res.is_err(),
-                "expected 502 or transport termination after concurrency wait timeout, got status={status} body={body_res:?}"
-            );
-        }
-        Err(_) => {}
+        let status = response.status();
+        let body_res = response.text().await;
+        assert!(
+            status == StatusCode::BAD_GATEWAY || body_res.is_err(),
+            "expected 502 or transport termination after concurrency wait timeout, got status={status} body={body_res:?}"
+        );
     }
     assert!(
         first_captures.try_recv().is_err() && second_captures.try_recv().is_err(),

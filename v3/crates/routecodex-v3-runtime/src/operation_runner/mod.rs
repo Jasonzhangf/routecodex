@@ -7,6 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::OnceLock;
 
+mod error_chain_chip;
 mod error_decision;
 pub use routecodex_v3_config::table_fsm;
 pub use table_fsm::{TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
@@ -39,6 +40,7 @@ pub use refill_fsm::{
     V3RefillOpContext, V3RefillTransitionPlan,
 };
 mod request_fsm;
+mod request_policy_chip;
 pub(crate) use request_fsm::request_execution_policy_chain_descriptor;
 pub use request_fsm::{
     apply_request_execution_transition, attempt_cleanup_reason_for_finalize,

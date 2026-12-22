@@ -323,15 +323,7 @@ where
     let preplanned = initial_selected_target_present
         || initial_expanded.is_some()
         || initial_protocol_decision.is_some();
-    let prepare_ingress_state = move |control: &C::Control,
-                                      standardized: &C::Standardized,
-                                      initial_control: Option<
-        crate::nodes::V3RequestExecutionControl,
-    >,
-                                      manifest_ref: &V3Config05ManifestPublished,
-                                      health_ref: &V3ProviderFailureRuntimeHealth,
-                                      check_continuation: bool|
-          -> Result<
+    type PrepareIngressStateResult = Result<
         (
             crate::nodes::V3RequestExecutionControl,
             V3ProviderFailureSessionScope,
@@ -342,7 +334,16 @@ where
             V3Error01SourceRaised,
             crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
         >,
-    > {
+    >;
+    let prepare_ingress_state = move |control: &C::Control,
+                                      standardized: &C::Standardized,
+                                      initial_control: Option<
+        crate::nodes::V3RequestExecutionControl,
+    >,
+                                      manifest_ref: &V3Config05ManifestPublished,
+                                      health_ref: &V3ProviderFailureRuntimeHealth,
+                                      check_continuation: bool|
+          -> PrepareIngressStateResult {
         let request_execution_control = crate::kernel::resolve_v3_direct_request_execution_control(
             initial_control,
             manifest_ref,

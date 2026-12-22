@@ -1597,7 +1597,7 @@ async fn responses_relay_anthropic_provider_sse_malformed_reasoning_is_internal_
         output
             .diagnostic_source
             .as_ref()
-            .map(|source| source.source_kind.clone()),
+            .map(|source| source.source_kind),
         Some(routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure)
     );
     assert_eq!(

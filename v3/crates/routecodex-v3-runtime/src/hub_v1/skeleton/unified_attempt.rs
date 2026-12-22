@@ -443,6 +443,7 @@ impl V3SettledTransportError {
     }
 }
 
+#[allow(clippy::result_large_err)]
 pub(crate) fn settle_transport_result_witness(
     transport_result: Result<
         routecodex_v3_provider_responses::V3ProviderResp14Raw,
