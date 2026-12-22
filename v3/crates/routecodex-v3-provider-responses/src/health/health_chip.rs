@@ -853,22 +853,31 @@ const _: () = assert!(std::mem::size_of::<V3HealthMatchedRulePort>() <= 128);
 const _: () = assert!(std::mem::size_of::<V3HealthFoldedPort>() <= 128);
 const _: () = assert!(std::mem::size_of::<V3HealthScheduleDecision>() <= 128);
 
-type CooldownTierProjector = fn(&V3HealthColdTable, u8, u8, u64) -> (u8, u64);
-type ProviderCorrelationProjector = fn(&V3HealthColdTable) -> V3ProviderCorrelationAction;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CooldownTierDurationSource {
+    DefaultDuration,
+    Stage1,
+    Stage2,
+}
+
+type CooldownTierProjectionRow = (V3CooldownTierSlot, bool, CooldownTierDurationSource);
 
 // @table:decisions object=CooldownTierProjection module=provider-health
-const COOLDOWN_TIER_PROJECTION_TABLE: &[(V3CooldownTierSlot, CooldownTierProjector)] = &[
+const COOLDOWN_TIER_PROJECTION_TABLE: &[CooldownTierProjectionRow] = &[
     (
         V3CooldownTierSlot::DeclaredDefault,
-        |_, current_stage, _, default_duration_ms| (current_stage, default_duration_ms),
+        false,
+        CooldownTierDurationSource::DefaultDuration,
     ),
     (
         V3CooldownTierSlot::Stage1TimerOnly,
-        |cold, _, next_stage, _| (next_stage, cold.tiered_stage1_cooldown_ms),
+        true,
+        CooldownTierDurationSource::Stage1,
     ),
     (
         V3CooldownTierSlot::Stage2BusinessTrial,
-        |cold, _, next_stage, _| (next_stage, cold.tiered_stage2_cooldown_ms),
+        true,
+        CooldownTierDurationSource::Stage2,
     ),
 ];
 
@@ -889,44 +898,61 @@ fn decide_cooldown_tier_with_cold(
         },
         |row| (row.2, row.3),
     )?;
-    let projector = decide_one(
+    let (use_next_stage, duration_source) = decide_one(
         COOLDOWN_TIER_PROJECTION_TABLE,
-        |(candidate, _)| cmp::eq(*candidate, slot),
-        |(_, func)| *func,
+        |(candidate, _, _)| cmp::eq(*candidate, slot),
+        |(_, use_next_stage, duration_source)| (*use_next_stage, *duration_source),
     )?;
-    Ok(projector(
-        cold,
-        current_stage,
-        next_stage,
-        default_duration_ms,
-    ))
+    let resolved_stage = mux::mux2(use_next_stage, next_stage, current_stage);
+    let is_stage1 = cmp::eq(duration_source, CooldownTierDurationSource::Stage1);
+    let is_stage2 = cmp::eq(duration_source, CooldownTierDurationSource::Stage2);
+    let resolved_duration = mux::mux2(
+        is_stage1,
+        cold.tiered_stage1_cooldown_ms,
+        mux::mux2(
+            is_stage2,
+            cold.tiered_stage2_cooldown_ms,
+            default_duration_ms,
+        ),
+    );
+    Ok((resolved_stage, resolved_duration))
 }
 
-// @table:decisions object=ProviderCorrelationProjection module=provider-health
-const PROVIDER_CORRELATION_PROJECTION_TABLE: &[(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderCorrelationProjection {
+    ResetAndTrackFirst,
+    Observe,
+    EnterStage1,
+    EscalateOrRenewStage2,
+    ClearOnDifferentError,
+}
+
+type ProviderCorrelationProjectionRow = (
     V3ProviderCorrelationActionKind,
-    ProviderCorrelationProjector,
-)] = &[
-    (V3ProviderCorrelationActionKind::ResetAndTrackFirst, |_| {
-        V3ProviderCorrelationAction::ResetAndTrackFirst
-    }),
-    (V3ProviderCorrelationActionKind::Observe, |_| {
-        V3ProviderCorrelationAction::Observe
-    }),
-    (V3ProviderCorrelationActionKind::EnterStage1, |cold| {
-        V3ProviderCorrelationAction::EnterStage1 {
-            duration_ms: cold.provider_correlation_stage1_cooldown_ms,
-        }
-    }),
+    ProviderCorrelationProjection,
+);
+
+// @table:decisions object=ProviderCorrelationProjection module=provider-health
+const PROVIDER_CORRELATION_PROJECTION_TABLE: &[ProviderCorrelationProjectionRow] = &[
+    (
+        V3ProviderCorrelationActionKind::ResetAndTrackFirst,
+        ProviderCorrelationProjection::ResetAndTrackFirst,
+    ),
+    (
+        V3ProviderCorrelationActionKind::Observe,
+        ProviderCorrelationProjection::Observe,
+    ),
+    (
+        V3ProviderCorrelationActionKind::EnterStage1,
+        ProviderCorrelationProjection::EnterStage1,
+    ),
     (
         V3ProviderCorrelationActionKind::EscalateOrRenewStage2,
-        |cold| V3ProviderCorrelationAction::EscalateOrRenewStage2 {
-            duration_ms: cold.provider_correlation_stage2_cooldown_ms,
-        },
+        ProviderCorrelationProjection::EscalateOrRenewStage2,
     ),
     (
         V3ProviderCorrelationActionKind::ClearOnDifferentError,
-        |_| V3ProviderCorrelationAction::ClearOnDifferentError,
+        ProviderCorrelationProjection::ClearOnDifferentError,
     ),
 ];
 
@@ -952,12 +978,42 @@ pub fn decide_provider_correlation_action(
         },
         |row| row.3,
     )?;
-    let projector = decide_one(
+    let projection = decide_one(
         PROVIDER_CORRELATION_PROJECTION_TABLE,
         |(candidate, _)| cmp::eq(*candidate, kind),
-        |(_, func)| *func,
+        |(_, projection)| *projection,
     )?;
-    Ok(projector(cold))
+    let is_stage1 = cmp::eq(projection, ProviderCorrelationProjection::EnterStage1);
+    let is_stage2 = cmp::eq(
+        projection,
+        ProviderCorrelationProjection::EscalateOrRenewStage2,
+    );
+    let is_reset = cmp::eq(
+        projection,
+        ProviderCorrelationProjection::ResetAndTrackFirst,
+    );
+    let is_observe = cmp::eq(projection, ProviderCorrelationProjection::Observe);
+    Ok(mux::mux2(
+        is_stage1,
+        V3ProviderCorrelationAction::EnterStage1 {
+            duration_ms: cold.provider_correlation_stage1_cooldown_ms,
+        },
+        mux::mux2(
+            is_stage2,
+            V3ProviderCorrelationAction::EscalateOrRenewStage2 {
+                duration_ms: cold.provider_correlation_stage2_cooldown_ms,
+            },
+            mux::mux2(
+                is_reset,
+                V3ProviderCorrelationAction::ResetAndTrackFirst,
+                mux::mux2(
+                    is_observe,
+                    V3ProviderCorrelationAction::Observe,
+                    V3ProviderCorrelationAction::ClearOnDifferentError,
+                ),
+            ),
+        ),
+    ))
 }
 
 impl V3L0OrderedRulePolicy<V3HealthRecordHotInput, V3HealthParameterRuleRow> for V3HealthColdTable {
@@ -1122,22 +1178,31 @@ const PRIOR_COUNTER_TABLE: &[(V3HealthStreakTag, V3HealthStreakCounter)] = &[
     ),
 ];
 
-type PriorAccessor = fn(&V3HealthRecordHotInput) -> u32;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PriorStreakField {
+    PolicySlot,
+    Http403,
+    ImmediateAuth,
+    GenericRecoverable,
+}
+
+type PriorAccessorRow = (V3HealthStreakCounter, PriorStreakField);
 
 // @table:decisions object=ProviderStreakPriorAccessor module=provider-health
-const PRIOR_ACCESSOR_TABLE: &[(V3HealthStreakCounter, PriorAccessor)] = &[
-    (V3HealthStreakCounter::PolicySlot, |hot| {
-        hot.prior_policy_streak
-    }),
-    (V3HealthStreakCounter::Http403, |hot| {
-        hot.prior_http_403_streak
-    }),
-    (V3HealthStreakCounter::ImmediateAuth, |hot| {
-        hot.prior_auth_quota_streak
-    }),
-    (V3HealthStreakCounter::GenericRecoverable, |hot| {
-        hot.prior_failure_streak
-    }),
+const PRIOR_ACCESSOR_TABLE: &[PriorAccessorRow] = &[
+    (
+        V3HealthStreakCounter::PolicySlot,
+        PriorStreakField::PolicySlot,
+    ),
+    (V3HealthStreakCounter::Http403, PriorStreakField::Http403),
+    (
+        V3HealthStreakCounter::ImmediateAuth,
+        PriorStreakField::ImmediateAuth,
+    ),
+    (
+        V3HealthStreakCounter::GenericRecoverable,
+        PriorStreakField::GenericRecoverable,
+    ),
 ];
 
 /// Select the prior active streak from the host snapshot by the adjudicated
@@ -1148,15 +1213,32 @@ fn prior_streak_snapshot(kind: V3HealthStreakKind, hot: &V3HealthRecordHotInput)
         |(candidate, _)| cmp::eq(*candidate, kind.tag()),
         |(_, counter)| *counter,
     );
-    let accessor = counter.map_or(None, |candidate| {
+    let field = counter.map_or(None, |candidate| {
         decide_one(
             PRIOR_ACCESSOR_TABLE,
             |(entry, _)| cmp::eq(*entry, candidate),
-            |(_, accessor)| *accessor,
+            |(_, field)| *field,
         )
         .ok()
     });
-    accessor.map(|accessor| accessor(hot)).unwrap_or(0)
+    field.map_or(0, |field| {
+        let is_policy = cmp::eq(field, PriorStreakField::PolicySlot);
+        let is_http403 = cmp::eq(field, PriorStreakField::Http403);
+        let is_auth = cmp::eq(field, PriorStreakField::ImmediateAuth);
+        mux::mux2(
+            is_policy,
+            hot.prior_policy_streak,
+            mux::mux2(
+                is_http403,
+                hot.prior_http_403_streak,
+                mux::mux2(
+                    is_auth,
+                    hot.prior_auth_quota_streak,
+                    hot.prior_failure_streak,
+                ),
+            ),
+        )
+    })
 }
 
 // Row: streak tag, mutation kind, counted counter, policy-slot kind,
