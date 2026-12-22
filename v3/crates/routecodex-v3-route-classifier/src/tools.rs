@@ -349,51 +349,65 @@ fn build_command_snippet(command_text: &str) -> Option<String> {
     Some(trimmed.chars().take(80).collect::<String>() + "…")
 }
 
-type ToolRule = (fn((&str, Option<&str>)) -> bool, &'static str);
+type ToolRule = (
+    &'static str,
+    Option<&'static str>,
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [&'static str],
+    bool,
+);
 
 // First match wins, including overlapping names such as web_search_grep.
 // @table:decisions object=ToolCategory module=route-classifier
 const TOOL_RULES: &[ToolRule] = &[
     (
-        |(name, shell)| {
-            shell == Some("websearch")
-                || ordered(WEB_TOOL_KEYWORDS, |word| name.contains(word)).is_some()
-        },
         "websearch",
+        Some("websearch"),
+        &[],
+        WEB_TOOL_KEYWORDS,
+        &[],
+        false,
     ),
+    ("coding", Some("coding"), WRITE_TOOL_EXACT, &[], &[], false),
     (
-        |(name, shell)| {
-            shell == Some("coding") || ordered(WRITE_TOOL_EXACT, |item| *item == name).is_some()
-        },
-        "coding",
-    ),
-    (
-        |(name, shell)| {
-            shell == Some("thinking")
-                || ordered(THINKING_TOOL_EXACT, |item| *item == name).is_some()
-        },
         "thinking",
+        Some("thinking"),
+        THINKING_TOOL_EXACT,
+        &[],
+        &[],
+        false,
     ),
     (
-        |(name, shell)| {
-            shell == Some("search")
-                || ordered(SEARCH_TOOL_EXACT, |item| *item == name).is_some()
-                || ordered(SEARCH_TOOL_KEYWORDS, |word| name.contains(word)).is_some()
-                || ordered(&["list_", "list-"], |prefix| name.starts_with(prefix)).is_some()
-        },
         "search",
+        Some("search"),
+        SEARCH_TOOL_EXACT,
+        SEARCH_TOOL_KEYWORDS,
+        &["list_", "list-"],
+        false,
     ),
-    (|_| true, "other"),
+    ("other", None, &[], &[], &[], true),
 ];
 
+fn tool_rule_matches(rule: &ToolRule, name: &str, shell_category: Option<&str>) -> bool {
+    let (_, shell, exact, keywords, prefixes, fallback) = *rule;
+    let shell_matches = shell.is_some_and(|expected| shell_category == Some(expected));
+    let exact_matches = ordered(exact, |item| *item == name).is_some();
+    let keyword_matches = ordered(keywords, |word| name.contains(word)).is_some();
+    let prefix_matches = ordered(prefixes, |prefix| name.starts_with(prefix)).is_some();
+    shell_matches || exact_matches || keyword_matches || prefix_matches || fallback
+}
+
 fn categorize_tool_name(name: &str, shell_category: Option<&str>) -> &'static str {
-    ordered(TOOL_RULES, |(matches, _)| matches((name, shell_category)))
-        .expect("tool categories require a terminal ordinary rule")
-        .1
+    ordered(TOOL_RULES, |rule| {
+        tool_rule_matches(rule, name, shell_category)
+    })
+    .expect("tool categories require a terminal ordinary rule")
+    .0
 }
 
 #[test]
 fn ordinary_tools_consume_the_terminal_category() {
     let observed = classify_tool_call("calculate_total", None).unwrap();
-    assert_eq!(observed.category, TOOL_RULES.last().unwrap().1);
+    assert_eq!(observed.category, TOOL_RULES.last().unwrap().0);
 }
