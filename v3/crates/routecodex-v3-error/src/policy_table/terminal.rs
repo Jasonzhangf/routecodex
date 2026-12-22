@@ -13,11 +13,16 @@ pub(crate) struct Diagnostic<'a> {
 
 // Diagnostics never authorize publishing a provider response. Provider text
 // can contain private upstream request and identity data.
-type Detail = fn(&V3Error01SourceRaised) -> &str;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiagnosticDetailField {
+    Code,
+    Message,
+}
+
 type DiagnosticRow = (
     Option<V3ErrorSourceKind>,
     bool,
-    Detail,
+    DiagnosticDetailField,
     Option<(u16, &'static str, &'static str)>,
 );
 const NETWORK: Option<(u16, &str, &str)> = Some((502, "network_error", "network error"));
@@ -26,17 +31,17 @@ const DIAGNOSTICS: &[DiagnosticRow] = &[
     (
         Some(V3ErrorSourceKind::ProviderFailure),
         true,
-        |s| &s.code,
+        DiagnosticDetailField::Code,
         NETWORK,
     ),
     (
         Some(V3ErrorSourceKind::ProviderFailure),
         false,
-        |s| &s.code,
+        DiagnosticDetailField::Code,
         None,
     ),
-    (None, true, |s| &s.message, NETWORK),
-    (None, false, |s| &s.message, None),
+    (None, true, DiagnosticDetailField::Message, NETWORK),
+    (None, false, DiagnosticDetailField::Message, None),
 ];
 
 pub(crate) fn diagnostic(source: &V3Error01SourceRaised, pool: bool) -> Diagnostic<'_> {
@@ -44,7 +49,10 @@ pub(crate) fn diagnostic(source: &V3Error01SourceRaised, pool: bool) -> Diagnost
         r.0.is_none_or(|kind| kind == source.source_kind) && r.1 == pool
     })
     .expect("missing diagnostic rule");
-    let detail = (row.2)(source);
+    let detail = match row.2 {
+        DiagnosticDetailField::Code => &source.code,
+        DiagnosticDetailField::Message => &source.message,
+    };
     let (status, code, message) = row.3.unwrap_or_else(|| {
         (
             error_table::source_rule(&source.source_kind).diagnostic_status(source),
@@ -60,13 +68,19 @@ pub(crate) fn diagnostic(source: &V3Error01SourceRaised, pool: bool) -> Diagnost
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WitnessDispositionRule {
+    ProjectExternalHttp,
+    ExternalHttp,
+}
+
 struct ProjectionRule {
     source: Option<V3ErrorSourceKind>,
     exhausted: Option<bool>,
     current_status: Option<bool>,
     statuses: std::ops::RangeInclusive<u16>,
     complete: Option<bool>,
-    emit: fn(V3ExternalHttpWitness) -> Disposition,
+    disposition: WitnessDispositionRule,
 }
 
 // @table:decisions object=ExternalHttpProjection module=error
@@ -77,7 +91,7 @@ const PROJECT_HTTP: &[ProjectionRule] = &[
         current_status: Some(true),
         statuses: 400..=u16::MAX,
         complete: Some(true),
-        emit: Disposition::ProjectExternalHttp,
+        disposition: WitnessDispositionRule::ProjectExternalHttp,
     },
     ProjectionRule {
         source: None,
@@ -85,7 +99,7 @@ const PROJECT_HTTP: &[ProjectionRule] = &[
         current_status: None,
         statuses: 0..=u16::MAX,
         complete: None,
-        emit: Disposition::ExternalHttp,
+        disposition: WitnessDispositionRule::ExternalHttp,
     },
 ];
 
@@ -122,7 +136,10 @@ fn project(
                 .is_none_or(|value| value == witness.body_read_failure().is_none())
     })
     .expect("missing HTTP witness disposition");
-    (rule.emit)(witness)
+    match rule.disposition {
+        WitnessDispositionRule::ProjectExternalHttp => Disposition::ProjectExternalHttp(witness),
+        WitnessDispositionRule::ExternalHttp => Disposition::ExternalHttp(witness),
+    }
 }
 
 #[cfg(test)]

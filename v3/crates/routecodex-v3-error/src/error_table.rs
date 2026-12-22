@@ -86,18 +86,14 @@ pub(crate) fn source_rule(kind: &Kind) -> SourceRule {
         .expect("invalid Err02 source rule")
 }
 
-type StatusRule = (
-    Option<Kind>,
-    std::ops::RangeInclusive<u16>,
-    fn(u16) -> Option<u16>,
-);
+type StatusRule = (Option<Kind>, std::ops::RangeInclusive<u16>, bool);
 const MAX_STATUS: u16 = u16::MAX;
 // @table:decisions object=ProtectedDiagnosticStatus module=error
 const SOURCE_STATUS: &[StatusRule] = &[
-    (Some(RuntimeFailure), 0..=MAX_STATUS, |_| None),
-    (Some(TargetPoolExhausted), 0..=MAX_STATUS, |_| None),
-    (None, 400..=MAX_STATUS, Some),
-    (None, 0..=399, |_| None),
+    (Some(RuntimeFailure), 0..=MAX_STATUS, false),
+    (Some(TargetPoolExhausted), 0..=MAX_STATUS, false),
+    (None, 400..=MAX_STATUS, true),
+    (None, 0..=399, false),
 ];
 
 pub(crate) fn source_status(kind: &Kind, status: Option<u16>) -> Option<u16> {
@@ -106,7 +102,7 @@ pub(crate) fn source_status(kind: &Kind, status: Option<u16>) -> Option<u16> {
         row.0.is_none_or(|k| k == *kind) && row.1.contains(&value)
     })
     .expect("missing source status rule");
-    (row.2)(value)
+    row.2.then_some(value)
 }
 
 // Code overrides precede typed lanes. A stage name only applies without a lane.
