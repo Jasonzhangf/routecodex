@@ -1041,46 +1041,77 @@ const V3_RESPONSES_STATUS_TERMINALITY_TABLE: &[(&str, V3HubResponseTerminality)]
     ("queued", V3HubResponseTerminality::NonTerminal),
 ];
 
+type Resp03FinishReasonRuleRow = (
+    &'static str,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    V3Resp03FinishReasonBranch,
+);
+
+struct Resp03FinishReasonFacts {
+    tool_calls: bool,
+    tool_reason: bool,
+    terminal: bool,
+    stop_reason: bool,
+    reasons_empty: bool,
+    completed: bool,
+}
+
+fn resp03_finish_reason_rule_matches(
+    row: &Resp03FinishReasonRuleRow,
+    facts: &Resp03FinishReasonFacts,
+) -> bool {
+    let (_, tool_calls, tool_reason, terminal, stop_reason, reasons_empty, completed, _) = *row;
+    let flag_matches = |expected: Option<bool>, actual: bool| expected.is_none_or(|v| v == actual);
+    flag_matches(tool_calls, facts.tool_calls)
+        && flag_matches(tool_reason, facts.tool_reason)
+        && flag_matches(terminal, facts.terminal)
+        && flag_matches(stop_reason, facts.stop_reason)
+        && flag_matches(reasons_empty, facts.reasons_empty)
+        && flag_matches(completed, facts.completed)
+}
+
 fn inspect_v3_resp03_finish_reason(
     input: &V3HubRespInbound02Normalized,
     governance: &V3Resp03ProtocolGovernance,
 ) -> V3Resp03FinishReasonBranch {
     use routecodex_v3_config::table_fsm::{find_rule, ordered};
     use V3Resp03FinishReasonBranch::{Other, Stop, ToolCall};
-    struct Facts {
-        tool_calls: bool,
-        terminal: bool,
-        completed: bool,
-        reasons: Vec<Option<V3Resp03FinishReasonBranch>>,
-    }
-    type Rule = (&'static str, fn(&Facts) -> bool, V3Resp03FinishReasonBranch);
     // @table:decisions object=Resp03FinishReason module=chat-process-resp
     #[rustfmt::skip]
-    const RULES: &[Rule] = &[
-        ("structured_tool", |f| f.tool_calls, ToolCall),
-        ("tool_reason", |f| f.reasons.contains(&Some(ToolCall)), ToolCall),
-        ("terminal_stop", |f| f.terminal && f.reasons.contains(&Some(Stop)), Stop),
-        ("completed_without_reason", |f| f.terminal && f.reasons.is_empty() && f.completed, Stop),
-        ("other", |_| true, Other),
+    const RULES: &[Resp03FinishReasonRuleRow] = &[
+        ("structured_tool", Some(true), None, None, None, None, None, ToolCall),
+        ("tool_reason", None, Some(true), None, None, None, None, ToolCall),
+        ("terminal_stop", None, None, Some(true), Some(true), None, None, Stop),
+        ("completed_without_reason", None, None, Some(true), None, Some(true), Some(true), Stop),
+        ("other", None, None, None, None, None, None, Other),
     ];
     let payload = input.provider_payload().as_ref();
     // Keep unknown reasons present. Only a genuinely absent reason permits status inference.
-    let facts = Facts {
-        tool_calls: !governance.tool_calls.is_empty(),
-        terminal: governance.status_terminality == V3HubResponseTerminality::Terminal,
-        completed: payload.get("status").and_then(Value::as_str) == Some("completed"),
-        reasons: response_v3_resp03_finish_reasons(payload)
+    let reasons: Vec<Option<V3Resp03FinishReasonBranch>> =
+        response_v3_resp03_finish_reasons(payload)
             .iter()
             .map(|reason| {
                 find_rule(V3_RESP03_REASON_ALIASES, |&(alias, _)| alias == reason)
                     .expect("response finish reason aliases must be unique")
                     .map(|row| row.1)
             })
-            .collect(),
+            .collect();
+    let facts = Resp03FinishReasonFacts {
+        tool_calls: !governance.tool_calls.is_empty(),
+        tool_reason: reasons.contains(&Some(ToolCall)),
+        terminal: governance.status_terminality == V3HubResponseTerminality::Terminal,
+        stop_reason: reasons.contains(&Some(Stop)),
+        reasons_empty: reasons.is_empty(),
+        completed: payload.get("status").and_then(Value::as_str) == Some("completed"),
     };
-    ordered(RULES, |row| (row.1)(&facts))
+    ordered(RULES, |row| resp03_finish_reason_rule_matches(row, &facts))
         .expect("response finish reason requires a terminal row")
-        .2
+        .7
 }
 
 fn response_v3_resp03_finish_reasons(payload: &Value) -> Vec<String> {
