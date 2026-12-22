@@ -47,15 +47,23 @@ pub enum HooksUnavailableReason {
     Crashed,
 }
 
+// @table:decisions object=HooksUnavailableReasonName module=hooks
+const HOOKS_UNAVAILABLE_REASON_NAMES: &[(HooksUnavailableReason, &str)] = &[
+    (HooksUnavailableReason::Disabled, "disabled"),
+    (HooksUnavailableReason::Missing, "missing"),
+    (HooksUnavailableReason::Timeout, "timeout"),
+    (
+        HooksUnavailableReason::InvalidReadiness,
+        "invalid_readiness",
+    ),
+    (HooksUnavailableReason::Crashed, "crashed"),
+];
+
 impl HooksUnavailableReason {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Missing => "missing",
-            Self::Timeout => "timeout",
-            Self::InvalidReadiness => "invalid_readiness",
-            Self::Crashed => "crashed",
-        }
+        routecodex_v3_fsm::select(HOOKS_UNAVAILABLE_REASON_NAMES, |row| row.0 == self)
+            .map(|row| row.1)
+            .expect("hooks unavailable reason table must cover every reason")
     }
 }
 
@@ -127,12 +135,17 @@ pub enum Namespace {
     CodexApp,
 }
 
+// @table:decisions object=HooksNamespaceName module=hooks
+const HOOKS_NAMESPACE_NAMES: &[(Namespace, &str)] = &[
+    (Namespace::CodexTui, "codex_tui"),
+    (Namespace::CodexApp, "codex_app"),
+];
+
 impl Namespace {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::CodexTui => "codex_tui",
-            Self::CodexApp => "codex_app",
-        }
+        routecodex_v3_fsm::select(HOOKS_NAMESPACE_NAMES, |row| row.0 == self)
+            .map(|row| row.1)
+            .expect("hooks namespace table must cover every namespace")
     }
 }
 
@@ -226,15 +239,20 @@ const DELIVERY_STATE_FSM: routecodex_v3_fsm::TableFsmSpec<
     apply: |_, &next| next,
 };
 
+// @table:decisions object=DeliveryStateRank module=hooks
+const DELIVERY_STATE_RANKS: &[(DeliveryState, u8)] = &[
+    (DeliveryState::Accepted, 0),
+    (DeliveryState::Delivered, 1),
+    (DeliveryState::Executed, 2),
+    (DeliveryState::Replied, 3),
+    (DeliveryState::Read, 4),
+];
+
 impl DeliveryEvidenceRecord {
     fn rank(&self) -> u8 {
-        match self.state {
-            DeliveryState::Accepted => 0,
-            DeliveryState::Delivered => 1,
-            DeliveryState::Executed => 2,
-            DeliveryState::Replied => 3,
-            DeliveryState::Read => 4,
-        }
+        routecodex_v3_fsm::select(DELIVERY_STATE_RANKS, |row| row.0 == self.state)
+            .map(|row| row.1)
+            .expect("delivery state rank table must cover every state")
     }
 
     pub fn advance_to_reply(&self) -> Result<Self, DeliveryEvidenceError> {

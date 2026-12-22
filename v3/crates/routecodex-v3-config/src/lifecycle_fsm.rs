@@ -8,9 +8,7 @@
 //! (`derive_managed_display_state`), and deterministic state folding
 //! (`apply_lifecycle_transition`).
 
-use crate::table_fsm::{
-    select, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
-};
+use crate::table_fsm::{select, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
 use pipeline_runtime::operators::{logic, mux};
 use serde::{Deserialize, Serialize};
 
@@ -128,8 +126,11 @@ const LIFECYCLE_FSM: TableFsmSpec<
                         )
                     ),
                 );
-                mux::require(logic::not(process_live), "managed instance is already active")
-                    .map_err(str::to_owned)
+                mux::require(
+                    logic::not(process_live),
+                    "managed instance is already active",
+                )
+                .map_err(str::to_owned)
             },
             plan: |_, _| V3ManagedLifecycleTransitionPlan::StartInstance {
                 next_state: V3ManagedRunState::Starting,
@@ -142,16 +143,8 @@ const LIFECYCLE_FSM: TableFsmSpec<
                 let starting = matches!(s, Some(V3ManagedRunState::Starting));
                 let stopping = matches!(s, Some(V3ManagedRunState::Stopping));
                 let config_error = logic::and(running, logic::not(c.config_match));
-                let dead_error = logic::and3(
-                    running,
-                    c.config_match,
-                    c.pid_alive == Some(false),
-                );
-                let allowed = logic::and3(
-                    running,
-                    c.config_match,
-                    c.pid_alive != Some(false),
-                );
+                let dead_error = logic::and3(running, c.config_match, c.pid_alive == Some(false));
+                let allowed = logic::and3(running, c.config_match, c.pid_alive != Some(false));
                 let message = mux::mux2(
                     config_error,
                     "managed instance config does not match served config",

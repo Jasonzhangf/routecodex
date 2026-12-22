@@ -10,22 +10,23 @@ pub enum V3CooldownEntryKind {
     Probe,
 }
 
+// @table:decisions object=CooldownEntryKindName module=provider-health
+const COOLDOWN_ENTRY_KIND_NAMES: &[(V3CooldownEntryKind, &str)] = &[
+    (V3CooldownEntryKind::Session, "session"),
+    (V3CooldownEntryKind::AuthKey, "auth_key"),
+    (V3CooldownEntryKind::Probe, "probe"),
+];
+
 impl V3CooldownEntryKind {
     pub fn parse(raw: &str) -> Option<Self> {
-        match raw {
-            "session" => Some(Self::Session),
-            "auth_key" => Some(Self::AuthKey),
-            "probe" => Some(Self::Probe),
-            _ => None,
-        }
+        routecodex_v3_config::table_fsm::select(COOLDOWN_ENTRY_KIND_NAMES, |row| row.1 == raw)
+            .map(|row| row.0)
     }
 
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Session => "session",
-            Self::AuthKey => "auth_key",
-            Self::Probe => "probe",
-        }
+        routecodex_v3_config::table_fsm::select(COOLDOWN_ENTRY_KIND_NAMES, |row| row.0 == self)
+            .map(|row| row.1)
+            .expect("cooldown entry kind name table must cover every kind")
     }
 }
 
@@ -40,16 +41,27 @@ pub enum V3CooldownLifecycleState {
     Probing,
 }
 
+// @table:decisions object=CooldownLifecycleStateName module=provider-health
+const COOLDOWN_LIFECYCLE_STATE_NAMES: &[(V3CooldownLifecycleState, &str)] = &[
+    (V3CooldownLifecycleState::Routable, "routable"),
+    (
+        V3CooldownLifecycleState::SessionCooldown,
+        "session_cooldown",
+    ),
+    (
+        V3CooldownLifecycleState::AuthKeyCooldown,
+        "auth_key_cooldown",
+    ),
+    (V3CooldownLifecycleState::Blocked, "blocked"),
+    (V3CooldownLifecycleState::Waiting, "waiting"),
+    (V3CooldownLifecycleState::Probing, "probing"),
+];
+
 impl V3CooldownLifecycleState {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Routable => "routable",
-            Self::SessionCooldown => "session_cooldown",
-            Self::AuthKeyCooldown => "auth_key_cooldown",
-            Self::Blocked => "blocked",
-            Self::Waiting => "waiting",
-            Self::Probing => "probing",
-        }
+        routecodex_v3_config::table_fsm::select(COOLDOWN_LIFECYCLE_STATE_NAMES, |row| row.0 == self)
+            .map(|row| row.1)
+            .expect("cooldown lifecycle state name table must cover every state")
     }
 }
 

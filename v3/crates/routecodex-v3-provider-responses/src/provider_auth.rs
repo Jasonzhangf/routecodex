@@ -202,6 +202,14 @@ fn expand_env_vars(input: &str) -> String {
 }
 
 /// 按 provider 协议拼模型发现地址；空 base_url 与未知 provider 类型显式失败。
+// @table:decisions object=DiscoveryModelsUrlSuffix module=provider-auth
+const DISCOVERY_MODELS_URL_SUFFIXES: &[(&str, &str)] = &[
+    ("openai_chat", "/models"),
+    ("responses", "/models"),
+    ("anthropic", "/v1/models"),
+    ("gemini", "/v1beta/models"),
+];
+
 pub(crate) fn discovery_models_url(
     provider_id: &str,
     provider_type: &str,
@@ -216,18 +224,17 @@ pub(crate) fn discovery_models_url(
                 .to_string(),
         });
     }
-    Ok(match provider_type {
-        "openai_chat" | "responses" => format!("{base}/models"),
-        "anthropic" => format!("{base}/v1/models"),
-        "gemini" => format!("{base}/v1beta/models"),
-        other => {
-            return Err(V3ProviderError::InvalidBaseUrl {
-                request_id: crate::transport::DISCOVERY_REQUEST_ID.to_string(),
-                provider_id: provider_id.to_string(),
-                reason: format!("model discovery is not defined for provider type {other}"),
-            })
-        }
-    })
+    let Some(suffix) =
+        table_fsm::select(DISCOVERY_MODELS_URL_SUFFIXES, |row| row.0 == provider_type)
+            .map(|row| row.1)
+    else {
+        return Err(V3ProviderError::InvalidBaseUrl {
+            request_id: crate::transport::DISCOVERY_REQUEST_ID.to_string(),
+            provider_id: provider_id.to_string(),
+            reason: format!("model discovery is not defined for provider type {provider_type}"),
+        });
+    };
+    Ok(format!("{base}{suffix}"))
 }
 
 /// 发现条目里 capabilities 的来源：`detected` = provider 明确声明过，`default` = provider 只给了 id。
