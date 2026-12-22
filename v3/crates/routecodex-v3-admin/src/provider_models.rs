@@ -468,7 +468,25 @@ fn capability_image_data_url() -> String {
 }
 
 /// 每个 provider 协议 + 能力对应一条真实请求体；协议无法表达该能力时返回 None。
-type CapabilityRequestBodyBuilder = fn(&str) -> Value;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CapabilityRequestBodyKind {
+    OpenAiChatText,
+    OpenAiChatTools,
+    OpenAiChatVision,
+    OpenAiChatReasoning,
+    AnthropicText,
+    AnthropicTools,
+    AnthropicVision,
+    AnthropicReasoning,
+    GeminiText,
+    GeminiTools,
+    GeminiVision,
+    GeminiReasoning,
+    ResponsesText,
+    ResponsesTools,
+    ResponsesVision,
+    ResponsesReasoning,
+}
 
 fn openai_chat_text_body(model: &str) -> Value {
     json!({
@@ -661,66 +679,86 @@ fn responses_reasoning_body(model: &str) -> Value {
 }
 
 // @table:decisions object=CapabilityRequestBody module=provider-models
-const CAPABILITY_REQUEST_BODIES: &[(&str, CapabilityUnderTest, CapabilityRequestBodyBuilder)] = &[
+const CAPABILITY_REQUEST_BODIES: &[(&str, CapabilityUnderTest, CapabilityRequestBodyKind)] = &[
     (
         "openai_chat",
         CapabilityUnderTest::Text,
-        openai_chat_text_body,
+        CapabilityRequestBodyKind::OpenAiChatText,
     ),
     (
         "openai_chat",
         CapabilityUnderTest::Tools,
-        openai_chat_tools_body,
+        CapabilityRequestBodyKind::OpenAiChatTools,
     ),
     (
         "openai_chat",
         CapabilityUnderTest::Vision,
-        openai_chat_vision_body,
+        CapabilityRequestBodyKind::OpenAiChatVision,
     ),
     (
         "openai_chat",
         CapabilityUnderTest::Reasoning,
-        openai_chat_reasoning_body,
+        CapabilityRequestBodyKind::OpenAiChatReasoning,
     ),
-    ("anthropic", CapabilityUnderTest::Text, anthropic_text_body),
+    (
+        "anthropic",
+        CapabilityUnderTest::Text,
+        CapabilityRequestBodyKind::AnthropicText,
+    ),
     (
         "anthropic",
         CapabilityUnderTest::Tools,
-        anthropic_tools_body,
+        CapabilityRequestBodyKind::AnthropicTools,
     ),
     (
         "anthropic",
         CapabilityUnderTest::Vision,
-        anthropic_vision_body,
+        CapabilityRequestBodyKind::AnthropicVision,
     ),
     (
         "anthropic",
         CapabilityUnderTest::Reasoning,
-        anthropic_reasoning_body,
+        CapabilityRequestBodyKind::AnthropicReasoning,
     ),
-    ("gemini", CapabilityUnderTest::Text, gemini_text_body),
-    ("gemini", CapabilityUnderTest::Tools, gemini_tools_body),
-    ("gemini", CapabilityUnderTest::Vision, gemini_vision_body),
+    (
+        "gemini",
+        CapabilityUnderTest::Text,
+        CapabilityRequestBodyKind::GeminiText,
+    ),
+    (
+        "gemini",
+        CapabilityUnderTest::Tools,
+        CapabilityRequestBodyKind::GeminiTools,
+    ),
+    (
+        "gemini",
+        CapabilityUnderTest::Vision,
+        CapabilityRequestBodyKind::GeminiVision,
+    ),
     (
         "gemini",
         CapabilityUnderTest::Reasoning,
-        gemini_reasoning_body,
+        CapabilityRequestBodyKind::GeminiReasoning,
     ),
-    ("responses", CapabilityUnderTest::Text, responses_text_body),
+    (
+        "responses",
+        CapabilityUnderTest::Text,
+        CapabilityRequestBodyKind::ResponsesText,
+    ),
     (
         "responses",
         CapabilityUnderTest::Tools,
-        responses_tools_body,
+        CapabilityRequestBodyKind::ResponsesTools,
     ),
     (
         "responses",
         CapabilityUnderTest::Vision,
-        responses_vision_body,
+        CapabilityRequestBodyKind::ResponsesVision,
     ),
     (
         "responses",
         CapabilityUnderTest::Reasoning,
-        responses_reasoning_body,
+        CapabilityRequestBodyKind::ResponsesReasoning,
     ),
 ];
 
@@ -732,30 +770,50 @@ fn capability_request_body(
     routecodex_v3_config::table_fsm::select(CAPABILITY_REQUEST_BODIES, |row| {
         row.0 == provider_type && row.1 == capability
     })
-    .map(|row| (row.2)(wire_model))
+    .map(|row| match row.2 {
+        CapabilityRequestBodyKind::OpenAiChatText => openai_chat_text_body(wire_model),
+        CapabilityRequestBodyKind::OpenAiChatTools => openai_chat_tools_body(wire_model),
+        CapabilityRequestBodyKind::OpenAiChatVision => openai_chat_vision_body(wire_model),
+        CapabilityRequestBodyKind::OpenAiChatReasoning => openai_chat_reasoning_body(wire_model),
+        CapabilityRequestBodyKind::AnthropicText => anthropic_text_body(wire_model),
+        CapabilityRequestBodyKind::AnthropicTools => anthropic_tools_body(wire_model),
+        CapabilityRequestBodyKind::AnthropicVision => anthropic_vision_body(wire_model),
+        CapabilityRequestBodyKind::AnthropicReasoning => anthropic_reasoning_body(wire_model),
+        CapabilityRequestBodyKind::GeminiText => gemini_text_body(wire_model),
+        CapabilityRequestBodyKind::GeminiTools => gemini_tools_body(wire_model),
+        CapabilityRequestBodyKind::GeminiVision => gemini_vision_body(wire_model),
+        CapabilityRequestBodyKind::GeminiReasoning => gemini_reasoning_body(wire_model),
+        CapabilityRequestBodyKind::ResponsesText => responses_text_body(wire_model),
+        CapabilityRequestBodyKind::ResponsesTools => responses_tools_body(wire_model),
+        CapabilityRequestBodyKind::ResponsesVision => responses_vision_body(wire_model),
+        CapabilityRequestBodyKind::ResponsesReasoning => responses_reasoning_body(wire_model),
+    })
 }
-type CapabilitySatisfiedCheck = fn(&str, &Value) -> bool;
 
-fn capability_satisfied_completion(provider_type: &str, body: &Value) -> bool {
-    has_completion(provider_type, body)
-}
-
-fn capability_satisfied_tool_call(provider_type: &str, body: &Value) -> bool {
-    has_tool_call(provider_type, body)
-}
-
-fn capability_satisfied_reasoning(provider_type: &str, body: &Value) -> bool {
-    has_reasoning_output(provider_type, body)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CapabilitySatisfiedKind {
+    Completion,
+    ToolCall,
+    Reasoning,
 }
 
 // @table:decisions object=CapabilitySatisfiedCheck module=provider-models
-const CAPABILITY_SATISFIED_CHECKS: &[(CapabilityUnderTest, CapabilitySatisfiedCheck)] = &[
-    (CapabilityUnderTest::Text, capability_satisfied_completion),
-    (CapabilityUnderTest::Vision, capability_satisfied_completion),
-    (CapabilityUnderTest::Tools, capability_satisfied_tool_call),
+const CAPABILITY_SATISFIED_CHECKS: &[(CapabilityUnderTest, CapabilitySatisfiedKind)] = &[
+    (
+        CapabilityUnderTest::Text,
+        CapabilitySatisfiedKind::Completion,
+    ),
+    (
+        CapabilityUnderTest::Vision,
+        CapabilitySatisfiedKind::Completion,
+    ),
+    (
+        CapabilityUnderTest::Tools,
+        CapabilitySatisfiedKind::ToolCall,
+    ),
     (
         CapabilityUnderTest::Reasoning,
-        capability_satisfied_reasoning,
+        CapabilitySatisfiedKind::Reasoning,
     ),
 ];
 
@@ -809,7 +867,11 @@ fn capability_satisfied(
     body: &Value,
 ) -> bool {
     routecodex_v3_config::table_fsm::select(CAPABILITY_SATISFIED_CHECKS, |row| row.0 == capability)
-        .is_some_and(|row| (row.1)(provider_type, body))
+        .is_some_and(|row| match row.1 {
+            CapabilitySatisfiedKind::Completion => has_completion(provider_type, body),
+            CapabilitySatisfiedKind::ToolCall => has_tool_call(provider_type, body),
+            CapabilitySatisfiedKind::Reasoning => has_reasoning_output(provider_type, body),
+        })
 }
 
 fn capability_detail(capability: CapabilityUnderTest, passed: bool) -> &'static str {
@@ -820,7 +882,13 @@ fn capability_detail(capability: CapabilityUnderTest, passed: bool) -> &'static 
     .expect("capability detail table must cover every capability and result")
 }
 
-type ProviderProbeResponsePredicate = fn(&Value) -> bool;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderProbeResponseShape {
+    OpenAiChat,
+    Anthropic,
+    Gemini,
+    Responses,
+}
 
 fn openai_chat_has_completion(body: &Value) -> bool {
     body.get("choices")
@@ -941,36 +1009,26 @@ fn responses_has_reasoning(body: &Value) -> bool {
 
 struct ProviderProbeResponseHandler {
     provider_type: &'static str,
-    has_completion: ProviderProbeResponsePredicate,
-    has_tool_call: ProviderProbeResponsePredicate,
-    has_reasoning_output: ProviderProbeResponsePredicate,
+    response_shape: ProviderProbeResponseShape,
 }
 
 // @table:decisions object=ProviderProbeResponseHandler module=provider-models
 const PROVIDER_PROBE_RESPONSE_HANDLERS: &[ProviderProbeResponseHandler] = &[
     ProviderProbeResponseHandler {
         provider_type: "openai_chat",
-        has_completion: openai_chat_has_completion,
-        has_tool_call: openai_chat_has_tool_call,
-        has_reasoning_output: openai_chat_has_reasoning,
+        response_shape: ProviderProbeResponseShape::OpenAiChat,
     },
     ProviderProbeResponseHandler {
         provider_type: "anthropic",
-        has_completion: anthropic_has_completion,
-        has_tool_call: anthropic_has_tool_call,
-        has_reasoning_output: anthropic_has_reasoning,
+        response_shape: ProviderProbeResponseShape::Anthropic,
     },
     ProviderProbeResponseHandler {
         provider_type: "gemini",
-        has_completion: gemini_has_completion,
-        has_tool_call: gemini_has_tool_call,
-        has_reasoning_output: gemini_has_reasoning,
+        response_shape: ProviderProbeResponseShape::Gemini,
     },
     ProviderProbeResponseHandler {
         provider_type: "responses",
-        has_completion: responses_has_completion,
-        has_tool_call: responses_has_tool_call,
-        has_reasoning_output: responses_has_reasoning,
+        response_shape: ProviderProbeResponseShape::Responses,
     },
 ];
 
@@ -983,18 +1041,36 @@ fn provider_probe_response_handler(
 }
 
 fn has_completion(provider_type: &str, body: &Value) -> bool {
-    provider_probe_response_handler(provider_type)
-        .is_some_and(|handler| (handler.has_completion)(body))
+    provider_probe_response_handler(provider_type).is_some_and(|handler| {
+        match handler.response_shape {
+            ProviderProbeResponseShape::OpenAiChat => openai_chat_has_completion(body),
+            ProviderProbeResponseShape::Anthropic => anthropic_has_completion(body),
+            ProviderProbeResponseShape::Gemini => gemini_has_completion(body),
+            ProviderProbeResponseShape::Responses => responses_has_completion(body),
+        }
+    })
 }
 
 fn has_tool_call(provider_type: &str, body: &Value) -> bool {
-    provider_probe_response_handler(provider_type)
-        .is_some_and(|handler| (handler.has_tool_call)(body))
+    provider_probe_response_handler(provider_type).is_some_and(|handler| {
+        match handler.response_shape {
+            ProviderProbeResponseShape::OpenAiChat => openai_chat_has_tool_call(body),
+            ProviderProbeResponseShape::Anthropic => anthropic_has_tool_call(body),
+            ProviderProbeResponseShape::Gemini => gemini_has_tool_call(body),
+            ProviderProbeResponseShape::Responses => responses_has_tool_call(body),
+        }
+    })
 }
 
 fn has_reasoning_output(provider_type: &str, body: &Value) -> bool {
-    provider_probe_response_handler(provider_type)
-        .is_some_and(|handler| (handler.has_reasoning_output)(body))
+    provider_probe_response_handler(provider_type).is_some_and(|handler| {
+        match handler.response_shape {
+            ProviderProbeResponseShape::OpenAiChat => openai_chat_has_reasoning(body),
+            ProviderProbeResponseShape::Anthropic => anthropic_has_reasoning(body),
+            ProviderProbeResponseShape::Gemini => gemini_has_reasoning(body),
+            ProviderProbeResponseShape::Responses => responses_has_reasoning(body),
+        }
+    })
 }
 
 fn non_empty(value: &Value) -> bool {
