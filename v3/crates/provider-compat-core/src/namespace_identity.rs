@@ -130,6 +130,15 @@ pub struct NamespaceToolIdentityRegistry {
     responses_history_call_kinds: BTreeMap<String, Option<ToolKind>>,
 }
 
+// @table:decisions object=NamespaceWireNameLimit module=provider-compat-core
+const NAMESPACE_WIRE_NAME_LIMITS: &[(&str, usize)] = &[("openai-chat", 64), ("anthropic", 128)];
+
+// @table:decisions object=ResponsesHistoryCallKind module=provider-compat-core
+const RESPONSES_HISTORY_CALL_KINDS: &[(&str, ToolKind)] = &[
+    ("function_call", ToolKind::Function),
+    ("custom_tool_call", ToolKind::Custom),
+];
+
 impl NamespaceToolIdentityRegistry {
     pub fn from_tools(tools: &[Value]) -> Result<Self, String> {
         let mut registry = Self::default();
@@ -674,11 +683,9 @@ impl NamespaceToolIdentityRegistry {
     pub fn bind_wire_names(&mut self, protocol: &str) {
         // Target name domain: OpenAI Chat hashes to 64 characters; Anthropic
         // rejects dotted names and allows at most 128 characters.
-        let limit = match protocol {
-            "openai-chat" => 64,
-            "anthropic" => 128,
-            _ => usize::MAX,
-        };
+        let limit = routecodex_v3_fsm::select(NAMESPACE_WIRE_NAME_LIMITS, |row| row.0 == protocol)
+            .map(|row| row.1)
+            .unwrap_or(usize::MAX);
         let candidate = |identity: &NamespaceToolIdentity| {
             let name = if identity.is_namespaced() {
                 namespace_wire_name(&identity.namespace_segments, &identity.leaf_name)
@@ -976,10 +983,12 @@ impl NamespaceToolIdentityRegistry {
             .into_iter()
             .flatten()
         {
-            let kind = match item.get("type").and_then(Value::as_str) {
-                Some("function_call") => ToolKind::Function,
-                Some("custom_tool_call") => ToolKind::Custom,
-                _ => continue,
+            let item_type = item.get("type").and_then(Value::as_str);
+            let Some(kind) = routecodex_v3_fsm::select(RESPONSES_HISTORY_CALL_KINDS, |row| {
+                Some(row.0) == item_type
+            })
+            .map(|row| row.1) else {
+                continue;
             };
             project_responses_history_reference(self, item, kind);
         }
