@@ -159,36 +159,13 @@ pub enum V3LocalOverloadRetryDecision {
     PreserveTerminal,
 }
 
-pub type V3LocalOverloadRetryRuleRow = (
-    &'static str,
-    fn(&V3LocalOverloadRetryFacts) -> bool,
-    V3LocalOverloadRetryDecision,
-);
+/// One declarative row: `(retry_eligible, decision)`.
+pub type V3LocalOverloadRetryRuleRow = (bool, V3LocalOverloadRetryDecision);
 
 // @table:decisions object=LocalOverloadRetryDecision module=error-backoff
 pub const LOCAL_OVERLOAD_RETRY_DECISION_TABLE: &[V3LocalOverloadRetryRuleRow] = &[
-    (
-        "local_wait_terminal_retryable_status",
-        |f| {
-            f.is_local
-                && f.wait_until_slot
-                && f.is_terminal_exhaustion
-                && f.is_retryable_source
-                && is_retryable_local_overload_status(f.status)
-        },
-        V3LocalOverloadRetryDecision::RetryWithBackoff,
-    ),
-    (
-        "preserve_terminal",
-        |f| {
-            !(f.is_local
-                && f.wait_until_slot
-                && f.is_terminal_exhaustion
-                && f.is_retryable_source
-                && is_retryable_local_overload_status(f.status))
-        },
-        V3LocalOverloadRetryDecision::PreserveTerminal,
-    ),
+    (true, V3LocalOverloadRetryDecision::RetryWithBackoff),
+    (false, V3LocalOverloadRetryDecision::PreserveTerminal),
 ];
 
 /// Pure zero-IO chip resolving whether a terminal failure on a provider should
@@ -197,10 +174,15 @@ pub const LOCAL_OVERLOAD_RETRY_DECISION_TABLE: &[V3LocalOverloadRetryRuleRow] = 
 pub fn resolve_local_overload_retry(
     facts: &V3LocalOverloadRetryFacts,
 ) -> Result<V3LocalOverloadRetryDecision, DecisionError> {
+    let retry_eligible = facts.is_local
+        && facts.wait_until_slot
+        && facts.is_terminal_exhaustion
+        && facts.is_retryable_source
+        && is_retryable_local_overload_status(facts.status);
     decide_one(
         LOCAL_OVERLOAD_RETRY_DECISION_TABLE,
-        |&(_, matches, _)| matches(facts),
-        |&(_, _, decision)| decision,
+        |&(matches, _)| matches == retry_eligible,
+        |&(_, decision)| decision,
     )
 }
 
