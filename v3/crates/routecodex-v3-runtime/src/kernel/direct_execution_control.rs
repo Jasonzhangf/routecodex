@@ -92,9 +92,11 @@ fn direct_refill_restores_each_source_turn_only_in_the_selected_transport_copy()
         {"role":"user"}, {"role":"assistant"}, {"role":"user"},
         {"type":"reasoning","id":"r2","content":"kept"}, {"role":"user"}
     ]});
-    let hook = crate::hooks::register_responses_direct_hooks().restore_direct_refill_history;
+    let hook_registry = crate::hooks::register_responses_direct_hooks();
     let mut wire = clean.clone();
-    hook(&mut wire, &control, &identity, scope).unwrap();
+    hook_registry
+        .restore_direct_refill_history(&mut wire, &control, &identity, scope)
+        .unwrap();
     assert_eq!(wire["input"].as_array().unwrap().len(), 7);
     assert_eq!(wire["input"][1]["encrypted_content"], "opaque1");
     assert_eq!(wire["input"][4]["content"], "kept");
@@ -105,6 +107,8 @@ fn direct_refill_restores_each_source_turn_only_in_the_selected_transport_copy()
         auth_alias: "other".into(),
         ..identity
     };
-    hook(&mut changed, &control, &other, scope).unwrap();
+    hook_registry
+        .restore_direct_refill_history(&mut changed, &control, &other, scope)
+        .unwrap();
     assert_eq!(changed, clean);
 }

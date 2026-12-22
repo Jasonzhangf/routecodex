@@ -1410,7 +1410,7 @@ where
         if C::ENTRY_PROTOCOL == "responses"
             && request_origin_kind == crate::operation_runner::V3RequestOriginKind::InternalFollowup
         {
-            if let Err(error) = (hook_registry.restore_direct_refill_history)(
+            if let Err(error) = hook_registry.restore_direct_refill_history(
                 transport_request.body_mut(),
                 &request_execution_control,
                 &selected.candidate.active_key_identity(),
