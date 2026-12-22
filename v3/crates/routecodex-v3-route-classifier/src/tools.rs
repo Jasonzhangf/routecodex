@@ -390,12 +390,12 @@ const TOOL_RULES: &[ToolRule] = &[
 ];
 
 fn tool_rule_matches(rule: &ToolRule, name: &str, shell_category: Option<&str>) -> bool {
-    let (_, shell, exact, keywords, prefixes, fallback) = *rule;
+    let (_, shell, exact, keywords, prefixes, terminal) = *rule;
     let shell_matches = shell.is_some_and(|expected| shell_category == Some(expected));
     let exact_matches = ordered(exact, |item| *item == name).is_some();
     let keyword_matches = ordered(keywords, |word| name.contains(word)).is_some();
     let prefix_matches = ordered(prefixes, |prefix| name.starts_with(prefix)).is_some();
-    shell_matches || exact_matches || keyword_matches || prefix_matches || fallback
+    shell_matches || exact_matches || keyword_matches || prefix_matches || terminal
 }
 
 fn categorize_tool_name(name: &str, shell_category: Option<&str>) -> &'static str {
