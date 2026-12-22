@@ -1133,18 +1133,32 @@ fn v3_resp03_string_path(value: &Value, path: &[&str]) -> Option<String> {
     current.as_str().map(str::to_owned)
 }
 
-type Resp03GovernanceHandler = fn(
-    &V3HubRespInbound02Normalized,
-) -> Result<V3Resp03ProtocolGovernance, V3HubRelayResponseError>;
-type Resp03ThinkHarvestHandler = fn(&mut Value) -> bool;
-type Resp03ControlStripHandler =
-    fn(&mut Value, &ToolMarkupDeclarations) -> Result<bool, V3HubRelayResponseError>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Resp03GovernanceKind {
+    Responses,
+    OpenAiChat,
+    Gemini,
+    Anthropic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Resp03ThinkHarvestKind {
+    Responses,
+    OpenAiChat,
+    Gemini,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Resp03ControlStripKind {
+    Responses,
+    OpenAiChat,
+}
 
 struct Resp03ProtocolHandler {
     protocol: V3HubProviderWireProtocol,
-    governance: Resp03GovernanceHandler,
-    think_harvest: Option<Resp03ThinkHarvestHandler>,
-    control_strip: Option<Resp03ControlStripHandler>,
+    governance: Resp03GovernanceKind,
+    think_harvest: Option<Resp03ThinkHarvestKind>,
+    control_strip: Option<Resp03ControlStripKind>,
 }
 
 fn resp03_responses_governance(
@@ -1181,25 +1195,25 @@ fn resp03_anthropic_governance(
 const RESP03_PROTOCOL_HANDLERS: &[Resp03ProtocolHandler] = &[
     Resp03ProtocolHandler {
         protocol: V3HubProviderWireProtocol::Responses,
-        governance: resp03_responses_governance,
-        think_harvest: Some(harvest_v3_responses_think_blocks),
-        control_strip: Some(strip_v3_responses_control_markers),
+        governance: Resp03GovernanceKind::Responses,
+        think_harvest: Some(Resp03ThinkHarvestKind::Responses),
+        control_strip: Some(Resp03ControlStripKind::Responses),
     },
     Resp03ProtocolHandler {
         protocol: V3HubProviderWireProtocol::OpenAiChat,
-        governance: resp03_openai_chat_governance,
-        think_harvest: Some(harvest_v3_openai_chat_think_blocks),
-        control_strip: Some(strip_v3_openai_chat_control_markers),
+        governance: Resp03GovernanceKind::OpenAiChat,
+        think_harvest: Some(Resp03ThinkHarvestKind::OpenAiChat),
+        control_strip: Some(Resp03ControlStripKind::OpenAiChat),
     },
     Resp03ProtocolHandler {
         protocol: V3HubProviderWireProtocol::Gemini,
-        governance: resp03_gemini_governance,
-        think_harvest: Some(harvest_v3_gemini_think_blocks),
+        governance: Resp03GovernanceKind::Gemini,
+        think_harvest: Some(Resp03ThinkHarvestKind::Gemini),
         control_strip: None,
     },
     Resp03ProtocolHandler {
         protocol: V3HubProviderWireProtocol::Anthropic,
-        governance: resp03_anthropic_governance,
+        governance: Resp03GovernanceKind::Anthropic,
         think_harvest: None,
         control_strip: None,
     },
@@ -1212,10 +1226,48 @@ fn resp03_protocol_handler(protocol: V3HubProviderWireProtocol) -> &'static Resp
     .expect("resp03 protocol handler table must cover every provider wire protocol")
 }
 
+fn resp03_run_governance(
+    kind: Resp03GovernanceKind,
+    input: &V3HubRespInbound02Normalized,
+) -> Result<V3Resp03ProtocolGovernance, V3HubRelayResponseError> {
+    match kind {
+        Resp03GovernanceKind::Responses => resp03_responses_governance(input),
+        Resp03GovernanceKind::OpenAiChat => resp03_openai_chat_governance(input),
+        Resp03GovernanceKind::Gemini => resp03_gemini_governance(input),
+        Resp03GovernanceKind::Anthropic => resp03_anthropic_governance(input),
+    }
+}
+
+fn resp03_run_think_harvest(kind: Resp03ThinkHarvestKind, value: &mut Value) -> bool {
+    match kind {
+        Resp03ThinkHarvestKind::Responses => harvest_v3_responses_think_blocks(value),
+        Resp03ThinkHarvestKind::OpenAiChat => harvest_v3_openai_chat_think_blocks(value),
+        Resp03ThinkHarvestKind::Gemini => harvest_v3_gemini_think_blocks(value),
+    }
+}
+
+fn resp03_run_control_strip(
+    kind: Resp03ControlStripKind,
+    value: &mut Value,
+    declarations: &ToolMarkupDeclarations,
+) -> Result<bool, V3HubRelayResponseError> {
+    match kind {
+        Resp03ControlStripKind::Responses => {
+            strip_v3_responses_control_markers(value, declarations)
+        }
+        Resp03ControlStripKind::OpenAiChat => {
+            strip_v3_openai_chat_control_markers(value, declarations)
+        }
+    }
+}
+
 fn build_v3_resp03_protocol_governance(
     input: &V3HubRespInbound02Normalized,
 ) -> Result<V3Resp03ProtocolGovernance, V3HubRelayResponseError> {
-    (resp03_protocol_handler(input.semantic_protocol()).governance)(input)
+    resp03_run_governance(
+        resp03_protocol_handler(input.semantic_protocol()).governance,
+        input,
+    )
 }
 
 fn build_v3_responses_resp03_protocol_governance(
@@ -1441,7 +1493,7 @@ fn harvest_v3_think_blocks_at_resp03(
     let mut next = input.provider_payload().as_ref().clone();
     let changed = resp03_protocol_handler(input.semantic_protocol())
         .think_harvest
-        .is_some_and(|harvest| harvest(&mut next));
+        .is_some_and(|kind| resp03_run_think_harvest(kind, &mut next));
     if changed {
         *input.provider_payload_mut() = Arc::new(next);
     }
@@ -1461,7 +1513,7 @@ fn govern_v3_relay_control_markers_at_resp03(
     let declarations = ToolMarkupDeclarations::default();
     let mut next = input.provider_payload().as_ref().clone();
     let changed = match resp03_protocol_handler(input.semantic_protocol()).control_strip {
-        Some(strip) => strip(&mut next, &declarations)?,
+        Some(kind) => resp03_run_control_strip(kind, &mut next, &declarations)?,
         None => false,
     };
     if changed {
