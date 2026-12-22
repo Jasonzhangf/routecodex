@@ -469,8 +469,13 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             } else {
                 input.provider_wire_protocol
             };
+        // `hook_provider_protocol` is the canonical shape reached after the
+        // Anthropic materializer projection, which consumes the native
+        // `stop_reason`. Keep the source witness so a provider-declared
+        // output-cap truncation stays deliverable here too.
         if input.is_json_body
-            && !crate::hub_v1::v3_provider_attempt_has_deliverable_business_content(
+            && !crate::hub_v1::v3_provider_attempt_has_deliverable_business_content_for_source(
+                input.provider_wire_protocol,
                 hook_provider_protocol,
                 &hook_provider_value,
             )

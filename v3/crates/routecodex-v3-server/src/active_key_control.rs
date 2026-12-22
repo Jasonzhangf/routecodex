@@ -775,10 +775,43 @@ mod tests {
         assert_eq!(control_bind_address(external), None);
     }
 
+    /// Acquire the namespace lock like a real owner does: wait out transient
+    /// contention instead of turning it into a `WouldBlock` verdict.
+    ///
+    /// The synchronous `publish_record`/`try_remove_owned_record` helpers try the
+    /// exclusive lock exactly once, so a momentarily held lock surfaces as
+    /// `WouldBlock` and hides the record-conflict outcome this test is about.
+    /// Production acquires through `with_write_until`, which retries until its
+    /// deadline; this mirrors that for a synchronous test body without changing
+    /// what is asserted. `WouldBlock` is never accepted as a result.
+    fn with_lock_deadline<T>(operation: impl Fn() -> io::Result<T>) -> io::Result<T> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match operation() {
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                other => return other,
+            }
+        }
+    }
+
     #[test]
     fn record_cleanup_removes_only_the_published_owner_endpoint() {
-        let dir =
-            std::env::temp_dir().join(format!("active-key-control-record-{}", std::process::id()));
+        // A pid-only directory can be shared with an unrelated leftover from a
+        // previous run or another test in the same process; a unique suffix
+        // keeps this record namespace private.
+        let dir = std::env::temp_dir().join(format!(
+            "active-key-control-record-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         let config = dir.join("config.toml");
         std::fs::write(&config, "").unwrap();
@@ -788,23 +821,25 @@ mod tests {
             "127.0.0.1:3210".parse().unwrap(),
             "127.0.0.1:0".parse().unwrap(),
         );
-        publish_record(&paths, &record).unwrap();
+        with_lock_deadline(|| publish_record(&paths, &record)).unwrap();
         let other = make_record(
             "listener",
             record.business_addr,
             "127.0.0.1:3211".parse().unwrap(),
         );
         assert_eq!(
-            publish_record(&paths, &other).unwrap_err().kind(),
+            with_lock_deadline(|| publish_record(&paths, &other))
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::AlreadyExists
         );
-        assert!(!try_remove_owned_record(&paths, &other).unwrap());
+        assert!(!with_lock_deadline(|| try_remove_owned_record(&paths, &other)).unwrap());
         assert_eq!(
             serde_json::from_slice::<ActiveKeyControlEndpointRecord>(&paths.read().unwrap())
                 .unwrap(),
             record
         );
-        assert!(try_remove_owned_record(&paths, &record).unwrap());
+        assert!(with_lock_deadline(|| try_remove_owned_record(&paths, &record)).unwrap());
         assert_eq!(paths.read().unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_eq!(
             std::fs::metadata(&paths.root).unwrap_err().kind(),

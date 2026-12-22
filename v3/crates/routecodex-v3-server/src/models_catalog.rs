@@ -1,5 +1,5 @@
 use routecodex_v3_config::{
-    collect_v3_route_group_catalog_model_refs, collect_v3_route_group_provider_models,
+    collect_v3_route_group_catalog_model_refs, collect_v3_route_group_direct_provider_models,
     internal::{
         is_v3_hidden_codex_future_model, v3_builtin_catalog_model_ids, v3_builtin_model_defaults,
         V3BuiltinModelDefaults,
@@ -124,8 +124,12 @@ pub fn build_v3_models_catalog(
     }
     // Direct-routing surface: expose `provider.model` only for enabled provider
     // models referenced by the current server's routing_group, so unrouted
-    // providers/models are never leaked into this listener's catalog.
-    let routed_provider_models = collect_v3_route_group_provider_models(manifest, routing_group);
+    // providers/models are never leaked into this listener's catalog. The
+    // reference set must be keyed by `(provider, model)`, never by visible id:
+    // two providers may carry models whose visible ids collide, and a
+    // `visible_id -> provider` map would silently drop one of them.
+    let routed_provider_models =
+        collect_v3_route_group_direct_provider_models(manifest, routing_group);
     for provider in manifest.providers.values() {
         if !provider.enabled {
             continue;
@@ -513,6 +517,89 @@ wire_name = "m-unrouted"
             "unrouted provider leaked into catalog: {ids:?}"
         );
         assert!(ids.contains(&"auto"));
+    }
+
+    #[test]
+    fn direct_surface_keeps_every_routed_provider_model_when_visible_ids_collide() {
+        let manifest = compile_v3_config_05_manifest(
+            parse_v3_config_02_authoring(
+                r#"
+version = 3
+[servers.srv_collide]
+bind = "127.0.0.1"
+port = 19193
+routing_group = "grp_collide"
+endpoints = ["responses"]
+[servers.srv_collide.execution]
+allowed_modes = ["direct", "relay"]
+allowed_invocation_sources = ["client", "dry_run"]
+allowed_transports = ["json", "sse"]
+[servers.srv_collide.execution.attempt_store]
+residence_timeout_ms = 5000
+
+[route_groups.grp_collide.pools.default]
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "p_a", model = "shared", priority = 1 },
+  { kind = "provider_model", provider = "p_b", model = "shared", priority = 2 },
+]
+
+[providers.p_a]
+enabled = true
+type = "responses"
+base_url = "https://p-a.example.invalid/v1"
+default_model = "shared"
+auth = { type = "api_key", entries = [{ alias = "k1", api_key = "sk-a" }] }
+[providers.p_a.models.shared]
+wire_name = "shared"
+
+[providers.p_b]
+enabled = true
+type = "responses"
+base_url = "https://p-b.example.invalid/v1"
+default_model = "shared"
+auth = { type = "api_key", entries = [{ alias = "k1", api_key = "sk-b" }] }
+[providers.p_b.models.shared]
+wire_name = "shared"
+
+[providers.p_unrouted]
+enabled = true
+type = "responses"
+base_url = "https://p-unrouted.example.invalid/v1"
+default_model = "shared"
+auth = { type = "api_key", entries = [{ alias = "k1", api_key = "sk-c" }] }
+[providers.p_unrouted.models.shared]
+wire_name = "shared"
+"#,
+            )
+            .expect("parse"),
+        )
+        .expect("compile");
+
+        let catalog = build_v3_models_catalog(
+            &manifest,
+            &manifest.servers["srv_collide"].routing_group,
+            &[],
+        );
+        let ids: Vec<&str> = catalog["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        // Both routed providers must keep their direct id even though they share the
+        // same visible id `shared`: the reference set is keyed by provider/model.
+        for direct_id in ["p_a.shared", "p_b.shared"] {
+            assert!(
+                ids.contains(&direct_id),
+                "routed direct id {direct_id} lost to a visible-id collision: {ids:?}"
+            );
+        }
+        // Scoping still holds: an enabled but unrouted provider never leaks.
+        assert!(
+            !ids.contains(&"p_unrouted.shared"),
+            "unrouted provider leaked into catalog: {ids:?}"
+        );
     }
 
     #[test]

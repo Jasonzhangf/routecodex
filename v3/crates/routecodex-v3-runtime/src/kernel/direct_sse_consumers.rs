@@ -195,7 +195,8 @@ impl V3DirectSseContentConsumer {
     /// Reconcile streaming Responses `item.id` / `item_id` values so terminal
     /// `response.completed` / `response.incomplete` / `response.done` outputs
     /// (and mid-stream argument deltas) keep the first-seen `item.id` for each
-    /// `call_id` when upstream providers regenerate random `item_*` IDs.
+    /// `(item type, call_id)` when upstream providers regenerate random
+    /// `item_*` IDs.
     fn reconcile_responses_sse_item_ids(&mut self, event: &mut serde_json::Value) {
         let Some(event_type) = event
             .get("type")

@@ -803,6 +803,17 @@ pub const DEFAULT_CANDIDATE_ELIGIBILITY_RULES: &[V3CandidateEligibilityRuleRow] 
         Verdict::AvailabilityInactive,
     ),
     (
+        "hard_health_blocked",
+        |f| {
+            !f.health_available
+                && !matches!(
+                    f.health_block_kind,
+                    V3HealthBlockKind::RevivableAutoCooldown { .. }
+                )
+        },
+        Verdict::HealthBlocked,
+    ),
+    (
         "local_fifo_or_backoff_blocked",
         |f| f.local_fifo_or_backoff_blocked,
         Verdict::ConcurrencySaturated,

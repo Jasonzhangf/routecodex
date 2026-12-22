@@ -60,5 +60,17 @@ fn target_only_revives_permitted_automatic_cooldowns() {
             ),
             Rejected(ConcurrencySaturated)
         );
+        assert_eq!(
+            decide(
+                V3CandidateLiveFacts {
+                    in_flight: 1,
+                    max_in_flight: 1,
+                    health_block_kind: V3HealthBlockKind::HardBlocked,
+                    ..cooled
+                },
+                permission
+            ),
+            Rejected(HealthBlocked)
+        );
     }
 }
