@@ -37,7 +37,10 @@ const RECORD_QUERY_PARAMETER_TABLE: &[(&str, QueryParamApplier)] = &[
     ("error_origin", apply_query_error_origin),
     ("session", apply_query_session),
     ("search", apply_query_search),
-    ("timezone_offset_minutes", apply_query_timezone_offset_minutes),
+    (
+        "timezone_offset_minutes",
+        apply_query_timezone_offset_minutes,
+    ),
     ("from", apply_query_from),
     ("to", apply_query_to),
 ];
@@ -346,7 +349,6 @@ impl RecordQuery {
     }
 }
 
-
 fn numeric_text(value: u64) -> String {
     format!("{value:020}")
 }
@@ -485,18 +487,15 @@ fn apply_query_provider_id(query: &mut RecordQuery, value: &str) -> Result<(), S
     Ok(())
 }
 fn apply_query_ports(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.ports = serde_json::from_str::<Vec<u16>>(value)
-        .map_err(|_| format!("invalid ports: {value}"))?;
+    query.ports =
+        serde_json::from_str::<Vec<u16>>(value).map_err(|_| format!("invalid ports: {value}"))?;
     Ok(())
 }
 fn apply_query_provider_ids(query: &mut RecordQuery, value: &str) -> Result<(), String> {
     query.provider_ids = parse_json_string_array(value, "provider_ids")?;
     Ok(())
 }
-fn apply_query_include_provider_usage(
-    query: &mut RecordQuery,
-    value: &str,
-) -> Result<(), String> {
+fn apply_query_include_provider_usage(query: &mut RecordQuery, value: &str) -> Result<(), String> {
     query.skip_provider_usage = !value
         .parse::<bool>()
         .map_err(|_| format!("invalid include_provider_usage: {value}"))?;
@@ -560,10 +559,7 @@ fn apply_query_search(query: &mut RecordQuery, value: &str) -> Result<(), String
     query.search = Some(value.to_string());
     Ok(())
 }
-fn apply_query_timezone_offset_minutes(
-    query: &mut RecordQuery,
-    value: &str,
-) -> Result<(), String> {
+fn apply_query_timezone_offset_minutes(query: &mut RecordQuery, value: &str) -> Result<(), String> {
     query.timezone_offset_minutes = value
         .parse()
         .map_err(|_| format!("invalid timezone_offset_minutes: {value}"))?;

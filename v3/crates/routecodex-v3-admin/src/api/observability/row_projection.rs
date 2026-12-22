@@ -99,8 +99,7 @@ pub(crate) fn error_category_status_code(category: Option<&str>) -> Option<Strin
     // falling through to the 599 internal-response-lane default.
     // `provider_runtime_error` is the pre-typed-code relay category; it stays
     // listed so rows persisted before the typed category still render.
-    select(ERROR_CATEGORY_STATUS_TABLE, |row| row.0 == category)
-        .map(|row| row.1.to_string())
+    select(ERROR_CATEGORY_STATUS_TABLE, |row| row.0 == category).map(|row| row.1.to_string())
 }
 
 pub(crate) fn is_provider_attempt_failure(row: &SourceRow) -> bool {

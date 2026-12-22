@@ -269,28 +269,40 @@ async fn run_probe(
         .await;
 }
 
+// @table:decisions object=ProviderProbeStage module=provider-probe
+const PROVIDER_PROBE_STAGES: &[(&str, &str, bool)] = &[
+    (STAGE_L1, "L1 contract (offline candidate validation)", true),
+    (STAGE_L2, "L2 reachability + auth", true),
+    (STAGE_L3, "L3 runtime HTTP 2xx", true),
+];
+
+fn provider_probe_stage(stage: &str) -> Option<&'static (&'static str, &'static str, bool)> {
+    routecodex_v3_config::table_fsm::select(PROVIDER_PROBE_STAGES, |row| row.0 == stage)
+}
+
 fn selected_stages(request: &ProbeRequest) -> Vec<String> {
-    match request.stages.as_ref() {
-        Some(stages) if !stages.is_empty() => stages
+    if let Some(stages) = request.stages.as_ref().filter(|stages| !stages.is_empty()) {
+        return stages
             .iter()
-            .filter(|stage| matches!(stage.as_str(), STAGE_L1 | STAGE_L2 | STAGE_L3))
+            .filter(|stage| provider_probe_stage(stage).is_some_and(|(_, _, selected)| *selected))
             .cloned()
-            .collect(),
-        _ => vec![
-            STAGE_L1.to_string(),
-            STAGE_L2.to_string(),
-            STAGE_L3.to_string(),
-        ],
+            .collect();
     }
+    PROVIDER_PROBE_STAGES
+        .iter()
+        .filter(|row| row.2)
+        .map(|row| row.0.to_string())
+        .collect()
 }
 
 fn stage_label(stage: &str) -> &'static str {
-    match stage {
-        STAGE_L1 => "L1 contract (offline candidate validation)",
-        STAGE_L2 => "L2 reachability + auth",
-        STAGE_L3 => "L3 runtime HTTP 2xx",
-        _ => "unknown stage",
-    }
+    owner_probe_stage_label(provider_probe_stage(stage))
+}
+
+fn owner_probe_stage_label(
+    stage: Option<&'static (&'static str, &'static str, bool)>,
+) -> &'static str {
+    stage.map_or("unknown stage", |row| row.1)
 }
 
 /// 单个 probe stage 的执行结果。与 SSE 无关，供 SSE probe 与 patrol 共用同一实现。
