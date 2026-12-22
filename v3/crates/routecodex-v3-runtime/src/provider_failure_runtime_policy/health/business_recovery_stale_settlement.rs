@@ -111,10 +111,42 @@ fn superseded_business_recovery_success_does_not_mutate_newer_episode_or_skip_or
             2_020,
         )
         .expect("stale success is ignored without an operator failure");
+    // A superseded result must not mutate the ordinary health state of the
+    // replacement episode: score, weight, availability and generation stay
+    // untouched, and the episode keeps its cooling deadline.
+    let settled = projection(&health, 2_021);
+    assert!(!settled.available, "the replacement episode remains cooled");
     assert_eq!(
-        projection(&health, 2_021),
-        newer,
-        "a superseded recovery result must not mutate ordinary health state"
+        settled.score_generation, newer.score_generation,
+        "a superseded recovery result must not advance the health generation"
+    );
+    assert_eq!(
+        settled.score_milli, newer.score_milli,
+        "a superseded recovery result must not rewrite the health score"
+    );
+    assert_eq!(settled.base_weight, newer.base_weight);
+    assert_eq!(settled.effective_weight_milli, newer.effective_weight_milli);
+    // The inherited single-flight marker belongs to the superseded permit
+    // itself (same acquisition id), so settling that permit releases its own
+    // ownership. A marker owned by another acquisition stays untouched: that
+    // contract is locked by `late_probe_outcomes_cannot_release_replacement_or_sibling_owners`.
+    assert_eq!(
+        settled.blocked_scopes,
+        vec!["provider_cooldown_probe_pending".to_string()],
+        "the superseded permit releases its own single-flight ownership only"
+    );
+    assert!(
+        control
+            .acquire_business_recovery_trial(
+                &health.store(),
+                PROVIDER,
+                INTERFACE,
+                KEY,
+                MODEL,
+                62_011,
+            )
+            .expect("replacement trial must stay acquirable"),
+        "the replacement episode must own a trial instead of inheriting a dead marker"
     );
 
     // A request with no recovery ownership still takes the ordinary success

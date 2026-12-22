@@ -869,10 +869,17 @@ fn govern_v3_hub_relay_response(
     }
     // Only the complete post-governance result authorizes client delivery.
     if profile.complete_provider_attempt {
-        let has_business_content = super::v3_provider_attempt_has_deliverable_business_content(
-            input.semantic_protocol(),
-            input.provider_payload(),
-        ) || input.has_native_anthropic_search_result();
+        // `semantic_protocol` is the shape of the canonical payload, which a
+        // native Anthropic attempt reaches after projection. The projection
+        // consumes the native `stop_reason`, so the source protocol's terminal
+        // witness must stay visible here: a provider-declared output-cap
+        // truncation is deliverable even when it emitted no tokens.
+        let has_business_content =
+            super::v3_provider_attempt_has_deliverable_business_content_for_source(
+                input.provider_raw().source_provider_protocol,
+                input.semantic_protocol(),
+                input.provider_payload(),
+            ) || input.has_native_anthropic_search_result();
         if !has_business_content {
             return Err(V3HubRelayResponseError::GovernedAttemptEmpty);
         }

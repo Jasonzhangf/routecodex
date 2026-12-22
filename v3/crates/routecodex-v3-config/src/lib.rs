@@ -302,6 +302,89 @@ pub fn collect_v3_route_group_catalog_model_refs(
     out
 }
 
+/// 路由组内被引用的 `(provider_id, model_id)` 直连目标集合（含 forwarder 展开）。
+/// 与 [`collect_v3_route_group_catalog_model_refs`] 的关键差异：后者按 `visible_id`
+/// 建索引，别名会让同名的不同 provider 模型互相覆盖（例如两个 provider 都承载
+/// `shared` 时只有先出现的那个 provider 留在表里），因此不能用来判定
+/// "某个 `provider.model` 是否被本路由组引用"。`/v1/models` 的直连面必须用本函数，
+/// 否则被路由引用、但别名与另一个 provider 模型相同的直连 id 会从目录里消失。
+pub fn collect_v3_route_group_direct_provider_models(
+    manifest: &V3Config05ManifestPublished,
+    routing_group: &str,
+) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
+    let Some(group) = manifest.route_groups.get(routing_group) else {
+        return out;
+    };
+    let mut visiting_forwarders = BTreeSet::new();
+    for pool in group.pools.values() {
+        for target in &pool.targets {
+            collect_v3_direct_provider_models_from_target(
+                manifest,
+                target,
+                &mut visiting_forwarders,
+                &mut out,
+            );
+        }
+    }
+    out
+}
+
+fn collect_v3_direct_provider_models_from_target(
+    manifest: &V3Config05ManifestPublished,
+    target: &V3RoutePoolTargetManifest,
+    visiting_forwarders: &mut BTreeSet<String>,
+    out: &mut BTreeSet<(String, String)>,
+) {
+    match target.kind {
+        V3RouteTargetKind::ProviderModel => {
+            let (Some(provider_id), Some(model_id)) =
+                (target.provider.as_ref(), target.model.as_ref())
+            else {
+                return;
+            };
+            let Some(provider) = manifest.providers.get(provider_id) else {
+                return;
+            };
+            if !provider.enabled || !provider.models.contains_key(model_id) {
+                return;
+            }
+            out.insert((provider_id.clone(), model_id.clone()));
+        }
+        V3RouteTargetKind::Forwarder => {
+            let Some(forwarder_id) = target.id.as_ref() else {
+                return;
+            };
+            if !visiting_forwarders.insert(forwarder_id.clone()) {
+                return;
+            }
+            if let Some(forwarder) = manifest.forwarders.get(forwarder_id) {
+                if forwarder.enabled {
+                    for child in &forwarder.targets {
+                        let route_target = V3RoutePoolTargetManifest {
+                            kind: child.kind.clone(),
+                            id: child.id.clone(),
+                            provider: child.provider.clone(),
+                            model: child.model.clone(),
+                            key: child.key.clone(),
+                            interface: child.interface.clone(),
+                            priority: child.priority,
+                            weight: child.weight,
+                        };
+                        collect_v3_direct_provider_models_from_target(
+                            manifest,
+                            &route_target,
+                            visiting_forwarders,
+                            out,
+                        );
+                    }
+                }
+            }
+            visiting_forwarders.remove(forwarder_id);
+        }
+    }
+}
+
 /// 路由组内"独立单 provider 承载"的模型判定：某个 visible_id 在路由组所有
 /// 池（含 forwarder 展开）中只被一个 provider 引用时返回 true。能力面
 /// （/v1/models catalog）据此条件化高级有状态能力（websocket / multi-agent /

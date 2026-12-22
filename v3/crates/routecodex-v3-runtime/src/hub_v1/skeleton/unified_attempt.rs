@@ -379,7 +379,13 @@ pub(crate) async fn plan_next_candidate_attempt<D: V3WireDialect>(
     });
     let (planned_request, plan) =
         crate::operation_runner::plan_execution::await_v3_plan_execution_with_control_deadline(
-            attempt_budget.residence_deadline(),
+            // The first plan of a request is bounded by the declared residence
+            // budget. Successor selection after a failed attempt is not re-bounded
+            // by that deadline: the typed Error chain already decided that the
+            // declared successor stays eligible after expiry, and the successor
+            // owns its own Provider transport and stream timeouts.
+            (attempt_budget.transport_attempts() == 0)
+                .then(|| attempt_budget.residence_deadline()),
             request_execution_control.as_ref(),
             crate::operation_runner::plan_execution::run_v3_plan_execution_operator_with_probes_active_keys(
                 attempt_budget.clone(),

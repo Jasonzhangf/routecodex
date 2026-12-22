@@ -11,6 +11,15 @@ fn listener_with_base_url(
     provider: &str,
     base_url: &str,
 ) -> (Router, V3DebugRuntime) {
+    let (_, router, debug) = listener_state_with_base_url(root, provider, base_url);
+    (router, debug)
+}
+
+fn listener_state_with_base_url(
+    root: &std::path::Path,
+    provider: &str,
+    base_url: &str,
+) -> (Arc<V3ListenerState>, Router, V3DebugRuntime) {
     let source = format!(
         r#"
 version = 3
@@ -61,7 +70,9 @@ raw_requests = 0
     state.provider_health = Arc::new(test_v3_provider_health(&manifest));
     state.manifest = Arc::new(manifest);
     let debug = state.debug.clone();
-    (build_v3_listener_router(state), debug)
+    let state = Arc::new(state);
+    let router = build_v3_listener_router((*state).clone());
+    (state, router, debug)
 }
 
 fn request(stream: bool, dry_run: bool) -> Request {
@@ -93,6 +104,7 @@ fn session_probe(debug: &V3DebugRuntime) -> V3DebugError {
 }
 
 async fn cancelled_request(stream: bool) {
+    let _lock = TEST_HOME_LOCK.lock().await;
     let upstream = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let upstream_addr = upstream.local_addr().unwrap();
     let hold_upstream = tokio::spawn(async move {
@@ -101,6 +113,7 @@ async fn cancelled_request(stream: bool) {
         }
     });
     let root = tempfile::tempdir().unwrap();
+    let _home = TestHomeGuard::set(root.path());
     let (mut router, debug) = listener_with_base_url(
         root.path(),
         "responses",
@@ -129,6 +142,43 @@ async fn cancelled_json_releases_live_session() {
 #[tokio::test]
 async fn cancelled_sse_releases_live_session() {
     cancelled_request(true).await;
+}
+
+/// A non-streaming model-entry outcome can reach the transport break after the
+/// request no longer carries a Front connection identity (the client is gone).
+/// That path must break without a payload and without a panic, and the request's
+/// live snapshot session must still be released when the request scope ends.
+#[tokio::test]
+async fn json_no_response_without_front_connection_breaks_and_releases_live_session() {
+    let root = tempfile::tempdir().unwrap();
+    let (state, _router, debug) =
+        listener_state_with_base_url(root.path(), "responses", "http://localhost:0/v1");
+    let scope = debug
+        .start_trace(
+            "server-snapshot",
+            "req-no-front-connection",
+            "exec-no-front-connection",
+        )
+        .unwrap();
+    let session = start_v3_live_snapshot_session(&state, &scope)
+        .unwrap()
+        .expect("live snapshot session must start");
+    let session_id = session.id.clone();
+    let response = commit_model_transport_outcome(&state, None, model_no_response_output(false));
+    assert_eq!(response.status().as_u16(), 200);
+    let body = collect_body_bytes(response).await.unwrap();
+    assert!(
+        body.is_empty(),
+        "a no-response break must not fabricate a client payload: {body:?}"
+    );
+    drop(session);
+    let after = debug
+        .record_snapshot(&scope, &session_id, "probe", Value::Null)
+        .unwrap_err();
+    assert!(
+        matches!(after, V3DebugError::SnapshotSessionNotFound(_)),
+        "{after:?}"
+    );
 }
 
 #[tokio::test]

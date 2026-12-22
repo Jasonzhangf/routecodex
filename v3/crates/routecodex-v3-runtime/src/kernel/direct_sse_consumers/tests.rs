@@ -524,3 +524,65 @@ fn direct_consumer_reconciles_regenerated_function_call_item_ids_in_response_com
     assert_eq!(output[1]["id"], "item_stream_2");
     assert_eq!(output[1]["call_id"], "call_b");
 }
+
+/// Two tool items may share one `call_id` while differing in kind. Each kind
+/// keeps its own first-seen `id`, and the `output_index` registration used by
+/// mid-stream `item_id` rewrites still works for every typed item.
+#[test]
+fn direct_consumer_separates_duplicate_call_ids_by_item_type_and_keeps_index_registration() {
+    let mut consumer = V3DirectSseContentConsumer {
+        provider_protocol: Some(V3HubProviderWireProtocol::Responses),
+        ..Default::default()
+    };
+
+    let mut function_added = SseObjectFrame::from_json(
+        r#"{"type":"response.output_item.added","output_index":0,"item":{"id":"function_item","type":"function_call","status":"in_progress","call_id":"dup","name":"lookup","arguments":""}}"#,
+    )
+    .unwrap();
+    let _ = consumer.consume(&mut function_added).unwrap();
+
+    let mut custom_added = SseObjectFrame::from_json(
+        r#"{"type":"response.output_item.added","output_index":1,"item":{"id":"custom_item","type":"custom_tool_call","status":"in_progress","call_id":"dup","name":"echo","input":""}}"#,
+    )
+    .unwrap();
+    let _ = consumer.consume(&mut custom_added).unwrap();
+
+    let mut third_added = SseObjectFrame::from_json(
+        r#"{"type":"response.output_item.added","output_index":2,"item":{"id":"third_item","type":"function_call","status":"in_progress","call_id":"third","name":"other","arguments":""}}"#,
+    )
+    .unwrap();
+    let _ = consumer.consume(&mut third_added).unwrap();
+
+    let mut completed = SseObjectFrame::from_json(
+        r#"{"type":"response.completed","response":{"id":"resp_dup","status":"completed","output":[{"id":"regen_function","type":"function_call","status":"completed","call_id":"dup","name":"lookup","arguments":"{}"},{"id":"regen_custom","type":"custom_tool_call","status":"completed","call_id":"dup","name":"echo","input":"raw"},{"id":"regen_third","type":"function_call","status":"completed","call_id":"third","name":"other","arguments":"{}"}]}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        consumer.consume(&mut completed).unwrap(),
+        SseObjectConsumerAction::RewriteData
+    );
+    let output = completed.data_value().unwrap()["response"]["output"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(output[0]["id"], "function_item");
+    assert_eq!(output[0]["type"], "function_call");
+    assert_eq!(output[0]["call_id"], "dup");
+    assert_eq!(output[1]["id"], "custom_item");
+    assert_eq!(output[1]["type"], "custom_tool_call");
+    assert_eq!(output[1]["call_id"], "dup");
+    assert_eq!(output[2]["id"], "third_item");
+    assert_eq!(output[2]["type"], "function_call");
+
+    // Each typed item still owns its `output_index` registration, so a
+    // drifted delta item id is reconciled back to the first-seen id.
+    let mut third_delta = SseObjectFrame::from_json(
+        r#"{"type":"response.function_call_arguments.delta","output_index":2,"item_id":"drifted","delta":"{}"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        consumer.consume(&mut third_delta).unwrap(),
+        SseObjectConsumerAction::RewriteData
+    );
+    assert_eq!(third_delta.data_value().unwrap()["item_id"], "third_item");
+}

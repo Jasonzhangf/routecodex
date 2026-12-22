@@ -356,7 +356,15 @@ fn model_transport_break_response(
         }
         return v3_sse_transport_disconnect_response(state, connection);
     }
-    let connection = connection.expect("accepted Front connection identity");
+    let Some(connection) = connection else {
+        // A model-entry outcome can reach this boundary before the Front
+        // connection identity is attached to the request, e.g. a cancelled JSON
+        // request whose runtime attempt already settled. There is no client
+        // socket to abort, so the break contributes no payload — exactly the
+        // same client-visible outcome as the aborted case below, with no
+        // fabricated provider status and no panic.
+        return Response::new(Body::empty());
+    };
     assert!(
         state
             .front_transport_broker

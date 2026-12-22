@@ -472,6 +472,12 @@ async fn estimated_turn_filter_respects_chat_compact_purpose_and_gemini_default_
             .unwrap()
             .exclude_at_estimated_turns = std::num::NonZeroU64::new(99);
     }
+    // The pinned `provider.model` identity is the unit under test: with the #856
+    // default backup tier still enabled the `default` pool's `responses_ok`
+    // target silently re-admits a request whose pinned identity was filtered.
+    for server in manifest.servers.values_mut() {
+        server.direct_model_backup_to_default = false;
+    }
     let (limited_url, mut limited, limited_shutdown) =
         start_controlled_terminal_upstream_with_body(
             StatusCode::BAD_REQUEST,
@@ -743,6 +749,12 @@ async fn responses_session_turn_limit_skips_every_key_until_compact() {
             .as_mut()
             .unwrap()
             .enabled = true;
+        // The explicit `test.test` pin is the unit under test: the #856 default
+        // backup tier would silently re-admit the `default` pool's sibling key
+        // and fallback provider after the pinned identity is exhausted.
+        for server in manifest.servers.values_mut() {
+            server.direct_model_backup_to_default = false;
+        }
         let mut compact_provider = manifest.providers["fallback"].clone();
         compact_provider.id = "compact_fixture".into();
         compact_provider.base_url = compact_url.clone();
@@ -1509,6 +1521,12 @@ async fn assert_estimated_turn_filter_through_responses(relay: bool, active: boo
         server.direct_model_backup_to_default = false;
     }
     manifest.debug.snapshots = false;
+    // An explicit `provider.model` pin must stay the only candidate: the
+    // pinned identity is the unit under test, so the #856 default backup tier
+    // would silently rescue the pin through the unrelated `default` pool.
+    for server in manifest.servers.values_mut() {
+        server.direct_model_backup_to_default = false;
+    }
     if active {
         enable_turn_limit_active_keys(&mut manifest);
     }
