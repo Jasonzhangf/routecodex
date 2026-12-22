@@ -1200,42 +1200,35 @@ impl V3ManagedLifecycle {
                 if let Some(transfer) = transfer.take() {
                     transfer.reject();
                 }
-                let exchange_kind = if restart_rejection_retains_live_owner(&response.message) {
-                    RestartControlExchangeKind::RejectedRetainOwner
-                } else {
-                    RestartControlExchangeKind::RejectedRecoverable
-                };
-                let recovered_live_owner =
-                    if exchange_kind == RestartControlExchangeKind::RejectedRecoverable {
-                        recover_unreachable_live_control_owner(
-                            &control_instance_dir,
-                            &control_declaration,
-                            deadline,
-                        )
-                        .await?
-                    } else {
-                        false
-                    };
-                match resolve_restart_recovery_action(exchange_kind, recovered_live_owner, false) {
-                    RestartRecoveryAction::RelaunchRecoveredOwner => {
-                        return self
-                            .relaunch_recovered_owner(
-                                &control_instance_dir,
-                                &control_declaration,
-                                &instance_dir,
-                                &declaration,
-                                &manifest,
-                                executable_path.as_ref(),
-                                started_at,
-                                deadline,
-                                &mut observe,
-                            )
-                            .await;
-                    }
-                    RestartRecoveryAction::WaitReplacement => unreachable!(),
+                // A reachable owner that answered `accepted: false` still owns
+                // its generation: the answer itself proves it is live and holds
+                // custody. Recovery must never run on that owner.
+                // `recover_unreachable_live_control_owner` would SIGTERM/SIGKILL
+                // the answering pid and unlink the control socket it just
+                // replied on; the following `reap_inactive_runtime_files` would
+                // then classify the now-unmatched generation as `Unverified`
+                // and report "refusing to reap an unverified managed
+                // generation" instead of the owner's own rejection.
+                //
+                // Every rejection producer in the control plane reports
+                // `state: Running`, so the reply itself is the liveness proof.
+                // The rejection therefore always retains custody; a relaunch is
+                // reachable only from the `NotRunning` branch below, which is
+                // entered exclusively when the owner did not answer at all.
+                let action = resolve_restart_recovery_action(
+                    RestartControlExchangeKind::RejectedRetainOwner,
+                    false,
+                    false,
+                );
+                debug_assert_eq!(action, RestartRecoveryAction::FailControlError);
+                match action {
                     RestartRecoveryAction::FailControlError => {
                         return Err(V3LifecycleError::IdentityMismatch(response.message));
                     }
+                    RestartRecoveryAction::RelaunchRecoveredOwner
+                    | RestartRecoveryAction::WaitReplacement => unreachable!(
+                        "a rejected exchange retains custody; the table must never relaunch an owner that answered"
+                    ),
                 }
             }
             Err(error @ V3LifecycleError::NotRunning(_)) => {
@@ -1753,10 +1746,6 @@ enum RestartControlExchangeKind {
     Unreachable,
     RejectedRetainOwner,
     RejectedRecoverable,
-}
-
-fn restart_rejection_retains_live_owner(message: &str) -> bool {
-    message.contains("original owner retained") || message.contains("persistence")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
