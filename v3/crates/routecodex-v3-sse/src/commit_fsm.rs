@@ -7,7 +7,10 @@
 //! - Irreversibility once business frames commit or the channel reaches `Finished`.
 
 use crate::{SseTransportError, SseTransportLifecycleEvent, SseTransportLifecycleState};
-use routecodex_v3_fsm::{TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
+use routecodex_v3_fsm::{decide_one, select, TableFsmEnabledOp};
+
+const SSE_TRANSPORT_CLOSED_REASON: &str = "sse transport lifecycle is already closed";
+const CLIENT_SSE_FINISHED_REASON: &str = "client SSE channel is already finished";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3SseTransportOp {
@@ -35,55 +38,147 @@ pub enum V3SseTransportTransitionPlan {
     },
 }
 
-const SSE_TRANSPORT_FSM: TableFsmSpec<
-    SseTransportLifecycleState,
-    V3SseTransportOp,
-    (),
-    SseTransportLifecycleState,
-> = TableFsmSpec {
-    is_terminal: |s| s == SseTransportLifecycleState::Closed,
-    terminal_reason: "sse transport lifecycle is already closed",
-    rules: &[
-        TableFsmOpRule {
-            op: V3SseTransportOp::AcceptDownstreamWrite,
-            guard: |_, _| Ok(()),
-            plan: |s, _| s,
-        },
-        TableFsmOpRule {
-            op: V3SseTransportOp::PauseUpstream,
-            guard: |s, _| {
-                if s == SseTransportLifecycleState::Flowing {
-                    Ok(())
-                } else {
-                    Err("sse transport upstream is already paused".into())
-                }
-            },
-            plan: |_, _| SseTransportLifecycleState::Paused,
-        },
-        TableFsmOpRule {
-            op: V3SseTransportOp::ResumeUpstream,
-            guard: |s, _| {
-                if s == SseTransportLifecycleState::Paused {
-                    Ok(())
-                } else {
-                    Err("sse transport upstream is not paused".into())
-                }
-            },
-            plan: |_, _| SseTransportLifecycleState::Flowing,
-        },
-        TableFsmOpRule {
-            op: V3SseTransportOp::Close,
-            guard: |_, _| Ok(()),
-            plan: |_, _| SseTransportLifecycleState::Closed,
-        },
-    ],
-    apply: |_, &next| next,
-};
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SseTransportTableState {
+    Flowing,
+    Paused,
+    TransportClosed,
+}
+
+const SSE_TRANSPORT_STATE_ROWS: &[(SseTransportLifecycleState, SseTransportTableState)] = &[
+    (
+        SseTransportLifecycleState::Flowing,
+        SseTransportTableState::Flowing,
+    ),
+    (
+        SseTransportLifecycleState::Paused,
+        SseTransportTableState::Paused,
+    ),
+    (
+        SseTransportLifecycleState::Closed,
+        SseTransportTableState::TransportClosed,
+    ),
+];
+
+fn sse_transport_to_table_state(state: SseTransportLifecycleState) -> SseTransportTableState {
+    select(SSE_TRANSPORT_STATE_ROWS, |row| row.0 == state)
+        .map_or(SseTransportTableState::Flowing, |row| row.1)
+}
+
+fn sse_transport_from_table_state(
+    state: SseTransportTableState,
+) -> Option<SseTransportLifecycleState> {
+    select(SSE_TRANSPORT_STATE_ROWS, |row| row.1 == state).map(|row| row.0)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SseTransportTransition {
+    from: SseTransportTableState,
+    op: V3SseTransportOp,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    guard: &'static str,
+    to: SseTransportTableState,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    emit: &'static str,
+}
+
+// @table:transitions object=SseTransportLifecycle module=sse initial=Flowing terminal=TransportClosed
+const SSE_TRANSPORT_TRANSITIONS: &[SseTransportTransition] = &[
+    SseTransportTransition {
+        from: SseTransportTableState::Flowing,
+        op: V3SseTransportOp::AcceptDownstreamWrite,
+        guard: "always",
+        to: SseTransportTableState::Flowing,
+        emit: "sse.transport.accept_write",
+    },
+    SseTransportTransition {
+        from: SseTransportTableState::Flowing,
+        op: V3SseTransportOp::PauseUpstream,
+        guard: "flowing",
+        to: SseTransportTableState::Paused,
+        emit: "sse.transport.paused",
+    },
+    SseTransportTransition {
+        from: SseTransportTableState::Flowing,
+        op: V3SseTransportOp::Close,
+        guard: "always",
+        to: SseTransportTableState::TransportClosed,
+        emit: "sse.transport.closed",
+    },
+    SseTransportTransition {
+        from: SseTransportTableState::Paused,
+        op: V3SseTransportOp::AcceptDownstreamWrite,
+        guard: "always",
+        to: SseTransportTableState::Paused,
+        emit: "sse.transport.accept_write",
+    },
+    SseTransportTransition {
+        from: SseTransportTableState::Paused,
+        op: V3SseTransportOp::ResumeUpstream,
+        guard: "paused",
+        to: SseTransportTableState::Flowing,
+        emit: "sse.transport.resumed",
+    },
+    SseTransportTransition {
+        from: SseTransportTableState::Paused,
+        op: V3SseTransportOp::Close,
+        guard: "always",
+        to: SseTransportTableState::TransportClosed,
+        emit: "sse.transport.closed",
+    },
+];
+
+const SSE_TRANSPORT_OPS: &[V3SseTransportOp] = &[
+    V3SseTransportOp::AcceptDownstreamWrite,
+    V3SseTransportOp::PauseUpstream,
+    V3SseTransportOp::ResumeUpstream,
+    V3SseTransportOp::Close,
+];
+
+fn sse_transport_deny_reason(state: SseTransportLifecycleState, op: V3SseTransportOp) -> String {
+    if state == SseTransportLifecycleState::Closed {
+        return SSE_TRANSPORT_CLOSED_REASON.to_string();
+    }
+    match op {
+        V3SseTransportOp::PauseUpstream => "sse transport upstream is already paused".to_string(),
+        V3SseTransportOp::ResumeUpstream => "sse transport upstream is not paused".to_string(),
+        _ => "sse transport operation is not allowed in the current state".to_string(),
+    }
+}
+
+fn evaluate_sse_transport_op(
+    state: SseTransportLifecycleState,
+    op: V3SseTransportOp,
+) -> Result<SseTransportLifecycleState, String> {
+    let table_state = sse_transport_to_table_state(state);
+    let row = decide_one(
+        SSE_TRANSPORT_TRANSITIONS,
+        |row| row.from == table_state && row.op == op,
+        |row| *row,
+    )
+    .map_err(|_| sse_transport_deny_reason(state, op))?;
+    sse_transport_from_table_state(row.to)
+        .ok_or_else(|| "sse transport transition table has no target state".to_string())
+}
 
 pub fn enabled_sse_transport_operations(
     state: SseTransportLifecycleState,
 ) -> Vec<V3SseEnabledOp<V3SseTransportOp>> {
-    SSE_TRANSPORT_FSM.enabled_operations(state, &())
+    let table_state = sse_transport_to_table_state(state);
+    SSE_TRANSPORT_OPS
+        .iter()
+        .map(|&op| {
+            let allowed = select(SSE_TRANSPORT_TRANSITIONS, |row| {
+                row.from == table_state && row.op == op
+            })
+            .is_some();
+            if allowed {
+                V3SseEnabledOp::allow(op)
+            } else {
+                V3SseEnabledOp::deny(op, sse_transport_deny_reason(state, op))
+            }
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]
@@ -172,8 +267,8 @@ pub fn evaluate_sse_transport_event(
         },
         |row| *row,
     )
-    .map_err(|_| "sse transport lifecycle is already closed".to_string())?;
-    let next_state = SSE_TRANSPORT_FSM.evaluate(state, op, &())?;
+    .map_err(|_| SSE_TRANSPORT_CLOSED_REASON.to_string())?;
+    let next_state = evaluate_sse_transport_op(state, op)?;
     Ok(match op {
         V3SseTransportOp::PauseUpstream => {
             V3SseTransportTransitionPlan::PauseUpstream { next_state }
@@ -248,76 +343,306 @@ pub enum V3ClientSseCommitTransitionPlan {
     AbortTransport,
 }
 
-const CLIENT_SSE_COMMIT_FSM: TableFsmSpec<
-    V3ClientSseCommitPhase,
-    V3ClientSseCommitOp,
-    V3ClientSseOutcomeContext,
-    V3ClientSseCommitTransitionPlan,
-> = TableFsmSpec {
-    is_terminal: V3ClientSseCommitPhase::is_finished,
-    terminal_reason: "client SSE channel is already finished",
-    rules: &[
-        TableFsmOpRule {
-            op: V3ClientSseCommitOp::SendKeepalive,
-            guard: |p, _| match p {
-                V3ClientSseCommitPhase::AwaitOutcome { .. } => Ok(()),
-                _ => Err(
-                    "transport keepalives are only permitted before business outcome commit".into(),
-                ),
-            },
-            plan: |_, _| V3ClientSseCommitTransitionPlan::EmitKeepalive {
-                next_phase: V3ClientSseCommitPhase::AwaitOutcome {
-                    keepalive_sent: true,
-                },
-            },
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClientCommitTableState {
+    AwaitOutcome,
+    AwaitOutcomeKeepalive,
+    DrainingSse,
+    FramingCommittedPayload,
+    ClientFinished,
+}
+
+const CLIENT_COMMIT_STATE_ROWS: &[(V3ClientSseCommitPhase, ClientCommitTableState)] = &[
+    (
+        V3ClientSseCommitPhase::AwaitOutcome {
+            keepalive_sent: false,
         },
-        TableFsmOpRule {
-            op: V3ClientSseCommitOp::AcceptOutcome,
-            guard: |p, _| match p {
-                V3ClientSseCommitPhase::AwaitOutcome { .. } => Ok(()),
-                _ => Err("runtime outcome was already committed to the client SSE channel".into()),
-            },
-            plan: |_, c| {
-                if c.has_protocol_error_sidecar {
-                    V3ClientSseCommitTransitionPlan::EmitProtocolErrorAndFinish
-                } else if !c.is_http_success {
-                    V3ClientSseCommitTransitionPlan::CloseWithTransportError
-                } else if c.is_event_stream_content_type {
-                    V3ClientSseCommitTransitionPlan::CommitDrainSse
-                } else {
-                    V3ClientSseCommitTransitionPlan::CommitFrameNonSsePayload
-                }
-            },
+        ClientCommitTableState::AwaitOutcome,
+    ),
+    (
+        V3ClientSseCommitPhase::AwaitOutcome {
+            keepalive_sent: true,
         },
-        TableFsmOpRule {
-            op: V3ClientSseCommitOp::EmitBusinessChunk,
-            guard: |p, _| {
-                if p.is_business_committed() {
-                    Ok(())
-                } else {
-                    Err("business chunks require a committed runtime outcome".into())
-                }
-            },
-            plan: |p, _| V3ClientSseCommitTransitionPlan::EmitBusinessChunk { next_phase: p },
-        },
-        TableFsmOpRule {
-            op: V3ClientSseCommitOp::FinishClean,
-            guard: |p, _| {
-                if p.is_business_committed() {
-                    Ok(())
-                } else {
-                    Err("clean finish requires a committed business outcome".into())
-                }
-            },
-            plan: |_, _| V3ClientSseCommitTransitionPlan::FinishClean,
-        },
-        TableFsmOpRule {
-            op: V3ClientSseCommitOp::AbortTransport,
-            guard: |_, _| Ok(()),
-            plan: |_, _| V3ClientSseCommitTransitionPlan::AbortTransport,
-        },
-    ],
-    apply: |_, plan| match *plan {
+        ClientCommitTableState::AwaitOutcomeKeepalive,
+    ),
+    (
+        V3ClientSseCommitPhase::DrainingSse,
+        ClientCommitTableState::DrainingSse,
+    ),
+    (
+        V3ClientSseCommitPhase::FramingCommittedPayload,
+        ClientCommitTableState::FramingCommittedPayload,
+    ),
+    (
+        V3ClientSseCommitPhase::Finished,
+        ClientCommitTableState::ClientFinished,
+    ),
+];
+
+fn client_commit_to_table_state(phase: V3ClientSseCommitPhase) -> ClientCommitTableState {
+    select(CLIENT_COMMIT_STATE_ROWS, |row| row.0 == phase)
+        .map_or(ClientCommitTableState::AwaitOutcome, |row| row.1)
+}
+
+fn client_commit_from_table_state(state: ClientCommitTableState) -> Option<V3ClientSseCommitPhase> {
+    select(CLIENT_COMMIT_STATE_ROWS, |row| row.1 == state).map(|row| row.0)
+}
+
+type ClientCommitGuardFn = fn(&V3ClientSseOutcomeContext) -> bool;
+
+#[derive(Debug, Clone, Copy)]
+struct ClientCommitTransition {
+    from: ClientCommitTableState,
+    op: V3ClientSseCommitOp,
+    guard: ClientCommitGuardFn,
+    to: ClientCommitTableState,
+    emit: &'static str,
+}
+
+fn client_guard_always(_: &V3ClientSseOutcomeContext) -> bool {
+    true
+}
+
+fn client_guard_protocol_error(ctx: &V3ClientSseOutcomeContext) -> bool {
+    ctx.has_protocol_error_sidecar
+}
+
+fn client_guard_transport_error(ctx: &V3ClientSseOutcomeContext) -> bool {
+    !ctx.has_protocol_error_sidecar && !ctx.is_http_success
+}
+
+fn client_guard_sse_success(ctx: &V3ClientSseOutcomeContext) -> bool {
+    !ctx.has_protocol_error_sidecar && ctx.is_http_success && ctx.is_event_stream_content_type
+}
+
+fn client_guard_framed_success(ctx: &V3ClientSseOutcomeContext) -> bool {
+    !ctx.has_protocol_error_sidecar && ctx.is_http_success && !ctx.is_event_stream_content_type
+}
+
+// @table:transitions object=ClientSseCommitState module=sse initial=AwaitOutcome terminal=ClientFinished
+const CLIENT_SSE_COMMIT_TRANSITIONS: &[ClientCommitTransition] = &[
+    ClientCommitTransition {
+        from: ClientCommitTableState::AwaitOutcome,
+        op: V3ClientSseCommitOp::SendKeepalive,
+        guard: client_guard_always,
+        to: ClientCommitTableState::AwaitOutcomeKeepalive,
+        emit: "client.emit_keepalive",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::AwaitOutcome,
+        op: V3ClientSseCommitOp::AcceptOutcome,
+        guard: client_guard_protocol_error,
+        to: ClientCommitTableState::ClientFinished,
+        emit: "client.protocol_error_finish",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::AwaitOutcome,
+        op: V3ClientSseCommitOp::AcceptOutcome,
+        guard: client_guard_transport_error,
+        to: ClientCommitTableState::ClientFinished,
+        emit: "client.transport_error_finish",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::AwaitOutcome,
+        op: V3ClientSseCommitOp::AcceptOutcome,
+        guard: client_guard_sse_success,
+        to: ClientCommitTableState::DrainingSse,
+        emit: "client.commit_drain_sse",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::AwaitOutcome,
+        op: V3ClientSseCommitOp::AcceptOutcome,
+        guard: client_guard_framed_success,
+        to: ClientCommitTableState::FramingCommittedPayload,
+        emit: "client.commit_frame_non_sse",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::AwaitOutcome,
+        op: V3ClientSseCommitOp::AbortTransport,
+        guard: client_guard_always,
+        to: ClientCommitTableState::ClientFinished,
+        emit: "client.abort_transport",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::AwaitOutcomeKeepalive,
+        op: V3ClientSseCommitOp::SendKeepalive,
+        guard: client_guard_always,
+        to: ClientCommitTableState::AwaitOutcomeKeepalive,
+        emit: "client.emit_keepalive",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::AwaitOutcomeKeepalive,
+        op: V3ClientSseCommitOp::AcceptOutcome,
+        guard: client_guard_protocol_error,
+        to: ClientCommitTableState::ClientFinished,
+        emit: "client.protocol_error_finish",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::AwaitOutcomeKeepalive,
+        op: V3ClientSseCommitOp::AcceptOutcome,
+        guard: client_guard_transport_error,
+        to: ClientCommitTableState::ClientFinished,
+        emit: "client.transport_error_finish",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::AwaitOutcomeKeepalive,
+        op: V3ClientSseCommitOp::AcceptOutcome,
+        guard: client_guard_sse_success,
+        to: ClientCommitTableState::DrainingSse,
+        emit: "client.commit_drain_sse",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::AwaitOutcomeKeepalive,
+        op: V3ClientSseCommitOp::AcceptOutcome,
+        guard: client_guard_framed_success,
+        to: ClientCommitTableState::FramingCommittedPayload,
+        emit: "client.commit_frame_non_sse",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::AwaitOutcomeKeepalive,
+        op: V3ClientSseCommitOp::AbortTransport,
+        guard: client_guard_always,
+        to: ClientCommitTableState::ClientFinished,
+        emit: "client.abort_transport",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::DrainingSse,
+        op: V3ClientSseCommitOp::EmitBusinessChunk,
+        guard: client_guard_always,
+        to: ClientCommitTableState::DrainingSse,
+        emit: "client.business_chunk",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::DrainingSse,
+        op: V3ClientSseCommitOp::FinishClean,
+        guard: client_guard_always,
+        to: ClientCommitTableState::ClientFinished,
+        emit: "client.finish_clean",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::DrainingSse,
+        op: V3ClientSseCommitOp::AbortTransport,
+        guard: client_guard_always,
+        to: ClientCommitTableState::ClientFinished,
+        emit: "client.abort_transport",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::FramingCommittedPayload,
+        op: V3ClientSseCommitOp::EmitBusinessChunk,
+        guard: client_guard_always,
+        to: ClientCommitTableState::FramingCommittedPayload,
+        emit: "client.business_chunk",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::FramingCommittedPayload,
+        op: V3ClientSseCommitOp::FinishClean,
+        guard: client_guard_always,
+        to: ClientCommitTableState::ClientFinished,
+        emit: "client.finish_clean",
+    },
+    ClientCommitTransition {
+        from: ClientCommitTableState::FramingCommittedPayload,
+        op: V3ClientSseCommitOp::AbortTransport,
+        guard: client_guard_always,
+        to: ClientCommitTableState::ClientFinished,
+        emit: "client.abort_transport",
+    },
+];
+
+const CLIENT_SSE_COMMIT_OPS: &[V3ClientSseCommitOp] = &[
+    V3ClientSseCommitOp::SendKeepalive,
+    V3ClientSseCommitOp::AcceptOutcome,
+    V3ClientSseCommitOp::EmitBusinessChunk,
+    V3ClientSseCommitOp::FinishClean,
+    V3ClientSseCommitOp::AbortTransport,
+];
+
+fn client_commit_deny_reason(phase: V3ClientSseCommitPhase, op: V3ClientSseCommitOp) -> String {
+    if phase.is_finished() {
+        return CLIENT_SSE_FINISHED_REASON.to_string();
+    }
+    match op {
+        V3ClientSseCommitOp::SendKeepalive => {
+            "transport keepalives are only permitted before business outcome commit".to_string()
+        }
+        V3ClientSseCommitOp::AcceptOutcome => {
+            "runtime outcome was already committed to the client SSE channel".to_string()
+        }
+        V3ClientSseCommitOp::EmitBusinessChunk => {
+            "business chunks require a committed runtime outcome".to_string()
+        }
+        V3ClientSseCommitOp::FinishClean => {
+            "clean finish requires a committed business outcome".to_string()
+        }
+        V3ClientSseCommitOp::AbortTransport => CLIENT_SSE_FINISHED_REASON.to_string(),
+    }
+}
+
+fn client_commit_row(
+    phase: V3ClientSseCommitPhase,
+    op: V3ClientSseCommitOp,
+    ctx: &V3ClientSseOutcomeContext,
+) -> Result<ClientCommitTransition, String> {
+    let table_state = client_commit_to_table_state(phase);
+    decide_one(
+        CLIENT_SSE_COMMIT_TRANSITIONS,
+        |row| row.from == table_state && row.op == op && (row.guard)(ctx),
+        |row| *row,
+    )
+    .map_err(|_| client_commit_deny_reason(phase, op))
+}
+
+pub fn enabled_client_sse_commit_operations(
+    phase: V3ClientSseCommitPhase,
+) -> Vec<V3SseEnabledOp<V3ClientSseCommitOp>> {
+    let ctx = V3ClientSseOutcomeContext::default();
+    let table_state = client_commit_to_table_state(phase);
+    CLIENT_SSE_COMMIT_OPS
+        .iter()
+        .map(|&op| {
+            let allowed = select(CLIENT_SSE_COMMIT_TRANSITIONS, |row| {
+                row.from == table_state && row.op == op && (row.guard)(&ctx)
+            })
+            .is_some();
+            if allowed {
+                V3SseEnabledOp::allow(op)
+            } else {
+                V3SseEnabledOp::deny(op, client_commit_deny_reason(phase, op))
+            }
+        })
+        .collect()
+}
+
+pub fn evaluate_client_sse_commit_transition(
+    phase: V3ClientSseCommitPhase,
+    op: V3ClientSseCommitOp,
+    ctx: &V3ClientSseOutcomeContext,
+) -> Result<V3ClientSseCommitTransitionPlan, String> {
+    let row = client_commit_row(phase, op, ctx)?;
+    let next_phase = client_commit_from_table_state(row.to)
+        .ok_or_else(|| "client SSE commit transition table has no target phase".to_string())?;
+    Ok(match row.emit {
+        "client.emit_keepalive" => V3ClientSseCommitTransitionPlan::EmitKeepalive { next_phase },
+        "client.commit_drain_sse" => V3ClientSseCommitTransitionPlan::CommitDrainSse,
+        "client.commit_frame_non_sse" => V3ClientSseCommitTransitionPlan::CommitFrameNonSsePayload,
+        "client.protocol_error_finish" => {
+            V3ClientSseCommitTransitionPlan::EmitProtocolErrorAndFinish
+        }
+        "client.transport_error_finish" => V3ClientSseCommitTransitionPlan::CloseWithTransportError,
+        "client.business_chunk" => {
+            V3ClientSseCommitTransitionPlan::EmitBusinessChunk { next_phase }
+        }
+        "client.finish_clean" => V3ClientSseCommitTransitionPlan::FinishClean,
+        "client.abort_transport" => V3ClientSseCommitTransitionPlan::AbortTransport,
+        _ => return Err("client SSE commit transition row has unsupported plan".to_string()),
+    })
+}
+
+pub fn apply_client_sse_commit_transition(
+    _phase: V3ClientSseCommitPhase,
+    plan: &V3ClientSseCommitTransitionPlan,
+) -> V3ClientSseCommitPhase {
+    match *plan {
         V3ClientSseCommitTransitionPlan::EmitKeepalive { next_phase }
         | V3ClientSseCommitTransitionPlan::EmitBusinessChunk { next_phase } => next_phase,
         V3ClientSseCommitTransitionPlan::CommitDrainSse => V3ClientSseCommitPhase::DrainingSse,
@@ -328,28 +653,7 @@ const CLIENT_SSE_COMMIT_FSM: TableFsmSpec<
         | V3ClientSseCommitTransitionPlan::CloseWithTransportError
         | V3ClientSseCommitTransitionPlan::FinishClean
         | V3ClientSseCommitTransitionPlan::AbortTransport => V3ClientSseCommitPhase::Finished,
-    },
-};
-
-pub fn enabled_client_sse_commit_operations(
-    phase: V3ClientSseCommitPhase,
-) -> Vec<V3SseEnabledOp<V3ClientSseCommitOp>> {
-    CLIENT_SSE_COMMIT_FSM.enabled_operations(phase, &V3ClientSseOutcomeContext::default())
-}
-
-pub fn evaluate_client_sse_commit_transition(
-    phase: V3ClientSseCommitPhase,
-    op: V3ClientSseCommitOp,
-    ctx: &V3ClientSseOutcomeContext,
-) -> Result<V3ClientSseCommitTransitionPlan, String> {
-    CLIENT_SSE_COMMIT_FSM.evaluate(phase, op, ctx)
-}
-
-pub fn apply_client_sse_commit_transition(
-    phase: V3ClientSseCommitPhase,
-    plan: &V3ClientSseCommitTransitionPlan,
-) -> V3ClientSseCommitPhase {
-    CLIENT_SSE_COMMIT_FSM.apply(phase, plan)
+    }
 }
 
 #[cfg(test)]
@@ -476,5 +780,34 @@ mod tests {
             evaluate_sse_transport_event(state, SseTransportLifecycleEvent::DownstreamDrain)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn declared_transition_tables_drive_enabled_operations() {
+        assert_eq!(SSE_TRANSPORT_TRANSITIONS.len(), 6);
+        assert_eq!(CLIENT_SSE_COMMIT_TRANSITIONS.len(), 18);
+        let flowing = enabled_sse_transport_operations(SseTransportLifecycleState::Flowing);
+        assert!(flowing
+            .iter()
+            .find(|op| op.op == V3SseTransportOp::PauseUpstream)
+            .is_some_and(|op| op.enabled));
+        assert!(flowing
+            .iter()
+            .find(|op| op.op == V3SseTransportOp::ResumeUpstream)
+            .is_some_and(|op| !op.enabled));
+        let await_outcome =
+            enabled_client_sse_commit_operations(V3ClientSseCommitPhase::AwaitOutcome {
+                keepalive_sent: false,
+            });
+        assert!(await_outcome
+            .iter()
+            .find(|op| op.op == V3ClientSseCommitOp::AcceptOutcome)
+            .is_some_and(|op| op.enabled));
+        assert!(await_outcome
+            .iter()
+            .find(|op| op.op == V3ClientSseCommitOp::FinishClean)
+            .is_some_and(|op| !op.enabled));
+        let finished = enabled_client_sse_commit_operations(V3ClientSseCommitPhase::Finished);
+        assert!(finished.iter().all(|op| !op.enabled));
     }
 }

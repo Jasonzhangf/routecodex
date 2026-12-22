@@ -181,7 +181,10 @@ impl SseTransportLifecycle {
     }
 
     fn close(&mut self, result: Result<(), SseTransportError>) -> SseTransportLifecycleEffect {
-        self.state = SseTransportLifecycleState::Closed;
+        let plan = V3SseTransportTransitionPlan::CloseAndRelease {
+            result: result.clone(),
+        };
+        self.state = apply_sse_transport_transition(self.state, &plan);
         self.terminal_result = Some(result.clone());
         SseTransportLifecycleEffect::CloseAndRelease(result)
     }
