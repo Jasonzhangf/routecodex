@@ -953,7 +953,18 @@ fn count_message(message: &Value, count: &mut ByteCount) {
     }
 }
 
-type ResponsesContextCounter = fn(&serde_json::Map<String, Value>, &mut ByteCount);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResponsesContextItemKind {
+    Message,
+    FunctionCall,
+    FunctionCallOutput,
+    ToolCallOutput,
+    CustomToolCall,
+    CustomToolCallOutput,
+    Reasoning,
+    InputText,
+    Text,
+}
 
 fn count_responses_message_item(map: &serde_json::Map<String, Value>, count: &mut ByteCount) {
     if let Some(role) = map.get("role").and_then(Value::as_str) {
@@ -1006,18 +1017,23 @@ fn count_responses_text_item(map: &serde_json::Map<String, Value>, count: &mut B
 }
 
 // @table:decisions object=ResponsesContextItemCounter module=token-estimation
-const RESPONSES_CONTEXT_ITEM_COUNTERS: &[(&str, ResponsesContextCounter)] = &[
-    ("message", count_responses_message_item),
-    ("function_call", count_responses_function_call_item),
-    ("function_call_output", count_responses_output_item),
-    ("tool_call_output", count_responses_output_item),
-    ("custom_tool_call", count_responses_custom_tool_call_item),
-    ("custom_tool_call_output", count_responses_output_item),
-    ("reasoning", count_responses_reasoning_item),
-    ("input_text", count_responses_text_item),
-    ("text", count_responses_text_item),
+const RESPONSES_CONTEXT_ITEM_COUNTERS: &[(&str, ResponsesContextItemKind)] = &[
+    ("message", ResponsesContextItemKind::Message),
+    ("function_call", ResponsesContextItemKind::FunctionCall),
+    (
+        "function_call_output",
+        ResponsesContextItemKind::FunctionCallOutput,
+    ),
+    ("tool_call_output", ResponsesContextItemKind::ToolCallOutput),
+    ("custom_tool_call", ResponsesContextItemKind::CustomToolCall),
+    (
+        "custom_tool_call_output",
+        ResponsesContextItemKind::CustomToolCallOutput,
+    ),
+    ("reasoning", ResponsesContextItemKind::Reasoning),
+    ("input_text", ResponsesContextItemKind::InputText),
+    ("text", ResponsesContextItemKind::Text),
 ];
-
 fn count_responses_context(value: &Value, count: &mut ByteCount) {
     match value {
         Value::Object(map) => {
@@ -1032,7 +1048,29 @@ fn count_responses_context(value: &Value, count: &mut ByteCount) {
                     Some(row.0) == map.get("type").and_then(Value::as_str)
                 })
             {
-                (counter.1)(map, count);
+                match counter.1 {
+                    ResponsesContextItemKind::Message => count_responses_message_item(map, count),
+                    ResponsesContextItemKind::FunctionCall => {
+                        count_responses_function_call_item(map, count)
+                    }
+                    ResponsesContextItemKind::FunctionCallOutput => {
+                        count_responses_output_item(map, count)
+                    }
+                    ResponsesContextItemKind::ToolCallOutput => {
+                        count_responses_output_item(map, count)
+                    }
+                    ResponsesContextItemKind::CustomToolCall => {
+                        count_responses_custom_tool_call_item(map, count)
+                    }
+                    ResponsesContextItemKind::CustomToolCallOutput => {
+                        count_responses_output_item(map, count)
+                    }
+                    ResponsesContextItemKind::Reasoning => {
+                        count_responses_reasoning_item(map, count)
+                    }
+                    ResponsesContextItemKind::InputText => count_responses_text_item(map, count),
+                    ResponsesContextItemKind::Text => count_responses_text_item(map, count),
+                }
             } else {
                 count_structured(value, count);
             }
