@@ -145,90 +145,111 @@ pub(super) type RequestErrorStep = Result<
     &'static str,
 >;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestErrorDirectiveKind {
+    ContinueNextAttempt,
+    ProjectTerminal,
+    ClientDisconnect,
+    RejectNonProvider,
+}
+
+type RequestErrorDecisionRow = (
+    V3Error05ExecutionAction,
+    Option<bool>,
+    RequestErrorDirectiveKind,
+    Option<V3RequestFinalizeReason>,
+    V3AttemptCleanupReason,
+);
+
+// @table:decisions object=RequestErrorStep module=runtime
+const REQUEST_ERROR_STEP_TABLE: &[RequestErrorDecisionRow] = &[
+    (
+        V3Error05ExecutionAction::Reselect,
+        None,
+        RequestErrorDirectiveKind::ContinueNextAttempt,
+        None,
+        V3AttemptCleanupReason::RetryLaunch,
+    ),
+    (
+        V3Error05ExecutionAction::ClientDisconnected,
+        None,
+        RequestErrorDirectiveKind::ClientDisconnect,
+        Some(V3RequestFinalizeReason::Disconnect),
+        V3AttemptCleanupReason::Disconnect,
+    ),
+    (
+        V3Error05ExecutionAction::ProjectTerminal,
+        Some(true),
+        RequestErrorDirectiveKind::ProjectTerminal,
+        Some(V3RequestFinalizeReason::QualifiedFinalHttpProjection),
+        V3AttemptCleanupReason::TerminalClientError,
+    ),
+    (
+        V3Error05ExecutionAction::ProjectTerminal,
+        Some(false),
+        RequestErrorDirectiveKind::ProjectTerminal,
+        None,
+        V3AttemptCleanupReason::TerminalClientError,
+    ),
+    (
+        V3Error05ExecutionAction::RejectNonProviderError,
+        None,
+        RequestErrorDirectiveKind::RejectNonProvider,
+        None,
+        V3AttemptCleanupReason::TerminalClientError,
+    ),
+];
+
 pub(super) fn request_error_step(
     action: Option<&V3Error05ExecutionAction>,
     qualified_http: bool,
     explicit_reason: Option<V3RequestFinalizeReason>,
 ) -> RequestErrorStep {
-    use V3AttemptCleanupReason::{self as Cleanup, TerminalClientError};
-    use V3Error05ExecutionAction as Action;
     use V3RequestErrorStepDirective as Directive;
     use V3RequestExecutionState::Planned;
     use V3RequestExecutionTransitionPlan as Plan;
-    use V3RequestFinalizeReason::{self as Reason, QualifiedFinalHttpProjection};
+    use V3RequestFinalizeReason as Reason;
     let action = action.ok_or("error decision requires a typed V3Error05ExecutionAction")?;
-    let retry = |preserve_retry_selection, next_state| {
-        let cleanup_reason = Cleanup::RetryLaunch;
-        (
-            Directive::ContinueNextAttempt {
-                preserve_retry_selection,
-                cleanup_reason,
-            },
-            Plan::RetryOrReselect {
-                cleanup_reason,
-                next_state,
-            },
-        )
-    };
-    let terminal =
-        |directive: fn(Cleanup, Reason) -> Directive, cleanup_reason, finalize_reason| {
-            (
-                directive(cleanup_reason, finalize_reason),
-                Plan::TerminalErrorFinalize {
-                    cleanup_reason,
-                    finalize_reason,
-                },
-            )
-        };
-    let project = |cleanup_reason, finalize_reason| Directive::TerminalProjectProvider {
-        cleanup_reason,
-        finalize_reason,
-    };
-    let reject = |cleanup_reason, finalize_reason| Directive::TerminalRejectNonProvider {
-        cleanup_reason,
-        finalize_reason,
-    };
-    let disconnect = |cleanup_reason, finalize_reason| Directive::TerminalClientDisconnect {
-        cleanup_reason,
-        finalize_reason,
-    };
-    // The low-level transition API accepts an already resolved reason.
-    let explicit_or_unqualified = explicit_reason.unwrap_or(Reason::UnqualifiedTerminal);
-    let disconnect_cleanup = Cleanup::Disconnect;
-    let disconnect_reason = Reason::Disconnect;
-    // @table:decisions object=RequestErrorStep module=runtime
-    let rows = [
-        (Action::Reselect, None, retry(true, Planned)),
-        (
-            Action::ClientDisconnected,
-            None,
-            terminal(disconnect, disconnect_cleanup, disconnect_reason),
-        ),
-        (
-            Action::ProjectTerminal,
-            Some(true),
-            terminal(project, TerminalClientError, QualifiedFinalHttpProjection),
-        ),
-        (
-            Action::ProjectTerminal,
-            Some(false),
-            terminal(project, TerminalClientError, explicit_or_unqualified),
-        ),
-        (
-            Action::RejectNonProviderError,
-            None,
-            terminal(reject, TerminalClientError, explicit_or_unqualified),
-        ),
-    ];
-    super::table_fsm::decide_one(
-        &rows,
-        |row| &row.0 == action && row.1.is_none_or(|required| required == qualified_http),
-        |row| row.2,
+    let (kind, fixed_reason, cleanup_reason) = super::table_fsm::decide_one(
+        REQUEST_ERROR_STEP_TABLE,
+        |row| row.0 == *action && row.1.is_none_or(|required| required == qualified_http),
+        |row| (row.2, row.3, row.4),
     )
     .map_err(|e| match e {
         super::table_fsm::DecisionError::NoMatch => "missing request error decision",
         super::table_fsm::DecisionError::Ambiguous => "ambiguous request error decision",
-    })
+    })?;
+    let explicit_or_unqualified = explicit_reason.unwrap_or(Reason::UnqualifiedTerminal);
+    let finalize_reason = fixed_reason.unwrap_or(explicit_or_unqualified);
+    let directive = match kind {
+        RequestErrorDirectiveKind::ContinueNextAttempt => Directive::ContinueNextAttempt {
+            preserve_retry_selection: true,
+            cleanup_reason,
+        },
+        RequestErrorDirectiveKind::ProjectTerminal => Directive::TerminalProjectProvider {
+            cleanup_reason,
+            finalize_reason,
+        },
+        RequestErrorDirectiveKind::ClientDisconnect => Directive::TerminalClientDisconnect {
+            cleanup_reason,
+            finalize_reason,
+        },
+        RequestErrorDirectiveKind::RejectNonProvider => Directive::TerminalRejectNonProvider {
+            cleanup_reason,
+            finalize_reason,
+        },
+    };
+    let plan = match kind {
+        RequestErrorDirectiveKind::ContinueNextAttempt => Plan::RetryOrReselect {
+            cleanup_reason,
+            next_state: Planned,
+        },
+        _ => Plan::TerminalErrorFinalize {
+            cleanup_reason,
+            finalize_reason,
+        },
+    };
+    Ok((directive, plan))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
