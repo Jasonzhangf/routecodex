@@ -9,9 +9,9 @@ use super::{
 use futures_util::StreamExt;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ThinkingTagConsumerPhase {
-    Buffering,
-    Emitted,
-    Done,
+    ThinkingBuffering,
+    ThinkingEmitted,
+    ThinkingDone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,34 +20,67 @@ enum ThinkingTagConsumerOp {
     Finish,
 }
 
-const THINKING_TAG_CONSUMER_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
-    ThinkingTagConsumerPhase,
-    ThinkingTagConsumerOp,
-    (),
-    ThinkingTagConsumerPhase,
-> = routecodex_v3_config::table_fsm::TableFsmSpec {
-    is_terminal: |p| p == ThinkingTagConsumerPhase::Done,
-    terminal_reason: "thinking-tag consumer already finished",
-    rules: &[
-        routecodex_v3_config::table_fsm::TableFsmOpRule {
-            op: ThinkingTagConsumerOp::EmitBuffered,
-            guard: |p, _| {
-                if p == ThinkingTagConsumerPhase::Buffering {
-                    Ok(())
-                } else {
-                    Err("buffered frames already emitted".into())
-                }
-            },
-            plan: |_, _| ThinkingTagConsumerPhase::Emitted,
-        },
-        routecodex_v3_config::table_fsm::TableFsmOpRule {
-            op: ThinkingTagConsumerOp::Finish,
-            guard: |_, _| Ok(()),
-            plan: |_, _| ThinkingTagConsumerPhase::Done,
-        },
-    ],
-    apply: |_, &next| next,
-};
+#[derive(Debug, Clone, Copy)]
+struct ThinkingTagConsumerTransition {
+    from: ThinkingTagConsumerPhase,
+    op: ThinkingTagConsumerOp,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    guard: &'static str,
+    to: ThinkingTagConsumerPhase,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    emit: &'static str,
+}
+
+// @table:transitions object=ThinkingTagConsumer module=runtime initial=ThinkingBuffering terminal=ThinkingDone
+const THINKING_TAG_CONSUMER_TRANSITIONS: &[ThinkingTagConsumerTransition] = &[
+    ThinkingTagConsumerTransition {
+        from: ThinkingTagConsumerPhase::ThinkingBuffering,
+        op: ThinkingTagConsumerOp::EmitBuffered,
+        guard: "buffering",
+        to: ThinkingTagConsumerPhase::ThinkingEmitted,
+        emit: "thinking_tag.emitted",
+    },
+    ThinkingTagConsumerTransition {
+        from: ThinkingTagConsumerPhase::ThinkingBuffering,
+        op: ThinkingTagConsumerOp::Finish,
+        guard: "always",
+        to: ThinkingTagConsumerPhase::ThinkingDone,
+        emit: "thinking_tag.finished",
+    },
+    ThinkingTagConsumerTransition {
+        from: ThinkingTagConsumerPhase::ThinkingEmitted,
+        op: ThinkingTagConsumerOp::Finish,
+        guard: "always",
+        to: ThinkingTagConsumerPhase::ThinkingDone,
+        emit: "thinking_tag.finished",
+    },
+];
+
+fn thinking_tag_consumer_deny_reason(
+    phase: ThinkingTagConsumerPhase,
+    op: ThinkingTagConsumerOp,
+) -> String {
+    if phase == ThinkingTagConsumerPhase::ThinkingDone {
+        return "thinking-tag consumer already finished".to_string();
+    }
+    match op {
+        ThinkingTagConsumerOp::EmitBuffered => "buffered frames already emitted".to_string(),
+        ThinkingTagConsumerOp::Finish => "thinking-tag consumer already finished".to_string(),
+    }
+}
+
+fn evaluate_thinking_tag_consumer_transition(
+    phase: ThinkingTagConsumerPhase,
+    op: ThinkingTagConsumerOp,
+) -> Result<ThinkingTagConsumerPhase, String> {
+    routecodex_v3_config::table_fsm::decide_one(
+        THINKING_TAG_CONSUMER_TRANSITIONS,
+        |row| row.from == phase && row.op == op,
+        |row| *row,
+    )
+    .map(|row| row.to)
+    .map_err(|_| thinking_tag_consumer_deny_reason(phase, op))
+}
 
 pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
     source: V3ProviderAttemptSseStream,
@@ -61,8 +94,8 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
 
     impl V3DirectResponsesThinkingTagConsumerState {
         fn advance(&mut self, op: ThinkingTagConsumerOp) {
-            if let Ok(next) = THINKING_TAG_CONSUMER_FSM.evaluate(self.phase, op, &()) {
-                self.phase = THINKING_TAG_CONSUMER_FSM.apply(self.phase, &next);
+            if let Ok(next) = evaluate_thinking_tag_consumer_transition(self.phase, op) {
+                self.phase = next;
             }
         }
     }
@@ -72,15 +105,15 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
             source,
             detector: SseIncrementalDecoder::new(SseTransportLimits::default()),
             buffered_frames: Vec::new(),
-            phase: ThinkingTagConsumerPhase::Buffering,
+            phase: ThinkingTagConsumerPhase::ThinkingBuffering,
         },
         |mut state| async move {
             loop {
-                if state.phase == ThinkingTagConsumerPhase::Done {
+                if state.phase == ThinkingTagConsumerPhase::ThinkingDone {
                     return None;
                 }
                 match state.source.next().await {
-                    Some(Ok(chunk)) if state.phase == ThinkingTagConsumerPhase::Emitted => {
+                    Some(Ok(chunk)) if state.phase == ThinkingTagConsumerPhase::ThinkingEmitted => {
                         return Some((Ok(chunk), state))
                     }
                     Some(Ok(chunk)) => {
