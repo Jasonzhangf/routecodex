@@ -223,23 +223,25 @@ const RESPONSES_PROVIDER_EVENT_TABLE: &[(&str, ResponsesProviderEventRule)] = &[
     ),
 ];
 
-const TEXT_PAYLOAD_FIELDS: &[&str] = &[
-    "delta",
-    "text",
-    "refusal",
-    "arguments",
-    "input",
-    "code",
-    "transcript",
+// @table:decisions object=ProviderResponsesTextPayloadFields module=runtime-sse
+const TEXT_PAYLOAD_FIELDS: &[(&str, bool)] = &[
+    ("delta", true),
+    ("text", true),
+    ("refusal", true),
+    ("arguments", true),
+    ("input", true),
+    ("code", true),
+    ("transcript", true),
 ];
 
-const ANTHROPIC_CROSS_PROTOCOL_EVENTS: &[&str] = &[
-    "message_start",
-    "content_block_start",
-    "content_block_delta",
-    "content_block_stop",
-    "message_delta",
-    "message_stop",
+// @table:decisions object=AnthropicCrossProtocolSseEvents module=runtime-sse
+const ANTHROPIC_CROSS_PROTOCOL_EVENTS: &[(&str, bool)] = &[
+    ("message_start", true),
+    ("content_block_start", true),
+    ("content_block_delta", true),
+    ("content_block_stop", true),
+    ("message_delta", true),
+    ("message_stop", true),
 ];
 
 pub(crate) fn classify_v3_provider_responses_json_event(
@@ -341,7 +343,7 @@ pub(crate) fn classify_v3_provider_responses_json_event(
             }
             ResponsesProviderEventRule::TextPayloadDelta => {
                 let has_output =
-                    routecodex_v3_config::table_fsm::matching(TEXT_PAYLOAD_FIELDS, |field| {
+                    routecodex_v3_config::table_fsm::matching(TEXT_PAYLOAD_FIELDS, |(field, _)| {
                         has_non_empty_string(event.get(*field))
                     })
                     .next()
@@ -387,8 +389,8 @@ pub(crate) fn classify_v3_provider_responses_json_event(
 }
 
 pub(crate) fn is_v3_cross_protocol_anthropic_sse_event_type(event_type: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(ANTHROPIC_CROSS_PROTOCOL_EVENTS, |&event| {
-        event == event_type
+    routecodex_v3_config::table_fsm::select(ANTHROPIC_CROSS_PROTOCOL_EVENTS, |(event, _)| {
+        *event == event_type
     })
     .is_some()
 }

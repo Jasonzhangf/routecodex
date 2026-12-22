@@ -93,7 +93,32 @@ pub(super) const ANTHROPIC_NATIVE_HISTORY_LAYOUT_EXTENSION: &str =
     "anthropic_native_history_layout";
 pub(super) const ANTHROPIC_NATIVE_SEARCH_BLOCKS_RESPONSE_EXTENSION: &str =
     "anthropic_native_search_blocks_response";
-const ANTHROPIC_ENTRY_PASSTHROUGH_EXTENSION_KEYS: &[&str] = &["context_management"];
+// @table:decisions object=AnthropicEntryPassthroughExtensionKeys module=anthropic-codec
+const ANTHROPIC_ENTRY_PASSTHROUGH_EXTENSION_KEYS: &[(&str, bool)] = &[("context_management", true)];
+
+// @table:decisions object=AnthropicThinkingReasoningFieldMap module=anthropic-codec
+const ANTHROPIC_THINKING_REASONING_FIELD_MAP: &[(&str, &str)] = &[
+    ("type", "reasoning_thinking_mode"),
+    ("budget_tokens", "reasoning_budget_tokens"),
+    ("display", "reasoning_display_policy"),
+];
+
+// @table:decisions object=AnthropicToResponsesPassthroughFields module=anthropic-codec
+const ANTHROPIC_TO_RESPONSES_PASSTHROUGH_FIELDS: &[(&str, bool)] = &[
+    ("temperature", true),
+    ("top_p", true),
+    ("top_k", true),
+    ("user", true),
+    ("parallel_tool_calls", true),
+];
+
+// @table:decisions object=ResponsesToAnthropicPassthroughFields module=anthropic-codec
+const RESPONSES_TO_ANTHROPIC_PASSTHROUGH_FIELDS: &[(&str, bool)] = &[
+    ("temperature", true),
+    ("top_p", true),
+    ("top_k", true),
+    ("service_tier", true),
+];
 
 pub type V3AnthropicCodecStage = V3ProtocolCodecStage;
 pub type V3AnthropicCodecTrace = V3ProtocolCodecTrace;
@@ -347,11 +372,7 @@ pub fn encode_v3_anthropic_request_as_responses_semantic(
     }
     if let Some(thinking) = object.get("thinking").and_then(Value::as_object) {
         output.extend(routecodex_v3_config::table_fsm::matching_map(
-            &[
-                ("type", "reasoning_thinking_mode"),
-                ("budget_tokens", "reasoning_budget_tokens"),
-                ("display", "reasoning_display_policy"),
-            ],
+            ANTHROPIC_THINKING_REASONING_FIELD_MAP,
             |&(source, target)| {
                 thinking
                     .get(source)
@@ -399,17 +420,15 @@ pub fn encode_v3_anthropic_request_as_responses_semantic(
     }
     output.extend(routecodex_v3_config::table_fsm::matching_map(
         ANTHROPIC_ENTRY_PASSTHROUGH_EXTENSION_KEYS,
-        |&key| object.get(key).map(|value| (key.to_owned(), value.clone())),
+        |&(key, _)| object.get(key).map(|value| (key.to_owned(), value.clone())),
     ));
     output.extend(routecodex_v3_config::table_fsm::matching_map(
-        &[
-            "temperature",
-            "top_p",
-            "top_k",
-            "user",
-            "parallel_tool_calls",
-        ],
-        |&key| object.get(key).map(|value| (key.to_owned(), value.clone())),
+        ANTHROPIC_TO_RESPONSES_PASSTHROUGH_FIELDS,
+        |&(key, enabled)| {
+            enabled
+                .then(|| object.get(key).map(|value| (key.to_owned(), value.clone())))
+                .flatten()
+        },
     ));
     if let Some(value) = object
         .get("max_output_tokens")
@@ -526,7 +545,7 @@ pub(crate) fn encode_v3_responses_semantic_as_anthropic_request_with_drops(
     }
     output.extend(routecodex_v3_config::table_fsm::matching_map(
         ANTHROPIC_ENTRY_PASSTHROUGH_EXTENSION_KEYS,
-        |&key| object.get(key).map(|value| (key.to_owned(), value.clone())),
+        |&(key, _)| object.get(key).map(|value| (key.to_owned(), value.clone())),
     ));
     project_responses_text_as_anthropic_output_config(
         &mut output,
@@ -536,8 +555,12 @@ pub(crate) fn encode_v3_responses_semantic_as_anthropic_request_with_drops(
     validate_responses_cache_and_store_for_anthropic(responses_request_extension, &mut drops)?;
     project_chat_reasoning_effort_as_anthropic_output_config(&mut output, object)?;
     output.extend(routecodex_v3_config::table_fsm::matching_map(
-        &["temperature", "top_p", "top_k", "service_tier"],
-        |&key| object.get(key).map(|value| (key.to_owned(), value.clone())),
+        RESPONSES_TO_ANTHROPIC_PASSTHROUGH_FIELDS,
+        |&(key, enabled)| {
+            enabled
+                .then(|| object.get(key).map(|value| (key.to_owned(), value.clone())))
+                .flatten()
+        },
     ));
     if let Some(metadata) = responses_metadata_as_anthropic_metadata(responses_request_extension)? {
         output.insert("metadata".to_string(), metadata);
@@ -783,19 +806,20 @@ fn responses_reasoning_fields_as_anthropic_thinking(
 }
 
 fn strip_unmapped_responses_reasoning_extensions(input: &mut Value) {
-    const RESPONSES_ONLY_REASONING_KEYS: &[&str] = &[
-        "reasoning_context_policy",
-        "reasoning_mode",
-        "reasoning_include_thoughts",
+    // @table:decisions object=ResponsesOnlyReasoningKeys module=anthropic-codec
+    const RESPONSES_ONLY_REASONING_KEYS: &[(&str, bool)] = &[
+        ("reasoning_context_policy", true),
+        ("reasoning_mode", true),
+        ("reasoning_include_thoughts", true),
     ];
     let Some(object) = input.as_object_mut() else {
         return;
     };
     let stripped: Vec<_> =
-        routecodex_v3_config::table_fsm::matching(RESPONSES_ONLY_REASONING_KEYS, |key| {
+        routecodex_v3_config::table_fsm::matching(RESPONSES_ONLY_REASONING_KEYS, |(key, _)| {
             object.contains_key(*key)
         })
-        .copied()
+        .map(|(key, _)| *key)
         .collect();
     for key in &stripped {
         object.remove(*key);
