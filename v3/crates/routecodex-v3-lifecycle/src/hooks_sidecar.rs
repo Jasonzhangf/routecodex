@@ -705,18 +705,12 @@ pub(crate) async fn start_configured_hooks_sidecar(
     start_configured_hooks_sidecar_with_timeout(instance_dir, SIDECAR_START_TIMEOUT).await
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum HooksRuntimeMode {
-    InternalHooksd,
-    LegacySupervisor,
-}
-
 fn hooks_runtime_mode(
     record: &Value,
     record_path: &Path,
 ) -> Result<HooksRuntimeMode, V3LifecycleError> {
     let mode = match record.get("hooks_runtime") {
-        None => "internal_hooksd",
+        None => return Ok(DEFAULT_HOOKS_RUNTIME_MODE),
         Some(Value::String(mode)) => mode.as_str(),
         Some(other) => {
             return Err(V3LifecycleError::Validation(format!(
@@ -725,17 +719,12 @@ fn hooks_runtime_mode(
             )));
         }
     };
-    match mode {
-        "internal_hooksd" => Ok(HooksRuntimeMode::InternalHooksd),
-        // The legacy external supervisor is reachable only through an explicit
-        // install-record declaration; runtime selection must not be inferred
-        // from which binary happens to exist in the bin directory.
-        "legacy_supervisor" => Ok(HooksRuntimeMode::LegacySupervisor),
-        other => Err(V3LifecycleError::Validation(format!(
-            "hooks install record {} declares unsupported hooks_runtime {other}",
+    declared_hooks_runtime_mode(mode).ok_or_else(|| {
+        V3LifecycleError::Validation(format!(
+            "hooks install record {} declares unsupported hooks_runtime {mode}",
             record_path.display()
-        ))),
-    }
+        ))
+    })
 }
 
 #[cfg(test)]

@@ -30,6 +30,8 @@ mod exec_restart;
 use exec_restart::*;
 mod lifecycle_policy;
 use lifecycle_policy::*;
+mod hooks_sidecar_policy;
+use hooks_sidecar_policy::*;
 mod foreground;
 use foreground::*;
 mod fs_locks;
@@ -1758,6 +1760,7 @@ enum RestartRecoveryAction {
     FailControlError,
 }
 
+// @table:decisions object=RestartRecoveryAction module=lifecycle
 const RESTART_RECOVERY_TABLE: &[(
     RestartControlExchangeKind,
     bool,
