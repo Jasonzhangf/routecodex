@@ -1,5 +1,6 @@
 use crate::types::V3EntryProtocolExecutionMode;
 
+// @table:decisions object=EntryProtocolEndpoint module=config
 const ENDPOINTS: &[(&str, &[&str])] = &[
     ("responses", &["/v1/responses", "/v1/responses/compact"]),
     ("anthropic", &["/v1/messages"]),
