@@ -8,6 +8,7 @@ use std::ops::RangeInclusive;
 
 // A status in the first two ranges is sufficient evidence even if the body
 // was truncated. Other errors require a complete, irrecoverable body.
+// @table:decisions object=ActiveKeyRotationHttpRule module=error
 const ROTATION_HTTP_RULES: &[(RangeInclusive<u16>, bool)] =
     &[(401..=403, false), (502..=504, false), (400..=599, true)];
 
@@ -109,6 +110,7 @@ const DELIVERY_SOURCES: &[V3ErrorSourceKind] = &[
     V3ErrorSourceKind::ProviderCompatPayloadBoundaryViolation,
 ];
 
+// @table:decisions object=ActiveKeyFailureDelivery module=error
 const DELIVERY_RULES: &[(DeliveryFact, V3ActiveKeyFailureClass)] = {
     use DeliveryFact::*;
     use V3ActiveKeyFailureClass::*;
@@ -164,6 +166,7 @@ pub fn classify_v3_active_key_failure(
     .1
 }
 
+// @table:decisions object=ActiveKeyFailureRecovery module=error
 const RECOVERY_RULES: &[(
     V3ActiveKeyFailureClass,
     Option<bool>,
