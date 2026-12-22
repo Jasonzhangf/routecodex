@@ -76,13 +76,21 @@ fn chip_precompiled_err04_exhaustion(
     Ok(exhaustion)
 }
 
-fn chip_precompiled_err05_decision(
-    ctx: &V3PrecompiledErrorDecisionContext,
-    exhaustion: V3Error04TargetExhaustionDecision,
-) -> Result<(Value, V3Error05ExecutionDecision), String> {
-    let decision = (ctx.decide)(exhaustion);
-    let projection = serde_json::to_value(&decision).map_err(|error| error.to_string())?;
-    Ok((projection, decision))
+impl table_fsm::l0_chips::V3L0JsonProjectionPolicy<
+    V3Error04TargetExhaustionDecision,
+    V3Error05ExecutionDecision,
+> for V3PrecompiledErrorDecisionContext
+{
+    fn project_payload(
+        &self,
+        exhaustion: V3Error04TargetExhaustionDecision,
+    ) -> Result<V3Error05ExecutionDecision, String> {
+        Ok((self.decide)(exhaustion))
+    }
+
+    fn serialization_error(&self, error: serde_json::Error) -> String {
+        error.to_string()
+    }
 }
 
 impl table_fsm::l0_chips::V3L0ArcOutputGatePolicy<(Value, V3Error05ExecutionDecision)>
@@ -109,7 +117,7 @@ pub(super) fn precompiled_error_02_to_05_circuit() -> impl CompositeChip<
     V3Error01SourceRaised,
     (Value, V3Error05ExecutionDecision),
 > {
-    use table_fsm::l0_chips::l0_validate_arc_output;
+    use table_fsm::l0_chips::{l0_project_json_payload, l0_validate_arc_output};
     StaticChain::bind_chips(
         "v3.operation_runner.error.error_err02_to_error_err05",
         "error-source",
@@ -137,11 +145,11 @@ pub(super) fn precompiled_error_02_to_05_circuit() -> impl CompositeChip<
                 chip_precompiled_err04_exhaustion,
             ),
             Chip::new(
-                "error_err05_execution_decision",
+                "routecodex.v3.l0.project_json_payload",
                 "error-target-exhaustion",
                 "error-execution-decision-candidate",
                 Effect::Read,
-                chip_precompiled_err05_decision,
+                l0_project_json_payload,
             ),
             Chip::new(
                 "routecodex.v3.l0.validate_arc_output",
@@ -167,19 +175,28 @@ pub(super) struct V3PrecompiledErrorTerminalContext {
     pub decision_projection: Value,
 }
 
-fn chip_precompiled_err06_project_terminal(
-    ctx: &V3PrecompiledErrorTerminalContext,
-    terminal: V3Error05TerminalDecision,
-) -> Result<(Value, V3Error06ClientProjected), String> {
-    validate_prepared_node_input(
-        V3OperationGraph::Error,
-        "error_err06_client_projected",
-        &ctx.decision_projection,
-    )?;
-    let projected = build_v3_error_06_client_projected_from_v3_error_05(terminal);
-    let projection = serde_json::to_value(&projected)
-        .map_err(|error| format!("Error06 projection serialization failed: {error}"))?;
-    Ok((projection, projected))
+impl table_fsm::l0_chips::V3L0JsonProjectionPolicy<
+    V3Error05TerminalDecision,
+    V3Error06ClientProjected,
+> for V3PrecompiledErrorTerminalContext
+{
+    fn project_payload(
+        &self,
+        terminal: V3Error05TerminalDecision,
+    ) -> Result<V3Error06ClientProjected, String> {
+        validate_prepared_node_input(
+            V3OperationGraph::Error,
+            "error_err06_client_projected",
+            &self.decision_projection,
+        )?;
+        Ok(build_v3_error_06_client_projected_from_v3_error_05(
+            terminal,
+        ))
+    }
+
+    fn serialization_error(&self, error: serde_json::Error) -> String {
+        format!("Error06 projection serialization failed: {error}")
+    }
 }
 
 impl table_fsm::l0_chips::V3L0ArcOutputGatePolicy<(Value, V3Error06ClientProjected)>
@@ -206,18 +223,18 @@ pub(super) fn precompiled_error_06_terminal_circuit() -> impl CompositeChip<
     V3Error05TerminalDecision,
     (Value, V3Error06ClientProjected),
 > {
-    use table_fsm::l0_chips::l0_validate_arc_output;
+    use table_fsm::l0_chips::{l0_project_json_payload, l0_validate_arc_output};
     StaticChain::bind_chips(
         "v3.operation_runner.error.error_err06_client_projected",
         "error-execution-decision",
         "internal-error-outcome",
         [
             Chip::new(
-                "error_err06_client_projected",
+                "routecodex.v3.l0.project_json_payload",
                 "error-execution-decision",
                 "internal-error-outcome-candidate",
                 Effect::Read,
-                chip_precompiled_err06_project_terminal,
+                l0_project_json_payload,
             ),
             Chip::new(
                 "routecodex.v3.l0.validate_arc_output",

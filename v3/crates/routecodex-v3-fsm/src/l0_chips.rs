@@ -346,6 +346,29 @@ where
     cold.finalize_pick(input, picked)
 }
 
+// --- L0 Chip 5: `routecodex.v3.l0.project_json_payload` -----------------------
+
+/// Typed cold policy contract for payload projection + canonical JSON serialization steps.
+pub trait V3L0JsonProjectionPolicy<In, Out> {
+    fn project_payload(&self, input: In) -> Result<Out, String>;
+    fn serialization_error(&self, error: serde_json::Error) -> String;
+}
+
+/// Shared `L0` chip step (`routecodex.v3.l0.project_json_payload`) projecting a typed
+/// payload and serializing it into the DAGPipe `Value` envelope across Error05/Error06 circuits.
+pub fn l0_project_json_payload<C, In, Out>(
+    cold: &C,
+    input: In,
+) -> Result<(serde_json::Value, Out), String>
+where
+    C: V3L0JsonProjectionPolicy<In, Out>,
+    Out: serde::Serialize,
+{
+    let projected = cold.project_payload(input)?;
+    let value = serde_json::to_value(&projected).map_err(|error| cold.serialization_error(error))?;
+    Ok((value, projected))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

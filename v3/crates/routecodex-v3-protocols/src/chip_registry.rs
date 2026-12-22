@@ -76,6 +76,16 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
         owner: "routecodex-v3-fsm",
         sealed_ref: "",
     },
+    ChipRegistryRow {
+        chip_id: "routecodex.v3.l0.project_json_payload",
+        tier: "L0",
+        cold_policy: "V3L0JsonProjectionPolicy",
+        in_port: "typed-projection-input",
+        out_port: "json-projected-payload",
+        effect: "Read",
+        owner: "routecodex-v3-fsm",
+        sealed_ref: "",
+    },
     // --- L1 Composite Circuits (`#[compile_chips]`) --------------------------
     ChipRegistryRow {
         chip_id: "routecodex.v3.config.publish_manifest",
