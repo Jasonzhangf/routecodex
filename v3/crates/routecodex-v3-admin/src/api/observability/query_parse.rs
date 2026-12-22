@@ -7,66 +7,129 @@ use routecodex_v3_config::table_fsm::select;
 use serde_json::Value;
 use std::collections::HashMap;
 
-type QueryParamApplier = fn(&mut RecordQuery, &str) -> Result<(), String>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordQueryParamKind {
+    Page,
+    PageSize,
+    Range,
+    SortBy,
+    SortOrder,
+    TimeFromMs,
+    TimeToMs,
+    Port,
+    Provider,
+    ProviderId,
+    Ports,
+    ProviderIds,
+    IncludeProviderUsage,
+    Model,
+    Endpoint,
+    Route,
+    EntryProtocol,
+    ExecutionMode,
+    Transport,
+    Status,
+    ResponseType,
+    ErrorCategory,
+    ErrorStatusCode,
+    ErrorOrigin,
+    Session,
+    Search,
+    TimezoneOffsetMinutes,
+    From,
+    To,
+}
 
 // @table:decisions object=RecordQueryParameter module=observability
-const RECORD_QUERY_PARAMETER_TABLE: &[(&str, QueryParamApplier)] = &[
-    ("page", apply_query_page),
-    ("page_size", apply_query_page_size),
-    ("range", apply_query_range),
-    ("sort_by", apply_query_sort_by),
-    ("sort_order", apply_query_sort_order),
-    ("time_from_ms", apply_query_time_from_ms),
-    ("time_to_ms", apply_query_time_to_ms),
-    ("port", apply_query_port),
-    ("provider", apply_query_provider),
-    ("provider_id", apply_query_provider_id),
-    ("ports", apply_query_ports),
-    ("provider_ids", apply_query_provider_ids),
-    ("include_provider_usage", apply_query_include_provider_usage),
-    ("model", apply_query_model),
-    ("endpoint", apply_query_endpoint),
-    ("route", apply_query_route),
-    ("entry_protocol", apply_query_entry_protocol),
-    ("execution_mode", apply_query_execution_mode),
-    ("transport", apply_query_transport),
-    ("status", apply_query_status),
-    ("response_type", apply_query_response_type),
-    ("error_category", apply_query_error_category),
-    ("error_status_code", apply_query_error_status_code),
-    ("error_origin", apply_query_error_origin),
-    ("session", apply_query_session),
-    ("search", apply_query_search),
+const RECORD_QUERY_PARAMETER_TABLE: &[(&str, RecordQueryParamKind)] = &[
+    ("page", RecordQueryParamKind::Page),
+    ("page_size", RecordQueryParamKind::PageSize),
+    ("range", RecordQueryParamKind::Range),
+    ("sort_by", RecordQueryParamKind::SortBy),
+    ("sort_order", RecordQueryParamKind::SortOrder),
+    ("time_from_ms", RecordQueryParamKind::TimeFromMs),
+    ("time_to_ms", RecordQueryParamKind::TimeToMs),
+    ("port", RecordQueryParamKind::Port),
+    ("provider", RecordQueryParamKind::Provider),
+    ("provider_id", RecordQueryParamKind::ProviderId),
+    ("ports", RecordQueryParamKind::Ports),
+    ("provider_ids", RecordQueryParamKind::ProviderIds),
+    (
+        "include_provider_usage",
+        RecordQueryParamKind::IncludeProviderUsage,
+    ),
+    ("model", RecordQueryParamKind::Model),
+    ("endpoint", RecordQueryParamKind::Endpoint),
+    ("route", RecordQueryParamKind::Route),
+    ("entry_protocol", RecordQueryParamKind::EntryProtocol),
+    ("execution_mode", RecordQueryParamKind::ExecutionMode),
+    ("transport", RecordQueryParamKind::Transport),
+    ("status", RecordQueryParamKind::Status),
+    ("response_type", RecordQueryParamKind::ResponseType),
+    ("error_category", RecordQueryParamKind::ErrorCategory),
+    ("error_status_code", RecordQueryParamKind::ErrorStatusCode),
+    ("error_origin", RecordQueryParamKind::ErrorOrigin),
+    ("session", RecordQueryParamKind::Session),
+    ("search", RecordQueryParamKind::Search),
     (
         "timezone_offset_minutes",
-        apply_query_timezone_offset_minutes,
+        RecordQueryParamKind::TimezoneOffsetMinutes,
     ),
-    ("from", apply_query_from),
-    ("to", apply_query_to),
+    ("from", RecordQueryParamKind::From),
+    ("to", RecordQueryParamKind::To),
 ];
 
-type QuerySortProjector = fn(&QueryRow) -> String;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordQuerySortKind {
+    Result,
+    ScopePort,
+    MetaEntryProtocol,
+    MetaEndpoint,
+    MetaRouteReason,
+    MetaProvider,
+    MetaFinishReason,
+    UpdatedEpochMs,
+    FinishedEpochMs,
+    DurationMs,
+    TimingInternalMs,
+    Attempts,
+    FailedAttempts,
+    Switches,
+    UsageInputTokens,
+    UsageOutputTokens,
+    UsageTotalTokens,
+    UsageCachedTokens,
+}
 
 // @table:decisions object=RecordQuerySortKey module=observability
-const RECORD_QUERY_SORT_KEY_TABLE: &[(&str, QuerySortProjector)] = &[
-    ("result", sort_result),
-    ("scope.port", sort_scope_port),
-    ("meta.entry_protocol", sort_meta_entry_protocol),
-    ("meta.endpoint", sort_meta_endpoint),
-    ("meta.route_reason", sort_meta_route_reason),
-    ("meta.provider", sort_meta_provider),
-    ("meta.finish_reason", sort_meta_finish_reason),
-    ("updated_epoch_ms", sort_updated_epoch_ms),
-    ("finished_epoch_ms", sort_finished_epoch_ms),
-    ("duration_ms", sort_duration_ms),
-    ("timing_internal_ms", sort_timing_internal_ms),
-    ("attempts", sort_attempts),
-    ("failed_attempts", sort_failed_attempts),
-    ("switches", sort_switches),
-    ("usage_input_tokens", sort_usage_input_tokens),
-    ("usage_output_tokens", sort_usage_output_tokens),
-    ("usage_total_tokens", sort_usage_total_tokens),
-    ("usage_cached_tokens", sort_usage_cached_tokens),
+const RECORD_QUERY_SORT_KEY_TABLE: &[(&str, RecordQuerySortKind)] = &[
+    ("result", RecordQuerySortKind::Result),
+    ("scope.port", RecordQuerySortKind::ScopePort),
+    (
+        "meta.entry_protocol",
+        RecordQuerySortKind::MetaEntryProtocol,
+    ),
+    ("meta.endpoint", RecordQuerySortKind::MetaEndpoint),
+    ("meta.route_reason", RecordQuerySortKind::MetaRouteReason),
+    ("meta.provider", RecordQuerySortKind::MetaProvider),
+    ("meta.finish_reason", RecordQuerySortKind::MetaFinishReason),
+    ("updated_epoch_ms", RecordQuerySortKind::UpdatedEpochMs),
+    ("finished_epoch_ms", RecordQuerySortKind::FinishedEpochMs),
+    ("duration_ms", RecordQuerySortKind::DurationMs),
+    ("timing_internal_ms", RecordQuerySortKind::TimingInternalMs),
+    ("attempts", RecordQuerySortKind::Attempts),
+    ("failed_attempts", RecordQuerySortKind::FailedAttempts),
+    ("switches", RecordQuerySortKind::Switches),
+    ("usage_input_tokens", RecordQuerySortKind::UsageInputTokens),
+    (
+        "usage_output_tokens",
+        RecordQuerySortKind::UsageOutputTokens,
+    ),
+    ("usage_total_tokens", RecordQuerySortKind::UsageTotalTokens),
+    (
+        "usage_cached_tokens",
+        RecordQuerySortKind::UsageCachedTokens,
+    ),
 ];
 
 impl RecordQuery {
@@ -88,10 +151,10 @@ impl RecordQuery {
             if value.is_empty() {
                 continue;
             }
-            if let Some((_, apply)) =
+            if let Some((_, kind)) =
                 select(RECORD_QUERY_PARAMETER_TABLE, |row| row.0 == key.as_str())
             {
-                apply(&mut query, value)?;
+                apply_record_query_parameter(*kind, &mut query, value)?;
             }
         }
         query.usage = ProviderUsageQuery::from_params(params)?;
@@ -343,9 +406,74 @@ impl RecordQuery {
         })
         .map_or_else(
             || numeric_text(row.started_epoch_ms),
-            |entry| (entry.1)(row),
+            |entry| project_record_query_sort_key(entry.1, row),
         );
         (primary, row.updated_epoch_ms)
+    }
+}
+
+fn apply_record_query_parameter(
+    kind: RecordQueryParamKind,
+    query: &mut RecordQuery,
+    value: &str,
+) -> Result<(), String> {
+    match kind {
+        RecordQueryParamKind::Page => apply_query_page(query, value),
+        RecordQueryParamKind::PageSize => apply_query_page_size(query, value),
+        RecordQueryParamKind::Range => apply_query_range(query, value),
+        RecordQueryParamKind::SortBy => apply_query_sort_by(query, value),
+        RecordQueryParamKind::SortOrder => apply_query_sort_order(query, value),
+        RecordQueryParamKind::TimeFromMs => apply_query_time_from_ms(query, value),
+        RecordQueryParamKind::TimeToMs => apply_query_time_to_ms(query, value),
+        RecordQueryParamKind::Port => apply_query_port(query, value),
+        RecordQueryParamKind::Provider => apply_query_provider(query, value),
+        RecordQueryParamKind::ProviderId => apply_query_provider_id(query, value),
+        RecordQueryParamKind::Ports => apply_query_ports(query, value),
+        RecordQueryParamKind::ProviderIds => apply_query_provider_ids(query, value),
+        RecordQueryParamKind::IncludeProviderUsage => {
+            apply_query_include_provider_usage(query, value)
+        }
+        RecordQueryParamKind::Model => apply_query_model(query, value),
+        RecordQueryParamKind::Endpoint => apply_query_endpoint(query, value),
+        RecordQueryParamKind::Route => apply_query_route(query, value),
+        RecordQueryParamKind::EntryProtocol => apply_query_entry_protocol(query, value),
+        RecordQueryParamKind::ExecutionMode => apply_query_execution_mode(query, value),
+        RecordQueryParamKind::Transport => apply_query_transport(query, value),
+        RecordQueryParamKind::Status => apply_query_status(query, value),
+        RecordQueryParamKind::ResponseType => apply_query_response_type(query, value),
+        RecordQueryParamKind::ErrorCategory => apply_query_error_category(query, value),
+        RecordQueryParamKind::ErrorStatusCode => apply_query_error_status_code(query, value),
+        RecordQueryParamKind::ErrorOrigin => apply_query_error_origin(query, value),
+        RecordQueryParamKind::Session => apply_query_session(query, value),
+        RecordQueryParamKind::Search => apply_query_search(query, value),
+        RecordQueryParamKind::TimezoneOffsetMinutes => {
+            apply_query_timezone_offset_minutes(query, value)
+        }
+        RecordQueryParamKind::From => apply_query_from(query, value),
+        RecordQueryParamKind::To => apply_query_to(query, value),
+    }
+}
+
+fn project_record_query_sort_key(kind: RecordQuerySortKind, row: &QueryRow) -> String {
+    match kind {
+        RecordQuerySortKind::Result => sort_result(row),
+        RecordQuerySortKind::ScopePort => sort_scope_port(row),
+        RecordQuerySortKind::MetaEntryProtocol => sort_meta_entry_protocol(row),
+        RecordQuerySortKind::MetaEndpoint => sort_meta_endpoint(row),
+        RecordQuerySortKind::MetaRouteReason => sort_meta_route_reason(row),
+        RecordQuerySortKind::MetaProvider => sort_meta_provider(row),
+        RecordQuerySortKind::MetaFinishReason => sort_meta_finish_reason(row),
+        RecordQuerySortKind::UpdatedEpochMs => sort_updated_epoch_ms(row),
+        RecordQuerySortKind::FinishedEpochMs => sort_finished_epoch_ms(row),
+        RecordQuerySortKind::DurationMs => sort_duration_ms(row),
+        RecordQuerySortKind::TimingInternalMs => sort_timing_internal_ms(row),
+        RecordQuerySortKind::Attempts => sort_attempts(row),
+        RecordQuerySortKind::FailedAttempts => sort_failed_attempts(row),
+        RecordQuerySortKind::Switches => sort_switches(row),
+        RecordQuerySortKind::UsageInputTokens => sort_usage_input_tokens(row),
+        RecordQuerySortKind::UsageOutputTokens => sort_usage_output_tokens(row),
+        RecordQuerySortKind::UsageTotalTokens => sort_usage_total_tokens(row),
+        RecordQuerySortKind::UsageCachedTokens => sort_usage_cached_tokens(row),
     }
 }
 
