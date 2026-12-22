@@ -1487,28 +1487,32 @@ fn chunked_zero_heap_data_image_decoder_validates_multi_chunk_payloads_and_rejec
     ));
 }
 
-type ImageMagicPredicate = fn(&[u8]) -> bool;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImageMagicKind {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+}
 
-fn image_bytes_are_png(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-}
-fn image_bytes_are_jpeg(bytes: &[u8]) -> bool {
-    bytes.starts_with(&[0xff, 0xd8, 0xff])
-}
-fn image_bytes_are_gif(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")
-}
-fn image_bytes_are_webp(bytes: &[u8]) -> bool {
-    bytes.len() >= 12 && bytes.starts_with(b"RIFF") && bytes[8..12] == *b"WEBP"
+fn image_bytes_match_magic(kind: ImageMagicKind, bytes: &[u8]) -> bool {
+    match kind {
+        ImageMagicKind::Png => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        ImageMagicKind::Jpeg => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        ImageMagicKind::Gif => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        ImageMagicKind::Webp => {
+            bytes.len() >= 12 && bytes.starts_with(b"RIFF") && bytes[8..12] == *b"WEBP"
+        }
+    }
 }
 
 // @table:decisions object=ImageMagicPredicate module=provider-wire
-const IMAGE_MAGIC_PREDICATES: &[(&str, ImageMagicPredicate)] = &[
-    ("image/png", image_bytes_are_png),
-    ("image/jpeg", image_bytes_are_jpeg),
-    ("image/jpg", image_bytes_are_jpeg),
-    ("image/gif", image_bytes_are_gif),
-    ("image/webp", image_bytes_are_webp),
+const IMAGE_MAGIC_RULES: &[(&str, ImageMagicKind)] = &[
+    ("image/png", ImageMagicKind::Png),
+    ("image/jpeg", ImageMagicKind::Jpeg),
+    ("image/jpg", ImageMagicKind::Jpeg),
+    ("image/gif", ImageMagicKind::Gif),
+    ("image/webp", ImageMagicKind::Webp),
 ];
 
 fn validate_image_magic(
@@ -1517,8 +1521,11 @@ fn validate_image_magic(
     bytes: &[u8],
 ) -> Result<(), V3ProviderError> {
     let valid =
-        routecodex_v3_config::table_fsm::select(IMAGE_MAGIC_PREDICATES, |row| row.0 == media_type)
-            .map_or_else(|| !bytes.is_empty(), |row| (row.1)(bytes));
+        routecodex_v3_config::table_fsm::select(IMAGE_MAGIC_RULES, |row| row.0 == media_type)
+            .map_or_else(
+                || !bytes.is_empty(),
+                |row| image_bytes_match_magic(row.1, bytes),
+            );
     if valid {
         Ok(())
     } else {
