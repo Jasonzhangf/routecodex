@@ -459,3 +459,27 @@ fn black_box_request_inbound_anthropic_node_uses_stage_table() {
         assert!(semantic.get(consumed).is_none(), "consumed field {consumed} must be dropped: {semantic}");
     }
 }
+
+#[test]
+fn black_box_request_inbound_openai_chat_node_uses_stage_table() {
+    let raw = json!({
+        "model": "gpt-test",
+        "messages": [{"role": "user", "content": "hello"}],
+        "future_business_field": {"nested": [1, 2]}
+    });
+    let normalized = openai_chat_entry(raw.clone());
+    assert_eq!(*normalized.previous.payload.0, raw);
+    assert!(!normalized.canonicalized_from_responses);
+    let rules = crate::protocol_tables::stage_tables::stage_tables()
+        .expect("stage tables load")
+        .rules(
+            crate::protocol_tables::stage_tables::V3Stage::RequestInbound,
+            "openai_chat",
+        )
+        .expect("OpenAI Chat request inbound must be declared by the stage table");
+    assert_eq!(rules.len(), 1);
+    assert_eq!(
+        rules[0].op,
+        crate::protocol_tables::stage_tables::V3StageOp::Preserve
+    );
+}

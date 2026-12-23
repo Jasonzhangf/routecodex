@@ -4,6 +4,7 @@
   "protocols": ["openai_chat", "responses", "anthropic", "gemini"],
   "description": "ReqInbound02: client request wire -> canonical Chat request. Rows own source path, target path, ordering, and operator/table selection.",
   "rules": [
+    {"protocol": "openai_chat", "source": "$", "target": "$", "op": "preserve"},
     {"protocol": "gemini", "source": "model", "target": "model", "op": "copy"},
     {"protocol": "gemini", "source": "systemInstruction", "target": "messages", "op": "operator", "operator": "gemini.system_instruction"},
     {"protocol": "gemini", "source": "contents", "target": "messages", "op": "operator", "operator": "gemini.contents"},
