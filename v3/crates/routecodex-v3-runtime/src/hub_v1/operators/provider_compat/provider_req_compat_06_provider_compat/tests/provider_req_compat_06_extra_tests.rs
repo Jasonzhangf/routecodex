@@ -45,3 +45,53 @@ fn openai_chat_deepseek_v41_preserves_standard_chat_parallel_tool_calls() {
     let payload = req_compat.provider_semantic_payload();
     assert_eq!(payload["parallel_tool_calls"], true, "{payload}");
 }
+
+#[test]
+fn deepseek_runtime_consumer_equivalence_matrix() {
+    for profile in [
+        None,
+        Some("chat:deepseek-max"),
+        Some("responses:deepseek-console-go"),
+        Some("CHAT:DEEPSEEK-MAX"),
+    ] {
+        for model in ["alias", " DEEPSEEK-V4.1-FLASH ", "deepseek-v3"] {
+            for protocol in [
+                V3HubProviderWireProtocol::OpenAiChat,
+                V3HubProviderWireProtocol::Responses,
+                V3HubProviderWireProtocol::Anthropic,
+                V3HubProviderWireProtocol::Gemini,
+            ] {
+                let req = relay_req07_for_entry(
+                    V3HubEntryProtocol::OpenAiChat,
+                    json!({"model":"alias","messages":[{"role":"user","content":"hello"}]}),
+                    protocol,
+                );
+                let mut selected = req.previous.selected_target;
+                selected.compatibility_profile = profile.map(str::to_string);
+                selected.model_id = model.to_string();
+                selected.wire_model = "other".to_string();
+                let mut actual =
+                    json!({"store":false,"tool_choice":"required","parallel_tool_calls":true});
+                let mut expected = actual.clone();
+                let family = matches!(
+                    profile,
+                    Some("chat:deepseek-max" | "responses:deepseek-console-go")
+                ) || matches!(
+                    model.trim().to_ascii_lowercase().as_str(),
+                    "deepseek-v4-flash" | "deepseek-v4.1-flash"
+                );
+                if family
+                    && matches!(
+                        protocol,
+                        V3HubProviderWireProtocol::OpenAiChat
+                            | V3HubProviderWireProtocol::Responses
+                    )
+                {
+                    provider_compat_core::apply_deepseek_v4_request_compat(&mut expected);
+                }
+                normalize_deepseek_tool_choice(&mut actual, &selected, protocol);
+                assert_eq!(actual, expected, "{profile:?}/{model}/{protocol:?}");
+            }
+        }
+    }
+}

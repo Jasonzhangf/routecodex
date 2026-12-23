@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 mod cc_sol;
 mod custom_tool_function;
+pub mod deepseek_capability;
 mod deepseek_console_go;
 mod fnv1a;
 pub mod learned_denylist;
