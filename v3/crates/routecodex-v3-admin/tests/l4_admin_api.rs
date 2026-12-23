@@ -1529,9 +1529,9 @@ async fn observability_filters_by_error_origin() {
 /// Every browser-requestable WebUI asset must really be served by the admin router.
 ///
 /// `api/mod.rs` serves static assets from an exhaustive allowlist - there is no `ServeDir`, no
-/// wildcard and no fallback - so shipping a new view module without registering it in three
-/// places (`include_str!` const, `build_router` route, `static_serve` match arm) makes the
-/// browser 404 the module, the ES module graph fails to resolve, and the whole page dies.
+/// wildcard and no fallback - so shipping a new view module without registering it in two
+/// places (`include_str!` const and `ADMIN_STATIC_ASSETS` row) makes the browser 404 the
+/// module, the ES module graph fails to resolve, and the whole page dies.
 /// That is invisible to the smoke scripts, which read files from disk: only a request through
 /// the real router can see it. This walks the real `admin-webui` directory and GETs every asset.
 #[tokio::test]
@@ -1577,8 +1577,7 @@ async fn every_webui_asset_is_served_by_the_admin_router() {
             response.status(),
             reqwest::StatusCode::OK,
             "/{asset} is a browser-requestable WebUI asset but the admin router does not serve it. \
-             Register it in api/mod.rs (build_router route + static_serve match arm) and add the \
-             include_str! const in lib.rs."
+             Register it in ADMIN_STATIC_ASSETS in api/mod.rs and add the include_str! const in lib.rs."
         );
         let body = response.text().await.expect("asset body");
         assert!(!body.is_empty(), "/{asset} was served with an empty body");

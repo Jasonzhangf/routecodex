@@ -6,7 +6,6 @@ use super::V3HubProviderWireProtocol;
 use futures_util::StreamExt;
 use routecodex_v3_config::table_fsm::{decide_one, DecisionError};
 
-// @table:decisions object=ProviderDeliverableTerminalReason module=provider-compat
 // @table:decisions object=GeminiKnownBusinessPartFields module=provider-compat-business-content
 const GEMINI_KNOWN_BUSINESS_PART_FIELDS: &[(&str, bool)] = &[
     ("text", true),
@@ -26,6 +25,7 @@ const RESPONSES_COMPACT_ITEM_FAILURE_STATUSES: &[(&str, bool)] = &[
     ("cancelled", true),
 ];
 
+// @table:decisions object=ProviderDeliverableTerminalReason module=provider-compat
 const PROVIDER_DELIVERABLE_TERMINAL_REASON_TABLE: &[(V3HubProviderWireProtocol, &str, bool)] = &[
     (V3HubProviderWireProtocol::Responses, "content_filter", true),
     (
