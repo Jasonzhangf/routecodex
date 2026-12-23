@@ -1,5 +1,6 @@
 use routecodex_v3_sse::SseField;
 use serde_json::Value;
+use std::borrow::Cow;
 
 use super::{V3HubProviderWireProtocol, V3RuntimeStreamObservation};
 #[path = "provider_responses_event_classification.rs"]
@@ -50,17 +51,27 @@ pub(crate) fn parse_v3_provider_sse_json_data(data: &str) -> Result<Option<Value
 /// 续行补 `data:` 前缀；SSE framing 层会把这种行保留为 field name。只有当
 /// 当前 JSON 仍处于字符串内，或续行明显以 JSON 结构字符开头时，才把它
 /// 恢复为 data；普通 `event`/扩展 field 继续保持非 payload 语义。
+#[cfg(test)]
 pub(crate) fn collect_v3_provider_sse_json_data(fields: &[SseField]) -> String {
-    let mut data = String::new();
+    collect_v3_provider_sse_json_data_cow(fields).into_owned()
+}
+
+/// 常用的单 `data:` 帧直接借用 field 内容，不复制整段 JSON；只有
+/// 多行拼接/续行恢复时才构造 owned 缓冲。
+pub(crate) fn collect_v3_provider_sse_json_data_cow<'a>(
+    fields: &'a [SseField],
+) -> Cow<'a, str> {
+    let mut data: Option<Cow<'a, str>> = None;
     let mut in_string = false;
     let mut escaped = false;
     for field in fields {
         let SseField::Named { name, value } = field else {
             continue;
         };
+        let has_nonempty_data = data.as_deref().is_some_and(|text| !text.is_empty());
         let fragment = if name == "data" {
             Some(value.as_str())
-        } else if !data.is_empty()
+        } else if has_nonempty_data
             && (in_string
                 || name
                     .trim_start()
@@ -75,10 +86,22 @@ pub(crate) fn collect_v3_provider_sse_json_data(fields: &[SseField]) -> String {
         let Some(fragment) = fragment else {
             continue;
         };
-        if !data.is_empty() {
-            data.push('\n');
+        if let Some(existing) = data.as_mut() {
+            if existing.is_empty() {
+                *existing = Cow::Borrowed(fragment);
+            } else if let Cow::Owned(owned) = existing {
+                owned.push('\n');
+                owned.push_str(fragment);
+            } else {
+                let mut owned = String::with_capacity(existing.len() + 1 + fragment.len());
+                owned.push_str(existing);
+                owned.push('\n');
+                owned.push_str(fragment);
+                *existing = Cow::Owned(owned);
+            }
+        } else {
+            data = Some(Cow::Borrowed(fragment));
         }
-        data.push_str(fragment);
         for character in fragment.chars() {
             if escaped {
                 escaped = false;
@@ -89,19 +112,19 @@ pub(crate) fn collect_v3_provider_sse_json_data(fields: &[SseField]) -> String {
             }
         }
     }
-    data
+    data.unwrap_or(Cow::Borrowed(""))
 }
 
 pub(crate) fn normalize_v3_provider_sse_json_data_for_event_name(
     provider_protocol: V3HubProviderWireProtocol,
     fields: &[SseField],
 ) -> Result<String, String> {
-    let data = collect_v3_provider_sse_json_data(fields);
+    let data = collect_v3_provider_sse_json_data_cow(fields);
     let event_name = fields.iter().find_map(|field| match field {
         SseField::Named { name, value } if name == "event" => Some(value.as_str()),
         _ => None,
     });
-    normalize_v3_provider_sse_json_data_with_event_name(provider_protocol, &data, event_name)
+    normalize_v3_provider_sse_json_data_with_event_name(provider_protocol, data.as_ref(), event_name)
 }
 
 pub(crate) fn normalize_v3_provider_sse_json_data_with_event_name(
@@ -587,8 +610,8 @@ pub(crate) fn is_v3_provider_sse_transport_keepalive_frame(fields: &[SseField]) 
         SseField::Named { name, value } if name == "event" => Some(value.as_str()),
         _ => None,
     });
-    let data = collect_v3_provider_sse_json_data(fields);
-    if is_v3_provider_sse_keepalive_text(&data) {
+    let data = collect_v3_provider_sse_json_data_cow(fields);
+    if is_v3_provider_sse_keepalive_text(data.as_ref()) {
         return true;
     }
     if event_name.is_some_and(is_v3_provider_sse_transport_keepalive_event_type) {

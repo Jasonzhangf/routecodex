@@ -659,6 +659,38 @@ fn provider_json_continuation_without_data_prefix_is_preserved() {
 }
 
 #[test]
+fn single_data_field_is_borrowed_without_copying_json() {
+    let value = r#"{"type":"response.completed"}"#;
+    let fields = vec![SseField::Named {
+        name: "data".to_string(),
+        value: value.to_string(),
+    }];
+    let data = collect_v3_provider_sse_json_data_cow(&fields);
+    assert!(matches!(data, std::borrow::Cow::Borrowed(_)));
+    assert_eq!(data.as_ref(), value);
+}
+
+#[test]
+fn multi_data_fields_are_joined_into_owned_buffer() {
+    let fields = vec![
+        SseField::Named {
+            name: "data".to_string(),
+            value: r#"{"type":"response.output_text.delta","#.to_string(),
+        },
+        SseField::Named {
+            name: "data".to_string(),
+            value: r#""delta":"ok"}"#.to_string(),
+        },
+    ];
+    let data = collect_v3_provider_sse_json_data_cow(&fields);
+    assert!(matches!(data, std::borrow::Cow::Owned(_)));
+    assert_eq!(
+        data.as_ref(),
+        "{\"type\":\"response.output_text.delta\",\n\"delta\":\"ok\"}"
+    );
+}
+
+#[test]
 fn ordinary_unknown_sse_field_is_not_promoted_to_provider_json() {
     let fields = vec![
         SseField::Named {

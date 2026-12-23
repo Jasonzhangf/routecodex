@@ -455,7 +455,7 @@ fn sse_chunk_has_non_keepalive_frame(
         ) {
             continue;
         }
-        let data = crate::hub_v1::collect_v3_provider_sse_json_data(frame.frame().fields());
+        let data = crate::hub_v1::collect_v3_provider_sse_json_data_cow(frame.frame().fields());
         let trimmed = data.trim();
         if trimmed.is_empty() || crate::hub_v1::is_v3_provider_sse_transport_keepalive_data(trimmed)
         {

@@ -18,7 +18,7 @@ use super::{
 };
 
 use crate::hub_v1::{
-    classify_v3_provider_sse_json_data, collect_v3_provider_sse_json_data,
+    classify_v3_provider_sse_json_data, collect_v3_provider_sse_json_data_cow,
     is_v3_provider_sse_keepalive_text, is_v3_provider_sse_transport_keepalive_frame,
     V3ProviderResponsesJsonFrameOutcome,
 };
@@ -1315,7 +1315,7 @@ fn record_direct_sse_provider_event_json_chunk(
         ) {
             continue;
         }
-        let data = collect_v3_provider_sse_json_data(frame.frame().fields());
+        let data = collect_v3_provider_sse_json_data_cow(frame.frame().fields());
         if semantic_state.terminal_seen {
             if data.trim() == "[DONE]" && !semantic_state.done_seen {
                 semantic_state.done_seen = true;
@@ -1348,7 +1348,7 @@ fn record_direct_sse_provider_event_json_chunk(
                 "[DONE] before terminal finish_reason",
             ));
         }
-        let outcome = classify_v3_provider_sse_json_data(provider_protocol, &data)
+        let outcome = classify_v3_provider_sse_json_data(provider_protocol, data.as_ref())
             .map_err(provider_sse_failure_source)?;
         let frame_disposition = match outcome {
             Some(V3ProviderResponsesJsonFrameOutcome::StartClientStream) => {

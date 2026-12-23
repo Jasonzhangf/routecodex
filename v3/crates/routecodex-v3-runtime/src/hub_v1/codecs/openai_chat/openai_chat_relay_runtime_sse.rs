@@ -134,7 +134,7 @@ fn project_anthropic_sse_as_openai_chat_stream(
                         .map_err(|error| error.to_string())
                         .and_then(|frames| {
                             for frame in frames {
-                                let data = super::provider_sse_json_codec::collect_v3_provider_sse_json_data(
+                                let data = super::provider_sse_json_codec::collect_v3_provider_sse_json_data_cow(
                                     frame.frame().fields(),
                                 );
                                 let data = data.trim();

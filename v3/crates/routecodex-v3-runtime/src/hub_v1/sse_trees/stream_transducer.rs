@@ -172,8 +172,8 @@ impl SseStreamTransducer {
         if provider_protocol == V3HubProviderWireProtocol::Responses {
             return super::is_v3_provider_sse_transport_keepalive_frame(fields);
         }
-        let data = super::collect_v3_provider_sse_json_data(fields);
-        super::is_v3_provider_sse_transport_keepalive_data(&data)
+        let data = super::collect_v3_provider_sse_json_data_cow(fields);
+        super::is_v3_provider_sse_transport_keepalive_data(data.as_ref())
     }
 
     /// Hooks run before choosing raw provenance. Pass keeps the shared Bytes;
