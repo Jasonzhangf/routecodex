@@ -1754,6 +1754,15 @@ fn normalize_v3_codex_integer_tool_schema(tool: &mut Value) {
     }
 }
 
+// @table:decisions object=CodexToolSchemaFields module=responses-openai-codec
+const CODEX_TOOL_SCHEMA_FIELDS: &[(&str, bool)] = &[
+    ("description", true),
+    ("name", true),
+    ("parameters", true),
+    ("strict", true),
+    ("type", true),
+];
+
 pub(crate) fn is_registered_codex_tool_schema(
     tool: &Map<String, Value>,
     property_names: &[&str],
@@ -1769,10 +1778,10 @@ pub(crate) fn is_registered_codex_tool_schema(
                 .is_some_and(|legacy| description == Some(legacy))
     });
     if !tool.keys().all(|key| {
-        matches!(
-            key.as_str(),
-            "description" | "name" | "parameters" | "strict" | "type"
-        )
+        routecodex_v3_config::table_fsm::select(CODEX_TOOL_SCHEMA_FIELDS, |&(field, _)| {
+            field == key.as_str()
+        })
+        .is_some()
     }) || !registered_description
     {
         return false;

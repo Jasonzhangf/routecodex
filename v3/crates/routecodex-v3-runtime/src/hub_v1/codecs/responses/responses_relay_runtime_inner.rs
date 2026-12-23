@@ -780,6 +780,13 @@ pub(crate) struct V3ResponsesRelayToolOutputIds {
     pub(crate) consumed_ids: Vec<String>,
 }
 
+// @table:decisions object=ResponsesRelayToolOutputItemTypes module=responses-relay-runtime
+const RESPONSES_RELAY_TOOL_OUTPUT_ITEM_TYPES: &[(&str, bool)] = &[
+    ("function_call_output", true),
+    ("custom_tool_call_output", true),
+    ("tool_call_output", true),
+];
+
 pub(crate) fn find_responses_tool_output_ids(
     payload: &Value,
 ) -> Result<V3ResponsesRelayToolOutputIds, V3ResponsesRelayRuntimeError> {
@@ -790,10 +797,17 @@ pub(crate) fn find_responses_tool_output_ids(
         .into_iter()
         .flatten()
     {
-        if !matches!(
-            item.get("type").and_then(Value::as_str),
-            Some("function_call_output" | "custom_tool_call_output" | "tool_call_output")
-        ) {
+        let is_tool_output = item
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|item_type| {
+                routecodex_v3_config::table_fsm::select(
+                    RESPONSES_RELAY_TOOL_OUTPUT_ITEM_TYPES,
+                    |&(row, _)| row == item_type,
+                )
+                .is_some()
+            });
+        if !is_tool_output {
             continue;
         }
         let id = item

@@ -2506,14 +2506,19 @@ pub(crate) fn settle_v3_provider_failure_outer(
                 message,
             })?,
     };
-    if matches!(
-        health_record.state.as_str(),
-        "cooldown" | "recovery_trial_failed"
-    ) && input
-        .selected
-        .account_rotation
-        .as_ref()
-        .is_some_and(|rot| rot.active_size() > 1)
+    // @table:decisions object=ProviderHealthRotationQueueStates module=provider-failure-policy
+    const PROVIDER_HEALTH_ROTATION_QUEUE_STATES: &[(&str, bool)] =
+        &[("cooldown", true), ("recovery_trial_failed", true)];
+    if routecodex_v3_config::table_fsm::select(
+        PROVIDER_HEALTH_ROTATION_QUEUE_STATES,
+        |&(row, _)| row == health_record.state.as_str(),
+    )
+    .is_some()
+        && input
+            .selected
+            .account_rotation
+            .as_ref()
+            .is_some_and(|rot| rot.active_size() > 1)
     {
         if let Some(keys) = input.active_keys {
             keys.evict_provider_account_to_tail(&c.provider_id, &c.auth_alias);

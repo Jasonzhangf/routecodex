@@ -1,5 +1,9 @@
 use serde_json::{json, Map, Value};
 
+// @table:decisions object=ResponsesToolOutputTextPartTypes module=responses-tool-output
+const RESPONSES_TOOL_OUTPUT_TEXT_PART_TYPES: &[(&str, bool)] =
+    &[("input_text", true), ("output_text", true), ("text", true)];
+
 pub(crate) fn canonical_content(output: &Value) -> Result<Value, String> {
     let parsed_output = output
         .as_str()
@@ -30,9 +34,14 @@ pub(crate) fn canonical_content(output: &Value) -> Result<Value, String> {
                                     "mime_type",
                                 ],
                             )
-                        } else if matches!(
-                            part.get("type").and_then(Value::as_str),
-                            Some("input_text" | "output_text" | "text")
+                        } else if part.get("type").and_then(Value::as_str).is_some_and(
+                            |part_type| {
+                                routecodex_v3_config::table_fsm::select(
+                                    RESPONSES_TOOL_OUTPUT_TEXT_PART_TYPES,
+                                    |&(row, _)| row == part_type,
+                                )
+                                .is_some()
+                            },
                         ) && part.get("text").is_some_and(Value::is_string)
                         {
                             (

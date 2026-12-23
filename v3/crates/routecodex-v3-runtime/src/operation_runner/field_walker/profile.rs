@@ -386,10 +386,16 @@ impl FieldProfile {
                         if !table_fsm::member(&self.inventory, &predicate.path) {
                             return Err(ProfileError("unauthorized predicate path".into()));
                         }
-                        if !matches!(
-                            predicate.state.as_deref(),
-                            None | Some("present" | "missing")
-                        ) {
+                        // @table:decisions object=FieldWalkerPredicateStates module=operation-runner
+                        const FIELD_WALKER_PREDICATE_STATES: &[(&str, bool)] =
+                            &[("present", true), ("missing", true)];
+                        if predicate.state.as_deref().is_some_and(|state| {
+                            routecodex_v3_config::table_fsm::select(
+                                FIELD_WALKER_PREDICATE_STATES,
+                                |&(row, _)| row == state,
+                            )
+                            .is_none()
+                        }) {
                             return Err(ProfileError("invalid predicate state".into()));
                         }
                     }

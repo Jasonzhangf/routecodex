@@ -259,6 +259,21 @@ fn gemini_parts_from_governed_item(
     item: &Value,
     source: super::V3HubProviderWireProtocol,
 ) -> Result<Vec<Value>, String> {
+    // @table:decisions object=GeminiOutputTextItemTypes module=gemini-responses-codec
+    const GEMINI_OUTPUT_TEXT_ITEM_TYPES: &[(&str, bool)] = &[("output_text", true), ("text", true)];
+    // @table:decisions object=GeminiToolCallItemTypes module=gemini-responses-codec
+    const GEMINI_TOOL_CALL_ITEM_TYPES: &[(&str, bool)] = &[
+        ("function_call", true),
+        ("custom_tool_call", true),
+        ("tool_call", true),
+    ];
+    // @table:decisions object=GeminiToolCallStripFields module=gemini-responses-codec
+    const GEMINI_TOOL_CALL_STRIP_FIELDS: &[(&str, bool)] = &[("type", true), ("call_id", true)];
+    let has_type = |value: Option<&str>, table: &[(&str, bool)]| {
+        value.is_some_and(|value| {
+            routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+        })
+    };
     match item.get("type").and_then(Value::as_str) {
         Some("message") => {
             let mut parts = Vec::new();
@@ -269,9 +284,9 @@ fn gemini_parts_from_governed_item(
                 .flatten()
             {
                 let mut part = part.clone();
-                if matches!(
+                if has_type(
                     part.get("type").and_then(Value::as_str),
-                    Some("output_text" | "text")
+                    GEMINI_OUTPUT_TEXT_ITEM_TYPES,
                 ) {
                     part.as_object_mut().unwrap().remove("type");
                 }
@@ -279,12 +294,12 @@ fn gemini_parts_from_governed_item(
             }
             Ok(parts)
         }
-        Some("output_text" | "text") => {
+        Some(item_type) if has_type(Some(item_type), GEMINI_OUTPUT_TEXT_ITEM_TYPES) => {
             let mut part = item.clone();
             part.as_object_mut().unwrap().remove("type");
             Ok(vec![part])
         }
-        Some("function_call" | "custom_tool_call" | "tool_call") => {
+        Some(item_type) if has_type(Some(item_type), GEMINI_TOOL_CALL_ITEM_TYPES) => {
             let mut call = item
                 .as_object()
                 .cloned()
@@ -304,7 +319,7 @@ fn gemini_parts_from_governed_item(
                     call.insert("id".into(), id);
                 }
             }
-            for field in ["type", "call_id"] {
+            for &(field, _) in GEMINI_TOOL_CALL_STRIP_FIELDS {
                 call.remove(field);
             }
             let signature = call.remove("thought_signature");
