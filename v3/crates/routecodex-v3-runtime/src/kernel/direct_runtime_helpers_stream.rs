@@ -6,7 +6,7 @@ use super::*;
 use super::{
     build_v3_error_01_source_raised, build_v3_sse_transport_in_01_raw_chunk,
     build_v3_sse_transport_out_04_from_v3_sse_transport_in_03,
-    record_v3_provider_sse_json_frame_for_protocol, stream, BTreeMap, BTreeSet, SseField,
+    record_v3_provider_sse_json_event_for_protocol, stream, BTreeMap, BTreeSet,
     SseIncrementalDecoder, SseTransportLimits, V3Config05ManifestPublished, V3DebugError,
     V3DirectResponseCompatBlock, V3DirectSseTypedHookCatalog, V3Error01SourceRaised,
     V3Error05ExecutionDecision, V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorSourceKind,
@@ -789,7 +789,7 @@ fn rewrite_direct_sse_memory(
                     V3HubProviderWireProtocol::Responses,
                     &value,
                 );
-            value
+            Some(value)
         })
     })?;
     Ok(Some(has_business_content))
@@ -819,7 +819,7 @@ pub(crate) fn parse_direct_sse_json_frames(frame: &[u8]) -> Vec<serde_json::Valu
 
 fn rewrite_direct_sse_frame(
     frame: &[u8],
-    mut rewrite: impl FnMut(serde_json::Value) -> serde_json::Value,
+    mut rewrite: impl FnMut(serde_json::Value) -> Option<serde_json::Value>,
 ) -> Vec<u8> {
     let Ok(text) = std::str::from_utf8(frame) else {
         return frame.to_vec();
@@ -827,6 +827,10 @@ fn rewrite_direct_sse_frame(
     let mut output = String::with_capacity(text.len());
     for segment in routecodex_v3_sse::split_sse_text_segments(text) {
         if let Some((value, prefix)) = parse_direct_sse_json_segment(segment) {
+            let Some(value) = rewrite(value) else {
+                output.push_str(segment);
+                continue;
+            };
             let line_ending = if segment.contains("\r\n") {
                 "\r\n"
             } else {
@@ -834,7 +838,7 @@ fn rewrite_direct_sse_frame(
             };
             output.push_str(&format!(
                 "{prefix}data: {}{line_ending}{line_ending}",
-                rewrite(value)
+                value
             ));
         } else {
             output.push_str(segment);
@@ -1033,16 +1037,17 @@ pub(crate) fn rewrite_direct_sse_terminal_usage(
                     event_type,
                 )
             });
-        if is_terminal {
-            if let Some(response) = value.get_mut("response") {
-                if response.is_object() {
-                    let mut response_value = std::mem::replace(response, serde_json::Value::Null);
-                    crate::hub_v1::write_v3_chat_process_refill_usage(&mut response_value, usage);
-                    *response = response_value;
-                }
+        if !is_terminal {
+            return None;
+        }
+        if let Some(response) = value.get_mut("response") {
+            if response.is_object() {
+                let mut response_value = std::mem::replace(response, serde_json::Value::Null);
+                crate::hub_v1::write_v3_chat_process_refill_usage(&mut response_value, usage);
+                *response = response_value;
             }
         }
-        value
+        Some(value)
     })
 }
 
@@ -1062,37 +1067,38 @@ pub(crate) fn rewrite_direct_sse_terminal_output_items(
                 "response.completed" | "response.incomplete" | "response.done" | "response.failed"
             )
         );
-        if is_terminal {
-            if let Some(response) = value.get_mut("response") {
-                if response.is_object() {
-                    let mut response_value = std::mem::replace(response, serde_json::Value::Null);
-                    let already_array = response_value
-                        .get("output")
-                        .and_then(serde_json::Value::as_array)
-                        .is_some_and(|items| !items.is_empty());
-                    if already_array && !accumulated_items.is_empty() {
-                        let mut merged = accumulated_items.to_vec();
-                        merged.extend(
-                            response_value
-                                .get("output")
-                                .and_then(serde_json::Value::as_array)
-                                .expect("output is a non-empty array by guard")
-                                .iter()
-                                .cloned(),
-                        );
-                        response_value["output"] = serde_json::Value::Array(merged);
-                    }
-                    if let Some(usage) = usage {
-                        crate::hub_v1::write_v3_chat_process_refill_usage(
-                            &mut response_value,
-                            usage,
-                        );
-                    }
-                    *response = response_value;
+        if !is_terminal {
+            return None;
+        }
+        if let Some(response) = value.get_mut("response") {
+            if response.is_object() {
+                let mut response_value = std::mem::replace(response, serde_json::Value::Null);
+                let already_array = response_value
+                    .get("output")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|items| !items.is_empty());
+                if already_array && !accumulated_items.is_empty() {
+                    let mut merged = accumulated_items.to_vec();
+                    merged.extend(
+                        response_value
+                            .get("output")
+                            .and_then(serde_json::Value::as_array)
+                            .expect("output is a non-empty array by guard")
+                            .iter()
+                            .cloned(),
+                    );
+                    response_value["output"] = serde_json::Value::Array(merged);
                 }
+                if let Some(usage) = usage {
+                    crate::hub_v1::write_v3_chat_process_refill_usage(
+                        &mut response_value,
+                        usage,
+                    );
+                }
+                *response = response_value;
             }
         }
-        value
+        Some(value)
     })
 }
 
@@ -1103,13 +1109,11 @@ pub(crate) fn shift_direct_sse_output_index(segment: &[u8], offset: usize) -> Ve
         return segment.to_vec();
     }
     rewrite_direct_sse_frame(segment, |mut value| {
-        if let Some(index) = value
+        let index = value
             .get("output_index")
-            .and_then(serde_json::Value::as_u64)
-        {
-            value["output_index"] = serde_json::Value::from(index + offset as u64);
-        }
-        value
+            .and_then(serde_json::Value::as_u64)?;
+        value["output_index"] = serde_json::Value::from(index + offset as u64);
+        Some(value)
     })
 }
 
@@ -1202,18 +1206,14 @@ fn materialize_direct_responses_terminal_usage(frame: Bytes) -> Bytes {
                 )
             });
         if !usage_terminal {
-            return value;
+            return None;
         }
-        let Some(response) = value.get_mut("response") else {
-            return value;
-        };
-        let Some(response_object) = response.as_object_mut() else {
-            return value;
-        };
+        let response = value.get_mut("response")?;
+        let response_object = response.as_object_mut()?;
         let mut response_value = serde_json::Value::Object(std::mem::take(response_object));
         crate::hub_v1::materialize_v3_responses_terminal_usage(&mut response_value);
         *response = response_value;
-        value
+        Some(value)
     })
     .into()
 }
@@ -1372,8 +1372,8 @@ fn record_direct_sse_provider_event_json_chunk(
                 ));
             }
         };
-        record_direct_sse_provider_event_json_frame(
-            frame.frame().fields(),
+        record_direct_sse_provider_event_json_frame_from_data(
+            &data,
             stream_observation,
             provider_protocol,
         )?;
@@ -1433,32 +1433,48 @@ fn record_direct_sse_provider_event_json_chunk(
     Ok(accepted.map(|accepted| V3SseAttemptFrame::new(accepted, disposition)))
 }
 
-fn record_direct_sse_provider_event_json_frame(
-    fields: &[SseField],
+fn record_direct_sse_provider_event_json_frame_from_data(
+    data: &str,
     stream_observation: &V3RuntimeStreamObservation,
     provider_protocol: V3HubProviderWireProtocol,
 ) -> crate::shared_parts::V3DirectSourceResult<()> {
-    let data = collect_v3_provider_sse_json_data(fields);
-    if is_v3_provider_sse_keepalive_text(&data) {
+    if is_v3_provider_sse_keepalive_text(data) {
         return Ok(());
     }
-    record_direct_sse_source_summary_fact(&data, stream_observation);
-    record_v3_provider_sse_json_frame_for_protocol(fields, stream_observation, provider_protocol)
-        .map_err(provider_sse_failure_source)
+    let Some(value) = crate::hub_v1::parse_v3_provider_sse_json_data(data)
+        .map_err(provider_sse_failure_source)?
+    else {
+        return Ok(());
+    };
+    record_direct_sse_source_summary_fact_value(&value, stream_observation);
+    record_v3_provider_sse_json_event_for_protocol(
+        &value,
+        stream_observation,
+        provider_protocol,
+    )
+    .map_err(provider_sse_failure_source)
 }
 
 /// Record the provider-explicit summary fact while the complete native stream
 /// is still being decoded. This is intentionally separate from the truncated
 /// `provider_raw_sse` diagnostic, so a summary that first appears past the 2 MiB
 /// diagnostic cap or across a split UTF-8 chunk still stops the bounded refill.
+#[cfg(test)]
 fn record_direct_sse_source_summary_fact(data: &str, observation: &V3RuntimeStreamObservation) {
-    if observation.has_source_summary_observed() {
-        return;
-    }
     let Ok(value) = serde_json::from_str::<serde_json::Value>(data) else {
         return;
     };
-    let mut has_source_summary = crate::hub_v1::has_v3_source_explicit_nonempty_summary(&value);
+    record_direct_sse_source_summary_fact_value(&value, observation);
+}
+
+fn record_direct_sse_source_summary_fact_value(
+    value: &serde_json::Value,
+    observation: &V3RuntimeStreamObservation,
+) {
+    if observation.has_source_summary_observed() {
+        return;
+    }
+    let mut has_source_summary = crate::hub_v1::has_v3_source_explicit_nonempty_summary(value);
     match value.get("type").and_then(serde_json::Value::as_str) {
         Some("response.output_item.added" | "response.output_item.done") => {
             if let Some(item) = value.get("item") {
@@ -2795,6 +2811,26 @@ mod refill_tests {
                 .and_then(Value::as_u64),
             Some(3)
         );
+    }
+
+    #[test]
+    fn refill_sse_terminal_usage_preserves_unmatched_segment_bytes() {
+        let untouched = "data:{\"type\":\"response.output_text.delta\",\"delta\":\"x\"}\r\n\r\n";
+        let terminal = "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n";
+        let input = format!("{untouched}{terminal}");
+        let usage = V3RuntimeUsageSummary {
+            input_tokens: Some(7),
+            output_tokens: Some(3),
+            ..V3RuntimeUsageSummary::default()
+        };
+        let rewritten = rewrite_direct_sse_terminal_usage(input.as_bytes(), &usage);
+        let text = String::from_utf8(rewritten).expect("rewritten SSE is UTF-8");
+        assert!(
+            text.starts_with(untouched),
+            "non-terminal segment must stay byte-for-byte unchanged: {text}"
+        );
+        assert!(text.contains("\"input_tokens\":7"));
+        assert!(text.contains("\"output_tokens\":3"));
     }
 
     #[test]

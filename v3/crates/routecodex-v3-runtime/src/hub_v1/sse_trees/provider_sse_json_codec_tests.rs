@@ -1,6 +1,24 @@
 use super::super::V3HubProviderWireProtocol;
 use super::*;
 
+fn record_v3_provider_sse_json_frame(
+    fields: &[SseField],
+    stream_observation: &V3RuntimeStreamObservation,
+) -> Result<(), String> {
+    let data = collect_v3_provider_sse_json_data(fields);
+    if is_v3_provider_sse_keepalive_text(&data) {
+        return Ok(());
+    }
+    let Some(event) = parse_v3_provider_sse_json_data(&data)? else {
+        return Ok(());
+    };
+    record_v3_provider_sse_json_event_for_protocol(
+        &event,
+        stream_observation,
+        V3HubProviderWireProtocol::Responses,
+    )
+}
+
 #[test]
 fn responses_precommit_classification_is_protocol_owned() {
     let classify = |data| {

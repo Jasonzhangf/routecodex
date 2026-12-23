@@ -1013,45 +1013,24 @@ pub(super) fn has_non_empty_string(value: Option<&Value>) -> bool {
         .is_some_and(|value| !value.is_empty())
 }
 
-#[cfg(test)]
-pub(crate) fn record_v3_provider_sse_json_frame(
-    fields: &[SseField],
-    stream_observation: &V3RuntimeStreamObservation,
-) -> Result<(), String> {
-    record_v3_provider_sse_json_frame_for_protocol(
-        fields,
-        stream_observation,
-        V3HubProviderWireProtocol::Responses,
-    )
-}
-
-pub(crate) fn record_v3_provider_sse_json_frame_for_protocol(
-    fields: &[SseField],
+pub(crate) fn record_v3_provider_sse_json_event_for_protocol(
+    event: &Value,
     stream_observation: &V3RuntimeStreamObservation,
     provider_protocol: V3HubProviderWireProtocol,
 ) -> Result<(), String> {
-    let data = collect_v3_provider_sse_json_data(fields);
-    // keepalive 文本（`data: ping` 等）不是 JSON 载荷：观测直接放行，
-    // 否则 usage 观测会把保活帧打成 provider SSE event invalid。
-    if is_v3_provider_sse_keepalive_text(&data) {
-        return Ok(());
-    }
-    let Some(event) = parse_v3_provider_sse_json_data(&data)? else {
-        return Ok(());
-    };
     if provider_protocol == V3HubProviderWireProtocol::Responses {
         // This observer runs before the registered Direct complete hooks. It
         // owns explicit provider reasons and generic typed terminal facts only;
         // a missing Direct reason is inferred later from the governed sealed
         // result that actually reaches client/attempt settlement.
-        stream_observation.record_provider_event_json_without_generic_requires_action(&event)?;
+        stream_observation.record_provider_event_json_without_generic_requires_action(event)?;
         stream_observation.record_direct_responses_finish_reason(
-            read_direct_responses_explicit_reason(&event),
+            read_direct_responses_explicit_reason(event),
             None,
-            direct_responses_completion_is_terminal(&event),
+            direct_responses_completion_is_terminal(event),
         )
     } else {
-        stream_observation.record_provider_event_json(&event)
+        stream_observation.record_provider_event_json(event)
     }
 }
 
