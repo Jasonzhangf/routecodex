@@ -1,22 +1,26 @@
-//! DeepSeek-family provider-compat helpers for stage 6.
-//!
-//! Split out of `provider_req_compat_06_provider_compat.rs` to keep that file
-//! under the module line limit. Behaviour is unchanged.
-
+//! DeepSeek consumer adapter. Capability policy lives in provider-compat-core.
+use provider_compat_core::deepseek_capability::{
+    plan_deepseek_compat, DeepseekCompatFacts, DeepseekCompatPlan,
+};
 use serde_json::Value;
 
-// @table:decisions object=DeepseekCompatProfiles module=provider-compat-deepseek
-const DEEPSEEK_COMPAT_PROFILES: &[(&str, bool)] = &[
-    ("chat:deepseek-max", true),
-    ("responses:deepseek-console-go", true),
-];
-// @table:decisions object=DeepseekV4CompatModels module=provider-compat-deepseek
-const DEEPSEEK_V4_COMPAT_MODELS: &[(&str, bool)] =
-    &[("deepseek-v4-flash", true), ("deepseek-v4.1-flash", true)];
-
-pub(super) fn is_deepseek_compat_profile(profile: Option<&str>) -> bool {
-    profile.is_some_and(|profile| {
-        routecodex_v3_config::table_fsm::contains_key(DEEPSEEK_COMPAT_PROFILES, profile.trim())
+pub(super) fn deepseek_compat_plan(
+    selected: &routecodex_v3_target::V3TargetCandidate,
+    protocol: crate::hub_v1::V3HubProviderWireProtocol,
+) -> DeepseekCompatPlan {
+    use crate::hub_v1::V3HubProviderWireProtocol;
+    let protocol = match protocol {
+        V3HubProviderWireProtocol::OpenAiChat => "openai_chat",
+        V3HubProviderWireProtocol::Responses => "responses",
+        V3HubProviderWireProtocol::Anthropic => "anthropic",
+        V3HubProviderWireProtocol::Gemini => "gemini",
+    };
+    plan_deepseek_compat(DeepseekCompatFacts {
+        // Runtime historically trims profile ids; wire intentionally does not.
+        profile: selected.compatibility_profile.as_deref().map(str::trim),
+        canonical_model: &selected.model_id,
+        wire_model: &selected.wire_model,
+        protocol,
     })
 }
 
@@ -25,22 +29,7 @@ pub(super) fn normalize_deepseek_tool_choice(
     selected: &routecodex_v3_target::V3TargetCandidate,
     provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
 ) {
-    let is_deepseek_target = is_deepseek_compat_profile(selected.compatibility_profile.as_deref())
-        || is_v3_deepseek_v4_compat_model(&selected.model_id)
-        || is_v3_deepseek_v4_compat_model(&selected.wire_model);
-    if matches!(
-        provider_protocol,
-        crate::hub_v1::V3HubProviderWireProtocol::OpenAiChat
-            | crate::hub_v1::V3HubProviderWireProtocol::Responses
-    ) && is_deepseek_target
-    {
+    if deepseek_compat_plan(selected, provider_protocol).apply_request_compat {
         provider_compat_core::apply_deepseek_v4_request_compat(payload);
     }
-}
-
-pub(super) fn is_v3_deepseek_v4_compat_model(model_id: &str) -> bool {
-    routecodex_v3_config::table_fsm::contains_key(
-        DEEPSEEK_V4_COMPAT_MODELS,
-        model_id.trim().to_ascii_lowercase().as_str(),
-    )
 }

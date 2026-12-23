@@ -1,7 +1,7 @@
 // Providers patrol plan editor and result history.
 import { api, badge, el, fmtMs, showStatus } from "../../core.js";
 import { confirmDialog, createField, createForm, validators } from "../../form.js";
-import { PROBE_STAGES } from "../../probe.js";
+import { loadProbeMetadata } from "../../probe.js";
 import { describeApiError } from "../provider-models.js";
 import { state } from "./context.js";
 
@@ -48,10 +48,11 @@ export async function loadPatrol() {
   if (!id || !planHost) return;
   const seq = ++patrolLoadSeq;
   try {
-    const [planPayload, results, status] = await Promise.all([
+    const [planPayload, results, status, metadata] = await Promise.all([
       api(`/api/providers/${encodeURIComponent(id)}/patrol`),
       api(`/api/providers/${encodeURIComponent(id)}/patrol/results`),
       api("/api/providers/patrol/status"),
+      loadProbeMetadata(),
     ]);
     // A newer load, including the read after a save, owns the panel.
     if (seq !== patrolLoadSeq) return;
@@ -85,9 +86,16 @@ export async function loadPatrol() {
       enabledBox.checked = Boolean(plan.enabled);
       const intervalInput = el("input");
       intervalInput.type = "number";
-      intervalInput.min = "30";
-      intervalInput.value = String(plan.interval_secs || 300);
-      const stageBoxes = PROBE_STAGES.map((stage) => {
+      const interval = metadata.patrol.validation.interval_secs;
+      const updateIntervalMinimum = () => {
+        intervalInput.min = String(enabledBox.checked ? interval.enabled_minimum : interval.minimum);
+      };
+      updateIntervalMinimum();
+      enabledBox.addEventListener("change", updateIntervalMinimum);
+      intervalInput.max = String(interval.maximum);
+      intervalInput.value = String(plan.interval_secs);
+      const stages = metadata.stages.map((stage) => stage.id);
+      const stageBoxes = stages.map((stage) => {
         const box = el("input");
         box.type = "checkbox";
         box.value = stage;
@@ -103,7 +111,7 @@ export async function loadPatrol() {
       intervalLabel.appendChild(intervalInput);
       editor.appendChild(enabledLabel);
       editor.appendChild(intervalLabel);
-      PROBE_STAGES.forEach((stage, index) => {
+      stages.forEach((stage, index) => {
         const label = el("label", "hint");
         label.appendChild(stageBoxes[index]);
         label.appendChild(document.createTextNode(` ${stage}`));

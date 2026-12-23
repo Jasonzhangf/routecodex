@@ -205,7 +205,7 @@ const context = vm.createContext({
   el,
   resultRow,
   api,
-  PROBE_STAGES: ["l1_contract", "l2_reachability_auth", "l3_semantic"],
+  loadProbeMetadata: async () => ({ stages: ["l1_contract", "l2_reachability_auth", "l3_semantic"].map((id) => ({ id })), patrol: { validation: { interval_secs: { minimum: 0, enabled_minimum: 1, maximum: 86400 } } } }),
   fmtMs: (value) => `${value} ms`,
   badge: (status) => el("span", `badge ${status}`, status),
   showStatus: () => {},

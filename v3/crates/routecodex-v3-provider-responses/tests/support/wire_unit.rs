@@ -5,6 +5,41 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn deepseek_wire_consumer_equivalence_matrix() {
+        for profile in [
+            None,
+            Some("chat:deepseek-max"),
+            Some("responses:deepseek-console-go"),
+            Some("CHAT:DEEPSEEK-MAX"),
+        ] {
+            for model in ["alias", " DEEPSEEK-V4.1-FLASH ", "deepseek-v3"] {
+                for protocol in ["openai_chat", "responses", "anthropic", "gemini"] {
+                    let mut selected = target();
+                    selected.compatibility_profile = profile.map(str::to_string);
+                    selected.canonical_model_id = model.to_string();
+                    selected.wire_model = "other".to_string();
+                    selected.provider_type = protocol.to_string();
+                    let mut actual =
+                        json!({"store":false,"tool_choice":"required","parallel_tool_calls":true});
+                    let mut expected = actual.clone();
+                    let family = matches!(
+                        profile,
+                        Some("chat:deepseek-max" | "responses:deepseek-console-go")
+                    ) || matches!(
+                        model.trim().to_ascii_lowercase().as_str(),
+                        "deepseek-v4-flash" | "deepseek-v4.1-flash"
+                    );
+                    if family && matches!(protocol, "openai_chat" | "responses") {
+                        provider_compat_core::apply_deepseek_v4_request_compat(&mut expected);
+                    }
+                    normalize_deepseek_thinking_tool_choice(&mut actual, &selected);
+                    assert_eq!(actual, expected, "{profile:?}/{model}/{protocol}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn only_remove_reasoning_emptied_by_its_own_protocol_cipher() {
         let mut payload = json!({"output":[
             {"type":"reasoning","id":"original","summary":[]},
@@ -2444,10 +2479,7 @@ mod tests {
         );
         assert_eq!(payload["output"][0]["summary"][0]["text"], "plain");
         assert_eq!(payload["output"][1]["content"][0]["text"], "visible");
-        assert_eq!(
-            payload["output"][1]["content"].as_array().unwrap().len(),
-            1
-        );
+        assert_eq!(payload["output"][1]["content"].as_array().unwrap().len(), 1);
         assert_eq!(payload["output"][2]["summary"][0]["text"], "uuid visible");
         assert_eq!(payload["output"][3]["summary"][0]["text"], "opaque visible");
         assert_eq!(
@@ -2478,8 +2510,7 @@ mod tests {
             "the complete function_call arguments subtree must be preserved"
         );
         assert_eq!(
-            payload["output"][7]["input"]["encrypted_content"],
-            "custom-tool-input-business-value",
+            payload["output"][7]["input"]["encrypted_content"], "custom-tool-input-business-value",
             "custom_tool_call input is business data"
         );
         assert_eq!(
@@ -2497,7 +2528,10 @@ mod tests {
             1,
             "typed message content part must not consume the visible message"
         );
-        assert_eq!(payload["output"][10]["content"][0]["text"], "message visible");
+        assert_eq!(
+            payload["output"][10]["content"][0]["text"],
+            "message visible"
+        );
 
         let mut anthropic =
             json!({"output": [{"type": "reasoning", "encrypted_content": "typed-signature"}]});
@@ -2542,8 +2576,7 @@ mod tests {
         apply_v3_response_cipher_policy(&mut payload, true);
 
         assert_eq!(
-            payload["output"][0]["encrypted_content"],
-            "typed-anthropic-signature",
+            payload["output"][0]["encrypted_content"], "typed-anthropic-signature",
             "typed Anthropic source signature must survive"
         );
         assert_eq!(payload["output"][1]["content"][0]["text"], "visible answer");
@@ -2562,14 +2595,9 @@ mod tests {
             1,
             "typed protocol ciphertext part must be removed"
         );
-        assert!(
-            !payload
-                .to_string()
-                .contains("typed-protocol-cipher")
-        );
+        assert!(!payload.to_string().contains("typed-protocol-cipher"));
         assert_eq!(
-            payload["output"][2]["output"][0]["type"],
-            "encrypted_content",
+            payload["output"][2]["output"][0]["type"], "encrypted_content",
             "tool business data is not protocol ciphertext"
         );
         assert_eq!(

@@ -358,7 +358,8 @@ globalThis.fetch = async (url) => {
   if (activeKeysResponseOverride && u.includes("/api/routes/active-keys")) {
     return activeKeysResponseOverride(u);
   }
-  if (u.includes("/api/providers/probe")) {
+  // Only POST probe execution is SSE; GET /probe/metadata is JSON.
+  if (u.endsWith("/api/providers/probe")) {
     const encoder = new TextEncoder();
     const chunks = [
       encoder.encode('data: {"event":"stage_started","stage":"auth","label":"Auth","index":1,"total":1}\n\n'),
@@ -419,6 +420,7 @@ globalThis.fetch = async (url) => {
   else if (u.includes("/api/providers/discover")) body = { entries: [{ id: "m" }], models: ["m"] };
   else if (u.includes("/api/providers/routes/bind")) body = { use_ref: "p/m", already_bound: false, written: true };
   else if (u.includes("/api/providers/smoke-provider")) body = { provider_id: "smoke-provider", created: false, normalized_type: "openai_chat", path: "/tmp/provider.toml", backup: "/tmp/provider.bak", source_sha256: "abc", revision_seq: 2 };
+  else if (u.includes("/api/providers/probe/metadata")) body = { advisory: true, stages: [{ id: "l1_contract", label: "L1 contract", default_selected: true }, { id: "l2_reachability_auth", label: "L2 reachability + auth", default_selected: true }, { id: "l3_semantic", label: "L3 runtime HTTP 2xx", default_selected: true }], patrol: { validation: { interval_secs: { minimum: 0, enabled_minimum: 1, maximum: 86400 } } } };
   else if (u.includes("/api/providers/patrol/status")) body = { plan_count: 1, enabled_count: 1, next_tick_ms: 0, results_path: "" };
   else if (u.includes("/patrol/results")) body = { results: [] };
   else if (u.includes("/patrol")) body = { stored: false, plan: { enabled: false, interval_secs: 300, stages: ["auth"] } };

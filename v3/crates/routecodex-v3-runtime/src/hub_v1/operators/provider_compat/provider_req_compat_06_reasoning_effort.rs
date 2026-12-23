@@ -1,5 +1,5 @@
 use super::{
-    is_deepseek_compat_profile, is_v3_deepseek_v4_compat_model, V3HubProviderWireProtocol,
+    deepseek_compat_plan, V3HubProviderWireProtocol,
     V3ProviderCompatError,
 };
 use crate::projection_drop_log::V3ProjectionDropRecord;
@@ -291,9 +291,7 @@ pub(super) fn project_reasoning_effort_for_selected_target_with_drops(
     if selected.reasoning_effort.is_some() {
         return Ok(());
     }
-    let is_deepseek = is_deepseek_compat_profile(selected.compatibility_profile.as_deref())
-        || is_v3_deepseek_v4_compat_model(&selected.model_id)
-        || is_v3_deepseek_v4_compat_model(&selected.wire_model);
+    let is_deepseek = deepseek_compat_plan(selected, provider_protocol).is_deepseek_family;
     let is_minimax = selected.compatibility_profile.as_deref() == Some("chat:minimax");
     let is_opencode_go_zen = selected.provider_id == "opencode-go-zen";
 
