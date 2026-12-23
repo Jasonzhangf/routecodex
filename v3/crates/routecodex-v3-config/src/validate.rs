@@ -271,8 +271,8 @@ fn compile_hub_v1(
     // Existing v3 configs predate the closed `openai_images` protocol. Keep
     // those configs loadable across upgrades by completing the newly closed
     // declaration with its default binding.
-    let legacy_missing_openai_images = !protocols.contains("openai_images")
-        && protocols.len() + 1 == HUB_V1_ENTRY_PROTOCOLS.len();
+    let legacy_missing_openai_images =
+        !protocols.contains("openai_images") && protocols.len() + 1 == HUB_V1_ENTRY_PROTOCOLS.len();
     if protocols.len() != HUB_V1_ENTRY_PROTOCOLS.len() && !legacy_missing_openai_images {
         return Err(validation(
             "hub_v1 entry_protocols must declare all closed protocols",
