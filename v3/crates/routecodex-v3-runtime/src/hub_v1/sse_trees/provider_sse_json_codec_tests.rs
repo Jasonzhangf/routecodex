@@ -659,6 +659,31 @@ fn provider_json_continuation_without_data_prefix_is_preserved() {
 }
 
 #[test]
+fn keepalive_candidate_prefilters_ordinary_provider_frames() {
+    let fields = vec![SseField::Named {
+        name: "data".to_string(),
+        value: r#"{"type":"response.output_text.delta","delta":"hello"}"#.to_string(),
+    }];
+    assert!(!is_v3_provider_sse_keepalive_candidate(
+        &fields,
+        r#"{"type":"response.output_text.delta","delta":"hello"}"#
+    ));
+    assert!(is_v3_provider_sse_keepalive_candidate(
+        &fields,
+        r#"{"type":"ping"}"#
+    ));
+    assert!(is_v3_provider_sse_keepalive_candidate(&fields, " null "));
+    let event_fields = vec![SseField::Named {
+        name: "event".to_string(),
+        value: "keepalive".to_string(),
+    }];
+    assert!(is_v3_provider_sse_keepalive_candidate(
+        &event_fields,
+        "not-json"
+    ));
+}
+
+#[test]
 fn single_data_field_is_borrowed_without_copying_json() {
     let value = r#"{"type":"response.completed"}"#;
     let fields = vec![SseField::Named {

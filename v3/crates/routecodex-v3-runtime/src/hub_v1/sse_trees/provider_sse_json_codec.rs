@@ -256,16 +256,28 @@ pub(crate) fn classify_v3_provider_sse_json_data(
     if is_v3_provider_sse_keepalive_text(data) {
         return Ok(None);
     }
-    let Some(mut event) = parse_v3_provider_sse_json_data(data)? else {
+    let Some(event) = parse_v3_provider_sse_json_data(data)? else {
         return Ok(None);
     };
-    if provider_protocol == V3HubProviderWireProtocol::Responses {
+    classify_v3_provider_sse_json_event(provider_protocol, &event)
+}
+
+pub(crate) fn classify_v3_provider_sse_json_event(
+    provider_protocol: V3HubProviderWireProtocol,
+    event: &Value,
+) -> Result<Option<V3ProviderResponsesJsonFrameOutcome>, String> {
+    let mut normalized;
+    let event = if provider_protocol == V3HubProviderWireProtocol::Responses {
         // This classifier is also called directly by the precommit observer,
         // outside the normal direct consumer normalization pass. Keep the
         // Responses wire compatibility rule at this codec owner so every
         // caller validates the same provider shape.
-        normalize_v3_responses_function_call_arguments(&mut event)?;
-    }
+        normalized = event.clone();
+        normalize_v3_responses_function_call_arguments(&mut normalized)?;
+        &normalized
+    } else {
+        event
+    };
     // A valid JSON scalar/array can be emitted by an upstream transport as a
     // control/settlement frame.  It is not a semantic event for any registered
     // provider protocol.  The shared relay codec already consumes these frames
@@ -275,7 +287,7 @@ pub(crate) fn classify_v3_provider_sse_json_data(
     if !event.is_object() {
         return Ok(None);
     }
-    if is_v3_provider_sse_protocol_neutral_keepalive_json_event(&event) {
+    if is_v3_provider_sse_protocol_neutral_keepalive_json_event(event) {
         return Ok(None);
     }
     if matches!(
@@ -294,7 +306,7 @@ pub(crate) fn classify_v3_provider_sse_json_data(
         return Ok(None);
     }
     let outcome =
-        classify_provider_sse_json_event(provider_sse_json_classifier(provider_protocol), &event)?;
+        classify_provider_sse_json_event(provider_sse_json_classifier(provider_protocol), event)?;
     Ok(Some(outcome))
 }
 
@@ -603,6 +615,34 @@ pub(crate) fn is_v3_provider_sse_transport_keepalive_data(data: &str) -> bool {
             .is_some_and(|value| {
                 value.is_null() || is_v3_provider_sse_transport_keepalive_event(None, &value)
             })
+}
+
+fn contains_ascii_case_insensitive(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty()
+        && haystack
+            .windows(needle.len())
+            .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+/// 绝大多数 provider 语义帧不可能是 keepalive；先用无分配的文本候选
+/// 预筛，只有候选帧才进入 JSON 完整判别。
+pub(crate) fn is_v3_provider_sse_keepalive_candidate(fields: &[SseField], data: &str) -> bool {
+    let trimmed = data.trim();
+    if is_v3_provider_sse_keepalive_text(trimmed) || trimmed.eq_ignore_ascii_case("null") {
+        return true;
+    }
+    if fields.iter().any(|field| match field {
+        SseField::Named { name, value } => {
+            name == "event" && is_v3_provider_sse_transport_keepalive_event_type(value)
+        }
+        _ => false,
+    }) {
+        return true;
+    }
+    let bytes = trimmed.as_bytes();
+    ["ping", "pong", "keepalive", "keep-alive", "heartbeat"]
+        .iter()
+        .any(|token| contains_ascii_case_insensitive(bytes, token.as_bytes()))
 }
 
 pub(crate) fn is_v3_provider_sse_transport_keepalive_frame(fields: &[SseField]) -> bool {

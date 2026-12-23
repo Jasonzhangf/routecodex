@@ -18,8 +18,9 @@ use super::{
 };
 
 use crate::hub_v1::{
-    classify_v3_provider_sse_json_data, collect_v3_provider_sse_json_data_cow,
-    is_v3_provider_sse_keepalive_text, is_v3_provider_sse_transport_keepalive_frame,
+    classify_v3_provider_sse_json_event, collect_v3_provider_sse_json_data_cow,
+    is_v3_provider_sse_keepalive_candidate, is_v3_provider_sse_transport_keepalive_frame,
+    parse_v3_provider_sse_json_data,
     V3ProviderResponsesJsonFrameOutcome,
 };
 use crate::kernel::direct_sse_consumers::{
@@ -1309,13 +1310,17 @@ fn record_direct_sse_provider_event_json_chunk(
         let provider_protocol = content_consumer
             .provider_protocol
             .ok_or_else(|| provider_sse_failure_source("provider protocol is missing"))?;
-        if crate::hub_v1::SseStreamTransducer::is_transport_keepalive(
-            provider_protocol,
-            frame.frame().fields(),
-        ) {
+        let data = collect_v3_provider_sse_json_data_cow(frame.frame().fields());
+        let keepalive_candidate =
+            is_v3_provider_sse_keepalive_candidate(frame.frame().fields(), data.as_ref());
+        if keepalive_candidate
+            && crate::hub_v1::SseStreamTransducer::is_transport_keepalive(
+                provider_protocol,
+                frame.frame().fields(),
+            )
+        {
             continue;
         }
-        let data = collect_v3_provider_sse_json_data_cow(frame.frame().fields());
         if semantic_state.terminal_seen {
             if data.trim() == "[DONE]" && !semantic_state.done_seen {
                 semantic_state.done_seen = true;
@@ -1348,8 +1353,13 @@ fn record_direct_sse_provider_event_json_chunk(
                 "[DONE] before terminal finish_reason",
             ));
         }
-        let outcome = classify_v3_provider_sse_json_data(provider_protocol, data.as_ref())
+        let parsed_event = parse_v3_provider_sse_json_data(data.as_ref())
             .map_err(provider_sse_failure_source)?;
+        let outcome = match parsed_event.as_ref() {
+            Some(event) => classify_v3_provider_sse_json_event(provider_protocol, event)
+                .map_err(provider_sse_failure_source)?,
+            None => None,
+        };
         let frame_disposition = match outcome {
             Some(V3ProviderResponsesJsonFrameOutcome::StartClientStream) => {
                 V3SseFrameDisposition::Continue
@@ -1372,11 +1382,13 @@ fn record_direct_sse_provider_event_json_chunk(
                 ));
             }
         };
-        record_direct_sse_provider_event_json_frame_from_data(
-            &data,
-            stream_observation,
-            provider_protocol,
-        )?;
+        if let Some(event) = parsed_event.as_ref() {
+            record_direct_sse_provider_event_json_frame_from_value(
+                event,
+                stream_observation,
+                provider_protocol,
+            )?;
+        }
         if frame_disposition == V3SseFrameDisposition::SemanticTerminal
             && !stream_observation
                 .has_semantic_terminal()
@@ -1433,22 +1445,14 @@ fn record_direct_sse_provider_event_json_chunk(
     Ok(accepted.map(|accepted| V3SseAttemptFrame::new(accepted, disposition)))
 }
 
-fn record_direct_sse_provider_event_json_frame_from_data(
-    data: &str,
+fn record_direct_sse_provider_event_json_frame_from_value(
+    value: &Value,
     stream_observation: &V3RuntimeStreamObservation,
     provider_protocol: V3HubProviderWireProtocol,
 ) -> crate::shared_parts::V3DirectSourceResult<()> {
-    if is_v3_provider_sse_keepalive_text(data) {
-        return Ok(());
-    }
-    let Some(value) = crate::hub_v1::parse_v3_provider_sse_json_data(data)
-        .map_err(provider_sse_failure_source)?
-    else {
-        return Ok(());
-    };
-    record_direct_sse_source_summary_fact_value(&value, stream_observation);
+    record_direct_sse_source_summary_fact_value(value, stream_observation);
     record_v3_provider_sse_json_event_for_protocol(
-        &value,
+        value,
         stream_observation,
         provider_protocol,
     )
