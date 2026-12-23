@@ -18,10 +18,9 @@ use super::{
 };
 
 use crate::hub_v1::{
-    classify_v3_provider_sse_json_event, collect_v3_provider_sse_json_data_cow,
+    classify_v3_provider_sse_json_data, collect_v3_provider_sse_json_data_cow,
     is_v3_provider_sse_keepalive_candidate, is_v3_provider_sse_transport_keepalive_frame,
-    parse_v3_provider_sse_json_data,
-    V3ProviderResponsesJsonFrameOutcome,
+    parse_v3_provider_sse_json_data, V3ProviderResponsesJsonFrameOutcome,
 };
 use crate::kernel::direct_sse_consumers::{
     build_v3_sse_transport_error_source, V3DirectSseContentConsumer,
@@ -1094,10 +1093,7 @@ pub(crate) fn rewrite_direct_sse_terminal_output_items(
                     response_value["output"] = serde_json::Value::Array(merged);
                 }
                 if let Some(usage) = usage {
-                    crate::hub_v1::write_v3_chat_process_refill_usage(
-                        &mut response_value,
-                        usage,
-                    );
+                    crate::hub_v1::write_v3_chat_process_refill_usage(&mut response_value, usage);
                 }
                 *response = response_value;
             }
@@ -1356,13 +1352,10 @@ fn record_direct_sse_provider_event_json_chunk(
                 "[DONE] before terminal finish_reason",
             ));
         }
-        let parsed_event = parse_v3_provider_sse_json_data(data.as_ref())
+        let outcome = classify_v3_provider_sse_json_data(provider_protocol, data.as_ref())
             .map_err(provider_sse_failure_source)?;
-        let outcome = match parsed_event.as_ref() {
-            Some(event) => classify_v3_provider_sse_json_event(provider_protocol, event)
-                .map_err(provider_sse_failure_source)?,
-            None => None,
-        };
+        let parsed_event =
+            parse_v3_provider_sse_json_data(data.as_ref()).map_err(provider_sse_failure_source)?;
         let frame_disposition = match outcome {
             Some(V3ProviderResponsesJsonFrameOutcome::StartClientStream) => {
                 V3SseFrameDisposition::Continue
@@ -1454,12 +1447,8 @@ fn record_direct_sse_provider_event_json_frame_from_value(
     provider_protocol: V3HubProviderWireProtocol,
 ) -> crate::shared_parts::V3DirectSourceResult<()> {
     record_direct_sse_source_summary_fact_value(value, stream_observation);
-    record_v3_provider_sse_json_event_for_protocol(
-        value,
-        stream_observation,
-        provider_protocol,
-    )
-    .map_err(provider_sse_failure_source)
+    record_v3_provider_sse_json_event_for_protocol(value, stream_observation, provider_protocol)
+        .map_err(provider_sse_failure_source)
 }
 
 /// Record the provider-explicit summary fact while the complete native stream

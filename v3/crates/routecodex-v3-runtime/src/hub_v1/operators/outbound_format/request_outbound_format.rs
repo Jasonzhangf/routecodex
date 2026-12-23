@@ -144,9 +144,7 @@ impl V3StageOperator for OpenAiChatRequestOutboundOperators {
     ) -> Result<(), String> {
         match operator {
             "openai_chat.reasoning_effort_from_reasoning" => {
-                if let Some(effort) =
-                    project_openai_chat_reasoning_effort_from_reasoning(output)
-                {
+                if let Some(effort) = project_openai_chat_reasoning_effort_from_reasoning(output) {
                     output
                         .entry("reasoning_effort".to_string())
                         .or_insert(effort);
@@ -621,14 +619,12 @@ fn project_outbound_payload_for_target_protocol_inner_with_drops(
     let projected = walked.restore_inverse();
     let projected = if matches!(target_protocol, V3OutboundTargetProtocol::Gemini) {
         let identity_table = crate::protocol_tables::stage_tables::stage_tables()
-            .and_then(|tables| {
-                tables.rules(V3Stage::RequestOutbound, "gemini")
-            })
+            .and_then(|tables| tables.rules(V3Stage::RequestOutbound, "gemini"))
             .is_ok_and(|rules| {
                 !rules.is_empty()
-                    && rules
-                        .iter()
-                        .all(|rule| rule.op == crate::protocol_tables::stage_tables::V3StageOp::Preserve)
+                    && rules.iter().all(|rule| {
+                        rule.op == crate::protocol_tables::stage_tables::V3StageOp::Preserve
+                    })
             });
         if identity_table {
             projected

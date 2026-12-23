@@ -615,17 +615,12 @@ mod tests {
 
     #[test]
     fn preserve_op_starts_from_the_complete_source_object() {
-        let input = json!({"input": "hello", "model": "m", "opaque_business_field": {"keep": true}});
-        let output = run_stage(
-            V3Stage::RequestInbound,
-            "responses",
-            &input,
-            &NoopOperators,
-        )
-        .expect("responses inbound table run");
+        let input =
+            json!({"input": "hello", "model": "m", "opaque_business_field": {"keep": true}});
+        let output = run_stage(V3Stage::RequestInbound, "responses", &input, &NoopOperators)
+            .expect("responses inbound table run");
         assert_eq!(output["opaque_business_field"], json!({"keep": true}));
         assert_eq!(output["model"], "m");
         assert!(output.get("input").is_none());
     }
-
 }

@@ -58,9 +58,7 @@ pub(crate) fn collect_v3_provider_sse_json_data(fields: &[SseField]) -> String {
 
 /// 常用的单 `data:` 帧直接借用 field 内容，不复制整段 JSON；只有
 /// 多行拼接/续行恢复时才构造 owned 缓冲。
-pub(crate) fn collect_v3_provider_sse_json_data_cow<'a>(
-    fields: &'a [SseField],
-) -> Cow<'a, str> {
+pub(crate) fn collect_v3_provider_sse_json_data_cow<'a>(fields: &'a [SseField]) -> Cow<'a, str> {
     let mut data: Option<Cow<'a, str>> = None;
     let mut in_string = false;
     let mut escaped = false;
@@ -124,7 +122,11 @@ pub(crate) fn normalize_v3_provider_sse_json_data_for_event_name(
         SseField::Named { name, value } if name == "event" => Some(value.as_str()),
         _ => None,
     });
-    normalize_v3_provider_sse_json_data_with_event_name(provider_protocol, data.as_ref(), event_name)
+    normalize_v3_provider_sse_json_data_with_event_name(
+        provider_protocol,
+        data.as_ref(),
+        event_name,
+    )
 }
 
 pub(crate) fn normalize_v3_provider_sse_json_data_with_event_name(

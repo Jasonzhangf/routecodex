@@ -3,8 +3,8 @@ use super::{
     project_v3_responses_reasoning_item_as_anthropic_content, V3AnthropicCodecError,
     V3HubProviderWireProtocol, V3HubTransportIntent,
 };
-use crate::protocol_tables::{map_value as table_map_value, V3TableDirection, V3TableKind};
 use crate::protocol_tables::stage_tables::{run_stage, V3Stage, V3StageOperator};
+use crate::protocol_tables::{map_value as table_map_value, V3TableDirection, V3TableKind};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -204,7 +204,9 @@ fn project_responses_message_to_anthropic(
         .unwrap_or("response");
     let operators = AnthropicResponseOutboundOperators {
         message_id: response_id.replacen("resp_", "msg_", 1),
-        stop_reason: Value::String(responses_stop_reason_as_anthropic_stop_reason(object, has_tool).to_string()),
+        stop_reason: Value::String(
+            responses_stop_reason_as_anthropic_stop_reason(object, has_tool).to_string(),
+        ),
         content,
         usage: object
             .get("usage")

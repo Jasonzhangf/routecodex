@@ -92,9 +92,8 @@ use response_projection::{
     anthropic_history_reasoning_part_as_responses_reasoning,
     anthropic_reasoning_part_as_responses_reasoning,
     flush_v3_anthropic_text_content_as_responses_message,
-    project_v3_anthropic_terminal_as_responses_terminal,
-    V3AnthropicResponseContentBlockKind, V3AnthropicResponsesTerminalProjection,
-    V3AnthropicTerminalKind,
+    project_v3_anthropic_terminal_as_responses_terminal, V3AnthropicResponseContentBlockKind,
+    V3AnthropicResponsesTerminalProjection, V3AnthropicTerminalKind,
 };
 use responses_to_anthropic::is_unmapped_responses_search_type;
 use responses_to_anthropic::{
@@ -192,11 +191,10 @@ pub fn encode_v3_anthropic_request_as_responses_semantic(
     let object = input
         .as_object()
         .ok_or(V3AnthropicCodecError::PayloadNotObject)?;
-    let instructions =
-        object
-            .get("system")
-            .and_then(message_encoding::system_as_responses_instructions)
-            .map(Value::String);
+    let instructions = object
+        .get("system")
+        .and_then(message_encoding::system_as_responses_instructions)
+        .map(Value::String);
     let input_items = Value::Array(
         message_encoding::encode_anthropic_messages_as_responses_semantic(
             object
@@ -244,7 +242,8 @@ pub fn encode_v3_anthropic_request_as_responses_semantic(
             json!({"system": system}),
         );
     }
-    let routecodex_chat_extension = (!chat_extension.is_empty()).then_some(Value::Object(chat_extension));
+    let routecodex_chat_extension =
+        (!chat_extension.is_empty()).then_some(Value::Object(chat_extension));
     let operators = AnthropicRequestInboundOperators {
         instructions,
         input: input_items,
@@ -277,9 +276,7 @@ struct AnthropicRequestInboundOperators {
     stream: bool,
 }
 
-impl crate::protocol_tables::stage_tables::V3StageOperator
-    for AnthropicRequestInboundOperators
-{
+impl crate::protocol_tables::stage_tables::V3StageOperator for AnthropicRequestInboundOperators {
     fn apply(
         &self,
         operator: &str,
@@ -465,9 +462,7 @@ struct AnthropicRequestOutboundOperators {
     gemini_native_extension: Option<Value>,
 }
 
-impl crate::protocol_tables::stage_tables::V3StageOperator
-    for AnthropicRequestOutboundOperators
-{
+impl crate::protocol_tables::stage_tables::V3StageOperator for AnthropicRequestOutboundOperators {
     fn apply(
         &self,
         operator: &str,
@@ -483,10 +478,7 @@ impl crate::protocol_tables::stage_tables::V3StageOperator
                 }
             }
             "anthropic.messages" => {
-                output.insert(
-                    "messages".to_string(),
-                    Value::Array(self.messages.clone()),
-                );
+                output.insert("messages".to_string(), Value::Array(self.messages.clone()));
             }
             "anthropic.tools" => {
                 if !self.tools.is_empty() {
@@ -1067,12 +1059,11 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
     // instead of being silently dropped. Only the Anthropic message fields
     // owned by an explicit semantic mapping below are consumed.
     let native_search_extension = if !native_search_blocks.is_empty() {
-        Some(
-            serde_json::to_string(&native_search_blocks)
-                .map_err(|_| V3AnthropicCodecError::MalformedField {
-                    field: "native search blocks",
-                })?,
-        )
+        Some(serde_json::to_string(&native_search_blocks).map_err(|_| {
+            V3AnthropicCodecError::MalformedField {
+                field: "native search blocks",
+            }
+        })?)
     } else {
         None
     };
@@ -1167,8 +1158,7 @@ impl crate::protocol_tables::stage_tables::V3StageOperator for AnthropicResponse
                 } else if let Some(extra_stop_sequence) =
                     root.get("stop_sequence").filter(|value| !value.is_null())
                 {
-                    *self.extra_stop_sequence_drop.borrow_mut() =
-                        Some(extra_stop_sequence.clone());
+                    *self.extra_stop_sequence_drop.borrow_mut() = Some(extra_stop_sequence.clone());
                 }
             }
             "anthropic.stop_details" => {

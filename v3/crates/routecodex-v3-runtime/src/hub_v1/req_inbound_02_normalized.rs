@@ -188,9 +188,7 @@ fn normalize_v3_hub_req_inbound_02_payload(
         });
     }
     if input.entry_protocol == V3HubEntryProtocol::OpenAiChat {
-        use crate::protocol_tables::stage_tables::{
-            run_stage, stage_tables, V3Stage, V3StageOp,
-        };
+        use crate::protocol_tables::stage_tables::{run_stage, stage_tables, V3Stage, V3StageOp};
         let identity_table = stage_tables()
             .and_then(|tables| tables.rules(V3Stage::RequestInbound, "openai_chat"))
             .is_ok_and(|rules| {
@@ -200,13 +198,8 @@ fn normalize_v3_hub_req_inbound_02_payload(
             let source_payload = std::mem::replace(&mut input.payload.0, Arc::new(Value::Null));
             let source_payload =
                 Arc::try_unwrap(source_payload).unwrap_or_else(|arc| (*arc).clone());
-            let projected = run_stage(
-                V3Stage::RequestInbound,
-                "openai_chat",
-                &source_payload,
-                &(),
-            )
-            .map_err(|error| format!("OpenAI Chat inbound stage projection failed: {error}"))?;
+            let projected = run_stage(V3Stage::RequestInbound, "openai_chat", &source_payload, &())
+                .map_err(|error| format!("OpenAI Chat inbound stage projection failed: {error}"))?;
             input.payload.0 = Arc::new(projected);
         }
         return Ok(V3HubReqInbound02Normalized {

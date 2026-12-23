@@ -254,7 +254,6 @@ impl V3ProviderHealthStore {
             .and_then(|probe_state| probe_state.next_probe_at_ms))
     }
 
-
     pub fn has_provider_cooldown_probe_pending_for_interface(
         &self,
         provider_id: &str,

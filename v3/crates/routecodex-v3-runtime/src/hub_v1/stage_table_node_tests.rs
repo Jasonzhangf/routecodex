@@ -18,7 +18,8 @@ fn openai_chat_entry(payload: Value) -> V3HubReqInbound02Normalized {
 }
 
 #[test]
-fn black_box_responses_request_inbound_table_preserves_business_fields_and_projects_declared_rows() {
+fn black_box_responses_request_inbound_table_preserves_business_fields_and_projects_declared_rows()
+{
     let chat = responses_chat(&json!({
         "model": "gpt-test",
         "input": [
@@ -59,10 +60,7 @@ fn black_box_responses_request_inbound_table_preserves_business_fields_and_proje
         chat["routecodex_chat_extension"]["responses_request"]["prompt_cache_key"],
         "pk"
     );
-    assert_eq!(
-        chat["unknown_business_field"],
-        json!({"must": "survive"})
-    );
+    assert_eq!(chat["unknown_business_field"], json!({"must": "survive"}));
     for consumed in [
         "input",
         "instructions",
@@ -98,13 +96,12 @@ fn black_box_gemini_request_inbound_node_uses_stage_table() {
 
 #[test]
 fn black_box_request_process_node_applies_wildcard_rows_for_chat_and_responses() {
-    let chat = build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02(openai_chat_entry(
-        json!({
+    let chat =
+        build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02(openai_chat_entry(json!({
             "model": "m",
             "messages": [{"role": "user", "content": "hi"}],
             "max_tokens": 11
-        }),
-    ));
+        })));
     assert_eq!(chat.previous.payload()["max_completion_tokens"], 11);
     assert!(chat.previous.payload().get("max_tokens").is_none());
 
@@ -202,14 +199,13 @@ fn black_box_response_inbound_openai_chat_provider_projects_to_responses_canonic
 
 #[test]
 fn black_box_responses_request_outbound_node_projects_from_canonical_chat() {
-    let (request, _) = build_v3_openai_responses_standard_request_for_selected_target_with_drops(
-        &json!({
+    let (request, _) =
+        build_v3_openai_responses_standard_request_for_selected_target_with_drops(&json!({
             "model": "gpt-test",
             "messages": [{"role": "user", "content": "hello"}],
             "max_completion_tokens": 48
-        }),
-    )
-    .expect("Responses request outbound stage table must project provider payload");
+        }))
+        .expect("Responses request outbound stage table must project provider payload");
     assert_eq!(request["model"], "gpt-test");
     assert_eq!(request["input"][0]["content"][0]["text"], "hello");
     assert_eq!(request["max_output_tokens"], 48);
@@ -234,7 +230,10 @@ fn black_box_response_outbound_gemini_node_uses_stage_table() {
     )
     .expect("Gemini response outbound stage table must project client response");
     assert_eq!(projected["responseId"], "resp_1");
-    assert_eq!(projected["candidates"][0]["content"]["parts"][0]["text"], "done");
+    assert_eq!(
+        projected["candidates"][0]["content"]["parts"][0]["text"],
+        "done"
+    );
     assert_eq!(projected["candidates"][0]["finishReason"], "STOP");
     assert_eq!(projected["usageMetadata"]["promptTokenCount"], 5);
     assert_eq!(projected["usageMetadata"]["candidatesTokenCount"], 2);
@@ -276,7 +275,10 @@ fn black_box_response_inbound_gemini_node_uses_stage_table() {
     assert_eq!(response["object"], "response");
     assert_eq!(response["status"], "completed");
     assert_eq!(response["output"][0]["content"][0]["text"], "hello");
-    assert_eq!(response["gemini_candidate_outcomes"][0]["candidate_index"], 0);
+    assert_eq!(
+        response["gemini_candidate_outcomes"][0]["candidate_index"],
+        0
+    );
     assert_eq!(response["finishReason"], "STOP");
     assert_eq!(response["usage"]["input_tokens"], 3);
     assert_eq!(response["usage"]["output_tokens"], 2);
@@ -390,11 +392,11 @@ fn black_box_request_outbound_openai_chat_node_uses_stage_table() {
         None,
         std::sync::Arc::new(payload.clone()),
     );
-    let (wire, _) = crate::hub_v1::build_v3_openai_chat_standard_request_from_chat_canonical_recording(
-        &payload,
-        &context,
-    )
-    .expect("OpenAI Chat request outbound stage table must project provider wire");
+    let (wire, _) =
+        crate::hub_v1::build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+            &payload, &context,
+        )
+        .expect("OpenAI Chat request outbound stage table must project provider wire");
     assert_eq!(wire["max_completion_tokens"], 42);
     assert!(wire.get("max_output_tokens").is_none());
     assert_eq!(wire["reasoning_effort"], "high");
@@ -455,8 +457,18 @@ fn black_box_request_inbound_anthropic_node_uses_stage_table() {
         "user-1"
     );
     assert_eq!(semantic["unknown_business_field"], json!({"keep": true}));
-    for consumed in ["messages", "system", "max_tokens", "stop_sequences", "thinking", "metadata"] {
-        assert!(semantic.get(consumed).is_none(), "consumed field {consumed} must be dropped: {semantic}");
+    for consumed in [
+        "messages",
+        "system",
+        "max_tokens",
+        "stop_sequences",
+        "thinking",
+        "metadata",
+    ] {
+        assert!(
+            semantic.get(consumed).is_none(),
+            "consumed field {consumed} must be dropped: {semantic}"
+        );
     }
 }
 
@@ -498,7 +510,10 @@ fn black_box_request_outbound_gemini_node_uses_stage_table() {
     .expect("Gemini request outbound stage table must preserve provider wire");
     assert_eq!(projected["model"], "gemini-test");
     assert_eq!(projected["contents"][0]["parts"][0]["text"], "hello");
-    assert_eq!(projected["unknown_business_field"], json!({"nested": [1, 2]}));
+    assert_eq!(
+        projected["unknown_business_field"],
+        json!({"nested": [1, 2]})
+    );
     let rules = crate::protocol_tables::stage_tables::stage_tables()
         .expect("stage tables load")
         .rules(
@@ -530,10 +545,8 @@ fn black_box_response_inbound_responses_node_uses_stage_table() {
         V3HubInvocationSource::Client,
         V3HubTransportIntent::Json,
     );
-    let compat =
-        build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(resp01).unwrap();
-    let normalized =
-        build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(compat).unwrap();
+    let compat = build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(resp01).unwrap();
+    let normalized = build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(compat).unwrap();
     assert_eq!(normalized.provider_payload().as_ref(), &raw);
     assert!(normalized.source_terminal_completed);
     let rules = crate::protocol_tables::stage_tables::stage_tables()

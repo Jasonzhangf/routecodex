@@ -221,7 +221,6 @@ impl V3ProviderCooldownCoordinator {
         )
     }
 
-
     pub fn replace_entries_episodes_and_correlations(
         &mut self,
         entries: Vec<(V3ProviderCooldownKey, u64, u64)>,

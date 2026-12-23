@@ -446,7 +446,9 @@ impl V3LiveSnapFinalSseResponseCapture {
         {
             return None;
         }
-        let capture_provider = state.debug.should_capture_snapshot_stage("provider-response");
+        let capture_provider = state
+            .debug
+            .should_capture_snapshot_stage("provider-response");
         Some(Self::new(live_snap_recorder_core!(
             state,
             entry_protocol,
@@ -455,9 +457,14 @@ impl V3LiveSnapFinalSseResponseCapture {
             frame.status,
             frame.node_trace.clone(),
             Some(frame.error_chain.clone()),
-            frame.observability.as_ref().map(project_v3_runtime_observability_debug),
+            frame
+                .observability
+                .as_ref()
+                .map(project_v3_runtime_observability_debug),
             None,
-            capture_provider.then(|| frame.stream_observation.clone()).flatten(),
+            capture_provider
+                .then(|| frame.stream_observation.clone())
+                .flatten(),
             true,
             "live_server_direct_response_stream"
         )))
@@ -471,7 +478,9 @@ impl V3LiveSnapFinalSseResponseCapture {
         output: &V3OpenAiChatRelayRuntimeOutput,
     ) -> Option<Self> {
         let capture_client = state.debug.should_capture_snapshot_stage("client-response");
-        let capture_provider = state.debug.should_capture_snapshot_stage("provider-response");
+        let capture_provider = state
+            .debug
+            .should_capture_snapshot_stage("provider-response");
         if !capture_client && !capture_provider {
             return None;
         }
@@ -483,9 +492,14 @@ impl V3LiveSnapFinalSseResponseCapture {
             output.status,
             output.node_trace.clone(),
             output.error_chain.clone(),
-            output.observability.as_ref().map(project_v3_runtime_observability_debug),
+            output
+                .observability
+                .as_ref()
+                .map(project_v3_runtime_observability_debug),
             None,
-            capture_provider.then(|| output.stream_observation.clone()).flatten(),
+            capture_provider
+                .then(|| output.stream_observation.clone())
+                .flatten(),
             capture_client,
             "live_server_openai_chat_stream"
         )))
@@ -509,7 +523,10 @@ impl V3LiveSnapFinalSseResponseCapture {
             output.status,
             output.node_trace.clone(),
             output.error_chain.clone(),
-            output.observability.as_ref().map(project_v3_runtime_observability_debug),
+            output
+                .observability
+                .as_ref()
+                .map(project_v3_runtime_observability_debug),
             None,
             None,
             true,
@@ -525,7 +542,9 @@ impl V3LiveSnapFinalSseResponseCapture {
         output: &V3GeminiRelayRuntimeOutput,
     ) -> Option<Self> {
         let capture_client = state.debug.should_capture_snapshot_stage("client-response");
-        let capture_provider = state.debug.should_capture_snapshot_stage("provider-response");
+        let capture_provider = state
+            .debug
+            .should_capture_snapshot_stage("provider-response");
         if !capture_client && !capture_provider {
             return None;
         }
@@ -537,9 +556,14 @@ impl V3LiveSnapFinalSseResponseCapture {
             output.status,
             output.node_trace.clone(),
             output.error_chain.clone(),
-            output.observability.as_ref().map(project_v3_runtime_observability_debug),
+            output
+                .observability
+                .as_ref()
+                .map(project_v3_runtime_observability_debug),
             None,
-            capture_provider.then(|| output.stream_observation.clone()).flatten(),
+            capture_provider
+                .then(|| output.stream_observation.clone())
+                .flatten(),
             capture_client,
             "live_server_gemini_stream"
         )))
@@ -563,7 +587,10 @@ impl V3LiveSnapFinalSseResponseCapture {
             output.status,
             output.node_trace.clone(),
             output.error_chain.clone(),
-            output.observability.as_ref().map(project_v3_runtime_observability_debug),
+            output
+                .observability
+                .as_ref()
+                .map(project_v3_runtime_observability_debug),
             output.finalized_response.clone(),
             None,
             true,

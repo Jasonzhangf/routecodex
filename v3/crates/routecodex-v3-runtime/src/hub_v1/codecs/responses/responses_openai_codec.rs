@@ -472,12 +472,10 @@ impl V3StageOperator for ResponsesRequestInboundOperators {
                     responses_request_extension
                         .insert("client_metadata".to_string(), client_metadata.clone());
                 }
-                responses_request_extension.extend(
-                    routecodex_v3_config::table_fsm::matching_map(
-                        RESPONSES_REQUEST_EXTENSION_FIELDS,
-                        |&(key, _)| root.get(key).map(|value| (key.to_string(), value.clone())),
-                    ),
-                );
+                responses_request_extension.extend(routecodex_v3_config::table_fsm::matching_map(
+                    RESPONSES_REQUEST_EXTENSION_FIELDS,
+                    |&(key, _)| root.get(key).map(|value| (key.to_string(), value.clone())),
+                ));
                 if !responses_request_extension.is_empty() {
                     output.insert(
                         "routecodex_chat_extension".to_string(),
@@ -488,7 +486,11 @@ impl V3StageOperator for ResponsesRequestInboundOperators {
             "responses.reasoning" => {
                 project_responses_reasoning_to_chat_fields(root, output)?;
             }
-            other => return Err(format!("unknown Responses request inbound operator: {other}")),
+            other => {
+                return Err(format!(
+                    "unknown Responses request inbound operator: {other}"
+                ))
+            }
         }
         Ok(())
     }

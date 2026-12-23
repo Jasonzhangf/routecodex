@@ -388,9 +388,12 @@ pub fn build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(
     mut input: V3HubRespInbound02Normalized,
 ) -> V3HubRespChatProcess03Governed {
     let protocol = input.semantic_protocol().protocol_name();
-    if crate::protocol_tables::stage_tables::stage_tables()
-        .is_ok_and(|tables| tables.has_rules(crate::protocol_tables::stage_tables::V3Stage::ResponseProcess, protocol))
-    {
+    if crate::protocol_tables::stage_tables::stage_tables().is_ok_and(|tables| {
+        tables.has_rules(
+            crate::protocol_tables::stage_tables::V3Stage::ResponseProcess,
+            protocol,
+        )
+    }) {
         let payload = std::sync::Arc::make_mut(input.provider_payload_mut());
         crate::protocol_tables::stage_tables::run_process_stage_static(
             crate::protocol_tables::stage_tables::V3Stage::ResponseProcess,

@@ -242,33 +242,37 @@ pub(crate) async fn handle_responses_websocket_message_with_mode(
     let effective_execution_mode =
         responses_effective_execution_mode_for_entry_facts(execution_mode, &entry_facts);
     let outcome = match effective_execution_mode {
-        V3EntryProtocolExecutionMode::Direct => Box::pin(execute_responses_direct_server_outcome(
-            state,
-            headers,
-            "WEBSOCKET".to_string(),
-            "/v1/responses".to_string(),
-            request_id,
-            Some(request_identity.pipeline_id.clone()),
-            execution_id,
-            payload,
-            protocol_plan.as_ref(),
-            None,
-            None,
-            None,
-            None,
-            V3RequestPurpose::Conversation,
-        ))
-        .await,
-        V3EntryProtocolExecutionMode::Relay => Box::pin(execute_responses_relay_websocket_output(
-            state,
-            headers,
-            request_id,
-            request_identity.pipeline_id.clone(),
-            execution_id,
-            payload,
-            protocol_plan.as_ref(),
-        ))
-        .await,
+        V3EntryProtocolExecutionMode::Direct => {
+            Box::pin(execute_responses_direct_server_outcome(
+                state,
+                headers,
+                "WEBSOCKET".to_string(),
+                "/v1/responses".to_string(),
+                request_id,
+                Some(request_identity.pipeline_id.clone()),
+                execution_id,
+                payload,
+                protocol_plan.as_ref(),
+                None,
+                None,
+                None,
+                None,
+                V3RequestPurpose::Conversation,
+            ))
+            .await
+        }
+        V3EntryProtocolExecutionMode::Relay => {
+            Box::pin(execute_responses_relay_websocket_output(
+                state,
+                headers,
+                request_id,
+                request_identity.pipeline_id.clone(),
+                execution_id,
+                payload,
+                protocol_plan.as_ref(),
+            ))
+            .await
+        }
         V3EntryProtocolExecutionMode::PendingNotImplemented => {
             let owner = pending_owner_symbol
                 .as_deref()
@@ -305,9 +309,9 @@ async fn deliver_responses_websocket_outcome(
                 &terminal.disposition,
             );
             match terminal.disposition {
-                routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(witness) => {
-                    send_responses_websocket_provider_error(socket, &witness).await
-                }
+                routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(
+                    witness,
+                ) => send_responses_websocket_provider_error(socket, &witness).await,
                 routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(_)
                 | routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse => Err(()),
             }

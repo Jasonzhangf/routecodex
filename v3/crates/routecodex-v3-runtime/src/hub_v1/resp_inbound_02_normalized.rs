@@ -133,9 +133,7 @@ pub(super) fn normalize_provider_response_with_context(
         }
     }
     if input.raw().provider_protocol == V3HubProviderWireProtocol::Responses {
-        use crate::protocol_tables::stage_tables::{
-            run_stage, stage_tables, V3Stage, V3StageOp,
-        };
+        use crate::protocol_tables::stage_tables::{run_stage, stage_tables, V3Stage, V3StageOp};
         let identity_table = stage_tables()
             .and_then(|tables| tables.rules(V3Stage::ResponseInbound, "responses"))
             .is_ok_and(|rules| {

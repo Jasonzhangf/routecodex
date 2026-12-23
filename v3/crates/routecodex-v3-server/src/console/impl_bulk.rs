@@ -1004,17 +1004,14 @@ pub(crate) fn format_v3_console_upstream_status_suffix(
     crate::console_chip::upstream_status_suffix(response_status, provider_status)
 }
 
-
 fn record_v3_client_disconnect_console_closeout(
     context: &V3ConsoleEmissionContext,
     observability: &V3RuntimeObservability,
 ) {
     // Typed WebUI projection: client disconnect => Cancelled.
-    if let Err(error) = record_v3_webui_event_for_context(
-        context,
-        V3ObsEventType::Cancelled,
-        observability,
-    ) {
+    if let Err(error) =
+        record_v3_webui_event_for_context(context, V3ObsEventType::Cancelled, observability)
+    {
         emit_v3_webui_projection_failure(context, &error);
     }
     let result = routecodex_v3_runtime::foundation::project_v3_server_boundary_error_via_sdk(

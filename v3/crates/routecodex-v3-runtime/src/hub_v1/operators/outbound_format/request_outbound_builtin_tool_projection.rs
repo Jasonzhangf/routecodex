@@ -166,7 +166,6 @@ pub(super) fn collect_tool_search_output_tools(payload: &Value) -> Result<Vec<Va
     Ok(discovered)
 }
 
-
 fn promote_source_tools_to_provider_tools(payload: &mut Value) -> Result<(), String> {
     let registry =
         provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry::from_request(

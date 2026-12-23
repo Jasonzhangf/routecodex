@@ -257,7 +257,6 @@ fn build_v3_provider_12_responses_wire_payload_for_endpoint(
     )
 }
 
-
 /// Package a standard request after provider compat with explicit current-turn
 /// inline data-image validation gating so multi-candidate failover validates once.
 pub fn build_v3_provider_12_responses_wire_payload_with_registry_and_image_gate(
@@ -277,7 +276,6 @@ pub fn build_v3_provider_12_responses_wire_payload_with_registry_and_image_gate(
         validate_current_turn_data_images,
     )
 }
-
 
 enum RequestCipherOwner {
     Provider12,

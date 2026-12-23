@@ -83,7 +83,6 @@ pub struct V3Debug01NodeEventRegistered {
     pub node_id: &'static str,
 }
 
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3DebugRuntimeConfig {
     pub log_console: bool,

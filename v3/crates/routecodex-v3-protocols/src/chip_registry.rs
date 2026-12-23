@@ -366,4 +366,4 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
         owner: "routecodex-v3-server",
         sealed_ref: "",
     },
-    ];
+];
