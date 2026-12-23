@@ -42,6 +42,87 @@
       "target": "usage",
       "op": "operator",
       "operator": "openai_chat.usage_from_canonical"
+    },
+    {
+      "protocol": "gemini",
+      "source": "$",
+      "target": "$",
+      "op": "preserve"
+    },
+    {
+      "protocol": "gemini",
+      "source": "id",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "gemini",
+      "source": "object",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "gemini",
+      "source": "output",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "gemini",
+      "source": "output_text",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "gemini",
+      "source": "status",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "gemini",
+      "source": "incomplete_details",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "gemini",
+      "source": "usage",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "gemini",
+      "source": "gemini_candidate_outcomes",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "gemini",
+      "source": "finishReason",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "gemini",
+      "source": "$",
+      "target": "candidates",
+      "op": "operator",
+      "operator": "gemini.candidates"
+    },
+    {
+      "protocol": "gemini",
+      "source": "usage",
+      "target": "usageMetadata",
+      "op": "operator",
+      "operator": "gemini.usage_metadata"
+    },
+    {
+      "protocol": "gemini",
+      "source": "id",
+      "target": "responseId",
+      "op": "operator",
+      "operator": "gemini.response_id"
     }
   ]
 }

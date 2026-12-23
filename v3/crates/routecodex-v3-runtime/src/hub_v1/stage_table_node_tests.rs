@@ -214,3 +214,73 @@ fn black_box_responses_request_outbound_node_projects_from_canonical_chat() {
     assert_eq!(request["input"][0]["content"][0]["text"], "hello");
     assert_eq!(request["max_output_tokens"], 48);
 }
+
+#[test]
+fn black_box_response_outbound_gemini_node_uses_stage_table() {
+    let projected = gemini_responses_codec::project_responses_to_gemini_client(
+        &json!({
+            "id": "resp_1",
+            "model": "gemini-test",
+            "status": "completed",
+            "output": [{
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "done"}]
+            }],
+            "usage": {"input_tokens": 5, "output_tokens": 2},
+            "opaque_business_field": {"keep": true}
+        }),
+        V3HubProviderWireProtocol::OpenAiChat,
+    )
+    .expect("Gemini response outbound stage table must project client response");
+    assert_eq!(projected["responseId"], "resp_1");
+    assert_eq!(projected["candidates"][0]["content"]["parts"][0]["text"], "done");
+    assert_eq!(projected["candidates"][0]["finishReason"], "STOP");
+    assert_eq!(projected["usageMetadata"]["promptTokenCount"], 5);
+    assert_eq!(projected["usageMetadata"]["candidatesTokenCount"], 2);
+    assert_eq!(projected["opaque_business_field"], json!({"keep": true}));
+    for consumed in [
+        "id",
+        "object",
+        "output",
+        "output_text",
+        "status",
+        "incomplete_details",
+        "usage",
+        "gemini_candidate_outcomes",
+        "finishReason",
+    ] {
+        assert!(
+            projected.get(consumed).is_none(),
+            "consumed field {consumed} must be dropped: {projected}"
+        );
+    }
+}
+
+#[test]
+fn black_box_response_inbound_gemini_node_uses_stage_table() {
+    let response = gemini_responses_codec::project_gemini_response(
+        &json!({
+            "candidates": [{
+                "index": 0,
+                "content": {"role": "model", "parts": [{"text": "hello"}]},
+                "finishReason": "STOP"
+            }],
+            "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 2},
+            "opaque_business_field": {"keep": true}
+        }),
+        "req_1",
+    )
+    .expect("Gemini response inbound stage table must project canonical response");
+    assert_eq!(response["id"], "resp_req_1");
+    assert_eq!(response["object"], "response");
+    assert_eq!(response["status"], "completed");
+    assert_eq!(response["output"][0]["content"][0]["text"], "hello");
+    assert_eq!(response["gemini_candidate_outcomes"][0]["candidate_index"], 0);
+    assert_eq!(response["finishReason"], "STOP");
+    assert_eq!(response["usage"]["input_tokens"], 3);
+    assert_eq!(response["usage"]["output_tokens"], 2);
+    assert_eq!(response["opaque_business_field"], json!({"keep": true}));
+    assert!(response.get("candidates").is_none());
+    assert!(response.get("usageMetadata").is_none());
+}
