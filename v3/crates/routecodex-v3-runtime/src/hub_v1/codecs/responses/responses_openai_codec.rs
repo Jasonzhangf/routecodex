@@ -479,6 +479,31 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
     Ok(Value::Object(request))
 }
 
+// @table:decisions object=ResponsesReasoningAllowedFields module=responses-openai-codec
+const RESPONSES_REASONING_ALLOWED_FIELDS: &[(&str, bool)] = &[
+    ("effort", true),
+    ("summary", true),
+    ("generate_summary", true),
+    ("context", true),
+    ("mode", true),
+];
+// @table:decisions object=ResponsesReasoningEffortValues module=responses-openai-codec
+const RESPONSES_REASONING_EFFORT_VALUES: &[(&str, bool)] = &[
+    ("none", true),
+    ("minimal", true),
+    ("low", true),
+    ("medium", true),
+    ("high", true),
+    ("xhigh", true),
+    ("max", true),
+];
+// @table:decisions object=ResponsesReasoningSummaryValues module=responses-openai-codec
+const RESPONSES_REASONING_SUMMARY_VALUES: &[(&str, bool)] =
+    &[("auto", true), ("concise", true), ("detailed", true)];
+// @table:decisions object=ResponsesReasoningContextValues module=responses-openai-codec
+const RESPONSES_REASONING_CONTEXT_VALUES: &[(&str, bool)] =
+    &[("auto", true), ("current_turn", true), ("all_turns", true)];
+
 fn project_responses_reasoning_to_chat_fields(
     root: &Map<String, Value>,
     request: &mut Map<String, Value>,
@@ -495,10 +520,12 @@ fn project_responses_reasoning_to_chat_fields(
         .as_object()
         .ok_or_else(|| "Responses reasoning must be an object".to_string())?;
     for key in reasoning.keys() {
-        if !matches!(
-            key.as_str(),
-            "effort" | "summary" | "generate_summary" | "context" | "mode"
-        ) {
+        if routecodex_v3_config::table_fsm::select(
+            RESPONSES_REASONING_ALLOWED_FIELDS,
+            |&(field, _)| field == key.as_str(),
+        )
+        .is_none()
+        {
             return Err(format!("Unsupported Responses reasoning field: {key}"));
         }
     }
@@ -508,10 +535,12 @@ fn project_responses_reasoning_to_chat_fields(
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "Responses reasoning.effort must be a non-empty string".to_string())?;
         let normalized = effort.trim().to_ascii_lowercase();
-        let effort = if matches!(
-            normalized.as_str(),
-            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
-        ) {
+        let effort = if routecodex_v3_config::table_fsm::select(
+            RESPONSES_REASONING_EFFORT_VALUES,
+            |&(value, _)| value == normalized.as_str(),
+        )
+        .is_some()
+        {
             normalized
         } else {
             effort.to_string()
@@ -528,19 +557,25 @@ fn project_responses_reasoning_to_chat_fields(
         (None, None) => None,
     };
     if let Some(summary) = summary.filter(|value| !value.is_null()) {
-        if !summary
-            .as_str()
-            .is_some_and(|value| matches!(value, "auto" | "concise" | "detailed"))
-        {
+        if !summary.as_str().is_some_and(|value| {
+            routecodex_v3_config::table_fsm::select(
+                RESPONSES_REASONING_SUMMARY_VALUES,
+                |&(allowed, _)| allowed == value,
+            )
+            .is_some()
+        }) {
             return Err("Responses reasoning summary policy has an invalid value".to_string());
         }
         request.insert("reasoning_summary_policy".to_string(), summary.clone());
     }
     if let Some(context) = reasoning.get("context").filter(|value| !value.is_null()) {
-        if !context
-            .as_str()
-            .is_some_and(|value| matches!(value, "auto" | "current_turn" | "all_turns"))
-        {
+        if !context.as_str().is_some_and(|value| {
+            routecodex_v3_config::table_fsm::select(
+                RESPONSES_REASONING_CONTEXT_VALUES,
+                |&(allowed, _)| allowed == value,
+            )
+            .is_some()
+        }) {
             return Err("Responses reasoning.context has an invalid value".to_string());
         }
         request.insert("reasoning_context_policy".to_string(), context.clone());

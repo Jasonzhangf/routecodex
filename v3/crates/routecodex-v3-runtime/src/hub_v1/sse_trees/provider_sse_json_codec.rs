@@ -413,11 +413,25 @@ pub(crate) fn is_v3_provider_sse_keepalive_text(data: &str) -> bool {
         .is_some_and(|row| row.1)
 }
 
+// @table:decisions object=ProviderSseKeepaliveEventName module=provider-sse
+const PROVIDER_SSE_KEEPALIVE_EVENT_NAMES: &[(&str, bool)] = &[
+    ("ping", true),
+    ("pong", true),
+    ("keep-alive", true),
+    ("keepalive", true),
+    ("heartbeat", true),
+];
+
+fn provider_sse_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value)
+        .is_some_and(|(_, enabled)| *enabled)
+}
+
 fn is_v3_provider_sse_keepalive_event_name(event_name: Option<&str>) -> bool {
     event_name.map(str::trim).is_some_and(|name| {
-        matches!(
-            name.to_ascii_lowercase().as_str(),
-            "ping" | "pong" | "keep-alive" | "keepalive" | "heartbeat"
+        provider_sse_table_contains(
+            PROVIDER_SSE_KEEPALIVE_EVENT_NAMES,
+            &name.to_ascii_lowercase(),
         )
     })
 }
@@ -436,6 +450,25 @@ pub(super) fn response_terminal_has_client_output(event: &Value) -> Result<bool,
     Ok(has_output)
 }
 
+// @table:decisions object=ResponsesMessageFallbackTextFields module=provider-sse
+const RESPONSES_MESSAGE_FALLBACK_TEXT_FIELDS: &[(&str, bool)] = &[
+    ("text", true),
+    ("reasoning", true),
+    ("reasoning_content", true),
+    ("reasoning_text", true),
+];
+// @table:decisions object=ResponsesReasoningOutputFields module=provider-sse
+const RESPONSES_REASONING_OUTPUT_FIELDS: &[(&str, bool)] = &[("content", true), ("summary", true)];
+// @table:decisions object=ResponsesRemoteCallItemTypes module=provider-sse
+const RESPONSES_REMOTE_CALL_ITEM_TYPES: &[(&str, bool)] = &[
+    ("web_search_call", true),
+    ("file_search_call", true),
+    ("mcp_call", true),
+    ("computer_call", true),
+];
+// @table:decisions object=ResponsesCallIdentityFields module=provider-sse
+const RESPONSES_CALL_IDENTITY_FIELDS: &[(&str, bool)] = &[("id", true), ("call_id", true)];
+
 pub(super) fn response_output_item_has_client_output(item: &Value) -> Result<bool, String> {
     let item_value = item;
     let item = item
@@ -449,9 +482,9 @@ pub(super) fn response_output_item_has_client_output(item: &Value) -> Result<boo
     match item_type {
         Some("message") => {
             if item.get("content").is_none()
-                && ["text", "reasoning", "reasoning_content", "reasoning_text"]
+                && RESPONSES_MESSAGE_FALLBACK_TEXT_FIELDS
                     .iter()
-                    .any(|field| item.get(*field).is_some())
+                    .any(|&(field, _)| item.get(field).is_some())
             {
                 return Ok(super::provider_attempt_business_content::v3_responses_output_item_has_deliverable_content(item_value));
             }
@@ -469,7 +502,7 @@ pub(super) fn response_output_item_has_client_output(item: &Value) -> Result<boo
         }
         Some("reasoning") => {
             let mut has_output = has_non_empty_string(item.get("encrypted_content"));
-            for field in ["content", "summary"] {
+            for &(field, _) in RESPONSES_REASONING_OUTPUT_FIELDS {
                 let Some(parts) = item.get(field) else {
                     continue;
                 };
@@ -515,10 +548,12 @@ pub(super) fn response_output_item_has_client_output(item: &Value) -> Result<boo
             }
             Ok(true)
         }
-        Some("web_search_call" | "file_search_call" | "mcp_call" | "computer_call") => {
-            Ok(["id", "call_id"]
+        Some(output_type)
+            if provider_sse_table_contains(RESPONSES_REMOTE_CALL_ITEM_TYPES, output_type) =>
+        {
+            Ok(RESPONSES_CALL_IDENTITY_FIELDS
                 .iter()
-                .any(|field| has_non_empty_string(item.get(*field))))
+                .any(|&(field, _)| has_non_empty_string(item.get(field))))
         }
         Some(output_type) => {
             eprintln!(
@@ -1025,6 +1060,18 @@ impl V3RuntimeStreamObservation {
     }
 }
 
+// @table:decisions object=DirectResponsesCompletedStatuses module=provider-sse
+const DIRECT_RESPONSES_COMPLETED_STATUSES: &[(&str, bool)] = &[("completed", true), ("done", true)];
+// @table:decisions object=DirectResponsesToolCallItemTypes module=provider-sse
+const DIRECT_RESPONSES_TOOL_CALL_ITEM_TYPES: &[(&str, bool)] =
+    &[("function_call", true), ("custom_tool_call", true)];
+// @table:decisions object=DirectResponsesTextItemTypes module=provider-sse
+const DIRECT_RESPONSES_TEXT_ITEM_TYPES: &[(&str, bool)] = &[("text", true), ("output_text", true)];
+
+fn direct_responses_status_is_completed(status: &str) -> bool {
+    provider_sse_table_contains(DIRECT_RESPONSES_COMPLETED_STATUSES, status)
+}
+
 fn direct_responses_completion_is_terminal(payload: &Value) -> bool {
     let event_type = payload.get("type").and_then(Value::as_str).map(str::trim);
     if let Some(event_type) = event_type {
@@ -1036,7 +1083,7 @@ fn direct_responses_completion_is_terminal(payload: &Value) -> bool {
         .and_then(Value::as_str)
         .or_else(|| payload.get("status").and_then(Value::as_str))
         .map(str::trim);
-    status.is_some_and(|status| matches!(status, "completed" | "done"))
+    status.is_some_and(direct_responses_status_is_completed)
 }
 
 /// Console finish reason for a Direct Responses payload. The provider's own
@@ -1062,9 +1109,8 @@ pub(crate) fn v3_direct_responses_inferred_finish_reason(payload: &Value) -> Opt
         .and_then(Value::as_str)
         .map(str::trim)
         .or_else(|| payload.get("status").and_then(Value::as_str).map(str::trim));
-    let completed =
-        completed_event || status.is_some_and(|status| matches!(status, "completed" | "done"));
-    if !completed || status.is_some_and(|status| !matches!(status, "completed" | "done")) {
+    let completed = completed_event || status.is_some_and(direct_responses_status_is_completed);
+    if !completed || status.is_some_and(|status| !direct_responses_status_is_completed(status)) {
         return None;
     }
     let output = semantic
@@ -1073,13 +1119,15 @@ pub(crate) fn v3_direct_responses_inferred_finish_reason(payload: &Value) -> Opt
         .map(Vec::as_slice)
         .unwrap_or_default();
     if output.iter().any(|item| {
-        matches!(
-            item.get("type").and_then(Value::as_str),
-            Some("function_call" | "custom_tool_call")
-        ) && item
-            .get("status")
+        item.get("type")
             .and_then(Value::as_str)
-            .is_none_or(|status| status == "completed")
+            .is_some_and(|item_type| {
+                provider_sse_table_contains(DIRECT_RESPONSES_TOOL_CALL_ITEM_TYPES, item_type)
+            })
+            && item
+                .get("status")
+                .and_then(Value::as_str)
+                .is_none_or(|status| status == "completed")
     }) {
         return Some("tool_calls".to_owned());
     }
@@ -1106,10 +1154,12 @@ fn direct_responses_item_is_complete(value: &Value) -> bool {
 
 fn direct_responses_text_part_has_visible_text(part: &Value) -> bool {
     direct_responses_item_is_complete(part)
-        && matches!(
-            part.get("type").and_then(Value::as_str),
-            Some("text" | "output_text")
-        )
+        && part
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|part_type| {
+                provider_sse_table_contains(DIRECT_RESPONSES_TEXT_ITEM_TYPES, part_type)
+            })
         && part
             .get("text")
             .and_then(Value::as_str)
@@ -1126,10 +1176,13 @@ fn direct_responses_item_has_visible_text(item: &Value) -> bool {
         .map(str::trim)
         .filter(|value| !value.is_empty());
     match item_type {
-        Some("text" | "output_text") => item
-            .get("text")
-            .and_then(Value::as_str)
-            .is_some_and(super::v3_text_has_visible_content),
+        Some(item_type)
+            if provider_sse_table_contains(DIRECT_RESPONSES_TEXT_ITEM_TYPES, item_type) =>
+        {
+            item.get("text")
+                .and_then(Value::as_str)
+                .is_some_and(super::v3_text_has_visible_content)
+        }
         Some("message") => {
             item.get("text")
                 .and_then(Value::as_str)
