@@ -24,13 +24,30 @@ impl CompatRestorePlan {
 
 /// Traverse only protocol envelopes and tool items. Never traverse arguments,
 /// schemas, message content or arbitrary extensions that happen to have a name.
+// @table:decisions object=CompatToolNameEnvelopeTypes module=provider-compat-restore
+const COMPAT_TOOL_NAME_ENVELOPE_TYPES: &[(&str, bool)] = &[
+    ("function", true),
+    ("custom", true),
+    ("function_call", true),
+    ("custom_tool_call", true),
+    ("tool_use", true),
+];
+// @table:decisions object=CompatRestoreToolCallTypes module=provider-compat-restore
+const COMPAT_RESTORE_TOOL_CALL_TYPES: &[(&str, bool)] = &[
+    ("function_call", true),
+    ("custom_tool_call", true),
+    ("tool_use", true),
+];
+
+fn compat_restore_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 pub(crate) fn map_tool_names(value: &mut Value, aliases: &[ToolNameAlias], restore: bool) {
     visit_items(value, &mut |item| {
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
-        if matches!(
-            kind,
-            "function" | "custom" | "function_call" | "custom_tool_call" | "tool_use"
-        ) || item.get("function").is_some()
+        if compat_restore_table_contains(COMPAT_TOOL_NAME_ENVELOPE_TYPES, kind)
+            || item.get("function").is_some()
         {
             let target = if item.get("function").is_some() {
                 &mut item["function"]
@@ -74,7 +91,7 @@ fn visit_items(value: &mut Value, f: &mut impl FnMut(&mut Value)) {
 fn restore_common(payload: &mut Value, plan: &CompatRestorePlan) -> Result<(), CompatError> {
     visit_items(payload, &mut |item| {
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
-        if matches!(kind, "function_call" | "custom_tool_call" | "tool_use")
+        if compat_restore_table_contains(COMPAT_RESTORE_TOOL_CALL_TYPES, kind)
             || item.get("function").is_some()
         {
             let item_kind = if kind == "custom_tool_call" {

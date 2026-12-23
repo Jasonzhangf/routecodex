@@ -7,6 +7,61 @@ use super::{
 };
 
 use futures_util::StreamExt;
+// @table:decisions object=DirectThinkingTerminalEventTypes module=runtime-thinking-compat
+const DIRECT_THINKING_TERMINAL_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.completed", true),
+    ("response.incomplete", true),
+    ("response.failed", true),
+];
+// @table:decisions object=DirectThinkingProgressEventTypes module=runtime-thinking-compat
+const DIRECT_THINKING_PROGRESS_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.created", true),
+    ("response.in_progress", true),
+    ("response.queued", true),
+];
+// @table:decisions object=DirectThinkingPlainPartFields module=runtime-thinking-compat
+const DIRECT_THINKING_PLAIN_PART_FIELDS: &[(&str, bool)] = &[
+    ("type", true),
+    ("text", true),
+    ("annotations", true),
+    ("logprobs", true),
+];
+// @table:decisions object=DirectThinkingCarrierEventTypes module=runtime-thinking-compat
+const DIRECT_THINKING_CARRIER_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.output_item.added", true),
+    ("response.output_item.done", true),
+    ("response.content_part.added", true),
+    ("response.content_part.done", true),
+    ("response.output_text.delta", true),
+    ("response.output_text.done", true),
+];
+// @table:decisions object=DirectThinkingCarrierEventFields module=runtime-thinking-compat
+const DIRECT_THINKING_CARRIER_EVENT_FIELDS: &[(&str, bool)] = &[
+    ("type", true),
+    ("sequence_number", true),
+    ("response_id", true),
+    ("output_index", true),
+    ("item_id", true),
+    ("content_index", true),
+    ("item", true),
+    ("part", true),
+    ("delta", true),
+    ("text", true),
+    ("logprobs", true),
+];
+// @table:decisions object=DirectThinkingCarrierItemFields module=runtime-thinking-compat
+const DIRECT_THINKING_CARRIER_ITEM_FIELDS: &[(&str, bool)] = &[
+    ("id", true),
+    ("type", true),
+    ("role", true),
+    ("status", true),
+    ("content", true),
+];
+
+fn direct_thinking_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 #[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ThinkingTagConsumerPhase {
@@ -139,11 +194,9 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
                             v3_direct_sse_frame_semantic(frame)
                                 .map(|semantic| semantic.protocol.event_type)
                                 .is_some_and(|kind| {
-                                    matches!(
+                                    direct_thinking_table_contains(
+                                        DIRECT_THINKING_TERMINAL_EVENT_TYPES,
                                         kind.as_str(),
-                                        "response.completed"
-                                            | "response.incomplete"
-                                            | "response.failed"
                                     )
                                 })
                         });
@@ -211,10 +264,12 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
 ) -> Option<(Vec<Vec<u8>>, usize)> {
     let terminal_position = frames.iter().position(|frame| {
         direct_thinking_event_value(frame.as_ref()).is_some_and(|value| {
-            matches!(
-                value.get("type").and_then(Value::as_str),
-                Some("response.completed" | "response.incomplete" | "response.failed")
-            )
+            value
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|event_type| {
+                    direct_thinking_table_contains(DIRECT_THINKING_TERMINAL_EVENT_TYPES, event_type)
+                })
         })
     })?;
     let terminal = direct_thinking_event_value(frames[terminal_position].as_ref())?;
@@ -351,10 +406,9 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
             rewritten.push(frame.to_vec());
             continue;
         };
-        if matches!(
-            value["type"].as_str(),
-            Some("response.created" | "response.in_progress" | "response.queued")
-        ) && value["response"]["output"].is_array()
+        if value["type"].as_str().is_some_and(|event_type| {
+            direct_thinking_table_contains(DIRECT_THINKING_PROGRESS_EVENT_TYPES, event_type)
+        }) && value["response"]["output"].is_array()
         {
             let mut snapshot = value.clone();
             let has_tools = original_output
@@ -520,42 +574,21 @@ fn direct_thinking_event_data(frame: &[u8]) -> Option<String> {
 fn thinking_carrier_can_rewrite(event: &Value) -> bool {
     let plain_part = |part: &Value| {
         part.as_object().is_some_and(|fields| {
-            fields
-                .keys()
-                .all(|key| matches!(key.as_str(), "type" | "text" | "annotations" | "logprobs"))
+            fields.keys().all(|key| {
+                direct_thinking_table_contains(DIRECT_THINKING_PLAIN_PART_FIELDS, key.as_str())
+            })
         }) && ["annotations", "logprobs"].iter().all(|key| {
             part.get(*key)
                 .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty))
         })
     };
-    let known = matches!(
-        event["type"].as_str(),
-        Some(
-            "response.output_item.added"
-                | "response.output_item.done"
-                | "response.content_part.added"
-                | "response.content_part.done"
-                | "response.output_text.delta"
-                | "response.output_text.done"
-        )
-    );
+    let known = event["type"].as_str().is_some_and(|event_type| {
+        direct_thinking_table_contains(DIRECT_THINKING_CARRIER_EVENT_TYPES, event_type)
+    });
     known
         && event.as_object().is_some_and(|fields| {
             fields.keys().all(|key| {
-                matches!(
-                    key.as_str(),
-                    "type"
-                        | "sequence_number"
-                        | "response_id"
-                        | "output_index"
-                        | "item_id"
-                        | "content_index"
-                        | "item"
-                        | "part"
-                        | "delta"
-                        | "text"
-                        | "logprobs"
-                )
+                direct_thinking_table_contains(DIRECT_THINKING_CARRIER_EVENT_FIELDS, key.as_str())
             })
         })
         && event
@@ -564,7 +597,10 @@ fn thinking_carrier_can_rewrite(event: &Value) -> bool {
         && event.get("item").is_none_or(|item| {
             item.as_object().is_some_and(|fields| {
                 fields.keys().all(|key| {
-                    matches!(key.as_str(), "id" | "type" | "role" | "status" | "content")
+                    direct_thinking_table_contains(
+                        DIRECT_THINKING_CARRIER_ITEM_FIELDS,
+                        key.as_str(),
+                    )
                 })
             }) && item.get("content").is_none_or(|content| {
                 content
@@ -785,9 +821,9 @@ fn rewrite_v3_direct_thinking_tag_sse_frames(
         .iter()
         .filter_map(v3_direct_sse_frame_semantic)
         .any(|semantic| {
-            matches!(
+            direct_thinking_table_contains(
+                DIRECT_THINKING_TERMINAL_EVENT_TYPES,
                 semantic.protocol.event_type.as_str(),
-                "response.completed" | "response.incomplete" | "response.failed"
             )
         })
     {

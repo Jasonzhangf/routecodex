@@ -118,10 +118,16 @@ pub fn recognize_unsupported_parameter(
     let mut candidates = Vec::new();
     if let Some(details) = body.get("detail").and_then(Value::as_array) {
         for detail in details {
-            if !matches!(
-                detail.get("type").and_then(Value::as_str),
-                Some("extra_forbidden" | "value_error.extra")
-            ) {
+            // @table:decisions object=CompatUnsupportedDetailTypes module=provider-compat-parameters
+            const COMPAT_UNSUPPORTED_DETAIL_TYPES: &[(&str, bool)] =
+                &[("extra_forbidden", true), ("value_error.extra", true)];
+            let detail_type = detail.get("type").and_then(Value::as_str);
+            if !detail_type.is_some_and(|detail_type| {
+                routecodex_v3_fsm::select(COMPAT_UNSUPPORTED_DETAIL_TYPES, |&(row, _)| {
+                    row == detail_type
+                })
+                .is_some()
+            }) {
                 continue;
             }
             let loc = detail.get("loc")?.as_array()?;

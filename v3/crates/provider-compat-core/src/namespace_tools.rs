@@ -273,8 +273,19 @@ fn flatten_namespace_custom(
         flattened.push(Value::Object(native));
         return Ok(());
     }
+    // @table:decisions object=NamespaceCustomToolFields module=provider-compat-namespace
+    const NAMESPACE_CUSTOM_TOOL_FIELDS: &[(&str, bool)] = &[
+        ("type", true),
+        ("name", true),
+        ("description", true),
+        ("format", true),
+    ];
     for key in child.keys() {
-        if !matches!(key.as_str(), "type" | "name" | "description" | "format") {
+        if routecodex_v3_fsm::select(NAMESPACE_CUSTOM_TOOL_FIELDS, |&(field, _)| {
+            field == key.as_str()
+        })
+        .is_none()
+        {
             return Err(format!(
                 "{child_path}.{key} cannot be projected as a custom tool"
             ));
