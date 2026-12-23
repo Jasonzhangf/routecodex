@@ -302,7 +302,9 @@ fn anthropic_reasoning_part_as_responses_reasoning_with_omission(
 fn validate_anthropic_reasoning_summary_policy(
     summary_policy: Option<&str>,
 ) -> Result<(), V3AnthropicCodecError> {
-    if matches!(summary_policy, None | Some("auto" | "concise" | "detailed")) {
+    if summary_policy
+        .is_none_or(|policy| super::in_anthropic_set(super::ANTHROPIC_SUMMARY_POLICIES, policy))
+    {
         return Ok(());
     }
     Err(V3AnthropicCodecError::MalformedField {

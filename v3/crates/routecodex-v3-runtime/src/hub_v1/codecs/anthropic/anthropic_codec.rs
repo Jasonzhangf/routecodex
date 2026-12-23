@@ -20,13 +20,33 @@ use crate::projection_drop_log::{V3ProjectionDropContext, V3ProjectionDropRecord
 use std::collections::{HashMap, HashSet};
 
 // @table:decisions object=AnthropicSummaryPolicy module=anthropic-codec
-const ANTHROPIC_SUMMARY_POLICIES: &[(&str, bool)] =
+pub(super) const ANTHROPIC_SUMMARY_POLICIES: &[(&str, bool)] =
     &[("auto", true), ("concise", true), ("detailed", true)];
 
 // @table:decisions object=AnthropicThinkingDisplay module=anthropic-codec
 const ANTHROPIC_THINKING_DISPLAYS: &[(&str, bool)] = &[("summarized", true), ("omitted", true)];
 
-fn in_anthropic_set(allowed: &[(&str, bool)], value: &str) -> bool {
+// @table:decisions object=AnthropicExtensionAllowedKeys module=anthropic-codec
+const ANTHROPIC_EXTENSION_ALLOWED_KEYS: &[(&str, bool)] = &[
+    ("responses_request", true),
+    ("anthropic_request", true),
+    ("gemini_native_fields", true),
+];
+// @table:decisions object=AnthropicUnmappedExtensionKeys module=anthropic-codec
+const ANTHROPIC_UNMAPPED_EXTENSION_KEYS: &[(&str, bool)] = &[
+    ("metadata", true),
+    ("client_metadata", true),
+    ("prompt_cache_key", true),
+    ("store", true),
+    ("text", true),
+];
+// @table:decisions object=AnthropicTextExtensionKeys module=anthropic-codec
+const ANTHROPIC_TEXT_EXTENSION_KEYS: &[(&str, bool)] = &[("format", true), ("verbosity", true)];
+// @table:decisions object=AnthropicReasoningBlockTypes module=anthropic-codec
+const ANTHROPIC_REASONING_BLOCK_TYPES: &[(&str, bool)] =
+    &[("thinking", true), ("redacted_thinking", true)];
+
+pub(super) fn in_anthropic_set(allowed: &[(&str, bool)], value: &str) -> bool {
     routecodex_v3_config::table_fsm::select(allowed, |(candidate, _)| *candidate == value)
         .map(|(_, keep)| *keep)
         .unwrap_or(false)
@@ -652,12 +672,10 @@ fn responses_request_chat_extension(
         .ok_or(V3AnthropicCodecError::MalformedField {
             field: "routecodex_chat_extension",
         })?;
-    if extension.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "responses_request" | "anthropic_request" | "gemini_native_fields"
-        )
-    }) {
+    if extension
+        .keys()
+        .any(|key| !in_anthropic_set(ANTHROPIC_EXTENSION_ALLOWED_KEYS, key.as_str()))
+    {
         return Err(V3AnthropicCodecError::MalformedField {
             field: "routecodex_chat_extension",
         });
@@ -843,10 +861,7 @@ fn record_unmapped_anthropic_payload_extensions(
         return Ok(());
     };
     for (key, value) in extension {
-        if !matches!(
-            key.as_str(),
-            "metadata" | "client_metadata" | "prompt_cache_key" | "store" | "text"
-        ) {
+        if !in_anthropic_set(ANTHROPIC_UNMAPPED_EXTENSION_KEYS, key.as_str()) {
             drops.push(V3ProjectionDropRecord::new(
                 "anthropic",
                 format!("$.{key}"),
@@ -891,7 +906,7 @@ fn record_unmapped_anthropic_payload_extensions(
                 field: "routecodex_chat_extension.responses_request.text",
             })?;
         for (key, value) in text {
-            if !matches!(key.as_str(), "format" | "verbosity") {
+            if !in_anthropic_set(ANTHROPIC_TEXT_EXTENSION_KEYS, key.as_str()) {
                 drops.push(V3ProjectionDropRecord::new(
                     "anthropic",
                     format!("$.text.{key}"),
