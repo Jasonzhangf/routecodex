@@ -556,7 +556,7 @@ requireText(
   files.responsesCodec,
   'V3UpstreamSseTerminalKind::Completed',
 );
-requireText(text.responsesCodec, files.responsesCodec, '| "response.done"');
+requireText(text.responsesCodec, files.responsesCodec, '("response.done", true)');
 requireText(
   `${text.providerSseJsonCodec}\n${text.providerResponsesEventClassification}`,
   `${files.providerSseJsonCodec} + ${files.providerResponsesEventClassification}`,
