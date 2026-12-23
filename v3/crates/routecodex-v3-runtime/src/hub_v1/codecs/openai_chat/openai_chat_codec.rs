@@ -1,7 +1,3 @@
-use super::codec_table_engine::{
-    ClientProjectionTag, HubRequestTag, HubResponseTag, ProviderWireTag, V3ProtocolCodecEnvelope,
-    V3ProtocolCodecStage, V3ProtocolCodecTrace,
-};
 use super::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
 use crate::protocol_tables::{map_value as table_map_value, V3TableDirection, V3TableKind};
 use serde_json::{json, Map, Value};
@@ -41,13 +37,6 @@ const OPENAI_CHAT_FINISH_REASON_ALIASES: &[(&str, &str)] = &[
     ("refusal", "content_filter"),
 ];
 
-pub type V3OpenAiChatCodecStage = V3ProtocolCodecStage;
-pub type V3OpenAiChatCodecTrace = V3ProtocolCodecTrace;
-pub type V3OpenAiChatHubRequestSemantic = V3ProtocolCodecEnvelope<HubRequestTag>;
-pub type V3OpenAiChatProviderWirePayload = V3ProtocolCodecEnvelope<ProviderWireTag>;
-pub type V3OpenAiChatHubResponseSemantic = V3ProtocolCodecEnvelope<HubResponseTag>;
-pub type V3OpenAiChatClientProjection = V3ProtocolCodecEnvelope<ClientProjectionTag>;
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum V3OpenAiChatCodecError {
     #[error("OpenAI Chat codec accepts only the OpenAI Chat entry protocol")]
@@ -85,66 +74,6 @@ pub fn validate_v3_openai_chat_provider_response_payload(
         return Err(V3OpenAiChatCodecError::ProviderProtocolNotOpenAiChat);
     }
     validate_response(payload, transport_intent)
-}
-
-pub fn characterize_v3_openai_chat_client_input_to_hub_semantic(
-    payload: Value,
-    entry_protocol: V3HubEntryProtocol,
-    transport_intent: V3HubTransportIntent,
-) -> Result<V3OpenAiChatHubRequestSemantic, V3OpenAiChatCodecError> {
-    validate_v3_openai_chat_client_input_payload(&payload, entry_protocol)?;
-    Ok(V3OpenAiChatHubRequestSemantic::new(
-        payload,
-        trace(
-            V3OpenAiChatCodecStage::ClientInputToHubSemantic,
-            transport_intent,
-        ),
-    ))
-}
-
-pub fn characterize_v3_openai_chat_hub_semantic_to_provider_wire(
-    semantic: V3OpenAiChatHubRequestSemantic,
-) -> Result<V3OpenAiChatProviderWirePayload, V3OpenAiChatCodecError> {
-    validate_request(&semantic.payload)?;
-    Ok(V3OpenAiChatProviderWirePayload::new(
-        semantic.payload,
-        trace(
-            V3OpenAiChatCodecStage::HubSemanticToProviderWire,
-            semantic.trace.transport_intent,
-        ),
-    ))
-}
-
-pub fn characterize_v3_openai_chat_provider_raw_to_hub_response_semantic(
-    payload: Value,
-    provider_protocol: V3HubProviderWireProtocol,
-    transport_intent: V3HubTransportIntent,
-) -> Result<V3OpenAiChatHubResponseSemantic, V3OpenAiChatCodecError> {
-    validate_v3_openai_chat_provider_response_payload(
-        &payload,
-        provider_protocol,
-        transport_intent,
-    )?;
-    Ok(V3OpenAiChatHubResponseSemantic::new(
-        payload,
-        trace(
-            V3OpenAiChatCodecStage::ProviderRawToHubResponseSemantic,
-            transport_intent,
-        ),
-    ))
-}
-
-pub fn characterize_v3_openai_chat_hub_response_semantic_to_client_projection(
-    semantic: V3OpenAiChatHubResponseSemantic,
-) -> Result<V3OpenAiChatClientProjection, V3OpenAiChatCodecError> {
-    validate_response(&semantic.payload, semantic.trace.transport_intent)?;
-    Ok(V3OpenAiChatClientProjection::new(
-        semantic.payload,
-        trace(
-            V3OpenAiChatCodecStage::HubResponseSemanticToClientProjection,
-            semantic.trace.transport_intent,
-        ),
-    ))
 }
 
 /// Read the canonical Responses tool-item identity used for OpenAI Chat
@@ -740,18 +669,6 @@ impl V3OpenAiChatAnthropicSseTransducer {
             );
         }
         project_v3_chat_usage_from_canonical(&Value::Object(usage))
-    }
-}
-
-fn trace(
-    stage: V3OpenAiChatCodecStage,
-    transport_intent: V3HubTransportIntent,
-) -> V3OpenAiChatCodecTrace {
-    V3OpenAiChatCodecTrace {
-        stage,
-        entry_protocol: V3HubEntryProtocol::OpenAiChat,
-        provider_protocol: V3HubProviderWireProtocol::OpenAiChat,
-        transport_intent,
     }
 }
 

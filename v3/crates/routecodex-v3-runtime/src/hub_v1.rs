@@ -67,8 +67,6 @@ mod responses_openai_codec;
 pub(crate) use responses_openai_codec::build_v3_chat_assistant_message_from_responses_output_item;
 pub(crate) use responses_openai_codec::build_v3_chat_assistant_reasoning_message_from_responses_output_item;
 pub(crate) use responses_openai_codec::build_v3_chat_canonical_request_from_responses_payload_for_req_inbound;
-#[path = "hub_v1/codecs/codec_table_engine.rs"]
-pub(crate) mod codec_table_engine;
 pub use openai_chat_sse_tree::*;
 pub use responses_sse_tree::*;
 pub use routecodex_v3_protocols::sse_trees::anthropic_sse_tree;

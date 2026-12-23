@@ -1,7 +1,3 @@
-use super::codec_table_engine::{
-    ClientProjectionTag, HubRequestTag, HubResponseTag, ProviderWireTag, V3ProtocolCodecEnvelope,
-    V3ProtocolCodecStage, V3ProtocolCodecTrace,
-};
 use super::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
 use serde_json::{json, Map, Value};
 
@@ -140,30 +136,6 @@ const RESPONSES_TO_ANTHROPIC_PASSTHROUGH_FIELDS: &[(&str, bool)] = &[
     ("service_tier", true),
 ];
 
-pub type V3AnthropicCodecStage = V3ProtocolCodecStage;
-pub type V3AnthropicCodecTrace = V3ProtocolCodecTrace;
-pub type V3AnthropicHubRequestSemantic = V3ProtocolCodecEnvelope<HubRequestTag>;
-pub type V3AnthropicProviderWirePayload = V3ProtocolCodecEnvelope<ProviderWireTag>;
-pub type V3AnthropicHubResponseSemantic = V3ProtocolCodecEnvelope<HubResponseTag>;
-pub type V3AnthropicClientProjection = V3ProtocolCodecEnvelope<ClientProjectionTag>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3AnthropicChatShapeBranchSemantic {
-    ChatImageUrlUrl,
-    ChatInlineMediaData,
-    ChatMediaMimeType,
-    ChatFileFileData,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3AnthropicRequestShapeBranchSemantic {
-    pub message_index: usize,
-    pub content_index: usize,
-    pub source_field: &'static str,
-    pub chat_semantic: V3AnthropicChatShapeBranchSemantic,
-    pub value: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum V3AnthropicCodecError {
     #[error("Anthropic codec accepts only the Anthropic entry protocol")]
@@ -239,103 +211,10 @@ pub fn validate_v3_anthropic_provider_response_payload(
     }
 }
 
-pub fn collect_v3_anthropic_request_shape_branch_semantics(
-    payload: &Value,
-    entry_protocol: V3HubEntryProtocol,
-) -> Result<Vec<V3AnthropicRequestShapeBranchSemantic>, V3AnthropicCodecError> {
-    validate_v3_anthropic_client_input_payload(payload, entry_protocol)?;
-    let messages = payload
-        .get("messages")
-        .and_then(Value::as_array)
-        .ok_or(V3AnthropicCodecError::MessagesNotArray)?;
-    let mut semantics = Vec::new();
-    for (message_index, message) in messages.iter().enumerate() {
-        let Some(content) = message.get("content").and_then(Value::as_array) else {
-            continue;
-        };
-        for (content_index, part) in content.iter().enumerate() {
-            match part.get("type").and_then(Value::as_str) {
-                Some("image") => {
-                    let source = part.get("source").and_then(Value::as_object).ok_or(
-                        V3AnthropicCodecError::MalformedField {
-                            field: "image source",
-                        },
-                    )?;
-                    match source.get("type").and_then(Value::as_str) {
-                        Some("url") => message_encoding::push_anthropic_shape_string(
-                            &mut semantics,
-                            message_index,
-                            content_index,
-                            source,
-                            "url",
-                            "request.messages[].content[].image.source.url",
-                            V3AnthropicChatShapeBranchSemantic::ChatImageUrlUrl,
-                        )?,
-                        Some("base64") => {
-                            message_encoding::push_anthropic_shape_string(
-                                &mut semantics,
-                                message_index,
-                                content_index,
-                                source,
-                                "data",
-                                "request.messages[].content[].image.source.data",
-                                V3AnthropicChatShapeBranchSemantic::ChatInlineMediaData,
-                            )?;
-                            message_encoding::push_anthropic_shape_string(
-                                &mut semantics,
-                                message_index,
-                                content_index,
-                                source,
-                                "media_type",
-                                "request.messages[].content[].image.source.media_type",
-                                V3AnthropicChatShapeBranchSemantic::ChatMediaMimeType,
-                            )?;
-                        }
-                        _ => {
-                            return Err(V3AnthropicCodecError::MalformedField {
-                                field: "image source type",
-                            });
-                        }
-                    }
-                }
-                Some("document") => {
-                    let source = part.get("source").and_then(Value::as_object).ok_or(
-                        V3AnthropicCodecError::MalformedField {
-                            field: "document source",
-                        },
-                    )?;
-                    if source.get("type").and_then(Value::as_str) == Some("base64") {
-                        message_encoding::push_anthropic_shape_string(
-                            &mut semantics,
-                            message_index,
-                            content_index,
-                            source,
-                            "data",
-                            "request.messages[].content[].document.source.data",
-                            V3AnthropicChatShapeBranchSemantic::ChatFileFileData,
-                        )?;
-                    }
-                }
-                _ => continue,
-            }
-        }
-    }
-    Ok(semantics)
-}
-
 pub fn encode_v3_anthropic_request_as_responses_semantic(
     input: Value,
 ) -> Result<Value, V3AnthropicCodecError> {
-    let transport_intent = match input.get("stream").and_then(Value::as_bool) {
-        Some(true) => V3HubTransportIntent::Sse,
-        _ => V3HubTransportIntent::Json,
-    };
-    let input = characterize_v3_anthropic_client_input_to_hub_semantic(
-        input,
-        V3HubEntryProtocol::Anthropic,
-        transport_intent,
-    )?
-    .into_payload();
+    validate_v3_anthropic_client_input_payload(&input, V3HubEntryProtocol::Anthropic)?;
     let object = input
         .as_object()
         .ok_or(V3AnthropicCodecError::PayloadNotObject)?;
@@ -1226,80 +1105,6 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
     Ok(Value::Object(response))
 }
 
-pub fn characterize_v3_anthropic_client_input_to_hub_semantic(
-    payload: Value,
-    entry_protocol: V3HubEntryProtocol,
-    transport_intent: V3HubTransportIntent,
-) -> Result<V3AnthropicHubRequestSemantic, V3AnthropicCodecError> {
-    if entry_protocol != V3HubEntryProtocol::Anthropic {
-        return Err(V3AnthropicCodecError::EntryProtocolNotAnthropic);
-    }
-    require_object(&payload)?;
-    require_messages_array(&payload)?;
-    Ok(V3AnthropicHubRequestSemantic::new(
-        payload,
-        trace(
-            V3AnthropicCodecStage::ClientInputToHubSemantic,
-            transport_intent,
-        ),
-    ))
-}
-
-pub fn characterize_v3_anthropic_hub_semantic_to_provider_wire(
-    semantic: V3AnthropicHubRequestSemantic,
-) -> Result<V3AnthropicProviderWirePayload, V3AnthropicCodecError> {
-    require_object(&semantic.payload)?;
-    require_messages_array(&semantic.payload)?;
-    let transport_intent = semantic.trace.transport_intent;
-    let wire = into_object(semantic.into_payload())?;
-    Ok(V3AnthropicProviderWirePayload::new(
-        Value::Object(wire),
-        trace(
-            V3AnthropicCodecStage::HubSemanticToProviderWire,
-            transport_intent,
-        ),
-    ))
-}
-
-pub fn characterize_v3_anthropic_provider_raw_to_hub_response_semantic(
-    payload: Value,
-    provider_protocol: V3HubProviderWireProtocol,
-    transport_intent: V3HubTransportIntent,
-) -> Result<V3AnthropicHubResponseSemantic, V3AnthropicCodecError> {
-    if provider_protocol != V3HubProviderWireProtocol::Anthropic {
-        return Err(V3AnthropicCodecError::ProviderProtocolNotAnthropic);
-    }
-    require_object(&payload)?;
-    match transport_intent {
-        V3HubTransportIntent::Json => validate_json_response(&payload)?,
-        V3HubTransportIntent::Sse => validate_sse_event(&payload)?,
-    }
-    Ok(V3AnthropicHubResponseSemantic::new(
-        payload,
-        trace(
-            V3AnthropicCodecStage::ProviderRawToHubResponseSemantic,
-            transport_intent,
-        ),
-    ))
-}
-
-pub fn characterize_v3_anthropic_hub_response_semantic_to_client_projection(
-    semantic: V3AnthropicHubResponseSemantic,
-) -> Result<V3AnthropicClientProjection, V3AnthropicCodecError> {
-    validate_v3_anthropic_hub_response_payload_for_client_projection(
-        &semantic.payload,
-        semantic.trace.entry_protocol,
-        semantic.trace.transport_intent,
-    )?;
-    Ok(V3AnthropicClientProjection::new(
-        semantic.payload,
-        trace(
-            V3AnthropicCodecStage::HubResponseSemanticToClientProjection,
-            semantic.trace.transport_intent,
-        ),
-    ))
-}
-
 pub fn validate_v3_anthropic_hub_response_payload_for_client_projection(
     payload: &Value,
     entry_protocol: V3HubEntryProtocol,
@@ -1314,18 +1119,6 @@ pub fn validate_v3_anthropic_hub_response_payload_for_client_projection(
         V3HubTransportIntent::Sse => validate_sse_event(payload)?,
     }
     Ok(())
-}
-
-fn trace(
-    stage: V3AnthropicCodecStage,
-    transport_intent: V3HubTransportIntent,
-) -> V3AnthropicCodecTrace {
-    V3AnthropicCodecTrace {
-        stage,
-        entry_protocol: V3HubEntryProtocol::Anthropic,
-        provider_protocol: V3HubProviderWireProtocol::Anthropic,
-        transport_intent,
-    }
 }
 
 fn require_object(value: &Value) -> Result<&Map<String, Value>, V3AnthropicCodecError> {
@@ -1399,13 +1192,6 @@ fn validate_provider_error(value: &Value) -> Result<(), V3AnthropicCodecError> {
         Ok(())
     } else {
         Err(V3AnthropicCodecError::MalformedProviderError)
-    }
-}
-
-fn into_object(value: Value) -> Result<Map<String, Value>, V3AnthropicCodecError> {
-    match value {
-        Value::Object(object) => Ok(object),
-        _ => Err(V3AnthropicCodecError::PayloadNotObject),
     }
 }
 
