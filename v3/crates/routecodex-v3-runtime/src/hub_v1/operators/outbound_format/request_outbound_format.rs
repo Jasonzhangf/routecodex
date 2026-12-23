@@ -131,6 +131,35 @@ fn build_v3_openai_responses_request_from_chat_canonical_with_drops_and_options(
     build_v3_openai_responses_request_from_projected_chat_canonical(projected_source, drops)
 }
 
+struct OpenAiChatRequestOutboundOperators;
+
+impl V3StageOperator for OpenAiChatRequestOutboundOperators {
+    fn apply(
+        &self,
+        operator: &str,
+        _root: &Value,
+        _source: Option<&Value>,
+        output: &mut Map<String, Value>,
+        _scratch: &mut BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        match operator {
+            "openai_chat.reasoning_effort_from_reasoning" => {
+                if let Some(effort) =
+                    project_openai_chat_reasoning_effort_from_reasoning(output)
+                {
+                    output
+                        .entry("reasoning_effort".to_string())
+                        .or_insert(effort);
+                }
+                Ok(())
+            }
+            other => Err(format!(
+                "unknown openai_chat request outbound stage operator '{other}'"
+            )),
+        }
+    }
+}
+
 struct ResponsesRequestOutboundOperators;
 
 impl V3StageOperator for ResponsesRequestOutboundOperators {
@@ -1405,16 +1434,12 @@ fn normalize_openai_chat_messages_payload(
             V3OutboundTargetProtocol::OpenAiChat,
         )?;
     drops.append(&mut carrier_drops);
-    if let Some(row) = normalized.as_object_mut() {
-        if let Some(max_output_tokens) = row.remove("max_output_tokens") {
-            row.entry("max_completion_tokens".to_string())
-                .or_insert(max_output_tokens);
-        }
-        if let Some(reasoning_effort) = project_openai_chat_reasoning_effort_from_reasoning(row) {
-            row.entry("reasoning_effort".to_string())
-                .or_insert(reasoning_effort);
-        }
-    }
+    normalized = run_stage(
+        V3Stage::RequestOutbound,
+        "openai_chat",
+        &normalized,
+        &OpenAiChatRequestOutboundOperators,
+    )?;
     let instructions = normalized
         .as_object_mut()
         .and_then(|row| row.remove("instructions"))

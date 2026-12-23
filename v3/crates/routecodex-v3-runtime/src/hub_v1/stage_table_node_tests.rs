@@ -374,3 +374,30 @@ fn black_box_response_outbound_anthropic_node_uses_stage_table() {
     assert_eq!(message["unknown_business_field"], json!({"keep": true}));
     assert!(message.get("output").is_none());
 }
+
+#[test]
+fn black_box_request_outbound_openai_chat_node_uses_stage_table() {
+    let payload = json!({
+        "model": "gpt-test",
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_output_tokens": 42,
+        "reasoning": {"effort": "HIGH"},
+        "unknown_business_field": {"keep": true}
+    });
+    let context = crate::projection_drop_log::V3ProjectionDropContext::new(
+        "req_stage_table",
+        "12345",
+        None,
+        std::sync::Arc::new(payload.clone()),
+    );
+    let (wire, _) = crate::hub_v1::build_v3_openai_chat_standard_request_from_chat_canonical_recording(
+        &payload,
+        &context,
+    )
+    .expect("OpenAI Chat request outbound stage table must project provider wire");
+    assert_eq!(wire["max_completion_tokens"], 42);
+    assert!(wire.get("max_output_tokens").is_none());
+    assert_eq!(wire["reasoning_effort"], "high");
+    assert!(wire.get("reasoning").is_none());
+    assert_eq!(wire["unknown_business_field"], json!({"keep": true}));
+}
