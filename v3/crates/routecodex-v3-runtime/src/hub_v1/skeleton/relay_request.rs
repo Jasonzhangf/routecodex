@@ -381,7 +381,8 @@ fn govern_protocol_tool_identity_at_req04(
         // 由下方 canonical Chat 治理统一处理，不再对原始 `contents` 二次治理。
         V3HubEntryProtocol::Gemini
         | V3HubEntryProtocol::Responses
-        | V3HubEntryProtocol::Anthropic => Ok(false),
+        | V3HubEntryProtocol::Anthropic
+        | V3HubEntryProtocol::OpenAiImages => Ok(false),
     }
 }
 

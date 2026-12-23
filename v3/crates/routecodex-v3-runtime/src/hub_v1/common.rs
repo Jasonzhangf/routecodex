@@ -36,6 +36,7 @@ pub enum V3HubEntryProtocol {
     Anthropic,
     Gemini,
     OpenAiChat,
+    OpenAiImages,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,7 @@ pub enum V3HubProviderWireProtocol {
     Anthropic,
     Gemini,
     OpenAiChat,
+    OpenAiImages,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,12 +64,13 @@ enum ResponseCipherPolicy {
     Responses,
     Anthropic,
     ChatReasoning,
+    Passthrough,
 }
 
 type ResponseCipherRule = (V3HubProviderWireProtocol, ResponseCipherPolicy);
 
 // @table:decisions object=ResponseCipher module=response-projection
-const RESPONSE_CIPHER_RULES: [ResponseCipherRule; 4] = [
+const RESPONSE_CIPHER_RULES: [ResponseCipherRule; 5] = [
     (
         V3HubProviderWireProtocol::Responses,
         ResponseCipherPolicy::Responses,
@@ -84,6 +87,10 @@ const RESPONSE_CIPHER_RULES: [ResponseCipherRule; 4] = [
         V3HubProviderWireProtocol::Gemini,
         ResponseCipherPolicy::ChatReasoning,
     ),
+    (
+        V3HubProviderWireProtocol::OpenAiImages,
+        ResponseCipherPolicy::Passthrough,
+    ),
 ];
 
 fn apply_response_cipher_policy(payload: &mut Value, policy: ResponseCipherPolicy) {
@@ -91,6 +98,7 @@ fn apply_response_cipher_policy(payload: &mut Value, policy: ResponseCipherPolic
         ResponseCipherPolicy::Responses => apply_v3_response_cipher_policy(payload, false),
         ResponseCipherPolicy::Anthropic => apply_v3_response_cipher_policy(payload, true),
         ResponseCipherPolicy::ChatReasoning => apply_v3_chat_reasoning_cipher_policy(payload),
+        ResponseCipherPolicy::Passthrough => {}
     }
 }
 

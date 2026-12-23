@@ -28,6 +28,7 @@ async fn previous_response_id_is_rejected_without_router_or_provider_reentry() {
         V3ResponsesDirectRuntimeCoreState::new(),
         &manifest,
         V3Server03HttpRequestRaw {
+            raw_http_body: None,
             request_purpose: V3RequestPurpose::Conversation,
             port: None,
             pipeline_id: None,

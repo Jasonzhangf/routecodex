@@ -143,6 +143,28 @@ pub fn is_v3_anthropic_provider_request_header_name(name: impl AsRef<str>) -> bo
     .is_some()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V3ProviderRawHttpBody {
+    pub content_type: String,
+    pub bytes: Bytes,
+}
+
+// @table:decisions object=OpenAiImagesEndpoint module=provider-responses
+const OPENAI_IMAGES_ENDPOINT_PATHS: &[(&str, &str)] = &[
+    ("/v1/images/generations", "images/generations"),
+    ("/v1/images/edits", "images/edits"),
+];
+
+pub fn build_openai_images_endpoint_url(base_url: &str, entry_endpoint: &str) -> Option<String> {
+    let suffix = table_fsm::lookup_value(OPENAI_IMAGES_ENDPOINT_PATHS, entry_endpoint.trim())?;
+    let trimmed = base_url.trim_end_matches('/');
+    if trimmed.ends_with("/v1") {
+        Some(format!("{trimmed}/{suffix}"))
+    } else {
+        Some(format!("{trimmed}/v1/{suffix}"))
+    }
+}
+
 pub struct V3Transport13ResponsesRequest {
     _sealed: (),
     pub(crate) kind: V3Transport13ResponsesRequestKind,
@@ -153,6 +175,7 @@ pub struct V3Transport13ResponsesRequest {
     auth_carrier: V3ProviderHttpAuthCarrier,
     client_identity_headers_forwarded: bool,
     resolved_auth: Option<V3ResolvedProviderAuth>,
+    raw_body: Option<V3ProviderRawHttpBody>,
 }
 
 pub type V3Transport13ResponsesHttpRequest = V3Transport13ResponsesRequest;
@@ -238,6 +261,13 @@ impl V3Transport13ResponsesRequest {
     /// Keep the provider-bound body intact and let Provider rebuild headers.
     pub fn with_resolved_auth(mut self, auth: V3ResolvedProviderAuth) -> Self {
         self.resolved_auth = Some(auth);
+        self
+    }
+
+    /// Forward an exact raw HTTP body (for example multipart/form-data) instead
+    /// of serializing `body` as JSON.
+    pub fn with_raw_body(mut self, raw_body: V3ProviderRawHttpBody) -> Self {
+        self.raw_body = Some(raw_body);
         self
     }
 
@@ -600,6 +630,7 @@ pub(crate) fn v3_transport_13_request(
         auth_carrier: V3ProviderHttpAuthCarrier::ExistingBearer,
         client_identity_headers_forwarded: false,
         resolved_auth: None,
+        raw_body: None,
     }
 }
 
@@ -1154,6 +1185,7 @@ impl ResponsesTransport for ProviderResponsesTransport {
                     auth_carrier,
                     stream_intent,
                     body,
+                    request.raw_body,
                     provider_headers,
                     timeout,
                     sse_first_frame_timeout_ms,
@@ -1344,6 +1376,7 @@ impl ProviderResponsesTransport {
         auth_carrier: V3ProviderHttpAuthCarrier,
         stream_intent: V3ResponsesStreamIntent,
         body: Value,
+        raw_body: Option<V3ProviderRawHttpBody>,
         provider_headers: Vec<V3ProviderRequestHeader>,
         deadline: Option<Instant>,
         sse_first_frame_timeout_ms: Option<u64>,
@@ -1420,7 +1453,13 @@ impl ProviderResponsesTransport {
                 request = request.header(header.name(), header.value());
             }
         }
-        let request = request.json(&body).build().map_err(|error| {
+        let request = match raw_body {
+            Some(raw_body) => request
+                .header(reqwest::header::CONTENT_TYPE, raw_body.content_type)
+                .body(raw_body.bytes),
+            None => request.json(&body),
+        };
+        let request = request.build().map_err(|error| {
             let reason = crate::shared::format_v3_provider_transport_error(&error);
             if send_guard.is_some() {
                 V3ProviderError::InternalTransport {
@@ -1461,6 +1500,7 @@ impl ProviderResponsesTransport {
         auth_carrier: V3ProviderHttpAuthCarrier,
         stream_intent: V3ResponsesStreamIntent,
         body: Value,
+        raw_body: Option<V3ProviderRawHttpBody>,
         provider_headers: Vec<V3ProviderRequestHeader>,
         timeout: Option<Duration>,
         sse_first_frame_timeout_ms: Option<u64>,
@@ -1481,6 +1521,7 @@ impl ProviderResponsesTransport {
                 auth_carrier,
                 stream_intent,
                 body,
+                raw_body,
                 provider_headers,
                 deadline,
                 sse_first_frame_timeout_ms,

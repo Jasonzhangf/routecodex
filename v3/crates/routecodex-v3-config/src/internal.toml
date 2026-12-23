@@ -79,6 +79,10 @@ targets = []
 match = { precedence = 1, min_input_tokens = 180000 }
 targets = []
 
+[route_groups.routecodex_v3_4444.pools.image]
+match = { precedence = 0, entry_protocol = "openai_images", required_capabilities = ["image"] }
+targets = []
+
 [route_groups.responses_v3_7777.pools.thinking]
 match = { precedence = 2, required_capabilities = ["thinking"] }
 targets = []
@@ -101,6 +105,10 @@ targets = []
 
 [route_groups.responses_v3_7777.pools.longcontext]
 match = { precedence = 1, min_input_tokens = 180000 }
+targets = []
+
+[route_groups.responses_v3_7777.pools.image]
+match = { precedence = 0, entry_protocol = "openai_images", required_capabilities = ["image"] }
 targets = []
 
 [route_groups.responses_v3_7777.pools.default]

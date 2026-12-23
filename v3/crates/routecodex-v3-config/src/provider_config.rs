@@ -48,6 +48,7 @@ const PROVIDER_PROTOCOLS: &[(&str, bool)] = &[
     ("anthropic", true),
     ("gemini", true),
     ("openai_chat", true),
+    ("openai_images", true),
 ];
 // @table:decisions object=ProviderTypeAliases module=config-provider
 const PROVIDER_TYPE_ALIASES: &[(&str, &str)] = &[
@@ -57,6 +58,7 @@ const PROVIDER_TYPE_ALIASES: &[(&str, &str)] = &[
     ("responses", "responses"),
     ("anthropic", "anthropic"),
     ("gemini", "gemini"),
+    ("openai_images", "openai_images"),
 ];
 // @table:decisions object=ReasoningEffortSupportedProtocols module=config-provider
 const REASONING_EFFORT_SUPPORTED_PROTOCOLS: &[(&str, bool)] =

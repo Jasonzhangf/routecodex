@@ -72,6 +72,38 @@ pub(crate) fn execute_v3_non_responses_protocol_branch<'a>(
             )
             .await;
         }
+        if entry_protocol == "openai_images"
+            && execution_mode == V3EntryProtocolExecutionMode::Direct
+        {
+            return execute_v3_openai_images_direct_server_outcome(
+                state,
+                front_connection_identity,
+                method,
+                path.clone(),
+                request_id.clone(),
+                execution_id,
+                payload,
+                None,
+                provider_failure_session_scope.clone(),
+                request_headers,
+                request_identity,
+                started_at,
+                request_purpose,
+            )
+            .await;
+        }
+        if entry_protocol == "openai_images" {
+            return error_output_response_for_server(
+                &state.server,
+                &path,
+                &request_id,
+                project_http_input_error(
+                    V3HttpBoundaryErrorKind::EndpointNotEnabled,
+                    "openai_images is Direct-only and cannot enter Hub Relay",
+                ),
+                None,
+            );
+        }
         if entry_protocol == "openai_chat" && execution_mode == V3EntryProtocolExecutionMode::Direct
         {
             return execute_v3_openai_chat_direct_server_outcome(

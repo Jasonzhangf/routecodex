@@ -8,14 +8,15 @@ const root = process.env.ROUTECODEX_V3_SOURCE_ROOT
   ? path.resolve(process.env.ROUTECODEX_V3_SOURCE_ROOT)
   : path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const failures = [];
-const requiredProtocols = ['responses', 'anthropic', 'openai_chat', 'gemini'];
+const requiredProtocols = ['responses', 'anthropic', 'openai_chat', 'gemini', 'openai_images'];
 const expectedEndpointPatterns = new Map([
   ['responses', ['/v1/responses']],
   ['anthropic', ['/v1/messages']],
   ['openai_chat', ['/v1/chat/completions']],
   ['gemini', ['/v1beta/models/:model/generateContent']],
+  ['openai_images', ['/v1/images/generations', '/v1/images/edits']],
 ]);
-const implementedProtocols = new Set(['responses', 'anthropic', 'openai_chat', 'gemini']);
+const implementedProtocols = new Set(['responses', 'anthropic', 'openai_chat', 'gemini', 'openai_images']);
 const pendingProtocols = new Set();
 
 const files = {

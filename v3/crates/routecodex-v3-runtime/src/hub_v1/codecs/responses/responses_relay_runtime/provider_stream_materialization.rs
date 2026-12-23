@@ -188,6 +188,12 @@ pub(super) async fn build_v3_hub_resp_inbound_02_from_provider_stream_events_for
         V3HubProviderWireProtocol::Gemini => {
             materialize_gemini_provider_events(replayed, observation).await?
         }
+        V3HubProviderWireProtocol::OpenAiImages => {
+            return Err(V3ResponsesRelayRuntimeError::Target(
+                "openai_images is Direct-only and cannot enter SSE Relay materialization"
+                    .to_string(),
+            ));
+        }
     };
     // Complete-attempt success acceptance: a fully materialized attempt that
     // carries no deliverable business content is an internal 502 for the Error

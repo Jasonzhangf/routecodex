@@ -266,6 +266,7 @@ fn test_plan_http_request(
     execution_id: &str,
 ) -> V3Server03HttpRequestRaw {
     V3Server03HttpRequestRaw {
+        raw_http_body: None,
         request_purpose: V3RequestPurpose::Conversation,
         port: Some(7777),
         pipeline_id: Some(format!("test-pipeline:{request_id}")),
@@ -286,6 +287,7 @@ fn test_responses_raw(
     body: serde_json::Value,
 ) -> V3Server03HttpRequestRaw {
     V3Server03HttpRequestRaw {
+        raw_http_body: None,
         request_purpose: V3RequestPurpose::Conversation,
         port: Some(7777),
         pipeline_id: Some(format!("test-pipeline:{request_id}")),
@@ -772,6 +774,7 @@ async fn direct_runtime_preserves_business_control_names_before_provider_send() 
     let output = execute_v3_responses_direct_runtime_kernel(
         &test_manifest(),
         V3Server03HttpRequestRaw {
+            raw_http_body: None,
             request_purpose: V3RequestPurpose::Conversation,
             port: Some(7777),
             pipeline_id: Some("business-name-test".into()),
@@ -917,6 +920,7 @@ fn direct_protocol_plan_uses_exact_identity_cooldown_across_sessions() {
     let plan_a = plan_v3_responses_protocol_execution_with_provider_health(
         &manifest,
         V3Server03HttpRequestRaw {
+            raw_http_body: None,
             request_purpose: V3RequestPurpose::Conversation,
             port: None,
             pipeline_id: None,
@@ -946,6 +950,7 @@ fn direct_protocol_plan_uses_exact_identity_cooldown_across_sessions() {
     let plan_b = plan_v3_responses_protocol_execution_with_provider_health(
         &manifest,
         V3Server03HttpRequestRaw {
+            raw_http_body: None,
             request_purpose: V3RequestPurpose::Conversation,
             port: None,
             pipeline_id: None,

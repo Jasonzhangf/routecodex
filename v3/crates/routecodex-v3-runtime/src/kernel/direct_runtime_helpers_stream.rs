@@ -140,6 +140,9 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
                         crate::hub_v1::V3HubEntryProtocol::Anthropic
                     }
                     V3HubProviderWireProtocol::Gemini => crate::hub_v1::V3HubEntryProtocol::Gemini,
+                    V3HubProviderWireProtocol::OpenAiImages => {
+                        crate::hub_v1::V3HubEntryProtocol::OpenAiImages
+                    }
                 },
                 provider_protocol,
                 thinking_tags,

@@ -175,8 +175,13 @@ fn digest_hex(digest: impl AsRef<[u8]>) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
-pub(crate) const HUB_V1_ENTRY_PROTOCOLS: [&str; 4] =
-    ["responses", "anthropic", "gemini", "openai_chat"];
+pub(crate) const HUB_V1_ENTRY_PROTOCOLS: [&str; 5] = [
+    "responses",
+    "anthropic",
+    "gemini",
+    "openai_chat",
+    "openai_images",
+];
 
 // @table:decisions object=ActiveKeySelectionStrategy module=config
 const ACTIVE_KEY_SELECTION_STRATEGIES: &[(V3SelectionStrategy, &str)] = &[
@@ -200,6 +205,9 @@ const ROUTE_REQUIRED_CAPABILITIES: &[(&str, &str)] = &[
     ("multimodal", "multimodal"),
     ("vision", "vision"),
     ("tool_outputs", "tool_outputs"),
+    ("image", "image"),
+    ("image_generation", "image_generation"),
+    ("image_edit", "image_edit"),
 ];
 
 // @table:decisions object=ForbiddenCapabilityName module=config

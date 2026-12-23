@@ -69,6 +69,7 @@ targets = [{{ kind = "provider_model", provider = "entry", model = "entry-model"
 
 fn raw_request(body: Value) -> V3Server03HttpRequestRaw {
     V3Server03HttpRequestRaw {
+        raw_http_body: None,
         server_id: "test".to_string(),
         port: Some(4444),
         pipeline_id: Some("req03-04-contract-pipeline".to_string()),

@@ -580,6 +580,12 @@ pub(crate) fn v3_provider_json_attempt_has_deliverable_business_content(
     protocol: V3HubProviderWireProtocol,
     response: &Value,
 ) -> bool {
+    if protocol == V3HubProviderWireProtocol::OpenAiImages {
+        return response
+            .get("data")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty());
+    }
     if protocol == V3HubProviderWireProtocol::Anthropic {
         if response.get("content").is_some() && response.get("output").is_none() {
             return v3_anthropic_message_has_deliverable_business_content(response);

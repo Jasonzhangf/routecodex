@@ -3570,6 +3570,7 @@ where
                     V3HubEntryProtocol::Responses => V3HubProviderWireProtocol::Responses,
                     V3HubEntryProtocol::Anthropic => V3HubProviderWireProtocol::Anthropic,
                     V3HubEntryProtocol::Gemini => V3HubProviderWireProtocol::Gemini,
+                    V3HubEntryProtocol::OpenAiImages => V3HubProviderWireProtocol::OpenAiImages,
                 };
                 let framed = match stream_failure {
                     Some(failure) => Err(failure),

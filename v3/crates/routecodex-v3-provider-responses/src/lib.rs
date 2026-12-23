@@ -52,7 +52,7 @@ pub use routecodex_v3_error::{
     V3ProviderRecoveryKind,
 };
 pub use transport::{
-    build_v3_anthropic_provider_request_header,
+    build_openai_images_endpoint_url, build_v3_anthropic_provider_request_header,
     build_v3_transport_13_responses_http_request_from_parts,
     build_v3_transport_13_responses_http_request_from_parts_with_timeout,
     build_v3_transport_13_responses_http_request_from_parts_with_timeout_and_concurrency,
@@ -62,8 +62,9 @@ pub use transport::{
     build_v3_transport_13_responses_request_from_wire_parts, discover_v3_provider_model_entries,
     discover_v3_provider_models, is_v3_anthropic_provider_request_header_name,
     ProviderResponsesTransport, ReqwestResponsesTransport, ResponsesTransport,
-    V3ProviderCancellation, V3ProviderRequestHeader, V3Transport13ResponsesHttpRequest,
-    V3Transport13ResponsesRequest, V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES,
+    V3ProviderCancellation, V3ProviderRawHttpBody, V3ProviderRequestHeader,
+    V3Transport13ResponsesHttpRequest, V3Transport13ResponsesRequest,
+    V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES,
 };
 pub use transport_handoff::{
     V3ProviderTransportAttemptBroker, V3ProviderTransportAttemptControl,

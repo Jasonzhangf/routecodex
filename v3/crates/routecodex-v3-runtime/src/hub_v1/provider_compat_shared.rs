@@ -76,6 +76,7 @@ pub(crate) fn provider_protocol_compat_id(protocol: V3HubProviderWireProtocol) -
         V3HubProviderWireProtocol::Anthropic => "anthropic-messages",
         V3HubProviderWireProtocol::Gemini => "gemini-chat",
         V3HubProviderWireProtocol::OpenAiChat => "openai-chat",
+        V3HubProviderWireProtocol::OpenAiImages => "openai-images",
     }
     .to_string()
 }
@@ -107,6 +108,9 @@ const GEMINI_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
     ("gemini_chat", true),
     ("gemini-chat", true),
 ];
+// @table:decisions object=OpenAiImagesProviderTypeAliases module=provider-compat
+const OPENAI_IMAGES_PROVIDER_TYPE_ALIASES: &[(&str, bool)] =
+    &[("openai_images", true), ("openai-images", true)];
 
 pub(crate) fn provider_wire_protocol_for_provider_type(
     provider_id: &str,
@@ -131,6 +135,11 @@ pub(crate) fn provider_wire_protocol_for_provider_type(
         provider_type,
     ) {
         Ok(V3HubProviderWireProtocol::Gemini)
+    } else if routecodex_v3_config::table_fsm::contains_key(
+        OPENAI_IMAGES_PROVIDER_TYPE_ALIASES,
+        provider_type,
+    ) {
+        Ok(V3HubProviderWireProtocol::OpenAiImages)
     } else {
         Err(format!(
             "selected unsupported provider wire protocol: provider={provider_id} type={provider_type}"
@@ -330,6 +339,10 @@ pub(crate) fn build_v3_provider_transport_request_from_parts(
             super::build_v3_gemini_transport_09(&request_id, target, transport_intent, body)
                 .map_err(|error| error.to_string())
         }
+        V3HubProviderWireProtocol::OpenAiImages => Err(
+            "openai_images uses its dedicated Direct transport builder and cannot enter Relay transport"
+                .to_string(),
+        ),
     }
 }
 
