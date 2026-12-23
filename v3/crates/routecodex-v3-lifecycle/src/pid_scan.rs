@@ -1,5 +1,18 @@
 use super::*;
 
+// @table:decisions object=NetstatTcpProtocols module=lifecycle-pid-scan
+const NETSTAT_TCP_PROTOCOLS: &[(&str, bool)] = &[("tcp4", true), ("tcp6", true), ("tcp46", true)];
+// @table:decisions object=ZombieProcessStates module=lifecycle-pid-scan
+const ZOMBIE_PROCESS_STATES: &[(&str, bool)] = &[("Z", true), ("Z+", true)];
+
+fn pid_scan_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
+pub(crate) fn is_zombie_process_state(state: &str) -> bool {
+    pid_scan_table_contains(ZOMBIE_PROCESS_STATES, state)
+}
+
 pub(crate) fn explicit_listener_pids_for_ports(
     ports: &BTreeSet<u16>,
 ) -> Result<Vec<u32>, V3LifecycleError> {
@@ -298,7 +311,7 @@ fn parse_netstat_listener_rows(stdout: &str) -> Vec<NetstatListenerRow> {
         .filter_map(|line| {
             let fields = line.split_whitespace().collect::<Vec<_>>();
             if fields.len() < 11
-                || !matches!(fields[0], "tcp4" | "tcp6" | "tcp46")
+                || !pid_scan_table_contains(NETSTAT_TCP_PROTOCOLS, fields[0])
                 || fields[5] != "LISTEN"
             {
                 return None;
@@ -554,7 +567,7 @@ pub(crate) fn terminated_but_unreaped(pid: u32) -> Result<bool, V3LifecycleError
         return Ok(false);
     }
     let state = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    Ok(matches!(state.as_str(), "Z" | "Z+"))
+    Ok(is_zombie_process_state(state.as_str()))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]

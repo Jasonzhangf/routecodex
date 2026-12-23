@@ -2,6 +2,23 @@ use crate::*;
 use routecodex_v3_runtime::hub_v1::usage_normalization::split_v3_canonical_usage_cache;
 use serde_json::Value;
 
+// @table:decisions object=ConsoleForceColorValues module=server-console
+const CONSOLE_FORCE_COLOR_VALUES: &[(&str, bool)] = &[
+    ("1", true),
+    ("true", true),
+    ("yes", true),
+    ("on", true),
+    ("0", false),
+    ("false", false),
+    ("no", false),
+    ("off", false),
+];
+
+fn console_force_color_value(value: &str) -> Option<bool> {
+    routecodex_v3_config::table_fsm::select(CONSOLE_FORCE_COLOR_VALUES, |&(row, _)| row == value)
+        .map(|&(_, enabled)| enabled)
+}
+
 pub(crate) fn format_v3_console_usage_summary(usage: Option<&V3RuntimeUsageSummary>) -> String {
     let Some(usage) = usage else {
         return "usage=unreported".to_string();
@@ -534,11 +551,8 @@ pub(crate) fn is_v3_console_color_enabled() -> bool {
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    if matches!(routecodex_force.as_str(), "1" | "true" | "yes" | "on") {
-        return true;
-    }
-    if matches!(routecodex_force.as_str(), "0" | "false" | "no" | "off") {
-        return false;
+    if let Some(enabled) = console_force_color_value(routecodex_force.as_str()) {
+        return enabled;
     }
     let force_color = std::env::var("FORCE_COLOR").unwrap_or_default();
     if force_color.trim() == "0" {

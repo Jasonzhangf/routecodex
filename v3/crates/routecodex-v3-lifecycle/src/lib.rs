@@ -2277,7 +2277,9 @@ fn positive_zombie_row(pid: u32, bytes: &[u8]) -> bool {
     let mut fields = row.split_ascii_whitespace();
     pid != 0
         && fields.next() == Some(pid.to_string().as_str())
-        && matches!(fields.next(), Some("Z" | "Z+"))
+        && fields
+            .next()
+            .is_some_and(crate::pid_scan::is_zombie_process_state)
         && fields.next().is_none()
         && lines.next().is_none()
 }

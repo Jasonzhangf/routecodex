@@ -20,6 +20,14 @@ pub struct DsmlToolIdentity {
     leaf: String,
 }
 
+// @table:decisions object=HarvestableNativeToolCallTypes module=protocols-tool-markup-harvest
+const HARVESTABLE_NATIVE_TOOL_CALL_TYPES: &[(&str, bool)] =
+    &[("function_call", true), ("custom_tool_call", true)];
+
+fn harvest_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 pub fn declared_parameter_objects(source: &Value) -> Option<&Map<String, Value>> {
     source
         .get("parameters")
@@ -174,10 +182,9 @@ pub fn normalize(
 fn complete_native_call(item: &Value) -> bool {
     // A native model call remains business content even when its name or
     // arguments are invalid. Only serialized text needs harvesting here.
-    matches!(
-        item["type"].as_str(),
-        Some("function_call" | "custom_tool_call")
-    )
+    item["type"].as_str().is_some_and(|item_type| {
+        harvest_table_contains(HARVESTABLE_NATIVE_TOOL_CALL_TYPES, item_type)
+    })
 }
 
 fn only_removable_labels_remain(output: &[Value]) -> bool {

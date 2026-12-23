@@ -15,6 +15,20 @@ pub type V3ResponsesSseTransportObject = V3SseTransportObject;
 pub type V3ResponsesSseExtension = V3SseExtension;
 
 // @table:decisions object=ResponsesOutputItemKind module=responses-sse
+// @table:decisions object=ResponsesDocumentExtensionFields module=protocols-responses-sse
+const RESPONSES_DOCUMENT_EXTENSION_FIELDS: &[(&str, bool)] = &[
+    ("id", true),
+    ("status", true),
+    ("model", true),
+    ("instructions", true),
+    ("usage", true),
+    ("error", true),
+];
+
+fn responses_sse_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 const RESPONSES_OUTPUT_ITEM_KIND_TABLE: &[(&str, V3ResponsesSseOutputItemKind)] = &[
     ("output_text", V3ResponsesSseOutputItemKind::OutputText),
     ("refusal", V3ResponsesSseOutputItemKind::Refusal),
@@ -564,9 +578,9 @@ impl V3ResponsesJsonDocument {
             .ok_or(V3ResponsesSseTreeError::EventNotObject)?;
         let mut response = parse_response_container(value)?;
         response.extensions.retain(|extension| {
-            matches!(
+            responses_sse_table_contains(
+                RESPONSES_DOCUMENT_EXTENSION_FIELDS,
                 extension.name.as_str(),
-                "id" | "status" | "model" | "instructions" | "usage" | "error"
             )
         });
         let output_present = object.contains_key("output");
