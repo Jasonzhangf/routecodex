@@ -13,7 +13,6 @@ use thiserror::Error;
 pub type V3ResponsesSseTransportObject = V3SseTransportObject;
 pub type V3ResponsesSseExtension = V3SseExtension;
 
-// @table:decisions object=ResponsesOutputItemKind module=responses-sse
 // @table:decisions object=ResponsesDocumentExtensionFields module=protocols-responses-sse
 const RESPONSES_DOCUMENT_EXTENSION_FIELDS: &[(&str, bool)] = &[
     ("id", true),
@@ -24,6 +23,7 @@ const RESPONSES_DOCUMENT_EXTENSION_FIELDS: &[(&str, bool)] = &[
     ("error", true),
 ];
 
+// @table:decisions object=ResponsesOutputItemKind module=responses-sse
 const RESPONSES_OUTPUT_ITEM_KIND_TABLE: &[(&str, V3ResponsesSseOutputItemKind)] = &[
     ("output_text", V3ResponsesSseOutputItemKind::OutputText),
     ("refusal", V3ResponsesSseOutputItemKind::Refusal),

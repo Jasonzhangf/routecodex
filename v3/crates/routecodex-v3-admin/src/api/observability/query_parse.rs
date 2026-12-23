@@ -40,7 +40,6 @@ enum RecordQueryParamKind {
     To,
 }
 
-// @table:decisions object=RecordQueryParameter module=observability
 // @table:decisions object=QueryPresetRanges module=admin-observability-query
 const QUERY_PRESET_RANGES: &[(&str, bool)] = &[("today", true), ("week", true), ("month", true)];
 // @table:decisions object=QueryAcceptedRanges module=admin-observability-query
@@ -56,6 +55,7 @@ const QUERY_ERROR_STATUS_CODE_NAMES: &[(&str, bool)] = &[("unknown", true), ("ne
 const QUERY_ERROR_ORIGINS: &[(&str, bool)] =
     &[("upstream", true), ("local", true), ("unknown", true)];
 
+// @table:decisions object=RecordQueryParameter module=observability
 const RECORD_QUERY_PARAMETER_TABLE: &[(&str, RecordQueryParamKind)] = &[
     ("page", RecordQueryParamKind::Page),
     ("page_size", RecordQueryParamKind::PageSize),
