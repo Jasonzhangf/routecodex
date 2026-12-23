@@ -1,0 +1,7 @@
+{
+  "table_id": "response_process_stage_map",
+  "kind": "stage_conversion_map",
+  "protocols": ["openai_chat", "responses", "anthropic", "gemini"],
+  "description": "RespChatProcess03: canonical response normalization. Process tables mutate in place; unlisted canonical fields stay untouched.",
+  "rules": []
+}

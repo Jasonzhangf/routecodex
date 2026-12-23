@@ -1,6 +1,8 @@
 use super::ResponsesTextFormatClass;
 use super::V3HubEntryProtocol;
+use crate::protocol_tables::stage_tables::{run_stage, V3Stage, V3StageOperator};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
 // @table:decisions object=ResponsesToolAssociationFields module=outbound-format
 const RESPONSES_TOOL_ASSOCIATION_FIELDS: &[(&str, bool)] = &[
@@ -129,33 +131,54 @@ fn build_v3_openai_responses_request_from_chat_canonical_with_drops_and_options(
     build_v3_openai_responses_request_from_projected_chat_canonical(projected_source, drops)
 }
 
+struct ResponsesRequestOutboundOperators;
+
+impl V3StageOperator for ResponsesRequestOutboundOperators {
+    fn apply(
+        &self,
+        operator: &str,
+        _root: &Value,
+        source: Option<&Value>,
+        output: &mut Map<String, Value>,
+        _scratch: &mut BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        match operator {
+            "responses.input_from_messages" => {
+                let messages = source.and_then(Value::as_array).ok_or_else(|| {
+                    "Responses provider wire requires Chat canonical messages".to_string()
+                })?;
+                output.insert(
+                    "input".to_string(),
+                    build_responses_input_from_chat_messages(messages)?,
+                );
+                Ok(())
+            }
+            other => Err(format!(
+                "unknown responses request outbound stage operator '{other}'"
+            )),
+        }
+    }
+}
+
 fn build_v3_openai_responses_request_from_projected_chat_canonical(
     projected_source: Value,
     drops: Vec<V3ProjectionDropRecord>,
 ) -> Result<(Value, Vec<V3ProjectionDropRecord>), String> {
-    let messages = projected_source
+    if projected_source
         .get("messages")
         .and_then(Value::as_array)
-        .ok_or_else(|| "Responses provider wire requires Chat canonical messages".to_string())?;
-    let mut responses_payload = Map::new();
-    if let Some(model) = projected_source.get("model") {
-        responses_payload.insert("model".to_string(), model.clone());
-    }
-    responses_payload.insert(
-        "input".to_string(),
-        build_responses_input_from_chat_messages(messages)?,
-    );
-    let walker = crate::operation_runner::field_walker::chat_to_provider_walker("responses")?;
-    for (key, value) in projected_source
-        .as_object()
-        .into_iter()
-        .flat_map(|source| source.iter())
-        .filter(|(key, _)| walker.accepts_chat_to_provider_field(key))
+        .is_none()
     {
-        responses_payload.insert(key.clone(), value.clone());
+        return Err("Responses provider wire requires Chat canonical messages".to_string());
     }
+    let responses_payload = run_stage(
+        V3Stage::RequestOutbound,
+        "responses",
+        &projected_source,
+        &ResponsesRequestOutboundOperators,
+    )?;
     Ok((
-        normalize_responses_payload_for_provider_standard(&Value::Object(responses_payload))?,
+        normalize_responses_payload_for_provider_standard(&responses_payload)?,
         drops,
     ))
 }

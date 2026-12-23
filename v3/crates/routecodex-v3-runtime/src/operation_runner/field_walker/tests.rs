@@ -30,10 +30,22 @@ field_walker:
 
 #[test]
 fn production_outbound_profiles_own_the_responses_allowlist_and_gemini_moves() {
-    let responses = chat_to_provider_walker("responses").expect("Responses profile compiles");
-    assert!(responses.accepts_chat_to_provider_field("tool_choice"));
-    assert!(responses.accepts_chat_to_provider_field("reasoning"));
-    assert!(!responses.accepts_chat_to_provider_field("future_business_field"));
+    let outbound = crate::protocol_tables::stage_tables::stage_tables()
+        .expect("stage tables compile")
+        .rules(
+            crate::protocol_tables::stage_tables::V3Stage::RequestOutbound,
+            "responses",
+        )
+        .expect("Responses outbound rules");
+    for field in ["tool_choice", "reasoning"] {
+        assert!(
+            outbound.iter().any(|rule| rule.source == field),
+            "missing outbound allowlist row for {field}"
+        );
+    }
+    assert!(!outbound
+        .iter()
+        .any(|rule| rule.source == "future_business_field"));
 
     let gemini = chat_to_provider_walker("gemini").expect("Gemini profile compiles");
     for (source, destination) in [

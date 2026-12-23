@@ -1,0 +1,10 @@
+{
+  "table_id": "request_process_stage_map",
+  "kind": "stage_conversion_map",
+  "protocols": ["openai_chat", "responses", "anthropic", "gemini"],
+  "description": "ReqChatProcess04: canonical Chat request normalization. Process tables mutate the canonical payload in place; unlisted fields stay untouched.",
+  "rules": [
+    { "protocol": "openai_chat", "source": "max_tokens", "target": "max_completion_tokens", "op": "rename_if_absent" },
+    { "protocol": "openai_chat", "source": "max_output_tokens", "target": "max_completion_tokens", "op": "rename_if_absent" }
+  ]
+}

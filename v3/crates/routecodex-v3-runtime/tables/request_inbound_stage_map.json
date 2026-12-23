@@ -1,0 +1,15 @@
+{
+  "table_id": "request_inbound_stage_map",
+  "kind": "stage_conversion_map",
+  "protocols": ["openai_chat", "responses", "anthropic", "gemini"],
+  "description": "ReqInbound02: client request wire -> canonical Chat request. Rows own source path, target path, ordering, and operator/table selection.",
+  "rules": [
+    { "protocol": "gemini", "source": "model", "target": "model", "op": "copy" },
+    { "protocol": "gemini", "source": "systemInstruction", "target": "messages", "op": "operator", "operator": "gemini.system_instruction" },
+    { "protocol": "gemini", "source": "contents", "target": "messages", "op": "operator", "operator": "gemini.contents" },
+    { "protocol": "gemini", "source": "tools", "target": "tools", "op": "operator", "operator": "gemini.tools" },
+    { "protocol": "gemini", "source": "toolConfig", "target": "tool_choice", "op": "operator", "operator": "gemini.tool_config" },
+    { "protocol": "gemini", "source": "generationConfig", "target": "generation", "op": "operator", "operator": "gemini.generation_config" },
+    { "protocol": "gemini", "source": "$", "target": "routecodex_chat_extension", "op": "operator", "operator": "gemini.request_residual" }
+  ]
+}

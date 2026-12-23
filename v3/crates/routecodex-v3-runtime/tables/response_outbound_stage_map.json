@@ -1,0 +1,47 @@
+{
+  "table_id": "response_outbound_stage_map",
+  "kind": "stage_conversion_map",
+  "protocols": [
+    "openai_chat",
+    "responses",
+    "anthropic",
+    "gemini"
+  ],
+  "description": "RespOutbound09: canonical response -> client protocol response. Rows own target envelope fields and client projection operators.",
+  "rules": [
+    {
+      "protocol": "openai_chat",
+      "source": "$",
+      "target": "id",
+      "op": "operator",
+      "operator": "openai_chat.id_from_canonical"
+    },
+    {
+      "protocol": "openai_chat",
+      "source": "$",
+      "target": "object",
+      "op": "const",
+      "value": "chat.completion"
+    },
+    {
+      "protocol": "openai_chat",
+      "source": "model",
+      "target": "model",
+      "op": "copy"
+    },
+    {
+      "protocol": "openai_chat",
+      "source": "$",
+      "target": "choices",
+      "op": "operator",
+      "operator": "openai_chat.choices_from_canonical_output"
+    },
+    {
+      "protocol": "openai_chat",
+      "source": "usage",
+      "target": "usage",
+      "op": "operator",
+      "operator": "openai_chat.usage_from_canonical"
+    }
+  ]
+}

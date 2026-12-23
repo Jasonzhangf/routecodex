@@ -9,6 +9,7 @@
 //! 本模块只承载查表语义，不承载任何协议转换实现；codec 通过本模块的查询函数
 //! 读取映射，禁止绕过表直接手写映射逻辑。
 
+pub use crate::stage_tables;
 use routecodex_v3_config::table_fsm;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -35,6 +36,20 @@ pub enum V3TableKind {
 }
 
 impl V3TableKind {
+    pub fn from_table_id(table_id: &str) -> Option<Self> {
+        const KINDS: &[V3TableKind] = &[
+            V3TableKind::FinishReason,
+            V3TableKind::Role,
+            V3TableKind::PartType,
+            V3TableKind::Field,
+            V3TableKind::ToolChoice,
+            V3TableKind::Usage,
+            V3TableKind::RequestField,
+            V3TableKind::ProviderResponseEvent,
+        ];
+        table_fsm::select(KINDS, |kind| kind.table_id() == table_id).copied()
+    }
+
     pub fn table_id(self) -> &'static str {
         match self {
             V3TableKind::FinishReason => "finish_reason_map",

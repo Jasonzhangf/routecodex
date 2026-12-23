@@ -1,0 +1,15 @@
+{
+  "table_id": "response_inbound_stage_map",
+  "kind": "stage_conversion_map",
+  "protocols": ["openai_chat", "responses", "anthropic", "gemini"],
+  "description": "RespInbound01: provider response wire -> canonical Responses-shaped response. Rows own source path, target path, and response operator.",
+  "rules": [
+    { "protocol": "openai_chat", "source": "$", "target": "id", "op": "operator", "operator": "responses.id_from_openai_chat" },
+    { "protocol": "openai_chat", "source": "$", "target": "object", "op": "const", "value": "response" },
+    { "protocol": "openai_chat", "source": "model", "target": "model", "op": "copy" },
+    { "protocol": "openai_chat", "source": "created_at", "target": "created_at", "op": "copy" },
+    { "protocol": "openai_chat", "source": "created", "target": "created_at", "op": "rename_if_absent" },
+    { "protocol": "openai_chat", "source": "choices", "target": "output", "op": "operator", "operator": "responses.output_from_openai_chat_choices" },
+    { "protocol": "openai_chat", "source": "usage", "target": "usage", "op": "operator", "operator": "responses.usage_from_openai_chat" }
+  ]
+}

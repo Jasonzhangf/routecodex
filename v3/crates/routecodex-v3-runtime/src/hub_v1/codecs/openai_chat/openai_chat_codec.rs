@@ -1,5 +1,9 @@
 use super::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
-use crate::protocol_tables::{map_value as table_map_value, V3TableDirection, V3TableKind};
+use crate::protocol_tables::{
+    map_value as table_map_value,
+    stage_tables::{run_stage, V3Stage, V3StageOperator},
+    V3TableDirection, V3TableKind,
+};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -111,165 +115,197 @@ pub(crate) fn project_v3_openai_chat_client_response_with_source_terminal(
     source_terminal_reason: Option<&str>,
     source_terminal_completed: bool,
 ) -> Result<Value, String> {
-    let object = canonical
+    canonical
         .as_object()
         .ok_or_else(|| "canonical response must be an object".to_string())?;
-    let output = object.get("output").and_then(Value::as_array);
-    let mut content = String::new();
-    let mut refusal = None::<String>;
-    let mut reasoning_content = String::new();
-    let mut tool_calls = Vec::new();
-    for item in output.into_iter().flatten() {
-        let message_reasoning = if item.get("type").and_then(Value::as_str) == Some("message") {
-            item.as_object().and_then(
-                super::responses_relay_runtime::build_v3_responses_reasoning_item_from_openai_chat_message,
-            )
-        } else {
-            None
-        };
-        let reasoning = if item.get("type").and_then(Value::as_str) == Some("reasoning") {
-            Some(item)
-        } else {
-            message_reasoning.as_ref()
-        };
-        for part in reasoning
-            .and_then(|item| item.get("summary"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(text) = part.get("text").and_then(Value::as_str) {
-                if !reasoning_content.is_empty() {
-                    reasoning_content.push('\n');
-                }
-                reasoning_content.push_str(text);
+    run_stage(
+        V3Stage::ResponseOutbound,
+        "openai_chat",
+        canonical,
+        &OpenAiChatResponseOutboundOperators {
+            source_terminal_reason,
+            source_terminal_completed,
+        },
+    )
+}
+
+struct OpenAiChatResponseOutboundOperators<'a> {
+    source_terminal_reason: Option<&'a str>,
+    source_terminal_completed: bool,
+}
+
+impl V3StageOperator for OpenAiChatResponseOutboundOperators<'_> {
+    fn apply(
+        &self,
+        operator: &str,
+        root: &Value,
+        source: Option<&Value>,
+        output: &mut Map<String, Value>,
+        _scratch: &mut BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        match operator {
+            "openai_chat.id_from_canonical" => {
+                output.insert(
+                    "id".to_string(),
+                    root.get("id")
+                        .cloned()
+                        .unwrap_or_else(|| Value::String("chatcmpl_relay".to_string())),
+                );
+                Ok(())
             }
-        }
-        match item.get("type").and_then(Value::as_str) {
-            Some("output_text") => {
-                if let Some(text) = item.get("text").and_then(Value::as_str) {
-                    content.push_str(text);
+            "openai_chat.usage_from_canonical" => {
+                if let Some(normalized) = source.and_then(project_v3_chat_usage_from_canonical) {
+                    output.insert("usage".to_string(), normalized);
                 }
+                Ok(())
             }
-            Some("message") => {
-                let content_start = content.len();
-                for part in item
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    match part.get("type").and_then(Value::as_str) {
+            "openai_chat.choices_from_canonical_output" => {
+                let object = root
+                    .as_object()
+                    .ok_or_else(|| "canonical response must be an object".to_string())?;
+                let output_items = object.get("output").and_then(Value::as_array);
+                let mut content = String::new();
+                let mut refusal = None::<String>;
+                let mut reasoning_content = String::new();
+                let mut tool_calls = Vec::new();
+                for item in output_items.into_iter().flatten() {
+                    let message_reasoning = if item.get("type").and_then(Value::as_str)
+                        == Some("message")
+                    {
+                        item.as_object().and_then(
+                                super::responses_relay_runtime::build_v3_responses_reasoning_item_from_openai_chat_message,
+                            )
+                    } else {
+                        None
+                    };
+                    let reasoning = if item.get("type").and_then(Value::as_str) == Some("reasoning")
+                    {
+                        Some(item)
+                    } else {
+                        message_reasoning.as_ref()
+                    };
+                    for part in reasoning
+                        .and_then(|item| item.get("summary"))
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(text) = part.get("text").and_then(Value::as_str) {
+                            if !reasoning_content.is_empty() {
+                                reasoning_content.push('\n');
+                            }
+                            reasoning_content.push_str(text);
+                        }
+                    }
+                    match item.get("type").and_then(Value::as_str) {
                         Some("output_text") => {
-                            if let Some(text) = part.get("text").and_then(Value::as_str) {
+                            if let Some(text) = item.get("text").and_then(Value::as_str) {
                                 content.push_str(text);
                             }
                         }
+                        Some("message") => {
+                            let content_start = content.len();
+                            for part in item
+                                .get("content")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
+                            {
+                                match part.get("type").and_then(Value::as_str) {
+                                    Some("output_text") => {
+                                        if let Some(text) = part.get("text").and_then(Value::as_str)
+                                        {
+                                            content.push_str(text);
+                                        }
+                                    }
+                                    Some("refusal") => {
+                                        if let Some(text) =
+                                            part.get("refusal").and_then(Value::as_str)
+                                        {
+                                            refusal.get_or_insert_with(String::new).push_str(text);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            // Compact text is the message's text representation when no
+                            // content text was projected; mixed shapes must emit it once.
+                            if content.len() == content_start {
+                                if let Some(text) = item.get("text").and_then(Value::as_str) {
+                                    content.push_str(text);
+                                }
+                            }
+                        }
+                        Some("function_call" | "custom_tool_call") => {
+                            let call_id = item
+                                .as_object()
+                                .map(read_v3_openai_chat_tool_identity)
+                                .unwrap_or_default();
+                            let name = item.get("name").and_then(Value::as_str).unwrap_or_default();
+                            if let Some(item) = item.as_object() {
+                                tool_calls.push(
+                                    super::responses_openai_codec::project_v3_responses_tool_call_to_openai_chat(
+                                        item, call_id, name,
+                                    ),
+                                );
+                            }
+                        }
                         Some("refusal") => {
-                            if let Some(text) = part.get("refusal").and_then(Value::as_str) {
+                            if let Some(text) = item.get("refusal").and_then(Value::as_str) {
                                 refusal.get_or_insert_with(String::new).push_str(text);
                             }
                         }
                         _ => {}
                     }
                 }
-                // Compact text is the message's text representation when no
-                // content text was projected; mixed shapes must emit it once.
-                if content.len() == content_start {
-                    if let Some(text) = item.get("text").and_then(Value::as_str) {
-                        content.push_str(text);
-                    }
+                let finish_reason = responses_as_chat_finish_reason(
+                    !tool_calls.is_empty(),
+                    self.source_terminal_completed,
+                    object
+                        .get("incomplete_details")
+                        .and_then(|details| details.get("reason"))
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            self.source_terminal_reason.map(|reason| {
+                                routecodex_v3_config::table_fsm::select(
+                                    OPENAI_CHAT_FINISH_REASON_ALIASES,
+                                    |row| row.0 == reason,
+                                )
+                                .map(|row| row.1)
+                                .unwrap_or(reason)
+                            })
+                        }),
+                );
+                let mut message = Map::new();
+                message.insert("role".to_string(), Value::String("assistant".to_string()));
+                if !content.is_empty() {
+                    message.insert("content".to_string(), Value::String(content));
+                } else if tool_calls.is_empty() {
+                    message.insert("content".to_string(), Value::String(String::new()));
                 }
-            }
-            Some("function_call" | "custom_tool_call") => {
-                let call_id = item
-                    .as_object()
-                    .map(read_v3_openai_chat_tool_identity)
-                    .unwrap_or_default();
-                let name = item.get("name").and_then(Value::as_str).unwrap_or_default();
-                if let Some(item) = item.as_object() {
-                    tool_calls.push(
-                        super::responses_openai_codec::project_v3_responses_tool_call_to_openai_chat(
-                            item, call_id, name,
-                        ),
+                if !reasoning_content.is_empty() {
+                    message.insert(
+                        "reasoning_content".to_string(),
+                        Value::String(reasoning_content),
                     );
                 }
-            }
-            Some("refusal") => {
-                if let Some(text) = item.get("refusal").and_then(Value::as_str) {
-                    refusal.get_or_insert_with(String::new).push_str(text);
+                if let Some(refusal) = refusal {
+                    message.insert("refusal".to_string(), Value::String(refusal));
                 }
+                if !tool_calls.is_empty() {
+                    message.insert("tool_calls".to_string(), Value::Array(tool_calls));
+                }
+                output.insert(
+                    "choices".to_string(),
+                    json!([{"index": 0, "message": Value::Object(message), "finish_reason": finish_reason}]),
+                );
+                Ok(())
             }
-            _ => {}
+            other => Err(format!(
+                "unknown openai_chat response outbound stage operator '{other}'"
+            )),
         }
     }
-    // A tool call is expressed by the projected `tool_calls` themselves; the
-    // canonical `status` no longer carries a fabricated `requires_action`.
-    // `finish_reason` is a Chat-only field: it is derived here from the
-    // canonical `incomplete_details`, never read from a Responses client
-    // object, which has no such field.
-    let finish_reason = responses_as_chat_finish_reason(
-        !tool_calls.is_empty(),
-        source_terminal_completed,
-        object
-            .get("incomplete_details")
-            .and_then(|details| details.get("reason"))
-            .and_then(Value::as_str)
-            .or_else(|| {
-                source_terminal_reason.map(|reason| {
-                    routecodex_v3_config::table_fsm::select(
-                        OPENAI_CHAT_FINISH_REASON_ALIASES,
-                        |row| row.0 == reason,
-                    )
-                    .map(|row| row.1)
-                    .unwrap_or(reason)
-                })
-            }),
-    );
-    let mut message = Map::new();
-    message.insert("role".to_string(), Value::String("assistant".to_string()));
-    if !content.is_empty() {
-        message.insert("content".to_string(), Value::String(content));
-    } else if tool_calls.is_empty() {
-        message.insert("content".to_string(), Value::String(String::new()));
-    }
-    if !reasoning_content.is_empty() {
-        message.insert(
-            "reasoning_content".to_string(),
-            Value::String(reasoning_content),
-        );
-    }
-    if let Some(refusal) = refusal {
-        message.insert("refusal".to_string(), Value::String(refusal));
-    }
-    if !tool_calls.is_empty() {
-        message.insert("tool_calls".to_string(), Value::Array(tool_calls));
-    }
-    let mut response = Map::new();
-    response.insert(
-        "id".to_string(),
-        object
-            .get("id")
-            .cloned()
-            .unwrap_or_else(|| Value::String("chatcmpl_relay".to_string())),
-    );
-    response.insert(
-        "object".to_string(),
-        Value::String("chat.completion".to_string()),
-    );
-    if let Some(model) = object.get("model") {
-        response.insert("model".to_string(), model.clone());
-    }
-    response.insert(
-        "choices".to_string(),
-        serde_json::json!([{"index": 0, "message": Value::Object(message), "finish_reason": finish_reason}]),
-    );
-    if let Some(usage) = object.get("usage") {
-        if let Some(normalized) = project_v3_chat_usage_from_canonical(usage) {
-            response.insert("usage".to_string(), normalized);
-        }
-    }
-    Ok(Value::Object(response))
 }
 
 fn responses_as_chat_finish_reason(

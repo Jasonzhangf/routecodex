@@ -34,7 +34,6 @@ pub(crate) struct FieldProfile {
     pub(crate) direction: FieldDirection,
     pub(super) rules: Vec<Rule>,
     inventory: BTreeSet<String>,
-    allowed_top_level: BTreeSet<String>,
     field_moves: Vec<DeclaredMove>,
     opaque_paths: BTreeSet<String>,
 }
@@ -154,10 +153,6 @@ fn lookup<'a>(root: &'a Value, path: &str, rule_path: &str, pointer: &str) -> Op
 }
 
 impl FieldProfile {
-    pub(crate) fn accepts_top_level(&self, key: &str) -> bool {
-        table_fsm::member(&self.allowed_top_level, key)
-    }
-
     pub(super) fn moves_for<'a>(
         &'a self,
         group: &'a str,
@@ -247,7 +242,10 @@ impl FieldProfile {
             .get("request_field_whitelists")
             .is_some_and(|value| !value.is_null());
         let whitelist_value = &manifest["field_walker"]["request_field_whitelists"][protocol];
-        let allowed_top_level: BTreeSet<String> = if whitelist_value.is_null() {
+        // The outbound allowlist is owned by request_outbound_stage_map.json.
+        // This manifest still validates that the required declaration exists so
+        // an incomplete profile cannot silently compile.
+        if whitelist_value.is_null() {
             if has_whitelists
                 && routecodex_v3_config::table_fsm::contains_key(
                     FIELD_WALKER_REQUIRED_WHITELIST_PROTOCOLS,
@@ -258,33 +256,27 @@ impl FieldProfile {
                     "missing request_field_whitelists entry for protocol {protocol}"
                 )));
             }
-            BTreeSet::new()
         } else {
             let items = whitelist_value.as_array().ok_or_else(|| {
                 ProfileError(format!(
                     "malformed request_field_whitelists.{protocol}: expected array"
                 ))
             })?;
-            let mut set = BTreeSet::new();
-            for item in items {
-                let name = item.as_str().ok_or_else(|| {
-                    ProfileError(format!(
-                        "malformed request_field_whitelists.{protocol} element: expected string"
-                    ))
-                })?;
-                set.insert(name.to_owned());
+            if items.iter().any(|item| item.as_str().is_none()) {
+                return Err(ProfileError(format!(
+                    "malformed request_field_whitelists.{protocol} element: expected string"
+                )));
             }
             if routecodex_v3_config::table_fsm::contains_key(
                 FIELD_WALKER_REQUIRED_WHITELIST_PROTOCOLS,
                 protocol,
-            ) && set.is_empty()
+            ) && items.is_empty()
             {
                 return Err(ProfileError(format!(
                     "empty request_field_whitelists.{protocol}"
                 )));
             }
-            set
-        };
+        }
         let field_moves = manifest["field_walker"]["field_moves"]
             .as_array()
             .into_iter()
@@ -299,7 +291,6 @@ impl FieldProfile {
             direction,
             rules,
             inventory,
-            allowed_top_level,
             field_moves,
             opaque_paths,
         })

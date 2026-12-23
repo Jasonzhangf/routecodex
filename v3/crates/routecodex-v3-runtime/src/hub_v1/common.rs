@@ -38,6 +38,17 @@ pub enum V3HubEntryProtocol {
     OpenAiChat,
 }
 
+impl V3HubEntryProtocol {
+    pub(crate) fn protocol_name(self) -> &'static str {
+        match self {
+            Self::Responses => "responses",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::OpenAiChat => "openai_chat",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3HubRequestSemanticProtocol {
     Chat,
