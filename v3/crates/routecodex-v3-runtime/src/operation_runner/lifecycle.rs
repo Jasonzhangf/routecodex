@@ -69,7 +69,6 @@ pub enum V3AttemptScopedResource {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum V3AttemptCleanupReason {
     RetryLaunch,
-    RefillRequested,
     ClientCommit,
     TerminalClientError,
     Cancel,

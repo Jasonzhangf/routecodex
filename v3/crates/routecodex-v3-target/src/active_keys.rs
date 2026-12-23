@@ -696,20 +696,6 @@ impl V3ActiveKeySelectionState {
             .get(selection.provider_id())
             .is_some_and(|account| account.is_current(selection, now))
     }
-
-    pub fn provider_account_available(
-        &self,
-        provider: &str,
-        alias: &str,
-        now: std::time::Instant,
-    ) -> bool {
-        self.store
-            .lock()
-            .expect("active key state lock")
-            .provider_accounts
-            .get(provider)
-            .is_none_or(|account| account.preview(provider, now).contains(alias))
-    }
 }
 
 fn invalidate_provider_alias_in_store(store: &mut Store, provider_id: &str, auth_alias: &str) {

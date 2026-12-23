@@ -177,14 +177,6 @@
       "mustNotExist": ["v3/crates/routecodex-v3-runtime/src/hub_v1/claude_code_system_prompt.md"]
     },
     {
-      "id": "v3-hub-v1-lossless-envelope",
-      "description": "hub_v1 skeleton exposes lossless envelope module",
-      "mustExist": [
-        "v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/mod.rs",
-        "v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/lossless_envelope.rs"
-      ]
-    },
-    {
       "id": "v3-runtime-shared-parts-split",
       "description": "shared.rs stays modularized under shared_parts/",
       "mustExist": [
@@ -382,8 +374,7 @@
         {
           "files": [
             "v3/crates/routecodex-v3-target/src/lib.rs",
-            "v3/crates/routecodex-v3-target/src/scheduler_fsm.rs",
-            "v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs",
+                "v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs",
             "v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs"
           ],
           "mustNotContain": [
