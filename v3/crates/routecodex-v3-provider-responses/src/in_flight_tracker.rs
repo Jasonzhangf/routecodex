@@ -163,27 +163,6 @@ impl V3InFlightTracker {
         }
     }
 
-    /// Wait until either a slot is released or the FIFO queue changes.
-    pub async fn wait_slot_or_deadline(&self, deadline: Option<tokio::time::Instant>) -> bool {
-        let slot_notified = self.slot_released.notified();
-        let fifo_notified = self.fifo_changed.notified();
-        tokio::pin!(slot_notified);
-        tokio::pin!(fifo_notified);
-        let wait_fut = async {
-            tokio::select! {
-                _ = slot_notified => {},
-                _ = fifo_notified => {},
-            }
-        };
-        match deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, wait_fut).await.is_ok(),
-            None => {
-                wait_fut.await;
-                true
-            }
-        }
-    }
-
     /// Record a retryable overload failure on a local `wait_until_slot` provider.
     /// Increments the consecutive failure ordinal, computes the next delay via
     /// `resolve_delay_ms(ordinal, custom_ladder)`, and stores `backoff_until`.

@@ -83,18 +83,6 @@ pub struct V3Debug01NodeEventRegistered {
     pub node_id: &'static str,
 }
 
-pub fn register_v3_debug_01_pending_endpoint_event(
-    server_id: impl Into<String>,
-    method: impl Into<String>,
-    path: impl Into<String>,
-) -> V3Debug01NodeEventRegistered {
-    V3Debug01NodeEventRegistered {
-        server_id: server_id.into(),
-        method: method.into(),
-        path: path.into(),
-        node_id: "V3Debug01NodeEventRegistered",
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3DebugRuntimeConfig {
