@@ -344,3 +344,33 @@ fn black_box_response_outbound_responses_node_uses_stage_table() {
     assert_eq!(projected["output"][1]["content"][0]["text"], "already");
     assert_eq!(projected["unknown_business_field"], json!({"keep": true}));
 }
+
+#[test]
+fn black_box_response_outbound_anthropic_node_uses_stage_table() {
+    let message = crate::hub_v1::anthropic_relay_runtime_codec::project_v3_responses_json_as_anthropic_message(
+        &json!({
+            "id": "resp_1",
+            "object": "response",
+            "status": "completed",
+            "model": "claude-test",
+            "output": [
+                {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "hi"}]},
+                {"type": "function_call", "call_id": "call_1", "name": "lookup", "arguments": "{\"q\":1}"}
+            ],
+            "usage": {"input_tokens": 3, "output_tokens": 5, "total_tokens": 8},
+            "unknown_business_field": {"keep": true}
+        }),
+    )
+    .expect("Anthropic response outbound stage table must project client message");
+    assert_eq!(message["id"], "msg_1");
+    assert_eq!(message["type"], "message");
+    assert_eq!(message["role"], "assistant");
+    assert_eq!(message["model"], "claude-test");
+    assert_eq!(message["stop_reason"], "tool_use");
+    assert_eq!(message["content"][0]["text"], "hi");
+    assert_eq!(message["content"][1]["type"], "tool_use");
+    assert_eq!(message["content"][1]["input"], json!({"q": 1}));
+    assert_eq!(message["usage"]["input_tokens"], 3);
+    assert_eq!(message["unknown_business_field"], json!({"keep": true}));
+    assert!(message.get("output").is_none());
+}

@@ -136,6 +136,126 @@
       "target": "output",
       "op": "operator",
       "operator": "responses.output_done_items"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "$",
+      "target": "$",
+      "op": "preserve"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "id",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "object",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "output",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "output_text",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "status",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "incomplete_details",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "usage",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "metadata",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "routecodex_chat_extension",
+      "target": "",
+      "op": "drop"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "$",
+      "target": "type",
+      "op": "const",
+      "value": "message"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "$",
+      "target": "role",
+      "op": "const",
+      "value": "assistant"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "model",
+      "target": "model",
+      "op": "copy"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "stop_details",
+      "target": "stop_details",
+      "op": "copy"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "stop_sequence",
+      "target": "stop_sequence",
+      "op": "copy"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "$",
+      "target": "id",
+      "op": "operator",
+      "operator": "anthropic.message_id"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "$",
+      "target": "stop_reason",
+      "op": "operator",
+      "operator": "anthropic.stop_reason"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "$",
+      "target": "content",
+      "op": "operator",
+      "operator": "anthropic.content"
+    },
+    {
+      "protocol": "anthropic",
+      "source": "$",
+      "target": "usage",
+      "op": "operator",
+      "operator": "anthropic.usage"
     }
   ]
 }
