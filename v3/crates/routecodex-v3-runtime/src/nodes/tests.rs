@@ -1059,3 +1059,35 @@ fn v3_routing_token_estimate_omits_stringified_media_payloads() {
             "V3 routing token estimate must omit stringified media/base64 bytes like the V2 Rust estimator; base={base_tokens}, video={video_tokens}"
         );
 }
+
+#[test]
+fn entry_protocol_wire_protocol_uses_shared_alias_table() {
+    for (alias, expected) in [
+        (
+            "responses",
+            crate::hub_v1::V3HubProviderWireProtocol::Responses,
+        ),
+        (
+            "openai_responses",
+            crate::hub_v1::V3HubProviderWireProtocol::Responses,
+        ),
+        (
+            "anthropic_messages",
+            crate::hub_v1::V3HubProviderWireProtocol::Anthropic,
+        ),
+        (
+            "chat_completions",
+            crate::hub_v1::V3HubProviderWireProtocol::OpenAiChat,
+        ),
+        (
+            "gemini_chat",
+            crate::hub_v1::V3HubProviderWireProtocol::Gemini,
+        ),
+    ] {
+        assert_eq!(super::entry_protocol_wire_protocol(alias), Ok(expected));
+    }
+    assert_eq!(
+        super::entry_protocol_wire_protocol("openai_chat_completions"),
+        Err("openai_chat_completions".to_string())
+    );
+}

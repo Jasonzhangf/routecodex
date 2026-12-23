@@ -80,62 +80,121 @@ pub(crate) fn provider_protocol_compat_id(protocol: V3HubProviderWireProtocol) -
     .to_string()
 }
 
-// @table:decisions object=ResponsesProviderTypeAliases module=provider-compat
-const RESPONSES_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
-    ("responses", true),
-    ("openai_responses", true),
-    ("openai-responses", true),
+// @table:decisions object=ProviderWireProtocolAlias module=provider-compat
+// columns: alias, wire protocol, accepted as entry protocol, accepted as provider type
+const PROVIDER_WIRE_PROTOCOL_ALIASES: &[(&str, V3HubProviderWireProtocol, bool, bool)] = &[
+    (
+        "responses",
+        V3HubProviderWireProtocol::Responses,
+        true,
+        true,
+    ),
+    (
+        "openai_responses",
+        V3HubProviderWireProtocol::Responses,
+        true,
+        true,
+    ),
+    (
+        "openai-responses",
+        V3HubProviderWireProtocol::Responses,
+        true,
+        true,
+    ),
+    (
+        "anthropic",
+        V3HubProviderWireProtocol::Anthropic,
+        true,
+        true,
+    ),
+    (
+        "anthropic_messages",
+        V3HubProviderWireProtocol::Anthropic,
+        true,
+        true,
+    ),
+    (
+        "anthropic-messages",
+        V3HubProviderWireProtocol::Anthropic,
+        true,
+        true,
+    ),
+    (
+        "openai_chat",
+        V3HubProviderWireProtocol::OpenAiChat,
+        true,
+        true,
+    ),
+    (
+        "openai-chat",
+        V3HubProviderWireProtocol::OpenAiChat,
+        true,
+        true,
+    ),
+    (
+        "openai_chat_completions",
+        V3HubProviderWireProtocol::OpenAiChat,
+        false,
+        true,
+    ),
+    (
+        "openai-chat-completions",
+        V3HubProviderWireProtocol::OpenAiChat,
+        false,
+        true,
+    ),
+    (
+        "chat_completions",
+        V3HubProviderWireProtocol::OpenAiChat,
+        true,
+        true,
+    ),
+    (
+        "chat-completions",
+        V3HubProviderWireProtocol::OpenAiChat,
+        true,
+        true,
+    ),
+    ("gemini", V3HubProviderWireProtocol::Gemini, true, true),
+    ("gemini_chat", V3HubProviderWireProtocol::Gemini, true, true),
+    ("gemini-chat", V3HubProviderWireProtocol::Gemini, true, true),
 ];
-// @table:decisions object=AnthropicProviderTypeAliases module=provider-compat
-const ANTHROPIC_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
-    ("anthropic", true),
-    ("anthropic_messages", true),
-    ("anthropic-messages", true),
-];
-// @table:decisions object=OpenAiChatProviderTypeAliases module=provider-compat
-const OPENAI_CHAT_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
-    ("openai_chat", true),
-    ("openai-chat", true),
-    ("openai_chat_completions", true),
-    ("openai-chat-completions", true),
-    ("chat_completions", true),
-    ("chat-completions", true),
-];
-// @table:decisions object=GeminiProviderTypeAliases module=provider-compat
-const GEMINI_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
-    ("gemini", true),
-    ("gemini_chat", true),
-    ("gemini-chat", true),
-];
+
+fn lookup_provider_wire_protocol_alias(
+    alias: &str,
+    entry_protocol_scope: bool,
+) -> Option<V3HubProviderWireProtocol> {
+    let alias = alias.trim();
+    routecodex_v3_config::table_fsm::select(
+        PROVIDER_WIRE_PROTOCOL_ALIASES,
+        |&(candidate, _, accepted_entry, accepted_provider_type)| {
+            candidate == alias
+                && if entry_protocol_scope {
+                    accepted_entry
+                } else {
+                    accepted_provider_type
+                }
+        },
+    )
+    .map(|&(_, protocol, _, _)| protocol)
+}
+
+pub(crate) fn provider_wire_protocol_for_entry_protocol(
+    entry_protocol: &str,
+) -> Option<V3HubProviderWireProtocol> {
+    lookup_provider_wire_protocol_alias(entry_protocol, true)
+}
 
 pub(crate) fn provider_wire_protocol_for_provider_type(
     provider_id: &str,
     provider_type: &str,
 ) -> Result<V3HubProviderWireProtocol, String> {
     let provider_type = provider_type.trim();
-    if routecodex_v3_config::table_fsm::contains_key(RESPONSES_PROVIDER_TYPE_ALIASES, provider_type)
-    {
-        Ok(V3HubProviderWireProtocol::Responses)
-    } else if routecodex_v3_config::table_fsm::contains_key(
-        ANTHROPIC_PROVIDER_TYPE_ALIASES,
-        provider_type,
-    ) {
-        Ok(V3HubProviderWireProtocol::Anthropic)
-    } else if routecodex_v3_config::table_fsm::contains_key(
-        OPENAI_CHAT_PROVIDER_TYPE_ALIASES,
-        provider_type,
-    ) {
-        Ok(V3HubProviderWireProtocol::OpenAiChat)
-    } else if routecodex_v3_config::table_fsm::contains_key(
-        GEMINI_PROVIDER_TYPE_ALIASES,
-        provider_type,
-    ) {
-        Ok(V3HubProviderWireProtocol::Gemini)
-    } else {
-        Err(format!(
+    lookup_provider_wire_protocol_alias(provider_type, false).ok_or_else(|| {
+        format!(
             "selected unsupported provider wire protocol: provider={provider_id} type={provider_type}"
-        ))
-    }
+        )
+    })
 }
 
 pub(crate) fn provider_wire_protocol_for_selected_candidate(
@@ -933,6 +992,50 @@ mod tests {
             request.sse_first_frame_timeout_ms(),
             Some(789_000),
             "the configured SSE first-frame timeout must reach the Gemini HTTP transport request"
+        );
+    }
+    #[test]
+    fn provider_wire_protocol_alias_table_covers_entries_and_provider_types() {
+        for (alias, protocol) in [
+            ("responses", V3HubProviderWireProtocol::Responses),
+            ("openai_responses", V3HubProviderWireProtocol::Responses),
+            ("openai-responses", V3HubProviderWireProtocol::Responses),
+            ("anthropic", V3HubProviderWireProtocol::Anthropic),
+            ("anthropic_messages", V3HubProviderWireProtocol::Anthropic),
+            ("anthropic-messages", V3HubProviderWireProtocol::Anthropic),
+            ("openai_chat", V3HubProviderWireProtocol::OpenAiChat),
+            ("openai-chat", V3HubProviderWireProtocol::OpenAiChat),
+            ("chat_completions", V3HubProviderWireProtocol::OpenAiChat),
+            ("chat-completions", V3HubProviderWireProtocol::OpenAiChat),
+            ("gemini", V3HubProviderWireProtocol::Gemini),
+            ("gemini_chat", V3HubProviderWireProtocol::Gemini),
+            ("gemini-chat", V3HubProviderWireProtocol::Gemini),
+        ] {
+            assert_eq!(
+                provider_wire_protocol_for_entry_protocol(alias),
+                Some(protocol)
+            );
+            assert_eq!(
+                provider_wire_protocol_for_provider_type("provider", alias),
+                Ok(protocol)
+            );
+        }
+        for provider_only in ["openai_chat_completions", "openai-chat-completions"] {
+            assert_eq!(
+                provider_wire_protocol_for_entry_protocol(provider_only),
+                None
+            );
+            assert_eq!(
+                provider_wire_protocol_for_provider_type("provider", provider_only),
+                Ok(V3HubProviderWireProtocol::OpenAiChat)
+            );
+        }
+        assert_eq!(
+            provider_wire_protocol_for_provider_type("provider", "unsupported"),
+            Err(
+                "selected unsupported provider wire protocol: provider=provider type=unsupported"
+                    .to_string()
+            )
         );
     }
 }

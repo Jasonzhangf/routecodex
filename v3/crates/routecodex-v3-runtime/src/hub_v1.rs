@@ -32,8 +32,8 @@ mod provider_compat_shared;
 pub(crate) use provider_compat_shared::{
     build_v3_direct_provider_target, construct_direct_provider_transport,
     is_v3_retain_request_cipher, provider_protocol_compat_id,
-    provider_wire_protocol_for_provider_type, provider_wire_protocol_for_selected_candidate,
-    v3_provider_profile_requires_upstream_sse,
+    provider_wire_protocol_for_entry_protocol, provider_wire_protocol_for_provider_type,
+    provider_wire_protocol_for_selected_candidate, v3_provider_profile_requires_upstream_sse,
 };
 #[cfg(test)]
 use provider_compat_shared::{
