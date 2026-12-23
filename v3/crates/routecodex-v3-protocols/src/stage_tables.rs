@@ -41,6 +41,8 @@ impl V3Stage {
 #[derive(Debug, Clone, PartialEq)]
 pub enum V3StageOp {
     Copy,
+    CopyIfAbsent,
+    Preserve,
     Rename,
     RenameIfAbsent,
     Const(Value),
@@ -228,6 +230,8 @@ fn parse_rule(
     let target = rule.get("target").and_then(Value::as_str).unwrap_or("");
     let op = match op_name {
         "copy" => V3StageOp::Copy,
+        "copy_if_absent" => V3StageOp::CopyIfAbsent,
+        "preserve" => V3StageOp::Preserve,
         "rename" => V3StageOp::Rename,
         "rename_if_absent" => V3StageOp::RenameIfAbsent,
         "const" => V3StageOp::Const(rule.get("value").cloned().ok_or_else(|| {
@@ -271,7 +275,7 @@ fn parse_rule(
             ))
         }
     };
-    if !matches!(op, V3StageOp::Drop) && target.is_empty() {
+    if !matches!(op, V3StageOp::Drop | V3StageOp::Preserve) && target.is_empty() {
         return Err(format!(
             "stage table '{table_id}' rules[{index}] op '{op_name}' requires 'target'"
         ));
@@ -335,6 +339,17 @@ pub fn run_stage(
                 if let Some(value) = source {
                     set_path_value(&mut output, &rule.target, value.clone())?;
                 }
+            }
+            V3StageOp::CopyIfAbsent => {
+                if let Some(value) = source {
+                    let output_snapshot = Value::Object(output.clone());
+                    if resolve_path_value(&output_snapshot, &rule.target).is_none() {
+                        set_path_value(&mut output, &rule.target, value.clone())?;
+                    }
+                }
+            }
+            V3StageOp::Preserve => {
+                output = root_object.clone();
             }
             V3StageOp::Rename => {
                 if let Some(value) = source {
@@ -451,6 +466,14 @@ pub fn run_process_stage_static(
         .ok_or_else(|| format!("process stage input for '{protocol}' must be an object"))?;
     for rule in rules {
         match &rule.op {
+            V3StageOp::Preserve => {}
+            V3StageOp::CopyIfAbsent => {
+                if let Some(value) = resolve_map_path_value(root, &rule.source) {
+                    if !map_contains_path(root, &rule.target) {
+                        set_path_value(root, &rule.target, value)?;
+                    }
+                }
+            }
             V3StageOp::Copy => {
                 if let Some(value) = resolve_map_path_value(root, &rule.source) {
                     set_path_value(root, &rule.target, value)?;
@@ -562,4 +585,47 @@ mod tests {
         assert!(output.get("max_tokens").is_none());
         assert_eq!(output["model"], "m");
     }
+    #[test]
+    fn wildcard_request_process_rows_apply_to_every_entry_protocol() {
+        for protocol in ["openai_chat", "responses", "anthropic", "gemini"] {
+            let mut payload = json!({"model": "m", "max_tokens": 12, "messages": []});
+            run_process_stage_static(V3Stage::RequestProcess, protocol, &mut payload)
+                .expect("process stage run");
+            assert_eq!(payload["max_completion_tokens"], 12, "{protocol}");
+            assert!(payload.get("max_tokens").is_none(), "{protocol}");
+        }
+    }
+
+    #[test]
+    fn response_process_copy_if_absent_keeps_source_alias_and_existing_canonical() {
+        let mut payload = json!({
+            "usage": {
+                "prompt_tokens": 7,
+                "completion_tokens": 3,
+                "input_tokens": 99
+            }
+        });
+        run_process_stage_static(V3Stage::ResponseProcess, "openai_chat", &mut payload)
+            .expect("process stage run");
+        assert_eq!(payload["usage"]["prompt_tokens"], 7);
+        assert_eq!(payload["usage"]["input_tokens"], 99);
+        assert_eq!(payload["usage"]["completion_tokens"], 3);
+        assert_eq!(payload["usage"]["output_tokens"], 3);
+    }
+
+    #[test]
+    fn preserve_op_starts_from_the_complete_source_object() {
+        let input = json!({"input": "hello", "model": "m", "opaque_business_field": {"keep": true}});
+        let output = run_stage(
+            V3Stage::RequestInbound,
+            "responses",
+            &input,
+            &NoopOperators,
+        )
+        .expect("responses inbound table run");
+        assert_eq!(output["opaque_business_field"], json!({"keep": true}));
+        assert_eq!(output["model"], "m");
+        assert!(output.get("input").is_none());
+    }
+
 }

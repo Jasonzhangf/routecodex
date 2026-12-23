@@ -3,5 +3,10 @@
   "kind": "stage_conversion_map",
   "protocols": ["openai_chat", "responses", "anthropic", "gemini"],
   "description": "RespChatProcess03: canonical response normalization. Process tables mutate in place; unlisted canonical fields stay untouched.",
-  "rules": []
+  "rules": [
+    { "protocol": "*", "source": "usage.prompt_tokens", "target": "usage.input_tokens", "op": "copy_if_absent" },
+    { "protocol": "*", "source": "usage.completion_tokens", "target": "usage.output_tokens", "op": "copy_if_absent" },
+    { "protocol": "*", "source": "usage.promptTokenCount", "target": "usage.input_tokens", "op": "copy_if_absent" },
+    { "protocol": "*", "source": "usage.candidatesTokenCount", "target": "usage.output_tokens", "op": "copy_if_absent" }
+  ]
 }

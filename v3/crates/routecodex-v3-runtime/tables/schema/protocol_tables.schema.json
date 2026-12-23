@@ -120,6 +120,8 @@
           "op": {
             "enum": [
               "copy",
+              "copy_if_absent",
+              "preserve",
               "rename",
               "rename_if_absent",
               "const",

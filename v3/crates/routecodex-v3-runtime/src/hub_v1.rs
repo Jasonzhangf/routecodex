@@ -226,3 +226,7 @@ pub(crate) use request_outbound_mcp_names::restore_v3_responses_namespace_in_val
 #[cfg(test)]
 #[path = "hub_v1/skeleton/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "hub_v1/stage_table_node_tests.rs"]
+mod stage_table_node_tests;

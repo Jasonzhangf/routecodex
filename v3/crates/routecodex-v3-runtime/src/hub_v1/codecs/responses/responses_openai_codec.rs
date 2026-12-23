@@ -1,8 +1,9 @@
 use super::V3HubEntryProtocol;
 use crate::protocol_tables::responses_item_extension_field_pairs;
+use crate::protocol_tables::stage_tables::{run_stage, V3Stage, V3StageOperator};
 use provider_compat_core::namespace_tools::resolve_responses_tool_declarations;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 #[path = "responses_openai_codec/chat_extension_merge.rs"]
 mod chat_extension_merge;
 #[path = "responses_openai_codec/tool_output.rs"]
@@ -40,31 +41,6 @@ pub(super) const RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION: &str = "responses_nativ
 pub(super) use tool_output::{
     canonical_content as responses_tool_output_content, image_url as responses_image_url,
 };
-
-// @table:decisions object=ResponsesToChatPassthroughFields module=responses-openai-codec
-const RESPONSES_TO_CHAT_PASSTHROUGH_FIELDS: &[(&str, bool)] = &[
-    ("tool_choice", true),
-    ("parallel_tool_calls", true),
-    ("user", true),
-    ("temperature", true),
-    ("top_p", true),
-    ("top_k", true),
-    ("logit_bias", true),
-    ("seed", true),
-    ("stream", true),
-    ("response_format", true),
-    ("max_tokens", true),
-    ("stop", true),
-    ("service_tier", true),
-    ("prompt_cache_retention", true),
-    ("background", true),
-    ("conversation", true),
-    ("max_tool_calls", true),
-    ("prompt", true),
-    ("truncation", true),
-    ("web_search_options", true),
-    ("thinking", true),
-];
 
 // @table:decisions object=ResponsesRequestExtensionFields module=responses-openai-codec
 const RESPONSES_REQUEST_EXTENSION_FIELDS: &[(&str, bool)] =
@@ -177,11 +153,10 @@ pub(crate) fn build_v3_chat_canonical_request_from_responses_payload(
     build_v3_chat_canonical_request_from_responses_semantic(payload, V3HubEntryProtocol::Responses)
 }
 
-pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
+fn build_responses_chat_messages_and_tools(
     payload: &Value,
-    entry_protocol: V3HubEntryProtocol,
-) -> Result<Value, String> {
-    let native_responses = entry_protocol == V3HubEntryProtocol::Responses;
+    native_responses: bool,
+) -> Result<(Vec<Value>, Vec<Value>), String> {
     let root = payload.as_object().ok_or_else(|| {
         "Responses request payload must be an object before OpenAI Chat encoding".to_string()
     })?;
@@ -439,70 +414,92 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
     if messages.is_empty() {
         return Err("OpenAI Chat provider encoding produced no messages".to_string());
     }
-    let mut request = root.clone();
-    for mapped in [
-        "input",
-        // The continuation owner consumes this known protocol locator. It is
-        // not an opaque business extension in canonical Chat.
-        "previous_response_id",
-        "instructions",
-        "metadata",
-        "client_metadata",
-        "prompt_cache_key",
-        "store",
-        "text",
-        "max_output_tokens",
-        "reasoning",
-    ] {
-        request.remove(mapped);
-    }
-    if let Some(model) = root.get("model") {
-        request.insert("model".to_string(), model.clone());
-    }
-    request.insert("messages".to_string(), Value::Array(messages));
-    if !tools.is_empty() {
-        request.insert("tools".to_string(), Value::Array(tools));
-    } else if let Some(value) = root.get("tools").filter(|value| !value.is_null()) {
-        request.insert("tools".to_string(), value.clone());
-    }
-    request.extend(routecodex_v3_config::table_fsm::matching_map(
-        RESPONSES_TO_CHAT_PASSTHROUGH_FIELDS,
-        |&(key, _)| root.get(key).map(|value| (key.to_string(), value.clone())),
-    ));
-    let mut responses_request_extension = Map::new();
-    if let Some(metadata) = root.get("metadata") {
-        if !metadata.is_object() {
-            return Err("Responses metadata/client_metadata must be an object".to_string());
+    Ok((messages, tools))
+}
+
+struct ResponsesRequestInboundOperators {
+    entry_protocol: V3HubEntryProtocol,
+}
+
+impl V3StageOperator for ResponsesRequestInboundOperators {
+    fn apply(
+        &self,
+        operator: &str,
+        root: &Value,
+        _source: Option<&Value>,
+        output: &mut Map<String, Value>,
+        _scratch: &mut BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        let payload = root;
+        let root = payload.as_object().ok_or_else(|| {
+            "Responses request payload must be an object before OpenAI Chat encoding".to_string()
+        })?;
+        match operator {
+            "responses.input_items" => {
+                let (messages, tools) = build_responses_chat_messages_and_tools(
+                    payload,
+                    self.entry_protocol == V3HubEntryProtocol::Responses,
+                )?;
+                output.insert("messages".to_string(), Value::Array(messages));
+                if !tools.is_empty() {
+                    output.insert("tools".to_string(), Value::Array(tools));
+                } else if let Some(value) = root.get("tools").filter(|value| !value.is_null()) {
+                    output.insert("tools".to_string(), value.clone());
+                }
+            }
+            "responses.top_logprobs" => {
+                if let Some(value) = root.get("top_logprobs") {
+                    output.insert("logprobs".to_string(), Value::Bool(true));
+                    output.insert("top_logprobs".to_string(), value.clone());
+                }
+            }
+            "responses.request_extension" => {
+                let mut responses_request_extension = Map::new();
+                if let Some(metadata) = root.get("metadata") {
+                    if !metadata.is_object() {
+                        return Err(
+                            "Responses metadata/client_metadata must be an object".to_string()
+                        );
+                    }
+                    responses_request_extension.insert("metadata".to_string(), metadata.clone());
+                }
+                if let Some(client_metadata) = root.get("client_metadata") {
+                    if !client_metadata.is_object() {
+                        return Err(
+                            "Responses metadata/client_metadata must be an object".to_string()
+                        );
+                    }
+                    responses_request_extension
+                        .insert("client_metadata".to_string(), client_metadata.clone());
+                }
+                responses_request_extension.extend(
+                    routecodex_v3_config::table_fsm::matching_map(
+                        RESPONSES_REQUEST_EXTENSION_FIELDS,
+                        |&(key, _)| root.get(key).map(|value| (key.to_string(), value.clone())),
+                    ),
+                );
+                if !responses_request_extension.is_empty() {
+                    output.insert(
+                        "routecodex_chat_extension".to_string(),
+                        json!({"responses_request": Value::Object(responses_request_extension)}),
+                    );
+                }
+            }
+            "responses.reasoning" => {
+                project_responses_reasoning_to_chat_fields(root, output)?;
+            }
+            other => return Err(format!("unknown Responses request inbound operator: {other}")),
         }
-        responses_request_extension.insert("metadata".to_string(), metadata.clone());
+        Ok(())
     }
-    if let Some(client_metadata) = root.get("client_metadata") {
-        if !client_metadata.is_object() {
-            return Err("Responses metadata/client_metadata must be an object".to_string());
-        }
-        responses_request_extension.insert("client_metadata".to_string(), client_metadata.clone());
-    }
-    responses_request_extension.extend(routecodex_v3_config::table_fsm::matching_map(
-        RESPONSES_REQUEST_EXTENSION_FIELDS,
-        |&(key, _)| root.get(key).map(|value| (key.to_string(), value.clone())),
-    ));
-    if !responses_request_extension.is_empty() {
-        request.insert(
-            "routecodex_chat_extension".to_string(),
-            json!({"responses_request": Value::Object(responses_request_extension)}),
-        );
-    }
-    if let Some(value) = root.get("max_output_tokens") {
-        request
-            .entry("max_completion_tokens".to_string())
-            .or_insert_with(|| value.clone());
-    }
-    if let Some(value) = root.get("top_logprobs") {
-        request.insert("logprobs".to_string(), Value::Bool(true));
-        request.insert("top_logprobs".to_string(), value.clone());
-    }
-    project_responses_reasoning_to_chat_fields(root, &mut request)?;
-    Ok(Value::Object(request))
+}
+
+pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
+    payload: &Value,
+    entry_protocol: V3HubEntryProtocol,
+) -> Result<Value, String> {
+    let operators = ResponsesRequestInboundOperators { entry_protocol };
+    run_stage(V3Stage::RequestInbound, "responses", payload, &operators)
 }
 
 // @table:decisions object=ResponsesReasoningAllowedFields module=responses-openai-codec
