@@ -722,53 +722,34 @@ pub(crate) async fn run_managed_control_loop(
             &start_nonce,
         )
     };
+    macro_rules! shutdown_managed_handle {
+        ($handle:expr, $shutdown:expr) => {{
+            let Some(handle) = $handle.take() else {
+                return fail_managed_runtime_with_hooks_cleanup(
+                    instance_dir,
+                    &declaration.instance_id,
+                    None,
+                    hooks_sidecar,
+                    V3LifecycleError::Validation(
+                        "managed runtime handle was already consumed".to_string(),
+                    ),
+                )
+                .await;
+            };
+            return $shutdown(handle, hooks_sidecar).await;
+        }};
+    }
     loop {
         #[cfg(unix)]
         let accepted = match tokio::select! {
             _ = &mut orphan_watchdog => {
-                let Some(handle) = handle.take() else {
-                    return fail_managed_runtime_with_hooks_cleanup(
-                        instance_dir,
-                        &declaration.instance_id,
-                        None,
-                        hooks_sidecar,
-                        V3LifecycleError::Validation(
-                            "managed runtime handle was already consumed".to_string(),
-                        ),
-                    )
-                    .await;
-                };
-                return shutdown(handle, hooks_sidecar).await;
+                shutdown_managed_handle!(handle, shutdown);
             }
             _ = signals.interrupt.recv() => {
-                let Some(handle) = handle.take() else {
-                    return fail_managed_runtime_with_hooks_cleanup(
-                        instance_dir,
-                        &declaration.instance_id,
-                        None,
-                        hooks_sidecar,
-                        V3LifecycleError::Validation(
-                            "managed runtime handle was already consumed".to_string(),
-                        ),
-                    )
-                    .await;
-                };
-                return shutdown(handle, hooks_sidecar).await;
+                shutdown_managed_handle!(handle, shutdown);
             }
             _ = signals.terminate.recv() => {
-                let Some(handle) = handle.take() else {
-                    return fail_managed_runtime_with_hooks_cleanup(
-                        instance_dir,
-                        &declaration.instance_id,
-                        None,
-                        hooks_sidecar,
-                        V3LifecycleError::Validation(
-                            "managed runtime handle was already consumed".to_string(),
-                        ),
-                    )
-                    .await;
-                };
-                return shutdown(handle, hooks_sidecar).await;
+                shutdown_managed_handle!(handle, shutdown);
             }
             accepted = next_control_frame(&listener, &mut frames) => accepted,
         } {
@@ -800,19 +781,7 @@ pub(crate) async fn run_managed_control_loop(
                     )
                     .await;
                 }
-                let Some(handle) = handle.take() else {
-                    return fail_managed_runtime_with_hooks_cleanup(
-                        instance_dir,
-                        &declaration.instance_id,
-                        None,
-                        hooks_sidecar,
-                        V3LifecycleError::Validation(
-                            "managed runtime handle was already consumed".to_string(),
-                        ),
-                    )
-                    .await;
-                };
-                return shutdown(handle, hooks_sidecar).await;
+                shutdown_managed_handle!(handle, shutdown);
             }
             accepted = next_control_frame(&listener, &mut frames) => accepted,
         } {
@@ -1072,19 +1041,7 @@ pub(crate) async fn run_managed_control_loop(
             continue;
         }
         if should_stop {
-            let Some(handle) = handle.take() else {
-                return fail_managed_runtime_with_hooks_cleanup(
-                    instance_dir,
-                    &declaration.instance_id,
-                    None,
-                    hooks_sidecar,
-                    V3LifecycleError::Validation(
-                        "managed runtime handle was already consumed".to_string(),
-                    ),
-                )
-                .await;
-            };
-            return shutdown(handle, hooks_sidecar).await;
+            shutdown_managed_handle!(handle, shutdown);
         }
     }
 }

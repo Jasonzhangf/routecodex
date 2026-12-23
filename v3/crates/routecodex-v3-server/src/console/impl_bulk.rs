@@ -1004,6 +1004,35 @@ pub(crate) fn format_v3_console_upstream_status_suffix(
     crate::console_chip::upstream_status_suffix(response_status, provider_status)
 }
 
+
+fn record_v3_client_disconnect_console_closeout(
+    context: &V3ConsoleEmissionContext,
+    observability: &V3RuntimeObservability,
+) {
+    // Typed WebUI projection: client disconnect => Cancelled.
+    if let Err(error) = record_v3_webui_event_for_context(
+        context,
+        V3ObsEventType::Cancelled,
+        observability,
+    ) {
+        emit_v3_webui_projection_failure(context, &error);
+    }
+    let result = routecodex_v3_runtime::foundation::project_v3_server_boundary_error_via_sdk(
+        routecodex_v3_error::V3ErrorSourceKind::ClientDisconnect,
+        "V3ServerRespOutbound06ClientFrame",
+        "client_disconnect",
+        "client disconnected before provider SSE stream completed",
+        Some(499),
+        None,
+    );
+    emit_v3_post_commit_sse_error_sdk_result_console_line_for_context(
+        context,
+        observability,
+        499,
+        result,
+    );
+}
+
 pub(crate) struct V3SseConsoleFinalizer {
     pub(crate) context: V3ConsoleEmissionContext,
     pub(crate) status: u16,
@@ -1074,28 +1103,7 @@ impl V3SseConsoleFinalizer {
                 error,
             );
         }
-        // Typed WebUI projection: client disconnect => Cancelled.
-        if let Err(error) = record_v3_webui_event_for_context(
-            &self.context,
-            V3ObsEventType::Cancelled,
-            &self.observability,
-        ) {
-            emit_v3_webui_projection_failure(&self.context, &error);
-        }
-        let result = routecodex_v3_runtime::foundation::project_v3_server_boundary_error_via_sdk(
-            routecodex_v3_error::V3ErrorSourceKind::ClientDisconnect,
-            "V3ServerRespOutbound06ClientFrame",
-            "client_disconnect",
-            "client disconnected before provider SSE stream completed",
-            Some(499),
-            None,
-        );
-        emit_v3_post_commit_sse_error_sdk_result_console_line_for_context(
-            &self.context,
-            &self.observability,
-            499,
-            result,
-        );
+        record_v3_client_disconnect_console_closeout(&self.context, &self.observability);
     }
 }
 
@@ -1235,28 +1243,7 @@ impl V3DirectSseConsoleFinalizer {
             }
             None => {}
         }
-        // Typed WebUI projection: client disconnect => Cancelled.
-        if let Err(error) = record_v3_webui_event_for_context(
-            &self.context,
-            V3ObsEventType::Cancelled,
-            &self.observability,
-        ) {
-            emit_v3_webui_projection_failure(&self.context, &error);
-        }
-        let result = routecodex_v3_runtime::foundation::project_v3_server_boundary_error_via_sdk(
-            routecodex_v3_error::V3ErrorSourceKind::ClientDisconnect,
-            "V3ServerRespOutbound06ClientFrame",
-            "client_disconnect",
-            "client disconnected before provider SSE stream completed",
-            Some(499),
-            None,
-        );
-        emit_v3_post_commit_sse_error_sdk_result_console_line_for_context(
-            &self.context,
-            &self.observability,
-            499,
-            result,
-        );
+        record_v3_client_disconnect_console_closeout(&self.context, &self.observability);
     }
 
     pub(crate) fn merge_stream_observation(&mut self) -> Result<(), String> {
