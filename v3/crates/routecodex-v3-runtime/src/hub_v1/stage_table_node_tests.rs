@@ -401,3 +401,25 @@ fn black_box_request_outbound_openai_chat_node_uses_stage_table() {
     assert!(wire.get("reasoning").is_none());
     assert_eq!(wire["unknown_business_field"], json!({"keep": true}));
 }
+
+#[test]
+fn black_box_request_outbound_anthropic_node_uses_stage_table() {
+    let wire = crate::hub_v1::encode_v3_responses_semantic_as_anthropic_request(json!({
+        "model": "claude-test",
+        "messages": [{"role": "user", "content": "hello"}],
+        "max_output_tokens": 128,
+        "stop": ["END"],
+        "temperature": 0.2,
+        "service_tier": "auto",
+        "stream": true
+    }))
+    .expect("Anthropic request outbound stage table must project provider wire");
+    assert_eq!(wire["model"], "claude-test");
+    assert_eq!(wire["messages"][0]["role"], "user");
+    assert_eq!(wire["messages"][0]["content"][0]["text"], "hello");
+    assert_eq!(wire["max_tokens"], 128);
+    assert_eq!(wire["stop_sequences"], json!(["END"]));
+    assert_eq!(wire["temperature"], 0.2);
+    assert_eq!(wire["service_tier"], "auto");
+    assert_eq!(wire["stream"], true);
+}

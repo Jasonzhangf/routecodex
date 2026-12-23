@@ -45,6 +45,26 @@
     {"protocol": "responses", "source": "prompt", "target": "prompt", "op": "copy"},
     {"protocol": "responses", "source": "text", "target": "text", "op": "copy"},
     {"protocol": "responses", "source": "truncation", "target": "truncation", "op": "copy"},
-    {"protocol": "responses", "source": "web_search_options", "target": "web_search_options", "op": "copy"}
+    {"protocol": "responses", "source": "web_search_options", "target": "web_search_options", "op": "copy"},
+    {"protocol": "anthropic", "source": "model", "target": "model", "op": "copy"},
+    {"protocol": "anthropic", "source": "$", "target": "system", "op": "operator", "operator": "anthropic.system"},
+    {"protocol": "anthropic", "source": "$", "target": "messages", "op": "operator", "operator": "anthropic.messages"},
+    {"protocol": "anthropic", "source": "$", "target": "tools", "op": "operator", "operator": "anthropic.tools"},
+    {"protocol": "anthropic", "source": "$", "target": "tool_choice", "op": "operator", "operator": "anthropic.tool_choice"},
+    {"protocol": "anthropic", "source": "$", "target": "thinking", "op": "operator", "operator": "anthropic.thinking"},
+    {"protocol": "anthropic", "source": "context_management", "target": "context_management", "op": "copy"},
+    {"protocol": "anthropic", "source": "$", "target": "output_config", "op": "operator", "operator": "anthropic.output_config"},
+    {"protocol": "anthropic", "source": "temperature", "target": "temperature", "op": "copy"},
+    {"protocol": "anthropic", "source": "top_p", "target": "top_p", "op": "copy"},
+    {"protocol": "anthropic", "source": "top_k", "target": "top_k", "op": "copy"},
+    {"protocol": "anthropic", "source": "service_tier", "target": "service_tier", "op": "copy"},
+    {"protocol": "anthropic", "source": "$", "target": "metadata", "op": "operator", "operator": "anthropic.metadata"},
+    {"protocol": "anthropic", "source": "max_output_tokens", "target": "max_tokens", "op": "copy_if_absent"},
+    {"protocol": "anthropic", "source": "max_completion_tokens", "target": "max_tokens", "op": "copy_if_absent"},
+    {"protocol": "anthropic", "source": "max_tokens", "target": "max_tokens", "op": "copy_if_absent"},
+    {"protocol": "anthropic", "source": "stop", "target": "stop_sequences", "op": "copy_if_absent"},
+    {"protocol": "anthropic", "source": "stop_sequences", "target": "stop_sequences", "op": "copy_if_absent"},
+    {"protocol": "anthropic", "source": "$", "target": "stream", "op": "operator", "operator": "anthropic.stream"},
+    {"protocol": "anthropic", "source": "$", "target": "routecodex_chat_extension", "op": "operator", "operator": "anthropic.gemini_native_extension"}
   ]
 }
