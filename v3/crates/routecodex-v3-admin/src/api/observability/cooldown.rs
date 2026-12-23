@@ -14,6 +14,16 @@ use axum::response::{IntoResponse, Json, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+// @table:decisions object=CooldownRemovalKinds module=admin-observability-cooldown
+const COOLDOWN_REMOVAL_KINDS: &[(&str, bool)] =
+    &[("session", true), ("auth_key", true), ("probe", true)];
+// @table:decisions object=ManualCooldownKinds module=admin-observability-cooldown
+const MANUAL_COOLDOWN_KINDS: &[(&str, bool)] = &[("auth_key", true), ("probe", true)];
+
+fn cooldown_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 fn default_interface_id() -> String {
     "default".to_string()
 }
@@ -194,7 +204,7 @@ pub(super) async fn remove_cooldown(
     Json(request): Json<RemoveCooldownRequest>,
 ) -> Response {
     if request.provider_id.trim().is_empty()
-        || !matches!(request.kind.as_str(), "session" | "auth_key" | "probe")
+        || !cooldown_table_contains(COOLDOWN_REMOVAL_KINDS, request.kind.as_str())
     {
         return (
             StatusCode::BAD_REQUEST,
@@ -216,7 +226,7 @@ pub(super) async fn add_cooldown(
     Json(request): Json<AddCooldownRequest>,
 ) -> Response {
     if request.provider_id.trim().is_empty()
-        || !matches!(request.kind.as_str(), "auth_key" | "probe")
+        || !cooldown_table_contains(MANUAL_COOLDOWN_KINDS, request.kind.as_str())
     {
         return (
             StatusCode::BAD_REQUEST,

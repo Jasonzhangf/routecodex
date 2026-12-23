@@ -28,7 +28,6 @@ use crate::kernel::direct_sse_consumers::{
 use crate::nodes::{V3SseAttemptFrame, V3SseFrameDisposition};
 use bytes::{Bytes, BytesMut};
 
-#[cfg(test)]
 // @table:decisions object=DirectSseTerminalEventTypes module=runtime-kernel-stream
 const DIRECT_SSE_TERMINAL_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.completed", true),

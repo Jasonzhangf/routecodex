@@ -229,17 +229,15 @@ pub(crate) fn row_error_origin(row: &QueryRow) -> &'static str {
 /// success, active, or cancelled row has no origin: its serialized
 /// `error_origin` is `null` and no `error_origin` filter selects it.
 pub(crate) fn row_error_origin_opt(row: &QueryRow) -> Option<&'static str> {
-    match row.result.as_deref() {
-        Some("error") | Some("failed-attempt") => Some(row_error_origin(row)),
-        _ => None,
+    if super::is_observability_error_result(row.result.as_deref()) {
+        Some(row_error_origin(row))
+    } else {
+        None
     }
 }
 
 pub(crate) fn row_status_code(row: &QueryRow) -> String {
-    let is_error = matches!(
-        row.result.as_deref(),
-        Some("error") | Some("failed-attempt")
-    );
+    let is_error = super::is_observability_error_result(row.result.as_deref());
     if is_error {
         if let Some(code) = projected_error06_status_code(row) {
             return code;

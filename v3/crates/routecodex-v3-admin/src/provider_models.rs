@@ -969,15 +969,24 @@ fn openai_chat_has_reasoning(body: &Value) -> bool {
             })
         })
 }
+// @table:decisions object=AnthropicReasoningPartTypes module=admin-provider-models
+const ANTHROPIC_REASONING_PART_TYPES: &[(&str, bool)] =
+    &[("thinking", true), ("redacted_thinking", true)];
+
+fn provider_models_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 fn anthropic_has_reasoning(body: &Value) -> bool {
     body.get("content")
         .and_then(Value::as_array)
         .is_some_and(|content| {
             content.iter().any(|part| {
-                matches!(
-                    part.get("type").and_then(Value::as_str),
-                    Some("thinking") | Some("redacted_thinking")
-                )
+                part.get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|part_type| {
+                        provider_models_table_contains(ANTHROPIC_REASONING_PART_TYPES, part_type)
+                    })
             })
         })
 }

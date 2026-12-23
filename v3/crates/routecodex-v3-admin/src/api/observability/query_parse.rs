@@ -41,6 +41,25 @@ enum RecordQueryParamKind {
 }
 
 // @table:decisions object=RecordQueryParameter module=observability
+// @table:decisions object=QueryPresetRanges module=admin-observability-query
+const QUERY_PRESET_RANGES: &[(&str, bool)] = &[("today", true), ("week", true), ("month", true)];
+// @table:decisions object=QueryAcceptedRanges module=admin-observability-query
+const QUERY_ACCEPTED_RANGES: &[(&str, bool)] = &[
+    ("today", true),
+    ("week", true),
+    ("month", true),
+    ("all", true),
+];
+// @table:decisions object=QueryErrorStatusCodeNames module=admin-observability-query
+const QUERY_ERROR_STATUS_CODE_NAMES: &[(&str, bool)] = &[("unknown", true), ("network", true)];
+// @table:decisions object=QueryErrorOrigins module=admin-observability-query
+const QUERY_ERROR_ORIGINS: &[(&str, bool)] =
+    &[("upstream", true), ("local", true), ("unknown", true)];
+
+fn query_parse_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    select(table, |&(row, _)| row == value).is_some()
+}
+
 const RECORD_QUERY_PARAMETER_TABLE: &[(&str, RecordQueryParamKind)] = &[
     ("page", RecordQueryParamKind::Page),
     ("page_size", RecordQueryParamKind::PageSize),
@@ -168,7 +187,7 @@ impl RecordQuery {
         if query.page == 0 || query.page_size == 0 || query.page_size > 300 {
             return Err("page and page_size must be between 1..300".to_string());
         }
-        if matches!(query.range.as_str(), "today" | "week" | "month") {
+        if query_parse_table_contains(QUERY_PRESET_RANGES, query.range.as_str()) {
             let today_start = local_day_start(now_ms, query.timezone_offset_minutes);
             query.time_from_ms = Some(match query.range.as_str() {
                 "today" => today_start,
@@ -302,10 +321,7 @@ impl RecordQuery {
                     return false;
                 }
             } else if status == "error" {
-                if !matches!(
-                    row.result.as_deref(),
-                    Some("error") | Some("failed-attempt")
-                ) {
+                if !super::is_observability_error_result(row.result.as_deref()) {
                     return false;
                 }
             } else if row.result.as_deref() != Some(status) {
@@ -567,7 +583,7 @@ fn apply_query_page_size(query: &mut RecordQuery, value: &str) -> Result<(), Str
     Ok(())
 }
 fn apply_query_range(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    if !matches!(value, "today" | "week" | "month" | "all") {
+    if !query_parse_table_contains(QUERY_ACCEPTED_RANGES, value) {
         return Err(format!("invalid range: {value}"));
     }
     query.range = value.to_string();
@@ -666,14 +682,16 @@ fn apply_query_error_category(query: &mut RecordQuery, value: &str) -> Result<()
     Ok(())
 }
 fn apply_query_error_status_code(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    if !matches!(value, "unknown" | "network") && value.parse::<u16>().is_err() {
+    if !query_parse_table_contains(QUERY_ERROR_STATUS_CODE_NAMES, value)
+        && value.parse::<u16>().is_err()
+    {
         return Err(format!("invalid error_status_code: {value}"));
     }
     query.error_status_code = Some(value.to_string());
     Ok(())
 }
 fn apply_query_error_origin(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    if !matches!(value, "upstream" | "local" | "unknown") {
+    if !query_parse_table_contains(QUERY_ERROR_ORIGINS, value) {
         return Err(format!("invalid error_origin: {value}"));
     }
     query.error_origin = Some(value.to_string());

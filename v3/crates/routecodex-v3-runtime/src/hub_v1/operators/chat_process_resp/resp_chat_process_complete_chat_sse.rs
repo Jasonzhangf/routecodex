@@ -91,7 +91,6 @@ fn projected_sse_has_business_content<T: AsRef<[u8]>>(
 type V3CompleteChatSseResult = Result<Option<(Vec<Vec<u8>>, usize)>, V3RelayCompleteResponseError>;
 type V3ToolCarrierMap = BTreeMap<(String, String), (String, Vec<(usize, String, usize, usize)>)>;
 
-#[cfg(test)]
 // @table:decisions object=CompleteChatSseTextPartTypes module=runtime-complete-chat-sse
 const COMPLETE_CHAT_SSE_TEXT_PART_TYPES: &[(&str, bool)] = &[("text", true), ("output_text", true)];
 // @table:decisions object=CompleteChatSseHarvestCarriers module=runtime-complete-chat-sse
@@ -102,6 +101,7 @@ fn complete_chat_sse_table_contains(table: &[(&str, bool)], value: &str) -> bool
     routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
 }
 
+#[cfg(test)]
 fn govern_complete_chat_sse(
     frames: &[Vec<u8>],
     source_terminal: Option<usize>,

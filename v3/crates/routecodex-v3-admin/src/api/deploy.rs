@@ -25,6 +25,17 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Managed lifecycle state root rule, owned by `routecodex-v3-lifecycle`:
 /// `$ROUTECODEX_V3_STATE_DIR` else `$HOME/.rcc/state/runtime-lifecycle/v3`.
+// @table:decisions object=ManagedInstanceActiveStates module=admin-deploy
+const MANAGED_INSTANCE_ACTIVE_STATES: &[(&str, bool)] =
+    &[("running", true), ("starting", true), ("stopping", true)];
+// @table:decisions object=ProcStatusDeadStates module=admin-deploy
+const PROC_STATUS_DEAD_STATES: &[(&str, bool)] =
+    &[("Z", true), ("z", true), ("X", true), ("x", true)];
+
+fn deploy_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 const LIFECYCLE_STATE_DIR_ENV: &str = "ROUTECODEX_V3_STATE_DIR";
 /// Hooks sidecar process record inside the managed instance dir, owned by
 /// `routecodex-v3-lifecycle::hooks_sidecar::HOOKS_SIDECAR_PROCESS_FILE`.
@@ -746,7 +757,8 @@ fn instance_liveness_rank_with(
 ) -> (bool, bool, bool, bool, bool, bool, u64) {
     let state = record.status.as_ref().map(|status| status.state.as_str());
     let is_running = matches!(state, Ok("running"));
-    let is_active = matches!(state, Ok("running" | "starting" | "stopping"));
+    let is_active =
+        state.is_ok_and(|state| deploy_table_contains(MANAGED_INSTANCE_ACTIVE_STATES, state));
     let liveness = record
         .pid_cache
         .as_ref()
@@ -1109,7 +1121,7 @@ fn linux_proc_stat_start_ticks_if_live(stat: &str) -> ProcTokenProbe<u64> {
     let Some(state) = parts.next() else {
         return ProcTokenProbe::Unverified;
     };
-    if matches!(state, "Z" | "z" | "X" | "x") {
+    if deploy_table_contains(PROC_STATUS_DEAD_STATES, state) {
         return ProcTokenProbe::Dead;
     }
     // `state` is field #3; field #22 (`starttime`) is 18 fields further along.
