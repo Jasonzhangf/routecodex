@@ -1,262 +1,47 @@
 {
   "table_id": "response_inbound_stage_map",
   "kind": "stage_conversion_map",
-  "protocols": [
-    "openai_chat",
-    "responses",
-    "anthropic",
-    "gemini"
-  ],
+  "protocols": ["openai_chat", "responses", "anthropic", "gemini"],
   "description": "RespInbound01: provider response wire -> canonical Responses-shaped response. Rows own source path, target path, and response operator.",
   "rules": [
-    {
-      "protocol": "openai_chat",
-      "source": "$",
-      "target": "id",
-      "op": "operator",
-      "operator": "responses.id_from_openai_chat"
-    },
-    {
-      "protocol": "openai_chat",
-      "source": "$",
-      "target": "object",
-      "op": "const",
-      "value": "response"
-    },
-    {
-      "protocol": "openai_chat",
-      "source": "model",
-      "target": "model",
-      "op": "copy"
-    },
-    {
-      "protocol": "openai_chat",
-      "source": "created_at",
-      "target": "created_at",
-      "op": "copy"
-    },
-    {
-      "protocol": "openai_chat",
-      "source": "created",
-      "target": "created_at",
-      "op": "rename_if_absent"
-    },
-    {
-      "protocol": "openai_chat",
-      "source": "choices",
-      "target": "output",
-      "op": "operator",
-      "operator": "responses.output_from_openai_chat_choices"
-    },
-    {
-      "protocol": "openai_chat",
-      "source": "usage",
-      "target": "usage",
-      "op": "operator",
-      "operator": "responses.usage_from_openai_chat"
-    },
-    {
-      "protocol": "gemini",
-      "source": "$",
-      "target": "$",
-      "op": "preserve"
-    },
-    {
-      "protocol": "gemini",
-      "source": "candidates",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "gemini",
-      "source": "usageMetadata",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "gemini",
-      "source": "$",
-      "target": "object",
-      "op": "const",
-      "value": "response"
-    },
-    {
-      "protocol": "gemini",
-      "source": "$",
-      "target": "id",
-      "op": "operator",
-      "operator": "gemini.response_id"
-    },
-    {
-      "protocol": "gemini",
-      "source": "$",
-      "target": "output",
-      "op": "operator",
-      "operator": "gemini.response_output"
-    },
-    {
-      "protocol": "gemini",
-      "source": "$",
-      "target": "gemini_candidate_outcomes",
-      "op": "operator",
-      "operator": "gemini.response_candidate_outcomes"
-    },
-    {
-      "protocol": "gemini",
-      "source": "$",
-      "target": "finishReason",
-      "op": "operator",
-      "operator": "gemini.finish_reason"
-    },
-    {
-      "protocol": "gemini",
-      "source": "$",
-      "target": "status",
-      "op": "operator",
-      "operator": "gemini.status"
-    },
-    {
-      "protocol": "gemini",
-      "source": "$",
-      "target": "usage",
-      "op": "operator",
-      "operator": "gemini.usage"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "$",
-      "target": "$",
-      "op": "preserve"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "id",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "type",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "role",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "content",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "model",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "stop_reason",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "stop_sequence",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "stop_details",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "usage",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "$",
-      "target": "object",
-      "op": "const",
-      "value": "response"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "$",
-      "target": "id",
-      "op": "operator",
-      "operator": "anthropic.response_id"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "$",
-      "target": "status",
-      "op": "operator",
-      "operator": "anthropic.response_status"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "$",
-      "target": "output",
-      "op": "operator",
-      "operator": "anthropic.output_items"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "model",
-      "target": "model",
-      "op": "copy"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "$",
-      "target": "usage",
-      "op": "operator",
-      "operator": "anthropic.usage"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "$",
-      "target": "incomplete_details",
-      "op": "operator",
-      "operator": "anthropic.incomplete_details"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "$",
-      "target": "stop_sequence",
-      "op": "operator",
-      "operator": "anthropic.stop_sequence"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "$",
-      "target": "stop_details",
-      "op": "operator",
-      "operator": "anthropic.stop_details"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "$",
-      "target": "metadata",
-      "op": "operator",
-      "operator": "anthropic.metadata"
-    },
-    {
-      "protocol": "anthropic",
-      "source": "$",
-      "target": "routecodex_chat_extension",
-      "op": "operator",
-      "operator": "anthropic.response_extension"
-    }
+    {"protocol": "openai_chat", "source": "$", "target": "id", "op": "operator", "operator": "responses.id_from_openai_chat"},
+    {"protocol": "openai_chat", "source": "$", "target": "object", "op": "const", "value": "response"},
+    {"protocol": "openai_chat", "source": "model", "target": "model", "op": "copy"},
+    {"protocol": "openai_chat", "source": "created_at", "target": "created_at", "op": "copy"},
+    {"protocol": "openai_chat", "source": "created", "target": "created_at", "op": "rename_if_absent"},
+    {"protocol": "openai_chat", "source": "choices", "target": "output", "op": "operator", "operator": "responses.output_from_openai_chat_choices"},
+    {"protocol": "openai_chat", "source": "usage", "target": "usage", "op": "operator", "operator": "responses.usage_from_openai_chat"},
+    {"protocol": "gemini", "source": "$", "target": "$", "op": "preserve"},
+    {"protocol": "gemini", "source": "candidates", "target": "", "op": "drop"},
+    {"protocol": "gemini", "source": "usageMetadata", "target": "", "op": "drop"},
+    {"protocol": "gemini", "source": "$", "target": "object", "op": "const", "value": "response"},
+    {"protocol": "gemini", "source": "$", "target": "id", "op": "operator", "operator": "gemini.response_id"},
+    {"protocol": "gemini", "source": "$", "target": "output", "op": "operator", "operator": "gemini.response_output"},
+    {"protocol": "gemini", "source": "$", "target": "gemini_candidate_outcomes", "op": "operator", "operator": "gemini.response_candidate_outcomes"},
+    {"protocol": "gemini", "source": "$", "target": "finishReason", "op": "operator", "operator": "gemini.finish_reason"},
+    {"protocol": "gemini", "source": "$", "target": "status", "op": "operator", "operator": "gemini.status"},
+    {"protocol": "gemini", "source": "$", "target": "usage", "op": "operator", "operator": "gemini.usage"},
+    {"protocol": "anthropic", "source": "$", "target": "$", "op": "preserve"},
+    {"protocol": "anthropic", "source": "id", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "type", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "role", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "content", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "model", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "stop_reason", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "stop_sequence", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "stop_details", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "usage", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "$", "target": "object", "op": "const", "value": "response"},
+    {"protocol": "anthropic", "source": "$", "target": "id", "op": "operator", "operator": "anthropic.response_id"},
+    {"protocol": "anthropic", "source": "$", "target": "status", "op": "operator", "operator": "anthropic.response_status"},
+    {"protocol": "anthropic", "source": "$", "target": "output", "op": "operator", "operator": "anthropic.output_items"},
+    {"protocol": "anthropic", "source": "model", "target": "model", "op": "copy"},
+    {"protocol": "anthropic", "source": "$", "target": "usage", "op": "operator", "operator": "anthropic.usage"},
+    {"protocol": "anthropic", "source": "$", "target": "incomplete_details", "op": "operator", "operator": "anthropic.incomplete_details"},
+    {"protocol": "anthropic", "source": "$", "target": "stop_sequence", "op": "operator", "operator": "anthropic.stop_sequence"},
+    {"protocol": "anthropic", "source": "$", "target": "stop_details", "op": "operator", "operator": "anthropic.stop_details"},
+    {"protocol": "anthropic", "source": "$", "target": "metadata", "op": "operator", "operator": "anthropic.metadata"},
+    {"protocol": "anthropic", "source": "$", "target": "routecodex_chat_extension", "op": "operator", "operator": "anthropic.response_extension"},
+    {"protocol": "responses", "source": "$", "target": "$", "op": "preserve"}
   ]
 }

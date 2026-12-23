@@ -483,3 +483,69 @@ fn black_box_request_inbound_openai_chat_node_uses_stage_table() {
         crate::protocol_tables::stage_tables::V3StageOp::Preserve
     );
 }
+
+#[test]
+fn black_box_request_outbound_gemini_node_uses_stage_table() {
+    let payload = json!({
+        "model": "gemini-test",
+        "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+        "unknown_business_field": {"nested": [1, 2]}
+    });
+    let (projected, _) = crate::hub_v1::request_outbound_format::project_outbound_payload_for_target_protocol_with_drops(
+        &payload,
+        crate::hub_v1::request_outbound_format::V3OutboundTargetProtocol::Gemini,
+    )
+    .expect("Gemini request outbound stage table must preserve provider wire");
+    assert_eq!(projected["model"], "gemini-test");
+    assert_eq!(projected["contents"][0]["parts"][0]["text"], "hello");
+    assert_eq!(projected["unknown_business_field"], json!({"nested": [1, 2]}));
+    let rules = crate::protocol_tables::stage_tables::stage_tables()
+        .expect("stage tables load")
+        .rules(
+            crate::protocol_tables::stage_tables::V3Stage::RequestOutbound,
+            "gemini",
+        )
+        .expect("Gemini request outbound must be declared by the stage table");
+    assert_eq!(rules.len(), 1);
+    assert_eq!(
+        rules[0].op,
+        crate::protocol_tables::stage_tables::V3StageOp::Preserve
+    );
+}
+
+#[test]
+fn black_box_response_inbound_responses_node_uses_stage_table() {
+    let raw = json!({
+        "id": "resp_1",
+        "object": "response",
+        "status": "completed",
+        "output": [{"type": "message", "role": "assistant", "content": []}],
+        "unknown_business_field": {"nested": [1, 2]}
+    });
+    let resp01 = build_v3_provider_resp_inbound_01_raw(
+        raw.clone(),
+        V3HubEntryProtocol::Responses,
+        V3HubProviderWireProtocol::Responses,
+        V3HubExecutionMode::Relay,
+        V3HubInvocationSource::Client,
+        V3HubTransportIntent::Json,
+    );
+    let compat =
+        build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(resp01).unwrap();
+    let normalized =
+        build_v3_hub_resp_inbound_02_from_provider_resp_compat_02(compat).unwrap();
+    assert_eq!(normalized.provider_payload().as_ref(), &raw);
+    assert!(normalized.source_terminal_completed);
+    let rules = crate::protocol_tables::stage_tables::stage_tables()
+        .expect("stage tables load")
+        .rules(
+            crate::protocol_tables::stage_tables::V3Stage::ResponseInbound,
+            "responses",
+        )
+        .expect("Responses response inbound must be declared by the stage table");
+    assert_eq!(rules.len(), 1);
+    assert_eq!(
+        rules[0].op,
+        crate::protocol_tables::stage_tables::V3StageOp::Preserve
+    );
+}

@@ -65,6 +65,7 @@
     {"protocol": "anthropic", "source": "stop", "target": "stop_sequences", "op": "copy_if_absent"},
     {"protocol": "anthropic", "source": "stop_sequences", "target": "stop_sequences", "op": "copy_if_absent"},
     {"protocol": "anthropic", "source": "$", "target": "stream", "op": "operator", "operator": "anthropic.stream"},
-    {"protocol": "anthropic", "source": "$", "target": "routecodex_chat_extension", "op": "operator", "operator": "anthropic.gemini_native_extension"}
+    {"protocol": "anthropic", "source": "$", "target": "routecodex_chat_extension", "op": "operator", "operator": "anthropic.gemini_native_extension"},
+    {"protocol": "gemini", "source": "$", "target": "$", "op": "preserve"}
   ]
 }

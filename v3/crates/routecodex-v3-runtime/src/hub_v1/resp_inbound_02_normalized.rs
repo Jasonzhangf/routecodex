@@ -132,6 +132,26 @@ pub(super) fn normalize_provider_response_with_context(
             }
         }
     }
+    if input.raw().provider_protocol == V3HubProviderWireProtocol::Responses {
+        use crate::protocol_tables::stage_tables::{
+            run_stage, stage_tables, V3Stage, V3StageOp,
+        };
+        let identity_table = stage_tables()
+            .and_then(|tables| tables.rules(V3Stage::ResponseInbound, "responses"))
+            .is_ok_and(|rules| {
+                !rules.is_empty() && rules.iter().all(|rule| rule.op == V3StageOp::Preserve)
+            });
+        if !identity_table {
+            let projected = run_stage(
+                V3Stage::ResponseInbound,
+                "responses",
+                input.raw().payload.0.as_ref(),
+                &(),
+            )
+            .map_err(|error| format!("Responses inbound stage projection failed: {error}"))?;
+            input.raw_mut().payload.0 = Arc::new(projected);
+        }
+    }
     let normalized_kind = match input.raw().transport_intent {
         V3HubTransportIntent::Json => V3HubResponseNormalizedKind::Json,
         V3HubTransportIntent::Sse => V3HubResponseNormalizedKind::Sse,
