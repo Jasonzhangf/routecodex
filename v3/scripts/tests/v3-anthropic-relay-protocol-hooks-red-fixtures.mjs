@@ -31,9 +31,9 @@ const fixtures = [
   [
     'client side-channel validator removed',
     codec,
-    '    validate_v3_anthropic_hub_response_payload_for_client_projection(',
-    '    unchecked_client_projection_payload(',
-    /missing\s+validate_v3_anthropic_hub_response_payload_for_client_projection/,
+    'pub fn validate_v3_anthropic_provider_response_payload(',
+    'pub fn unchecked_client_projection_payload(',
+    /missing pub fn validate_v3_anthropic_provider_response_payload/,
   ],
   [
     'request inbound normalization bypassed',

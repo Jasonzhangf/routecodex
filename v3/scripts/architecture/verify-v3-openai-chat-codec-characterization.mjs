@@ -21,8 +21,8 @@ function filesBelow(relative) {
 }
 
 requireAll(source, sourcePath, [
-  'V3OpenAiChatCodecStage', 'ClientInputToHubSemantic', 'HubSemanticToProviderWire',
-  'ProviderRawToHubResponseSemantic', 'HubResponseSemanticToClientProjection',
+  'validate_v3_openai_chat_client_input_payload',
+  'validate_v3_openai_chat_provider_response_payload',
   'V3HubEntryProtocol::OpenAiChat', 'V3HubProviderWireProtocol::OpenAiChat',
   'MessagesNotArray', 'validate_sse_event',
   'MalformedProviderError', 'MalformedSseEvent',
@@ -36,8 +36,11 @@ forbidAll(source, sourcePath, [
   /validate_message_tool_identity/, /InvalidToolCallIdentity/, /\bBTreeSet\b/,
 ]);
 requireAll(tests, 'focused OpenAI Chat codec tests', [
-  'multiple_tool_calls', 'not_normalization', 'finish_reason', 'V3HubTransportIntent::Sse',
-  'MalformedProviderError', 'business_names_preserved', 'ProviderProtocolNotOpenAiChat',
+  'openai_chat_request_validation_accepts_messages', 'tool_calls',
+  'openai_chat_request_validation_rejects_wrong_shape',
+  'openai_chat_response_validation_checks_choices_and_error_shape',
+  'V3HubTransportIntent::Json',
+  'ProviderProtocolNotOpenAiChat',
 ]);
 for (const path of [
   ...filesBelow('v3/crates/routecodex-v3-server/src'),

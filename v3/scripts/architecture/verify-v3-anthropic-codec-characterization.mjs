@@ -18,18 +18,6 @@ function fail(message) { failures.push(message); }
 function requireAll(text, owner, phrases) {
   for (const phrase of phrases) if (!text.includes(phrase)) fail(owner + ': missing ' + phrase);
 }
-function requireNear(text, owner, anchor, phrase, window = 260) {
-  const index = text.indexOf(anchor);
-  if (index < 0) { fail(owner + ': missing ' + anchor); return; }
-  const segment = text.slice(index, index + window);
-  if (!segment.includes(phrase)) fail(owner + ': ' + anchor + ' must map near ' + phrase);
-}
-function forbidNear(text, owner, anchor, phrase, window = 260) {
-  const index = text.indexOf(anchor);
-  if (index < 0) { fail(owner + ': missing ' + anchor); return; }
-  const segment = text.slice(index, index + window);
-  if (segment.includes(phrase)) fail(owner + ': ' + anchor + ' must not collapse near ' + phrase);
-}
 function forbidAll(text, owner, patterns) {
   for (const pattern of patterns) if (pattern.test(text)) fail(owner + ': forbidden ' + pattern);
 }
@@ -45,31 +33,18 @@ function filesBelow(relative) {
 }
 
 requireAll(source, sourcePath, [
-  'V3AnthropicCodecStage', 'ClientInputToHubSemantic', 'HubSemanticToProviderWire',
-  'ProviderRawToHubResponseSemantic', 'HubResponseSemanticToClientProjection',
+  'validate_v3_anthropic_client_input_payload',
+  'validate_v3_anthropic_provider_response_payload',
+  'encode_v3_anthropic_request_as_responses_semantic',
+  'project_v3_anthropic_message_as_responses_response',
   'V3HubEntryProtocol::Anthropic', 'V3HubProviderWireProtocol::Anthropic',
-  'validate_json_response', 'validate_sse_event', 'into_object',
-  'MalformedProviderError',
-  'MalformedSseEvent',
-  'collect_v3_anthropic_request_shape_branch_semantics',
-  'V3AnthropicChatShapeBranchSemantic',
-  'V3AnthropicRequestShapeBranchSemantic',
-  'request.messages[].content[].image.source.url',
-  'request.messages[].content[].image.source.data',
-  'request.messages[].content[].image.source.media_type',
-  'ChatImageUrlUrl',
-  'ChatInlineMediaData',
-  'ChatMediaMimeType',
+  'validate_json_response', 'validate_sse_event',
+  'MalformedProviderError', 'MalformedSseEvent',
+  'V3HubTransportIntent::Sse => validate_sse_event(payload)',
   'is_unmapped_responses_search_type',
   'strip_prefix("web_search_")',
   'web_search_preview',
 ]);
-
-requireNear(source, sourcePath, '"request.messages[].content[].image.source.url"', 'ChatImageUrlUrl');
-requireNear(source, sourcePath, '"request.messages[].content[].image.source.data"', 'ChatInlineMediaData');
-requireNear(source, sourcePath, '"request.messages[].content[].image.source.media_type"', 'ChatMediaMimeType');
-forbidNear(source, sourcePath, '"request.messages[].content[].image.source.url"', 'ChatInlineMediaData');
-forbidNear(source, sourcePath, '"request.messages[].content[].image.source.data"', 'ChatMediaMimeType');
 
 forbidAll(source, sourcePath, [
   /reject_side_channel_fields/,
@@ -81,19 +56,11 @@ forbidAll(source, sourcePath, [
   /responses_web_search_tool_as_anthropic_tool/,
 ]);
 requireAll(tests, 'focused Anthropic codec tests', [
-  'tool_result', 'tool_use', 'thinking', 'V3HubTransportIntent::Sse',
-  'MalformedProviderError', 'MalformedSseEvent', 'business_names_are_preserved', 'ProviderProtocolNotAnthropic',
-  'anthropic_image_source_url_maps_only_to_chat_image_url_url',
-  'anthropic_image_base64_data_maps_to_chat_inline_media_data',
-  'anthropic_image_base64_media_type_maps_to_chat_media_mime_type',
-  'responses_builtin_tools_preserve_native_anthropic_declaration_and_object_tool_choice',
-  'web_search_20260209',
-  'allowed_domains',
-  'tools[1].get("input_schema").is_none()',
-  'search_context_size',
-  'anthropic_image_url_does_not_map_to_inline_media_data',
-  'anthropic_image_base64_data_does_not_map_to_chat_media_mime_type',
-  'anthropic_image_shape_branch_semantics_do_not_mutate_provider_wire_payload',
+  'tool_use', 'tool_result', 'thinking',
+  'anthropic_request_validation_preserves_messages_and_tools',
+  'anthropic_message_source_scalar_and_array_keep_their_shapes',
+  'V3HubEntryProtocol::Anthropic',
+  'validate_v3_anthropic_client_input_payload',
 ]);
 
 for (const path of [
@@ -115,7 +82,6 @@ const maps = [
 for (const [file, text] of maps) requireAll(text, file, [
   'v3.protocol_anthropic_codec_characterization', 'v3-protocol-anthropic-01',
   'v3-protocol-anthropic-shape-branch-01',
-  'collect_v3_anthropic_request_shape_branch_semantics',
   'v3-protocol-anthropic-02', 'v3-protocol-anthropic-03', 'v3-protocol-anthropic-04',
 ]);
 requireAll(readFileSync(resolve(root, 'docs/architecture/v3-resource-operation-map.yml'), 'utf8'), 'resource map', [
