@@ -471,9 +471,14 @@ fn validate_provider_payload_boundary(payload: &Value) -> Result<(), String> {
     let Some(root) = payload.as_object() else {
         return Ok(());
     };
-    const CONTROL_FIELDS: &[&str] = &["semantics", "processed", "processingMetadata"];
-    if let Some(field) =
-        routecodex_v3_fsm::ordered(CONTROL_FIELDS, |field| root.contains_key(*field))
+    // @table:decisions object=ProviderCompatControlFields module=provider-compat
+    const CONTROL_FIELDS: &[(&str, bool)] = &[
+        ("semantics", true),
+        ("processed", true),
+        ("processingMetadata", true),
+    ];
+    if let Some((field, _)) =
+        routecodex_v3_fsm::ordered(CONTROL_FIELDS, |(field, _)| root.contains_key(*field))
     {
         return Err(format!(
             "ProviderCompatPayloadBoundaryViolation field={field} reason=control_like_top_level_field"

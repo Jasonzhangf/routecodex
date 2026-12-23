@@ -231,7 +231,7 @@ fn is_terminal_event(event_type: Option<&str>) -> bool {
 pub fn event_has_unrepresentable_extension(event: &Value) -> bool {
     event.as_object().is_some_and(|object| {
         object.keys().any(|key| {
-            table_fsm::select(KNOWN_EVENT_FIELDS, |field| *field == key.as_str()).is_none()
+            table_fsm::select(KNOWN_EVENT_FIELDS, |(field, _)| *field == key.as_str()).is_none()
         })
     }) || !empty_logprobs(event)
         || event

@@ -2,9 +2,11 @@
 use crate::CompatPath;
 use serde_json::Value;
 
-fn protected_path(tokens: &[String], core: &[&str]) -> Result<bool, &'static str> {
+fn protected_path(tokens: &[String], core: &[(&str, bool)]) -> Result<bool, &'static str> {
     tokens.iter().try_fold(false, |protected, token| {
-        let row = routecodex_v3_fsm::find_rule(core, |name| *name == token.as_str())?;
+        let row = routecodex_v3_fsm::find_rule(core, |(name, enabled)| {
+            *enabled && *name == token.as_str()
+        })?;
         Ok(protected || row.is_some())
     })
 }
@@ -49,39 +51,40 @@ pub fn resolve_optional_path(payload: &Value, rejected: &str) -> Option<CompatPa
     let path = CompatPath::new(pointer).ok()?;
     let tokens = path.tokens().ok()?;
     // Conservative semantic boundary, including alternate protocol spellings.
-    const CORE: &[&str] = &[
-        "model",
-        "messages",
-        "input",
-        "tools",
-        "tool_choice",
-        "previous_response_id",
-        "stream",
-        "response_format",
-        "contents",
-        "system",
-        "system_instruction",
-        "systemInstruction",
-        "system_instructions",
-        "instructions",
-        "content",
-        "parts",
-        "parameters",
-        "schema",
-        "arguments",
-        "call_id",
-        "call_ids",
-        "tool_call_id",
-        "tool_calls",
-        "function_call",
-        "functionCall",
-        "functionResponse",
-        "functionDeclarations",
-        "toolConfig",
-        "tool_config",
-        "output",
-        "results",
-        "tool_results",
+    // @table:decisions object=UnsupportedParameterCoreFields module=provider-compat
+    const CORE: &[(&str, bool)] = &[
+        ("model", true),
+        ("messages", true),
+        ("input", true),
+        ("tools", true),
+        ("tool_choice", true),
+        ("previous_response_id", true),
+        ("stream", true),
+        ("response_format", true),
+        ("contents", true),
+        ("system", true),
+        ("system_instruction", true),
+        ("systemInstruction", true),
+        ("system_instructions", true),
+        ("instructions", true),
+        ("content", true),
+        ("parts", true),
+        ("parameters", true),
+        ("schema", true),
+        ("arguments", true),
+        ("call_id", true),
+        ("call_ids", true),
+        ("tool_call_id", true),
+        ("tool_calls", true),
+        ("function_call", true),
+        ("functionCall", true),
+        ("functionResponse", true),
+        ("functionDeclarations", true),
+        ("toolConfig", true),
+        ("tool_config", true),
+        ("output", true),
+        ("results", true),
+        ("tool_results", true),
     ];
     // Conflicting declarations cannot grant permission to learn or remove.
     let protected = protected_path(&tokens, CORE).ok()?;
@@ -172,7 +175,13 @@ mod tests {
         let tokens = ["previous_response_id".to_owned()];
         assert_eq!(protected_path(&tokens, &[]), Ok(false));
         assert_eq!(
-            protected_path(&tokens, &["previous_response_id", "previous_response_id"]),
+            protected_path(
+                &tokens,
+                &[
+                    ("previous_response_id", true),
+                    ("previous_response_id", true)
+                ],
+            ),
             Err("TABLE_RULE_AMBIGUOUS")
         );
     }
