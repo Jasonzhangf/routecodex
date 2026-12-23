@@ -1606,3 +1606,76 @@ async fn health_test_reports_a_missing_credential_explicitly() {
         "no upstream call happened, so there is no upstream status: {payload}"
     );
 }
+
+#[tokio::test]
+async fn probe_patrol_metadata_public_http_is_read_only_and_matches_authoring() {
+    let (base, _state, home) = bind_test_server().await;
+    let before = std::fs::read(home.join("config.toml")).expect("config before");
+    let client = http_client();
+    let response = client
+        .get(format!("{base}/api/providers/probe/metadata"))
+        .send()
+        .await
+        .expect("metadata HTTP");
+    assert_eq!(response.status().as_u16(), 200);
+    let metadata: Value = response.json().await.expect("metadata JSON");
+    assert_eq!(metadata["advisory"], true);
+    let stages = metadata["stages"].as_array().expect("stages");
+    assert_eq!(
+        stages
+            .iter()
+            .map(|s| s["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        vec!["l1_contract", "l2_reachability_auth", "l3_semantic"]
+    );
+    assert_eq!(stages[2]["label"], "L3 runtime HTTP 2xx");
+    assert!(stages.iter().all(|s| s["default_selected"] == true));
+    let plan: Value = client
+        .get(format!("{base}/api/providers/p1/patrol"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for field in [
+        "enabled",
+        "interval_secs",
+        "stages",
+        "interface_id",
+        "model",
+        "auth_alias",
+    ] {
+        assert_eq!(
+            metadata["patrol"]["defaults"][field],
+            plan["default_plan"][field]
+        );
+    }
+    let interval = &metadata["patrol"]["validation"]["interval_secs"];
+    assert_eq!(interval["minimum"], 0);
+    assert_eq!(interval["enabled_minimum"], 1);
+    assert_eq!(interval["maximum"], 86400);
+    let token = admin_token(&home);
+    for (enabled, seconds, expected) in [
+        (false, 0, 200),
+        (true, 0, 400),
+        (true, 1, 200),
+        (true, 86400, 200),
+        (false, 86401, 400),
+    ] {
+        let response = client
+            .put(format!("{base}/api/providers/p1/patrol"))
+            .header("x-routecodex-admin-token", &token)
+            .json(&json!({"enabled": enabled, "interval_secs": seconds, "stages": ["l1_contract"]}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status().as_u16(),
+            expected,
+            "enabled={enabled} seconds={seconds}"
+        );
+    }
+    assert_eq!(std::fs::read(home.join("config.toml")).unwrap(), before);
+    assert!(revisions(&home).is_empty());
+}

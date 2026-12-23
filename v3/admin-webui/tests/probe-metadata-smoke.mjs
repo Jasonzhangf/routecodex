@@ -1,0 +1,16 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+const source = fs.readFileSync(new URL('../app/probe.js', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '').replace(/\bexport /g, '');
+const metadata = { advisory: true, stages: [{ id: 'future_stage', label: 'Server label', default_selected: true }], patrol: { validation: { interval_secs: { minimum: 0, enabled_minimum: 1, maximum: 86400 } } } };
+let calls = 0;
+const context = vm.createContext({ api: async (path) => { assert.equal(path, '/api/providers/probe/metadata'); calls++; return metadata; } });
+vm.runInContext(`${source}\nthis.consume = async () => { const result = await loadProbeMetadata(); return { result, stages: PROBE_STAGES, label: probeStageLabel('future_stage'), unknown: probeStageLabel('unknown') }; };`, context);
+const result = await context.consume();
+assert.equal(result.result, metadata);
+assert.deepEqual(Array.from(result.stages), ['future_stage']);
+assert.equal(result.label, 'Server label');
+assert.equal(result.unknown, 'unknown');
+await context.consume();
+assert.equal(calls, 1);
+console.log('probe metadata WebUI consumer PASS');

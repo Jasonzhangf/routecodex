@@ -124,9 +124,9 @@ assert.match(form, /cancel\.addEventListener\("click", \(\) => settle\(false\)\)
 const probe = source("./app/probe.js");
 assert.match(probe, /export function createProbeTerminal\(/);
 assert.match(probe, /export const PROBE_STAGES/);
-assert.match(probe, /"l1_contract"/);
-assert.match(probe, /l2_reachability_auth/);
-assert.match(probe, /l3_semantic/);
+assert.match(probe, /export function loadProbeMetadata/);
+assert.match(probe, /api\("\/api\/providers\/probe\/metadata"\)/);
+assert.doesNotMatch(probe, /["']l[123]_(?:contract|reachability_auth|semantic)["']/);
 for (const event of ["stage_started", "stage_result", "stage_failed", "evidence", "probe_complete"]) {
   assert.match(probe, new RegExp(`"${event}"`), `probe.js must handle the ${event} SSE event`);
 }
