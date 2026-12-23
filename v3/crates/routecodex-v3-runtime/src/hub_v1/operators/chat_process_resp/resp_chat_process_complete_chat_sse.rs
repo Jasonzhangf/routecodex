@@ -92,6 +92,16 @@ type V3CompleteChatSseResult = Result<Option<(Vec<Vec<u8>>, usize)>, V3RelayComp
 type V3ToolCarrierMap = BTreeMap<(String, String), (String, Vec<(usize, String, usize, usize)>)>;
 
 #[cfg(test)]
+// @table:decisions object=CompleteChatSseTextPartTypes module=runtime-complete-chat-sse
+const COMPLETE_CHAT_SSE_TEXT_PART_TYPES: &[(&str, bool)] = &[("text", true), ("output_text", true)];
+// @table:decisions object=CompleteChatSseHarvestCarriers module=runtime-complete-chat-sse
+const COMPLETE_CHAT_SSE_HARVEST_CARRIERS: &[(&str, bool)] =
+    &[("message/content", true), ("delta/content", true)];
+
+fn complete_chat_sse_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 fn govern_complete_chat_sse(
     frames: &[Vec<u8>],
     source_terminal: Option<usize>,
@@ -151,31 +161,36 @@ pub(crate) fn govern_complete_chat_sse_with_context(
                 let Some(content) = choice.get(field).and_then(|v| v.get("content")) else {
                     continue;
                 };
-                let texts: Vec<(String, &str)> = if let Some(text) = content.as_str() {
-                    vec![(format!("/choices/{choice_index}/{field}/content"), text)]
-                } else if let Some(parts) = content.as_array() {
-                    parts
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(i, part)| {
-                            matches!(
-                                part.get("type").and_then(Value::as_str),
-                                Some("text" | "output_text")
-                            )
-                            .then(|| {
-                                part.get("text").and_then(Value::as_str).map(|text| {
-                                    (
+                let texts: Vec<(String, &str)> =
+                    if let Some(text) = content.as_str() {
+                        vec![(format!("/choices/{choice_index}/{field}/content"), text)]
+                    } else if let Some(parts) = content.as_array() {
+                        parts
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, part)| {
+                                part.get("type")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|part_type| {
+                                        complete_chat_sse_table_contains(
+                                            COMPLETE_CHAT_SSE_TEXT_PART_TYPES,
+                                            part_type,
+                                        )
+                                    })
+                                    .then(|| {
+                                        part.get("text").and_then(Value::as_str).map(|text| {
+                                            (
                                         format!("/choices/{choice_index}/{field}/content/{i}/text"),
                                         text,
                                     )
-                                })
+                                        })
+                                    })
+                                    .flatten()
                             })
-                            .flatten()
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 for (path, text) in texts {
                     let carrier_path = path.splitn(4, '/').nth(3).unwrap_or_default().to_string();
                     let carrier = carriers
@@ -193,8 +208,10 @@ pub(crate) fn govern_complete_chat_sse_with_context(
         let empty = V3HubRelaySerializedToolContext::default();
         // The existing Chat adapter harvests string content only. Structured
         // content and opaque native carriers retain their business shape.
-        let context = if matches!(carrier.as_str(), "message/content" | "delta/content")
-            && !opaque_choices.contains(&identity)
+        let context = if complete_chat_sse_table_contains(
+            COMPLETE_CHAT_SSE_HARVEST_CARRIERS,
+            carrier.as_str(),
+        ) && !opaque_choices.contains(&identity)
         {
             context
         } else {

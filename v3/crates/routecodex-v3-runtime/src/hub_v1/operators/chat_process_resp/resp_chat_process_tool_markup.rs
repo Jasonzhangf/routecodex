@@ -36,12 +36,45 @@ fn native(
     item
 }
 
+// @table:decisions object=ResponsesToolMarkupTextPartTypes module=runtime-tool-markup
+const RESPONSES_TOOL_MARKUP_TEXT_PART_TYPES: &[(&str, bool)] =
+    &[("text", true), ("output_text", true)];
+// @table:decisions object=ResponsesToolMarkupMessageFields module=runtime-tool-markup
+const RESPONSES_TOOL_MARKUP_MESSAGE_FIELDS: &[(&str, bool)] = &[
+    ("id", true),
+    ("type", true),
+    ("role", true),
+    ("status", true),
+    ("content", true),
+    ("output_index", true),
+];
+// @table:decisions object=ResponsesToolMarkupTextItemFields module=runtime-tool-markup
+const RESPONSES_TOOL_MARKUP_TEXT_ITEM_FIELDS: &[(&str, bool)] =
+    &[("id", true), ("type", true), ("text", true)];
+// @table:decisions object=ResponsesToolMarkupToolCallTypes module=runtime-tool-markup
+const RESPONSES_TOOL_MARKUP_TOOL_CALL_TYPES: &[(&str, bool)] =
+    &[("function_call", true), ("custom_tool_call", true)];
+// @table:decisions object=ResponsesToolMarkupAssistantMessageFields module=runtime-tool-markup
+const RESPONSES_TOOL_MARKUP_ASSISTANT_MESSAGE_FIELDS: &[(&str, bool)] = &[
+    ("id", true),
+    ("type", true),
+    ("role", true),
+    ("status", true),
+    ("content", true),
+];
+
+fn tool_markup_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 fn known_part(part: &Value) -> bool {
     part.as_object().is_some_and(|part| {
-        matches!(
-            part.get("type").and_then(Value::as_str),
-            Some("text" | "output_text")
-        ) && part.get("text").is_some_and(Value::is_string)
+        part.get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|part_type| {
+                tool_markup_table_contains(RESPONSES_TOOL_MARKUP_TEXT_PART_TYPES, part_type)
+            })
+            && part.get("text").is_some_and(Value::is_string)
             && part.iter().all(|(key, value)| match key.as_str() {
                 "type" | "text" => true,
                 "annotations" | "logprobs" => {
@@ -94,10 +127,7 @@ fn message(
         // Responses SSE normalization attaches this positional association.
         // Opaque business extensions still prevent lossy item replacement.
         row.keys().all(|key| {
-            matches!(
-                key.as_str(),
-                "id" | "type" | "role" | "status" | "content" | "output_index"
-            )
+            tool_markup_table_contains(RESPONSES_TOOL_MARKUP_MESSAGE_FIELDS, key.as_str())
         }) && row
             .get("output_index")
             .is_none_or(|value| value.as_u64().is_some())
@@ -107,10 +137,13 @@ fn message(
     let mut pending = Vec::new();
     let mut emitted = false;
     for part in parts {
-        if !matches!(
-            part.get("type").and_then(Value::as_str),
-            Some("text" | "output_text")
-        ) {
+        let known_text_part = part
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|part_type| {
+                tool_markup_table_contains(RESPONSES_TOOL_MARKUP_TEXT_PART_TYPES, part_type)
+            });
+        if !known_text_part {
             pending.push(part.clone());
             continue;
         }
@@ -173,8 +206,12 @@ fn responses(
         } else if item["type"] == "output_text" {
             if let Some(text) = item.get("text").and_then(Value::as_str) {
                 if item.as_object().is_some_and(|row| {
-                    row.keys()
-                        .all(|key| matches!(key.as_str(), "id" | "type" | "text"))
+                    row.keys().all(|key| {
+                        tool_markup_table_contains(
+                            RESPONSES_TOOL_MARKUP_TEXT_ITEM_FIELDS,
+                            key.as_str(),
+                        )
+                    })
                 }) {
                     let result = scan(text, context)?;
                     let mut replacements = Vec::new();
@@ -321,10 +358,9 @@ pub(super) fn govern_thinking(input: &mut V3HubRespInbound02Normalized) {
                 return;
             };
             let tools = previous.iter().any(|item| {
-                matches!(
-                    item["type"].as_str(),
-                    Some("function_call" | "custom_tool_call")
-                )
+                item["type"].as_str().is_some_and(|item_type| {
+                    tool_markup_table_contains(RESPONSES_TOOL_MARKUP_TOOL_CALL_TYPES, item_type)
+                })
             });
             let mut original_text = String::new();
             for item in &previous {
@@ -338,8 +374,12 @@ pub(super) fn govern_thinking(input: &mut V3HubRespInbound02Normalized) {
                 let mut reasoning = Vec::new();
                 if item["type"] == "output_text"
                     && item.as_object().is_some_and(|row| {
-                        row.keys()
-                            .all(|key| matches!(key.as_str(), "id" | "type" | "text"))
+                        row.keys().all(|key| {
+                            tool_markup_table_contains(
+                                RESPONSES_TOOL_MARKUP_TEXT_ITEM_FIELDS,
+                                key.as_str(),
+                            )
+                        })
                     })
                 {
                     if let Some(text) = item.get("text").and_then(Value::as_str) {
@@ -361,7 +401,10 @@ pub(super) fn govern_thinking(input: &mut V3HubRespInbound02Normalized) {
                         .is_none_or(|role| role == "assistant")
                     && item.as_object().is_some_and(|row| {
                         row.keys().all(|key| {
-                            matches!(key.as_str(), "id" | "type" | "role" | "status" | "content")
+                            tool_markup_table_contains(
+                                RESPONSES_TOOL_MARKUP_ASSISTANT_MESSAGE_FIELDS,
+                                key.as_str(),
+                            )
                         })
                     })
                 {
