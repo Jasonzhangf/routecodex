@@ -6,6 +6,10 @@ const ENDPOINTS: &[(&str, &[&str])] = &[
     ("anthropic", &["/v1/messages"]),
     ("openai_chat", &["/v1/chat/completions"]),
     ("gemini", &["/v1beta/models/:model/generateContent"]),
+    (
+        "openai_images",
+        &["/v1/images/generations", "/v1/images/edits"],
+    ),
 ];
 
 pub(crate) fn endpoint_patterns(protocol: &str) -> Vec<String> {

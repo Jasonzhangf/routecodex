@@ -23,6 +23,7 @@ fn selected_candidate(provider_protocol: V3HubProviderWireProtocol) -> V3TargetC
         V3HubProviderWireProtocol::Responses => "responses",
         V3HubProviderWireProtocol::Anthropic => "anthropic",
         V3HubProviderWireProtocol::Gemini => "gemini",
+        V3HubProviderWireProtocol::OpenAiImages => "openai_images",
     };
     V3TargetCandidate {
         provider_id: format!("selected-{provider_type}"),

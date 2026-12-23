@@ -51,9 +51,9 @@ pub(crate) fn v3_hub_inbound_history_field(
 ) -> V3HubInboundHistoryField {
     match entry_protocol {
         V3HubEntryProtocol::Gemini => V3HubInboundHistoryField::Contents,
-        V3HubEntryProtocol::Anthropic | V3HubEntryProtocol::OpenAiChat => {
-            V3HubInboundHistoryField::Messages
-        }
+        V3HubEntryProtocol::Anthropic
+        | V3HubEntryProtocol::OpenAiChat
+        | V3HubEntryProtocol::OpenAiImages => V3HubInboundHistoryField::Messages,
         V3HubEntryProtocol::Responses => {
             let has_input = payload.get("input").is_some();
             let has_messages = payload.get("messages").and_then(Value::as_array).is_some();

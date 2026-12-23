@@ -336,7 +336,9 @@ pub(crate) fn adjust_v3_provider_request(
                 reasoning.insert("effort".to_string(), serde_json::json!(effort));
             }
             // Config compile excludes effort policies on these protocols.
-            V3HubProviderWireProtocol::Anthropic | V3HubProviderWireProtocol::Gemini => {}
+            V3HubProviderWireProtocol::Anthropic
+            | V3HubProviderWireProtocol::Gemini
+            | V3HubProviderWireProtocol::OpenAiImages => {}
         }
     }
     Ok((result, custom_tool_function_binding, drops, restore_plan))

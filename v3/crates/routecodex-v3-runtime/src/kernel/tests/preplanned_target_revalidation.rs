@@ -111,6 +111,7 @@ async fn direct_kernel_revalidates_preplanned_target_against_session_alternative
     let plan = plan_v3_responses_protocol_execution_with_provider_health(
         &manifest,
         V3Server03HttpRequestRaw {
+            raw_http_body: None,
             request_purpose: V3RequestPurpose::Conversation,
             port: Some(7777),
             pipeline_id: Some("test-pipeline:session-race".to_string()),
@@ -151,6 +152,7 @@ async fn direct_kernel_revalidates_preplanned_target_against_session_alternative
             .with_initial_plan(&plan),
         &manifest,
         V3Server03HttpRequestRaw {
+            raw_http_body: None,
             request_purpose: V3RequestPurpose::Conversation,
             port: Some(7777),
             pipeline_id: Some("test-pipeline:session-race".to_string()),

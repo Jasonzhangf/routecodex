@@ -40,6 +40,17 @@ pub struct V3Server03HttpRequestRaw {
     pub path: String,
     pub request_purpose: V3RequestPurpose,
     pub body: Value,
+    pub raw_http_body: Option<routecodex_v3_provider_responses::V3ProviderRawHttpBody>,
+}
+
+impl V3Server03HttpRequestRaw {
+    pub fn with_raw_http_body(
+        mut self,
+        raw_http_body: Option<routecodex_v3_provider_responses::V3ProviderRawHttpBody>,
+    ) -> Self {
+        self.raw_http_body = raw_http_body;
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,6 +134,7 @@ pub fn build_v3_server_03_http_request_raw_with_purpose_and_scope(
         path,
         request_purpose,
         body,
+        raw_http_body: None,
     }
 }
 
@@ -728,6 +740,9 @@ fn entry_protocol_wire_protocol(
         }
         "gemini" | "gemini_chat" | "gemini-chat" => {
             Ok(crate::hub_v1::V3HubProviderWireProtocol::Gemini)
+        }
+        "openai_images" | "openai-images" => {
+            Ok(crate::hub_v1::V3HubProviderWireProtocol::OpenAiImages)
         }
         other => Err(other.to_string()),
     }

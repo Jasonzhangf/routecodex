@@ -168,6 +168,12 @@ pub(crate) fn project_v3_operation_runner_standard_provider_request(
             drops.extend(gemini_drops);
             payload
         }
+        V3HubProviderWireProtocol::OpenAiImages => {
+            return Err(
+                "openai_images is Direct-only and cannot enter Relay outbound projection"
+                    .to_string(),
+            );
+        }
     };
     project_standard_request_transport_intent(
         &mut provider_protocol_payload,

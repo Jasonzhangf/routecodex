@@ -233,6 +233,7 @@ impl PlanExecutionOperator {
             V3HubEntryProtocol::Anthropic => "anthropic_messages",
             V3HubEntryProtocol::Gemini => "gemini",
             V3HubEntryProtocol::OpenAiChat => "openai_chat",
+            V3HubEntryProtocol::OpenAiImages => "openai_images",
         };
         crate::nodes::build_v3_execution_11_protocol_decision_from_v3_target_10(
             selected,

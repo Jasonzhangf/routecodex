@@ -93,11 +93,16 @@ use direct_execution_control::resolve_v3_direct_request_execution_control;
 use direct_runtime_timing::finish_v3_direct_runtime_timing;
 pub(crate) use direct_sse_consumers::V3DirectSseTypedHookCatalog;
 mod v3_direct_gemini_codec;
+mod v3_direct_images_codec;
 pub(crate) mod v3_direct_protocol_codec;
 pub use crate::operation_runner::provider_request::{
     V3DirectProviderRequest, V3DirectProviderRequestError,
 };
 pub use v3_direct_gemini_codec::V3GeminiDirectCodec;
+pub use v3_direct_images_codec::{
+    extract_multipart_boundary, extract_multipart_text_field, V3ImagesDirect11Policy,
+    V3ImagesDirectCodec, V3Req04StandardizedImages,
+};
 pub use v3_direct_protocol_codec::{
     V3ChatDirectCodec, V3DirectProtocolCodec, V3DirectResponseProjectionFuture,
     V3ResponsesDirectCodec, V3ResponsesDirectControl,
