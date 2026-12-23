@@ -716,21 +716,8 @@ pub fn build_v3_execution_11_protocol_decision_from_v3_target_10(
 fn entry_protocol_wire_protocol(
     entry_protocol: &str,
 ) -> Result<crate::hub_v1::V3HubProviderWireProtocol, String> {
-    match entry_protocol.trim() {
-        "responses" | "openai_responses" | "openai-responses" => {
-            Ok(crate::hub_v1::V3HubProviderWireProtocol::Responses)
-        }
-        "anthropic" | "anthropic_messages" | "anthropic-messages" => {
-            Ok(crate::hub_v1::V3HubProviderWireProtocol::Anthropic)
-        }
-        "openai_chat" | "openai-chat" | "chat_completions" | "chat-completions" => {
-            Ok(crate::hub_v1::V3HubProviderWireProtocol::OpenAiChat)
-        }
-        "gemini" | "gemini_chat" | "gemini-chat" => {
-            Ok(crate::hub_v1::V3HubProviderWireProtocol::Gemini)
-        }
-        other => Err(other.to_string()),
-    }
+    crate::hub_v1::provider_wire_protocol_for_entry_protocol(entry_protocol)
+        .ok_or_else(|| entry_protocol.trim().to_string())
 }
 
 #[cfg(test)]
