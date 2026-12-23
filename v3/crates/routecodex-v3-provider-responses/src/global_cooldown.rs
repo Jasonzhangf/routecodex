@@ -221,17 +221,6 @@ impl V3ProviderCooldownCoordinator {
         )
     }
 
-    pub fn replace_entries_and_rate_limit_episodes(
-        &mut self,
-        entries: Vec<(V3ProviderCooldownKey, u64, u64)>,
-        episodes: Vec<(V3ProviderCooldownKey, V3ProviderRateLimitEpisode)>,
-    ) -> Result<(), String> {
-        self.replace_entries_episodes_and_correlations(
-            entries,
-            episodes,
-            self.persisted_provider_correlations(),
-        )
-    }
 
     pub fn replace_entries_episodes_and_correlations(
         &mut self,

@@ -257,17 +257,6 @@ fn build_v3_provider_12_responses_wire_payload_for_endpoint(
     )
 }
 
-/// Package a standard request after provider compat without rebuilding source identities.
-pub fn build_v3_provider_12_responses_wire_payload_with_registry(
-    request_id: impl Into<String>,
-    target: V3ResponsesProviderTarget,
-    body: Value,
-    registry: NamespaceToolIdentityRegistry,
-) -> Result<V3Provider12ResponsesWirePayload, V3ProviderError> {
-    build_v3_provider_12_responses_wire_payload_with_registry_and_image_gate(
-        request_id, target, body, registry, true,
-    )
-}
 
 /// Package a standard request after provider compat with explicit current-turn
 /// inline data-image validation gating so multi-candidate failover validates once.
@@ -289,23 +278,6 @@ pub fn build_v3_provider_12_responses_wire_payload_with_registry_and_image_gate(
     )
 }
 
-pub fn build_v3_provider_12_responses_wire_payload_with_registry_for_endpoint(
-    request_id: impl Into<String>,
-    target: V3ResponsesProviderTarget,
-    body: Value,
-    registry: NamespaceToolIdentityRegistry,
-    endpoint: V3ResponsesRequestEndpoint,
-) -> Result<V3Provider12ResponsesWirePayload, V3ProviderError> {
-    build_responses_wire_payload_with_registry(
-        request_id,
-        target,
-        body,
-        endpoint,
-        Some(registry),
-        RequestCipherOwner::Provider12,
-        true,
-    )
-}
 
 enum RequestCipherOwner {
     Provider12,

@@ -110,9 +110,6 @@ impl V3InFlightTracker {
         self.slot_released.notified()
     }
 
-    pub fn fifo_changed_notified(&self) -> tokio::sync::futures::Notified<'_> {
-        self.fifo_changed.notified()
-    }
 
     /// Enqueue a caller at the tail of the strict FIFO queue for `queue_key`.
     pub fn enqueue_fifo_waiter(&self, queue_key: &str) -> V3FifoWaiterTicket {

@@ -254,19 +254,6 @@ impl V3ProviderHealthStore {
             .and_then(|probe_state| probe_state.next_probe_at_ms))
     }
 
-    pub fn has_provider_cooldown_probe_pending(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-    ) -> Result<bool, V3ProviderHealthError> {
-        self.has_provider_cooldown_probe_pending_for_interface(
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-        )
-    }
 
     pub fn has_provider_cooldown_probe_pending_for_interface(
         &self,

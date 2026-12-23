@@ -1098,9 +1098,6 @@ pub(crate) fn record_v3_provider_sse_json_event_for_protocol(
 }
 
 impl V3RuntimeStreamObservation {
-    /// Observe a Direct Responses payload, either the native SSE terminal event
-    /// or the complete JSON response body. Explicit provider reasons always
-    /// remain unchanged; a completed payload with no explicit reason is
     /// classified from its own output so text and tool terminals stay distinct.
     pub fn record_direct_responses_payload_observation(
         &self,

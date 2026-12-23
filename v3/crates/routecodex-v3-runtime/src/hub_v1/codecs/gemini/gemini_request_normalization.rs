@@ -607,14 +607,14 @@ fn build_gemini_tool_call(
         .ok_or_else(|| {
             "Gemini functionCall.name is required before Chat canonicalization".to_string()
         })?;
+    let arguments = function_call.get("args").map(|args| {
+        serde_json::to_string(args).expect("functionCall args must serialize to JSON text")
+    });
     let mut bindings = vec![native_binding(
         &["functionCall", "name"],
         &["function", "name"],
         "identity",
     )];
-    let arguments = function_call.get("args").map(|args| {
-        serde_json::to_string(args).expect("functionCall args must serialize to JSON text")
-    });
     if arguments.is_some() {
         bindings.push(native_binding(
             &["functionCall", "args"],
@@ -622,10 +622,9 @@ fn build_gemini_tool_call(
             "json_text",
         ));
     }
-    let mut function = Map::new();
-    function.insert("name".to_string(), Value::String(name.to_string()));
+    let mut function = Map::from_iter([("name".to_string(), json!(name))]);
     if let Some(arguments) = arguments {
-        function.insert("arguments".to_string(), Value::String(arguments));
+        function.insert("arguments".to_string(), json!(arguments));
     }
     let mut tool_call = Map::new();
     if let Some(id) = function_call
@@ -633,10 +632,10 @@ fn build_gemini_tool_call(
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
     {
-        tool_call.insert("id".to_string(), Value::String(id.to_string()));
+        tool_call.insert("id".to_string(), json!(id));
         bindings.push(native_binding(&["functionCall", "id"], &["id"], "identity"));
     }
-    tool_call.insert("type".to_string(), Value::String("function".to_string()));
+    tool_call.insert("type".to_string(), json!("function"));
     tool_call.insert("function".to_string(), Value::Object(function));
     let residual = residual_part(
         part,
@@ -649,14 +648,7 @@ fn build_gemini_tool_call(
     let mut tool_call = Value::Object(tool_call);
     attach_native_record(
         &mut tool_call,
-        native_record(
-            content_index,
-            Some(part_index),
-            None,
-            bindings,
-            Vec::new(),
-            residual,
-        ),
+        native_record(content_index, Some(part_index), None, bindings, Vec::new(), residual),
     );
     Ok(tool_call)
 }
@@ -670,42 +662,34 @@ fn build_gemini_function_response_message(
     part: &Map<String, Value>,
     function_response: &Map<String, Value>,
 ) -> Result<Value, String> {
-    let mut parts: Vec<Value> = Vec::new();
-    let mut records: Vec<Value> = Vec::new();
-    let mut containers: Vec<Value> = Vec::new();
+    let mut parts = Vec::new();
+    let mut records = Vec::new();
+    let mut containers = Vec::new();
     if let Some(response) = function_response.get("response") {
-        let text = serde_json::to_string(response)
-            .expect("functionResponse.response must serialize to JSON text");
-        parts.push(json!({"type":"text","text":text}));
+        parts.push(json!({"type":"text","text": serde_json::to_string(response)
+            .expect("functionResponse.response must serialize to JSON text")}));
     }
     if let Some(nested) = function_response.get("parts").and_then(Value::as_array) {
         if nested.is_empty() {
-            containers.push(json!({
-                "source_path": ["functionResponse", "parts"],
-                "empty": true
-            }));
+            containers.push(json!({"source_path": ["functionResponse", "parts"], "empty": true}));
         }
         for (nested_index, nested_part) in nested.iter().enumerate() {
             let nested_part = nested_part.as_object().ok_or_else(|| {
                 "Gemini functionResponse.parts item must be an object".to_string()
             })?;
-            let (canonical, mut opaque_records) =
+            let (canonical, mut opaque) =
                 gemini_content_part(content_index, part_index, Some(nested_index), nested_part)?;
             parts.extend(canonical);
-            records.append(&mut opaque_records);
+            records.append(&mut opaque);
         }
     }
     let content = gemini_tool_content_value(parts);
-    let mut message = Map::new();
-    message.insert("role".to_string(), Value::String("tool".to_string()));
+    let mut message = Map::from_iter([("role".to_string(), json!("tool"))]);
     let mut bindings = Vec::new();
-    if let Some(id) = gemini_function_response_id(function_response) {
-        message.insert("tool_call_id".to_string(), Value::String(id.to_string()));
-        bindings.push(native_binding(
-            &["functionResponse", "id"],
-            &["tool_call_id"],
-            "identity",
-        ));
+    let id = gemini_function_response_id(function_response);
+    if let Some(id) = id {
+        message.insert("tool_call_id".to_string(), json!(id));
+        bindings.push(native_binding(&["functionResponse", "id"], &["tool_call_id"], "identity"));
     }
     if function_response.get("response").is_some() {
         let canonical_path = if matches!(content, Value::String(_)) {
@@ -724,7 +708,7 @@ fn build_gemini_function_response_message(
         &["functionResponse", "response"],
         &["functionResponse", "parts"],
     ];
-    if gemini_function_response_id(function_response).is_some() {
+    if id.is_some() {
         mapped_paths.push(&["functionResponse", "id"]);
     }
     let residual = residual_part(part, &mapped_paths);

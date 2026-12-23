@@ -129,7 +129,7 @@ async fn dagpipe_inspect_http_endpoint_serves_loopback_and_rejects_remote_peers(
         report["ontology"]["write_guards"].as_array().unwrap().len(),
         6
     );
-    assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 19);
+    assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 17);
     assert!(!report["canonical_operation_graphs"]["request"]
         .as_array()
         .unwrap()
