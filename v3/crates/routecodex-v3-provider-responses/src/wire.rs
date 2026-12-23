@@ -1001,6 +1001,15 @@ fn normalize_v3_deepseek_console_go_tool_output_pairing(body: &mut Value) {
 /// `reasoning_text must be passed back`）。在 output->call 交界插入继承最近一条
 /// reasoning 明文（无前文时用确定性占位符）的 reasoning 条目；规则只依赖相邻
 /// item 类型，纯函数、确定性，同一请求重复构建 wire 字节不变。
+// @table:decisions object=DeepSeekReasoningContinuationOutputItems module=response-projection
+const DEEPSEEK_REASONING_CONTINUATION_OUTPUT_ITEMS: &[(&str, bool)] = &[
+    ("function_call_output", true),
+    ("custom_tool_call_output", true),
+];
+// @table:decisions object=DeepSeekReasoningContinuationCallItems module=response-projection
+const DEEPSEEK_REASONING_CONTINUATION_CALL_ITEMS: &[(&str, bool)] =
+    &[("function_call", true), ("custom_tool_call", true)];
+
 fn insert_v3_deepseek_interleaved_tool_segment_reasoning(body: &mut Value) {
     let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
         return;
@@ -1024,15 +1033,19 @@ fn insert_v3_deepseek_interleaved_tool_segment_reasoning(body: &mut Value) {
         // 交错工具段（output -> call 交界）必须补 reasoning：thinking mode
         // 的 provider 要求后继 tool-call 段回传 reasoning；无前文明文时使用
         // 确定性占位符保持 wire 字节稳定。
-        let is_output = matches!(
-            input[index].get("type").and_then(Value::as_str),
-            Some("function_call_output" | "custom_tool_call_output")
-        );
+        let is_output = input[index]
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| {
+                responses_table_contains(DEEPSEEK_REASONING_CONTINUATION_OUTPUT_ITEMS, kind)
+            });
         let next_is_call = input
             .get(index + 1)
             .and_then(|item| item.get("type"))
             .and_then(Value::as_str)
-            .is_some_and(|kind| matches!(kind, "function_call" | "custom_tool_call"));
+            .is_some_and(|kind| {
+                responses_table_contains(DEEPSEEK_REASONING_CONTINUATION_CALL_ITEMS, kind)
+            });
         if is_output && next_is_call {
             let text = last_reasoning_text
                 .clone()

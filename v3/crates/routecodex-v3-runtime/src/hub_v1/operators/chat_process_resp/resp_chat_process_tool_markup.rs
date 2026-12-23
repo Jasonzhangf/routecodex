@@ -63,6 +63,13 @@ const RESPONSES_TOOL_MARKUP_ASSISTANT_MESSAGE_FIELDS: &[(&str, bool)] = &[
     ("content", true),
 ];
 
+// @table:decisions object=ResponsesToolMarkupRequiredTextPartFields module=runtime-tool-markup
+const RESPONSES_TOOL_MARKUP_REQUIRED_TEXT_PART_FIELDS: &[(&str, bool)] =
+    &[("type", true), ("text", true)];
+// @table:decisions object=ResponsesToolMarkupEmptyOptionalFields module=runtime-tool-markup
+const RESPONSES_TOOL_MARKUP_EMPTY_OPTIONAL_FIELDS: &[(&str, bool)] =
+    &[("annotations", true), ("logprobs", true)];
+
 fn tool_markup_table_contains(table: &[(&str, bool)], value: &str) -> bool {
     routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
 }
@@ -75,12 +82,14 @@ fn known_part(part: &Value) -> bool {
                 tool_markup_table_contains(RESPONSES_TOOL_MARKUP_TEXT_PART_TYPES, part_type)
             })
             && part.get("text").is_some_and(Value::is_string)
-            && part.iter().all(|(key, value)| match key.as_str() {
-                "type" | "text" => true,
-                "annotations" | "logprobs" => {
-                    value.is_null() || value.as_array().is_some_and(Vec::is_empty)
-                }
-                _ => false,
+            && part.iter().all(|(key, value)| {
+                tool_markup_table_contains(
+                    RESPONSES_TOOL_MARKUP_REQUIRED_TEXT_PART_FIELDS,
+                    key.as_str(),
+                ) || (tool_markup_table_contains(
+                    RESPONSES_TOOL_MARKUP_EMPTY_OPTIONAL_FIELDS,
+                    key.as_str(),
+                ) && (value.is_null() || value.as_array().is_some_and(Vec::is_empty)))
             })
     })
 }

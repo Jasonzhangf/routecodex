@@ -920,6 +920,17 @@ fn record_unmapped_anthropic_payload_extensions(
     Ok(())
 }
 
+// @table:decisions object=AnthropicReasoningEffortProjection module=anthropic-codec
+const ANTHROPIC_REASONING_EFFORT_PROJECTION: &[(&str, &str)] = &[
+    ("none", "low"),
+    ("minimal", "low"),
+    ("low", "low"),
+    ("medium", "medium"),
+    ("high", "high"),
+    ("xhigh", "xhigh"),
+    ("max", "max"),
+];
+
 fn project_chat_reasoning_effort_as_anthropic_output_config(
     output: &mut Map<String, Value>,
     object: &Map<String, Value>,
@@ -935,11 +946,12 @@ fn project_chat_reasoning_effort_as_anthropic_output_config(
             field: "reasoning_effort",
         })?
         .to_ascii_lowercase();
-    let value = match value.as_str() {
-        "none" | "minimal" => "low",
-        "low" | "medium" | "high" | "xhigh" | "max" => value.as_str(),
-        _ => "medium",
-    };
+    let value =
+        routecodex_v3_config::table_fsm::select(ANTHROPIC_REASONING_EFFORT_PROJECTION, |row| {
+            row.0 == value.as_str()
+        })
+        .map(|row| row.1)
+        .unwrap_or("medium");
     let output_config = output
         .entry("output_config".to_string())
         .or_insert_with(|| Value::Object(Map::new()))

@@ -49,6 +49,15 @@ const PROVIDER_PROTOCOLS: &[(&str, bool)] = &[
     ("gemini", true),
     ("openai_chat", true),
 ];
+// @table:decisions object=ProviderTypeAliases module=config-provider
+const PROVIDER_TYPE_ALIASES: &[(&str, &str)] = &[
+    ("openai", "openai_chat"),
+    ("openai-standard", "openai_chat"),
+    ("openai_chat", "openai_chat"),
+    ("responses", "responses"),
+    ("anthropic", "anthropic"),
+    ("gemini", "gemini"),
+];
 // @table:decisions object=ReasoningEffortSupportedProtocols module=config-provider
 const REASONING_EFFORT_SUPPORTED_PROTOCOLS: &[(&str, bool)] =
     &[("openai_chat", true), ("responses", true)];
@@ -119,18 +128,14 @@ pub(crate) fn compile_provider_directory(
         let provider_type = if has_interfaces && provider.provider_type.trim().is_empty() {
             String::new()
         } else {
-            match provider.provider_type.as_str() {
-                "openai" | "openai-standard" | "openai_chat" => "openai_chat",
-                "responses" => "responses",
-                "anthropic" => "anthropic",
-                "gemini" => "gemini",
-                value => {
-                    return Err(validation(format!(
-                        "v2 provider {provider_id} declares unknown type {value}"
-                    )))
-                }
-            }
-            .to_string()
+            let declared = provider.provider_type.as_str();
+            crate::table_fsm::select(PROVIDER_TYPE_ALIASES, |row| row.0 == declared)
+                .map(|row| row.1.to_string())
+                .ok_or_else(|| {
+                    validation(format!(
+                        "v2 provider {provider_id} declares unknown type {declared}"
+                    ))
+                })?
         };
         let v2_responses = provider.responses.as_ref();
         let compatibility_profile = provider

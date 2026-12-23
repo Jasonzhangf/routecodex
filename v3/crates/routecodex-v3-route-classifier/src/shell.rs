@@ -41,6 +41,44 @@ const SHELL_NULL_DEVICE_TARGETS: &[(&str, bool)] = &[
     ("/dev/stderr", true),
 ];
 
+// @table:decisions object=ShellGitSearchSubcommands module=route-classifier
+const SHELL_GIT_SEARCH_SUBCOMMANDS: &[(&str, bool)] = &[
+    ("status", true),
+    ("log", true),
+    ("ls-files", true),
+    ("rev-parse", true),
+    ("grep", true),
+    ("blame", true),
+    ("shortlog", true),
+    ("reflog", true),
+];
+// @table:decisions object=ShellGitReadSubcommands module=route-classifier
+const SHELL_GIT_READ_SUBCOMMANDS: &[(&str, bool)] = &[("diff", true), ("show", true)];
+// @table:decisions object=ShellGitDiffStatFlags module=route-classifier
+const SHELL_GIT_DIFF_STAT_FLAGS: &[(&str, bool)] = &[("--stat", true)];
+// @table:decisions object=ShellBdSearchSubcommands module=route-classifier
+const SHELL_BD_SEARCH_SUBCOMMANDS: &[(&str, bool)] =
+    &[("search", true), ("list", true), ("show", true)];
+// @table:decisions object=ShellBdWriteSubcommands module=route-classifier
+const SHELL_BD_WRITE_SUBCOMMANDS: &[(&str, bool)] = &[
+    ("create", true),
+    ("update", true),
+    ("close", true),
+    ("reopen", true),
+];
+// @table:decisions object=ShellReadCommands module=route-classifier
+const SHELL_READ_COMMANDS: &[(&str, bool)] = &[
+    ("diff", true),
+    ("cmp", true),
+    ("comm", true),
+    ("wc", true),
+    ("cut", true),
+    ("tr", true),
+    ("jq", true),
+];
+// @table:decisions object=ShellCatFamilyBinaries module=route-classifier
+const SHELL_CAT_FAMILY_BINARIES: &[(&str, bool)] = &[("cat", true), ("head", true), ("tail", true)];
+
 fn shell_table_contains(table: &[(&str, bool)], value: &str) -> bool {
     select(table, |&(row, _)| row == value).is_some()
 }
@@ -81,29 +119,44 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
     }
     match binary.as_str() {
         "cd" | ":" => Some(Setup),
-        "git" => match args.first()?.as_str() {
-            "status" | "log" | "ls-files" | "rev-parse" | "grep" | "blame" | "shortlog"
-            | "reflog" => Some(Search),
-            "diff" if args.iter().any(|arg| arg == "--stat") => Some(Search),
-            "diff" | "show"
-                if !args.iter().any(|arg| {
+        "git" => {
+            let subcommand = args.first()?.as_str();
+            if shell_table_contains(SHELL_GIT_SEARCH_SUBCOMMANDS, subcommand)
+                || (subcommand == "diff"
+                    && args
+                        .iter()
+                        .any(|arg| shell_table_contains(SHELL_GIT_DIFF_STAT_FLAGS, arg.as_str())))
+            {
+                return Some(Search);
+            }
+            if shell_table_contains(SHELL_GIT_READ_SUBCOMMANDS, subcommand)
+                && !args.iter().any(|arg| {
                     shell_table_contains(GIT_UNSAFE_DIFF_FLAGS, arg.as_str())
                         || arg.starts_with("--output")
-                }) =>
+                })
             {
-                Some(Read)
+                return Some(Read);
             }
-            _ => None,
-        },
-        "bd" => match args.first()?.as_str() {
-            "search" | "list" | "show" => Some(Search),
-            "create" | "update" | "close" | "reopen" => Some(Write),
-            _ => None,
-        },
+            None
+        }
+        "bd" => {
+            let subcommand = args.first()?.as_str();
+            if shell_table_contains(SHELL_BD_SEARCH_SUBCOMMANDS, subcommand) {
+                Some(Search)
+            } else if shell_table_contains(SHELL_BD_WRITE_SUBCOMMANDS, subcommand) {
+                Some(Write)
+            } else {
+                None
+            }
+        }
         "sed" => classify_sed(args),
-        "diff" | "cmp" | "comm" | "wc" | "cut" | "tr" | "jq" => Some(Read),
+        name if shell_table_contains(SHELL_READ_COMMANDS, name) => Some(Read),
         "cat" if args.iter().any(|arg| arg.starts_with("<<")) => Some(Setup),
-        "cat" | "head" | "tail" if !has_input_file_operand(args) => Some(Setup),
+        name if shell_table_contains(SHELL_CAT_FAMILY_BINARIES, name)
+            && !has_input_file_operand(args) =>
+        {
+            Some(Setup)
+        }
         "find"
             if args
                 .iter()
