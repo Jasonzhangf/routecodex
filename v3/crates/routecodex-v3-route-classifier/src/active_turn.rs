@@ -677,9 +677,12 @@ fn project_chat_part(value: &Value) -> TurnPart {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
+            // @table:decisions object=ToolCallArgumentField module=route-classifier
+            const TOOL_CALL_ARGUMENT_FIELDS: &[(&str, bool)] =
+                &[("args", true), ("arguments", true), ("input", true)];
             part.tool_arguments =
-                routecodex_v3_fsm::matching_map(&["args", "arguments", "input"], |field| {
-                    call.get(*field)
+                routecodex_v3_fsm::matching_map(TOOL_CALL_ARGUMENT_FIELDS, |&(field, _)| {
+                    call.get(field)
                 })
                 .next()
                 .map(Value::to_string);
@@ -947,17 +950,23 @@ fn value_contains_image(value: &Value) -> bool {
             }
             // Only a tool-output carrier may encode image parts as JSON text
             // or a bare reference. Native message strings remain ordinary text.
+            // @table:decisions object=ImageCarrierContentField module=route-classifier
+            const IMAGE_CARRIER_CONTENT_FIELDS: &[(&str, bool)] =
+                &[("content", true), ("output", true)];
+            // @table:decisions object=ImagePartContentField module=route-classifier
+            const IMAGE_PART_CONTENT_FIELDS: &[(&str, bool)] =
+                &[("content", true), ("parts", true), ("output", true)];
             if is_image_carrier_type(&DEFAULT_ACTIVE_TURN_COLD_POLICY, &type_value)
-                && routecodex_v3_fsm::matching_map(&["content", "output"], |field| {
-                    values.get(*field)
+                && routecodex_v3_fsm::matching_map(IMAGE_CARRIER_CONTENT_FIELDS, |&(field, _)| {
+                    values.get(field)
                 })
                 .filter_map(Value::as_str)
                 .any(string_carries_image)
             {
                 return true;
             }
-            routecodex_v3_fsm::matching_map(&["content", "parts", "output"], |field| {
-                values.get(*field)
+            routecodex_v3_fsm::matching_map(IMAGE_PART_CONTENT_FIELDS, |&(field, _)| {
+                values.get(field)
             })
             .any(value_contains_image)
         }

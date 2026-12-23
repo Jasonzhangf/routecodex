@@ -14,6 +14,21 @@ impl fmt::Display for ProfileError {
 }
 impl std::error::Error for ProfileError {}
 
+// @table:decisions object=FieldWalkerRequiredWhitelistProtocols module=operation-runner
+const FIELD_WALKER_REQUIRED_WHITELIST_PROTOCOLS: &[(&str, bool)] =
+    &[("responses", true), ("gemini", true)];
+// @table:decisions object=FieldWalkerRuleShapes module=operation-runner
+const FIELD_WALKER_RULE_SHAPES: &[(&str, bool)] = &[
+    ("object", true),
+    ("array", true),
+    ("array_item", true),
+    ("leaf", true),
+    ("opaque_complete_value", true),
+    ("inverse_projection", true),
+    ("fold_merge", true),
+    ("unrepresentable", true),
+];
+
 pub(crate) struct FieldProfile {
     pub(crate) protocol: String,
     pub(crate) direction: FieldDirection,
@@ -233,7 +248,12 @@ impl FieldProfile {
             .is_some_and(|value| !value.is_null());
         let whitelist_value = &manifest["field_walker"]["request_field_whitelists"][protocol];
         let allowed_top_level: BTreeSet<String> = if whitelist_value.is_null() {
-            if has_whitelists && matches!(protocol, "responses" | "gemini") {
+            if has_whitelists
+                && routecodex_v3_config::table_fsm::contains_key(
+                    FIELD_WALKER_REQUIRED_WHITELIST_PROTOCOLS,
+                    protocol,
+                )
+            {
                 return Err(ProfileError(format!(
                     "missing request_field_whitelists entry for protocol {protocol}"
                 )));
@@ -254,7 +274,11 @@ impl FieldProfile {
                 })?;
                 set.insert(name.to_owned());
             }
-            if matches!(protocol, "responses" | "gemini") && set.is_empty() {
+            if routecodex_v3_config::table_fsm::contains_key(
+                FIELD_WALKER_REQUIRED_WHITELIST_PROTOCOLS,
+                protocol,
+            ) && set.is_empty()
+            {
                 return Err(ProfileError(format!(
                     "empty request_field_whitelists.{protocol}"
                 )));
@@ -306,16 +330,9 @@ impl FieldProfile {
                 .and_then(|shape| shape.strip_suffix(')'))
                 .unwrap_or(&rule.shape);
             if shapes.split(',').any(|shape| {
-                !matches!(
+                !routecodex_v3_config::table_fsm::contains_key(
+                    FIELD_WALKER_RULE_SHAPES,
                     shape.trim(),
-                    "object"
-                        | "array"
-                        | "array_item"
-                        | "leaf"
-                        | "opaque_complete_value"
-                        | "inverse_projection"
-                        | "fold_merge"
-                        | "unrepresentable"
                 )
             }) {
                 return Err(ProfileError(format!("invalid shape: {}", rule.shape)));
@@ -386,10 +403,16 @@ impl FieldProfile {
                         if !table_fsm::member(&self.inventory, &predicate.path) {
                             return Err(ProfileError("unauthorized predicate path".into()));
                         }
-                        if !matches!(
-                            predicate.state.as_deref(),
-                            None | Some("present" | "missing")
-                        ) {
+                        // @table:decisions object=FieldWalkerPredicateStates module=operation-runner
+                        const FIELD_WALKER_PREDICATE_STATES: &[(&str, bool)] =
+                            &[("present", true), ("missing", true)];
+                        if predicate.state.as_deref().is_some_and(|state| {
+                            routecodex_v3_config::table_fsm::select(
+                                FIELD_WALKER_PREDICATE_STATES,
+                                |&(row, _)| row == state,
+                            )
+                            .is_none()
+                        }) {
                             return Err(ProfileError("invalid predicate state".into()));
                         }
                     }

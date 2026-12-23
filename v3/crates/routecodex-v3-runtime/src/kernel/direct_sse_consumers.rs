@@ -19,6 +19,13 @@ use routecodex_v3_sse::{SseTransportError, SseTransportErrorExport};
 #[derive(Debug, Clone)]
 pub(crate) struct V3ProviderSseSemanticObject(serde_json::Value);
 
+// @table:decisions object=AnthropicToolBlockSseEventTypes module=runtime-sse-consumers
+const ANTHROPIC_TOOL_BLOCK_SSE_EVENT_TYPES: &[(&str, bool)] = &[
+    ("content_block_start", true),
+    ("content_block_delta", true),
+    ("content_block_stop", true),
+];
+
 impl V3ProviderSseSemanticObject {
     fn new(value: serde_json::Value) -> Self {
         Self(value)
@@ -358,9 +365,9 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
             .get("type")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|event_type| {
-                matches!(
+                routecodex_v3_config::table_fsm::contains_key(
+                    ANTHROPIC_TOOL_BLOCK_SSE_EVENT_TYPES,
                     event_type,
-                    "content_block_start" | "content_block_delta" | "content_block_stop"
                 )
             });
         if self.tool_thinking_enabled && is_anthropic_tool_event {

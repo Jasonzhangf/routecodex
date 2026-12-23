@@ -1386,13 +1386,17 @@ fn report_active_key_control_startup_failure(handle: &mut V3ServerAggregateHandl
     handle.active_key_control_startup_details.push(detail);
 }
 
+// @table:decisions object=SseDumpEnvTruthyValues module=server-lib
+const SSE_DUMP_ENV_TRUTHY_VALUES: &[(&str, bool)] =
+    &[("1", true), ("true", true), ("yes", true), ("on", true)];
+
 fn v3_sse_dump_env_flag() -> bool {
     let Ok(value) = std::env::var("ROUTECODEX_V3_SSE_DUMP") else {
         return false;
     };
-    matches!(
+    routecodex_v3_config::table_fsm::contains_key(
+        SSE_DUMP_ENV_TRUTHY_VALUES,
         value.trim().to_ascii_lowercase().as_str(),
-        "1" | "true" | "yes" | "on"
     )
 }
 
@@ -2438,7 +2442,7 @@ fn record_and_emit_v3_error_projection(
 fn responses_client_identity_headers(headers: &HeaderMap) -> Vec<(String, String)> {
     V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES
         .iter()
-        .copied()
+        .map(|(name, _)| *name)
         .filter(|name| {
             !headers
                 .get_all("connection")

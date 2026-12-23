@@ -5,9 +5,9 @@
 
 use super::lifecycle::{V3AttemptCleanupReason, V3RequestFinalizeReason};
 use super::request_fsm::{
-    request_error_step, RequestErrorStep, RequestStateTag, V3RequestErrorStepDirective,
-    V3RequestExecutionEnabledOp, V3RequestExecutionOp, V3RequestExecutionOpContext,
-    V3RequestExecutionState, V3RequestExecutionTransitionPlan,
+    request_error_step, RequestStateTag, V3RequestErrorStepDirective, V3RequestExecutionEnabledOp,
+    V3RequestExecutionOp, V3RequestExecutionOpContext, V3RequestExecutionState,
+    V3RequestExecutionTransitionPlan,
 };
 use super::table_fsm::l0_chips::{
     l0_match_ordered_rule, V3L0MatchedRulePort, V3L0OrderedRulePolicy,
@@ -153,22 +153,15 @@ const FINALIZE_ATTEMPT_CLEANUP_TABLE: &[(V3RequestFinalizeReason, V3AttemptClean
 ];
 
 type FinalizeCleanupRow = (V3RequestFinalizeReason, V3AttemptCleanupReason);
-type RequestErrorStepFn = fn(
-    Option<&V3Error05ExecutionAction>,
-    bool,
-    Option<V3RequestFinalizeReason>,
-) -> RequestErrorStep;
 
 pub(crate) struct RequestExecutionPolicyColdTable {
     transition_rules: &'static [RequestExecutionTransitionRow],
-    error_step_fn: RequestErrorStepFn,
     cleanup_rules: &'static [FinalizeCleanupRow],
 }
 
 const DEFAULT_REQUEST_EXECUTION_COLD_TABLE: RequestExecutionPolicyColdTable =
     RequestExecutionPolicyColdTable {
         transition_rules: REQUEST_EXECUTION_TRANSITION_TABLE,
-        error_step_fn: request_error_step,
         cleanup_rules: FINALIZE_ATTEMPT_CLEANUP_TABLE,
     };
 
@@ -214,10 +207,17 @@ const _: () = assert!(std::mem::size_of::<RequestExecutionPolicyHotInput>() <= 1
 const _: () = assert!(std::mem::size_of::<MatchedRequestExecutionRulePort>() <= 128);
 const _: () = assert!(std::mem::size_of::<RequestExecutionPolicyOutcome>() <= 128);
 
-type PlanProjectorFn = fn(
-    &RequestExecutionPolicyColdTable,
-    &RequestExecutionPolicyHotInput,
-) -> Result<RequestExecutionPolicyOutcome, String>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestPlanProjectorKind {
+    PlanExecution,
+    BeginAttempt,
+    BufferResponse,
+    CommitClientResponse,
+    RaiseAttemptError,
+    ErrorStep,
+    HandoffToRelay,
+    Finalize,
+}
 
 fn project_plan_execution(
     _cold: &RequestExecutionPolicyColdTable,
@@ -274,10 +274,10 @@ fn project_raise_attempt_error(
 }
 
 fn project_error_step(
-    cold: &RequestExecutionPolicyColdTable,
+    _cold: &RequestExecutionPolicyColdTable,
     hot: &RequestExecutionPolicyHotInput,
 ) -> Result<RequestExecutionPolicyOutcome, String> {
-    let (directive, plan) = (cold.error_step_fn)(
+    let (directive, plan) = request_error_step(
         hot.error_action.as_ref(),
         hot.qualified_http,
         hot.finalize_reason,
@@ -336,25 +336,98 @@ fn project_finalize(
 }
 
 // @table:decisions object=RequestPlanProjection module=runtime
-const REQUEST_PLAN_PROJECTOR_TABLE: &[(RequestPlanTemplate, PlanProjectorFn)] = &[
-    (RequestPlanTemplate::PlanExecution, project_plan_execution),
-    (RequestPlanTemplate::BeginAttempt, project_begin_attempt),
-    (RequestPlanTemplate::BufferResponse, project_buffer_response),
+const REQUEST_PLAN_PROJECTOR_TABLE: &[(RequestPlanTemplate, RequestPlanProjectorKind)] = &[
+    (
+        RequestPlanTemplate::PlanExecution,
+        RequestPlanProjectorKind::PlanExecution,
+    ),
+    (
+        RequestPlanTemplate::BeginAttempt,
+        RequestPlanProjectorKind::BeginAttempt,
+    ),
+    (
+        RequestPlanTemplate::BufferResponse,
+        RequestPlanProjectorKind::BufferResponse,
+    ),
     (
         RequestPlanTemplate::CommitClientResponse,
-        project_commit_client_response,
+        RequestPlanProjectorKind::CommitClientResponse,
     ),
     (
         RequestPlanTemplate::RaiseAttemptError,
-        project_raise_attempt_error,
+        RequestPlanProjectorKind::RaiseAttemptError,
     ),
-    (RequestPlanTemplate::ErrorStep, project_error_step),
+    (
+        RequestPlanTemplate::ErrorStep,
+        RequestPlanProjectorKind::ErrorStep,
+    ),
     (
         RequestPlanTemplate::HandoffToRelay,
-        project_handoff_to_relay,
+        RequestPlanProjectorKind::HandoffToRelay,
     ),
-    (RequestPlanTemplate::Finalize, project_finalize),
+    (
+        RequestPlanTemplate::Finalize,
+        RequestPlanProjectorKind::Finalize,
+    ),
 ];
+
+fn project_request_plan(
+    cold: &RequestExecutionPolicyColdTable,
+    hot: &RequestExecutionPolicyHotInput,
+    kind: RequestPlanProjectorKind,
+) -> Result<RequestExecutionPolicyOutcome, String> {
+    mux::mux2_lazy(
+        cmp::eq(kind, RequestPlanProjectorKind::PlanExecution),
+        (),
+        |_| project_plan_execution(cold, hot),
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(kind, RequestPlanProjectorKind::BeginAttempt),
+                (),
+                |_| project_begin_attempt(cold, hot),
+                |_| {
+                    mux::mux2_lazy(
+                        cmp::eq(kind, RequestPlanProjectorKind::BufferResponse),
+                        (),
+                        |_| project_buffer_response(cold, hot),
+                        |_| {
+                            mux::mux2_lazy(
+                                cmp::eq(kind, RequestPlanProjectorKind::CommitClientResponse),
+                                (),
+                                |_| project_commit_client_response(cold, hot),
+                                |_| {
+                                    mux::mux2_lazy(
+                                        cmp::eq(kind, RequestPlanProjectorKind::RaiseAttemptError),
+                                        (),
+                                        |_| project_raise_attempt_error(cold, hot),
+                                        |_| {
+                                            mux::mux2_lazy(
+                                                cmp::eq(kind, RequestPlanProjectorKind::ErrorStep),
+                                                (),
+                                                |_| project_error_step(cold, hot),
+                                                |_| {
+                                                    mux::mux2_lazy(
+                                                        cmp::eq(
+                                                            kind,
+                                                            RequestPlanProjectorKind::HandoffToRelay,
+                                                        ),
+                                                        (),
+                                                        |_| project_handoff_to_relay(cold, hot),
+                                                        |_| project_finalize(cold, hot),
+                                                    )
+                                                },
+                                            )
+                                        },
+                                    )
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+        },
+    )
+}
 
 fn chip_project_request_execution_plan(
     cold: &RequestExecutionPolicyColdTable,
@@ -376,10 +449,10 @@ fn chip_project_request_execution_plan(
     let projector = decide_one(
         REQUEST_PLAN_PROJECTOR_TABLE,
         |(candidate, _)| cmp::eq(*candidate, template),
-        |(_, func)| *func,
+        |(_, kind)| *kind,
     )
     .map_err(|_| "missing request plan projector".to_string())?;
-    projector(cold, &hot)
+    project_request_plan(cold, &hot, projector)
 }
 
 #[compile_chips(typed)]

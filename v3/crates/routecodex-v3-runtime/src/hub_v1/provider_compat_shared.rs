@@ -80,27 +80,61 @@ pub(crate) fn provider_protocol_compat_id(protocol: V3HubProviderWireProtocol) -
     .to_string()
 }
 
+// @table:decisions object=ResponsesProviderTypeAliases module=provider-compat
+const RESPONSES_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
+    ("responses", true),
+    ("openai_responses", true),
+    ("openai-responses", true),
+];
+// @table:decisions object=AnthropicProviderTypeAliases module=provider-compat
+const ANTHROPIC_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
+    ("anthropic", true),
+    ("anthropic_messages", true),
+    ("anthropic-messages", true),
+];
+// @table:decisions object=OpenAiChatProviderTypeAliases module=provider-compat
+const OPENAI_CHAT_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
+    ("openai_chat", true),
+    ("openai-chat", true),
+    ("openai_chat_completions", true),
+    ("openai-chat-completions", true),
+    ("chat_completions", true),
+    ("chat-completions", true),
+];
+// @table:decisions object=GeminiProviderTypeAliases module=provider-compat
+const GEMINI_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
+    ("gemini", true),
+    ("gemini_chat", true),
+    ("gemini-chat", true),
+];
+
 pub(crate) fn provider_wire_protocol_for_provider_type(
     provider_id: &str,
     provider_type: &str,
 ) -> Result<V3HubProviderWireProtocol, String> {
-    match provider_type.trim() {
-        "responses" | "openai_responses" | "openai-responses" => {
-            Ok(V3HubProviderWireProtocol::Responses)
-        }
-        "anthropic" | "anthropic_messages" | "anthropic-messages" => {
-            Ok(V3HubProviderWireProtocol::Anthropic)
-        }
-        "openai_chat"
-        | "openai-chat"
-        | "openai_chat_completions"
-        | "openai-chat-completions"
-        | "chat_completions"
-        | "chat-completions" => Ok(V3HubProviderWireProtocol::OpenAiChat),
-        "gemini" | "gemini_chat" | "gemini-chat" => Ok(V3HubProviderWireProtocol::Gemini),
-        other => Err(format!(
-            "selected unsupported provider wire protocol: provider={provider_id} type={other}"
-        )),
+    let provider_type = provider_type.trim();
+    if routecodex_v3_config::table_fsm::contains_key(RESPONSES_PROVIDER_TYPE_ALIASES, provider_type)
+    {
+        Ok(V3HubProviderWireProtocol::Responses)
+    } else if routecodex_v3_config::table_fsm::contains_key(
+        ANTHROPIC_PROVIDER_TYPE_ALIASES,
+        provider_type,
+    ) {
+        Ok(V3HubProviderWireProtocol::Anthropic)
+    } else if routecodex_v3_config::table_fsm::contains_key(
+        OPENAI_CHAT_PROVIDER_TYPE_ALIASES,
+        provider_type,
+    ) {
+        Ok(V3HubProviderWireProtocol::OpenAiChat)
+    } else if routecodex_v3_config::table_fsm::contains_key(
+        GEMINI_PROVIDER_TYPE_ALIASES,
+        provider_type,
+    ) {
+        Ok(V3HubProviderWireProtocol::Gemini)
+    } else {
+        Err(format!(
+            "selected unsupported provider wire protocol: provider={provider_id} type={provider_type}"
+        ))
     }
 }
 
@@ -309,11 +343,23 @@ fn is_v3_deepseek_reasoning_target(canonical_model_id: &str) -> bool {
     canonical_model_id.to_ascii_lowercase().contains("deepseek")
 }
 
+// @table:decisions object=DeepseekV4CompatProfiles module=provider-compat-shared
+const DEEPSEEK_V4_COMPAT_PROFILES: &[(&str, bool)] = &[
+    ("chat:deepseek-max", true),
+    ("responses:deepseek-console-go", true),
+];
+
 fn is_v3_deepseek_v4_compat_target(target: &V3ResponsesProviderTarget) -> bool {
-    matches!(
-        target.compatibility_profile.as_deref(),
-        Some("chat:deepseek-max" | "responses:deepseek-console-go")
-    ) || target.canonical_model_id == "deepseek-v4-flash"
+    target
+        .compatibility_profile
+        .as_deref()
+        .is_some_and(|profile| {
+            routecodex_v3_config::table_fsm::select(DEEPSEEK_V4_COMPAT_PROFILES, |&(row, _)| {
+                row == profile
+            })
+            .is_some()
+        })
+        || target.canonical_model_id == "deepseek-v4-flash"
         || target.wire_model == "deepseek-v4-flash"
 }
 

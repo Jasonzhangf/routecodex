@@ -11,7 +11,7 @@ use super::request_outbound_format::V3OutboundTargetProtocol;
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, logic};
-use routecodex_v3_config::table_fsm::select;
+use routecodex_v3_config::table_fsm::{enabled_key, select};
 
 use crate::hub_v1::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
 
@@ -27,6 +27,7 @@ const OUTBOUND_TARGET_NAMES: &[(V3OutboundTargetProtocol, &str)] = &[
 const SYSTEM_INSTRUCTION_ROLES: &[(&str, bool)] = &[("system", true), ("developer", true)];
 const NON_ASSISTANT_ROLES: &[(&str, bool)] =
     &[("user", true), ("system", true), ("developer", true)];
+// @table:decisions object=ToolResultRoles module=runtime-outbound
 const TOOL_RESULT_ROLES: &[(&str, bool)] = &[("tool", true)];
 
 // @table:decisions object=ResponsesTextFormatClass module=outbound-format
@@ -38,6 +39,7 @@ pub(crate) enum ResponsesTextFormatClass {
     Unsupported,
 }
 
+// @table:decisions object=ResponsesTextFormatClasses module=runtime-outbound
 const RESPONSES_TEXT_FORMAT_CLASSES: &[(&str, ResponsesTextFormatClass)] = &[
     ("text", ResponsesTextFormatClass::Text),
     ("json_object", ResponsesTextFormatClass::JsonObject),
@@ -76,6 +78,7 @@ pub(crate) enum ChatProviderToolKindClass {
     Unmapped,
 }
 
+// @table:decisions object=ChatProviderToolKindClasses module=runtime-outbound
 const CHAT_PROVIDER_TOOL_KIND_CLASSES: &[(&str, ChatProviderToolKindClass)] = &[
     ("function", ChatProviderToolKindClass::Function),
     ("tool_search", ChatProviderToolKindClass::ToolSearch),
@@ -89,12 +92,14 @@ const CUSTOM_TOOL_RETAINED_FIELDS: &[(&str, bool)] = &[
     ("description", true),
     ("format", true),
 ];
+// @table:decisions object=ToolSearchRetainedFields module=runtime-outbound
 const TOOL_SEARCH_RETAINED_FIELDS: &[(&str, bool)] = &[
     ("type", true),
     ("execution", true),
     ("description", true),
     ("parameters", true),
 ];
+// @table:decisions object=FunctionToolRetainedFields module=runtime-outbound
 const FUNCTION_TOOL_RETAINED_FIELDS: &[(&str, bool)] = &[
     ("name", true),
     ("description", true),
@@ -285,30 +290,24 @@ pub(crate) fn outbound_target_name(target: V3OutboundTargetProtocol) -> &'static
         .expect("outbound target name table covers every target protocol")
 }
 
-fn member_in_table(rows: &[(&str, bool)], key: &str) -> bool {
-    select(rows, |(candidate, _)| cmp::eq(*candidate, key))
-        .map(|(_, keep)| *keep)
-        .unwrap_or(false)
-}
-
 /// Roles that carry an instruction block in the system/system-instruction slot.
 pub(crate) fn is_system_instruction_role(role: &str) -> bool {
-    member_in_table(DEFAULT_COLD.system_roles, role)
+    enabled_key(DEFAULT_COLD.system_roles, role)
 }
 
 /// Roles that are not the assistant turn in the canonical Chat history.
 pub(crate) fn is_non_assistant_role(role: &str) -> bool {
-    member_in_table(DEFAULT_COLD.non_assistant_roles, role)
+    enabled_key(DEFAULT_COLD.non_assistant_roles, role)
 }
 
 /// Roles that deliver a tool result turn.
 pub(crate) fn is_tool_result_role(role: &str) -> bool {
-    member_in_table(DEFAULT_COLD.tool_result_roles, role)
+    enabled_key(DEFAULT_COLD.tool_result_roles, role)
 }
 
 /// The assistant turn role in the canonical Chat history.
 pub(crate) fn is_assistant_role(role: &str) -> bool {
-    member_in_table(DEFAULT_COLD.assistant_roles, role)
+    enabled_key(DEFAULT_COLD.assistant_roles, role)
 }
 
 /// Gemini native wire role for a canonical Chat role; unknown roles map to `user`.
@@ -339,22 +338,22 @@ pub(crate) fn role_wire_alias(role: &str) -> Option<&'static str> {
 
 /// Part type retained alongside a tool-result turn instead of being harvested.
 pub(crate) fn is_retained_tool_result_part_type(part_type: &str) -> bool {
-    member_in_table(DEFAULT_COLD.retained_part_types, part_type)
+    enabled_key(DEFAULT_COLD.retained_part_types, part_type)
 }
 
 /// Unmapped hosted OpenAI search tool kind that cannot reach a Chat wire.
 pub(crate) fn is_unmapped_openai_search_kind(kind: Option<&str>) -> bool {
-    kind.is_some_and(|kind| member_in_table(DEFAULT_COLD.unmapped_search_kinds, kind))
+    kind.is_some_and(|kind| enabled_key(DEFAULT_COLD.unmapped_search_kinds, kind))
 }
 
 /// `tool_choice` kind that forces a required tool selection.
 pub(crate) fn is_required_tool_choice_kind(kind: Option<&str>) -> bool {
-    kind.is_some_and(|kind| member_in_table(DEFAULT_COLD.required_choice_kinds, kind))
+    kind.is_some_and(|kind| enabled_key(DEFAULT_COLD.required_choice_kinds, kind))
 }
 
 /// `tool_choice` kind naming a hosted tool-search selection.
 pub(crate) fn is_hosted_tool_search_kind(kind: Option<&str>) -> bool {
-    kind.is_some_and(|kind| member_in_table(DEFAULT_COLD.hosted_search_kinds, kind))
+    kind.is_some_and(|kind| enabled_key(DEFAULT_COLD.hosted_search_kinds, kind))
 }
 
 /// Classify a provider tool declaration kind into its projection family.
@@ -371,12 +370,12 @@ pub(crate) fn classify_chat_provider_tool_kind(kind: Option<&str>) -> ChatProvid
 
 /// Field retained by the custom tool projection family.
 pub(crate) fn is_retained_custom_tool_field(field: &str) -> bool {
-    member_in_table(DEFAULT_COLD.custom_tool_fields, field)
+    enabled_key(DEFAULT_COLD.custom_tool_fields, field)
 }
 
 /// Field retained by the tool-search projection family.
 pub(crate) fn is_retained_tool_search_field(field: &str) -> bool {
-    member_in_table(DEFAULT_COLD.tool_search_fields, field)
+    enabled_key(DEFAULT_COLD.tool_search_fields, field)
 }
 
 /// Field list retained by the function tool projection family.
@@ -386,27 +385,27 @@ pub(crate) fn function_tool_retained_fields() -> &'static [(&'static str, bool)]
 
 /// Field accepted on a Gemini `tool_choice` object.
 pub(crate) fn is_gemini_tool_choice_field(field: &str) -> bool {
-    member_in_table(DEFAULT_COLD.gemini_tool_choice_fields, field)
+    enabled_key(DEFAULT_COLD.gemini_tool_choice_fields, field)
 }
 
 /// Native Gemini request field excluded from the restored native record.
 pub(crate) fn is_gemini_native_excluded_field(field: &str) -> bool {
-    member_in_table(DEFAULT_COLD.gemini_native_excluded_fields, field)
+    enabled_key(DEFAULT_COLD.gemini_native_excluded_fields, field)
 }
 
 /// Tool declaration type excluded from the Gemini native tools array.
 pub(crate) fn is_gemini_excluded_tool_declaration_type(kind: &str) -> bool {
-    member_in_table(DEFAULT_COLD.gemini_excluded_tool_decl_types, kind)
+    enabled_key(DEFAULT_COLD.gemini_excluded_tool_decl_types, kind)
 }
 
 /// Recognized Gemini reasoning effort level (`minimal`/`low`/`medium`/`high`).
 pub(crate) fn is_gemini_reasoning_effort_level(level: &str) -> bool {
-    member_in_table(DEFAULT_COLD.effort_levels, level)
+    enabled_key(DEFAULT_COLD.effort_levels, level)
 }
 
 /// Recognized model capability tag that enables Gemini reasoning projection.
 pub(crate) fn supports_gemini_reasoning(capability: &str) -> bool {
-    member_in_table(DEFAULT_COLD.reasoning_capabilities, capability)
+    enabled_key(DEFAULT_COLD.reasoning_capabilities, capability)
 }
 
 #[cfg(test)]

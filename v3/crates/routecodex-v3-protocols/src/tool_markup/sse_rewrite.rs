@@ -6,8 +6,24 @@ use std::collections::{HashMap, HashSet};
 
 use super::harvest::*;
 
-type CarrierKindUpdate = fn(&mut CarrierKinds);
-type DeliveredEventUpdate = fn(&mut DeliveredItem, usize, &Value);
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CarrierKindUpdate {
+    PartAdded,
+    Delta,
+    TextDone,
+    PartDone,
+    ItemDone,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeliveredEventUpdate {
+    ItemAdded,
+    ItemDone,
+    PartAdded,
+    TextDelta,
+    TextDone,
+    PartDone,
+}
 
 #[derive(Clone, Copy)]
 struct ResponsesEventRule {
@@ -21,49 +37,48 @@ struct ResponsesEventRule {
     delivered: Option<DeliveredEventUpdate>,
 }
 
-fn mark_part_added(kinds: &mut CarrierKinds) {
-    kinds.part_added = true;
-}
-fn mark_delta(kinds: &mut CarrierKinds) {
-    kinds.delta = true;
-}
-fn mark_text_done(kinds: &mut CarrierKinds) {
-    kinds.text_done = true;
-}
-fn mark_part_done(kinds: &mut CarrierKinds) {
-    kinds.part_done = true;
-}
-fn mark_item_done(kinds: &mut CarrierKinds) {
-    kinds.item_done = true;
+fn apply_carrier_kind_update(update: CarrierKindUpdate, kinds: &mut CarrierKinds) {
+    match update {
+        CarrierKindUpdate::PartAdded => kinds.part_added = true,
+        CarrierKindUpdate::Delta => kinds.delta = true,
+        CarrierKindUpdate::TextDone => kinds.text_done = true,
+        CarrierKindUpdate::PartDone => kinds.part_done = true,
+        CarrierKindUpdate::ItemDone => kinds.item_done = true,
+    }
 }
 
-fn delivered_item_added(slot: &mut DeliveredItem, _: usize, _: &Value) {
-    slot.added = true;
-}
-fn delivered_item_done(slot: &mut DeliveredItem, _: usize, _: &Value) {
-    slot.done = true;
-}
-fn delivered_part_added(slot: &mut DeliveredItem, content_index: usize, _: &Value) {
-    slot.parts.entry(content_index).or_default().added = true;
-}
-fn delivered_text_delta(slot: &mut DeliveredItem, content_index: usize, event: &Value) {
-    if let Some(delta) = event["delta"].as_str() {
-        slot.parts
-            .entry(content_index)
-            .or_default()
-            .text
-            .push_str(delta);
+fn apply_delivered_event_update(
+    update: DeliveredEventUpdate,
+    slot: &mut DeliveredItem,
+    content_index: usize,
+    event: &Value,
+) {
+    match update {
+        DeliveredEventUpdate::ItemAdded => slot.added = true,
+        DeliveredEventUpdate::ItemDone => slot.done = true,
+        DeliveredEventUpdate::PartAdded => {
+            slot.parts.entry(content_index).or_default().added = true;
+        }
+        DeliveredEventUpdate::TextDelta => {
+            if let Some(delta) = event["delta"].as_str() {
+                slot.parts
+                    .entry(content_index)
+                    .or_default()
+                    .text
+                    .push_str(delta);
+            }
+        }
+        DeliveredEventUpdate::TextDone => {
+            let part = slot.parts.entry(content_index).or_default();
+            if let Some(text) = event["text"].as_str() {
+                part.text = text.to_owned();
+            }
+            part.text_done = true;
+        }
+        DeliveredEventUpdate::PartDone => {
+            slot.parts.entry(content_index).or_default().part_done = true;
+        }
     }
-}
-fn delivered_text_done(slot: &mut DeliveredItem, content_index: usize, event: &Value) {
-    let part = slot.parts.entry(content_index).or_default();
-    if let Some(text) = event["text"].as_str() {
-        part.text = text.to_owned();
-    }
-    part.text_done = true;
-}
-fn delivered_part_done(slot: &mut DeliveredItem, content_index: usize, _: &Value) {
-    slot.parts.entry(content_index).or_default().part_done = true;
 }
 
 // @table:decisions object=ResponsesToolMarkupEvent module=protocol-tool-markup
@@ -76,7 +91,7 @@ const RESPONSES_EVENT_RULES: &[ResponsesEventRule] = &[
         terminal: false,
         message_association: false,
         carrier_kind: None,
-        delivered: Some(delivered_item_added),
+        delivered: Some(DeliveredEventUpdate::ItemAdded),
     },
     ResponsesEventRule {
         event_type: "response.output_item.done",
@@ -85,8 +100,8 @@ const RESPONSES_EVENT_RULES: &[ResponsesEventRule] = &[
         early_snapshot: false,
         terminal: false,
         message_association: false,
-        carrier_kind: Some(mark_item_done),
-        delivered: Some(delivered_item_done),
+        carrier_kind: Some(CarrierKindUpdate::ItemDone),
+        delivered: Some(DeliveredEventUpdate::ItemDone),
     },
     ResponsesEventRule {
         event_type: "response.content_part.added",
@@ -95,8 +110,8 @@ const RESPONSES_EVENT_RULES: &[ResponsesEventRule] = &[
         early_snapshot: false,
         terminal: false,
         message_association: true,
-        carrier_kind: Some(mark_part_added),
-        delivered: Some(delivered_part_added),
+        carrier_kind: Some(CarrierKindUpdate::PartAdded),
+        delivered: Some(DeliveredEventUpdate::PartAdded),
     },
     ResponsesEventRule {
         event_type: "response.content_part.done",
@@ -105,8 +120,8 @@ const RESPONSES_EVENT_RULES: &[ResponsesEventRule] = &[
         early_snapshot: false,
         terminal: false,
         message_association: true,
-        carrier_kind: Some(mark_part_done),
-        delivered: Some(delivered_part_done),
+        carrier_kind: Some(CarrierKindUpdate::PartDone),
+        delivered: Some(DeliveredEventUpdate::PartDone),
     },
     ResponsesEventRule {
         event_type: "response.output_text.delta",
@@ -115,8 +130,8 @@ const RESPONSES_EVENT_RULES: &[ResponsesEventRule] = &[
         early_snapshot: false,
         terminal: false,
         message_association: true,
-        carrier_kind: Some(mark_delta),
-        delivered: Some(delivered_text_delta),
+        carrier_kind: Some(CarrierKindUpdate::Delta),
+        delivered: Some(DeliveredEventUpdate::TextDelta),
     },
     ResponsesEventRule {
         event_type: "response.output_text.done",
@@ -125,8 +140,8 @@ const RESPONSES_EVENT_RULES: &[ResponsesEventRule] = &[
         early_snapshot: false,
         terminal: false,
         message_association: true,
-        carrier_kind: Some(mark_text_done),
-        delivered: Some(delivered_text_done),
+        carrier_kind: Some(CarrierKindUpdate::TextDone),
+        delivered: Some(DeliveredEventUpdate::TextDone),
     },
     ResponsesEventRule {
         event_type: "response.created",
@@ -187,10 +202,6 @@ const RESPONSES_FUNCTION_CALL_ITEM_TYPES: &[(&str, &str)] = &[("function_call", 
 // @table:decisions object=ResponsesTextPartType module=tool-markup
 const RESPONSES_TEXT_PART_TYPES: &[(&str, &str)] = &[("output_text", "output_text")];
 
-fn known_wire_type(value: Option<&str>, table: &[(&str, &str)]) -> bool {
-    table_fsm::select(table, |entry| Some(entry.0) == value).is_some()
-}
-
 fn responses_event_rule(event_type: Option<&str>) -> Option<&'static ResponsesEventRule> {
     table_fsm::select(RESPONSES_EVENT_RULES, |rule| {
         Some(rule.event_type) == event_type
@@ -216,7 +227,7 @@ fn is_terminal_event(event_type: Option<&str>) -> bool {
 pub fn event_has_unrepresentable_extension(event: &Value) -> bool {
     event.as_object().is_some_and(|object| {
         object.keys().any(|key| {
-            table_fsm::select(KNOWN_EVENT_FIELDS, |field| *field == key.as_str()).is_none()
+            table_fsm::select(KNOWN_EVENT_FIELDS, |(field, _)| *field == key.as_str()).is_none()
         })
     }) || !empty_logprobs(event)
         || event
@@ -351,11 +362,18 @@ fn event_requires_message_association(event: &Value) -> bool {
     let facts = super::message_association_chip::MessageAssociationFacts {
         has_item: item.is_some(),
         item_is_message: item.is_some_and(|item| {
-            known_wire_type(item["type"].as_str(), RESPONSES_MESSAGE_ITEM_TYPES)
+            routecodex_v3_config::table_fsm::contains_key_opt(
+                RESPONSES_MESSAGE_ITEM_TYPES,
+                item["type"].as_str(),
+            )
         }),
         has_part: part.is_some(),
-        part_is_output_text: part
-            .is_some_and(|part| known_wire_type(part["type"].as_str(), RESPONSES_TEXT_PART_TYPES)),
+        part_is_output_text: part.is_some_and(|part| {
+            routecodex_v3_config::table_fsm::contains_key_opt(
+                RESPONSES_TEXT_PART_TYPES,
+                part["type"].as_str(),
+            )
+        }),
         rule_association: responses_event_rule(event["type"].as_str())
             .is_some_and(|rule| rule.message_association),
     };
@@ -387,7 +405,10 @@ fn rewrite_snapshot(
     for item in original {
         if let Some(index) = association.item_index(&item) {
             associated.push((index, item));
-        } else if known_wire_type(item["type"].as_str(), RESPONSES_MESSAGE_ITEM_TYPES) {
+        } else if routecodex_v3_config::table_fsm::contains_key_opt(
+            RESPONSES_MESSAGE_ITEM_TYPES,
+            item["type"].as_str(),
+        ) {
             return false;
         } else {
             if !associated.is_empty() {
@@ -1100,7 +1121,10 @@ fn push_event(output: &mut Vec<Vec<u8>>, sequence: &mut u64, mut event: Value) -
 fn emit_item(output: &mut Vec<Vec<u8>>, sequence: &mut u64, index: usize, item: &Value) -> bool {
     let mut added = item.clone();
     added["status"] = "in_progress".into();
-    if known_wire_type(item["type"].as_str(), RESPONSES_FUNCTION_CALL_ITEM_TYPES) {
+    if routecodex_v3_config::table_fsm::contains_key_opt(
+        RESPONSES_FUNCTION_CALL_ITEM_TYPES,
+        item["type"].as_str(),
+    ) {
         added["arguments"] = "".into();
     } else {
         added["content"] = json!([]);
@@ -1112,7 +1136,10 @@ fn emit_item(output: &mut Vec<Vec<u8>>, sequence: &mut u64, index: usize, item: 
     ) {
         return false;
     }
-    if known_wire_type(item["type"].as_str(), RESPONSES_FUNCTION_CALL_ITEM_TYPES) {
+    if routecodex_v3_config::table_fsm::contains_key_opt(
+        RESPONSES_FUNCTION_CALL_ITEM_TYPES,
+        item["type"].as_str(),
+    ) {
         for kind in [
             "response.function_call_arguments.delta",
             "response.function_call_arguments.done",
@@ -1130,7 +1157,10 @@ fn emit_item(output: &mut Vec<Vec<u8>>, sequence: &mut u64, index: usize, item: 
     } else if let Some(parts) = item["content"].as_array() {
         for (ci, part) in parts.iter().enumerate() {
             let mut added_part = part.clone();
-            if known_wire_type(part["type"].as_str(), RESPONSES_TEXT_PART_TYPES) {
+            if routecodex_v3_config::table_fsm::contains_key_opt(
+                RESPONSES_TEXT_PART_TYPES,
+                part["type"].as_str(),
+            ) {
                 added_part["text"] = "".into();
             }
             if !push_event(
@@ -1140,7 +1170,10 @@ fn emit_item(output: &mut Vec<Vec<u8>>, sequence: &mut u64, index: usize, item: 
             ) {
                 return false;
             }
-            if known_wire_type(part["type"].as_str(), RESPONSES_TEXT_PART_TYPES) {
+            if routecodex_v3_config::table_fsm::contains_key_opt(
+                RESPONSES_TEXT_PART_TYPES,
+                part["type"].as_str(),
+            ) {
                 if !push_event(
                     output,
                     sequence,
@@ -1235,7 +1268,7 @@ fn original_carrier_kinds(
         if let Some(update) =
             responses_event_rule(event["type"].as_str()).and_then(|rule| rule.carrier_kind)
         {
-            update(slot);
+            apply_carrier_kind_update(update, slot);
         }
     }
     kinds
@@ -1276,7 +1309,7 @@ fn delivered_carrier_state(
         if let Some(update) =
             responses_event_rule(event["type"].as_str()).and_then(|rule| rule.delivered)
         {
-            update(slot, content_index, event);
+            apply_delivered_event_update(update, slot, content_index, event);
         }
     }
     delivered
@@ -1326,7 +1359,10 @@ fn resume_emitted_items(
         let part_state = delivered.parts.get(&content_index);
         if kinds.part_added && !part_state.is_some_and(|part_state| part_state.added) {
             let mut added_part = part.clone();
-            if known_wire_type(part["type"].as_str(), RESPONSES_TEXT_PART_TYPES) {
+            if routecodex_v3_config::table_fsm::contains_key_opt(
+                RESPONSES_TEXT_PART_TYPES,
+                part["type"].as_str(),
+            ) {
                 added_part["text"] = "".into();
             }
             if !push_event(
@@ -1337,7 +1373,10 @@ fn resume_emitted_items(
                 return false;
             }
         }
-        if known_wire_type(part["type"].as_str(), RESPONSES_TEXT_PART_TYPES) {
+        if routecodex_v3_config::table_fsm::contains_key_opt(
+            RESPONSES_TEXT_PART_TYPES,
+            part["type"].as_str(),
+        ) {
             let text = part["text"].as_str().unwrap_or_default();
             let Some(remaining) =
                 text.strip_prefix(part_state.map_or("", |part_state| part_state.text.as_str()))

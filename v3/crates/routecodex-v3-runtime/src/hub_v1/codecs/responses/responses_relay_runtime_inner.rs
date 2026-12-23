@@ -4,7 +4,7 @@ use super::relay_runtime_core::{
     V3RelayMaterializedResponseInput, V3RelayMaterializedResponseOutput, V3RelayProtocolCodec,
     V3RelayRefillCarrier, V3RelaySseMode,
 };
-use super::relay_runtime_shared::{V3RelayCoreError, V3RelayProviderFailure};
+use super::relay_runtime_shared::{V3RelayCoreError, V3RelayErrorShape, V3RelayProviderFailure};
 use super::*;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -44,18 +44,7 @@ pub(super) fn responses_failure_to_relay_failure(
         terminal_disposition: failure.terminal_disposition,
         error_operator_fault: failure.error_operator_fault,
         failed_attempt_evidence: failure.failed_attempt_evidence,
-        error_type_fn: |body| {
-            body.pointer("/error/code")
-                .or_else(|| body.pointer("/error/type"))
-                .and_then(Value::as_str)
-                .map(ToOwned::to_owned)
-        },
-        error_message_fn: |body| {
-            body.pointer("/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or("provider failure")
-                .to_string()
-        },
+        error_shape: V3RelayErrorShape::ResponsesPolicy,
     };
     (relay, code)
 }
@@ -65,9 +54,13 @@ pub(super) fn relay_failure_to_responses_failure(
     observability: Option<V3RuntimeObservability>,
     provider_failure_events: Vec<V3RuntimeProviderFailureObservation>,
 ) -> V3ResponsesRelayProviderFailure {
-    let policy_error_type = (failure.error_type_fn)(&failure.client_response)
+    let policy_error_type = failure
+        .error_shape
+        .extract_error_type(&failure.client_response)
         .unwrap_or_else(|| "provider_failure".to_string());
-    let policy_error_message = (failure.error_message_fn)(&failure.client_response);
+    let policy_error_message = failure
+        .error_shape
+        .extract_error_message(&failure.client_response);
     let provider_id = failure
         .client_response
         .pointer("/error/provider_id")
@@ -787,6 +780,13 @@ pub(crate) struct V3ResponsesRelayToolOutputIds {
     pub(crate) consumed_ids: Vec<String>,
 }
 
+// @table:decisions object=ResponsesRelayToolOutputItemTypes module=responses-relay-runtime
+const RESPONSES_RELAY_TOOL_OUTPUT_ITEM_TYPES: &[(&str, bool)] = &[
+    ("function_call_output", true),
+    ("custom_tool_call_output", true),
+    ("tool_call_output", true),
+];
+
 pub(crate) fn find_responses_tool_output_ids(
     payload: &Value,
 ) -> Result<V3ResponsesRelayToolOutputIds, V3ResponsesRelayRuntimeError> {
@@ -797,10 +797,17 @@ pub(crate) fn find_responses_tool_output_ids(
         .into_iter()
         .flatten()
     {
-        if !matches!(
-            item.get("type").and_then(Value::as_str),
-            Some("function_call_output" | "custom_tool_call_output" | "tool_call_output")
-        ) {
+        let is_tool_output = item
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|item_type| {
+                routecodex_v3_config::table_fsm::select(
+                    RESPONSES_RELAY_TOOL_OUTPUT_ITEM_TYPES,
+                    |&(row, _)| row == item_type,
+                )
+                .is_some()
+            });
+        if !is_tool_output {
             continue;
         }
         let id = item

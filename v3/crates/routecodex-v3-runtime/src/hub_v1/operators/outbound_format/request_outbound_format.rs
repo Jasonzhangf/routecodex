@@ -2,6 +2,17 @@ use super::ResponsesTextFormatClass;
 use super::V3HubEntryProtocol;
 use serde_json::{json, Map, Value};
 
+// @table:decisions object=ResponsesToolAssociationFields module=outbound-format
+const RESPONSES_TOOL_ASSOCIATION_FIELDS: &[(&str, bool)] = &[
+    ("tool_index", true),
+    ("declaration_index", true),
+    ("canonical_index", true),
+    ("tool_fields", true),
+    ("bindings", true),
+    ("fields", true),
+    ("parameters_json_schema_present", true),
+];
+
 /// Gemini's URL action carries transport intent. The other standard protocols
 /// represent that same intent in the provider request's `stream` field.
 pub(crate) fn project_standard_request_transport_intent(
@@ -735,9 +746,16 @@ fn project_responses_request_chat_extension_to_openai_responses(
     let row = projected
         .as_object_mut()
         .ok_or_else(|| "OpenAI Responses projection requires an object".to_string())?;
+    // @table:decisions object=ResponsesRequestChatExtensionField module=outbound-format
+    const RESPONSES_REQUEST_CHAT_EXTENSION_FIELDS: &[(&str, bool)] = &[
+        ("metadata", true),
+        ("prompt_cache_key", true),
+        ("store", true),
+        ("text", true),
+    ];
     for (key, value) in routecodex_v3_config::table_fsm::matching_map(
-        &["metadata", "prompt_cache_key", "store", "text"],
-        |&key| extension.get(key).map(|value| (key, value)),
+        RESPONSES_REQUEST_CHAT_EXTENSION_FIELDS,
+        |&(key, _)| extension.get(key).map(|value| (key, value)),
     ) {
         insert_unless_matching(row, key, value.clone(), "responses")?;
     }
@@ -845,11 +863,11 @@ fn project_responses_text_format_to_openai_chat_response_format(
                     );
                 }
             }
-            record_unmapped_responses_text_format_keys(format, &["type"], drops);
+            record_unmapped_responses_text_format_keys(format, RESPONSES_TEXT_FORMAT_KEYS, drops);
             Ok(())
         }
         ResponsesTextFormatClass::JsonObject => {
-            record_unmapped_responses_text_format_keys(format, &["type"], drops);
+            record_unmapped_responses_text_format_keys(format, RESPONSES_TEXT_FORMAT_KEYS, drops);
             insert_unless_matching(
                 row,
                 "response_format",
@@ -860,7 +878,7 @@ fn project_responses_text_format_to_openai_chat_response_format(
         ResponsesTextFormatClass::JsonSchema => {
             record_unmapped_responses_text_format_keys(
                 format,
-                &["type", "name", "description", "schema", "strict"],
+                RESPONSES_TEXT_FORMAT_JSON_SCHEMA_KEYS,
                 drops,
             );
             let name = format
@@ -916,13 +934,26 @@ fn project_responses_text_format_to_openai_chat_response_format(
     }
 }
 
+// @table:decisions object=ResponsesTextFormatKey module=outbound-format
+const RESPONSES_TEXT_FORMAT_KEYS: &[(&str, bool)] = &[("type", true)];
+// @table:decisions object=ResponsesTextFormatJsonSchemaKey module=outbound-format
+const RESPONSES_TEXT_FORMAT_JSON_SCHEMA_KEYS: &[(&str, bool)] = &[
+    ("type", true),
+    ("name", true),
+    ("description", true),
+    ("schema", true),
+    ("strict", true),
+];
+
 fn record_unmapped_responses_text_format_keys(
     format: &Map<String, Value>,
-    allowed: &[&str],
+    allowed: &[(&str, bool)],
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) {
     for (key, value) in format {
-        if routecodex_v3_config::table_fsm::select(allowed, |&field| field == key).is_some() {
+        if routecodex_v3_config::table_fsm::select(allowed, |&(field, _)| field == key.as_str())
+            .is_some()
+        {
             continue;
         }
         drops.push(V3ProjectionDropRecord::new(
@@ -983,15 +1014,9 @@ fn take_responses_request_chat_extension(
                         .and_then(Value::as_object)
                         .is_some_and(|tool| tool.keys().all(|key| key == "functionDeclarations"));
                     let known_association_fields = association.keys().all(|key| {
-                        matches!(
+                        routecodex_v3_config::table_fsm::contains_key(
+                            RESPONSES_TOOL_ASSOCIATION_FIELDS,
                             key.as_str(),
-                            "tool_index"
-                                | "declaration_index"
-                                | "canonical_index"
-                                | "tool_fields"
-                                | "bindings"
-                                | "fields"
-                                | "parameters_json_schema_present"
                         )
                     });
 

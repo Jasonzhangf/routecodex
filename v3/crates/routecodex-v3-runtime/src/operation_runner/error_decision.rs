@@ -9,11 +9,7 @@ use super::{compiled_graph_node_ids, OperationRunnerError, V3OperationGraph};
 use pipeline_runtime::ontology::CompositeChip;
 use routecodex_v3_config::ontology::describe_chip_inspection;
 use routecodex_v3_error::{
-    build_v3_error_03_target_local_action_from_v3_error_02,
-    build_v3_error_04_target_exhaustion_decision_with_provider_availability,
-    build_v3_error_05_execution_decision_from_v3_error_04,
-    try_build_v3_error_02_classified_from_v3_error_01, V3Error01SourceRaised,
-    V3Error05ExecutionDecision, V3Error06ClientProjected, V3ErrorActionScope,
+    V3Error01SourceRaised, V3Error05ExecutionDecision, V3Error06ClientProjected, V3ErrorActionScope,
 };
 use serde_json::{json, Value};
 
@@ -60,20 +56,6 @@ pub(crate) fn run_v3_error_02_to_05_decision_operators(
         scope,
         route_pool_remaining_after_exclusion,
         default_pool_available,
-        classify: |source| {
-            try_build_v3_error_02_classified_from_v3_error_01(source, None).map_err(str::to_owned)
-        },
-        local_action: |classified, scope, remaining| {
-            build_v3_error_03_target_local_action_from_v3_error_02(classified, scope, remaining)
-        },
-        exhaustion: |local, remaining, default_available| {
-            build_v3_error_04_target_exhaustion_decision_with_provider_availability(
-                local,
-                remaining,
-                default_available,
-            )
-        },
-        decide: |exhaustion| build_v3_error_05_execution_decision_from_v3_error_04(exhaustion),
     };
     run_precompiled_error_02_to_05(&context, source)
 }

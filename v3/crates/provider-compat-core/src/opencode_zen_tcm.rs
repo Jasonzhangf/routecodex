@@ -254,10 +254,16 @@ fn choice_name(tool: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
+// @table:decisions object=ExecutorChoiceModes module=provider-compat-zen
+const EXECUTOR_CHOICE_MODES: &[(&str, bool)] = &[("auto", true), ("required", true)];
+
 fn executor_choice_allowed(choice: Option<&Value>, name: &str) -> bool {
     match choice {
         None | Some(Value::Null) => true,
-        Some(Value::String(mode)) => matches!(mode.as_str(), "auto" | "required"),
+        Some(Value::String(mode)) => {
+            routecodex_v3_fsm::select(EXECUTOR_CHOICE_MODES, |&(row, _)| row == mode.as_str())
+                .is_some()
+        }
         Some(choice) if choice["type"] == "function" => choice_name(choice) == Some(name),
         Some(choice) if choice["type"] == "allowed_tools" => choice["allowed_tools"]["tools"]
             .as_array()

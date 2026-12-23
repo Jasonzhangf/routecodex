@@ -204,40 +204,57 @@ enum DeliveryStateOp {
     MarkRead,
 }
 
-const DELIVERY_STATE_FSM: routecodex_v3_fsm::TableFsmSpec<
-    DeliveryState,
-    DeliveryStateOp,
-    (),
-    DeliveryState,
-> = routecodex_v3_fsm::TableFsmSpec {
-    is_terminal: |s| s == DeliveryState::Read,
-    terminal_reason: "delivery evidence already reached Read",
-    rules: &[
-        routecodex_v3_fsm::TableFsmOpRule {
-            op: DeliveryStateOp::AdvanceToReply,
-            guard: |s, _| {
-                if s == DeliveryState::Executed {
-                    Ok(())
-                } else {
-                    Err("requires Executed state".into())
-                }
-            },
-            plan: |_, _| DeliveryState::Replied,
-        },
-        routecodex_v3_fsm::TableFsmOpRule {
-            op: DeliveryStateOp::MarkRead,
-            guard: |s, _| {
-                if s == DeliveryState::Replied {
-                    Ok(())
-                } else {
-                    Err("requires Replied state".into())
-                }
-            },
-            plan: |_, _| DeliveryState::Read,
-        },
-    ],
-    apply: |_, &next| next,
-};
+#[derive(Debug, Clone, Copy)]
+struct DeliveryStateTransition {
+    from: DeliveryState,
+    op: DeliveryStateOp,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    guard: &'static str,
+    to: DeliveryState,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    emit: &'static str,
+}
+
+// @table:transitions object=DeliveryEvidence module=hooks initial=Accepted,Executed terminal=Read,Accepted,Delivered
+const DELIVERY_STATE_TRANSITIONS: &[DeliveryStateTransition] = &[
+    DeliveryStateTransition {
+        from: DeliveryState::Executed,
+        op: DeliveryStateOp::AdvanceToReply,
+        guard: "executed",
+        to: DeliveryState::Replied,
+        emit: "delivery.replied",
+    },
+    DeliveryStateTransition {
+        from: DeliveryState::Replied,
+        op: DeliveryStateOp::MarkRead,
+        guard: "replied",
+        to: DeliveryState::Read,
+        emit: "delivery.read",
+    },
+];
+
+fn delivery_state_deny_reason(state: DeliveryState, op: DeliveryStateOp) -> String {
+    if state == DeliveryState::Read {
+        return "delivery evidence already reached Read".to_string();
+    }
+    match op {
+        DeliveryStateOp::AdvanceToReply => "requires Executed state".to_string(),
+        DeliveryStateOp::MarkRead => "requires Replied state".to_string(),
+    }
+}
+
+fn evaluate_delivery_state_transition(
+    state: DeliveryState,
+    op: DeliveryStateOp,
+) -> Result<DeliveryState, String> {
+    routecodex_v3_fsm::decide_one(
+        DELIVERY_STATE_TRANSITIONS,
+        |row| row.from == state && row.op == op,
+        |row| *row,
+    )
+    .map(|row| row.to)
+    .map_err(|_| delivery_state_deny_reason(state, op))
+}
 
 // @table:decisions object=DeliveryStateRank module=hooks
 const DELIVERY_STATE_RANKS: &[(DeliveryState, u8)] = &[
@@ -256,13 +273,12 @@ impl DeliveryEvidenceRecord {
     }
 
     pub fn advance_to_reply(&self) -> Result<Self, DeliveryEvidenceError> {
-        let plan = DELIVERY_STATE_FSM
-            .evaluate(self.state, DeliveryStateOp::AdvanceToReply, &())
+        let next = evaluate_delivery_state_transition(self.state, DeliveryStateOp::AdvanceToReply)
             .map_err(|_| {
                 DeliveryEvidenceError::MissingReplyEvidence(self.intent_id.clone(), self.state)
             })?;
         Ok(Self {
-            state: DELIVERY_STATE_FSM.apply(self.state, &plan),
+            state: next,
             ..self.clone()
         })
     }
@@ -272,13 +288,12 @@ impl DeliveryEvidenceRecord {
         cursor: &str,
         read_item_id: &str,
     ) -> Result<Self, DeliveryEvidenceError> {
-        let plan = DELIVERY_STATE_FSM
-            .evaluate(self.state, DeliveryStateOp::MarkRead, &())
+        let next = evaluate_delivery_state_transition(self.state, DeliveryStateOp::MarkRead)
             .map_err(|_| {
                 DeliveryEvidenceError::MissingReadEvidence(self.intent_id.clone(), self.state)
             })?;
         Ok(Self {
-            state: DELIVERY_STATE_FSM.apply(self.state, &plan),
+            state: next,
             cursor: Some(cursor.to_string()),
             read_item_id: Some(read_item_id.to_string()),
             ..self.clone()
@@ -593,75 +608,179 @@ pub enum PersistedIntentPhase {
     Failed,
 }
 
-const PERSISTED_INTENT_PHASE_FSM: routecodex_v3_fsm::TableFsmSpec<
-    PersistedIntentPhase,
-    PersistedIntentPhase,
-    (),
-    PersistedIntentPhase,
-> = routecodex_v3_fsm::TableFsmSpec {
-    is_terminal: |_| false,
-    terminal_reason: "",
-    rules: &[
-        routecodex_v3_fsm::TableFsmOpRule {
-            op: PersistedIntentPhase::Pending,
-            guard: |_, _| Ok(()),
-            plan: |_, _| PersistedIntentPhase::Pending,
-        },
-        routecodex_v3_fsm::TableFsmOpRule {
-            op: PersistedIntentPhase::Deferred,
-            guard: |p, _| {
-                if matches!(
-                    p,
-                    PersistedIntentPhase::Pending | PersistedIntentPhase::Deferred
-                ) {
-                    Ok(())
-                } else {
-                    Err("cannot defer an already settled intent".into())
-                }
-            },
-            plan: |_, _| PersistedIntentPhase::Deferred,
-        },
-        routecodex_v3_fsm::TableFsmOpRule {
-            op: PersistedIntentPhase::Sent,
-            guard: |p, _| {
-                if matches!(
-                    p,
-                    PersistedIntentPhase::Pending
-                        | PersistedIntentPhase::Deferred
-                        | PersistedIntentPhase::UnknownDelivery
-                        | PersistedIntentPhase::Sent
-                ) {
-                    Ok(())
-                } else {
-                    Err("cannot mark failed intent as Sent".into())
-                }
-            },
-            plan: |_, _| PersistedIntentPhase::Sent,
-        },
-        routecodex_v3_fsm::TableFsmOpRule {
-            op: PersistedIntentPhase::UnknownDelivery,
-            guard: |p, _| {
-                if matches!(
-                    p,
-                    PersistedIntentPhase::Pending
-                        | PersistedIntentPhase::Deferred
-                        | PersistedIntentPhase::UnknownDelivery
-                ) {
-                    Ok(())
-                } else {
-                    Err("cannot downgrade settled intent to UnknownDelivery".into())
-                }
-            },
-            plan: |_, _| PersistedIntentPhase::UnknownDelivery,
-        },
-        routecodex_v3_fsm::TableFsmOpRule {
-            op: PersistedIntentPhase::Failed,
-            guard: |_, _| Ok(()),
-            plan: |_, _| PersistedIntentPhase::Failed,
-        },
-    ],
-    apply: |_, &next| next,
-};
+#[derive(Debug, Clone, Copy)]
+struct PersistedIntentPhaseTransition {
+    from: PersistedIntentPhase,
+    op: PersistedIntentPhase,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    guard: &'static str,
+    to: PersistedIntentPhase,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    emit: &'static str,
+}
+
+// @table:transitions object=PersistedIntent module=hooks initial=Pending
+const PERSISTED_INTENT_PHASE_TRANSITIONS: &[PersistedIntentPhaseTransition] = &[
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Pending,
+        op: PersistedIntentPhase::Pending,
+        guard: "always",
+        to: PersistedIntentPhase::Pending,
+        emit: "intent.pending",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Deferred,
+        op: PersistedIntentPhase::Pending,
+        guard: "always",
+        to: PersistedIntentPhase::Pending,
+        emit: "intent.pending",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Sent,
+        op: PersistedIntentPhase::Pending,
+        guard: "always",
+        to: PersistedIntentPhase::Pending,
+        emit: "intent.pending",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::UnknownDelivery,
+        op: PersistedIntentPhase::Pending,
+        guard: "always",
+        to: PersistedIntentPhase::Pending,
+        emit: "intent.pending",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Failed,
+        op: PersistedIntentPhase::Pending,
+        guard: "always",
+        to: PersistedIntentPhase::Pending,
+        emit: "intent.pending",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Pending,
+        op: PersistedIntentPhase::Deferred,
+        guard: "unsettled",
+        to: PersistedIntentPhase::Deferred,
+        emit: "intent.deferred",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Deferred,
+        op: PersistedIntentPhase::Deferred,
+        guard: "unsettled",
+        to: PersistedIntentPhase::Deferred,
+        emit: "intent.deferred",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Pending,
+        op: PersistedIntentPhase::Sent,
+        guard: "not_failed",
+        to: PersistedIntentPhase::Sent,
+        emit: "intent.sent",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Deferred,
+        op: PersistedIntentPhase::Sent,
+        guard: "not_failed",
+        to: PersistedIntentPhase::Sent,
+        emit: "intent.sent",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::UnknownDelivery,
+        op: PersistedIntentPhase::Sent,
+        guard: "not_failed",
+        to: PersistedIntentPhase::Sent,
+        emit: "intent.sent",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Sent,
+        op: PersistedIntentPhase::Sent,
+        guard: "not_failed",
+        to: PersistedIntentPhase::Sent,
+        emit: "intent.sent",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Pending,
+        op: PersistedIntentPhase::UnknownDelivery,
+        guard: "unsettled_or_unknown",
+        to: PersistedIntentPhase::UnknownDelivery,
+        emit: "intent.unknown_delivery",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Deferred,
+        op: PersistedIntentPhase::UnknownDelivery,
+        guard: "unsettled_or_unknown",
+        to: PersistedIntentPhase::UnknownDelivery,
+        emit: "intent.unknown_delivery",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::UnknownDelivery,
+        op: PersistedIntentPhase::UnknownDelivery,
+        guard: "unsettled_or_unknown",
+        to: PersistedIntentPhase::UnknownDelivery,
+        emit: "intent.unknown_delivery",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Pending,
+        op: PersistedIntentPhase::Failed,
+        guard: "always",
+        to: PersistedIntentPhase::Failed,
+        emit: "intent.failed",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Deferred,
+        op: PersistedIntentPhase::Failed,
+        guard: "always",
+        to: PersistedIntentPhase::Failed,
+        emit: "intent.failed",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Sent,
+        op: PersistedIntentPhase::Failed,
+        guard: "always",
+        to: PersistedIntentPhase::Failed,
+        emit: "intent.failed",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::UnknownDelivery,
+        op: PersistedIntentPhase::Failed,
+        guard: "always",
+        to: PersistedIntentPhase::Failed,
+        emit: "intent.failed",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Failed,
+        op: PersistedIntentPhase::Failed,
+        guard: "always",
+        to: PersistedIntentPhase::Failed,
+        emit: "intent.failed",
+    },
+];
+
+fn persisted_intent_phase_deny_reason(op: PersistedIntentPhase) -> String {
+    match op {
+        PersistedIntentPhase::Deferred => "cannot defer an already settled intent".to_string(),
+        PersistedIntentPhase::Sent => "cannot mark failed intent as Sent".to_string(),
+        PersistedIntentPhase::UnknownDelivery => {
+            "cannot downgrade settled intent to UnknownDelivery".to_string()
+        }
+        PersistedIntentPhase::Pending | PersistedIntentPhase::Failed => {
+            "persisted intent phase transition is not declared".to_string()
+        }
+    }
+}
+
+fn evaluate_persisted_intent_phase_transition(
+    state: PersistedIntentPhase,
+    op: PersistedIntentPhase,
+) -> Result<PersistedIntentPhase, String> {
+    routecodex_v3_fsm::decide_one(
+        PERSISTED_INTENT_PHASE_TRANSITIONS,
+        |row| row.from == state && row.op == op,
+        |row| *row,
+    )
+    .map(|row| row.to)
+    .map_err(|_| persisted_intent_phase_deny_reason(op))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1136,8 +1255,8 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
         outcome: DispatchOutcome,
     ) {
         if let Some(record) = self.intents.get_mut(intent_id) {
-            if let Ok(next) = PERSISTED_INTENT_PHASE_FSM.evaluate(record.phase, phase, &()) {
-                record.phase = PERSISTED_INTENT_PHASE_FSM.apply(record.phase, &next);
+            if let Ok(next) = evaluate_persisted_intent_phase_transition(record.phase, phase) {
+                record.phase = next;
             }
             record.outcome = Some(outcome);
             record.error = None;
@@ -1147,9 +1266,9 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
     fn record_sent_attempt(&mut self, intent_id: &str, attempt: SendAttemptEvidence) {
         if let Some(record) = self.intents.get_mut(intent_id) {
             if let Ok(next) =
-                PERSISTED_INTENT_PHASE_FSM.evaluate(record.phase, PersistedIntentPhase::Sent, &())
+                evaluate_persisted_intent_phase_transition(record.phase, PersistedIntentPhase::Sent)
             {
-                record.phase = PERSISTED_INTENT_PHASE_FSM.apply(record.phase, &next);
+                record.phase = next;
             }
             record.baseline = attempt.baseline;
             record.evidence = vec![attempt.delivery.clone()];

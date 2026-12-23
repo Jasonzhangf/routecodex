@@ -18,6 +18,10 @@ use std::time::{Duration, Instant};
 /// Direct lane, so `exposed` stays false and no Error06 projection is claimed.
 pub(crate) use crate::handlers::*;
 
+// @table:decisions object=NonResponsesEntryProtocols module=server-endpoint-handlers
+const NON_RESPONSES_ENTRY_PROTOCOLS: &[(&str, bool)] =
+    &[("gemini", true), ("anthropic", true), ("openai_chat", true)];
+
 pub(crate) fn pending_endpoint_after_json_parse(
     state: Arc<V3ListenerState>,
     front_connection_identity: Option<V3FrontConnectionIdentity>,
@@ -414,10 +418,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
         .await;
     }
     if entry_protocol != "responses"
-        && matches!(
-            entry_protocol.as_str(),
-            "gemini" | "anthropic" | "openai_chat"
-        )
+        && routecodex_v3_config::table_fsm::contains_key(NON_RESPONSES_ENTRY_PROTOCOLS, entry_protocol.as_str())
         && matches!(
             execution_mode,
             V3EntryProtocolExecutionMode::Direct | V3EntryProtocolExecutionMode::Relay

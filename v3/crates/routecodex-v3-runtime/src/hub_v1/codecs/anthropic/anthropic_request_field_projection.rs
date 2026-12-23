@@ -1,6 +1,9 @@
 use serde_json::{json, Map, Value};
 
-use super::anthropic_codec::V3AnthropicCodecError;
+use super::anthropic_codec::{in_anthropic_set, V3AnthropicCodecError, ANTHROPIC_SUMMARY_POLICIES};
+// @table:decisions object=AnthropicTextVerbosityValues module=anthropic-codec
+const ANTHROPIC_TEXT_VERBOSITY_VALUES: &[(&str, bool)] =
+    &[("low", true), ("medium", true), ("high", true)];
 use crate::projection_drop_log::V3ProjectionDropRecord;
 
 pub(super) fn project_chat_store_to_anthropic_wire(
@@ -211,7 +214,7 @@ pub(super) fn project_responses_text_as_anthropic_output_config(
     if let Some(verbosity) = text.get("verbosity") {
         if !verbosity
             .as_str()
-            .is_some_and(|value| matches!(value, "low" | "medium" | "high"))
+            .is_some_and(|value| in_anthropic_set(ANTHROPIC_TEXT_VERBOSITY_VALUES, value))
         {
             return Err(V3AnthropicCodecError::MalformedField {
                 field: "routecodex_chat_extension.responses_request.text.verbosity",
@@ -254,7 +257,7 @@ pub(super) fn reject_responses_reasoning_summary_for_anthropic(
     };
     if !summary
         .as_str()
-        .is_some_and(|value| matches!(value, "auto" | "concise" | "detailed"))
+        .is_some_and(|value| in_anthropic_set(ANTHROPIC_SUMMARY_POLICIES, value))
     {
         return Err(V3AnthropicCodecError::MalformedField {
             field: "reasoning_summary_policy",

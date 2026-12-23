@@ -719,10 +719,20 @@ fn scrub_value(redactor: &SecretRedactor, value: Value) -> Value {
     }
 }
 
+// @table:decisions object=ProviderProbeSecretHeaders module=admin-provider-probe
+const PROVIDER_PROBE_SECRET_HEADERS: &[(&str, bool)] = &[
+    ("authorization", true),
+    ("x-api-key", true),
+    ("api_key", true),
+    ("apikey", true),
+    ("x-goog-api-key", true),
+    ("cookie", true),
+];
+
 fn is_secret_header_key(key: &str) -> bool {
-    matches!(
-        key.to_ascii_lowercase().as_str(),
-        "authorization" | "x-api-key" | "api_key" | "apikey" | "x-goog-api-key" | "cookie"
+    routecodex_v3_config::table_fsm::contains_key(
+        PROVIDER_PROBE_SECRET_HEADERS,
+        &key.to_ascii_lowercase(),
     )
 }
 

@@ -24,9 +24,7 @@ use routecodex_v3_config::ontology::describe_chip_inspection;
 use routecodex_v3_config::table_fsm::l0_chips::{
     l0_match_ordered_rule, V3L0MatchedRulePort, V3L0OrderedRulePolicy,
 };
-use routecodex_v3_config::table_fsm::{
-    decide_one, ordered, DecisionError, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
-};
+use routecodex_v3_config::table_fsm::{decide_one, ordered, DecisionError, TableFsmEnabledOp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -171,51 +169,360 @@ fn guard_cooldown_paid_diag(
     .map_err(str::to_owned)
 }
 
-fn apply_cooldown_plan(
-    _: V3CooldownLifecycleState,
-    plan: &V3CooldownTransitionPlan,
-) -> V3CooldownLifecycleState {
-    (*plan).target_state()
+fn plan_cooldown_paid_diag(
+    state: V3CooldownLifecycleState,
+    _: &V3CooldownOpContext,
+) -> V3CooldownTransitionPlan {
+    V3CooldownTransitionPlan::RunPaidDiagnostic {
+        preserve_state: state,
+    }
 }
 
-const COOLDOWN_OPERATOR_TABLE: TableFsmSpec<
-    V3CooldownLifecycleState,
-    V3CooldownOp,
-    V3CooldownOpContext,
-    V3CooldownTransitionPlan,
-> = TableFsmSpec {
-    is_terminal: |_| false,
-    terminal_reason: "",
-    rules: &[
-        TableFsmOpRule {
-            op: V3CooldownOp::Add,
-            guard: guard_cooldown_add,
-            plan: plan_cooldown_add,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CooldownGuardKind {
+    Add,
+    Release,
+    EnableTrial,
+    PaidDiagnostic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CooldownPlanKind {
+    Add,
+    Release,
+    EnableTrial,
+    PaidDiagnostic,
+}
+
+fn resolve_cooldown_guard(
+    kind: CooldownGuardKind,
+    state: V3CooldownLifecycleState,
+    ctx: &V3CooldownOpContext,
+) -> Result<(), String> {
+    mux::mux2_lazy(
+        cmp::eq(kind, CooldownGuardKind::Add),
+        (),
+        |_| guard_cooldown_add(state, ctx),
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(kind, CooldownGuardKind::Release),
+                (),
+                |_| guard_cooldown_release(state, ctx),
+                |_| {
+                    mux::mux2_lazy(
+                        cmp::eq(kind, CooldownGuardKind::EnableTrial),
+                        (),
+                        |_| guard_cooldown_enable_trial(state, ctx),
+                        |_| guard_cooldown_paid_diag(state, ctx),
+                    )
+                },
+            )
         },
-        TableFsmOpRule {
-            op: V3CooldownOp::Release,
-            guard: guard_cooldown_release,
-            plan: plan_cooldown_release,
+    )
+}
+
+fn resolve_cooldown_plan(
+    kind: CooldownPlanKind,
+    state: V3CooldownLifecycleState,
+    ctx: &V3CooldownOpContext,
+) -> V3CooldownTransitionPlan {
+    mux::mux2_lazy(
+        cmp::eq(kind, CooldownPlanKind::Add),
+        (),
+        |_| plan_cooldown_add(state, ctx),
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(kind, CooldownPlanKind::Release),
+                (),
+                |_| plan_cooldown_release(state, ctx),
+                |_| {
+                    mux::mux2_lazy(
+                        cmp::eq(kind, CooldownPlanKind::EnableTrial),
+                        (),
+                        |_| plan_cooldown_enable_trial(state, ctx),
+                        |_| plan_cooldown_paid_diag(state, ctx),
+                    )
+                },
+            )
         },
-        TableFsmOpRule {
-            op: V3CooldownOp::EnableNextTrial,
-            guard: guard_cooldown_enable_trial,
-            plan: plan_cooldown_enable_trial,
-        },
-        TableFsmOpRule {
-            op: V3CooldownOp::PaidDiagnostic,
-            guard: guard_cooldown_paid_diag,
-            plan: |s, _| V3CooldownTransitionPlan::RunPaidDiagnostic { preserve_state: s },
-        },
-    ],
-    apply: apply_cooldown_plan,
-};
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+struct CooldownTransitionRow {
+    from: V3CooldownLifecycleState,
+    op: V3CooldownOp,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    guard: &'static str,
+    to: V3CooldownLifecycleState,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    emit: &'static str,
+    guard_fn: CooldownGuardKind,
+    plan_fn: CooldownPlanKind,
+}
+
+const COOLDOWN_OPERATIONS: [V3CooldownOp; 4] = [
+    V3CooldownOp::Add,
+    V3CooldownOp::Release,
+    V3CooldownOp::EnableNextTrial,
+    V3CooldownOp::PaidDiagnostic,
+];
+
+// @table:transitions object=CooldownLifecycle module=provider-health initial=Routable,SessionCooldown
+const COOLDOWN_TRANSITIONS: &[CooldownTransitionRow] = &[
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Routable,
+        op: V3CooldownOp::Add,
+        guard: "auth_key_kind",
+        to: V3CooldownLifecycleState::AuthKeyCooldown,
+        emit: "cooldown.added",
+        guard_fn: CooldownGuardKind::Add,
+        plan_fn: CooldownPlanKind::Add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Routable,
+        op: V3CooldownOp::Add,
+        guard: "probe_kind",
+        to: V3CooldownLifecycleState::Blocked,
+        emit: "cooldown.added",
+        guard_fn: CooldownGuardKind::Add,
+        plan_fn: CooldownPlanKind::Add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::SessionCooldown,
+        op: V3CooldownOp::Add,
+        guard: "auth_key_kind",
+        to: V3CooldownLifecycleState::AuthKeyCooldown,
+        emit: "cooldown.added",
+        guard_fn: CooldownGuardKind::Add,
+        plan_fn: CooldownPlanKind::Add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::SessionCooldown,
+        op: V3CooldownOp::Add,
+        guard: "probe_kind",
+        to: V3CooldownLifecycleState::Blocked,
+        emit: "cooldown.added",
+        guard_fn: CooldownGuardKind::Add,
+        plan_fn: CooldownPlanKind::Add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::AuthKeyCooldown,
+        op: V3CooldownOp::Add,
+        guard: "auth_key_kind",
+        to: V3CooldownLifecycleState::AuthKeyCooldown,
+        emit: "cooldown.added",
+        guard_fn: CooldownGuardKind::Add,
+        plan_fn: CooldownPlanKind::Add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::AuthKeyCooldown,
+        op: V3CooldownOp::Add,
+        guard: "probe_kind",
+        to: V3CooldownLifecycleState::Blocked,
+        emit: "cooldown.added",
+        guard_fn: CooldownGuardKind::Add,
+        plan_fn: CooldownPlanKind::Add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Blocked,
+        op: V3CooldownOp::Add,
+        guard: "auth_key_kind",
+        to: V3CooldownLifecycleState::AuthKeyCooldown,
+        emit: "cooldown.added",
+        guard_fn: CooldownGuardKind::Add,
+        plan_fn: CooldownPlanKind::Add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Blocked,
+        op: V3CooldownOp::Add,
+        guard: "probe_kind",
+        to: V3CooldownLifecycleState::Blocked,
+        emit: "cooldown.added",
+        guard_fn: CooldownGuardKind::Add,
+        plan_fn: CooldownPlanKind::Add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Waiting,
+        op: V3CooldownOp::Add,
+        guard: "auth_key_kind",
+        to: V3CooldownLifecycleState::AuthKeyCooldown,
+        emit: "cooldown.added",
+        guard_fn: CooldownGuardKind::Add,
+        plan_fn: CooldownPlanKind::Add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Waiting,
+        op: V3CooldownOp::Add,
+        guard: "probe_kind",
+        to: V3CooldownLifecycleState::Blocked,
+        emit: "cooldown.added",
+        guard_fn: CooldownGuardKind::Add,
+        plan_fn: CooldownPlanKind::Add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Probing,
+        op: V3CooldownOp::Add,
+        guard: "auth_key_kind",
+        to: V3CooldownLifecycleState::AuthKeyCooldown,
+        emit: "cooldown.added",
+        guard_fn: CooldownGuardKind::Add,
+        plan_fn: CooldownPlanKind::Add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Probing,
+        op: V3CooldownOp::Add,
+        guard: "probe_kind",
+        to: V3CooldownLifecycleState::Blocked,
+        emit: "cooldown.added",
+        guard_fn: CooldownGuardKind::Add,
+        plan_fn: CooldownPlanKind::Add,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::SessionCooldown,
+        op: V3CooldownOp::Release,
+        guard: "non_routable",
+        to: V3CooldownLifecycleState::Routable,
+        emit: "cooldown.released",
+        guard_fn: CooldownGuardKind::Release,
+        plan_fn: CooldownPlanKind::Release,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::AuthKeyCooldown,
+        op: V3CooldownOp::Release,
+        guard: "non_routable",
+        to: V3CooldownLifecycleState::Routable,
+        emit: "cooldown.released",
+        guard_fn: CooldownGuardKind::Release,
+        plan_fn: CooldownPlanKind::Release,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Blocked,
+        op: V3CooldownOp::Release,
+        guard: "non_routable",
+        to: V3CooldownLifecycleState::Routable,
+        emit: "cooldown.released",
+        guard_fn: CooldownGuardKind::Release,
+        plan_fn: CooldownPlanKind::Release,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Waiting,
+        op: V3CooldownOp::Release,
+        guard: "non_routable",
+        to: V3CooldownLifecycleState::Routable,
+        emit: "cooldown.released",
+        guard_fn: CooldownGuardKind::Release,
+        plan_fn: CooldownPlanKind::Release,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Probing,
+        op: V3CooldownOp::Release,
+        guard: "non_routable",
+        to: V3CooldownLifecycleState::Routable,
+        emit: "cooldown.released",
+        guard_fn: CooldownGuardKind::Release,
+        plan_fn: CooldownPlanKind::Release,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::AuthKeyCooldown,
+        op: V3CooldownOp::EnableNextTrial,
+        guard: "provider_cooldown",
+        to: V3CooldownLifecycleState::Waiting,
+        emit: "cooldown.next_trial",
+        guard_fn: CooldownGuardKind::EnableTrial,
+        plan_fn: CooldownPlanKind::EnableTrial,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Blocked,
+        op: V3CooldownOp::EnableNextTrial,
+        guard: "provider_cooldown",
+        to: V3CooldownLifecycleState::Waiting,
+        emit: "cooldown.next_trial",
+        guard_fn: CooldownGuardKind::EnableTrial,
+        plan_fn: CooldownPlanKind::EnableTrial,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Waiting,
+        op: V3CooldownOp::EnableNextTrial,
+        guard: "provider_cooldown",
+        to: V3CooldownLifecycleState::Waiting,
+        emit: "cooldown.next_trial",
+        guard_fn: CooldownGuardKind::EnableTrial,
+        plan_fn: CooldownPlanKind::EnableTrial,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Probing,
+        op: V3CooldownOp::EnableNextTrial,
+        guard: "probing_preserve",
+        to: V3CooldownLifecycleState::Probing,
+        emit: "cooldown.next_trial",
+        guard_fn: CooldownGuardKind::EnableTrial,
+        plan_fn: CooldownPlanKind::EnableTrial,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Routable,
+        op: V3CooldownOp::PaidDiagnostic,
+        guard: "provider_key_and_model",
+        to: V3CooldownLifecycleState::Routable,
+        emit: "cooldown.paid_diagnostic",
+        guard_fn: CooldownGuardKind::PaidDiagnostic,
+        plan_fn: CooldownPlanKind::PaidDiagnostic,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::AuthKeyCooldown,
+        op: V3CooldownOp::PaidDiagnostic,
+        guard: "provider_key_and_model",
+        to: V3CooldownLifecycleState::AuthKeyCooldown,
+        emit: "cooldown.paid_diagnostic",
+        guard_fn: CooldownGuardKind::PaidDiagnostic,
+        plan_fn: CooldownPlanKind::PaidDiagnostic,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Blocked,
+        op: V3CooldownOp::PaidDiagnostic,
+        guard: "provider_key_and_model",
+        to: V3CooldownLifecycleState::Blocked,
+        emit: "cooldown.paid_diagnostic",
+        guard_fn: CooldownGuardKind::PaidDiagnostic,
+        plan_fn: CooldownPlanKind::PaidDiagnostic,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Waiting,
+        op: V3CooldownOp::PaidDiagnostic,
+        guard: "provider_key_and_model",
+        to: V3CooldownLifecycleState::Waiting,
+        emit: "cooldown.paid_diagnostic",
+        guard_fn: CooldownGuardKind::PaidDiagnostic,
+        plan_fn: CooldownPlanKind::PaidDiagnostic,
+    },
+    CooldownTransitionRow {
+        from: V3CooldownLifecycleState::Probing,
+        op: V3CooldownOp::PaidDiagnostic,
+        guard: "provider_key_and_model",
+        to: V3CooldownLifecycleState::Probing,
+        emit: "cooldown.paid_diagnostic",
+        guard_fn: CooldownGuardKind::PaidDiagnostic,
+        plan_fn: CooldownPlanKind::PaidDiagnostic,
+    },
+];
 
 pub fn enabled_cooldown_operations(
     state: V3CooldownLifecycleState,
     ctx: &V3CooldownOpContext,
 ) -> Vec<V3CooldownEnabledOp> {
-    COOLDOWN_OPERATOR_TABLE.enabled_operations(state, ctx)
+    COOLDOWN_OPERATIONS
+        .iter()
+        .map(|op| {
+            let guard = ordered(COOLDOWN_TRANSITIONS, |row| row.op == *op)
+                .ok_or_else(|| "cooldown operation is not declared".to_string())
+                .and_then(|row| resolve_cooldown_guard(row.guard_fn, state, ctx));
+            V3CooldownEnabledOp {
+                op: *op,
+                enabled: guard.is_ok(),
+                reason: guard.err(),
+            }
+        })
+        .collect()
 }
 
 pub fn evaluate_cooldown_transition(
@@ -223,14 +530,25 @@ pub fn evaluate_cooldown_transition(
     op: V3CooldownOp,
     ctx: &V3CooldownOpContext,
 ) -> Result<V3CooldownTransitionPlan, String> {
-    COOLDOWN_OPERATOR_TABLE.evaluate(state, op, ctx)
+    let rule = ordered(COOLDOWN_TRANSITIONS, |row| row.op == op)
+        .ok_or_else(|| format!("cooldown operation {op:?} is not declared"))?;
+    resolve_cooldown_guard(rule.guard_fn, state, ctx)?;
+    let plan = resolve_cooldown_plan(rule.plan_fn, state, ctx);
+    let next_state = plan.target_state();
+    decide_one(
+        COOLDOWN_TRANSITIONS,
+        |row| row.from == state && row.op == op && row.to == next_state,
+        |row| *row,
+    )
+    .map_err(|_| format!("cooldown transition {op:?} is not declared"))?;
+    Ok(plan)
 }
 
 pub fn apply_cooldown_transition(
-    state: V3CooldownLifecycleState,
+    _state: V3CooldownLifecycleState,
     plan: &V3CooldownTransitionPlan,
 ) -> V3CooldownLifecycleState {
-    COOLDOWN_OPERATOR_TABLE.apply(state, plan)
+    plan.target_state()
 }
 
 // --- Cold Policy Tables & Ladder Tables --------------------------------------
@@ -605,22 +923,31 @@ const _: () = assert!(std::mem::size_of::<V3HealthMatchedRulePort>() <= 128);
 const _: () = assert!(std::mem::size_of::<V3HealthFoldedPort>() <= 128);
 const _: () = assert!(std::mem::size_of::<V3HealthScheduleDecision>() <= 128);
 
-type CooldownTierProjector = fn(&V3HealthColdTable, u8, u8, u64) -> (u8, u64);
-type ProviderCorrelationProjector = fn(&V3HealthColdTable) -> V3ProviderCorrelationAction;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CooldownTierDurationSource {
+    DefaultDuration,
+    Stage1,
+    Stage2,
+}
+
+type CooldownTierProjectionRow = (V3CooldownTierSlot, bool, CooldownTierDurationSource);
 
 // @table:decisions object=CooldownTierProjection module=provider-health
-const COOLDOWN_TIER_PROJECTION_TABLE: &[(V3CooldownTierSlot, CooldownTierProjector)] = &[
+const COOLDOWN_TIER_PROJECTION_TABLE: &[CooldownTierProjectionRow] = &[
     (
         V3CooldownTierSlot::DeclaredDefault,
-        |_, current_stage, _, default_duration_ms| (current_stage, default_duration_ms),
+        false,
+        CooldownTierDurationSource::DefaultDuration,
     ),
     (
         V3CooldownTierSlot::Stage1TimerOnly,
-        |cold, _, next_stage, _| (next_stage, cold.tiered_stage1_cooldown_ms),
+        true,
+        CooldownTierDurationSource::Stage1,
     ),
     (
         V3CooldownTierSlot::Stage2BusinessTrial,
-        |cold, _, next_stage, _| (next_stage, cold.tiered_stage2_cooldown_ms),
+        true,
+        CooldownTierDurationSource::Stage2,
     ),
 ];
 
@@ -641,44 +968,61 @@ fn decide_cooldown_tier_with_cold(
         },
         |row| (row.2, row.3),
     )?;
-    let projector = decide_one(
+    let (use_next_stage, duration_source) = decide_one(
         COOLDOWN_TIER_PROJECTION_TABLE,
-        |(candidate, _)| cmp::eq(*candidate, slot),
-        |(_, func)| *func,
+        |(candidate, _, _)| cmp::eq(*candidate, slot),
+        |(_, use_next_stage, duration_source)| (*use_next_stage, *duration_source),
     )?;
-    Ok(projector(
-        cold,
-        current_stage,
-        next_stage,
-        default_duration_ms,
-    ))
+    let resolved_stage = mux::mux2(use_next_stage, next_stage, current_stage);
+    let is_stage1 = cmp::eq(duration_source, CooldownTierDurationSource::Stage1);
+    let is_stage2 = cmp::eq(duration_source, CooldownTierDurationSource::Stage2);
+    let resolved_duration = mux::mux2(
+        is_stage1,
+        cold.tiered_stage1_cooldown_ms,
+        mux::mux2(
+            is_stage2,
+            cold.tiered_stage2_cooldown_ms,
+            default_duration_ms,
+        ),
+    );
+    Ok((resolved_stage, resolved_duration))
 }
 
-// @table:decisions object=ProviderCorrelationProjection module=provider-health
-const PROVIDER_CORRELATION_PROJECTION_TABLE: &[(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderCorrelationProjection {
+    ResetAndTrackFirst,
+    Observe,
+    EnterStage1,
+    EscalateOrRenewStage2,
+    ClearOnDifferentError,
+}
+
+type ProviderCorrelationProjectionRow = (
     V3ProviderCorrelationActionKind,
-    ProviderCorrelationProjector,
-)] = &[
-    (V3ProviderCorrelationActionKind::ResetAndTrackFirst, |_| {
-        V3ProviderCorrelationAction::ResetAndTrackFirst
-    }),
-    (V3ProviderCorrelationActionKind::Observe, |_| {
-        V3ProviderCorrelationAction::Observe
-    }),
-    (V3ProviderCorrelationActionKind::EnterStage1, |cold| {
-        V3ProviderCorrelationAction::EnterStage1 {
-            duration_ms: cold.provider_correlation_stage1_cooldown_ms,
-        }
-    }),
+    ProviderCorrelationProjection,
+);
+
+// @table:decisions object=ProviderCorrelationProjection module=provider-health
+const PROVIDER_CORRELATION_PROJECTION_TABLE: &[ProviderCorrelationProjectionRow] = &[
+    (
+        V3ProviderCorrelationActionKind::ResetAndTrackFirst,
+        ProviderCorrelationProjection::ResetAndTrackFirst,
+    ),
+    (
+        V3ProviderCorrelationActionKind::Observe,
+        ProviderCorrelationProjection::Observe,
+    ),
+    (
+        V3ProviderCorrelationActionKind::EnterStage1,
+        ProviderCorrelationProjection::EnterStage1,
+    ),
     (
         V3ProviderCorrelationActionKind::EscalateOrRenewStage2,
-        |cold| V3ProviderCorrelationAction::EscalateOrRenewStage2 {
-            duration_ms: cold.provider_correlation_stage2_cooldown_ms,
-        },
+        ProviderCorrelationProjection::EscalateOrRenewStage2,
     ),
     (
         V3ProviderCorrelationActionKind::ClearOnDifferentError,
-        |_| V3ProviderCorrelationAction::ClearOnDifferentError,
+        ProviderCorrelationProjection::ClearOnDifferentError,
     ),
 ];
 
@@ -704,12 +1048,42 @@ pub fn decide_provider_correlation_action(
         },
         |row| row.3,
     )?;
-    let projector = decide_one(
+    let projection = decide_one(
         PROVIDER_CORRELATION_PROJECTION_TABLE,
         |(candidate, _)| cmp::eq(*candidate, kind),
-        |(_, func)| *func,
+        |(_, projection)| *projection,
     )?;
-    Ok(projector(cold))
+    let is_stage1 = cmp::eq(projection, ProviderCorrelationProjection::EnterStage1);
+    let is_stage2 = cmp::eq(
+        projection,
+        ProviderCorrelationProjection::EscalateOrRenewStage2,
+    );
+    let is_reset = cmp::eq(
+        projection,
+        ProviderCorrelationProjection::ResetAndTrackFirst,
+    );
+    let is_observe = cmp::eq(projection, ProviderCorrelationProjection::Observe);
+    Ok(mux::mux2(
+        is_stage1,
+        V3ProviderCorrelationAction::EnterStage1 {
+            duration_ms: cold.provider_correlation_stage1_cooldown_ms,
+        },
+        mux::mux2(
+            is_stage2,
+            V3ProviderCorrelationAction::EscalateOrRenewStage2 {
+                duration_ms: cold.provider_correlation_stage2_cooldown_ms,
+            },
+            mux::mux2(
+                is_reset,
+                V3ProviderCorrelationAction::ResetAndTrackFirst,
+                mux::mux2(
+                    is_observe,
+                    V3ProviderCorrelationAction::Observe,
+                    V3ProviderCorrelationAction::ClearOnDifferentError,
+                ),
+            ),
+        ),
+    ))
 }
 
 impl V3L0OrderedRulePolicy<V3HealthRecordHotInput, V3HealthParameterRuleRow> for V3HealthColdTable {
@@ -739,11 +1113,57 @@ impl V3L0OrderedRulePolicy<V3HealthRecordHotInput, V3HealthParameterRuleRow> for
     }
 }
 
-type ParameterClassProjectorFn = fn(
-    &V3HealthColdTable,
-    V3HealthParameterClass,
-    &V3FailureActionHotFields,
-) -> Result<(u32, u64, i32, V3HealthStreakKind, bool), String>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HealthParameterProjectorKind {
+    MatchedPolicy,
+    Neutral,
+    ImmediateAuth,
+    Http403,
+    RateLimit,
+    Recoverable,
+}
+
+fn project_health_parameter_values(
+    kind: HealthParameterProjectorKind,
+    cold: &V3HealthColdTable,
+    class: V3HealthParameterClass,
+    fa: &V3FailureActionHotFields,
+) -> Result<(u32, u64, i32, V3HealthStreakKind, bool), String> {
+    mux::mux2_lazy(
+        cmp::eq(kind, HealthParameterProjectorKind::MatchedPolicy),
+        (),
+        |_| project_matched_policy_params(cold, class, fa),
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(kind, HealthParameterProjectorKind::Neutral),
+                (),
+                |_| project_neutral_params(cold, class, fa),
+                |_| {
+                    mux::mux2_lazy(
+                        cmp::eq(kind, HealthParameterProjectorKind::ImmediateAuth),
+                        (),
+                        |_| project_immediate_auth_params(cold, class, fa),
+                        |_| {
+                            mux::mux2_lazy(
+                                cmp::eq(kind, HealthParameterProjectorKind::Http403),
+                                (),
+                                |_| project_http_403_params(cold, class, fa),
+                                |_| {
+                                    mux::mux2_lazy(
+                                        cmp::eq(kind, HealthParameterProjectorKind::RateLimit),
+                                        (),
+                                        |_| project_rate_limit_params(cold, class, fa),
+                                        |_| project_recoverable_params(cold, class, fa),
+                                    )
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+        },
+    )
+}
 
 fn project_matched_policy_params(
     cold: &V3HealthColdTable,
@@ -835,25 +1255,31 @@ fn project_recoverable_params(
 // @table:decisions object=ProviderFailureProjection module=provider-health
 const HEALTH_PARAMETER_PROJECTOR_TABLE: &[(
     V3HealthParameterClassTag,
-    ParameterClassProjectorFn,
+    HealthParameterProjectorKind,
 )] = &[
     (
         V3HealthParameterClassTag::MatchedPolicy,
-        project_matched_policy_params,
+        HealthParameterProjectorKind::MatchedPolicy,
     ),
-    (V3HealthParameterClassTag::Neutral, project_neutral_params),
+    (
+        V3HealthParameterClassTag::Neutral,
+        HealthParameterProjectorKind::Neutral,
+    ),
     (
         V3HealthParameterClassTag::ImmediateAuth,
-        project_immediate_auth_params,
+        HealthParameterProjectorKind::ImmediateAuth,
     ),
-    (V3HealthParameterClassTag::Http403, project_http_403_params),
+    (
+        V3HealthParameterClassTag::Http403,
+        HealthParameterProjectorKind::Http403,
+    ),
     (
         V3HealthParameterClassTag::RateLimit,
-        project_rate_limit_params,
+        HealthParameterProjectorKind::RateLimit,
     ),
     (
         V3HealthParameterClassTag::Recoverable,
-        project_recoverable_params,
+        HealthParameterProjectorKind::Recoverable,
     ),
 ];
 
@@ -874,22 +1300,31 @@ const PRIOR_COUNTER_TABLE: &[(V3HealthStreakTag, V3HealthStreakCounter)] = &[
     ),
 ];
 
-type PriorAccessor = fn(&V3HealthRecordHotInput) -> u32;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PriorStreakField {
+    PolicySlot,
+    Http403,
+    ImmediateAuth,
+    GenericRecoverable,
+}
+
+type PriorAccessorRow = (V3HealthStreakCounter, PriorStreakField);
 
 // @table:decisions object=ProviderStreakPriorAccessor module=provider-health
-const PRIOR_ACCESSOR_TABLE: &[(V3HealthStreakCounter, PriorAccessor)] = &[
-    (V3HealthStreakCounter::PolicySlot, |hot| {
-        hot.prior_policy_streak
-    }),
-    (V3HealthStreakCounter::Http403, |hot| {
-        hot.prior_http_403_streak
-    }),
-    (V3HealthStreakCounter::ImmediateAuth, |hot| {
-        hot.prior_auth_quota_streak
-    }),
-    (V3HealthStreakCounter::GenericRecoverable, |hot| {
-        hot.prior_failure_streak
-    }),
+const PRIOR_ACCESSOR_TABLE: &[PriorAccessorRow] = &[
+    (
+        V3HealthStreakCounter::PolicySlot,
+        PriorStreakField::PolicySlot,
+    ),
+    (V3HealthStreakCounter::Http403, PriorStreakField::Http403),
+    (
+        V3HealthStreakCounter::ImmediateAuth,
+        PriorStreakField::ImmediateAuth,
+    ),
+    (
+        V3HealthStreakCounter::GenericRecoverable,
+        PriorStreakField::GenericRecoverable,
+    ),
 ];
 
 /// Select the prior active streak from the host snapshot by the adjudicated
@@ -900,15 +1335,32 @@ fn prior_streak_snapshot(kind: V3HealthStreakKind, hot: &V3HealthRecordHotInput)
         |(candidate, _)| cmp::eq(*candidate, kind.tag()),
         |(_, counter)| *counter,
     );
-    let accessor = counter.map_or(None, |candidate| {
+    let field = counter.map_or(None, |candidate| {
         decide_one(
             PRIOR_ACCESSOR_TABLE,
             |(entry, _)| cmp::eq(*entry, candidate),
-            |(_, accessor)| *accessor,
+            |(_, field)| *field,
         )
         .ok()
     });
-    accessor.map(|accessor| accessor(hot)).unwrap_or(0)
+    field.map_or(0, |field| {
+        let is_policy = cmp::eq(field, PriorStreakField::PolicySlot);
+        let is_http403 = cmp::eq(field, PriorStreakField::Http403);
+        let is_auth = cmp::eq(field, PriorStreakField::ImmediateAuth);
+        mux::mux2(
+            is_policy,
+            hot.prior_policy_streak,
+            mux::mux2(
+                is_http403,
+                hot.prior_http_403_streak,
+                mux::mux2(
+                    is_auth,
+                    hot.prior_auth_quota_streak,
+                    hot.prior_failure_streak,
+                ),
+            ),
+        )
+    })
 }
 
 // Row: streak tag, mutation kind, counted counter, policy-slot kind,
@@ -1048,11 +1500,11 @@ fn chip_fold_streak_and_cooldown_ladder(
             let projector = decide_one(
                 HEALTH_PARAMETER_PROJECTOR_TABLE,
                 |(tag, _)| cmp::eq(*tag, class.tag()),
-                |(_, func)| *func,
+                |(_, kind)| *kind,
             )
             .map_err(|_| "health parameter projector table incomplete".to_string())?;
             let (failure_threshold, base_cooldown_ms, score_delta_milli, streak_kind, updates) =
-                projector(cold, class, &fa)?;
+                project_health_parameter_values(projector, cold, class, &fa)?;
             let is_tiered = logic::and(
                 class.is_tiered_class(),
                 cmp::ne(streak_kind, V3HealthStreakKind::None),

@@ -38,6 +38,78 @@ pub fn project_v3_responses_json_as_anthropic_message(
     project_responses_message_to_anthropic(response, Vec::new(), 0)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResponsesOutputItemKind {
+    Reasoning,
+    FunctionCall,
+    CustomToolCall,
+    OutputText,
+    Refusal,
+    Message,
+}
+
+// @table:decisions object=ResponsesOutputItemKindTable module=anthropic-codec
+const RESPONSES_OUTPUT_ITEM_KINDS: &[(&str, ResponsesOutputItemKind)] = &[
+    ("reasoning", ResponsesOutputItemKind::Reasoning),
+    ("function_call", ResponsesOutputItemKind::FunctionCall),
+    ("custom_tool_call", ResponsesOutputItemKind::CustomToolCall),
+    ("output_text", ResponsesOutputItemKind::OutputText),
+    ("refusal", ResponsesOutputItemKind::Refusal),
+    ("message", ResponsesOutputItemKind::Message),
+];
+
+fn responses_output_item_kind(item_type: Option<&str>) -> Option<ResponsesOutputItemKind> {
+    routecodex_v3_config::table_fsm::select(RESPONSES_OUTPUT_ITEM_KINDS, |(candidate, _)| {
+        Some(*candidate) == item_type
+    })
+    .map(|(_, kind)| *kind)
+}
+
+// @table:decisions object=ResponsesMessagePartTextFields module=anthropic-codec
+const RESPONSES_MESSAGE_PART_TEXT_FIELDS: &[(&str, &str)] =
+    &[("output_text", "text"), ("refusal", "refusal")];
+
+fn responses_message_part_text(part: &Value) -> Option<&Value> {
+    let part_type = part.get("type").and_then(Value::as_str)?;
+    let (_, field) = routecodex_v3_config::table_fsm::select(
+        RESPONSES_MESSAGE_PART_TEXT_FIELDS,
+        |(candidate, _)| *candidate == part_type,
+    )?;
+    part.get(*field)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AnthropicContentBlockKind {
+    Text,
+    Thinking,
+    RedactedThinking,
+    Passthrough,
+    ToolUse,
+}
+
+// @table:decisions object=AnthropicContentBlockSseKindTable module=anthropic-codec
+const ANTHROPIC_CONTENT_BLOCK_SSE_KINDS: &[(&str, AnthropicContentBlockKind)] = &[
+    ("text", AnthropicContentBlockKind::Text),
+    ("thinking", AnthropicContentBlockKind::Thinking),
+    (
+        "redacted_thinking",
+        AnthropicContentBlockKind::RedactedThinking,
+    ),
+    ("server_tool_use", AnthropicContentBlockKind::Passthrough),
+    (
+        "web_search_tool_result",
+        AnthropicContentBlockKind::Passthrough,
+    ),
+    ("tool_use", AnthropicContentBlockKind::ToolUse),
+];
+
+fn anthropic_content_block_kind(part_type: Option<&str>) -> Option<AnthropicContentBlockKind> {
+    routecodex_v3_config::table_fsm::select(ANTHROPIC_CONTENT_BLOCK_SSE_KINDS, |(candidate, _)| {
+        Some(*candidate) == part_type
+    })
+    .map(|(_, kind)| *kind)
+}
+
 fn project_responses_message_to_anthropic(
     response: &Value,
     native_blocks: Vec<Value>,
@@ -54,13 +126,13 @@ fn project_responses_message_to_anthropic(
     let mut prior_blocks: usize = 0;
     let mut has_tool = false;
     for (index, item) in output.iter().enumerate() {
-        match item.get("type").and_then(Value::as_str) {
-            Some("reasoning") => {
+        match responses_output_item_kind(item.get("type").and_then(Value::as_str)) {
+            Some(ResponsesOutputItemKind::Reasoning) => {
                 content.push(project_v3_responses_reasoning_item_as_anthropic_content(
                     item,
                 )?);
             }
-            Some("function_call") => {
+            Some(ResponsesOutputItemKind::FunctionCall) => {
                 has_tool = true;
                 let input = parse_responses_function_call_arguments(item)?;
                 content.push(json!({
@@ -70,7 +142,7 @@ fn project_responses_message_to_anthropic(
                     "input":input
                 }));
             }
-            Some("custom_tool_call") => {
+            Some(ResponsesOutputItemKind::CustomToolCall) => {
                 has_tool = true;
                 let mut block = json!({
                     "type":"tool_use",
@@ -91,31 +163,28 @@ fn project_responses_message_to_anthropic(
                 block["routecodex_chat_extension"] = association;
                 content.push(block);
             }
-            Some("output_text") => {
+            Some(ResponsesOutputItemKind::OutputText) => {
                 if let Some(text) = item.get("text").and_then(Value::as_str) {
                     content.push(json!({"type":"text","text":text}));
                 }
             }
-            Some("refusal") => {
+            Some(ResponsesOutputItemKind::Refusal) => {
                 if let Some(text) = item.get("refusal").and_then(Value::as_str) {
                     content.push(json!({"type":"text","text":text}));
                 }
             }
-            Some("message") => {
+            Some(ResponsesOutputItemKind::Message) => {
                 if let Some(parts) = item.get("content").and_then(Value::as_array) {
                     for part in parts {
-                        let text = match part.get("type").and_then(Value::as_str) {
-                            Some("output_text") => part.get("text"),
-                            Some("refusal") => part.get("refusal"),
-                            _ => None,
-                        };
-                        if let Some(text) = text.and_then(Value::as_str) {
+                        if let Some(text) =
+                            responses_message_part_text(part).and_then(Value::as_str)
+                        {
                             content.push(json!({"type":"text","text":text}));
                         }
                     }
                 }
             }
-            _ => {}
+            None => {}
         }
         if index + 1 == prior_output_items {
             prior_blocks = content.len();
@@ -338,8 +407,8 @@ fn project_v3_anthropic_message_as_sse_events(
         "data":{"type":"message_start","message":message_start}
     })];
     for (index, part) in content.iter().enumerate() {
-        match part.get("type").and_then(Value::as_str) {
-            Some("text") => {
+        match anthropic_content_block_kind(part.get("type").and_then(Value::as_str)) {
+            Some(AnthropicContentBlockKind::Text) => {
                 let text = part.get("text").and_then(Value::as_str).unwrap_or("");
                 events.push(json!({
                     "event":"content_block_start",
@@ -356,7 +425,7 @@ fn project_v3_anthropic_message_as_sse_events(
                     "data":{"type":"content_block_stop","index":index}
                 }));
             }
-            Some("thinking") => {
+            Some(AnthropicContentBlockKind::Thinking) => {
                 let thinking = part
                     .get("thinking")
                     .and_then(Value::as_str)
@@ -385,7 +454,7 @@ fn project_v3_anthropic_message_as_sse_events(
                     "data":{"type":"content_block_stop","index":index}
                 }));
             }
-            Some("redacted_thinking") => {
+            Some(AnthropicContentBlockKind::RedactedThinking) => {
                 let data = part
                     .get("data")
                     .and_then(Value::as_str)
@@ -403,7 +472,7 @@ fn project_v3_anthropic_message_as_sse_events(
                     "data":{"type":"content_block_stop","index":index}
                 }));
             }
-            Some("server_tool_use" | "web_search_tool_result") => {
+            Some(AnthropicContentBlockKind::Passthrough) => {
                 events.push(json!({
                     "event":"content_block_start",
                     "data":{"type":"content_block_start","index":index,"content_block":part}
@@ -413,7 +482,7 @@ fn project_v3_anthropic_message_as_sse_events(
                     "data":{"type":"content_block_stop","index":index}
                 }));
             }
-            Some("tool_use") => {
+            Some(AnthropicContentBlockKind::ToolUse) => {
                 let _id = part
                     .get("id")
                     .and_then(Value::as_str)
@@ -455,7 +524,7 @@ fn project_v3_anthropic_message_as_sse_events(
                     "data":{"type":"content_block_stop","index":index}
                 }));
             }
-            Some(_) | None => {
+            None => {
                 return Err(V3AnthropicCodecError::MalformedField {
                     field: "content type",
                 })

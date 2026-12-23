@@ -57,6 +57,33 @@ pub enum V3RelayCoreError {
     ExecutionControlResponse(String),
 }
 
+// @table:decisions object=FailedAttemptCredentialHeaders module=runtime-relay-shared
+const FAILED_ATTEMPT_CREDENTIAL_HEADERS: &[(&str, bool)] = &[
+    ("authorization", true),
+    ("proxy-authorization", true),
+    ("x-api-key", true),
+    ("api-key", true),
+    ("cookie", true),
+    ("set-cookie", true),
+];
+// @table:decisions object=FailedAttemptCredentialJsonKeys module=runtime-relay-shared
+const FAILED_ATTEMPT_CREDENTIAL_JSON_KEYS: &[(&str, bool)] = &[
+    ("authorization", true),
+    ("proxy-authorization", true),
+    ("x-api-key", true),
+    ("api-key", true),
+    ("api_key", true),
+    ("apikey", true),
+    ("cookie", true),
+    ("set-cookie", true),
+    ("token", true),
+    ("access_token", true),
+    ("refresh_token", true),
+    ("client_secret", true),
+    ("password", true),
+    ("secret", true),
+];
+
 impl V3RelayCoreError {
     pub(crate) fn into_target_message(self) -> String {
         match self {
@@ -197,11 +224,49 @@ pub(crate) fn v3_provider_sse_idle_timeout(
         })
 }
 
+/// Protocol wire shape of a relay provider failure body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3RelayErrorShape {
+    CodeStyle,
+    TypeStyle,
+    ResponsesPolicy,
+    #[allow(dead_code)]
+    Unused,
+}
+
+impl V3RelayErrorShape {
+    pub fn extract_error_type(self, value: &Value) -> Option<String> {
+        match self {
+            Self::CodeStyle => extract_error_code_style(value),
+            Self::TypeStyle => extract_error_type_style(value),
+            Self::ResponsesPolicy => value
+                .pointer("/error/code")
+                .or_else(|| value.pointer("/error/type"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned),
+            Self::Unused => None,
+        }
+    }
+
+    pub fn extract_error_message(self, value: &Value) -> String {
+        match self {
+            Self::CodeStyle => extract_message_code_style(value),
+            Self::TypeStyle => extract_message_type_style(value),
+            Self::ResponsesPolicy => value
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .unwrap_or("provider failure")
+                .to_string(),
+            Self::Unused => "unused".to_string(),
+        }
+    }
+}
+
 /// 统一的 relay provider 失败结构（替代各协议 `V3*RelayProviderFailure` 副本）。
 ///
 /// 错误 body 形状是协议 wire 差异（gemini `error.code`、anthropic `error.type`），
-/// 通过 `error_type_fn` / `error_message_fn` 提取函数指针表达；构造函数（协议本地）
-/// 负责填协议形状的 body 与对应提取函数。
+/// 通过显式 `V3RelayErrorShape` 枚举表达；构造函数（协议本地）负责填协议形状的
+/// body 与对应形状值。
 #[derive(Debug, Clone)]
 pub struct V3RelayProviderFailure {
     pub status: u16,
@@ -223,10 +288,8 @@ pub struct V3RelayProviderFailure {
     /// Failure-only attempt-local wire evidence transferred to the policy event.
     /// It is never read by error classification or provider health.
     pub failed_attempt_evidence: Option<Arc<V3RuntimeProviderFailedAttemptEvidence>>,
-    /// 从 client_response 提取错误类型（协议形状相关）。
-    pub error_type_fn: fn(&Value) -> Option<String>,
-    /// 从 client_response 提取错误消息（协议形状相关）。
-    pub error_message_fn: fn(&Value) -> String,
+    /// Error body wire shape used to extract policy type/message from client_response.
+    pub error_shape: V3RelayErrorShape,
 }
 
 /// Keep a planning operator fault typed until the Relay failure output consumes
@@ -245,8 +308,7 @@ pub(crate) fn provider_operator_fault_failure(
         terminal_disposition: None,
         error_operator_fault: Some(fault),
         failed_attempt_evidence: None,
-        error_type_fn: extract_error_code_style,
-        error_message_fn: extract_message_code_style,
+        error_shape: V3RelayErrorShape::CodeStyle,
     }
 }
 
@@ -616,8 +678,7 @@ pub fn provider_http_failure(
         terminal_disposition: None,
         error_operator_fault: None,
         failed_attempt_evidence: None,
-        error_type_fn: extract_error_code_style,
-        error_message_fn: extract_message_code_style,
+        error_shape: V3RelayErrorShape::CodeStyle,
     }
 }
 
@@ -720,29 +781,16 @@ pub(crate) fn external_http_witness_from_provider_error(
 }
 
 fn v3_failed_attempt_response_header_is_credential(name: &str) -> bool {
-    matches!(
-        name.trim().to_ascii_lowercase().as_str(),
-        "authorization" | "proxy-authorization" | "x-api-key" | "api-key" | "cookie" | "set-cookie"
+    routecodex_v3_config::table_fsm::contains_key(
+        FAILED_ATTEMPT_CREDENTIAL_HEADERS,
+        &name.trim().to_ascii_lowercase(),
     )
 }
 
 fn v3_failed_attempt_json_key_is_credential(name: &str) -> bool {
-    matches!(
-        name.trim().to_ascii_lowercase().as_str(),
-        "authorization"
-            | "proxy-authorization"
-            | "x-api-key"
-            | "api-key"
-            | "api_key"
-            | "apikey"
-            | "cookie"
-            | "set-cookie"
-            | "token"
-            | "access_token"
-            | "refresh_token"
-            | "client_secret"
-            | "password"
-            | "secret"
+    routecodex_v3_config::table_fsm::contains_key(
+        FAILED_ATTEMPT_CREDENTIAL_JSON_KEYS,
+        &name.trim().to_ascii_lowercase(),
     )
 }
 
@@ -986,16 +1034,14 @@ pub fn provider_request_failure(
     provider_request_failure_with_body(
         source_stage,
         json!({"error":{"code":error_type,"message":error.to_string()}}),
-        extract_error_code_style,
-        extract_message_code_style,
+        V3RelayErrorShape::CodeStyle,
     )
 }
 
 pub fn provider_request_failure_with_body(
     source_stage: &'static str,
     client_response: Value,
-    error_type_fn: fn(&Value) -> Option<String>,
-    error_message_fn: fn(&Value) -> String,
+    error_shape: V3RelayErrorShape,
 ) -> V3RelayProviderFailure {
     V3RelayProviderFailure {
         status: 502,
@@ -1008,8 +1054,7 @@ pub fn provider_request_failure_with_body(
         terminal_disposition: None,
         error_operator_fault: None,
         failed_attempt_evidence: None,
-        error_type_fn,
-        error_message_fn,
+        error_shape,
     }
 }
 
@@ -1028,8 +1073,7 @@ pub fn provider_http_failure_type_style(
         terminal_disposition: None,
         error_operator_fault: None,
         failed_attempt_evidence: None,
-        error_type_fn: extract_error_type_style,
-        error_message_fn: extract_message_type_style,
+        error_shape: V3RelayErrorShape::TypeStyle,
     }
 }
 
@@ -1076,8 +1120,7 @@ pub fn provider_runtime_failure(
             terminal_disposition,
             error_operator_fault,
             failed_attempt_evidence: None,
-            error_type_fn: extract_error_code_style,
-            error_message_fn: extract_message_code_style,
+            error_shape: V3RelayErrorShape::CodeStyle,
         };
     }
     let error_code = match &error {
@@ -1132,8 +1175,7 @@ pub fn provider_runtime_failure(
         terminal_disposition: None,
         error_operator_fault,
         failed_attempt_evidence: None,
-        error_type_fn: extract_error_code_style,
-        error_message_fn: extract_message_code_style,
+        error_shape: V3RelayErrorShape::CodeStyle,
     };
     match crate::hooks::build_v3_provider_error_source(failure.source_stage, error) {
         Ok(source) => failure.attempt_source = Some(source),
@@ -1144,7 +1186,9 @@ pub fn provider_runtime_failure(
 
 /// 从 failure 提取 error type（共享版；走协议提取函数字段）。
 pub fn failure_error_type(failure: &V3RelayProviderFailure) -> Option<String> {
-    (failure.error_type_fn)(&failure.client_response)
+    failure
+        .error_shape
+        .extract_error_type(&failure.client_response)
 }
 
 /// 外部分类只由「真实上游 HTTP status」派生：source code 用
@@ -1165,7 +1209,9 @@ fn failure_external_classification(
 
 /// 从 failure 提取错误消息（共享版；走协议提取函数字段）。
 pub fn provider_failure_message(failure: &V3RelayProviderFailure) -> String {
-    (failure.error_message_fn)(&failure.client_response)
+    failure
+        .error_shape
+        .extract_error_message(&failure.client_response)
 }
 
 /// Provider failure that consumed the request residence budget must still be

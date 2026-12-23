@@ -19,7 +19,7 @@ use routecodex_v3_config::table_fsm::l0_chips::{
     V3L0PickResult, V3L0PickStrategy,
 };
 use routecodex_v3_config::table_fsm::{
-    decide_one, ordered, position, precedence, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
+    decide_one, ordered, position, precedence, TableFsmEnabledOp,
 };
 use routecodex_v3_config::V3SelectionStrategy;
 use routecodex_v3_route_classifier::{
@@ -232,91 +232,351 @@ fn guard_hit_target(state: V3VirtualRouterState, _: &RouterStageEvalCtx) -> Resu
     .map_err(str::to_owned)
 }
 
-fn apply_router_plan(
-    _: V3VirtualRouterState,
-    plan: &V3VirtualRouterTransitionPlan,
-) -> V3VirtualRouterState {
-    (*plan).into_router_state()
+fn guard_select_route_policy_pool(
+    state: V3VirtualRouterState,
+    eval: &RouterStageEvalCtx,
+) -> Result<(), String> {
+    guard_router_pool_path(
+        state,
+        eval,
+        V3VirtualRouterPoolPath::RoutePolicyPool,
+        "route policy pool not selected by cold table",
+    )
 }
 
-const ROUTER_STAGE_TABLE: TableFsmSpec<
-    V3VirtualRouterState,
-    V3VirtualRouterOp,
-    RouterStageEvalCtx,
-    V3VirtualRouterTransitionPlan,
-> = TableFsmSpec {
-    is_terminal: |_| false,
-    terminal_reason: "",
-    rules: &[
-        TableFsmOpRule {
-            op: V3VirtualRouterOp::Classify,
-            guard: guard_classify,
-            plan: |_, _| V3VirtualRouterTransitionPlan::MarkClassified,
+fn guard_select_compaction_pool(
+    state: V3VirtualRouterState,
+    eval: &RouterStageEvalCtx,
+) -> Result<(), String> {
+    guard_router_pool_path(
+        state,
+        eval,
+        V3VirtualRouterPoolPath::CompactionPool,
+        "compaction pool not selected by cold table",
+    )
+}
+
+fn guard_select_direct_model_pool(
+    state: V3VirtualRouterState,
+    eval: &RouterStageEvalCtx,
+) -> Result<(), String> {
+    guard_router_pool_path(
+        state,
+        eval,
+        V3VirtualRouterPoolPath::DirectModelPool,
+        "direct model pool not selected by cold table",
+    )
+}
+
+fn guard_select_classified_pool(
+    state: V3VirtualRouterState,
+    eval: &RouterStageEvalCtx,
+) -> Result<(), String> {
+    guard_router_pool_path(
+        state,
+        eval,
+        V3VirtualRouterPoolPath::ClassifiedPool,
+        "classified pool not selected by cold table",
+    )
+}
+
+fn plan_router_classify(
+    _: V3VirtualRouterState,
+    _: &RouterStageEvalCtx,
+) -> V3VirtualRouterTransitionPlan {
+    V3VirtualRouterTransitionPlan::MarkClassified
+}
+
+fn plan_router_resolve_path_route_policy(
+    _: V3VirtualRouterState,
+    _: &RouterStageEvalCtx,
+) -> V3VirtualRouterTransitionPlan {
+    V3VirtualRouterTransitionPlan::ResolvePool {
+        path: V3VirtualRouterPoolPath::RoutePolicyPool,
+    }
+}
+
+fn plan_router_resolve_path_compaction(
+    _: V3VirtualRouterState,
+    _: &RouterStageEvalCtx,
+) -> V3VirtualRouterTransitionPlan {
+    V3VirtualRouterTransitionPlan::ResolvePool {
+        path: V3VirtualRouterPoolPath::CompactionPool,
+    }
+}
+
+fn plan_router_resolve_path_direct_model(
+    _: V3VirtualRouterState,
+    _: &RouterStageEvalCtx,
+) -> V3VirtualRouterTransitionPlan {
+    V3VirtualRouterTransitionPlan::ResolvePool {
+        path: V3VirtualRouterPoolPath::DirectModelPool,
+    }
+}
+
+fn plan_router_resolve_path_classified(
+    _: V3VirtualRouterState,
+    _: &RouterStageEvalCtx,
+) -> V3VirtualRouterTransitionPlan {
+    V3VirtualRouterTransitionPlan::ResolvePool {
+        path: V3VirtualRouterPoolPath::ClassifiedPool,
+    }
+}
+
+fn plan_router_hit_target(
+    _: V3VirtualRouterState,
+    _: &RouterStageEvalCtx,
+) -> V3VirtualRouterTransitionPlan {
+    V3VirtualRouterTransitionPlan::CommitTargetHit
+}
+
+#[allow(clippy::enum_variant_names)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RouterTablePhase {
+    RouterIngress,
+    RouterClassified,
+    RouterPoolRoutePolicy,
+    RouterPoolCompaction,
+    RouterPoolDirectModel,
+    RouterPoolClassified,
+    RouterTargetHit,
+}
+
+fn router_table_phase(state: V3VirtualRouterState) -> RouterTablePhase {
+    let pool = state.pool_path();
+    mux::priority_mux(
+        [
+            (state.is_ingress(), RouterTablePhase::RouterIngress),
+            (state.is_classified(), RouterTablePhase::RouterClassified),
+            (
+                cmp::eq(pool, Some(V3VirtualRouterPoolPath::RoutePolicyPool)),
+                RouterTablePhase::RouterPoolRoutePolicy,
+            ),
+            (
+                cmp::eq(pool, Some(V3VirtualRouterPoolPath::CompactionPool)),
+                RouterTablePhase::RouterPoolCompaction,
+            ),
+            (
+                cmp::eq(pool, Some(V3VirtualRouterPoolPath::DirectModelPool)),
+                RouterTablePhase::RouterPoolDirectModel,
+            ),
+            (
+                cmp::eq(pool, Some(V3VirtualRouterPoolPath::ClassifiedPool)),
+                RouterTablePhase::RouterPoolClassified,
+            ),
+        ],
+        RouterTablePhase::RouterTargetHit,
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RouterGuardKind {
+    Classify,
+    SelectRoutePolicyPool,
+    SelectCompactionPool,
+    SelectDirectModelPool,
+    SelectClassifiedPool,
+    HitTarget,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RouterPlanKind {
+    Classify,
+    ResolvePathRoutePolicy,
+    ResolvePathCompaction,
+    ResolvePathDirectModel,
+    ResolvePathClassified,
+    HitTarget,
+}
+
+fn resolve_router_guard(
+    kind: RouterGuardKind,
+    state: V3VirtualRouterState,
+    eval: &RouterStageEvalCtx,
+) -> Result<(), String> {
+    mux::mux2_lazy(
+        cmp::eq(kind, RouterGuardKind::Classify),
+        (),
+        |_| guard_classify(state, eval),
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(kind, RouterGuardKind::SelectRoutePolicyPool),
+                (),
+                |_| guard_select_route_policy_pool(state, eval),
+                |_| {
+                    mux::mux2_lazy(
+                        cmp::eq(kind, RouterGuardKind::SelectCompactionPool),
+                        (),
+                        |_| guard_select_compaction_pool(state, eval),
+                        |_| {
+                            mux::mux2_lazy(
+                                cmp::eq(kind, RouterGuardKind::SelectDirectModelPool),
+                                (),
+                                |_| guard_select_direct_model_pool(state, eval),
+                                |_| {
+                                    mux::mux2_lazy(
+                                        cmp::eq(kind, RouterGuardKind::SelectClassifiedPool),
+                                        (),
+                                        |_| guard_select_classified_pool(state, eval),
+                                        |_| guard_hit_target(state, eval),
+                                    )
+                                },
+                            )
+                        },
+                    )
+                },
+            )
         },
-        TableFsmOpRule {
-            op: V3VirtualRouterOp::SelectRoutePolicyPool,
-            guard: |s, eval| {
-                guard_router_pool_path(
-                    s,
-                    eval,
-                    V3VirtualRouterPoolPath::RoutePolicyPool,
-                    "route policy pool not selected by cold table",
-                )
-            },
-            plan: |_, _| V3VirtualRouterTransitionPlan::ResolvePool {
-                path: V3VirtualRouterPoolPath::RoutePolicyPool,
-            },
+    )
+}
+
+fn resolve_router_plan(
+    kind: RouterPlanKind,
+    state: V3VirtualRouterState,
+    eval: &RouterStageEvalCtx,
+) -> V3VirtualRouterTransitionPlan {
+    mux::mux2_lazy(
+        cmp::eq(kind, RouterPlanKind::Classify),
+        (),
+        |_| plan_router_classify(state, eval),
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(kind, RouterPlanKind::ResolvePathRoutePolicy),
+                (),
+                |_| plan_router_resolve_path_route_policy(state, eval),
+                |_| {
+                    mux::mux2_lazy(
+                        cmp::eq(kind, RouterPlanKind::ResolvePathCompaction),
+                        (),
+                        |_| plan_router_resolve_path_compaction(state, eval),
+                        |_| {
+                            mux::mux2_lazy(
+                                cmp::eq(kind, RouterPlanKind::ResolvePathDirectModel),
+                                (),
+                                |_| plan_router_resolve_path_direct_model(state, eval),
+                                |_| {
+                                    mux::mux2_lazy(
+                                        cmp::eq(kind, RouterPlanKind::ResolvePathClassified),
+                                        (),
+                                        |_| plan_router_resolve_path_classified(state, eval),
+                                        |_| plan_router_hit_target(state, eval),
+                                    )
+                                },
+                            )
+                        },
+                    )
+                },
+            )
         },
-        TableFsmOpRule {
-            op: V3VirtualRouterOp::SelectCompactionPool,
-            guard: |s, eval| {
-                guard_router_pool_path(
-                    s,
-                    eval,
-                    V3VirtualRouterPoolPath::CompactionPool,
-                    "compaction pool not selected by cold table",
-                )
-            },
-            plan: |_, _| V3VirtualRouterTransitionPlan::ResolvePool {
-                path: V3VirtualRouterPoolPath::CompactionPool,
-            },
-        },
-        TableFsmOpRule {
-            op: V3VirtualRouterOp::SelectDirectModelPool,
-            guard: |s, eval| {
-                guard_router_pool_path(
-                    s,
-                    eval,
-                    V3VirtualRouterPoolPath::DirectModelPool,
-                    "direct model pool not selected by cold table",
-                )
-            },
-            plan: |_, _| V3VirtualRouterTransitionPlan::ResolvePool {
-                path: V3VirtualRouterPoolPath::DirectModelPool,
-            },
-        },
-        TableFsmOpRule {
-            op: V3VirtualRouterOp::SelectClassifiedPool,
-            guard: |s, eval| {
-                guard_router_pool_path(
-                    s,
-                    eval,
-                    V3VirtualRouterPoolPath::ClassifiedPool,
-                    "classified pool not selected by cold table",
-                )
-            },
-            plan: |_, _| V3VirtualRouterTransitionPlan::ResolvePool {
-                path: V3VirtualRouterPoolPath::ClassifiedPool,
-            },
-        },
-        TableFsmOpRule {
-            op: V3VirtualRouterOp::HitTarget,
-            guard: guard_hit_target,
-            plan: |_, _| V3VirtualRouterTransitionPlan::CommitTargetHit,
-        },
-    ],
-    apply: apply_router_plan,
-};
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RouterStageRow {
+    from: RouterTablePhase,
+    op: V3VirtualRouterOp,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    guard: &'static str,
+    to: RouterTablePhase,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    emit: &'static str,
+    guard_fn: RouterGuardKind,
+    plan_fn: RouterPlanKind,
+}
+
+const ROUTER_OPERATIONS: [V3VirtualRouterOp; 6] = [
+    V3VirtualRouterOp::Classify,
+    V3VirtualRouterOp::SelectRoutePolicyPool,
+    V3VirtualRouterOp::SelectCompactionPool,
+    V3VirtualRouterOp::SelectDirectModelPool,
+    V3VirtualRouterOp::SelectClassifiedPool,
+    V3VirtualRouterOp::HitTarget,
+];
+
+// @table:transitions object=VirtualRouterStage module=virtual-router initial=RouterIngress terminal=RouterTargetHit
+const ROUTER_STAGE_TRANSITIONS: &[RouterStageRow] = &[
+    RouterStageRow {
+        from: RouterTablePhase::RouterIngress,
+        op: V3VirtualRouterOp::Classify,
+        guard: "ingress",
+        to: RouterTablePhase::RouterClassified,
+        emit: "router.classified",
+        guard_fn: RouterGuardKind::Classify,
+        plan_fn: RouterPlanKind::Classify,
+    },
+    RouterStageRow {
+        from: RouterTablePhase::RouterClassified,
+        op: V3VirtualRouterOp::SelectRoutePolicyPool,
+        guard: "route_policy_pool",
+        to: RouterTablePhase::RouterPoolRoutePolicy,
+        emit: "router.pool_resolved",
+        guard_fn: RouterGuardKind::SelectRoutePolicyPool,
+        plan_fn: RouterPlanKind::ResolvePathRoutePolicy,
+    },
+    RouterStageRow {
+        from: RouterTablePhase::RouterClassified,
+        op: V3VirtualRouterOp::SelectCompactionPool,
+        guard: "compaction_pool",
+        to: RouterTablePhase::RouterPoolCompaction,
+        emit: "router.pool_resolved",
+        guard_fn: RouterGuardKind::SelectCompactionPool,
+        plan_fn: RouterPlanKind::ResolvePathCompaction,
+    },
+    RouterStageRow {
+        from: RouterTablePhase::RouterClassified,
+        op: V3VirtualRouterOp::SelectDirectModelPool,
+        guard: "direct_model_pool",
+        to: RouterTablePhase::RouterPoolDirectModel,
+        emit: "router.pool_resolved",
+        guard_fn: RouterGuardKind::SelectDirectModelPool,
+        plan_fn: RouterPlanKind::ResolvePathDirectModel,
+    },
+    RouterStageRow {
+        from: RouterTablePhase::RouterClassified,
+        op: V3VirtualRouterOp::SelectClassifiedPool,
+        guard: "classified_pool",
+        to: RouterTablePhase::RouterPoolClassified,
+        emit: "router.pool_resolved",
+        guard_fn: RouterGuardKind::SelectClassifiedPool,
+        plan_fn: RouterPlanKind::ResolvePathClassified,
+    },
+    RouterStageRow {
+        from: RouterTablePhase::RouterPoolRoutePolicy,
+        op: V3VirtualRouterOp::HitTarget,
+        guard: "pool_resolved",
+        to: RouterTablePhase::RouterTargetHit,
+        emit: "router.target_hit",
+        guard_fn: RouterGuardKind::HitTarget,
+        plan_fn: RouterPlanKind::HitTarget,
+    },
+    RouterStageRow {
+        from: RouterTablePhase::RouterPoolCompaction,
+        op: V3VirtualRouterOp::HitTarget,
+        guard: "pool_resolved",
+        to: RouterTablePhase::RouterTargetHit,
+        emit: "router.target_hit",
+        guard_fn: RouterGuardKind::HitTarget,
+        plan_fn: RouterPlanKind::HitTarget,
+    },
+    RouterStageRow {
+        from: RouterTablePhase::RouterPoolDirectModel,
+        op: V3VirtualRouterOp::HitTarget,
+        guard: "pool_resolved",
+        to: RouterTablePhase::RouterTargetHit,
+        emit: "router.target_hit",
+        guard_fn: RouterGuardKind::HitTarget,
+        plan_fn: RouterPlanKind::HitTarget,
+    },
+    RouterStageRow {
+        from: RouterTablePhase::RouterPoolClassified,
+        op: V3VirtualRouterOp::HitTarget,
+        guard: "pool_resolved",
+        to: RouterTablePhase::RouterTargetHit,
+        emit: "router.target_hit",
+        guard_fn: RouterGuardKind::HitTarget,
+        plan_fn: RouterPlanKind::HitTarget,
+    },
+];
 
 pub fn enabled_virtual_router_operations_with_rules(
     pool_path_rules: &'static [V3PoolPathDecisionRow],
@@ -327,7 +587,19 @@ pub fn enabled_virtual_router_operations_with_rules(
         op_ctx: *ctx,
         pool_path_rules,
     };
-    ROUTER_STAGE_TABLE.enabled_operations(state, &eval)
+    ROUTER_OPERATIONS
+        .iter()
+        .map(|op| {
+            let guard = ordered(ROUTER_STAGE_TRANSITIONS, |row| row.op == *op)
+                .ok_or_else(|| "router operation is not declared".to_string())
+                .and_then(|row| resolve_router_guard(row.guard_fn, state, &eval));
+            V3VirtualRouterEnabledOp {
+                op: *op,
+                enabled: guard.is_ok(),
+                reason: guard.err(),
+            }
+        })
+        .collect()
 }
 
 pub fn enabled_virtual_router_operations(
@@ -347,7 +619,18 @@ pub fn evaluate_virtual_router_transition_with_rules(
         op_ctx: *ctx,
         pool_path_rules,
     };
-    ROUTER_STAGE_TABLE.evaluate(state, op, &eval)
+    let rule = ordered(ROUTER_STAGE_TRANSITIONS, |row| row.op == op)
+        .ok_or_else(|| format!("router operation {op:?} is not declared"))?;
+    resolve_router_guard(rule.guard_fn, state, &eval)?;
+    let plan = resolve_router_plan(rule.plan_fn, state, &eval);
+    let next_phase = router_table_phase(plan.into_router_state());
+    decide_one(
+        ROUTER_STAGE_TRANSITIONS,
+        |row| row.from == router_table_phase(state) && row.op == op && row.to == next_phase,
+        |row| *row,
+    )
+    .map_err(|_| format!("router transition {op:?} is not declared"))?;
+    Ok(plan)
 }
 
 pub fn evaluate_virtual_router_transition(
@@ -359,10 +642,10 @@ pub fn evaluate_virtual_router_transition(
 }
 
 pub fn apply_virtual_router_transition(
-    state: V3VirtualRouterState,
+    _state: V3VirtualRouterState,
     plan: &V3VirtualRouterTransitionPlan,
 ) -> V3VirtualRouterState {
-    ROUTER_STAGE_TABLE.apply(state, plan)
+    (*plan).into_router_state()
 }
 
 // --- Pure Absorption-Ready `route.classify_and_hit` CompositeChip ------------
@@ -672,11 +955,41 @@ fn require_non_empty_default_pool(cold: &V3RouteClassifyAndHitColdTable) -> Resu
     Ok(default_idx)
 }
 
-type PoolTierResolverFn = fn(
-    &V3RouteClassifyAndHitColdTable,
-    &V3RouteClassifiedPort,
-    &V3VirtualRouterOpContext,
-) -> Result<([u16; 4], u8), String>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PoolTierResolverKind {
+    RoutePolicy,
+    Compaction,
+    DirectModel,
+    Classified,
+}
+
+fn resolve_pool_tier_path(
+    kind: PoolTierResolverKind,
+    cold: &V3RouteClassifyAndHitColdTable,
+    classified: &V3RouteClassifiedPort,
+    op_ctx: &V3VirtualRouterOpContext,
+) -> Result<([u16; 4], u8), String> {
+    mux::mux2_lazy(
+        cmp::eq(kind, PoolTierResolverKind::RoutePolicy),
+        (),
+        |_| resolve_route_policy_tiers(cold, classified, op_ctx),
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(kind, PoolTierResolverKind::Compaction),
+                (),
+                |_| resolve_compaction_tiers(cold, classified, op_ctx),
+                |_| {
+                    mux::mux2_lazy(
+                        cmp::eq(kind, PoolTierResolverKind::DirectModel),
+                        (),
+                        |_| resolve_direct_model_tiers(cold, classified, op_ctx),
+                        |_| resolve_classified_tiers(cold, classified, op_ctx),
+                    )
+                },
+            )
+        },
+    )
+}
 
 fn resolve_route_policy_tiers(
     cold: &V3RouteClassifyAndHitColdTable,
@@ -810,22 +1123,22 @@ fn resolve_classified_tiers(
 }
 
 // @table:decisions object=VirtualRouterPoolTierResolver module=virtual-router
-const POOL_TIER_RESOLVER_TABLE: &[(V3VirtualRouterPoolPath, PoolTierResolverFn)] = &[
+const POOL_TIER_RESOLVER_TABLE: &[(V3VirtualRouterPoolPath, PoolTierResolverKind)] = &[
     (
         V3VirtualRouterPoolPath::RoutePolicyPool,
-        resolve_route_policy_tiers,
+        PoolTierResolverKind::RoutePolicy,
     ),
     (
         V3VirtualRouterPoolPath::CompactionPool,
-        resolve_compaction_tiers,
+        PoolTierResolverKind::Compaction,
     ),
     (
         V3VirtualRouterPoolPath::DirectModelPool,
-        resolve_direct_model_tiers,
+        PoolTierResolverKind::DirectModel,
     ),
     (
         V3VirtualRouterPoolPath::ClassifiedPool,
-        resolve_classified_tiers,
+        PoolTierResolverKind::Classified,
     ),
 ];
 
@@ -844,10 +1157,11 @@ fn chip_resolve_pool_tiers(
     let resolver = decide_one(
         POOL_TIER_RESOLVER_TABLE,
         |(candidate, _)| cmp::eq(*candidate, pool_path),
-        |(_, func)| *func,
+        |(_, kind)| *kind,
     )
     .map_err(|_| "pool tier resolver table incomplete".to_string())?;
-    let (tier_pool_indices, tier_len) = resolver(cold, &classified, &op_ctx)?;
+    let (tier_pool_indices, tier_len) =
+        resolve_pool_tier_path(resolver, cold, &classified, &op_ctx)?;
 
     Ok(V3RouteTiersResolvedPort {
         pool_path,

@@ -33,6 +33,19 @@ use routecodex_v3_runtime::hub_v1::usage_normalization::split_v3_canonical_usage
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
+// @table:decisions object=ObservabilityErrorResultKinds module=admin-observability
+const OBSERVABILITY_ERROR_RESULT_KINDS: &[(&str, bool)] =
+    &[("error", true), ("failed-attempt", true)];
+
+pub(super) fn is_observability_error_result(result: Option<&str>) -> bool {
+    result.is_some_and(|result| {
+        routecodex_v3_config::table_fsm::select(OBSERVABILITY_ERROR_RESULT_KINDS, |&(row, _)| {
+            row == result
+        })
+        .is_some()
+    })
+}
+
 pub(crate) fn routes() -> axum::Router<crate::AppState> {
     axum::Router::new()
         .route("/api/observability/records", axum::routing::get(records))
@@ -332,10 +345,7 @@ async fn records(
             );
             facet_add(&mut facets, "error_origins", Some(row_error_origin(row)));
         }
-        if matches!(
-            row.result.as_deref(),
-            Some("error") | Some("failed-attempt")
-        ) {
+        if is_observability_error_result(row.result.as_deref()) {
             let category = row
                 .meta
                 .get("error_category")

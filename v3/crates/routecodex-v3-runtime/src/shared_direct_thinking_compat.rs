@@ -223,15 +223,35 @@ fn normalize_v3_direct_thinking_object(
     true
 }
 
+// @table:decisions object=ThinkingCompatOutputItemFields module=shared-direct-thinking-compat
+const THINKING_COMPAT_OUTPUT_ITEM_FIELDS: &[(&str, bool)] = &[
+    ("id", true),
+    ("type", true),
+    ("role", true),
+    ("status", true),
+    ("content", true),
+    ("text", true),
+];
+// @table:decisions object=ThinkingCompatOutputTextPartFields module=shared-direct-thinking-compat
+const THINKING_COMPAT_OUTPUT_TEXT_PART_FIELDS: &[(&str, bool)] = &[
+    ("type", true),
+    ("text", true),
+    ("annotations", true),
+    ("logprobs", true),
+];
+// @table:decisions object=ThinkingCompatOutputTextOptionalFields module=shared-direct-thinking-compat
+const THINKING_COMPAT_OUTPUT_TEXT_OPTIONAL_FIELDS: &[(&str, bool)] =
+    &[("annotations", true), ("logprobs", true)];
+
 fn project_output_item_texts(
     item: &Value,
     has_complete_tools: bool,
 ) -> Option<(Vec<String>, Vec<String>, bool)> {
     let fields = item.as_object()?;
     if fields.keys().any(|key| {
-        !matches!(
+        !routecodex_v3_config::table_fsm::enabled_key(
+            THINKING_COMPAT_OUTPUT_ITEM_FIELDS,
             key.as_str(),
-            "id" | "type" | "role" | "status" | "content" | "text"
         )
     }) {
         return None;
@@ -246,17 +266,19 @@ fn project_output_item_texts(
                             || !part["text"].is_string()
                             || part.as_object().is_none_or(|fields| {
                                 fields.keys().any(|key| {
-                                    !matches!(
+                                    !routecodex_v3_config::table_fsm::enabled_key(
+                                        THINKING_COMPAT_OUTPUT_TEXT_PART_FIELDS,
                                         key.as_str(),
-                                        "type" | "text" | "annotations" | "logprobs"
                                     )
                                 })
                             })
-                            || ["annotations", "logprobs"].iter().any(|key| {
-                                part.get(*key).is_some_and(|value| {
-                                    value.as_array().is_none_or(|a| !a.is_empty())
-                                })
-                            })
+                            || THINKING_COMPAT_OUTPUT_TEXT_OPTIONAL_FIELDS.iter().any(
+                                |&(key, _)| {
+                                    part.get(key).is_some_and(|value| {
+                                        value.as_array().is_none_or(|a| !a.is_empty())
+                                    })
+                                },
+                            )
                     })
                 {
                     return None;
@@ -362,24 +384,31 @@ fn reasoning_summary_value(reasoning: &[String]) -> Value {
     )
 }
 
+// @table:decisions object=SharedThinkingCompleteToolTypes module=runtime-thinking-compat
+const SHARED_THINKING_COMPLETE_TOOL_TYPES: &[(&str, bool)] = &[
+    ("function_call", true),
+    ("custom_tool_call", true),
+    ("tool_call", true),
+    ("web_search_call", true),
+    ("file_search_call", true),
+    ("code_interpreter_call", true),
+    ("computer_call", true),
+    ("mcp_call", true),
+    ("mcp_list_tools", true),
+    ("mcp_approval_request", true),
+    ("tool_search_call", true),
+    ("apply_patch_call", true),
+];
+
 pub(crate) fn output_item_has_complete_tool(item: &Value) -> bool {
-    matches!(
-        item.get("type").and_then(Value::as_str),
-        Some(
-            "function_call"
-                | "custom_tool_call"
-                | "tool_call"
-                | "web_search_call"
-                | "file_search_call"
-                | "code_interpreter_call"
-                | "computer_call"
-                | "mcp_call"
-                | "mcp_list_tools"
-                | "mcp_approval_request"
-                | "tool_search_call"
-                | "apply_patch_call"
-        )
-    )
+    item.get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|item_type| {
+            routecodex_v3_config::table_fsm::enabled_key(
+                SHARED_THINKING_COMPLETE_TOOL_TYPES,
+                item_type,
+            )
+        })
 }
 
 pub(crate) fn find_unprotected(

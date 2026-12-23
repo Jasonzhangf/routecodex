@@ -1,5 +1,6 @@
 use crate::types::V3EntryProtocolExecutionMode;
 
+// @table:decisions object=EntryProtocolEndpoint module=config
 const ENDPOINTS: &[(&str, &[&str])] = &[
     ("responses", &["/v1/responses", "/v1/responses/compact"]),
     ("anthropic", &["/v1/messages"]),
@@ -16,7 +17,8 @@ pub(crate) fn endpoint_patterns(protocol: &str) -> Vec<String> {
         .collect()
 }
 
-pub(crate) const EXECUTION_MODES: &[V3EntryProtocolExecutionMode] = &[
-    V3EntryProtocolExecutionMode::Direct,
-    V3EntryProtocolExecutionMode::Relay,
+// @table:decisions object=EntryProtocolExecutionMode module=config
+pub(crate) const EXECUTION_MODES: &[(&str, V3EntryProtocolExecutionMode)] = &[
+    ("direct", V3EntryProtocolExecutionMode::Direct),
+    ("relay", V3EntryProtocolExecutionMode::Relay),
 ];

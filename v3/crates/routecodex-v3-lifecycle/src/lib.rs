@@ -30,6 +30,8 @@ mod exec_restart;
 use exec_restart::*;
 mod lifecycle_policy;
 use lifecycle_policy::*;
+mod hooks_sidecar_policy;
+use hooks_sidecar_policy::*;
 mod foreground;
 use foreground::*;
 mod fs_locks;
@@ -1758,6 +1760,7 @@ enum RestartRecoveryAction {
     FailControlError,
 }
 
+// @table:decisions object=RestartRecoveryAction module=lifecycle
 const RESTART_RECOVERY_TABLE: &[(
     RestartControlExchangeKind,
     bool,
@@ -2274,7 +2277,9 @@ fn positive_zombie_row(pid: u32, bytes: &[u8]) -> bool {
     let mut fields = row.split_ascii_whitespace();
     pid != 0
         && fields.next() == Some(pid.to_string().as_str())
-        && matches!(fields.next(), Some("Z" | "Z+"))
+        && fields
+            .next()
+            .is_some_and(crate::pid_scan::is_zombie_process_state)
         && fields.next().is_none()
         && lines.next().is_none()
 }

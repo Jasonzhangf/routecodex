@@ -8,16 +8,42 @@ use std::ops::RangeInclusive;
 
 // A status in the first two ranges is sufficient evidence even if the body
 // was truncated. Other errors require a complete, irrecoverable body.
+// @table:decisions object=ActiveKeyRotationHttpRule module=error
 const ROTATION_HTTP_RULES: &[(RangeInclusive<u16>, bool)] =
     &[(401..=403, false), (502..=504, false), (400..=599, true)];
 
-const ACTIVE_KEY_RESPONSE_CODEC_CODES: &[&str] = &[
-    "provider_response_json_invalid",
-    "provider_response_body_error",
-    "provider_response_event_codec_failure",
-    "provider_malformed_sse",
-    "provider_response_sse_event_invalid",
-    "provider_response_empty",
+// @table:decisions object=ActiveKeyResponseCodecNormalization module=error
+const ACTIVE_KEY_RESPONSE_CODEC_NORMALIZATIONS: &[(V3ErrorSourceKind, &str, V3ErrorSourceKind)] = &[
+    (
+        V3ErrorSourceKind::ProviderFailure,
+        "provider_response_json_invalid",
+        V3ErrorSourceKind::RuntimeFailure,
+    ),
+    (
+        V3ErrorSourceKind::ProviderFailure,
+        "provider_response_body_error",
+        V3ErrorSourceKind::RuntimeFailure,
+    ),
+    (
+        V3ErrorSourceKind::ProviderFailure,
+        "provider_response_event_codec_failure",
+        V3ErrorSourceKind::RuntimeFailure,
+    ),
+    (
+        V3ErrorSourceKind::ProviderFailure,
+        "provider_malformed_sse",
+        V3ErrorSourceKind::RuntimeFailure,
+    ),
+    (
+        V3ErrorSourceKind::ProviderFailure,
+        "provider_response_sse_event_invalid",
+        V3ErrorSourceKind::RuntimeFailure,
+    ),
+    (
+        V3ErrorSourceKind::ProviderFailure,
+        "provider_response_empty",
+        V3ErrorSourceKind::RuntimeFailure,
+    ),
 ];
 
 /// Classifies an already-dispatched attempt for Provider account rotation.
@@ -55,10 +81,13 @@ pub fn normalize_v3_active_key_failure_source(
     source: V3Error01SourceRaised,
     dispatched: bool,
 ) -> V3Error01SourceRaised {
+    let response_codec_normalization = routecodex_v3_fsm::select(
+        ACTIVE_KEY_RESPONSE_CODEC_NORMALIZATIONS,
+        |(from_kind, code, _)| *from_kind == source.source_kind && *code == source.code,
+    );
     if dispatched
-        && source.source_kind == V3ErrorSourceKind::ProviderFailure
-        && routecodex_v3_fsm::select(ACTIVE_KEY_RESPONSE_CODEC_CODES, |&code| code == source.code)
-            .is_some()
+        && response_codec_normalization
+            .is_some_and(|(_, _, to_kind)| *to_kind == V3ErrorSourceKind::RuntimeFailure)
         && source.external_error.as_ref().is_none_or(|external| {
             external.kind != V3ExternalErrorKind::Transport
                 && external
@@ -103,12 +132,17 @@ enum DeliveryFact {
     Remaining,
 }
 
-const DELIVERY_SOURCES: &[V3ErrorSourceKind] = &[
-    V3ErrorSourceKind::ProviderFailure,
-    V3ErrorSourceKind::RuntimeFailure,
-    V3ErrorSourceKind::ProviderCompatPayloadBoundaryViolation,
+// @table:decisions object=ActiveKeyDeliverySource module=error
+const DELIVERY_SOURCES: &[(V3ErrorSourceKind, bool)] = &[
+    (V3ErrorSourceKind::ProviderFailure, true),
+    (V3ErrorSourceKind::RuntimeFailure, true),
+    (
+        V3ErrorSourceKind::ProviderCompatPayloadBoundaryViolation,
+        true,
+    ),
 ];
 
+// @table:decisions object=ActiveKeyFailureDelivery module=error
 const DELIVERY_RULES: &[(DeliveryFact, V3ActiveKeyFailureClass)] = {
     use DeliveryFact::*;
     use V3ActiveKeyFailureClass::*;
@@ -133,10 +167,10 @@ pub fn classify_v3_active_key_failure(
     use DeliveryFact::*;
     routecodex_v3_fsm::ordered(DELIVERY_RULES, |(fact, _)| match fact {
         Undispatched => !dispatched,
-        OutsideDelivery => {
-            routecodex_v3_fsm::select(DELIVERY_SOURCES, |kind| kind == &source.source_kind)
-                .is_none()
-        }
+        OutsideDelivery => routecodex_v3_fsm::select(DELIVERY_SOURCES, |(kind, in_delivery)| {
+            *kind == source.source_kind && *in_delivery
+        })
+        .is_none(),
         Transport => source
             .external_error
             .as_ref()
@@ -164,6 +198,7 @@ pub fn classify_v3_active_key_failure(
     .1
 }
 
+// @table:decisions object=ActiveKeyFailureRecovery module=error
 const RECOVERY_RULES: &[(
     V3ActiveKeyFailureClass,
     Option<bool>,

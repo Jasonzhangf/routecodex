@@ -13,10 +13,13 @@ use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use routecodex_v3_config::table_fsm;
 use routecodex_v3_error::{
-    build_v3_error_06_client_projected_from_v3_error_05, V3Error01SourceRaised,
-    V3Error02Classified, V3Error03TargetLocalAction, V3Error04TargetExhaustionDecision,
-    V3Error05ExecutionDecision, V3Error05TerminalDecision, V3Error06ClientProjected,
-    V3ErrorActionScope,
+    build_v3_error_03_target_local_action_from_v3_error_02,
+    build_v3_error_04_target_exhaustion_decision_with_provider_availability,
+    build_v3_error_05_execution_decision_from_v3_error_04,
+    build_v3_error_06_client_projected_from_v3_error_05,
+    try_build_v3_error_02_classified_from_v3_error_01, V3Error01SourceRaised, V3Error02Classified,
+    V3Error03TargetLocalAction, V3Error04TargetExhaustionDecision, V3Error05ExecutionDecision,
+    V3Error05TerminalDecision, V3Error06ClientProjected, V3ErrorActionScope,
 };
 use serde_json::Value;
 
@@ -25,12 +28,6 @@ pub(super) struct V3PrecompiledErrorDecisionContext {
     pub scope: V3ErrorActionScope,
     pub route_pool_remaining_after_exclusion: usize,
     pub default_pool_available: bool,
-    pub classify: fn(V3Error01SourceRaised) -> Result<V3Error02Classified, String>,
-    pub local_action:
-        fn(V3Error02Classified, V3ErrorActionScope, usize) -> V3Error03TargetLocalAction,
-    pub exhaustion:
-        fn(V3Error03TargetLocalAction, usize, bool) -> V3Error04TargetExhaustionDecision,
-    pub decide: fn(V3Error04TargetExhaustionDecision) -> V3Error05ExecutionDecision,
 }
 
 fn chip_precompiled_err02_classify(
@@ -42,7 +39,8 @@ fn chip_precompiled_err02_classify(
         "error_err02_classified",
         &ctx.source_projection,
     )?;
-    let classified = (ctx.classify)(source)?;
+    let classified =
+        try_build_v3_error_02_classified_from_v3_error_01(source, None).map_err(str::to_owned)?;
     #[cfg(feature = "test-hooks")]
     record_error_completion("error_err02_classified");
     Ok(classified)
@@ -52,7 +50,7 @@ fn chip_precompiled_err03_local_action(
     ctx: &V3PrecompiledErrorDecisionContext,
     classified: V3Error02Classified,
 ) -> Result<V3Error03TargetLocalAction, String> {
-    let local = (ctx.local_action)(
+    let local = build_v3_error_03_target_local_action_from_v3_error_02(
         classified,
         ctx.scope.clone(),
         ctx.route_pool_remaining_after_exclusion,
@@ -66,7 +64,7 @@ fn chip_precompiled_err04_exhaustion(
     ctx: &V3PrecompiledErrorDecisionContext,
     local: V3Error03TargetLocalAction,
 ) -> Result<V3Error04TargetExhaustionDecision, String> {
-    let exhaustion = (ctx.exhaustion)(
+    let exhaustion = build_v3_error_04_target_exhaustion_decision_with_provider_availability(
         local,
         ctx.route_pool_remaining_after_exclusion,
         ctx.default_pool_available,
@@ -86,7 +84,9 @@ impl
         &self,
         exhaustion: V3Error04TargetExhaustionDecision,
     ) -> Result<V3Error05ExecutionDecision, String> {
-        Ok((self.decide)(exhaustion))
+        Ok(build_v3_error_05_execution_decision_from_v3_error_04(
+            exhaustion,
+        ))
     }
 
     fn serialization_error(&self, error: serde_json::Error) -> String {
@@ -262,40 +262,8 @@ mod tests {
         run_v3_err01_source_raised_operator, V3Err01SourceInput,
     };
     use routecodex_v3_error::{
-        build_v3_error_03_target_local_action_from_v3_error_02,
-        build_v3_error_04_target_exhaustion_decision_with_provider_availability,
-        build_v3_error_05_execution_decision_from_v3_error_04,
-        try_build_v3_error_02_classified_from_v3_error_01, V3Error05ExecutionAction,
-        V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
+        V3Error05ExecutionAction, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
     };
-
-    fn classify(source: V3Error01SourceRaised) -> Result<V3Error02Classified, String> {
-        try_build_v3_error_02_classified_from_v3_error_01(source, None).map_err(str::to_owned)
-    }
-
-    fn local_action(
-        classified: V3Error02Classified,
-        scope: V3ErrorActionScope,
-        remaining: usize,
-    ) -> V3Error03TargetLocalAction {
-        build_v3_error_03_target_local_action_from_v3_error_02(classified, scope, remaining)
-    }
-
-    fn exhaustion(
-        local: V3Error03TargetLocalAction,
-        remaining: usize,
-        default_available: bool,
-    ) -> V3Error04TargetExhaustionDecision {
-        build_v3_error_04_target_exhaustion_decision_with_provider_availability(
-            local,
-            remaining,
-            default_available,
-        )
-    }
-
-    fn decide(exhaustion: V3Error04TargetExhaustionDecision) -> V3Error05ExecutionDecision {
-        build_v3_error_05_execution_decision_from_v3_error_04(exhaustion)
-    }
 
     fn provider_source() -> (Value, V3Error01SourceRaised) {
         run_v3_err01_source_raised_operator(
@@ -328,10 +296,6 @@ mod tests {
             },
             route_pool_remaining_after_exclusion,
             default_pool_available: false,
-            classify,
-            local_action,
-            exhaustion,
-            decide,
         }
     }
 

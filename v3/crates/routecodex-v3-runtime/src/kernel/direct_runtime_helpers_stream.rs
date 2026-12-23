@@ -28,7 +28,31 @@ use crate::kernel::direct_sse_consumers::{
 use crate::nodes::{V3SseAttemptFrame, V3SseFrameDisposition};
 use bytes::{Bytes, BytesMut};
 
-#[cfg(test)]
+// @table:decisions object=DirectSseTerminalEventTypes module=runtime-kernel-stream
+const DIRECT_SSE_TERMINAL_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.completed", true),
+    ("response.incomplete", true),
+    ("response.done", true),
+    ("response.failed", true),
+];
+// @table:decisions object=DirectSseUsageTerminalEventTypes module=runtime-kernel-stream
+const DIRECT_SSE_USAGE_TERMINAL_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.completed", true),
+    ("response.done", true),
+    ("response.incomplete", true),
+];
+// @table:decisions object=DirectSseCompletedStatuses module=runtime-kernel-stream
+const DIRECT_SSE_COMPLETED_STATUSES: &[(&str, bool)] = &[("completed", true), ("done", true)];
+
+fn direct_sse_terminal_completed(status: Option<&str>, allow_none: bool) -> bool {
+    match status {
+        None => allow_none,
+        Some(status) => {
+            routecodex_v3_config::table_fsm::contains_key(DIRECT_SSE_COMPLETED_STATUSES, status)
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream(
     source: V3ProviderAttemptSseStream,
@@ -949,9 +973,9 @@ pub(crate) fn inspect_direct_sse_governed_frames<T: AsRef<[u8]>>(
         let Some(event_type) = value.get("type").and_then(serde_json::Value::as_str) else {
             continue;
         };
-        let is_terminal = matches!(
+        let is_terminal = routecodex_v3_config::table_fsm::contains_key(
+            DIRECT_SSE_TERMINAL_EVENT_TYPES,
             event_type,
-            "response.completed" | "response.incomplete" | "response.done" | "response.failed"
         );
         if !is_terminal {
             continue;
@@ -963,8 +987,8 @@ pub(crate) fn inspect_direct_sse_governed_frames<T: AsRef<[u8]>>(
         // The event type is authoritative for completion; `done` must still
         // carry the real final status. `incomplete` and `failed` never refill.
         facts.response_completed = match event_type {
-            "response.completed" => matches!(status, None | Some("completed") | Some("done")),
-            "response.done" => matches!(status, Some("completed") | Some("done")),
+            "response.completed" => direct_sse_terminal_completed(status, true),
+            "response.done" => direct_sse_terminal_completed(status, false),
             _ => false,
         };
         if facts.response_completed {
@@ -1000,12 +1024,15 @@ pub(crate) fn rewrite_direct_sse_terminal_usage(
     usage: &crate::hub_v1::V3RuntimeUsageSummary,
 ) -> Vec<u8> {
     rewrite_direct_sse_frame(segment, |mut value| {
-        let is_terminal = matches!(
-            value.get("type").and_then(serde_json::Value::as_str),
-            Some(
-                "response.completed" | "response.incomplete" | "response.done" | "response.failed"
-            )
-        );
+        let is_terminal = value
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|event_type| {
+                routecodex_v3_config::table_fsm::contains_key(
+                    DIRECT_SSE_TERMINAL_EVENT_TYPES,
+                    event_type,
+                )
+            });
         if is_terminal {
             if let Some(response) = value.get_mut("response") {
                 if response.is_object() {
@@ -1133,10 +1160,8 @@ pub(crate) fn inspect_direct_sse_raw_provider(raw: &str) -> V3DirectSseProviderF
                 // legacy/late `response.done` must still carry the real final
                 // status. `incomplete` and `failed` are never refillable.
                 facts.response_completed = match event_type {
-                    "response.completed" => {
-                        matches!(status, None | Some("completed") | Some("done"))
-                    }
-                    "response.done" => matches!(status, Some("completed") | Some("done")),
+                    "response.completed" => direct_sse_terminal_completed(status, true),
+                    "response.done" => direct_sse_terminal_completed(status, false),
                     _ => false,
                 };
                 if let Some(response) = value.get("response") {
@@ -1167,10 +1192,16 @@ fn materialize_direct_responses_terminal_usage(frame: Bytes) -> Bytes {
         return frame;
     }
     rewrite_direct_sse_frame(&frame, |mut value| {
-        if !matches!(
-            value.get("type").and_then(serde_json::Value::as_str),
-            Some("response.completed" | "response.done" | "response.incomplete")
-        ) {
+        let usage_terminal = value
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|event_type| {
+                routecodex_v3_config::table_fsm::contains_key(
+                    DIRECT_SSE_USAGE_TERMINAL_EVENT_TYPES,
+                    event_type,
+                )
+            });
+        if !usage_terminal {
             return value;
         }
         let Some(response) = value.get_mut("response") else {

@@ -1,203 +1,16 @@
 // @chip:circuit-pure
 //! Pure zero-IO lifecycle control-plane policy.
 //!
-//! Owns the declared transitions for the managed runtime instance and the
-//! restart-transfer / active-key-startup handoff, the owned lifecycle resources,
-//! and the discrete control decisions. Rows are consumed by
-//! `routecodex_v3_fsm::select` / `decide_one`; IO, locks, and persistence stay
-//! in the lifecycle thin shell.
-
-#![allow(dead_code)] // declarative transition/resource tables are exercised by policy tests
+//! Owns the owned lifecycle resources and the discrete control decisions. Rows
+//! are consumed by `routecodex_v3_fsm::select` / `decide_one`; IO, locks, and
+//! persistence stay in the lifecycle thin shell. The managed-runtime transition
+//! table is owned by `routecodex_v3_config::lifecycle_fsm` (`LIFECYCLE_FSM`).
 
 use routecodex_v3_config::lifecycle_fsm::V3ManagedRunState;
 use routecodex_v3_fsm::l0_chips::{eval_slice_flag_pla, V3L0FlagPlaRow};
 use routecodex_v3_fsm::select;
 
 use super::ControlOperation;
-
-// ---------------------------------------------------------------------------
-// Managed runtime instance state machine (`V3ManagedRunState`)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct RuntimeTransition {
-    from: V3ManagedRunState,
-    op: &'static str,
-    guard: &'static str,
-    to: V3ManagedRunState,
-    emit: &'static str,
-}
-
-// @table:transitions object=ManagedRuntimeInstance module=lifecycle initial=Starting terminal=Stopped,Failed
-const MANAGED_RUNTIME_TRANSITIONS: &[RuntimeTransition] = &[
-    RuntimeTransition {
-        from: V3ManagedRunState::Starting,
-        op: "adopt_startup",
-        guard: "startup records and identity verified",
-        to: V3ManagedRunState::Running,
-        emit: "runtime.became_running",
-    },
-    RuntimeTransition {
-        from: V3ManagedRunState::Running,
-        op: "restart_accepted",
-        guard: "identity verified and restart plan bound",
-        to: V3ManagedRunState::Starting,
-        emit: "runtime.restart_planned",
-    },
-    RuntimeTransition {
-        from: V3ManagedRunState::Running,
-        op: "stop_signal",
-        guard: "managed runtime handle retained",
-        to: V3ManagedRunState::Stopping,
-        emit: "runtime.stopping",
-    },
-    RuntimeTransition {
-        from: V3ManagedRunState::Starting,
-        op: "stop_signal",
-        guard: "managed runtime handle retained",
-        to: V3ManagedRunState::Stopping,
-        emit: "runtime.stopping",
-    },
-    RuntimeTransition {
-        from: V3ManagedRunState::Stopping,
-        op: "shutdown_complete",
-        guard: "server shutdown and hooks sidecar cleanup settled",
-        to: V3ManagedRunState::Stopped,
-        emit: "runtime.stopped",
-    },
-    RuntimeTransition {
-        from: V3ManagedRunState::Running,
-        op: "release_final_listener",
-        guard: "listener release reports the final listener complete",
-        to: V3ManagedRunState::Stopping,
-        emit: "runtime.released_final_listener",
-    },
-    RuntimeTransition {
-        from: V3ManagedRunState::Running,
-        op: "release_nonfinal_listener",
-        guard: "other business listeners remain retained",
-        to: V3ManagedRunState::Running,
-        emit: "runtime.released_listener_ports",
-    },
-    RuntimeTransition {
-        from: V3ManagedRunState::Starting,
-        op: "runtime_failure",
-        guard: "non-recoverable control or transport failure persisted",
-        to: V3ManagedRunState::Failed,
-        emit: "runtime.failed",
-    },
-    RuntimeTransition {
-        from: V3ManagedRunState::Running,
-        op: "runtime_failure",
-        guard: "non-recoverable control or transport failure persisted",
-        to: V3ManagedRunState::Failed,
-        emit: "runtime.failed",
-    },
-    RuntimeTransition {
-        from: V3ManagedRunState::Stopping,
-        op: "runtime_failure",
-        guard: "failure persisted after the shutdown attempt",
-        to: V3ManagedRunState::Failed,
-        emit: "runtime.failed",
-    },
-];
-
-/// Look up the declared target state for a managed runtime transition.
-pub(crate) fn runtime_transition_target(
-    from: V3ManagedRunState,
-    op: &str,
-) -> Option<V3ManagedRunState> {
-    select(MANAGED_RUNTIME_TRANSITIONS, |row| {
-        row.from == from && row.op == op
-    })
-    .map(|row| row.to)
-}
-
-// ---------------------------------------------------------------------------
-// Restart-transfer / active-key-startup handoff state machine
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RestartTransferHandoffState {
-    /// Transfer record exists but no prepared handoffs (pre-adoption interval).
-    PreAdoption,
-    /// Staged declaration and front/provider handoff written for the exec child.
-    Staged,
-    /// Adoption published the replacement instance and settled the successor.
-    Adopted,
-    /// Handoff rejected before exec; original owner retained.
-    Rejected,
-    /// Exited predecessor recovery reconciled and disposed the handoff.
-    Reconciled,
-    /// Verified transfer leaf retired after adoption or abandonment.
-    Retired,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct HandoffTransition {
-    from: RestartTransferHandoffState,
-    op: &'static str,
-    guard: &'static str,
-    to: RestartTransferHandoffState,
-    emit: &'static str,
-}
-
-// @table:transitions object=RestartTransferHandoff module=lifecycle initial=PreAdoption terminal=Rejected,Retired,Reconciled
-const RESTART_TRANSFER_HANDOFF_TRANSITIONS: &[HandoffTransition] = &[
-    HandoffTransition {
-        from: RestartTransferHandoffState::PreAdoption,
-        op: "bind_accepted_owner",
-        guard: "transfer matches the accepted owner-bound plan",
-        to: RestartTransferHandoffState::Staged,
-        emit: "handoff.owner_bound",
-    },
-    HandoffTransition {
-        from: RestartTransferHandoffState::Staged,
-        op: "exec_adoption",
-        guard: "staged declaration and transition records verified",
-        to: RestartTransferHandoffState::Adopted,
-        emit: "handoff.adopted",
-    },
-    HandoffTransition {
-        from: RestartTransferHandoffState::Staged,
-        op: "rejected_before_exec",
-        guard: "peer disconnect, unexpected input, or existing handoff",
-        to: RestartTransferHandoffState::Rejected,
-        emit: "handoff.rejected",
-    },
-    HandoffTransition {
-        from: RestartTransferHandoffState::PreAdoption,
-        op: "verified_abandonment",
-        guard: "owner dead and unchanged with no prepared handoffs",
-        to: RestartTransferHandoffState::Retired,
-        emit: "handoff.retired",
-    },
-    HandoffTransition {
-        from: RestartTransferHandoffState::PreAdoption,
-        op: "exited_owner_recovery",
-        guard: "interrupted legacy transfer or exact exited handoff reconciled",
-        to: RestartTransferHandoffState::Reconciled,
-        emit: "handoff.reconciled",
-    },
-    HandoffTransition {
-        from: RestartTransferHandoffState::Adopted,
-        op: "transfer_closed",
-        guard: "verified transfer leaf removed after previous-owner cleanup",
-        to: RestartTransferHandoffState::Retired,
-        emit: "handoff.transfer_closed",
-    },
-];
-
-/// Look up the declared handoff target for a restart-transfer transition.
-pub(crate) fn handoff_transition_target(
-    from: RestartTransferHandoffState,
-    op: &str,
-) -> Option<RestartTransferHandoffState> {
-    select(RESTART_TRANSFER_HANDOFF_TRANSITIONS, |row| {
-        row.from == from && row.op == op
-    })
-    .map(|row| row.to)
-}
 
 // ---------------------------------------------------------------------------
 // Owned lifecycle resources
@@ -214,6 +27,7 @@ struct LifecycleResourceRule {
 }
 
 // @table:resources module=lifecycle
+#[allow(dead_code)] // declarative resource inventory is exercised by policy tests
 const LIFECYCLE_RESOURCES: &[LifecycleResourceRule] = &[
     LifecycleResourceRule {
         resource: "control_socket",
@@ -394,57 +208,6 @@ pub(crate) fn exited_handoff_requires_reconciliation(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn runtime_transitions_walk_declared_legal_edges() {
-        for row in MANAGED_RUNTIME_TRANSITIONS {
-            assert_eq!(
-                runtime_transition_target(row.from, row.op),
-                Some(row.to),
-                "declared edge {row:?} must resolve"
-            );
-        }
-        let terminals = [V3ManagedRunState::Stopped, V3ManagedRunState::Failed];
-        for terminal in terminals {
-            assert!(
-                MANAGED_RUNTIME_TRANSITIONS
-                    .iter()
-                    .all(|row| row.from != terminal),
-                "terminal {terminal:?} has no outgoing transition"
-            );
-        }
-        assert!(
-            runtime_transition_target(V3ManagedRunState::Stopped, "restart_accepted").is_none()
-        );
-    }
-
-    #[test]
-    fn handoff_transitions_walk_declared_legal_edges() {
-        for row in RESTART_TRANSFER_HANDOFF_TRANSITIONS {
-            assert_eq!(
-                handoff_transition_target(row.from, row.op),
-                Some(row.to),
-                "declared handoff edge {row:?} must resolve"
-            );
-        }
-        let terminals = [
-            RestartTransferHandoffState::Rejected,
-            RestartTransferHandoffState::Retired,
-            RestartTransferHandoffState::Reconciled,
-        ];
-        for terminal in terminals {
-            assert!(
-                RESTART_TRANSFER_HANDOFF_TRANSITIONS
-                    .iter()
-                    .all(|row| row.from != terminal),
-                "terminal handoff {terminal:?} has no outgoing transition"
-            );
-        }
-        assert!(
-            handoff_transition_target(RestartTransferHandoffState::Retired, "exec_adoption")
-                .is_none()
-        );
-    }
 
     #[test]
     fn resources_declare_owner_acquire_release_and_recovery() {

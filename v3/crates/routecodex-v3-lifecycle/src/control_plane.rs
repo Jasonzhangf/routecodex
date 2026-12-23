@@ -109,6 +109,15 @@ pub(crate) fn control_accept_error_is_transient(error: &V3LifecycleError) -> boo
     false
 }
 
+// @table:decisions object=ControlOperationDispatch module=lifecycle
+// Columns: operation, stops managed runtime, restarts runtime, releases listener ports.
+const CONTROL_OPERATION_DISPATCH: &[(ControlOperation, bool, bool, bool)] = &[
+    (ControlOperation::Status, false, false, false),
+    (ControlOperation::Stop, true, false, false),
+    (ControlOperation::Restart, false, true, false),
+    (ControlOperation::ReleasePorts, false, false, true),
+];
+
 /// Outcome of one control-socket accept failure.
 enum ControlAcceptFailure {
     /// The accept was transient; the loop must keep serving.
@@ -858,7 +867,13 @@ pub(crate) async fn run_managed_control_loop(
         let valid_identity = request.schema_version == SCHEMA_VERSION
             && request.instance_id == declaration.instance_id
             && request.start_nonce == start_nonce;
-        let restart_plan = if valid_identity {
+        let dispatch = routecodex_v3_fsm::select(CONTROL_OPERATION_DISPATCH, |(row_op, ..)| {
+            row_op == &request.operation
+        });
+        let should_stop = valid_identity && dispatch.is_some_and(|row| row.1);
+        let should_restart = valid_identity && dispatch.is_some_and(|row| row.2);
+        let should_release = valid_identity && dispatch.is_some_and(|row| row.3);
+        let restart_plan = if should_restart {
             match control_restart_plan(instance_dir, &request, declaration) {
                 Ok(plan) => plan,
                 Err(message) => {
@@ -880,7 +895,7 @@ pub(crate) async fn run_managed_control_loop(
         } else {
             None
         };
-        let release_ports = if valid_identity {
+        let release_ports = if should_release {
             let retained_ports = handle
                 .iter()
                 .flat_map(V3ServerAggregateHandle::retained_active_key_cleanup_ports);
@@ -906,8 +921,6 @@ pub(crate) async fn run_managed_control_loop(
             None
         };
         let valid = valid_identity;
-        let should_stop = valid && request.operation == ControlOperation::Stop;
-        let should_restart = valid && request.operation == ControlOperation::Restart;
         if should_restart {
             let result = match (handle.as_ref(), restart_plan) {
                 (Some(handle), Some(plan)) => {

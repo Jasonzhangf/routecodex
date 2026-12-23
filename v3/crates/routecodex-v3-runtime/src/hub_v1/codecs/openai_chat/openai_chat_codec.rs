@@ -18,6 +18,29 @@ fn is_local_web_search_tool_name(name: &str) -> bool {
     .unwrap_or(false)
 }
 
+// @table:decisions object=OpenAiChatResponsesItemEventTypes module=openai-chat-codec
+const OPENAI_CHAT_RESPONSES_ITEM_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.output_item.added", true),
+    ("response.output_item.done", true),
+];
+// @table:decisions object=OpenAiChatToolArgumentsEventTypes module=openai-chat-codec
+const OPENAI_CHAT_TOOL_ARGUMENTS_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.function_call_arguments.delta", true),
+    ("response.function_call_arguments.done", true),
+    ("response.custom_tool_call_input.delta", true),
+    ("response.custom_tool_call_input.done", true),
+];
+
+// @table:decisions object=OpenAiChatFinishReasonAliases module=openai-chat-codec
+const OPENAI_CHAT_FINISH_REASON_ALIASES: &[(&str, &str)] = &[
+    ("end_turn", "stop"),
+    ("STOP", "stop"),
+    ("tool_use", "tool_calls"),
+    ("max_tokens", "length"),
+    ("MAX_TOKENS", "length"),
+    ("refusal", "content_filter"),
+];
+
 pub type V3OpenAiChatCodecStage = V3ProtocolCodecStage;
 pub type V3OpenAiChatCodecTrace = V3ProtocolCodecTrace;
 pub type V3OpenAiChatHubRequestSemantic = V3ProtocolCodecEnvelope<HubRequestTag>;
@@ -131,8 +154,12 @@ pub fn characterize_v3_openai_chat_hub_response_semantic_to_client_projection(
 /// the next turn's `tool_call_id` is rejected as an orphan. If no field carries a
 /// non-empty identity the projection yields an empty id, which the request-side
 /// governance rejects explicitly rather than fabricating one.
+// @table:decisions object=OpenAiChatToolIdentityFields module=openai-chat-codec
+const OPENAI_CHAT_TOOL_IDENTITY_FIELDS: &[(&str, bool)] =
+    &[("call_id", true), ("tool_call_id", true), ("id", true)];
+
 fn read_v3_openai_chat_tool_identity(item: &Map<String, Value>) -> &str {
-    routecodex_v3_config::table_fsm::matching_map(&["call_id", "tool_call_id", "id"], |&key| {
+    routecodex_v3_config::table_fsm::matching_map(OPENAI_CHAT_TOOL_IDENTITY_FIELDS, |&(key, _)| {
         item.get(key)
             .and_then(Value::as_str)
             .map(str::trim)
@@ -260,12 +287,13 @@ pub(crate) fn project_v3_openai_chat_client_response_with_source_terminal(
             .and_then(|details| details.get("reason"))
             .and_then(Value::as_str)
             .or_else(|| {
-                source_terminal_reason.map(|reason| match reason {
-                    "end_turn" | "STOP" => "stop",
-                    "tool_use" => "tool_calls",
-                    "max_tokens" | "MAX_TOKENS" => "length",
-                    "refusal" => "content_filter",
-                    reason => reason,
+                source_terminal_reason.map(|reason| {
+                    routecodex_v3_config::table_fsm::select(
+                        OPENAI_CHAT_FINISH_REASON_ALIASES,
+                        |row| row.0 == reason,
+                    )
+                    .map(|row| row.1)
+                    .unwrap_or(reason)
                 })
             }),
     );
@@ -848,16 +876,13 @@ impl V3OpenAiChatResponsesSseTransducer {
         }
         let has_item = object.get("item").is_some_and(Value::is_object);
         if (has_item
-            && matches!(
+            && routecodex_v3_config::table_fsm::contains_key(
+                OPENAI_CHAT_RESPONSES_ITEM_EVENT_TYPES,
                 event_type,
-                "response.output_item.added" | "response.output_item.done"
             ))
-            || matches!(
+            || routecodex_v3_config::table_fsm::contains_key(
+                OPENAI_CHAT_TOOL_ARGUMENTS_EVENT_TYPES,
                 event_type,
-                "response.function_call_arguments.delta"
-                    | "response.function_call_arguments.done"
-                    | "response.custom_tool_call_input.delta"
-                    | "response.custom_tool_call_input.done"
             )
         {
             self.pending_items

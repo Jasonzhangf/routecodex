@@ -80,10 +80,8 @@ pub struct V3RegisteredHook {
     pub output_node: &'static str,
 }
 
-type RouteHook = fn(
-    V3Target10ConcreteProviderSelected,
-    &V3Req04StandardizedResponses,
-) -> V3ResponsesDirect11Policy;
+type ResponseProjectionFuture =
+    Pin<Box<dyn Future<Output = V3DirectSourceResult<V3ProviderResponseProjection>> + Send>>;
 pub(crate) type ResponsesProjected = (
     NamespaceToolIdentityRegistry,
     crate::hub_v1::V3HubProviderWireProtocol,
@@ -94,47 +92,12 @@ pub(crate) type ResponsesCompatible = (
 );
 pub(crate) type ResponsesOutboundHooks =
     V3DirectOutboundHooks<V3ResponsesDirect11Policy, ResponsesProjected, ResponsesCompatible>;
-type ResponseProjectionFuture =
-    Pin<Box<dyn Future<Output = V3DirectSourceResult<V3ProviderResponseProjection>> + Send>>;
-type ContextualResponseProjectionHook =
-    fn(V3ProviderResp14Raw, V3DirectResponseCompatContext) -> ResponseProjectionFuture;
-type CompleteResponseSseHook =
-    fn(
-        &[bytes::Bytes],
-        usize,
-        &crate::direct_response_hooks::V3DirectDsmlContext,
-    ) -> Result<Option<(Vec<Vec<u8>>, usize)>, V3DirectResponseHookFailure>;
-type CompleteResponseJsonHook = fn(
-    &mut Value,
-    &crate::direct_response_hooks::V3DirectDsmlContext,
-) -> Result<(), V3DirectResponseHookFailure>;
-type ErrorHook = fn(
-    V3Error01SourceRaised,
-    V3ErrorActionScope,
-    usize,
-    bool,
-) -> Result<
-    (Value, V3Error05ExecutionDecision),
-    crate::operation_runner::OperationRunnerError,
->;
 
 #[derive(Clone, Copy)]
 pub struct V3HookRegistry {
-    pub(crate) restore_direct_refill_history: fn(
-        &mut Value,
-        &crate::nodes::V3RequestExecutionControl,
-        &routecodex_v3_target::V3ActiveKeyIdentity,
-        crate::refill_history::V3RefillScope,
-    ) -> Result<(), &'static str>,
     hooks: &'static [V3RegisteredHook],
-    route: RouteHook,
-    request_hooks: fn() -> ResponsesOutboundHooks,
     request_key_catalog: V3DirectRequestKeyHookCatalog,
     direct_sse_typed_hooks: V3DirectSseTypedHookCatalog,
-    contextual_response_projection: ContextualResponseProjectionHook,
-    complete_response_json: CompleteResponseJsonHook,
-    complete_response_sse: CompleteResponseSseHook,
-    error: ErrorHook,
 }
 
 #[derive(Debug)]
@@ -203,12 +166,11 @@ impl V3HookRegistry {
         payload: &mut Value,
         context: &crate::direct_response_hooks::V3DirectDsmlContext,
     ) -> Result<(), V3DirectCompleteResponseError> {
-        let hook = self.complete_response_json;
         let context = context.clone();
         let (governed, ()) = crate::operation_runner::response::ResponseStage::Govern.run(
             std::mem::take(payload),
             move |mut payload| {
-                hook(&mut payload, &context)
+                normalize_v3_direct_complete_json_response(&mut payload, &context)
                     .map_err(V3DirectCompleteResponseError::Normalization)?;
                 Ok((payload, ()))
             },
@@ -224,7 +186,7 @@ impl V3HookRegistry {
         context: &crate::direct_response_hooks::V3DirectDsmlContext,
     ) -> Result<(), V3DirectCompleteResponseError> {
         builder.rewrite_complete_attempt(|frames| {
-            (self.complete_response_sse)(frames, 0, context)
+            rewrite_v3_direct_complete_response_attempt(frames, 0, context)
                 .map_err(V3DirectCompleteResponseError::Normalization)
         })
     }
@@ -242,7 +204,7 @@ impl V3HookRegistry {
         selected: V3Target10ConcreteProviderSelected,
         standardized: &V3Req04StandardizedResponses,
     ) -> V3ResponsesDirect11Policy {
-        (self.route)(selected, standardized)
+        responses_direct_route_hook(selected, standardized)
     }
 
     pub(crate) fn run_provider_request(
@@ -252,7 +214,7 @@ impl V3HookRegistry {
         retain_request_cipher: bool,
         trace: Option<&mut Vec<&'static str>>,
     ) -> Result<V3DirectProviderRequest, V3DirectProviderRequestError> {
-        (self.request_hooks)().run(
+        responses_direct_outbound_hooks().run(
             policy.request_body.clone(),
             std::sync::Arc::new(policy.clone()),
             self.request_key_catalog,
@@ -271,7 +233,7 @@ impl V3HookRegistry {
         raw: V3ProviderResp14Raw,
         context: V3DirectResponseCompatContext,
     ) -> V3DirectSourceResult<V3ProviderResponseProjection> {
-        (self.contextual_response_projection)(raw, context).await
+        responses_direct_response_projection_hook_with_context(raw, context).await
     }
 
     pub fn run_error(
@@ -282,7 +244,17 @@ impl V3HookRegistry {
         default_pool_available: bool,
     ) -> Result<(Value, V3Error05ExecutionDecision), crate::operation_runner::OperationRunnerError>
     {
-        (self.error)(source, scope, candidates_remaining, default_pool_available)
+        responses_direct_error_hook(source, scope, candidates_remaining, default_pool_available)
+    }
+
+    pub(crate) fn restore_direct_refill_history(
+        &self,
+        body: &mut Value,
+        execution_control: &crate::nodes::V3RequestExecutionControl,
+        active_key: &routecodex_v3_target::V3ActiveKeyIdentity,
+        scope: crate::refill_history::V3RefillScope,
+    ) -> Result<(), &'static str> {
+        restore_direct_refill_history(body, execution_control, active_key, scope)
     }
 }
 
@@ -353,15 +325,8 @@ pub fn register_responses_direct_hooks_with_key_catalog(
     let direct_sse_typed_hooks = V3DirectSseTypedHookCatalog::new();
     V3HookRegistry {
         hooks: HOOKS,
-        restore_direct_refill_history,
-        route: responses_direct_route_hook,
-        request_hooks: responses_direct_outbound_hooks,
         request_key_catalog: *request_key_catalog,
         direct_sse_typed_hooks,
-        contextual_response_projection: responses_direct_response_projection_hook_with_context,
-        complete_response_json: normalize_v3_direct_complete_json_response,
-        complete_response_sse: rewrite_v3_direct_complete_response_attempt,
-        error: responses_direct_error_hook,
     }
 }
 
@@ -1331,16 +1296,24 @@ pub(crate) fn source_code_for_external_provider_error(error: &V3ProviderError) -
     run_provider_failure_mapping("V3ProviderResp14Raw", error).external_code
 }
 
+// @table:decisions object=UpstreamRequestIdHeaders module=runtime-hooks
+const UPSTREAM_REQUEST_ID_HEADERS: &[(&str, bool)] = &[
+    ("x-request-id", true),
+    ("request-id", true),
+    ("openai-request-id", true),
+    ("x-openai-request-id", true),
+];
+
 fn upstream_request_id_from_headers(
     headers: &[routecodex_v3_provider_responses::V3ProviderResponseHeader],
 ) -> Option<String> {
     headers
         .iter()
         .find(|header| {
-            matches!(
-                header.name.to_ascii_lowercase().as_str(),
-                "x-request-id" | "request-id" | "openai-request-id" | "x-openai-request-id"
-            )
+            routecodex_v3_config::table_fsm::select(UPSTREAM_REQUEST_ID_HEADERS, |&(name, _)| {
+                name == header.name.to_ascii_lowercase().as_str()
+            })
+            .is_some()
         })
         .and_then(|header| std::str::from_utf8(&header.value).ok())
         .map(str::trim)

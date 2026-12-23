@@ -17,14 +17,19 @@ pub const PARAM: &str = "<｜｜DSML｜｜ parameter";
 pub const END_PARAM: &str = "</｜｜DSML｜｜ parameter>";
 pub const BARE_DSML: &str = "<｜｜DSML｜｜>";
 pub const ASCII_TOOL_CALLS: &str = "<|DSML|tool_calls>";
+// @table:decisions object=JsonBooleanLiteralTexts module=protocols-tool-markup-parser
+const JSON_BOOLEAN_LITERAL_TEXTS: &[(&str, bool)] = &[("true", true), ("false", true)];
+
 const ORPHAN_TOOL_CLOSE: &str = "</｜DSML｜tool_calls>";
-pub const ANALYSIS_CLOSINGS: &[&str] = &[
-    "<|end_of_analysis|>",
-    "<|end▁of▁analysis|>",
+// @table:decisions object=ToolMarkupAnalysisClosings module=tool-markup
+pub const ANALYSIS_CLOSINGS: &[(&str, bool)] = &[
+    ("<|end_of_analysis|>", true),
+    ("<|end▁of▁analysis|>", true),
     // Exact observed 2026-10-19 fullwidth-bar variant.
-    "<｜end▁of▁analysis｜>",
+    ("<｜end▁of▁analysis｜>", true),
 ];
-pub const CLOSING_FRAGMENTS: &[&str] = &[" calls>", "｜｜DSML｜｜ calls>"];
+// @table:decisions object=ToolMarkupClosingFragments module=tool-markup
+pub const CLOSING_FRAGMENTS: &[(&str, bool)] = &[(" calls>", true), ("｜｜DSML｜｜ calls>", true)];
 pub const TOOL_CALL_OPEN: &str = "<tool_call>";
 pub const TOOL_CALL_CLOSE: &str = "</tool_call>";
 pub const ARG_KEY_OPEN: &str = "<arg_key>";
@@ -238,14 +243,17 @@ fn line_content(line: &str) -> &str {
 /// Exact demonstrated standalone protocol labels. The bool is tool-intent.
 fn removable_label(content: &str) -> Option<bool> {
     // @table:decisions object=ToolMarkupRemovableLabel module=tool-markup
-    const LABELS: &[(&[&str], bool)] = &[
-        (&[OPEN, ASCII_TOOL_CALLS], true),
-        (&[CLOSE, ORPHAN_TOOL_CLOSE, BARE_DSML], false),
+    const LABELS: &[(&[(&str, bool)], bool)] = &[
+        (&[(OPEN, true), (ASCII_TOOL_CALLS, true)], true),
+        (
+            &[(CLOSE, true), (ORPHAN_TOOL_CLOSE, true), (BARE_DSML, true)],
+            false,
+        ),
         (ANALYSIS_CLOSINGS, false),
         (CLOSING_FRAGMENTS, false),
     ];
     table_fsm::select(LABELS, |(names, _)| {
-        table_fsm::select(names, |name| *name == content).is_some()
+        table_fsm::select(names, |(name, enabled)| *enabled && *name == content).is_some()
     })
     .map(|(_, intent)| *intent)
 }
@@ -299,7 +307,7 @@ fn render_function_arguments(arguments: &[(String, String)]) -> String {
 fn render_alternate_value(text: &str, kind: Option<ToolMarkupParamKind>) -> String {
     let valid_json = serde_json::from_str::<IgnoredAny>(text).is_ok();
     let number = matches!(text.as_bytes().first().copied(), Some(b'-' | b'0'..=b'9')) && valid_json;
-    let boolean = matches!(text, "true" | "false");
+    let boolean = routecodex_v3_config::table_fsm::contains_key(JSON_BOOLEAN_LITERAL_TEXTS, text);
     let facts = super::alternate_value_chip::AlternateValueFacts {
         kind,
         valid_json,

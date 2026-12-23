@@ -20,9 +20,7 @@ use routecodex_v3_config::table_fsm::l0_chips::{
     l0_weighted_candidate_pick, V3L0CandidateLane, V3L0CandidatePickPolicy, V3L0PickRequest,
     V3L0PickResult, V3L0PickStrategy,
 };
-use routecodex_v3_config::table_fsm::{
-    decide_one, ordered, DecisionError, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
-};
+use routecodex_v3_config::table_fsm::{decide_one, ordered, DecisionError, TableFsmEnabledOp};
 use routecodex_v3_config::V3ActiveKeyFailureAction;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -78,10 +76,17 @@ pub fn derive_active_key_member_state(
 }
 
 pub type V3ActiveKeySuccessRuleRow = (bool, Option<bool>, V3ActiveKeyTransitionPlan);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3ActiveKeyDeliveryPlanKind {
+    Increment,
+    Hold,
+    Tail,
+}
+
 pub type V3ActiveKeyDeliveryRuleRow = (
     bool,
     Option<V3ActiveKeyFailureAction>,
-    fn(u32) -> V3ActiveKeyTransitionPlan,
+    V3ActiveKeyDeliveryPlanKind,
 );
 
 // @table:decisions object=ActiveKeySuccess module=virtual-router-target
@@ -94,6 +99,25 @@ pub const DEFAULT_ACTIVE_KEY_SUCCESS_RULES: &[V3ActiveKeySuccessRuleRow] = &[
         V3ActiveKeyTransitionPlan::ResetFailureAndBindSession,
     ),
 ];
+
+fn project_active_delivery_plan(
+    kind: V3ActiveKeyDeliveryPlanKind,
+    next_failures: u32,
+) -> V3ActiveKeyTransitionPlan {
+    mux::mux2_lazy(
+        cmp::eq(kind, V3ActiveKeyDeliveryPlanKind::Increment),
+        (),
+        |_| plan_active_increment(next_failures),
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(kind, V3ActiveKeyDeliveryPlanKind::Hold),
+                (),
+                |_| plan_active_hold(next_failures),
+                |_| plan_active_tail(next_failures),
+            )
+        },
+    )
+}
 
 fn plan_active_increment(next_failures: u32) -> V3ActiveKeyTransitionPlan {
     V3ActiveKeyTransitionPlan::IncrementFailure { next_failures }
@@ -121,9 +145,17 @@ fn plan_active_tail(_: u32) -> V3ActiveKeyTransitionPlan {
 
 // @table:decisions object=ActiveKeyDelivery module=virtual-router-target
 pub const DEFAULT_ACTIVE_KEY_DELIVERY_RULES: &[V3ActiveKeyDeliveryRuleRow] = &[
-    (false, None, plan_active_increment),
-    (true, Some(V3ActiveKeyFailureAction::Hold), plan_active_hold),
-    (true, Some(V3ActiveKeyFailureAction::Tail), plan_active_tail),
+    (false, None, V3ActiveKeyDeliveryPlanKind::Increment),
+    (
+        true,
+        Some(V3ActiveKeyFailureAction::Hold),
+        V3ActiveKeyDeliveryPlanKind::Hold,
+    ),
+    (
+        true,
+        Some(V3ActiveKeyFailureAction::Tail),
+        V3ActiveKeyDeliveryPlanKind::Tail,
+    ),
 ];
 
 #[derive(Clone, Copy)]
@@ -220,7 +252,7 @@ fn plan_active_record_failure(
                 lut::cell_eq(*action, c.on_failure),
             )
         },
-        |row| (row.2)(next_failures),
+        |row| project_active_delivery_plan(row.2, next_failures),
     )
     .expect("one active key delivery plan")
 }
@@ -246,41 +278,278 @@ fn apply_active_plan(
     (*plan).apply_to(state)
 }
 
-const ACTIVE_KEY_MEMBER_TABLE: TableFsmSpec<
-    V3ActiveKeyMemberState,
-    V3ActiveKeyMemberOp,
-    ActiveKeyEvalCtx,
-    V3ActiveKeyTransitionPlan,
-> = TableFsmSpec {
-    is_terminal: |_| false,
-    terminal_reason: "",
-    rules: &[
-        TableFsmOpRule {
-            op: V3ActiveKeyMemberOp::Select,
-            guard: guard_active_select,
-            plan: |_, _| V3ActiveKeyTransitionPlan::Select,
+fn plan_active_select(
+    _: V3ActiveKeyMemberState,
+    _: &ActiveKeyEvalCtx,
+) -> V3ActiveKeyTransitionPlan {
+    V3ActiveKeyTransitionPlan::Select
+}
+
+fn plan_active_release(
+    _: V3ActiveKeyMemberState,
+    _: &ActiveKeyEvalCtx,
+) -> V3ActiveKeyTransitionPlan {
+    V3ActiveKeyTransitionPlan::ReleaseToTail {
+        increment_generation: true,
+        reset_failures: true,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveKeyGuardKind {
+    Select,
+    RecordSuccess,
+    RecordFailure,
+    Release,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveKeyPlanKind {
+    Select,
+    RecordSuccess,
+    RecordFailure,
+    Release,
+}
+
+fn resolve_active_key_guard(
+    kind: ActiveKeyGuardKind,
+    state: V3ActiveKeyMemberState,
+    eval: &ActiveKeyEvalCtx,
+) -> Result<(), String> {
+    mux::mux2_lazy(
+        cmp::eq(kind, ActiveKeyGuardKind::Select),
+        (),
+        |_| guard_active_select(state, eval),
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(kind, ActiveKeyGuardKind::RecordSuccess),
+                (),
+                |_| guard_active_record_success(state, eval),
+                |_| {
+                    mux::mux2_lazy(
+                        cmp::eq(kind, ActiveKeyGuardKind::RecordFailure),
+                        (),
+                        |_| guard_active_record_failure(state, eval),
+                        |_| guard_active_release(state, eval),
+                    )
+                },
+            )
         },
-        TableFsmOpRule {
-            op: V3ActiveKeyMemberOp::RecordSuccess,
-            guard: guard_active_record_success,
-            plan: plan_active_record_success,
+    )
+}
+
+fn resolve_active_key_plan(
+    kind: ActiveKeyPlanKind,
+    state: V3ActiveKeyMemberState,
+    eval: &ActiveKeyEvalCtx,
+) -> V3ActiveKeyTransitionPlan {
+    mux::mux2_lazy(
+        cmp::eq(kind, ActiveKeyPlanKind::Select),
+        (),
+        |_| plan_active_select(state, eval),
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(kind, ActiveKeyPlanKind::RecordSuccess),
+                (),
+                |_| plan_active_record_success(state, eval),
+                |_| {
+                    mux::mux2_lazy(
+                        cmp::eq(kind, ActiveKeyPlanKind::RecordFailure),
+                        (),
+                        |_| plan_active_record_failure(state, eval),
+                        |_| plan_active_release(state, eval),
+                    )
+                },
+            )
         },
-        TableFsmOpRule {
-            op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
-            guard: guard_active_record_failure,
-            plan: plan_active_record_failure,
-        },
-        TableFsmOpRule {
-            op: V3ActiveKeyMemberOp::Release,
-            guard: guard_active_release,
-            plan: |_, _| V3ActiveKeyTransitionPlan::ReleaseToTail {
-                increment_generation: true,
-                reset_failures: true,
-            },
-        },
-    ],
-    apply: apply_active_plan,
-};
+    )
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ActiveKeyMemberTransition {
+    from: V3ActiveKeyStateTag,
+    op: V3ActiveKeyMemberOp,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    guard: &'static str,
+    to: V3ActiveKeyStateTag,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    emit: &'static str,
+    guard_fn: ActiveKeyGuardKind,
+    plan_fn: ActiveKeyPlanKind,
+}
+
+const ACTIVE_KEY_MEMBER_OPS: [V3ActiveKeyMemberOp; 4] = [
+    V3ActiveKeyMemberOp::Select,
+    V3ActiveKeyMemberOp::RecordSuccess,
+    V3ActiveKeyMemberOp::RecordDeliveryFailure,
+    V3ActiveKeyMemberOp::Release,
+];
+
+// @table:transitions object=ActiveKeyMemberLifecycle module=virtual-router-target initial=Unconfigured terminal=Unconfigured
+const ACTIVE_KEY_MEMBER_TRANSITIONS: &[ActiveKeyMemberTransition] = &[
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Active,
+        op: V3ActiveKeyMemberOp::Select,
+        guard: "current_state",
+        to: V3ActiveKeyStateTag::Active,
+        emit: "active_key.selected",
+        guard_fn: ActiveKeyGuardKind::Select,
+        plan_fn: ActiveKeyPlanKind::Select,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::FailingStreak,
+        op: V3ActiveKeyMemberOp::Select,
+        guard: "current_state",
+        to: V3ActiveKeyStateTag::FailingStreak,
+        emit: "active_key.selected",
+        guard_fn: ActiveKeyGuardKind::Select,
+        plan_fn: ActiveKeyPlanKind::Select,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Active,
+        op: V3ActiveKeyMemberOp::RecordSuccess,
+        guard: "reset_active",
+        to: V3ActiveKeyStateTag::Active,
+        emit: "active_key.success",
+        guard_fn: ActiveKeyGuardKind::RecordSuccess,
+        plan_fn: ActiveKeyPlanKind::RecordSuccess,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Active,
+        op: V3ActiveKeyMemberOp::RecordSuccess,
+        guard: "to_failing_streak",
+        to: V3ActiveKeyStateTag::FailingStreak,
+        emit: "active_key.success",
+        guard_fn: ActiveKeyGuardKind::RecordSuccess,
+        plan_fn: ActiveKeyPlanKind::RecordSuccess,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Active,
+        op: V3ActiveKeyMemberOp::RecordSuccess,
+        guard: "to_held",
+        to: V3ActiveKeyStateTag::Held,
+        emit: "active_key.success",
+        guard_fn: ActiveKeyGuardKind::RecordSuccess,
+        plan_fn: ActiveKeyPlanKind::RecordSuccess,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::FailingStreak,
+        op: V3ActiveKeyMemberOp::RecordSuccess,
+        guard: "reset_active",
+        to: V3ActiveKeyStateTag::Active,
+        emit: "active_key.success",
+        guard_fn: ActiveKeyGuardKind::RecordSuccess,
+        plan_fn: ActiveKeyPlanKind::RecordSuccess,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::FailingStreak,
+        op: V3ActiveKeyMemberOp::RecordSuccess,
+        guard: "to_failing_streak",
+        to: V3ActiveKeyStateTag::FailingStreak,
+        emit: "active_key.success",
+        guard_fn: ActiveKeyGuardKind::RecordSuccess,
+        plan_fn: ActiveKeyPlanKind::RecordSuccess,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::FailingStreak,
+        op: V3ActiveKeyMemberOp::RecordSuccess,
+        guard: "to_held",
+        to: V3ActiveKeyStateTag::Held,
+        emit: "active_key.success",
+        guard_fn: ActiveKeyGuardKind::RecordSuccess,
+        plan_fn: ActiveKeyPlanKind::RecordSuccess,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Active,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_failing_streak",
+        to: V3ActiveKeyStateTag::FailingStreak,
+        emit: "active_key.failure",
+        guard_fn: ActiveKeyGuardKind::RecordFailure,
+        plan_fn: ActiveKeyPlanKind::RecordFailure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Active,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_held",
+        to: V3ActiveKeyStateTag::Held,
+        emit: "active_key.failure",
+        guard_fn: ActiveKeyGuardKind::RecordFailure,
+        plan_fn: ActiveKeyPlanKind::RecordFailure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Active,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_active",
+        to: V3ActiveKeyStateTag::Active,
+        emit: "active_key.failure",
+        guard_fn: ActiveKeyGuardKind::RecordFailure,
+        plan_fn: ActiveKeyPlanKind::RecordFailure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::FailingStreak,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_failing_streak",
+        to: V3ActiveKeyStateTag::FailingStreak,
+        emit: "active_key.failure",
+        guard_fn: ActiveKeyGuardKind::RecordFailure,
+        plan_fn: ActiveKeyPlanKind::RecordFailure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::FailingStreak,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_held",
+        to: V3ActiveKeyStateTag::Held,
+        emit: "active_key.failure",
+        guard_fn: ActiveKeyGuardKind::RecordFailure,
+        plan_fn: ActiveKeyPlanKind::RecordFailure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::FailingStreak,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_active",
+        to: V3ActiveKeyStateTag::Active,
+        emit: "active_key.failure",
+        guard_fn: ActiveKeyGuardKind::RecordFailure,
+        plan_fn: ActiveKeyPlanKind::RecordFailure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Held,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_failing_streak",
+        to: V3ActiveKeyStateTag::FailingStreak,
+        emit: "active_key.failure",
+        guard_fn: ActiveKeyGuardKind::RecordFailure,
+        plan_fn: ActiveKeyPlanKind::RecordFailure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Held,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_held",
+        to: V3ActiveKeyStateTag::Held,
+        emit: "active_key.failure",
+        guard_fn: ActiveKeyGuardKind::RecordFailure,
+        plan_fn: ActiveKeyPlanKind::RecordFailure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Held,
+        op: V3ActiveKeyMemberOp::RecordDeliveryFailure,
+        guard: "to_active",
+        to: V3ActiveKeyStateTag::Active,
+        emit: "active_key.failure",
+        guard_fn: ActiveKeyGuardKind::RecordFailure,
+        plan_fn: ActiveKeyPlanKind::RecordFailure,
+    },
+    ActiveKeyMemberTransition {
+        from: V3ActiveKeyStateTag::Held,
+        op: V3ActiveKeyMemberOp::Release,
+        guard: "held_release",
+        to: V3ActiveKeyStateTag::Active,
+        emit: "active_key.released",
+        guard_fn: ActiveKeyGuardKind::Release,
+        plan_fn: ActiveKeyPlanKind::Release,
+    },
+];
 
 pub fn enabled_active_key_operations_with_rules(
     success_rules: &'static [V3ActiveKeySuccessRuleRow],
@@ -293,7 +562,19 @@ pub fn enabled_active_key_operations_with_rules(
         success_rules,
         delivery_rules,
     };
-    ACTIVE_KEY_MEMBER_TABLE.enabled_operations(state, &eval)
+    ACTIVE_KEY_MEMBER_OPS
+        .iter()
+        .map(|op| {
+            let guard = ordered(ACTIVE_KEY_MEMBER_TRANSITIONS, |row| row.op == *op)
+                .ok_or_else(|| "active key operation is not declared".to_string())
+                .and_then(|row| resolve_active_key_guard(row.guard_fn, state, &eval));
+            V3ActiveKeyEnabledOp {
+                op: *op,
+                enabled: guard.is_ok(),
+                reason: guard.err(),
+            }
+        })
+        .collect()
 }
 
 pub fn enabled_active_key_operations(
@@ -320,7 +601,18 @@ pub fn evaluate_active_key_transition_with_rules(
         success_rules,
         delivery_rules,
     };
-    ACTIVE_KEY_MEMBER_TABLE.evaluate(state, op, &eval)
+    let rule = ordered(ACTIVE_KEY_MEMBER_TRANSITIONS, |row| row.op == op)
+        .ok_or_else(|| format!("active key operation {op:?} is not declared"))?;
+    resolve_active_key_guard(rule.guard_fn, state, &eval)?;
+    let plan = resolve_active_key_plan(rule.plan_fn, state, &eval);
+    let next_tag = apply_active_plan(state, &plan).tag();
+    decide_one(
+        ACTIVE_KEY_MEMBER_TRANSITIONS,
+        |row| row.from == state.tag() && row.op == op && row.to == next_tag,
+        |row| *row,
+    )
+    .map_err(|_| format!("active key transition {op:?} is not declared for {next_tag:?}"))?;
+    Ok(plan)
 }
 
 pub fn evaluate_active_key_transition(
@@ -341,7 +633,7 @@ pub fn apply_active_key_transition(
     state: V3ActiveKeyMemberState,
     plan: &V3ActiveKeyTransitionPlan,
 ) -> V3ActiveKeyMemberState {
-    ACTIVE_KEY_MEMBER_TABLE.apply(state, plan)
+    apply_active_plan(state, plan)
 }
 
 // --- Target Bucket Strategy, Eligibility, Cooldown Revival & Dispatch --------
@@ -561,16 +853,36 @@ pub fn apply_target_scheduler_transition(
     (*plan).into_scheduler_state()
 }
 
-pub const DEFAULT_AUTOMATIC_COOLDOWN_SCOPES: &[&str] = &[
-    "provider_key_health_cooldown",
-    "provider_cooldown_probe_pending",
+// @table:decisions object=DefaultAutomaticCooldownScopes module=target-select
+pub const DEFAULT_AUTOMATIC_COOLDOWN_SCOPES: &[(&str, bool)] = &[
+    ("provider_key_health_cooldown", true),
+    ("provider_cooldown_probe_pending", true),
 ];
 
-pub type V3HealthBlockRuleRow = (
-    bool,
-    (Option<bool>, Option<bool>),
-    fn(u64) -> V3HealthBlockKind,
-);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealthBlockPlanKind {
+    HardBlocked,
+    Clear,
+    AutoCooldown,
+}
+
+fn project_health_block_kind(kind: HealthBlockPlanKind, until_ms: u64) -> V3HealthBlockKind {
+    mux::mux2_lazy(
+        cmp::eq(kind, HealthBlockPlanKind::HardBlocked),
+        (),
+        |_| make_hard_health_block(until_ms),
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(kind, HealthBlockPlanKind::Clear),
+                (),
+                |_| make_clear_health_block(until_ms),
+                |_| make_auto_health_block(until_ms),
+            )
+        },
+    )
+}
+
+pub type V3HealthBlockRuleRow = (bool, (Option<bool>, Option<bool>), HealthBlockPlanKind);
 
 fn make_hard_health_block(_: u64) -> V3HealthBlockKind {
     V3HealthBlockKind::HardBlocked
@@ -586,14 +898,22 @@ fn make_auto_health_block(until_ms: u64) -> V3HealthBlockKind {
 
 // @table:decisions object=HealthBlock module=virtual-router-target
 pub const DEFAULT_HEALTH_BLOCK_RULES: &[V3HealthBlockRuleRow] = &[
-    (true, (None, None), make_hard_health_block),
-    (false, (Some(true), None), make_clear_health_block),
-    (false, (Some(false), Some(true)), make_auto_health_block),
-    (false, (Some(false), Some(false)), make_hard_health_block),
+    (true, (None, None), HealthBlockPlanKind::HardBlocked),
+    (false, (Some(true), None), HealthBlockPlanKind::Clear),
+    (
+        false,
+        (Some(false), Some(true)),
+        HealthBlockPlanKind::AutoCooldown,
+    ),
+    (
+        false,
+        (Some(false), Some(false)),
+        HealthBlockPlanKind::HardBlocked,
+    ),
 ];
 
 pub fn resolve_health_block_with_rules(
-    automatic_cooldown_scopes: &[&str],
+    automatic_cooldown_scopes: &[(&str, bool)],
     health_block_rules: &[V3HealthBlockRuleRow],
     available: bool,
     manual: bool,
@@ -603,7 +923,10 @@ pub fn resolve_health_block_with_rules(
     let automatic = logic::and(
         logic::not(scopes.is_empty()),
         scopes.iter().all(|scope| {
-            ordered(automatic_cooldown_scopes, |name| cmp::eq(*name, scope)).is_some()
+            ordered(automatic_cooldown_scopes, |&(name, enabled)| {
+                enabled && cmp::eq(name, scope)
+            })
+            .is_some()
         }),
     );
     decide_one(
@@ -615,7 +938,7 @@ pub fn resolve_health_block_with_rules(
                 lut::cell_eq(*auto_only, automatic),
             )
         },
-        |row| (row.2)(mux::mux_opt(deadline, 0)),
+        |row| project_health_block_kind(row.2, mux::mux_opt(deadline, 0)),
     )
     .expect("one health block classification")
 }
@@ -679,9 +1002,139 @@ impl Default for V3CandidateLiveFacts {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateEligibilityPredicateKind {
+    ProviderOrInterfaceDisabled,
+    ProtocolIncompatible,
+    RequestProviderExcluded,
+    IdentityExcluded,
+    SessionCompactBlocked,
+    TurnLimitExceeded,
+    AccountNotCurrent,
+    ActivePoolUnselectable,
+    AvailabilityInactive,
+    HardHealthBlocked,
+    LocalFifoBlocked,
+    ConcurrencySaturated,
+    HealthBlocked,
+    AlwaysEligible,
+}
+
+fn matches_candidate_eligibility_predicate(
+    kind: CandidateEligibilityPredicateKind,
+    f: &V3CandidateLiveFacts,
+) -> bool {
+    mux::mux2_lazy(
+        cmp::eq(
+            kind,
+            CandidateEligibilityPredicateKind::ProviderOrInterfaceDisabled,
+        ),
+        (),
+        |_| pred_provider_disabled(f),
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(
+                    kind,
+                    CandidateEligibilityPredicateKind::ProtocolIncompatible,
+                ),
+                (),
+                |_| pred_protocol_incompatible(f),
+                |_| {
+                    mux::mux2_lazy(
+                        cmp::eq(
+                            kind,
+                            CandidateEligibilityPredicateKind::RequestProviderExcluded,
+                        ),
+                        (),
+                        |_| pred_request_provider_excluded(f),
+                        |_| {
+                            mux::mux2_lazy(
+                                cmp::eq(kind, CandidateEligibilityPredicateKind::IdentityExcluded),
+                                (),
+                                |_| pred_identity_excluded(f),
+                                |_| {
+                                    mux::mux2_lazy(
+                                        cmp::eq(kind, CandidateEligibilityPredicateKind::SessionCompactBlocked),
+                                        (),
+                                        |_| pred_session_compact_blocked(f),
+                                        |_| {
+                                            mux::mux2_lazy(
+                                                cmp::eq(kind, CandidateEligibilityPredicateKind::TurnLimitExceeded),
+                                                (),
+                                                |_| pred_turn_limit_exceeded(f),
+                                                |_| {
+                                                    mux::mux2_lazy(
+                                                        cmp::eq(kind, CandidateEligibilityPredicateKind::AccountNotCurrent),
+                                                        (),
+                                                        |_| pred_account_not_current(f),
+                                                        |_| {
+                                                            mux::mux2_lazy(
+                                                                cmp::eq(kind, CandidateEligibilityPredicateKind::ActivePoolUnselectable),
+                                                                (),
+                                                                |_| pred_active_pool_unselectable(f),
+                                                                |_| {
+                                                                    mux::mux2_lazy(
+                                                                        cmp::eq(kind, CandidateEligibilityPredicateKind::AvailabilityInactive),
+                                                                        (),
+                                                                        |_| pred_availability_inactive(f),
+                                                                        |_| {
+                                                                            mux::mux2_lazy(
+                                                                                cmp::eq(kind, CandidateEligibilityPredicateKind::HardHealthBlocked),
+                                                                                (),
+                                                                                |_| pred_hard_health_blocked(f),
+                                                                                |_| {
+                                                                                    mux::mux2_lazy(
+                                                                                        cmp::eq(kind, CandidateEligibilityPredicateKind::LocalFifoBlocked),
+                                                                                        (),
+                                                                                        |_| pred_local_fifo_blocked(f),
+                                                                                        |_| {
+                                                                                            mux::mux2_lazy(
+                                                                                                cmp::eq(kind, CandidateEligibilityPredicateKind::ConcurrencySaturated),
+                                                                                                (),
+                                                                                                |_| pred_concurrency_saturated(f),
+                                                                                                |_| {
+                                                                                                    mux::mux2_lazy(
+                                                                                                        cmp::eq(kind, CandidateEligibilityPredicateKind::HealthBlocked),
+                                                                                                        (),
+                                                                                                        |_| pred_health_blocked(f),
+                                                                                                        |_| pred_always_eligible(f),
+                                                                                                    )
+                                                                                                },
+                                                                                            )
+                                                                                        },
+                                                                                    )
+                                                                                },
+                                                                            )
+                                                                        },
+                                                                    )
+                                                                },
+                                                            )
+                                                        },
+                                                    )
+                                                },
+                                            )
+                                        },
+                                    )
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+        },
+    )
+}
+
+fn pred_hard_health_blocked(f: &V3CandidateLiveFacts) -> bool {
+    logic::and(
+        logic::not(f.health_available),
+        logic::not(cmp::is_some(&f.health_block_kind.auto_cooldown_until_ms())),
+    )
+}
+
 pub type V3CandidateEligibilityRuleRow = (
     &'static str,
-    fn(&V3CandidateLiveFacts) -> bool,
+    CandidateEligibilityPredicateKind,
     V3CandidateEligibilityVerdict,
 );
 
@@ -737,76 +1190,74 @@ fn pred_always_eligible(_: &V3CandidateLiveFacts) -> bool {
 pub const DEFAULT_CANDIDATE_ELIGIBILITY_RULES: &[V3CandidateEligibilityRuleRow] = &[
     (
         "provider_or_interface_disabled",
-        pred_provider_disabled,
+        CandidateEligibilityPredicateKind::ProviderOrInterfaceDisabled,
         Verdict::ProviderDisabled,
     ),
     (
         "protocol_capability_incompatible",
-        pred_protocol_incompatible,
+        CandidateEligibilityPredicateKind::ProtocolIncompatible,
         Verdict::ProtocolCapabilityIncompatible,
     ),
     (
         "request_provider_excluded",
-        pred_request_provider_excluded,
+        CandidateEligibilityPredicateKind::RequestProviderExcluded,
         Verdict::ProviderExcludedForRequest,
     ),
     (
         "undispatched_identity_or_episode_excluded",
-        pred_identity_excluded,
+        CandidateEligibilityPredicateKind::IdentityExcluded,
         Verdict::ExcludedAttemptOrKey,
     ),
     (
         "session_blocked_until_compact",
-        pred_session_compact_blocked,
+        CandidateEligibilityPredicateKind::SessionCompactBlocked,
         Verdict::SessionBlockedUntilCompact,
     ),
     (
         "estimated_turn_limit_exceeded",
-        pred_turn_limit_exceeded,
+        CandidateEligibilityPredicateKind::TurnLimitExceeded,
         Verdict::TurnLimitExceeded,
     ),
     (
         "account_rotation_not_current",
-        pred_account_not_current,
+        CandidateEligibilityPredicateKind::AccountNotCurrent,
         Verdict::AccountRotationNotCurrent,
     ),
     (
         "active_pool_unselectable",
-        pred_active_pool_unselectable,
+        CandidateEligibilityPredicateKind::ActivePoolUnselectable,
         Verdict::ActivePoolUnselectable,
     ),
     (
         "availability_window_inactive",
-        pred_availability_inactive,
+        CandidateEligibilityPredicateKind::AvailabilityInactive,
         Verdict::AvailabilityInactive,
     ),
     (
         "hard_health_blocked",
-        |f| {
-            !f.health_available
-                && !matches!(
-                    f.health_block_kind,
-                    V3HealthBlockKind::RevivableAutoCooldown { .. }
-                )
-        },
+        CandidateEligibilityPredicateKind::HardHealthBlocked,
         Verdict::HealthBlocked,
     ),
     (
         "local_fifo_or_backoff_blocked",
-        pred_local_fifo_blocked,
+        CandidateEligibilityPredicateKind::LocalFifoBlocked,
         Verdict::ConcurrencySaturated,
     ),
     (
         "concurrency_saturated",
-        pred_concurrency_saturated,
+        CandidateEligibilityPredicateKind::ConcurrencySaturated,
         Verdict::ConcurrencySaturated,
     ),
     (
         "health_blocked",
-        pred_health_blocked,
+        CandidateEligibilityPredicateKind::HealthBlocked,
         Verdict::HealthBlocked,
     ),
-    ("eligible", pred_always_eligible, Verdict::Eligible),
+    (
+        "eligible",
+        CandidateEligibilityPredicateKind::AlwaysEligible,
+        Verdict::Eligible,
+    ),
 ];
 
 // @table:decisions object=ConcurrencyWaitHealthEligibility module=virtual-router-target
@@ -826,9 +1277,11 @@ pub fn resolve_candidate_eligibility_with_rules(
     rules: &[V3CandidateEligibilityRuleRow],
     facts: &V3CandidateLiveFacts,
 ) -> V3CandidateEligibilityVerdict {
-    ordered(rules, |(_, matches_fn, _)| matches_fn(facts))
-        .expect("candidate eligibility requires a terminal row")
-        .2
+    ordered(rules, |(_, predicate, _)| {
+        matches_candidate_eligibility_predicate(*predicate, facts)
+    })
+    .expect("candidate eligibility requires a terminal row")
+    .2
 }
 
 pub fn resolve_candidate_eligibility(
@@ -982,22 +1435,47 @@ pub const DEFAULT_REVIVAL_DECISION_RULES: &[V3RevivalDecisionRuleRow] = &[
     (false, Some(false), None,        None,        V3RevivalOutcomeKind::Reject),
 ];
 
-type RevivalOutcomeProjector = fn(V3CandidateEligibilityVerdict, u64) -> V3CooldownRevivalDecision;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RevivalOutcomeProjectorKind {
+    AdmittedNormal,
+    AdmittedCooldownRevival,
+    Rejected,
+}
+
+fn project_revival_outcome(
+    kind: RevivalOutcomeProjectorKind,
+    verdict: V3CandidateEligibilityVerdict,
+    cooldown_until_ms: u64,
+) -> V3CooldownRevivalDecision {
+    mux::mux2_lazy(
+        cmp::eq(kind, RevivalOutcomeProjectorKind::AdmittedNormal),
+        (),
+        |_| V3CooldownRevivalDecision::AdmittedNormal,
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(kind, RevivalOutcomeProjectorKind::AdmittedCooldownRevival),
+                (),
+                |_| V3CooldownRevivalDecision::AdmittedCooldownRevival { cooldown_until_ms },
+                |_| V3CooldownRevivalDecision::Rejected(verdict),
+            )
+        },
+    )
+}
 
 // @table:decisions object=CooldownRevivalProjection module=virtual-router-target
-const REVIVAL_OUTCOME_PROJECTION_TABLE: &[(V3RevivalOutcomeKind, RevivalOutcomeProjector)] = &[
-    (V3RevivalOutcomeKind::AdmitNormal, |_, _| {
-        V3CooldownRevivalDecision::AdmittedNormal
-    }),
+const REVIVAL_OUTCOME_PROJECTION_TABLE: &[(V3RevivalOutcomeKind, RevivalOutcomeProjectorKind)] = &[
+    (
+        V3RevivalOutcomeKind::AdmitNormal,
+        RevivalOutcomeProjectorKind::AdmittedNormal,
+    ),
     (
         V3RevivalOutcomeKind::AdmitCooldownRevival,
-        |_, cooldown_until_ms| V3CooldownRevivalDecision::AdmittedCooldownRevival {
-            cooldown_until_ms,
-        },
+        RevivalOutcomeProjectorKind::AdmittedCooldownRevival,
     ),
-    (V3RevivalOutcomeKind::Reject, |verdict, _| {
-        V3CooldownRevivalDecision::Rejected(verdict)
-    }),
+    (
+        V3RevivalOutcomeKind::Reject,
+        RevivalOutcomeProjectorKind::Rejected,
+    ),
 ];
 
 pub fn decide_revival_with_rules(
@@ -1023,9 +1501,13 @@ pub fn decide_revival_with_rules(
     let projector = decide_one(
         REVIVAL_OUTCOME_PROJECTION_TABLE,
         |(candidate, _)| cmp::eq(*candidate, outcome_kind),
-        |(_, func)| *func,
+        |(_, kind)| *kind,
     )?;
-    Ok(projector(base_verdict, mux::mux_opt(until_opt, 0)))
+    Ok(project_revival_outcome(
+        projector,
+        base_verdict,
+        mux::mux_opt(until_opt, 0),
+    ))
 }
 
 pub fn resolve_cooldown_revival_decision(
@@ -1053,7 +1535,7 @@ pub struct V3ColdTargetCandidateRow {
 pub struct V3TargetSelectColdTable {
     pub active_key_success_rules: &'static [V3ActiveKeySuccessRuleRow],
     pub active_key_delivery_rules: &'static [V3ActiveKeyDeliveryRuleRow],
-    pub automatic_cooldown_scopes: &'static [&'static str],
+    pub automatic_cooldown_scopes: &'static [(&'static str, bool)],
     pub health_block_rules: &'static [V3HealthBlockRuleRow],
     pub eligibility_rules: &'static [V3CandidateEligibilityRuleRow],
     pub revival_permission_rules: &'static [V3RevivalPermissionRuleRow],
@@ -1262,8 +1744,41 @@ fn evaluate_bucket_plan_for_port(
     (active_slot, sticky_slot, plan)
 }
 
-type TargetPickRequestBuilderFn =
-    fn(&V3BucketAdjudicatedPort, Option<usize>, Option<usize>) -> Result<V3L0PickRequest, String>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetPickRequestBuilderKind {
+    ActiveQueue,
+    Sticky,
+    Hrw,
+    Weighted,
+}
+
+fn build_target_pick_request(
+    kind: TargetPickRequestBuilderKind,
+    port: &V3BucketAdjudicatedPort,
+    active_slot: Option<usize>,
+    sticky_slot: Option<usize>,
+) -> Result<V3L0PickRequest, String> {
+    mux::mux2_lazy(
+        cmp::eq(kind, TargetPickRequestBuilderKind::ActiveQueue),
+        (),
+        |_| build_active_queue_pick(port, active_slot, sticky_slot),
+        |_| {
+            mux::mux2_lazy(
+                cmp::eq(kind, TargetPickRequestBuilderKind::Sticky),
+                (),
+                |_| build_sticky_pick(port, active_slot, sticky_slot),
+                |_| {
+                    mux::mux2_lazy(
+                        cmp::eq(kind, TargetPickRequestBuilderKind::Hrw),
+                        (),
+                        |_| build_hrw_pick(port, active_slot, sticky_slot),
+                        |_| build_weighted_pick(port, active_slot, sticky_slot),
+                    )
+                },
+            )
+        },
+    )
+}
 
 fn build_active_queue_pick(
     port: &V3BucketAdjudicatedPort,
@@ -1334,19 +1849,22 @@ fn build_weighted_pick(
 }
 
 // @table:decisions object=TargetPickStrategyMap module=virtual-router-target
-const TARGET_PICK_REQUEST_TABLE: &[(V3TargetSelectionStrategy, TargetPickRequestBuilderFn)] = &[
+const TARGET_PICK_REQUEST_TABLE: &[(V3TargetSelectionStrategy, TargetPickRequestBuilderKind)] = &[
     (
         V3TargetSelectionStrategy::ActiveKeyQueue,
-        build_active_queue_pick,
+        TargetPickRequestBuilderKind::ActiveQueue,
     ),
     (
         V3TargetSelectionStrategy::RouteAffinitySticky,
-        build_sticky_pick,
+        TargetPickRequestBuilderKind::Sticky,
     ),
-    (V3TargetSelectionStrategy::RouteAffinityHrw, build_hrw_pick),
+    (
+        V3TargetSelectionStrategy::RouteAffinityHrw,
+        TargetPickRequestBuilderKind::Hrw,
+    ),
     (
         V3TargetSelectionStrategy::DeterministicWeightedSample,
-        build_weighted_pick,
+        TargetPickRequestBuilderKind::Weighted,
     ),
 ];
 
@@ -1361,10 +1879,10 @@ impl V3L0CandidatePickPolicy<V3BucketAdjudicatedPort, V3CandidateSelectedPort>
                 let builder = decide_one(
                     TARGET_PICK_REQUEST_TABLE,
                     |(candidate, _)| cmp::eq(*candidate, strategy),
-                    |(_, func)| *func,
+                    |(_, kind)| *kind,
                 )
                 .map_err(|_| "target pick strategy table incomplete".to_string())?;
-                builder(port, active_slot, sticky_slot)
+                build_target_pick_request(builder, port, active_slot, sticky_slot)
             },
             || {
                 Ok(V3L0PickRequest {
@@ -1694,8 +2212,8 @@ mod tests {
     #[test]
     fn active_key_and_scheduler_transitions_honor_swapped_cold_rules_and_agree_on_deny_reasons() {
         static ALWAYS_TAIL_DELIVERY: &[V3ActiveKeyDeliveryRuleRow] = &[
-            (false, None, plan_active_increment),
-            (true, None, plan_active_tail),
+            (false, None, V3ActiveKeyDeliveryPlanKind::Increment),
+            (true, None, V3ActiveKeyDeliveryPlanKind::Tail),
         ];
         let ctx = V3ActiveKeyOpContext {
             episode_dispatch_active: true,

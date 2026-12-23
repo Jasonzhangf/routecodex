@@ -8,6 +8,14 @@ pub(crate) struct V3ClientCustomToolName {
     namespace: Option<String>,
 }
 
+// @table:decisions object=ResponsesOpenAiChatIncompleteReasons module=responses-codec
+const RESPONSES_OPENAI_CHAT_INCOMPLETE_REASONS: &[(&str, &str)] = &[
+    ("length", "max_output_tokens"),
+    ("max_tokens", "max_output_tokens"),
+    ("max_output_tokens", "max_output_tokens"),
+    ("content_filter", "content_filter"),
+];
+
 fn client_custom_tool_call(
     call_id: &str,
     client_tool: &V3ClientCustomToolName,
@@ -186,11 +194,12 @@ pub(crate) fn build_v3_responses_provider_response_from_openai_chat_payload(
     // hang. The presence of tool calls is carried by `output`, not by `status`.
     // Content filtering and output caps are business terminals, represented by
     // Responses incomplete details without changing the provider output.
-    let incomplete_reason = match finish_reason.as_deref() {
-        Some("length" | "max_tokens" | "max_output_tokens") => Some("max_output_tokens"),
-        Some("content_filter") => Some("content_filter"),
-        _ => None,
-    };
+    let incomplete_reason = finish_reason.as_deref().and_then(|reason| {
+        routecodex_v3_config::table_fsm::select(RESPONSES_OPENAI_CHAT_INCOMPLETE_REASONS, |row| {
+            row.0 == reason
+        })
+        .map(|row| row.1)
+    });
     let status = if incomplete_reason.is_some() {
         "incomplete"
     } else {
@@ -253,9 +262,12 @@ pub(crate) fn build_v3_responses_reasoning_item_from_openai_chat_message(
     }
 
     if summary.is_empty() {
+        // @table:decisions object=ResponsesReasoningAliasFields module=responses-openai-codec
+        const RESPONSES_REASONING_ALIAS_FIELDS: &[(&str, bool)] =
+            &[("reasoning_content", true), ("reasoning_text", true)];
         if let Some(text) = routecodex_v3_config::table_fsm::matching_map(
-            &["reasoning_content", "reasoning_text"],
-            |&key| message.get(key).and_then(flatten_v3_reasoning_text),
+            RESPONSES_REASONING_ALIAS_FIELDS,
+            |&(key, _)| message.get(key).and_then(flatten_v3_reasoning_text),
         )
         .next()
         {

@@ -55,20 +55,6 @@ pub fn lookup_sse_event_row<A: Copy + 'static>(
     table_fsm::select(table, |row| row.event_type == event_type)
 }
 
-pub fn lookup_str_table<T: Copy + 'static>(
-    table: &'static [(&'static str, T)],
-    key: &str,
-) -> Option<T> {
-    table_fsm::select(table, |(k, _)| *k == key).map(|(_, v)| *v)
-}
-
-pub fn lookup_key_by_val<T: PartialEq + Copy + 'static>(
-    table: &'static [(&'static str, T)],
-    target: T,
-) -> Option<&'static str> {
-    table_fsm::select(table, |(_, v)| *v == target).map(|(k, _)| *k)
-}
-
 /// Evaluates and applies a single `UPSTREAM_SSE_FSM` transition in-place.
 pub fn step_upstream_sse_phase(
     phase: &mut V3UpstreamSseStreamPhase,

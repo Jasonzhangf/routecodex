@@ -2,7 +2,6 @@ use super::codec_table_engine::{
     ClientProjectionTag, HubRequestTag, HubResponseTag, ProviderWireTag, V3ProtocolCodecEnvelope,
     V3ProtocolCodecStage, V3ProtocolCodecTrace,
 };
-use super::sse_table_engine::lookup_str_table;
 use super::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
 use serde_json::{Map, Value};
 
@@ -13,6 +12,7 @@ pub type V3GeminiProviderWirePayload = V3ProtocolCodecEnvelope<ProviderWireTag>;
 pub type V3GeminiHubResponseSemantic = V3ProtocolCodecEnvelope<HubResponseTag>;
 pub type V3GeminiClientProjection = V3ProtocolCodecEnvelope<ClientProjectionTag>;
 
+// @table:decisions object=GeminiFunctionCallingModeTable module=runtime-codecs
 const GEMINI_FUNCTION_CALLING_MODE_TABLE: &[(&str, V3GeminiChatToolChoicePolicy)] = &[
     ("AUTO", V3GeminiChatToolChoicePolicy::Auto),
     ("ANY", V3GeminiChatToolChoicePolicy::Required),
@@ -40,6 +40,7 @@ struct GeminiGenerationScalarSpec {
     kind: GeminiScalarKind,
 }
 
+// @table:decisions object=GeminiGenerationScalarTable module=runtime-codecs
 const GEMINI_GENERATION_SCALAR_TABLE: &[GeminiGenerationScalarSpec] = &[
     GeminiGenerationScalarSpec {
         provider_field: "temperature",
@@ -609,7 +610,7 @@ fn validate_content_shapes(contents: &[Value]) -> Result<(), V3GeminiCodecError>
 fn map_gemini_function_calling_mode_to_chat_tool_choice_policy(
     mode: &str,
 ) -> V3GeminiChatToolChoicePolicy {
-    lookup_str_table(GEMINI_FUNCTION_CALLING_MODE_TABLE, mode)
+    routecodex_v3_config::table_fsm::lookup_value(GEMINI_FUNCTION_CALLING_MODE_TABLE, mode)
         .unwrap_or(V3GeminiChatToolChoicePolicy::Unspecified)
 }
 

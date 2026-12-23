@@ -221,11 +221,32 @@ fn history_end(items: &[Value]) -> Option<usize> {
 
 pub(crate) struct V3AttemptImageReferences(ImageReferences);
 
+// @table:decisions object=ImageHistoryToolOutputItemTypes module=image-history
+const IMAGE_HISTORY_TOOL_OUTPUT_ITEM_TYPES: &[(&str, bool)] = &[
+    ("function_call_output", true),
+    ("custom_tool_call_output", true),
+];
+// @table:decisions object=ImageHistoryMediaPartTypes module=image-history
+const IMAGE_HISTORY_MEDIA_PART_TYPES: &[(&str, bool)] = &[
+    ("input_image", true),
+    ("output_image", true),
+    ("image_url", true),
+    ("image", true),
+];
+// @table:decisions object=ImageHistoryFileIdPartTypes module=image-history
+const IMAGE_HISTORY_FILE_ID_PART_TYPES: &[(&str, bool)] = &[
+    ("input_image", true),
+    ("output_image", true),
+    ("image_url", true),
+];
+
 fn is_responses_tool_output(item: &Value) -> bool {
-    matches!(
-        item["type"].as_str(),
-        Some("function_call_output" | "custom_tool_call_output")
-    )
+    item["type"].as_str().is_some_and(|item_type| {
+        routecodex_v3_config::table_fsm::enabled_key(
+            IMAGE_HISTORY_TOOL_OUTPUT_ITEM_TYPES,
+            item_type,
+        )
+    })
 }
 
 fn collect_carrier(carrier: &Value, images: &mut ImageReferences) {
@@ -291,10 +312,9 @@ fn image_reference(part: &Value) -> Option<ImageReference<'_>> {
             }
         }
     }
-    if !matches!(
-        part["type"].as_str(),
-        None | Some("input_image" | "output_image" | "image_url" | "image")
-    ) {
+    if !part["type"].as_str().is_none_or(|part_type| {
+        routecodex_v3_config::table_fsm::enabled_key(IMAGE_HISTORY_MEDIA_PART_TYPES, part_type)
+    }) {
         return None;
     }
     part["image_url"]
@@ -311,18 +331,22 @@ fn image_reference(part: &Value) -> Option<ImageReference<'_>> {
         .filter(|value| !value.is_empty())
         .map(|url| ImageReference::Url(Cow::Borrowed(url)))
         .or_else(|| {
-            matches!(
-                part["type"].as_str(),
-                Some("input_image" | "output_image" | "image_url")
-            )
-            .then(|| {
-                part["file_id"]
-                    .as_str()
-                    .or_else(|| part["image_url"]["file_id"].as_str())
-            })
-            .flatten()
-            .filter(|id| !id.is_empty())
-            .map(ImageReference::FileId)
+            part["type"]
+                .as_str()
+                .is_some_and(|part_type| {
+                    routecodex_v3_config::table_fsm::enabled_key(
+                        IMAGE_HISTORY_FILE_ID_PART_TYPES,
+                        part_type,
+                    )
+                })
+                .then(|| {
+                    part["file_id"]
+                        .as_str()
+                        .or_else(|| part["image_url"]["file_id"].as_str())
+                })
+                .flatten()
+                .filter(|id| !id.is_empty())
+                .map(ImageReference::FileId)
         })
 }
 

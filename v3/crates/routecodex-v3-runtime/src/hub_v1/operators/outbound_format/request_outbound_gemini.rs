@@ -4,6 +4,16 @@
 // carries Chat semantics. Only fields with an exact Gemini equivalent are
 // consumed here; target-unsupported semantics fail before provider wire build.
 
+// @table:decisions object=GeminiGenerationObjectMergeKeys module=outbound-format
+const GEMINI_GENERATION_OBJECT_MERGE_KEYS: &[(&str, bool)] = &[("thinkingConfig", true)];
+
+fn gemini_generation_merges_object(key: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(GEMINI_GENERATION_OBJECT_MERGE_KEYS, |&(row, _)| {
+        row == key
+    })
+    .is_some()
+}
+
 fn project_gemini_compatible_fields(
     source: &mut Value,
     drops: &mut Vec<V3ProjectionDropRecord>,
@@ -782,8 +792,7 @@ fn restore_gemini_native_request(
             .ok_or("Gemini generationConfig must remain an object")?;
         generation_config.extend(mapped);
         for (key, value) in generation {
-            match key.as_str() {
-                "thinkingConfig" => {
+            if gemini_generation_merges_object(key.as_str()) {
                     let residual = value.as_object().ok_or(
                         "MalformedOutboundField target_protocol=gemini path=$.generationConfig.thinkingConfig",
                     )?;
@@ -799,12 +808,10 @@ fn restore_gemini_native_request(
                             .entry(residual_key.clone())
                             .or_insert_with(|| residual_value.clone());
                     }
-                }
-                _ => {
-                    generation_config
-                        .entry(key.clone())
-                        .or_insert_with(|| value.clone());
-                }
+            } else {
+                generation_config
+                    .entry(key.clone())
+                    .or_insert_with(|| value.clone());
             }
         }
         if !thinking.is_empty() {

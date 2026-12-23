@@ -866,15 +866,22 @@ impl V3CodexSamplePersistFailureLedger {
     }
 }
 
+// @table:decisions object=CodexSampleProviderSnapshotFiles module=debug
+const CODEX_SAMPLE_PROVIDER_SNAPSHOT_FILES: &[(&str, bool)] = &[
+    ("provider-request.json", true),
+    ("provider-response.json", true),
+];
+
 fn merge_provider_snapshot_attempts(
     path: &Path,
     file_name: &str,
     incoming: &Value,
 ) -> Result<Value, String> {
-    let is_provider_snapshot = matches!(
-        file_name,
-        "provider-request.json" | "provider-response.json"
-    );
+    let is_provider_snapshot = routecodex_v3_config::table_fsm::select(
+        CODEX_SAMPLE_PROVIDER_SNAPSHOT_FILES,
+        |&(row, _)| row == file_name,
+    )
+    .is_some();
     if !is_provider_snapshot || !incoming.is_object() || !path.is_file() {
         return Ok(incoming.clone());
     }

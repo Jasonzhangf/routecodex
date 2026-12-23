@@ -30,14 +30,23 @@ pub(super) fn push_anthropic_shape_string(
     Ok(())
 }
 
+// @table:decisions object=AnthropicNativeSearchBlockTypes module=anthropic-codec
+const ANTHROPIC_NATIVE_SEARCH_BLOCK_TYPES: &[(&str, bool)] =
+    &[("server_tool_use", true), ("web_search_tool_result", true)];
+// @table:decisions object=AnthropicImageSourcePartFields module=anthropic-codec
+const ANTHROPIC_IMAGE_SOURCE_PART_FIELDS: &[(&str, bool)] =
+    &[("type", true), ("source", true), ("image_url", true)];
+
 pub(super) fn encode_anthropic_messages_as_responses_semantic(
     messages: &[Value],
 ) -> Result<Vec<Value>, V3AnthropicCodecError> {
     let is_native_search_block = |part: &Value| {
-        matches!(
-            part["type"].as_str(),
-            Some("server_tool_use" | "web_search_tool_result")
-        )
+        part["type"].as_str().is_some_and(|part_type| {
+            routecodex_v3_config::table_fsm::contains_key(
+                ANTHROPIC_NATIVE_SEARCH_BLOCK_TYPES,
+                part_type,
+            )
+        })
     };
     let preserve_assistant_layout = messages.iter().any(|message| {
         message["content"]
@@ -352,7 +361,10 @@ pub(super) fn anthropic_image_part_as_responses_input_image(
     converted.insert("image_url".to_string(), Value::String(image_url));
     if let Some(object) = part.as_object() {
         for (key, value) in object {
-            if !matches!(key.as_str(), "type" | "source" | "image_url") {
+            if !routecodex_v3_config::table_fsm::contains_key(
+                ANTHROPIC_IMAGE_SOURCE_PART_FIELDS,
+                key.as_str(),
+            ) {
                 converted.insert(key.clone(), value.clone());
             }
         }

@@ -77,31 +77,29 @@ const DEFAULT_FRONT_CLOSEOUT_INGRESS_PLA_ROWS: &[V3L0FlagPlaRow<FrontCloseoutIng
     (&[Some(false), Some(false), Some(false)], FrontCloseoutIngressGuardAction::Proceed),
 ];
 
-type FrontCloseoutIngressProjector =
-    fn(V3FrontCloseoutCyclePhase) -> Option<V3FrontCloseoutTransition>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FrontCloseoutIngressProjection {
+    Proceed,
+    RejectKeepPhase,
+    RollbackToSuppressedOpen,
+}
 
 // @table:decisions object=FrontCloseoutIngressProjection module=server
 const FRONT_CLOSEOUT_INGRESS_ACTION_TABLE: &[(
     FrontCloseoutIngressGuardAction,
-    FrontCloseoutIngressProjector,
+    FrontCloseoutIngressProjection,
 )] = &[
-    (FrontCloseoutIngressGuardAction::Proceed, |_| None),
-    (FrontCloseoutIngressGuardAction::RejectKeepPhase, |phase| {
-        Some(V3FrontCloseoutTransition {
-            next_phase: phase,
-            mark_closed_atomic: false,
-            accepted: false,
-        })
-    }),
+    (
+        FrontCloseoutIngressGuardAction::Proceed,
+        FrontCloseoutIngressProjection::Proceed,
+    ),
+    (
+        FrontCloseoutIngressGuardAction::RejectKeepPhase,
+        FrontCloseoutIngressProjection::RejectKeepPhase,
+    ),
     (
         FrontCloseoutIngressGuardAction::RollbackToSuppressedOpen,
-        |_| {
-            Some(V3FrontCloseoutTransition {
-                next_phase: V3FrontCloseoutCyclePhase::SuppressedOpen,
-                mark_closed_atomic: false,
-                accepted: false,
-            })
-        },
+        FrontCloseoutIngressProjection::RollbackToSuppressedOpen,
     ),
 ];
 
@@ -238,16 +236,29 @@ impl V3L0FlagPlaPolicy<V3FrontCloseoutHotInput, FrontCloseoutGuardedPort>
         hot: V3FrontCloseoutHotInput,
         action: Self::Decision,
     ) -> Result<FrontCloseoutGuardedPort, String> {
-        let projector = decide_one(
+        let projection = decide_one(
             FRONT_CLOSEOUT_INGRESS_ACTION_TABLE,
             |(candidate, _)| cmp::eq(*candidate, action),
-            |(_, func)| *func,
+            |(_, projection)| *projection,
         )
         .map_err(|_| "front closeout ingress action table incomplete".to_string())?;
-        Ok(FrontCloseoutGuardedPort {
-            hot,
-            short_circuit: projector(hot.phase),
-        })
+        let is_proceed = cmp::eq(projection, FrontCloseoutIngressProjection::Proceed);
+        let is_keep_phase = cmp::eq(projection, FrontCloseoutIngressProjection::RejectKeepPhase);
+        let next_phase = mux::mux2(
+            is_keep_phase,
+            V3FrontCloseoutCyclePhase::SuppressedOpen,
+            hot.phase,
+        );
+        let short_circuit = mux::mux2(
+            is_proceed,
+            None,
+            Some(V3FrontCloseoutTransition {
+                next_phase,
+                mark_closed_atomic: false,
+                accepted: false,
+            }),
+        );
+        Ok(FrontCloseoutGuardedPort { hot, short_circuit })
     }
 
     fn pla_error(&self) -> &'static str {

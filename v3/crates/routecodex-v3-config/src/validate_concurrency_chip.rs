@@ -8,6 +8,7 @@
 
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic, mux};
 use routecodex_v3_fsm::decide_one;
 
 /// Adjudication verdict for one provider's concurrency policy.
@@ -39,9 +40,61 @@ pub(crate) struct V3ConcurrencyValidationInput {
     pub ladder: Option<Vec<u64>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum V3ConcurrencyValidationRuleKind {
+    RemoteLocalOnly,
+    EmptyBackoffLadder,
+    ZeroBackoffLadderEntry,
+    ValidConcurrencyConfig,
+}
+
+fn concurrency_validation_predicate(
+    kind: V3ConcurrencyValidationRuleKind,
+    f: &V3ConcurrencyValidationFacts,
+) -> bool {
+    let remote_local_only = logic::and(
+        logic::not(f.is_local),
+        logic::or(f.wait_until_slot, f.has_ladder),
+    );
+    let empty_ladder = logic::and3(f.is_local, f.has_ladder, f.ladder_empty);
+    let zero_ladder = logic::and4(
+        f.is_local,
+        f.has_ladder,
+        logic::not(f.ladder_empty),
+        f.ladder_has_zero,
+    );
+    let valid = logic::or(
+        logic::not(logic::or(
+            f.has_ladder,
+            logic::and(logic::not(f.is_local), f.wait_until_slot),
+        )),
+        logic::and3(
+            f.is_local,
+            logic::not(f.ladder_empty),
+            logic::not(f.ladder_has_zero),
+        ),
+    );
+    mux::mux2(
+        cmp::eq(kind, V3ConcurrencyValidationRuleKind::RemoteLocalOnly),
+        remote_local_only,
+        mux::mux2(
+            cmp::eq(kind, V3ConcurrencyValidationRuleKind::EmptyBackoffLadder),
+            empty_ladder,
+            mux::mux2(
+                cmp::eq(
+                    kind,
+                    V3ConcurrencyValidationRuleKind::ZeroBackoffLadderEntry,
+                ),
+                zero_ladder,
+                valid,
+            ),
+        ),
+    )
+}
+
 type V3ConcurrencyValidationRuleRow = (
     &'static str,
-    fn(&V3ConcurrencyValidationFacts) -> bool,
+    V3ConcurrencyValidationRuleKind,
     V3ConcurrencyValidationVerdict,
 );
 
@@ -68,25 +121,22 @@ impl V3ConcurrencyValidationColdPolicy {
 const PROVIDER_CONCURRENCY_VALIDATION_TABLE: &[V3ConcurrencyValidationRuleRow] = &[
     (
         "remote_provider_uses_local_only_fields",
-        |f| !f.is_local && (f.wait_until_slot || f.has_ladder),
+        V3ConcurrencyValidationRuleKind::RemoteLocalOnly,
         V3ConcurrencyValidationVerdict::RejectRemoteLocalOnly,
     ),
     (
         "empty_backoff_ladder",
-        |f| f.is_local && f.has_ladder && f.ladder_empty,
+        V3ConcurrencyValidationRuleKind::EmptyBackoffLadder,
         V3ConcurrencyValidationVerdict::RejectEmptyLadder,
     ),
     (
         "zero_backoff_ladder_entry",
-        |f| f.is_local && f.has_ladder && !f.ladder_empty && f.ladder_has_zero,
+        V3ConcurrencyValidationRuleKind::ZeroBackoffLadderEntry,
         V3ConcurrencyValidationVerdict::RejectZeroLadder,
     ),
     (
         "valid_concurrency_config",
-        |f| {
-            !(f.has_ladder || (!f.is_local && f.wait_until_slot))
-                || (f.is_local && !f.ladder_empty && !f.ladder_has_zero)
-        },
+        V3ConcurrencyValidationRuleKind::ValidConcurrencyConfig,
         V3ConcurrencyValidationVerdict::Valid,
     ),
 ];
@@ -119,7 +169,7 @@ fn chip_adjudicate_concurrency(
 ) -> Result<V3ConcurrencyValidationVerdict, String> {
     decide_one(
         cold.rules(),
-        |&(_, accepts, _)| accepts(&facts),
+        |&(_, kind, _)| concurrency_validation_predicate(kind, &facts),
         |&(_, _, verdict)| verdict,
     )
     .map_err(|_| "ProviderConcurrencyConfigValidation table must match exactly one row".to_string())
