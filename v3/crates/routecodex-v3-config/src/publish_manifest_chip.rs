@@ -3,21 +3,27 @@
 //! (`routecodex.v3.config.publish_manifest`).
 
 use crate::{
-    build_v3_config_04_resource_registry_from_v3_config_03, parse_v3_config_02_authoring,
-    publish_v3_config_05_manifest_from_v3_config_04,
+    parse_v3_config_02_authoring, publish_v3_config_05_manifest_from_v3_config_04,
     validate_v3_config_03_schema_from_v3_config_02, V3Config01FileSource,
     V3Config02AuthoringParsed, V3Config03SchemaValidated, V3Config04ResourceRegistryBuilt,
-    V3Config05ManifestPublished, V3ConfigError,
+    V3Config05ManifestPublished, V3ConfigCompileEnvironment, V3ConfigError,
 };
 use pipeline_runtime::ontology::CompositeChip;
 
-/// Cold policy marker for the publish-manifest pipeline (no tunable data).
-#[derive(Clone, Copy, Debug, Default)]
-pub struct V3ConfigPublishManifestColdPolicy;
+/// Explicit environment inputs for the otherwise untunable publish circuit.
+#[derive(Clone, Debug, Default)]
+pub struct V3ConfigPublishManifestColdPolicy {
+    environment: V3ConfigCompileEnvironment,
+}
 
 impl V3ConfigPublishManifestColdPolicy {
+    /// Deterministic absent-environment policy; never captures process state.
     pub const fn canonical() -> Self {
-        Self
+        Self::with_environment(V3ConfigCompileEnvironment::from_values(None, None, None))
+    }
+
+    pub const fn with_environment(environment: V3ConfigCompileEnvironment) -> Self {
+        Self { environment }
     }
 }
 
@@ -36,10 +42,12 @@ fn chip_validate_config_03_schema(
 }
 
 fn chip_build_config_04_resource_registry(
-    _cold: &V3ConfigPublishManifestColdPolicy,
+    cold: &V3ConfigPublishManifestColdPolicy,
     validated: Result<V3Config03SchemaValidated, V3ConfigError>,
 ) -> Result<Result<V3Config04ResourceRegistryBuilt, V3ConfigError>, String> {
-    Ok(validated.and_then(build_v3_config_04_resource_registry_from_v3_config_03))
+    Ok(validated.and_then(|validated| {
+        crate::validate::build_resource_registry(validated, &cold.environment)
+    }))
 }
 
 fn chip_publish_config_05_manifest(

@@ -1,8 +1,5 @@
 use crate::types::*;
-use crate::{
-    compile_v3_http_sse_keepalive_ms_from_environment, looks_like_secret_literal, validation,
-    V3ConfigError,
-};
+use crate::{looks_like_secret_literal, validation, V3ConfigCompileEnvironment, V3ConfigError};
 use crate::{memory_raw_capture::compile_memory_raw_capture, runtime_config::compile_runtime};
 mod auth;
 use std::collections::{BTreeMap, BTreeSet};
@@ -31,6 +28,7 @@ pub(crate) fn validate_schema(
 }
 pub(crate) fn build_resource_registry(
     validated: V3Config03SchemaValidated,
+    environment: &V3ConfigCompileEnvironment,
 ) -> Result<V3Config04ResourceRegistryBuilt, V3ConfigError> {
     crate::operation_runner_manifest::validate_and_compile_embedded_operation_runner_manifest()?;
     let authoring = validated.authoring;
@@ -44,7 +42,7 @@ pub(crate) fn build_resource_registry(
     let forwarders = compile_forwarders(authoring.forwarders, &providers)?;
     crate::validate_relations::validate_client_aliases(&providers, &forwarders)?;
     let route_groups = compile_route_groups(authoring.route_groups, &providers, &forwarders)?;
-    let http_sse_keepalive_ms = compile_v3_http_sse_keepalive_ms_from_environment()?;
+    let http_sse_keepalive_ms = environment.http_sse_keepalive_ms()?;
     let servers = compile_servers(
         authoring.servers,
         &route_groups,
@@ -53,7 +51,7 @@ pub(crate) fn build_resource_registry(
         http_sse_keepalive_ms,
         &providers,
     )?;
-    let admin_webui = compile_admin_webui(authoring.admin_webui)?;
+    let admin_webui = compile_admin_webui(authoring.admin_webui, environment.admin_bind())?;
     ensure_unique_listen_addresses(&servers, admin_webui.as_ref())?;
     if !servers.values().any(|server| server.enabled) {
         return Err(validation("at least one enabled server is required"));
@@ -1649,10 +1647,10 @@ use provider_error_policy::{compile_error, validate_selection_weight};
 
 fn compile_admin_webui(
     authoring: V3AdminWebuiAuthoringConfig,
+    env_bind: Option<&str>,
 ) -> Result<Option<V3AdminWebuiManifest>, V3ConfigError> {
     // ROUTECODEX_V3_ADMIN_BIND overrides authoring for dev/test scenarios
     // (e.g., CLI tests that pre-bind port 8777 to verify lifecycle release).
-    let env_bind = std::env::var("ROUTECODEX_V3_ADMIN_BIND").ok();
     let (enabled, bind, port) = if let Some(env_val) = env_bind {
         let val = env_val.trim();
         if !val.is_empty() {
@@ -1722,3 +1720,33 @@ fn require_id(kind: &str, id: &str) -> Result<(), V3ConfigError> {
 #[cfg(test)]
 #[path = "validate_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod a1_admin_environment_tests {
+    use super::*;
+
+    #[test]
+    fn a1_admin_snapshot_equivalence_matrix() {
+        for (value, expected) in [
+            (None, None),
+            (Some(""), None),
+            (Some("  "), None),
+            (Some("host"), None),
+            (Some("127.0.0.1:4888"), Some(("127.0.0.1", 4888))),
+            (Some(" 127.0.0.1:bad "), Some(("127.0.0.1", 8777))),
+        ] {
+            let authoring = V3AdminWebuiAuthoringConfig::default();
+            let compiled = compile_admin_webui(authoring, value).unwrap();
+            assert_eq!(
+                compiled.as_ref().map(|a| (a.bind.as_str(), a.port)),
+                expected,
+                "{value:?}"
+            );
+        }
+        for (value, message) in [("127.0.0.1:0", "non-zero"), (":4888", "bind is empty")] {
+            let error = compile_admin_webui(V3AdminWebuiAuthoringConfig::default(), Some(value))
+                .unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+    }
+}

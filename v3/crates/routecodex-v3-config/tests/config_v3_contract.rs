@@ -2426,3 +2426,113 @@ fn provider_error_policy_rejects_failure_threshold_combined_with_until_restart()
         "unexpected error: {error}"
     );
 }
+
+#[test]
+fn a1_pure_publish_circuit_does_not_read_process_environment() {
+    use pipeline_runtime::ontology::CompositeChip;
+    use routecodex_v3_config::{
+        v3_config_publish_manifest_circuit, V3Config01FileSource, V3ConfigPublishManifestColdPolicy,
+    };
+    if std::env::var_os("A1_PURE_ENV_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a1_pure_publish_circuit_does_not_read_process_environment",
+                "--nocapture",
+            ])
+            .env("A1_PURE_ENV_CHILD", "1")
+            .env("ROUTECODEX_HTTP_SSE_KEEPALIVE_MS", "25")
+            .env_remove("RCC_HTTP_SSE_KEEPALIVE_MS")
+            .env("ROUTECODEX_V3_ADMIN_BIND", "127.0.0.1:4444")
+            .status()
+            .unwrap();
+        assert!(status.success(), "pure circuit child failed: {status}");
+        return;
+    }
+    let manifest = v3_config_publish_manifest_circuit()
+        .run(
+            &V3ConfigPublishManifestColdPolicy::canonical(),
+            V3Config01FileSource {
+                path: "<a1-pure>".into(),
+                raw_toml: FULL_CONFIG.into(),
+            },
+        )
+        .unwrap()
+        .expect("canonical pure input must ignore colliding process admin bind");
+    assert_eq!(
+        manifest.servers["primary"].http_sse_keepalive_ms,
+        V3_DEFAULT_HTTP_SSE_KEEPALIVE_MS
+    );
+}
+
+#[test]
+fn a1_explicit_environment_snapshot_and_public_compile_shell() {
+    use pipeline_runtime::ontology::CompositeChip;
+    use routecodex_v3_config::{
+        v3_config_publish_manifest_circuit, V3Config01FileSource, V3ConfigCompileEnvironment,
+        V3ConfigPublishManifestColdPolicy,
+    };
+    if std::env::var_os("A1_SNAPSHOT_CHILD").is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a1_explicit_environment_snapshot_and_public_compile_shell",
+                "--nocapture",
+            ])
+            .env("A1_SNAPSHOT_CHILD", "1")
+            .env("ROUTECODEX_HTTP_SSE_KEEPALIVE_MS", "25")
+            .env_remove("RCC_HTTP_SSE_KEEPALIVE_MS")
+            .env("ROUTECODEX_V3_ADMIN_BIND", "127.0.0.1:4888")
+            .status()
+            .unwrap();
+        assert!(status.success(), "snapshot child failed: {status}");
+        return;
+    }
+    let snapshot = V3ConfigCompileEnvironment::capture();
+    let cold = V3ConfigPublishManifestColdPolicy::with_environment(snapshot);
+    let run = || {
+        v3_config_publish_manifest_circuit()
+            .run(
+                &cold,
+                V3Config01FileSource {
+                    path: "<a1-snapshot>".into(),
+                    raw_toml: FULL_CONFIG.into(),
+                },
+            )
+            .unwrap()
+            .unwrap()
+    };
+    let before = run();
+    assert_eq!(before.servers["primary"].http_sse_keepalive_ms, 25);
+    let public =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(FULL_CONFIG).unwrap()).unwrap();
+    assert_eq!(public.servers["primary"].http_sse_keepalive_ms, 25);
+    // This process is isolated: do not race any other integration tests.
+    std::env::set_var("ROUTECODEX_HTTP_SSE_KEEPALIVE_MS", "invalid");
+    std::env::set_var("ROUTECODEX_V3_ADMIN_BIND", "127.0.0.1:4444");
+    assert_eq!(run(), before);
+    let error = compile_v3_config_05_manifest(parse_v3_config_02_authoring(FULL_CONFIG).unwrap())
+        .unwrap_err();
+    assert!(error.to_string().contains("positive integer"), "{error}");
+    std::env::set_var("ROUTECODEX_HTTP_SSE_KEEPALIVE_MS", "50");
+    let error = compile_v3_config_05_manifest(parse_v3_config_02_authoring(FULL_CONFIG).unwrap())
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("shares listen address"),
+        "{error}"
+    );
+    let different = V3ConfigPublishManifestColdPolicy::with_environment(
+        V3ConfigCompileEnvironment::from_values(Some("50".into()), None, None),
+    );
+    let changed = v3_config_publish_manifest_circuit()
+        .run(
+            &different,
+            V3Config01FileSource {
+                path: "<a1-other>".into(),
+                raw_toml: FULL_CONFIG.into(),
+            },
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(changed.servers["primary"].http_sse_keepalive_ms, 50);
+}
