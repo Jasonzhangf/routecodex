@@ -423,3 +423,39 @@ fn black_box_request_outbound_anthropic_node_uses_stage_table() {
     assert_eq!(wire["service_tier"], "auto");
     assert_eq!(wire["stream"], true);
 }
+
+#[test]
+fn black_box_request_inbound_anthropic_node_uses_stage_table() {
+    let semantic = crate::hub_v1::encode_v3_anthropic_request_as_responses_semantic(json!({
+        "model": "claude-test",
+        "messages": [{"role": "user", "content": "hello"}],
+        "system": "be concise",
+        "max_tokens": 64,
+        "stop_sequences": ["END"],
+        "temperature": 0.3,
+        "thinking": {"type": "enabled", "budget_tokens": 4096},
+        "metadata": {"user_id": "user-1"},
+        "context_management": {"edits": []},
+        "stream": true,
+        "unknown_business_field": {"keep": true}
+    }))
+    .expect("Anthropic request inbound stage table must project semantic payload");
+    assert_eq!(semantic["model"], "claude-test");
+    assert_eq!(semantic["instructions"], "be concise");
+    assert_eq!(semantic["input"][0]["role"], "user");
+    assert_eq!(semantic["max_output_tokens"], 64);
+    assert_eq!(semantic["stop"], json!(["END"]));
+    assert_eq!(semantic["temperature"], 0.3);
+    assert_eq!(semantic["reasoning_thinking_mode"], "enabled");
+    assert_eq!(semantic["reasoning_budget_tokens"], 4096);
+    assert_eq!(semantic["context_management"], json!({"edits": []}));
+    assert_eq!(semantic["stream"], true);
+    assert_eq!(
+        semantic["routecodex_chat_extension"]["responses_request"]["metadata"]["user_id"],
+        "user-1"
+    );
+    assert_eq!(semantic["unknown_business_field"], json!({"keep": true}));
+    for consumed in ["messages", "system", "max_tokens", "stop_sequences", "thinking", "metadata"] {
+        assert!(semantic.get(consumed).is_none(), "consumed field {consumed} must be dropped: {semantic}");
+    }
+}

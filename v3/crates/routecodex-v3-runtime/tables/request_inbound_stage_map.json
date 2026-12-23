@@ -1,287 +1,80 @@
 {
   "table_id": "request_inbound_stage_map",
   "kind": "stage_conversion_map",
-  "protocols": [
-    "openai_chat",
-    "responses",
-    "anthropic",
-    "gemini"
-  ],
+  "protocols": ["openai_chat", "responses", "anthropic", "gemini"],
   "description": "ReqInbound02: client request wire -> canonical Chat request. Rows own source path, target path, ordering, and operator/table selection.",
   "rules": [
-    {
-      "protocol": "gemini",
-      "source": "model",
-      "target": "model",
-      "op": "copy"
-    },
-    {
-      "protocol": "gemini",
-      "source": "systemInstruction",
-      "target": "messages",
-      "op": "operator",
-      "operator": "gemini.system_instruction"
-    },
-    {
-      "protocol": "gemini",
-      "source": "contents",
-      "target": "messages",
-      "op": "operator",
-      "operator": "gemini.contents"
-    },
-    {
-      "protocol": "gemini",
-      "source": "tools",
-      "target": "tools",
-      "op": "operator",
-      "operator": "gemini.tools"
-    },
-    {
-      "protocol": "gemini",
-      "source": "toolConfig",
-      "target": "tool_choice",
-      "op": "operator",
-      "operator": "gemini.tool_config"
-    },
-    {
-      "protocol": "gemini",
-      "source": "generationConfig",
-      "target": "generation",
-      "op": "operator",
-      "operator": "gemini.generation_config"
-    },
-    {
-      "protocol": "gemini",
-      "source": "$",
-      "target": "routecodex_chat_extension",
-      "op": "operator",
-      "operator": "gemini.request_residual"
-    },
-    {
-      "protocol": "responses",
-      "source": "$",
-      "target": "$",
-      "op": "preserve"
-    },
-    {
-      "protocol": "responses",
-      "source": "$",
-      "target": "messages",
-      "op": "operator",
-      "operator": "responses.input_items"
-    },
-    {
-      "protocol": "responses",
-      "source": "model",
-      "target": "model",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "input",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "responses",
-      "source": "previous_response_id",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "responses",
-      "source": "instructions",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "responses",
-      "source": "metadata",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "responses",
-      "source": "client_metadata",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "responses",
-      "source": "prompt_cache_key",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "responses",
-      "source": "store",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "responses",
-      "source": "text",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "responses",
-      "source": "reasoning",
-      "target": "",
-      "op": "drop"
-    },
-    {
-      "protocol": "responses",
-      "source": "tool_choice",
-      "target": "tool_choice",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "parallel_tool_calls",
-      "target": "parallel_tool_calls",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "user",
-      "target": "user",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "temperature",
-      "target": "temperature",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "top_p",
-      "target": "top_p",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "top_k",
-      "target": "top_k",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "logit_bias",
-      "target": "logit_bias",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "seed",
-      "target": "seed",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "stream",
-      "target": "stream",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "response_format",
-      "target": "response_format",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "max_tokens",
-      "target": "max_tokens",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "stop",
-      "target": "stop",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "service_tier",
-      "target": "service_tier",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "prompt_cache_retention",
-      "target": "prompt_cache_retention",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "background",
-      "target": "background",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "conversation",
-      "target": "conversation",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "max_tool_calls",
-      "target": "max_tool_calls",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "prompt",
-      "target": "prompt",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "truncation",
-      "target": "truncation",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "web_search_options",
-      "target": "web_search_options",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "thinking",
-      "target": "thinking",
-      "op": "copy"
-    },
-    {
-      "protocol": "responses",
-      "source": "max_output_tokens",
-      "target": "max_completion_tokens",
-      "op": "rename_if_absent"
-    },
-    {
-      "protocol": "responses",
-      "source": "top_logprobs",
-      "target": "top_logprobs",
-      "op": "operator",
-      "operator": "responses.top_logprobs"
-    },
-    {
-      "protocol": "responses",
-      "source": "$",
-      "target": "routecodex_chat_extension",
-      "op": "operator",
-      "operator": "responses.request_extension"
-    },
-    {
-      "protocol": "responses",
-      "source": "reasoning",
-      "target": "reasoning",
-      "op": "operator",
-      "operator": "responses.reasoning"
-    }
+    {"protocol": "gemini", "source": "model", "target": "model", "op": "copy"},
+    {"protocol": "gemini", "source": "systemInstruction", "target": "messages", "op": "operator", "operator": "gemini.system_instruction"},
+    {"protocol": "gemini", "source": "contents", "target": "messages", "op": "operator", "operator": "gemini.contents"},
+    {"protocol": "gemini", "source": "tools", "target": "tools", "op": "operator", "operator": "gemini.tools"},
+    {"protocol": "gemini", "source": "toolConfig", "target": "tool_choice", "op": "operator", "operator": "gemini.tool_config"},
+    {"protocol": "gemini", "source": "generationConfig", "target": "generation", "op": "operator", "operator": "gemini.generation_config"},
+    {"protocol": "gemini", "source": "$", "target": "routecodex_chat_extension", "op": "operator", "operator": "gemini.request_residual"},
+    {"protocol": "responses", "source": "$", "target": "$", "op": "preserve"},
+    {"protocol": "responses", "source": "$", "target": "messages", "op": "operator", "operator": "responses.input_items"},
+    {"protocol": "responses", "source": "model", "target": "model", "op": "copy"},
+    {"protocol": "responses", "source": "input", "target": "", "op": "drop"},
+    {"protocol": "responses", "source": "previous_response_id", "target": "", "op": "drop"},
+    {"protocol": "responses", "source": "instructions", "target": "", "op": "drop"},
+    {"protocol": "responses", "source": "metadata", "target": "", "op": "drop"},
+    {"protocol": "responses", "source": "client_metadata", "target": "", "op": "drop"},
+    {"protocol": "responses", "source": "prompt_cache_key", "target": "", "op": "drop"},
+    {"protocol": "responses", "source": "store", "target": "", "op": "drop"},
+    {"protocol": "responses", "source": "text", "target": "", "op": "drop"},
+    {"protocol": "responses", "source": "reasoning", "target": "", "op": "drop"},
+    {"protocol": "responses", "source": "tool_choice", "target": "tool_choice", "op": "copy"},
+    {"protocol": "responses", "source": "parallel_tool_calls", "target": "parallel_tool_calls", "op": "copy"},
+    {"protocol": "responses", "source": "user", "target": "user", "op": "copy"},
+    {"protocol": "responses", "source": "temperature", "target": "temperature", "op": "copy"},
+    {"protocol": "responses", "source": "top_p", "target": "top_p", "op": "copy"},
+    {"protocol": "responses", "source": "top_k", "target": "top_k", "op": "copy"},
+    {"protocol": "responses", "source": "logit_bias", "target": "logit_bias", "op": "copy"},
+    {"protocol": "responses", "source": "seed", "target": "seed", "op": "copy"},
+    {"protocol": "responses", "source": "stream", "target": "stream", "op": "copy"},
+    {"protocol": "responses", "source": "response_format", "target": "response_format", "op": "copy"},
+    {"protocol": "responses", "source": "max_tokens", "target": "max_tokens", "op": "copy"},
+    {"protocol": "responses", "source": "stop", "target": "stop", "op": "copy"},
+    {"protocol": "responses", "source": "service_tier", "target": "service_tier", "op": "copy"},
+    {"protocol": "responses", "source": "prompt_cache_retention", "target": "prompt_cache_retention", "op": "copy"},
+    {"protocol": "responses", "source": "background", "target": "background", "op": "copy"},
+    {"protocol": "responses", "source": "conversation", "target": "conversation", "op": "copy"},
+    {"protocol": "responses", "source": "max_tool_calls", "target": "max_tool_calls", "op": "copy"},
+    {"protocol": "responses", "source": "prompt", "target": "prompt", "op": "copy"},
+    {"protocol": "responses", "source": "truncation", "target": "truncation", "op": "copy"},
+    {"protocol": "responses", "source": "web_search_options", "target": "web_search_options", "op": "copy"},
+    {"protocol": "responses", "source": "thinking", "target": "thinking", "op": "copy"},
+    {"protocol": "responses", "source": "max_output_tokens", "target": "max_completion_tokens", "op": "rename_if_absent"},
+    {"protocol": "responses", "source": "top_logprobs", "target": "top_logprobs", "op": "operator", "operator": "responses.top_logprobs"},
+    {"protocol": "responses", "source": "$", "target": "routecodex_chat_extension", "op": "operator", "operator": "responses.request_extension"},
+    {"protocol": "responses", "source": "reasoning", "target": "reasoning", "op": "operator", "operator": "responses.reasoning"},
+    {"protocol": "anthropic", "source": "$", "target": "$", "op": "preserve"},
+    {"protocol": "anthropic", "source": "messages", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "system", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "max_tokens", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "stop_sequences", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "thinking", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "output_config", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "metadata", "target": "", "op": "drop"},
+    {"protocol": "anthropic", "source": "model", "target": "model", "op": "copy"},
+    {"protocol": "anthropic", "source": "$", "target": "instructions", "op": "operator", "operator": "anthropic.instructions"},
+    {"protocol": "anthropic", "source": "$", "target": "input", "op": "operator", "operator": "anthropic.input"},
+    {"protocol": "anthropic", "source": "$", "target": "tools", "op": "operator", "operator": "anthropic.tools"},
+    {"protocol": "anthropic", "source": "$", "target": "tool_choice", "op": "operator", "operator": "anthropic.tool_choice"},
+    {"protocol": "anthropic", "source": "thinking.type", "target": "reasoning_thinking_mode", "op": "copy"},
+    {"protocol": "anthropic", "source": "thinking.budget_tokens", "target": "reasoning_budget_tokens", "op": "copy"},
+    {"protocol": "anthropic", "source": "thinking.display", "target": "reasoning_display_policy", "op": "copy"},
+    {"protocol": "anthropic", "source": "output_config.effort", "target": "reasoning_effort", "op": "copy"},
+    {"protocol": "anthropic", "source": "context_management", "target": "context_management", "op": "copy"},
+    {"protocol": "anthropic", "source": "temperature", "target": "temperature", "op": "copy"},
+    {"protocol": "anthropic", "source": "top_p", "target": "top_p", "op": "copy"},
+    {"protocol": "anthropic", "source": "top_k", "target": "top_k", "op": "copy"},
+    {"protocol": "anthropic", "source": "user", "target": "user", "op": "copy"},
+    {"protocol": "anthropic", "source": "parallel_tool_calls", "target": "parallel_tool_calls", "op": "copy"},
+    {"protocol": "anthropic", "source": "$", "target": "routecodex_chat_extension", "op": "operator", "operator": "anthropic.routecodex_chat_extension"},
+    {"protocol": "anthropic", "source": "max_output_tokens", "target": "max_output_tokens", "op": "copy_if_absent"},
+    {"protocol": "anthropic", "source": "max_tokens", "target": "max_output_tokens", "op": "copy_if_absent"},
+    {"protocol": "anthropic", "source": "stop_sequences", "target": "stop", "op": "copy_if_absent"},
+    {"protocol": "anthropic", "source": "$", "target": "stream", "op": "operator", "operator": "anthropic.stream"}
   ]
 }

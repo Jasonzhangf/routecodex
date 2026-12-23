@@ -110,25 +110,6 @@ pub(super) const ANTHROPIC_NATIVE_HISTORY_LAYOUT_EXTENSION: &str =
     "anthropic_native_history_layout";
 pub(super) const ANTHROPIC_NATIVE_SEARCH_BLOCKS_RESPONSE_EXTENSION: &str =
     "anthropic_native_search_blocks_response";
-// @table:decisions object=AnthropicEntryPassthroughExtensionKeys module=anthropic-codec
-const ANTHROPIC_ENTRY_PASSTHROUGH_EXTENSION_KEYS: &[(&str, bool)] = &[("context_management", true)];
-
-// @table:decisions object=AnthropicThinkingReasoningFieldMap module=anthropic-codec
-const ANTHROPIC_THINKING_REASONING_FIELD_MAP: &[(&str, &str)] = &[
-    ("type", "reasoning_thinking_mode"),
-    ("budget_tokens", "reasoning_budget_tokens"),
-    ("display", "reasoning_display_policy"),
-];
-
-// @table:decisions object=AnthropicToResponsesPassthroughFields module=anthropic-codec
-const ANTHROPIC_TO_RESPONSES_PASSTHROUGH_FIELDS: &[(&str, bool)] = &[
-    ("temperature", true),
-    ("top_p", true),
-    ("top_k", true),
-    ("user", true),
-    ("parallel_tool_calls", true),
-];
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum V3AnthropicCodecError {
     #[error("Anthropic codec accepts only the Anthropic entry protocol")]
@@ -211,72 +192,31 @@ pub fn encode_v3_anthropic_request_as_responses_semantic(
     let object = input
         .as_object()
         .ok_or(V3AnthropicCodecError::PayloadNotObject)?;
-    let mut output = object.clone();
-    for mapped in [
-        "messages",
-        "system",
-        "max_tokens",
-        "stop_sequences",
-        "thinking",
-        "output_config",
-        "metadata",
-    ] {
-        output.remove(mapped);
-    }
-    output.insert(
-        "model".to_string(),
-        object.get("model").cloned().unwrap_or(Value::Null),
+    let instructions =
+        object
+            .get("system")
+            .and_then(message_encoding::system_as_responses_instructions)
+            .map(Value::String);
+    let input_items = Value::Array(
+        message_encoding::encode_anthropic_messages_as_responses_semantic(
+            object
+                .get("messages")
+                .and_then(Value::as_array)
+                .ok_or(V3AnthropicCodecError::MessagesNotArray)?,
+        )?,
     );
-    if let Some(instructions) = object
-        .get("system")
-        .and_then(message_encoding::system_as_responses_instructions)
-    {
-        output.insert("instructions".to_string(), Value::String(instructions));
-    }
-    output.insert(
-        "input".to_string(),
+    let tools = object.get("tools").and_then(Value::as_array).map(|tools| {
         Value::Array(
-            message_encoding::encode_anthropic_messages_as_responses_semantic(
-                object
-                    .get("messages")
-                    .and_then(Value::as_array)
-                    .ok_or(V3AnthropicCodecError::MessagesNotArray)?,
-            )?,
-        ),
-    );
-    if let Some(tools) = object.get("tools").and_then(Value::as_array) {
-        output.insert(
-            "tools".to_string(),
-            Value::Array(
-                tools
-                    .iter()
-                    .filter_map(Value::as_object)
-                    .map(anthropic_tool_as_responses_function_tool)
-                    .collect::<Vec<_>>(),
-            ),
-        );
-    }
-    if let Some(tool_choice) = object.get("tool_choice") {
-        output.insert(
-            "tool_choice".to_string(),
-            anthropic_tool_choice_as_responses_tool_choice(tool_choice),
-        );
-    }
-    if let Some(thinking) = object.get("thinking").and_then(Value::as_object) {
-        output.extend(routecodex_v3_config::table_fsm::matching_map(
-            ANTHROPIC_THINKING_REASONING_FIELD_MAP,
-            |&(source, target)| {
-                thinking
-                    .get(source)
-                    .map(|value| (target.to_string(), value.clone()))
-            },
-        ));
-    }
-    if let Some(output_config) = object.get("output_config").and_then(Value::as_object) {
-        if let Some(effort) = output_config.get("effort") {
-            output.insert("reasoning_effort".to_string(), effort.clone());
-        }
-    }
+            tools
+                .iter()
+                .filter_map(Value::as_object)
+                .map(anthropic_tool_as_responses_function_tool)
+                .collect::<Vec<_>>(),
+        )
+    });
+    let tool_choice = object
+        .get("tool_choice")
+        .map(anthropic_tool_choice_as_responses_tool_choice);
     let mut responses_request_extension = Map::new();
     if let Some(metadata) = object.get("metadata") {
         let metadata = metadata
@@ -304,43 +244,85 @@ pub fn encode_v3_anthropic_request_as_responses_semantic(
             json!({"system": system}),
         );
     }
-    if !chat_extension.is_empty() {
-        output.insert(
-            "routecodex_chat_extension".to_string(),
-            Value::Object(chat_extension),
-        );
+    let routecodex_chat_extension = (!chat_extension.is_empty()).then_some(Value::Object(chat_extension));
+    let operators = AnthropicRequestInboundOperators {
+        instructions,
+        input: input_items,
+        tools,
+        tool_choice,
+        routecodex_chat_extension,
+        stream: object
+            .get("stream")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+    let output = crate::protocol_tables::stage_tables::run_stage(
+        crate::protocol_tables::stage_tables::V3Stage::RequestInbound,
+        "anthropic",
+        &input,
+        &operators,
+    )
+    .map_err(|_| V3AnthropicCodecError::MalformedField {
+        field: "request_inbound_stage_map",
+    })?;
+    Ok(output)
+}
+
+struct AnthropicRequestInboundOperators {
+    instructions: Option<Value>,
+    input: Value,
+    tools: Option<Value>,
+    tool_choice: Option<Value>,
+    routecodex_chat_extension: Option<Value>,
+    stream: bool,
+}
+
+impl crate::protocol_tables::stage_tables::V3StageOperator
+    for AnthropicRequestInboundOperators
+{
+    fn apply(
+        &self,
+        operator: &str,
+        _root: &Value,
+        _source: Option<&Value>,
+        output: &mut Map<String, Value>,
+        _scratch: &mut std::collections::BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        match operator {
+            "anthropic.instructions" => {
+                if let Some(instructions) = &self.instructions {
+                    output.insert("instructions".to_string(), instructions.clone());
+                }
+            }
+            "anthropic.input" => {
+                output.insert("input".to_string(), self.input.clone());
+            }
+            "anthropic.tools" => {
+                if let Some(tools) = &self.tools {
+                    output.insert("tools".to_string(), tools.clone());
+                }
+            }
+            "anthropic.tool_choice" => {
+                if let Some(tool_choice) = &self.tool_choice {
+                    output.insert("tool_choice".to_string(), tool_choice.clone());
+                }
+            }
+            "anthropic.routecodex_chat_extension" => {
+                if let Some(extension) = &self.routecodex_chat_extension {
+                    output.insert("routecodex_chat_extension".to_string(), extension.clone());
+                }
+            }
+            "anthropic.stream" => {
+                output.insert("stream".to_string(), Value::Bool(self.stream));
+            }
+            other => {
+                return Err(format!(
+                    "unknown anthropic request inbound stage operator '{other}'"
+                ));
+            }
+        }
+        Ok(())
     }
-    output.extend(routecodex_v3_config::table_fsm::matching_map(
-        ANTHROPIC_ENTRY_PASSTHROUGH_EXTENSION_KEYS,
-        |&(key, _)| object.get(key).map(|value| (key.to_owned(), value.clone())),
-    ));
-    output.extend(routecodex_v3_config::table_fsm::matching_map(
-        ANTHROPIC_TO_RESPONSES_PASSTHROUGH_FIELDS,
-        |&(key, enabled)| {
-            enabled
-                .then(|| object.get(key).map(|value| (key.to_owned(), value.clone())))
-                .flatten()
-        },
-    ));
-    if let Some(value) = object
-        .get("max_output_tokens")
-        .or_else(|| object.get("max_tokens"))
-    {
-        output.insert("max_output_tokens".to_string(), value.to_owned());
-    }
-    if let Some(stop) = object.get("stop_sequences") {
-        output.insert("stop".to_string(), stop.clone());
-    }
-    output.insert(
-        "stream".to_string(),
-        Value::Bool(
-            object
-                .get("stream")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        ),
-    );
-    Ok(Value::Object(output))
 }
 
 pub fn encode_v3_responses_semantic_as_anthropic_request(
