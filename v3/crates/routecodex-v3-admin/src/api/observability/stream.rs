@@ -27,33 +27,18 @@ const V3_OBS_STREAM_POLL_MS: u64 = 1000;
 
 struct ObsSseEventRule {
     event: &'static str,
-    mode: &'static str,
-    producer: &'static str,
-    consumer: &'static str,
     op: &'static str,
-    coalesce: &'static str,
-    onfailure: &'static str,
 }
 
 // @table:events module=admin_observability
 const OBS_SSE_EVENT_RULES: &[ObsSseEventRule] = &[
     ObsSseEventRule {
         event: "row",
-        mode: "event",
-        producer: "observability_store",
-        consumer: "admin_observability_stream",
         op: "EmitObservedRow",
-        coalesce: "cursor_high_water",
-        onfailure: "retry_next_poll",
     },
     ObsSseEventRule {
         event: "heartbeat",
-        mode: "event",
-        producer: "admin_observability_stream",
-        consumer: "admin_sse_client",
         op: "EmitIdleHeartbeat",
-        coalesce: "latest_seq",
-        onfailure: "close_connection",
     },
 ];
 

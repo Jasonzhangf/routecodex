@@ -427,8 +427,8 @@ pub(crate) async fn build_v3_hub_resp_inbound_02_from_anthropic_provider_stream_
             observation
                 .record_typed_object_type("anthropic", event_type)
                 .map_err(V3ResponsesRelayRuntimeError::ProviderResponseEventCodec)?;
-            characterize_v3_anthropic_provider_raw_to_hub_response_semantic(
-                event,
+            crate::hub_v1::validate_v3_anthropic_provider_response_payload(
+                &event,
                 V3HubProviderWireProtocol::Anthropic,
                 V3HubTransportIntent::Sse,
             )

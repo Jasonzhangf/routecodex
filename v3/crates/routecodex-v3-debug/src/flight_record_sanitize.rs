@@ -254,6 +254,37 @@ impl SecretMatcher {
         })
     }
 
+    fn record_outputs_ending_at(
+        &self,
+        state: usize,
+        idx: usize,
+        prev_key: &mut (usize, usize),
+        already_sorted: &mut bool,
+        scratch: &mut MatcherScratch,
+    ) {
+        let node = &self.nodes[state];
+        let mut record = |rank: usize| {
+            let start = idx - self.pattern_lens[rank];
+            let key = (rank, start);
+            if key < *prev_key {
+                *already_sorted = false;
+            }
+            *prev_key = key;
+            scratch.matches.push((rank, start, idx));
+        };
+        if let Some(rank) = node.output {
+            record(rank);
+        }
+        let mut df = node.dict_fail as usize;
+        while df != 0 {
+            let df_node = &self.nodes[df];
+            if let Some(rank) = df_node.output {
+                record(rank);
+            }
+            df = df_node.dict_fail as usize;
+        }
+    }
+
     fn replace_into(&self, input: &str, output: &mut String, scratch: &mut MatcherScratch) {
         let bytes = input.as_bytes();
         scratch.matches.clear();
@@ -271,30 +302,13 @@ impl SecretMatcher {
                 if (entry & DFA_OUTPUT_BIT) == 0 {
                     continue;
                 }
-                let node = &self.nodes[state];
-                if let Some(rank) = node.output {
-                    let start = idx - self.pattern_lens[rank];
-                    let key = (rank, start);
-                    if key < prev_key {
-                        already_sorted = false;
-                    }
-                    prev_key = key;
-                    scratch.matches.push((rank, start, idx));
-                }
-                let mut df = node.dict_fail as usize;
-                while df != 0 {
-                    let df_node = &self.nodes[df];
-                    if let Some(rank) = df_node.output {
-                        let start = idx - self.pattern_lens[rank];
-                        let key = (rank, start);
-                        if key < prev_key {
-                            already_sorted = false;
-                        }
-                        prev_key = key;
-                        scratch.matches.push((rank, start, idx));
-                    }
-                    df = df_node.dict_fail as usize;
-                }
+                self.record_outputs_ending_at(
+                    state,
+                    idx,
+                    &mut prev_key,
+                    &mut already_sorted,
+                    scratch,
+                );
             }
         } else {
             while idx < bytes.len() {
@@ -320,30 +334,13 @@ impl SecretMatcher {
                         continue;
                     }
                 }
-                let node = &self.nodes[state];
-                if let Some(rank) = node.output {
-                    let start = idx - self.pattern_lens[rank];
-                    let key = (rank, start);
-                    if key < prev_key {
-                        already_sorted = false;
-                    }
-                    prev_key = key;
-                    scratch.matches.push((rank, start, idx));
-                }
-                let mut df = node.dict_fail as usize;
-                while df != 0 {
-                    let df_node = &self.nodes[df];
-                    if let Some(rank) = df_node.output {
-                        let start = idx - self.pattern_lens[rank];
-                        let key = (rank, start);
-                        if key < prev_key {
-                            already_sorted = false;
-                        }
-                        prev_key = key;
-                        scratch.matches.push((rank, start, idx));
-                    }
-                    df = df_node.dict_fail as usize;
-                }
+                self.record_outputs_ending_at(
+                    state,
+                    idx,
+                    &mut prev_key,
+                    &mut already_sorted,
+                    scratch,
+                );
             }
         }
 

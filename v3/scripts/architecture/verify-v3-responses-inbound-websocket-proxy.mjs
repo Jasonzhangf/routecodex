@@ -60,7 +60,7 @@ for (const phrase of [
   'if let Some(handoff) = relay_output.protocol_direct_handoff.take()',
   'send_responses_relay_websocket_output(',
   'execute_v3_responses_relay_runtime_with_default_transport_health(',
-  'send_responses_websocket_committed_sse_stream(',
+  'send_responses_websocket_sse_stream(',
   'SseIncrementalDecoder::new(SseTransportLimits::default())',
   'client_message = socket.next() =>',
   'response.create is already in flight',
@@ -80,9 +80,9 @@ for (const phrase of [
   'responses_inbound_websocket_rejects_second_previous_response_id_without_provider_send',
   'responses_inbound_websocket_scope_mismatch_fails_before_provider_send',
   'responses_inbound_websocket_transport_failure_closes_without_fabricated_event',
-  'responses_inbound_websocket_provider_429_never_reaches_the_client',
+  'responses_inbound_websocket_provider_429_reaches_the_client',
   'responses_inbound_websocket_binary_provider_error_body_never_reaches_the_client',
-  'responses_inbound_websocket_upstream_502_closes_without_fabricated_event',
+  'responses_inbound_websocket_upstream_502_uses_the_error_protocol',
   'responses_inbound_websocket_client_disconnect_drops_incremental_runtime_stream',
   'responses_relay_websocket_uses_hub_relay_runtime_instead_of_direct_runtime',
   'responses_relay_websocket_consumes_direct_handoff_instead_of_projecting_null',
@@ -104,7 +104,7 @@ for (const phrase of [
   'execute_responses_direct_server_outcome',
   'execute_responses_relay_websocket_output',
   'send_responses_relay_websocket_output',
-  'send_responses_websocket_committed_sse_stream',
+  'send_responses_websocket_sse_stream',
   'v3.responses.inbound_websocket_client_connection',
   'v3.responses.inbound_websocket_frame_projection',
 ]) requireText(files.functionMap, text.functionMap, phrase);
@@ -155,7 +155,7 @@ for (const script of [
 }
 
 const wsStart = text.websocket.indexOf('async fn responses_websocket_endpoint(');
-const wsEnd = text.websocket.indexOf('pub(crate) async fn send_responses_websocket_committed_sse_stream(');
+const wsEnd = text.websocket.indexOf('async fn send_responses_websocket_sse_stream(');
 if (wsStart < 0 || wsEnd <= wsStart) {
   failures.push(files.websocket + ': missing WebSocket owner boundary');
 } else {
@@ -175,12 +175,12 @@ if (wsStart < 0 || wsEnd <= wsStart) {
 
 
 const clientSocketPolls = text.websocket.match(/client_message = socket\.next\(\) =>/g) ?? [];
-if (clientSocketPolls.length !== 2) {
-  failures.push(files.websocket + ': expected Direct and Relay WebSocket stream client disconnect polling, got ' + clientSocketPolls.length);
+if (clientSocketPolls.length !== 1) {
+  failures.push(files.websocket + ': expected shared WebSocket stream client disconnect polling, got ' + clientSocketPolls.length);
 }
 const runtimeSseDecodeGuards = text.websocket.match(/match decoder\.push\(build_v3_sse_transport_in_01_raw_chunk\(&chunk\)\) \{\s*Ok\(frames\) => frames,\s*Err\(error\) => \{\s*return send_responses_websocket_error\(\s*socket,\s*"runtime_stream_error",/g) ?? [];
-if (runtimeSseDecodeGuards.length !== 2) {
-  failures.push(files.websocket + ': expected Direct and Relay runtime SSE decode guards, got ' + runtimeSseDecodeGuards.length);
+if (runtimeSseDecodeGuards.length !== 1) {
+  failures.push(files.websocket + ': expected shared runtime SSE decode guard, got ' + runtimeSseDecodeGuards.length);
 }
 
 const directRuntimeCalls = text.directOutcome.match(/execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug\(/g) ?? [];

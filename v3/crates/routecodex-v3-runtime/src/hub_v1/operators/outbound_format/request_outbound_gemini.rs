@@ -958,6 +958,44 @@ fn insert_at_path(target: &mut Value, path: &[&str], value: Value) {
     }
 }
 
+fn normalize_gemini_thinking_config_syntax(
+    source: &mut Value,
+    drops: &mut Vec<V3ProjectionDropRecord>,
+) -> Result<(), String> {
+    let malformed = |path: &str| {
+        Err(format!(
+            "MalformedOutboundField target_protocol=gemini path={path}"
+        ))
+    };
+    let invalid_level = source
+        .pointer("/generationConfig/thinkingConfig/thinkingLevel")
+        .map(|level| {
+            validate_gemini_thinking_level_value(
+                level,
+                "$.generationConfig.thinkingConfig.thinkingLevel",
+                drops,
+            )
+        })
+        .transpose()?
+        .unwrap_or(true);
+    if !invalid_level {
+        remove_gemini_thinking_config_field(source, "thinkingLevel");
+    }
+    if let Some(budget) = source.pointer("/generationConfig/thinkingConfig/thinkingBudget") {
+        if budget.as_u64().is_none() {
+            return malformed("$.generationConfig.thinkingConfig.thinkingBudget");
+        }
+    }
+    if let Some(include_thoughts) =
+        source.pointer("/generationConfig/thinkingConfig/includeThoughts")
+    {
+        if include_thoughts.as_bool().is_none() {
+            return malformed("$.generationConfig.thinkingConfig.includeThoughts");
+        }
+    }
+    Ok(())
+}
+
 fn validate_gemini_preprojection_thinking_fields(
     source: &mut Value,
     drops: &mut Vec<V3ProjectionDropRecord>,
@@ -1003,38 +1041,7 @@ fn validate_gemini_preprojection_thinking_fields(
             );
         }
     }
-    let mut drop_invalid_thinking_level = false;
-    if let Some(level) = source.pointer("/generationConfig/thinkingConfig/thinkingLevel") {
-        if !validate_gemini_thinking_level_value(
-            level,
-            "$.generationConfig.thinkingConfig.thinkingLevel",
-            drops,
-        )? {
-            drop_invalid_thinking_level = true;
-        }
-    }
-    if drop_invalid_thinking_level {
-        remove_gemini_thinking_config_field(source, "thinkingLevel");
-    }
-    if let Some(budget) = source.pointer("/generationConfig/thinkingConfig/thinkingBudget") {
-        if budget.as_u64().is_none() {
-            return Err(
-                "MalformedOutboundField target_protocol=gemini path=$.generationConfig.thinkingConfig.thinkingBudget"
-                    .to_string(),
-            );
-        }
-    }
-    if let Some(include_thoughts) =
-        source.pointer("/generationConfig/thinkingConfig/includeThoughts")
-    {
-        if include_thoughts.as_bool().is_none() {
-            return Err(
-                "MalformedOutboundField target_protocol=gemini path=$.generationConfig.thinkingConfig.includeThoughts"
-                    .to_string(),
-            );
-        }
-    }
-    Ok(())
+    normalize_gemini_thinking_config_syntax(source, drops)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1049,93 +1056,54 @@ fn validate_gemini_thinking_config_for_selected_target(
     had_native_thinking_budget: bool,
     had_native_include_thoughts: bool,
 ) -> Result<(), String> {
-    let mut drop_invalid_thinking_level = false;
-    if let Some(level) = source.pointer("/generationConfig/thinkingConfig/thinkingLevel") {
-        if !validate_gemini_thinking_level_value(
-            level,
-            "$.generationConfig.thinkingConfig.thinkingLevel",
-            drops,
-        )? {
-            drop_invalid_thinking_level = true;
-        }
-    }
-    if drop_invalid_thinking_level {
-        remove_gemini_thinking_config_field(source, "thinkingLevel");
-    }
-    if let Some(budget) = source.pointer("/generationConfig/thinkingConfig/thinkingBudget") {
-        if budget.as_u64().is_none() {
-            return Err(
-                "MalformedOutboundField target_protocol=gemini path=$.generationConfig.thinkingConfig.thinkingBudget"
-                    .to_string(),
-            );
-        }
-    }
-    if let Some(include_thoughts) =
-        source.pointer("/generationConfig/thinkingConfig/includeThoughts")
-    {
-        if include_thoughts.as_bool().is_none() {
-            return Err(
-                "MalformedOutboundField target_protocol=gemini path=$.generationConfig.thinkingConfig.includeThoughts"
-                    .to_string(),
-            );
-        }
-    }
+    normalize_gemini_thinking_config_syntax(source, drops)?;
     if gemini_selected_target_supports_reasoning(model_capabilities) {
         return Ok(());
     }
     let mut requested = Vec::new();
-    let has_thinking_level = source
-        .pointer("/generationConfig/thinkingConfig/thinkingLevel")
-        .is_some();
-    let has_thinking_budget = source
-        .pointer("/generationConfig/thinkingConfig/thinkingBudget")
-        .is_some();
-    let has_include_thoughts = source
-        .pointer("/generationConfig/thinkingConfig/includeThoughts")
-        .is_some();
+    let thinking = |path: &str| source.pointer(path).is_some();
+    let has_level = thinking("/generationConfig/thinkingConfig/thinkingLevel");
+    let has_budget = thinking("/generationConfig/thinkingConfig/thinkingBudget");
+    let has_include = thinking("/generationConfig/thinkingConfig/includeThoughts");
     if let Some(value) = source
         .pointer("/reasoning_effort")
-        .or(root_effort.filter(|_| has_thinking_level))
+        .or(root_effort.filter(|_| has_level))
     {
         requested.push(("$.reasoning_effort", value.clone()));
     }
     if let Some(value) = source
         .pointer("/reasoning_budget_tokens")
-        .or(root_budget.filter(|_| has_thinking_budget))
+        .or(root_budget.filter(|_| has_budget))
     {
         requested.push(("$.reasoning_budget_tokens", value.clone()));
     }
     if let Some(value) = source
         .pointer("/reasoning_include_thoughts")
-        .or(root_include.filter(|_| has_include_thoughts))
+        .or(root_include.filter(|_| has_include))
     {
         requested.push(("$.reasoning_include_thoughts", value.clone()));
     }
-    if had_native_thinking_level || root_effort.is_none() {
-        if let Some(value) = source.pointer("/generationConfig/thinkingConfig/thinkingLevel") {
-            requested.push((
-                "$.generationConfig.thinkingConfig.thinkingLevel",
-                value.clone(),
-            ));
+    for (enabled, path) in [
+        (
+            had_native_thinking_level || root_effort.is_none(),
+            "/generationConfig/thinkingConfig/thinkingLevel",
+        ),
+        (
+            had_native_thinking_budget || root_budget.is_none(),
+            "/generationConfig/thinkingConfig/thinkingBudget",
+        ),
+        (
+            had_native_include_thoughts || root_include.is_none(),
+            "/generationConfig/thinkingConfig/includeThoughts",
+        ),
+    ] {
+        if enabled {
+            if let Some(value) = source.pointer(path) {
+                requested.push((path, value.clone()));
+            }
         }
     }
-    if had_native_thinking_budget || root_budget.is_none() {
-        if let Some(value) = source.pointer("/generationConfig/thinkingConfig/thinkingBudget") {
-            requested.push((
-                "$.generationConfig.thinkingConfig.thinkingBudget",
-                value.clone(),
-            ));
-        }
-    }
-    if had_native_include_thoughts || root_include.is_none() {
-        if let Some(value) = source.pointer("/generationConfig/thinkingConfig/includeThoughts") {
-            requested.push((
-                "$.generationConfig.thinkingConfig.includeThoughts",
-                value.clone(),
-            ));
-        }
-    }
-    if requested.is_empty() || gemini_selected_target_supports_reasoning(model_capabilities) {
+    if requested.is_empty() {
         return Ok(());
     }
     Err(format!(

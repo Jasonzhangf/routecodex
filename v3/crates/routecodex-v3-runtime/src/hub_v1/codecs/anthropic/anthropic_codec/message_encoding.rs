@@ -4,32 +4,6 @@
 
 use super::*;
 
-pub(super) fn push_anthropic_shape_string(
-    semantics: &mut Vec<V3AnthropicRequestShapeBranchSemantic>,
-    message_index: usize,
-    content_index: usize,
-    source: &Map<String, Value>,
-    provider_field: &'static str,
-    source_field: &'static str,
-    chat_semantic: V3AnthropicChatShapeBranchSemantic,
-) -> Result<(), V3AnthropicCodecError> {
-    let value = source
-        .get(provider_field)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or(V3AnthropicCodecError::MalformedField {
-            field: source_field,
-        })?;
-    semantics.push(V3AnthropicRequestShapeBranchSemantic {
-        message_index,
-        content_index,
-        source_field,
-        chat_semantic,
-        value: value.to_owned(),
-    });
-    Ok(())
-}
-
 // @table:decisions object=AnthropicNativeSearchBlockTypes module=anthropic-codec
 const ANTHROPIC_NATIVE_SEARCH_BLOCK_TYPES: &[(&str, bool)] =
     &[("server_tool_use", true), ("web_search_tool_result", true)];

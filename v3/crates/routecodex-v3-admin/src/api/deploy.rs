@@ -29,6 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const MANAGED_INSTANCE_ACTIVE_STATES: &[(&str, bool)] =
     &[("running", true), ("starting", true), ("stopping", true)];
 // @table:decisions object=ProcStatusDeadStates module=admin-deploy
+#[cfg(any(target_os = "linux", test))]
 const PROC_STATUS_DEAD_STATES: &[(&str, bool)] =
     &[("Z", true), ("z", true), ("X", true), ("x", true)];
 

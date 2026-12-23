@@ -430,7 +430,7 @@ fn native_chip_descriptors_include_request_execution_and_provider_failure_circui
     let chains = report["native_chip_chains"]
         .as_array()
         .expect("native_chip_chains array");
-    assert_eq!(chains.len(), 19);
+    assert_eq!(chains.len(), 17);
     let ids: Vec<&str> = chains.iter().filter_map(|c| c["id"].as_str()).collect();
     assert!(ids.contains(&"v3.operation_runner.policy.request_execution"));
     assert!(ids.contains(&"v3.error.map_provider_failure"));

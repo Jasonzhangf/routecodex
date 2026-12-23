@@ -153,17 +153,6 @@ pub struct V3L0PickResult {
     pub eligible_count: usize,
 }
 
-/// Deterministic weighted reservoir index picker over `&[T]` (zero branches, zero heap).
-pub fn pick_weighted_by<T>(
-    items: &[T],
-    deterministic_sample: u64,
-    eligible_weight: impl Fn(usize, &T) -> Option<u64>,
-) -> Option<usize> {
-    pick_weighted_range(items.len(), deterministic_sample, |idx| {
-        eligible_weight(idx, &items[idx])
-    })
-}
-
 /// Deterministic weighted reservoir index picker over `0..count` (zero branches, zero heap).
 pub fn pick_weighted_range(
     count: usize,

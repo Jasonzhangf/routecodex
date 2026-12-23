@@ -1,5 +1,5 @@
 //! Gemini standard business response to the existing Responses canonical shape.
-use super::gemini_terminal_semantics::interpret_gemini_terminal;
+use super::gemini_terminal_semantics::{interpret_gemini_terminal, GeminiTerminal};
 use serde_json::{json, Value};
 
 // Native field, canonical field, optional Chat alias. On output the Chat
@@ -23,248 +23,332 @@ const GEMINI_FINISH_REASON_PROJECTION: &[(&str, &str)] = &[
     ("tool_calls", "stop"),
 ];
 
+struct GeminiResponseInboundOperators<'a> {
+    terminal: GeminiTerminal<'a>,
+    response_id: String,
+}
+
+impl crate::protocol_tables::stage_tables::V3StageOperator for GeminiResponseInboundOperators<'_> {
+    fn apply(
+        &self,
+        operator: &str,
+        root: &Value,
+        _source: Option<&Value>,
+        output: &mut serde_json::Map<String, Value>,
+        scratch: &mut std::collections::BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        let root = root
+            .as_object()
+            .ok_or("Gemini response requires an object")?;
+        match operator {
+            "gemini.response_id" => {
+                output.insert("id".into(), json!(self.response_id));
+            }
+            "gemini.response_output" => {
+                let candidates = self.terminal.candidates;
+                let response_id = &self.response_id;
+                let mut output_items = Vec::new();
+                let mut outcomes = Vec::new();
+                for (candidate_index, candidate) in candidates.iter().enumerate() {
+                    let output_start = output_items.len();
+                    for (part_index, part) in candidate
+                        .pointer("/content/parts")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .enumerate()
+                    {
+                        if let Some(call) = part.get("functionCall") {
+                            let mut item = call.clone();
+                            let item_row = item
+                                .as_object_mut()
+                                .ok_or("Gemini functionCall requires an object")?;
+                            let arguments = item_row.remove("args").unwrap_or_else(|| json!({}));
+                            item_row.insert(
+                                "arguments".into(),
+                                match arguments {
+                                    Value::String(text) => Value::String(text),
+                                    value => Value::String(
+                                        serde_json::to_string(&value)
+                                            .map_err(|error| error.to_string())?,
+                                    ),
+                                },
+                            );
+                            let id = item_row.get("id").cloned().unwrap_or_else(|| {
+                                json!(format!("{response_id}_call_{candidate_index}_{part_index}"))
+                            });
+                            item_row.insert("call_id".into(), id);
+                            item_row.insert("type".into(), json!("function_call"));
+                            if let Some(signature) = part.get("thoughtSignature") {
+                                item_row.insert("thought_signature".into(), signature.clone());
+                            }
+                            output_items.push(item);
+                        } else if part.get("text").is_some() {
+                            let mut content = part.clone();
+                            content["type"] = json!("output_text");
+                            output_items.push(
+                                json!({"type":"message","role":"assistant","content":[content]}),
+                            );
+                        } else {
+                            // Preserve a business part with no equivalent mapping as opaque content.
+                            output_items.push(
+                                json!({"type":"message","role":"assistant","content":[part]}),
+                            );
+                        }
+                    }
+                    // This is candidate business metadata, not transport/control state.
+                    // Content is projected once above. Explicit output positions preserve
+                    // association even for candidates with no text or function-call parts.
+                    let mut outcome = candidate
+                        .as_object()
+                        .cloned()
+                        .ok_or("Gemini candidate requires an object")?;
+                    if let Some(content) = outcome.get_mut("content").and_then(Value::as_object_mut)
+                    {
+                        content.remove("parts");
+                        if content.is_empty() {
+                            outcome.remove("content");
+                        }
+                    }
+                    let index = outcome
+                        .get("index")
+                        .cloned()
+                        .unwrap_or_else(|| json!(candidate_index));
+                    outcome.insert("candidate_index".into(), index);
+                    outcome.insert(
+                        "output_indices".into(),
+                        json!((output_start..output_items.len()).collect::<Vec<_>>()),
+                    );
+                    outcomes.push(Value::Object(outcome));
+                }
+                output.insert("output".into(), Value::Array(output_items));
+                scratch.insert("gemini_candidate_outcomes".into(), Value::Array(outcomes));
+            }
+            "gemini.response_candidate_outcomes" => {
+                if let Some(value) = scratch.remove("gemini_candidate_outcomes") {
+                    output.insert("gemini_candidate_outcomes".into(), value);
+                }
+            }
+            "gemini.finish_reason" => {
+                output.insert("finishReason".into(), json!(self.terminal.finish_reason));
+            }
+            "gemini.status" => match self.terminal.incomplete_reason {
+                Some(reason) => {
+                    output.insert("status".into(), json!("incomplete"));
+                    output.insert("incomplete_details".into(), json!({"reason":reason}));
+                }
+                None => {
+                    output.insert("status".into(), json!("completed"));
+                }
+            },
+            "gemini.usage" => {
+                if let Some(usage) = root.get("usageMetadata") {
+                    let mut canonical_usage = usage.clone();
+                    for (target, value) in routecodex_v3_config::table_fsm::matching_map(
+                        GEMINI_USAGE_FIELDS,
+                        |&(source, target, _)| usage.get(source).map(|value| (target, value)),
+                    ) {
+                        canonical_usage[target] = value.clone();
+                    }
+                    output.insert("usage".into(), canonical_usage);
+                }
+            }
+            other => return Err(format!("unknown Gemini response inbound operator: {other}")),
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn project_gemini_response(payload: &Value, request_id: &str) -> Result<Value, String> {
     let terminal = interpret_gemini_terminal(payload)?;
-    let candidates = terminal.candidates;
-    let mut response = payload.clone();
-    let row = response
-        .as_object_mut()
-        .ok_or("Gemini response requires an object")?;
     // Gemini response/call identifiers are optional. When absent, the target
     // Responses protocol gets identities scoped to this actual request.
     let response_id = match payload.get("responseId").and_then(Value::as_str) {
         Some(id) => id.to_string(),
         None => format!("resp_{request_id}"),
     };
-    let mut output = Vec::new();
-    let mut outcomes = Vec::new();
-    for (candidate_index, candidate) in candidates.iter().enumerate() {
-        let output_start = output.len();
-        for (part_index, part) in candidate
-            .pointer("/content/parts")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            if let Some(call) = part.get("functionCall") {
-                let mut item = call.clone();
-                let item_row = item
-                    .as_object_mut()
-                    .ok_or("Gemini functionCall requires an object")?;
-                let arguments = item_row.remove("args").unwrap_or_else(|| json!({}));
-                item_row.insert(
-                    "arguments".into(),
-                    match arguments {
-                        Value::String(text) => Value::String(text),
-                        value => Value::String(
-                            serde_json::to_string(&value).map_err(|error| error.to_string())?,
-                        ),
-                    },
-                );
-                let id = item_row.get("id").cloned().unwrap_or_else(|| {
-                    json!(format!("{response_id}_call_{candidate_index}_{part_index}"))
-                });
-                item_row.insert("call_id".into(), id);
-                item_row.insert("type".into(), json!("function_call"));
-                if let Some(signature) = part.get("thoughtSignature") {
-                    item_row.insert("thought_signature".into(), signature.clone());
-                }
-                output.push(item);
-            } else if part.get("text").is_some() {
-                let mut content = part.clone();
-                content["type"] = json!("output_text");
-                output.push(json!({"type":"message","role":"assistant","content":[content]}));
-            } else {
-                // Preserve a business part with no equivalent mapping as opaque content.
-                output.push(json!({"type":"message","role":"assistant","content":[part]}));
-            }
-        }
-        // This is candidate business metadata, not transport/control state.
-        // Content is projected once above. Explicit output positions preserve
-        // association even for candidates with no text or function-call parts.
-        let mut outcome = candidate
-            .as_object()
-            .cloned()
-            .ok_or("Gemini candidate requires an object")?;
-        if let Some(content) = outcome.get_mut("content").and_then(Value::as_object_mut) {
-            content.remove("parts");
-            if content.is_empty() {
-                outcome.remove("content");
-            }
-        }
-        let index = outcome
-            .get("index")
-            .cloned()
-            .unwrap_or_else(|| json!(candidate_index));
-        outcome.insert("candidate_index".into(), index);
-        outcome.insert(
-            "output_indices".into(),
-            json!((output_start..output.len()).collect::<Vec<_>>()),
-        );
-        outcomes.push(Value::Object(outcome));
-    }
-    row.remove("candidates");
-    row.remove("usageMetadata");
-    row.insert("id".into(), json!(response_id));
-    row.insert("object".into(), json!("response"));
-    row.insert("output".into(), Value::Array(output));
-    row.insert("gemini_candidate_outcomes".into(), Value::Array(outcomes));
-    row.insert("finishReason".into(), json!(terminal.finish_reason));
-    match terminal.incomplete_reason {
-        Some(reason) => {
-            row.insert("status".into(), json!("incomplete"));
-            row.insert("incomplete_details".into(), json!({"reason":reason}));
-        }
-        None => {
-            row.insert("status".into(), json!("completed"));
-        }
-    }
-    if let Some(usage) = payload.get("usageMetadata") {
-        let mut canonical_usage = usage.clone();
-        for (target, value) in routecodex_v3_config::table_fsm::matching_map(
-            GEMINI_USAGE_FIELDS,
-            |&(source, target, _)| usage.get(source).map(|value| (target, value)),
-        ) {
-            canonical_usage[target] = value.clone();
-        }
-        row.insert("usage".into(), canonical_usage);
-    }
-    Ok(response)
+    payload
+        .as_object()
+        .ok_or("Gemini response requires an object")?;
+    crate::protocol_tables::stage_tables::run_stage(
+        crate::protocol_tables::stage_tables::V3Stage::ResponseInbound,
+        "gemini",
+        payload,
+        &GeminiResponseInboundOperators {
+            terminal,
+            response_id,
+        },
+    )
 }
 
 /// Adjacent client projection. Input must be the final governed Responses
 /// semantic payload; source protocol selects native identity/terminal rules.
+struct GeminiResponseOutboundOperators {
+    source: super::V3HubProviderWireProtocol,
+}
+
+impl crate::protocol_tables::stage_tables::V3StageOperator for GeminiResponseOutboundOperators {
+    fn apply(
+        &self,
+        operator: &str,
+        root: &Value,
+        _source: Option<&Value>,
+        output: &mut serde_json::Map<String, Value>,
+        _scratch: &mut std::collections::BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        use super::V3HubProviderWireProtocol;
+        let root = root
+            .as_object()
+            .ok_or("governed response must be an object")?;
+        let output_items = root.get("output").and_then(Value::as_array);
+        match operator {
+            "gemini.candidates" => {
+                let mut candidates = Vec::new();
+                if self.source == V3HubProviderWireProtocol::Gemini {
+                    if let Some(outcomes) = root
+                        .get("gemini_candidate_outcomes")
+                        .and_then(Value::as_array)
+                    {
+                        for outcome in outcomes {
+                            let mut candidate = outcome
+                                .as_object()
+                                .cloned()
+                                .ok_or("Gemini candidate outcome must be an object")?;
+                            candidate.remove("candidate_index");
+                            candidate.remove("output_indices");
+                            let mut parts = Vec::new();
+                            for index in outcome
+                                .get("output_indices")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
+                            {
+                                let item = index
+                                    .as_u64()
+                                    .and_then(|i| {
+                                        output_items.and_then(|items| items.get(i as usize))
+                                    })
+                                    .ok_or("Gemini output association is unavailable")?;
+                                parts.extend(gemini_parts_from_governed_item(item, self.source)?);
+                            }
+                            if !parts.is_empty() || candidate.get("content").is_some() {
+                                let content =
+                                    candidate.entry("content").or_insert_with(|| json!({}));
+                                let content = content
+                                    .as_object_mut()
+                                    .ok_or("Gemini content must be an object")?;
+                                content.insert("parts".into(), Value::Array(parts));
+                            }
+                            candidates.push(Value::Object(candidate));
+                        }
+                    }
+                } else {
+                    let mut parts = Vec::new();
+                    for item in output_items.into_iter().flatten() {
+                        parts.extend(gemini_parts_from_governed_item(item, self.source)?);
+                    }
+                    let mut candidate = json!({"content":{"role":"model","parts":parts}});
+                    let reason = root
+                        .get("finishReason")
+                        .and_then(Value::as_str)
+                        .or_else(|| root.get("finish_reason").and_then(Value::as_str))
+                        .or_else(|| {
+                            root.get("incomplete_details")
+                                .and_then(|details| details.get("reason"))
+                                .and_then(Value::as_str)
+                        });
+                    let hub_reason = match reason {
+                        Some(reason) => Some(
+                            routecodex_v3_config::table_fsm::select(
+                                GEMINI_FINISH_REASON_PROJECTION,
+                                |row| row.0 == reason,
+                            )
+                            .map(|row| row.1)
+                            .unwrap_or(reason),
+                        ),
+                        None if root.get("status").and_then(Value::as_str) == Some("completed") => {
+                            Some("stop")
+                        }
+                        None => None,
+                    };
+                    if let Some(reason) = hub_reason {
+                        let mapped = crate::protocol_tables::map_value(
+                            crate::protocol_tables::V3TableKind::FinishReason,
+                            "gemini",
+                            reason,
+                            crate::protocol_tables::V3TableDirection::Outbound,
+                        )?;
+                        candidate["finishReason"] = json!(mapped.unwrap_or(reason));
+                    }
+                    candidates.push(candidate);
+                }
+                output.insert("candidates".into(), Value::Array(candidates));
+            }
+            "gemini.usage_metadata" => {
+                if let Some(usage) = root.get("usage") {
+                    if let Some(fields) = usage.as_object() {
+                        let mut projected = fields.clone();
+                        for (native, canonical, alias, value) in
+                            routecodex_v3_config::table_fsm::matching_map(
+                                GEMINI_USAGE_FIELDS,
+                                |&(native, canonical, alias)| {
+                                    alias
+                                        .and_then(|key| fields.get(key))
+                                        .or_else(|| fields.get(canonical))
+                                        .map(|value| (native, canonical, alias, value))
+                                },
+                            )
+                        {
+                            projected.insert(native.into(), value.clone());
+                            projected.remove(canonical);
+                            if let Some(alias) = alias {
+                                projected.remove(alias);
+                            }
+                        }
+                        if let Some(value) = usage.pointer("/input_tokens_details/cached_tokens") {
+                            projected.insert("cachedContentTokenCount".into(), value.clone());
+                        }
+                        if let Some(value) =
+                            usage.pointer("/output_tokens_details/reasoning_tokens")
+                        {
+                            projected.insert("thoughtsTokenCount".into(), value.clone());
+                        }
+                        output.insert("usageMetadata".into(), Value::Object(projected));
+                    } else {
+                        output.insert("usageMetadata".into(), usage.clone());
+                    }
+                }
+            }
+            "gemini.response_id" => {
+                if self.source != V3HubProviderWireProtocol::Gemini {
+                    if let Some(id) = root.get("id") {
+                        output.insert("responseId".into(), id.clone());
+                    }
+                }
+            }
+            other => {
+                return Err(format!(
+                    "unknown Gemini response outbound operator: {other}"
+                ))
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(crate) fn project_responses_to_gemini_client(
     payload: &Value,
     source: super::V3HubProviderWireProtocol,
 ) -> Result<Value, String> {
-    use super::V3HubProviderWireProtocol;
-    let root = payload
+    payload
         .as_object()
         .ok_or("governed response must be an object")?;
-    let output = root.get("output").and_then(Value::as_array);
-    let mut response = root.clone();
-    for key in [
-        "id",
-        "object",
-        "output",
-        "output_text",
-        "status",
-        "incomplete_details",
-        "usage",
-        "gemini_candidate_outcomes",
-        "finishReason",
-    ] {
-        response.remove(key);
-    }
-    let mut candidates = Vec::new();
-    if source == V3HubProviderWireProtocol::Gemini {
-        if let Some(outcomes) = root
-            .get("gemini_candidate_outcomes")
-            .and_then(Value::as_array)
-        {
-            for outcome in outcomes {
-                let mut candidate = outcome
-                    .as_object()
-                    .cloned()
-                    .ok_or("Gemini candidate outcome must be an object")?;
-                candidate.remove("candidate_index");
-                candidate.remove("output_indices");
-                let mut parts = Vec::new();
-                for index in outcome
-                    .get("output_indices")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let item = index
-                        .as_u64()
-                        .and_then(|i| output.and_then(|items| items.get(i as usize)))
-                        .ok_or("Gemini output association is unavailable")?;
-                    parts.extend(gemini_parts_from_governed_item(item, source)?);
-                }
-                if !parts.is_empty() || candidate.get("content").is_some() {
-                    let content = candidate.entry("content").or_insert_with(|| json!({}));
-                    let content = content
-                        .as_object_mut()
-                        .ok_or("Gemini content must be an object")?;
-                    content.insert("parts".into(), Value::Array(parts));
-                }
-                candidates.push(Value::Object(candidate));
-            }
-        }
-    } else {
-        let mut parts = Vec::new();
-        for item in output.into_iter().flatten() {
-            parts.extend(gemini_parts_from_governed_item(item, source)?);
-        }
-        let mut candidate = json!({"content":{"role":"model","parts":parts}});
-        let reason = root
-            .get("finishReason")
-            .and_then(Value::as_str)
-            .or_else(|| root.get("finish_reason").and_then(Value::as_str))
-            .or_else(|| {
-                payload
-                    .pointer("/incomplete_details/reason")
-                    .and_then(Value::as_str)
-            });
-        let hub_reason = match reason {
-            Some(reason) => Some(
-                routecodex_v3_config::table_fsm::select(GEMINI_FINISH_REASON_PROJECTION, |row| {
-                    row.0 == reason
-                })
-                .map(|row| row.1)
-                .unwrap_or(reason),
-            ),
-            None if root.get("status").and_then(Value::as_str) == Some("completed") => Some("stop"),
-            None => None,
-        };
-        if let Some(reason) = hub_reason {
-            let mapped = crate::protocol_tables::map_value(
-                crate::protocol_tables::V3TableKind::FinishReason,
-                "gemini",
-                reason,
-                crate::protocol_tables::V3TableDirection::Outbound,
-            )?;
-            candidate["finishReason"] = json!(mapped.unwrap_or(reason));
-        }
-        candidates.push(candidate);
-        if let Some(id) = root.get("id") {
-            response.insert("responseId".into(), id.clone());
-        }
-    }
-    response.insert("candidates".into(), Value::Array(candidates));
-    if let Some(usage) = root.get("usage") {
-        if let Some(fields) = usage.as_object() {
-            let mut projected = fields.clone();
-            for (native, canonical, alias, value) in routecodex_v3_config::table_fsm::matching_map(
-                GEMINI_USAGE_FIELDS,
-                |&(native, canonical, alias)| {
-                    alias
-                        .and_then(|key| fields.get(key))
-                        .or_else(|| fields.get(canonical))
-                        .map(|value| (native, canonical, alias, value))
-                },
-            ) {
-                projected.insert(native.into(), value.clone());
-                projected.remove(canonical);
-                if let Some(alias) = alias {
-                    projected.remove(alias);
-                }
-            }
-            if let Some(value) = usage.pointer("/input_tokens_details/cached_tokens") {
-                projected.insert("cachedContentTokenCount".into(), value.clone());
-            }
-            if let Some(value) = usage.pointer("/output_tokens_details/reasoning_tokens") {
-                projected.insert("thoughtsTokenCount".into(), value.clone());
-            }
-            response.insert("usageMetadata".into(), Value::Object(projected));
-        } else {
-            response.insert("usageMetadata".into(), usage.clone());
-        }
-    }
-    Ok(Value::Object(response))
+    crate::protocol_tables::stage_tables::run_stage(
+        crate::protocol_tables::stage_tables::V3Stage::ResponseOutbound,
+        "gemini",
+        payload,
+        &GeminiResponseOutboundOperators { source },
+    )
 }
 
 fn gemini_parts_from_governed_item(

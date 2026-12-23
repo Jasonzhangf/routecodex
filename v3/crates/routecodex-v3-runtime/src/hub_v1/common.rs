@@ -39,6 +39,18 @@ pub enum V3HubEntryProtocol {
     OpenAiImages,
 }
 
+impl V3HubEntryProtocol {
+    pub(crate) fn protocol_name(self) -> &'static str {
+        match self {
+            Self::Responses => "responses",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::OpenAiChat => "openai_chat",
+            Self::OpenAiImages => "openai_images",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3HubRequestSemanticProtocol {
     Chat,
@@ -103,6 +115,16 @@ fn apply_response_cipher_policy(payload: &mut Value, policy: ResponseCipherPolic
 }
 
 impl V3HubProviderWireProtocol {
+    pub(crate) fn protocol_name(self) -> &'static str {
+        match self {
+            Self::Responses => "responses",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::OpenAiChat => "openai_chat",
+            Self::OpenAiImages => "openai_images",
+        }
+    }
+
     /// The original wire protocol selects the response policy for both Direct
     /// hooks and Relay Chat Process. Request history has its own policy.
     pub(crate) fn project_response_cipher(self, payload: &mut Value) {

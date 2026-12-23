@@ -49,9 +49,11 @@ pub(super) fn optional_record_path(
     Ok(Some(path))
 }
 
-pub(super) fn codexapp_binary_from_record(
+fn installed_binary_from_record(
     record: &Value,
     record_path: &Path,
+    binary_name: &str,
+    binary_label: &str,
 ) -> Result<PathBuf, V3LifecycleError> {
     let _install_root = required_record_path(record, "install_root", record_path)?;
     let bin_directory = record
@@ -81,10 +83,10 @@ pub(super) fn codexapp_binary_from_record(
             bin_directory.display()
         )));
     }
-    let candidate = canonical_bin_directory.join("rccv3-codexapp");
+    let candidate = canonical_bin_directory.join(binary_name);
     let canonical_candidate = fs::canonicalize(&candidate).map_err(|error| {
         V3LifecycleError::Validation(format!(
-            "hooks install record {} requires installed internal codexapp binary at {}: {error}",
+            "hooks install record {} requires {binary_label} at {}: {error}",
             record_path.display(),
             candidate.display()
         ))
@@ -92,7 +94,7 @@ pub(super) fn codexapp_binary_from_record(
     if !canonical_candidate.starts_with(&canonical_bin_directory) || !canonical_candidate.is_file()
     {
         return Err(V3LifecycleError::Validation(format!(
-            "hooks install record {} requires internal codexapp binary inside bin_directory at {}",
+            "hooks install record {} requires {binary_label} inside bin_directory at {}",
             record_path.display(),
             canonical_candidate.display()
         )));
@@ -100,47 +102,26 @@ pub(super) fn codexapp_binary_from_record(
     Ok(canonical_candidate)
 }
 
+pub(super) fn codexapp_binary_from_record(
+    record: &Value,
+    record_path: &Path,
+) -> Result<PathBuf, V3LifecycleError> {
+    installed_binary_from_record(
+        record,
+        record_path,
+        "rccv3-codexapp",
+        "installed internal codexapp binary",
+    )
+}
+
 pub(super) fn internal_hooksd_binary_from_record(
     record: &Value,
     record_path: &Path,
 ) -> Result<PathBuf, V3LifecycleError> {
-    let _install_root = required_record_path(record, "install_root", record_path)?;
-    let bin_directory = record
-        .get("bin_directory")
-        .and_then(Value::as_str)
-        .ok_or_else(|| {
-            V3LifecycleError::Validation(format!(
-                "hooks install record {} has no bin_directory",
-                record_path.display()
-            ))
-        })?;
-    let bin_directory = Path::new(bin_directory);
-    if !bin_directory.is_absolute() {
-        return Err(V3LifecycleError::Validation(
-            "hooks install record bin_directory must be absolute".to_string(),
-        ));
-    }
-    let canonical_bin_directory = fs::canonicalize(bin_directory).map_err(|error| {
-        V3LifecycleError::Validation(format!(
-            "hooks install record bin_directory {} cannot be resolved: {error}",
-            bin_directory.display()
-        ))
-    })?;
-    let candidate = canonical_bin_directory.join("rccv3-hooksd");
-    let canonical_candidate = fs::canonicalize(&candidate).map_err(|error| {
-        V3LifecycleError::Validation(format!(
-            "hooks install record {} requires installed internal hooksd binary at {}: {error}",
-            record_path.display(),
-            candidate.display()
-        ))
-    })?;
-    if !canonical_candidate.starts_with(&canonical_bin_directory) || !canonical_candidate.is_file()
-    {
-        return Err(V3LifecycleError::Validation(format!(
-            "hooks install record {} requires internal hooksd binary inside bin_directory at {}",
-            record_path.display(),
-            canonical_candidate.display()
-        )));
-    }
-    Ok(canonical_candidate)
+    installed_binary_from_record(
+        record,
+        record_path,
+        "rccv3-hooksd",
+        "installed internal hooksd binary",
+    )
 }

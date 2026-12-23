@@ -241,9 +241,9 @@ pub(crate) async fn handle_responses_websocket_message_with_mode(
     let protocol_plan = None;
     let effective_execution_mode =
         responses_effective_execution_mode_for_entry_facts(execution_mode, &entry_facts);
-    match effective_execution_mode {
+    let outcome = match effective_execution_mode {
         V3EntryProtocolExecutionMode::Direct => {
-            let outcome = Box::pin(execute_responses_direct_server_outcome(
+            Box::pin(execute_responses_direct_server_outcome(
                 state,
                 headers,
                 "WEBSOCKET".to_string(),
@@ -259,45 +259,10 @@ pub(crate) async fn handle_responses_websocket_message_with_mode(
                 None,
                 V3RequestPurpose::Conversation,
             ))
-            .await;
-            outcome.publish_observations(
-                state,
-                execution_scope.as_ref(),
-                "responses",
-                "/v1/responses",
-                &evidence_request_id,
-            );
-            match outcome {
-                V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) => {
-                    record_responses_websocket_provider_terminal_evidence(
-                        state,
-                        &evidence_request_id,
-                        &terminal.disposition,
-                    );
-                    match terminal.disposition {
-                        routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(
-                            witness,
-                        ) => send_responses_websocket_provider_error(socket, &witness).await,
-                        routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(_)
-                        | routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse => Err(()),
-                    }
-                }
-                V3ResponsesDirectServerOutcome::DirectFrame(frame) => {
-                    send_responses_websocket_frame(socket, frame).await
-                }
-                V3ResponsesDirectServerOutcome::RelayOutput(output) => {
-                    send_responses_relay_websocket_output(
-                        state,
-                        &evidence_request_id,
-                        socket,
-                        output,
-                    )
-                    .await
-                }
-            }
+            .await
         }
         V3EntryProtocolExecutionMode::Relay => {
-            let outcome = Box::pin(execute_responses_relay_websocket_output(
+            Box::pin(execute_responses_relay_websocket_output(
                 state,
                 headers,
                 request_id,
@@ -306,53 +271,56 @@ pub(crate) async fn handle_responses_websocket_message_with_mode(
                 payload,
                 protocol_plan.as_ref(),
             ))
-            .await;
-            outcome.publish_observations(
-                state,
-                execution_scope.as_ref(),
-                "responses",
-                "/v1/responses",
-                &evidence_request_id,
-            );
-            match outcome {
-                V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) => {
-                    record_responses_websocket_provider_terminal_evidence(
-                        state,
-                        &evidence_request_id,
-                        &terminal.disposition,
-                    );
-                    match terminal.disposition {
-                        routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(
-                            witness,
-                        ) => send_responses_websocket_provider_error(socket, &witness).await,
-                        routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(_)
-                        | routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse => Err(()),
-                    }
-                }
-                V3ResponsesDirectServerOutcome::DirectFrame(frame) => {
-                    send_responses_websocket_frame(socket, frame).await
-                }
-                V3ResponsesDirectServerOutcome::RelayOutput(output) => {
-                    send_responses_relay_websocket_output(
-                        state,
-                        &evidence_request_id,
-                        socket,
-                        output,
-                    )
-                    .await
-                }
-            }
+            .await
         }
         V3EntryProtocolExecutionMode::PendingNotImplemented => {
             let owner = pending_owner_symbol
                 .as_deref()
                 .unwrap_or("missing_pending_owner");
-            send_responses_websocket_error(
+            return send_responses_websocket_error(
                 socket,
                 "runtime_error",
                 format!("Responses WebSocket binding is pending owner {owner}"),
             )
-            .await
+            .await;
+        }
+    };
+    outcome.publish_observations(
+        state,
+        execution_scope.as_ref(),
+        "responses",
+        "/v1/responses",
+        &evidence_request_id,
+    );
+    deliver_responses_websocket_outcome(state, &evidence_request_id, socket, outcome).await
+}
+
+async fn deliver_responses_websocket_outcome(
+    state: &Arc<V3ListenerState>,
+    evidence_request_id: &str,
+    socket: &mut WebSocket,
+    outcome: V3ResponsesDirectServerOutcome,
+) -> Result<(), ()> {
+    match outcome {
+        V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) => {
+            record_responses_websocket_provider_terminal_evidence(
+                state,
+                evidence_request_id,
+                &terminal.disposition,
+            );
+            match terminal.disposition {
+                routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(
+                    witness,
+                ) => send_responses_websocket_provider_error(socket, &witness).await,
+                routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(_)
+                | routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse => Err(()),
+            }
+        }
+        V3ResponsesDirectServerOutcome::DirectFrame(frame) => {
+            send_responses_websocket_frame(socket, frame).await
+        }
+        V3ResponsesDirectServerOutcome::RelayOutput(output) => {
+            send_responses_relay_websocket_output(state, evidence_request_id, socket, output).await
         }
     }
 }
@@ -573,78 +541,7 @@ pub(crate) async fn send_responses_websocket_frame(
             .await
         }
         V3Server16Body::CommittedSse(stream) => {
-            send_responses_websocket_committed_sse_stream(socket, stream).await
-        }
-    }
-}
-
-pub(crate) async fn send_responses_websocket_committed_sse_stream(
-    socket: &mut WebSocket,
-    mut stream: V3CommittedClientSseStream,
-) -> Result<(), ()> {
-    let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
-    loop {
-        let next_chunk = tokio::select! {
-            client_message = socket.next() => {
-                match client_message {
-                    Some(Ok(Message::Ping(payload))) => {
-                        if socket.send(Message::Pong(payload)).await.is_err() {
-                            return Err(());
-                        }
-                        continue;
-                    }
-                    Some(Ok(Message::Pong(_))) => continue,
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return Err(()),
-                    Some(Ok(Message::Text(_))) | Some(Ok(Message::Binary(_))) => {
-                        return send_responses_websocket_error(
-                            socket,
-                            "invalid_client_event",
-                            "response.create is already in flight",
-                        )
-                        .await;
-                    }
-                }
-            }
-            chunk = stream.next() => chunk,
-        };
-        let Some(chunk) = next_chunk else {
-            break;
-        };
-        let frames = match decoder.push(build_v3_sse_transport_in_01_raw_chunk(&chunk)) {
-            Ok(frames) => frames,
-            Err(error) => {
-                return send_responses_websocket_error(
-                    socket,
-                    "runtime_stream_error",
-                    error.to_string(),
-                )
-                .await;
-            }
-        };
-        for frame in frames {
-            match responses_websocket_event_text_from_sse_fields(frame.frame().fields()) {
-                Ok(Some(text)) => {
-                    if socket.send(Message::Text(text)).await.is_err() {
-                        return Err(());
-                    }
-                }
-                Ok(None) => return Ok(()),
-                Err(message) => {
-                    return send_responses_websocket_error(socket, "runtime_stream_error", message)
-                        .await;
-                }
-            }
-        }
-    }
-    match decoder.finish() {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            send_responses_websocket_error(
-                socket,
-                "runtime_stream_error",
-                format!("runtime SSE stream did not terminate cleanly: {error}"),
-            )
-            .await
+            send_responses_websocket_sse_stream(socket, stream, "").await
         }
     }
 }
@@ -730,14 +627,15 @@ pub(crate) async fn send_responses_relay_websocket_output(
             send_responses_websocket_json(socket, &event).await
         }
         V3ResponsesRelayClientBody::Sse(stream) => {
-            send_responses_relay_websocket_sse_stream(socket, stream).await
+            send_responses_websocket_sse_stream(socket, stream, "runtime SSE decode failed: ").await
         }
     }
 }
 
-pub(crate) async fn send_responses_relay_websocket_sse_stream(
+async fn send_responses_websocket_sse_stream(
     socket: &mut WebSocket,
     mut stream: V3ResponsesRelayClientStream,
+    decode_error_prefix: &str,
 ) -> Result<(), ()> {
     let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     loop {
@@ -773,7 +671,7 @@ pub(crate) async fn send_responses_relay_websocket_sse_stream(
                 return send_responses_websocket_error(
                     socket,
                     "runtime_stream_error",
-                    format!("runtime SSE decode failed: {error}"),
+                    format!("{decode_error_prefix}{error}"),
                 )
                 .await;
             }

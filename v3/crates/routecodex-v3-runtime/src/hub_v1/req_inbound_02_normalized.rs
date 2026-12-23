@@ -187,6 +187,28 @@ fn normalize_v3_hub_req_inbound_02_payload(
             memory_raw_capture_guidance_injected: false,
         });
     }
+    if input.entry_protocol == V3HubEntryProtocol::OpenAiChat {
+        use crate::protocol_tables::stage_tables::{run_stage, stage_tables, V3Stage, V3StageOp};
+        let identity_table = stage_tables()
+            .and_then(|tables| tables.rules(V3Stage::RequestInbound, "openai_chat"))
+            .is_ok_and(|rules| {
+                !rules.is_empty() && rules.iter().all(|rule| rule.op == V3StageOp::Preserve)
+            });
+        if !identity_table {
+            let source_payload = std::mem::replace(&mut input.payload.0, Arc::new(Value::Null));
+            let source_payload =
+                Arc::try_unwrap(source_payload).unwrap_or_else(|arc| (*arc).clone());
+            let projected = run_stage(V3Stage::RequestInbound, "openai_chat", &source_payload, &())
+                .map_err(|error| format!("OpenAI Chat inbound stage projection failed: {error}"))?;
+            input.payload.0 = Arc::new(projected);
+        }
+        return Ok(V3HubReqInbound02Normalized {
+            previous: input,
+            semantic_protocol: V3HubRequestSemanticProtocol::Chat,
+            canonicalized_from_responses: false,
+            memory_raw_capture_guidance_injected: false,
+        });
+    }
     Ok(V3HubReqInbound02Normalized {
         previous: input,
         semantic_protocol: V3HubRequestSemanticProtocol::Chat,

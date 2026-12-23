@@ -1,8 +1,7 @@
 //! AppSDK chip registry — the single `table:chips` authority for RouteCodex V3.
 //!
-//! Every shared `L0` chip (`fan-in >= 2`), every `StaticChain` circuit compiled
-//! by `#[compile_chips]`, and every sealed WASM chip referenced from
-//! `sealed_harvest.rs` MUST be declared here exactly once.
+//! Every shared `L0` chip (`fan-in >= 2`) and every `StaticChain` circuit compiled
+//! by `#[compile_chips]` MUST be declared here exactly once.
 //! `verify:v3-chip-netlist` (`chip-netlist build --strict --require-registry
 //! --enforce-reuse --enforce-zero-branch`) enforces:
 //!
@@ -165,26 +164,6 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
         out_port: "verify-receipt",
         effect: "Read",
         owner: "routecodex-v3-config",
-        sealed_ref: "",
-    },
-    ChipRegistryRow {
-        chip_id: "routecodex.v3.protocol.harvest_and_seal",
-        tier: "L1",
-        cold_policy: "V3SealedSseDecodePolicyTable",
-        in_port: "protocol-harvest-input",
-        out_port: "sealed-step-envelope",
-        effect: "Read",
-        owner: "routecodex-v3-protocols",
-        sealed_ref: "",
-    },
-    ChipRegistryRow {
-        chip_id: "routecodex.v3.protocol.wire_encode_sealed",
-        tier: "L1",
-        cold_policy: "V3SealedWireEncodePolicyTable",
-        in_port: "wire-encode-request",
-        out_port: "encoded-wire-envelope",
-        effect: "Read",
-        owner: "routecodex-v3-protocols",
         sealed_ref: "",
     },
     ChipRegistryRow {
@@ -386,26 +365,5 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
         effect: "Pure",
         owner: "routecodex-v3-server",
         sealed_ref: "",
-    },
-    // --- L1 Sealed WASM Chips ------------------------------------------------
-    ChipRegistryRow {
-        chip_id: "inference-sse-decode-chip",
-        tier: "L1",
-        cold_policy: "V3SealedSseDecodePolicyTable",
-        in_port: "sse-data-lines",
-        out_port: "decoded-message",
-        effect: "Pure",
-        owner: "routecodex-v3-protocols",
-        sealed_ref: "inference-sse-decode-chip@0.2.0",
-    },
-    ChipRegistryRow {
-        chip_id: "inference-wire-encode-chip",
-        tier: "L1",
-        cold_policy: "V3SealedWireEncodePolicyTable",
-        in_port: "wire-encode-request",
-        out_port: "encoded-wire-envelope",
-        effect: "Read",
-        owner: "routecodex-v3-protocols",
-        sealed_ref: "inference-wire-encode-chip@0.2.0",
     },
 ];

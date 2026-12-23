@@ -55,7 +55,7 @@ requireAll(readFileSync(resolve(root, closeoutPath), 'utf8'), closeoutPath, [
   'Ok((client_response, V3RuntimeStreamObservation::default()))',
 ]);
 requireAll(readFileSync(resolve(root, codecPath), 'utf8'), codecPath, [
-  '    validate_v3_anthropic_hub_response_payload_for_client_projection(',
+  'pub fn validate_v3_anthropic_provider_response_payload(',
 ]);
 forbidAll(source, sourcePath, [
   /characterize_v3_anthropic_hub_semantic_to_provider_wire/,

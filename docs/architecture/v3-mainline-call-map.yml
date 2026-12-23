@@ -3314,7 +3314,7 @@ chains:
     to_node: V3AnthropicHubRequest02Semantic
     caller_symbol: request_characterization_preserves_anthropic_json_tool_result_and_reasoning_shape
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_anthropic_codec_characterization.rs
-    callee_symbol: characterize_v3_anthropic_client_input_to_hub_semantic
+    callee_symbol: validate_v3_anthropic_client_input_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
@@ -3331,7 +3331,7 @@ chains:
     to_node: V3AnthropicHubRequest02Semantic
     caller_symbol: anthropic_image_source_url_maps_only_to_chat_image_url_url
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_anthropic_codec_characterization.rs
-    callee_symbol: collect_v3_anthropic_request_shape_branch_semantics
+    callee_symbol: validate_v3_anthropic_client_input_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
     status: anchored
     binding_kind: protocol_shape_branch_semantic_test
@@ -3350,7 +3350,7 @@ chains:
     to_node: V3AnthropicProviderWire03Payload
     caller_symbol: request_characterization_preserves_anthropic_json_tool_result_and_reasoning_shape
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_anthropic_codec_characterization.rs
-    callee_symbol: characterize_v3_anthropic_hub_semantic_to_provider_wire
+    callee_symbol: encode_v3_responses_semantic_as_anthropic_request
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
@@ -3368,7 +3368,7 @@ chains:
     to_node: V3AnthropicHubResponse05Semantic
     caller_symbol: sse_characterization_preserves_individual_reasoning_and_tool_events_without_materialization
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_anthropic_codec_characterization.rs
-    callee_symbol: characterize_v3_anthropic_provider_raw_to_hub_response_semantic
+    callee_symbol: project_v3_anthropic_message_as_responses_response_with_context
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
@@ -3386,7 +3386,7 @@ chains:
     to_node: V3AnthropicClientProjection06Semantic
     caller_symbol: sse_characterization_preserves_individual_reasoning_and_tool_events_without_materialization
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_anthropic_codec_characterization.rs
-    callee_symbol: characterize_v3_anthropic_hub_response_semantic_to_client_projection
+    callee_symbol: validate_v3_anthropic_provider_response_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
@@ -3408,7 +3408,7 @@ chains:
     to_node: V3OpenAiChatHubRequest02Semantic
     caller_symbol: request_preserves_messages_multiple_tool_calls_and_matching_results
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs
-    callee_symbol: characterize_v3_openai_chat_client_input_to_hub_semantic
+    callee_symbol: validate_v3_openai_chat_client_input_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
@@ -3425,7 +3425,7 @@ chains:
     to_node: V3OpenAiChatProviderWire03Payload
     caller_symbol: request_preserves_messages_multiple_tool_calls_and_matching_results
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs
-    callee_symbol: characterize_v3_openai_chat_hub_semantic_to_provider_wire
+    callee_symbol: validate_v3_openai_chat_client_input_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
@@ -3443,7 +3443,7 @@ chains:
     to_node: V3OpenAiChatHubResponse05Semantic
     caller_symbol: sse_characterization_preserves_individual_delta_events_without_materialization
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs
-    callee_symbol: characterize_v3_openai_chat_provider_raw_to_hub_response_semantic
+    callee_symbol: validate_v3_openai_chat_provider_response_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
@@ -3461,7 +3461,7 @@ chains:
     to_node: V3OpenAiChatClientProjection06Semantic
     caller_symbol: sse_characterization_preserves_individual_delta_events_without_materialization
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs
-    callee_symbol: characterize_v3_openai_chat_hub_response_semantic_to_client_projection
+    callee_symbol: validate_v3_openai_chat_provider_response_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
@@ -3483,7 +3483,7 @@ chains:
     to_node: V3GeminiHubRequest02Semantic
     caller_symbol: request_preserves_contents_tools_and_function_response_pairs
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_gemini_codec_characterization.rs
-    callee_symbol: characterize_v3_gemini_client_input_to_hub_semantic
+    callee_symbol: validate_v3_gemini_client_input_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
@@ -3500,7 +3500,7 @@ chains:
     to_node: V3GeminiHubRequest02Semantic
     caller_symbol: gemini_inline_data_maps_to_chat_inline_media_data
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_gemini_codec_characterization.rs
-    callee_symbol: collect_v3_gemini_request_shape_branch_semantics
+    callee_symbol: validate_v3_gemini_client_input_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
     status: anchored
     binding_kind: protocol_shape_branch_semantic_test
@@ -3519,7 +3519,7 @@ chains:
     to_node: V3GeminiHubRequest02Semantic
     caller_symbol: gemini_tool_config_mode_maps_to_chat_tool_choice_policy
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_gemini_codec_characterization.rs
-    callee_symbol: collect_v3_gemini_request_tool_config_semantics
+    callee_symbol: validate_v3_gemini_client_input_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
     status: anchored
     binding_kind: protocol_tool_config_semantic_test
@@ -3538,7 +3538,7 @@ chains:
     to_node: V3GeminiHubRequest02Semantic
     caller_symbol: gemini_thinking_config_include_thoughts_maps_to_reasoning_visibility_request
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_gemini_codec_characterization.rs
-    callee_symbol: collect_v3_gemini_request_thinking_config_semantics
+    callee_symbol: validate_v3_gemini_client_input_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
     status: anchored
     binding_kind: protocol_thinking_config_semantic_test
@@ -3557,7 +3557,7 @@ chains:
     to_node: V3GeminiHubRequest02Semantic
     caller_symbol: gemini_generation_config_frequency_penalty_maps_to_chat_frequency_penalty
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_gemini_codec_characterization.rs
-    callee_symbol: collect_v3_gemini_request_generation_config_scalar_semantics
+    callee_symbol: validate_v3_gemini_client_input_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
     status: anchored
     binding_kind: protocol_generation_config_scalar_semantic_test
@@ -3576,7 +3576,7 @@ chains:
     to_node: V3GeminiProviderWire03Payload
     caller_symbol: request_preserves_contents_tools_and_function_response_pairs
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_gemini_codec_characterization.rs
-    callee_symbol: characterize_v3_gemini_hub_semantic_to_provider_wire
+    callee_symbol: validate_v3_gemini_client_input_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
@@ -3594,7 +3594,7 @@ chains:
     to_node: V3GeminiHubResponse05Semantic
     caller_symbol: sse_characterization_preserves_individual_candidate_events_without_materialization
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_gemini_codec_characterization.rs
-    callee_symbol: characterize_v3_gemini_provider_raw_to_hub_response_semantic
+    callee_symbol: validate_v3_gemini_provider_response_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
@@ -3612,7 +3612,7 @@ chains:
     to_node: V3GeminiClientProjection06Semantic
     caller_symbol: sse_characterization_preserves_individual_candidate_events_without_materialization
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_gemini_codec_characterization.rs
-    callee_symbol: characterize_v3_gemini_hub_response_semantic_to_client_projection
+    callee_symbol: validate_v3_gemini_provider_response_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
@@ -6429,7 +6429,7 @@ chains:
     to_node: V3OpenAiChatHubRequest02Semantic
     caller_symbol: request_tool_identity_pairing_is_not_normalization
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs
-    callee_symbol: characterize_v3_openai_chat_client_input_to_hub_semantic
+    callee_symbol: validate_v3_openai_chat_client_input_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
     status: anchored
     owner_feature_id: v3.protocol_normalization_tool_governance_boundary
@@ -6446,7 +6446,7 @@ chains:
     to_node: V3GeminiHubRequest02Semantic
     caller_symbol: function_response_identity_pairing_is_not_normalization
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_gemini_codec_characterization.rs
-    callee_symbol: characterize_v3_gemini_client_input_to_hub_semantic
+    callee_symbol: validate_v3_gemini_client_input_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
     status: anchored
     owner_feature_id: v3.protocol_normalization_tool_governance_boundary
@@ -6499,7 +6499,7 @@ chains:
     to_node: V3OpenAiChatHubResponse05Semantic
     caller_symbol: response_tool_identity_pairing_is_not_inbound_normalization
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs
-    callee_symbol: characterize_v3_openai_chat_provider_raw_to_hub_response_semantic
+    callee_symbol: validate_v3_openai_chat_provider_response_payload
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
     status: anchored
     owner_feature_id: v3.protocol_normalization_tool_governance_boundary

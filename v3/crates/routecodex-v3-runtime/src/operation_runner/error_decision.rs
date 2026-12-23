@@ -85,10 +85,6 @@ pub fn v3_dagpipe_inspect_report() -> Result<Value, OperationRunnerError> {
     native_chains.push(super::refill_continuation_policy_chain_descriptor());
     native_chains.push(super::request_execution_policy_chain_descriptor());
     native_chains.push(crate::hooks::provider_failure_mapping_chain_descriptor());
-    native_chains
-        .push(routecodex_v3_protocols::sealed_harvest::v3_protocol_harvest_chain_descriptor());
-    native_chains
-        .push(routecodex_v3_protocols::sealed_harvest::v3_protocol_wire_encode_chain_descriptor());
     native_chains.push(routecodex_v3_virtual_router::v3_route_classify_and_hit_chain_descriptor());
     native_chains.push(routecodex_v3_target::v3_target_select_and_lease_key_chain_descriptor());
     native_chains.push(
@@ -288,7 +284,7 @@ mod tests {
             report["ontology"]["write_guards"].as_array().unwrap().len(),
             6
         );
-        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 19);
+        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 17);
         assert_eq!(
             report["native_chip_chains"][0]["id"],
             "v3.operation_runner.error.error_err02_to_error_err05"

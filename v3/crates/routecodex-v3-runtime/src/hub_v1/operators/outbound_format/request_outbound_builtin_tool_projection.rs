@@ -166,13 +166,7 @@ pub(super) fn collect_tool_search_output_tools(payload: &Value) -> Result<Vec<Va
     Ok(discovered)
 }
 
-pub(super) fn promote_tool_search_output_tools_to_provider_tools(
-    payload: &mut Value,
-) -> Result<(), String> {
-    let discovered = collect_tool_search_output_tools(payload)?;
-    if discovered.is_empty() {
-        return Ok(());
-    }
+fn promote_source_tools_to_provider_tools(payload: &mut Value) -> Result<(), String> {
     let registry =
         provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry::from_request(
             payload,
@@ -198,6 +192,16 @@ pub(super) fn promote_tool_search_output_tools_to_provider_tools(
     Ok(())
 }
 
+pub(super) fn promote_tool_search_output_tools_to_provider_tools(
+    payload: &mut Value,
+) -> Result<(), String> {
+    let discovered = collect_tool_search_output_tools(payload)?;
+    if discovered.is_empty() {
+        return Ok(());
+    }
+    promote_source_tools_to_provider_tools(payload)
+}
+
 /// Merge the current request's `input[].additional_tools.tools` into the
 /// provider-visible `tools` declaration set. The original `additional_tools`
 /// input surface is preserved; this only makes the same client capability
@@ -220,29 +224,7 @@ pub(super) fn promote_additional_tools_to_provider_tools(
     if additional.is_empty() {
         return Ok(());
     }
-    let registry =
-        provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry::from_request(
-            payload,
-            "openai-responses",
-        )?;
-    let source_tools = registry.source_tools(
-        payload
-            .get("tools")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default(),
-    );
-    let top_level = payload.as_object_mut().ok_or_else(|| {
-        "MalformedOutboundField target_protocol=provider path=$: expected object".to_string()
-    })?;
-    let tools = top_level
-        .entry("tools".to_string())
-        .or_insert_with(|| Value::Array(Vec::new()));
-    let tools = tools.as_array_mut().ok_or_else(|| {
-        "MalformedOutboundField target_protocol=provider path=$.tools: expected array".to_string()
-    })?;
-    *tools = source_tools;
-    Ok(())
+    promote_source_tools_to_provider_tools(payload)
 }
 
 pub(super) fn project_openai_responses_custom_tools_to_function_schema(

@@ -409,6 +409,26 @@ pub(crate) struct V3LiveSnapFinalSseResponseCapture {
     core: V3LiveSnapSseRecorderCore,
 }
 
+macro_rules! live_snap_recorder_core {
+    ($state:expr, $entry:expr, $endpoint:expr, $request_id:expr, $status:expr, $trace:expr, $chain:expr, $obs:expr, $finalized:expr, $provider:expr, $capture_client:expr, $source:expr) => {
+        V3LiveSnapSseRecorderCore {
+            state: Arc::clone($state),
+            entry_protocol: $entry.to_string(),
+            endpoint: $endpoint.to_string(),
+            request_id: $request_id.to_string(),
+            status: $status,
+            node_trace: $trace,
+            error_chain: $chain,
+            observability: $obs,
+            finalized_response: $finalized,
+            provider_observation: $provider,
+            capture_client_response: $capture_client,
+            source: $source,
+            raw_sse: Arc::new(Mutex::new(V3DebugBoundedTextCapture::new())),
+        }
+    };
+}
+
 impl V3LiveSnapFinalSseResponseCapture {
     fn new(core: V3LiveSnapSseRecorderCore) -> Self {
         Self { core }
@@ -426,28 +446,28 @@ impl V3LiveSnapFinalSseResponseCapture {
         {
             return None;
         }
-        Some(Self::new(V3LiveSnapSseRecorderCore {
-            state: Arc::clone(state),
-            entry_protocol: entry_protocol.to_string(),
-            endpoint: endpoint.to_string(),
-            request_id: request_id.to_string(),
-            status: frame.status,
-            node_trace: frame.node_trace.clone(),
-            error_chain: Some(frame.error_chain.clone()),
-            observability: frame
+        let capture_provider = state
+            .debug
+            .should_capture_snapshot_stage("provider-response");
+        Some(Self::new(live_snap_recorder_core!(
+            state,
+            entry_protocol,
+            endpoint,
+            request_id,
+            frame.status,
+            frame.node_trace.clone(),
+            Some(frame.error_chain.clone()),
+            frame
                 .observability
                 .as_ref()
                 .map(project_v3_runtime_observability_debug),
-            finalized_response: None,
-            provider_observation: state
-                .debug
-                .should_capture_snapshot_stage("provider-response")
+            None,
+            capture_provider
                 .then(|| frame.stream_observation.clone())
                 .flatten(),
-            capture_client_response: true,
-            source: "live_server_direct_response_stream",
-            raw_sse: Arc::new(Mutex::new(V3DebugBoundedTextCapture::new())),
-        }))
+            true,
+            "live_server_direct_response_stream"
+        )))
     }
 
     pub(crate) fn from_openai_chat_relay(
@@ -457,33 +477,32 @@ impl V3LiveSnapFinalSseResponseCapture {
         request_id: &str,
         output: &V3OpenAiChatRelayRuntimeOutput,
     ) -> Option<Self> {
-        let capture_client_response = state.debug.should_capture_snapshot_stage("client-response");
-        let capture_provider_response = state
+        let capture_client = state.debug.should_capture_snapshot_stage("client-response");
+        let capture_provider = state
             .debug
             .should_capture_snapshot_stage("provider-response");
-        if !capture_client_response && !capture_provider_response {
+        if !capture_client && !capture_provider {
             return None;
         }
-        Some(Self::new(V3LiveSnapSseRecorderCore {
-            state: Arc::clone(state),
-            entry_protocol: entry_protocol.to_string(),
-            endpoint: endpoint.to_string(),
-            request_id: request_id.to_string(),
-            status: output.status,
-            node_trace: output.node_trace.clone(),
-            error_chain: output.error_chain.clone(),
-            observability: output
+        Some(Self::new(live_snap_recorder_core!(
+            state,
+            entry_protocol,
+            endpoint,
+            request_id,
+            output.status,
+            output.node_trace.clone(),
+            output.error_chain.clone(),
+            output
                 .observability
                 .as_ref()
                 .map(project_v3_runtime_observability_debug),
-            finalized_response: None,
-            provider_observation: capture_provider_response
+            None,
+            capture_provider
                 .then(|| output.stream_observation.clone())
                 .flatten(),
-            capture_client_response,
-            source: "live_server_openai_chat_stream",
-            raw_sse: Arc::new(Mutex::new(V3DebugBoundedTextCapture::new())),
-        }))
+            capture_client,
+            "live_server_openai_chat_stream"
+        )))
     }
 
     pub(crate) fn from_anthropic_relay(
@@ -496,24 +515,23 @@ impl V3LiveSnapFinalSseResponseCapture {
         if !state.debug.should_capture_snapshot_stage("client-response") {
             return None;
         }
-        Some(Self::new(V3LiveSnapSseRecorderCore {
-            state: Arc::clone(state),
-            entry_protocol: entry_protocol.to_string(),
-            endpoint: endpoint.to_string(),
-            request_id: request_id.to_string(),
-            status: output.status,
-            node_trace: output.node_trace.clone(),
-            error_chain: output.error_chain.clone(),
-            observability: output
+        Some(Self::new(live_snap_recorder_core!(
+            state,
+            entry_protocol,
+            endpoint,
+            request_id,
+            output.status,
+            output.node_trace.clone(),
+            output.error_chain.clone(),
+            output
                 .observability
                 .as_ref()
                 .map(project_v3_runtime_observability_debug),
-            finalized_response: None,
-            provider_observation: None,
-            capture_client_response: true,
-            source: "live_server_anthropic_stream",
-            raw_sse: Arc::new(Mutex::new(V3DebugBoundedTextCapture::new())),
-        }))
+            None,
+            None,
+            true,
+            "live_server_anthropic_stream"
+        )))
     }
 
     pub(crate) fn from_gemini_relay(
@@ -523,33 +541,32 @@ impl V3LiveSnapFinalSseResponseCapture {
         request_id: &str,
         output: &V3GeminiRelayRuntimeOutput,
     ) -> Option<Self> {
-        let capture_client_response = state.debug.should_capture_snapshot_stage("client-response");
-        let capture_provider_response = state
+        let capture_client = state.debug.should_capture_snapshot_stage("client-response");
+        let capture_provider = state
             .debug
             .should_capture_snapshot_stage("provider-response");
-        if !capture_client_response && !capture_provider_response {
+        if !capture_client && !capture_provider {
             return None;
         }
-        Some(Self::new(V3LiveSnapSseRecorderCore {
-            state: Arc::clone(state),
-            entry_protocol: entry_protocol.to_string(),
-            endpoint: endpoint.to_string(),
-            request_id: request_id.to_string(),
-            status: output.status,
-            node_trace: output.node_trace.clone(),
-            error_chain: output.error_chain.clone(),
-            observability: output
+        Some(Self::new(live_snap_recorder_core!(
+            state,
+            entry_protocol,
+            endpoint,
+            request_id,
+            output.status,
+            output.node_trace.clone(),
+            output.error_chain.clone(),
+            output
                 .observability
                 .as_ref()
                 .map(project_v3_runtime_observability_debug),
-            finalized_response: None,
-            provider_observation: capture_provider_response
+            None,
+            capture_provider
                 .then(|| output.stream_observation.clone())
                 .flatten(),
-            capture_client_response,
-            source: "live_server_gemini_stream",
-            raw_sse: Arc::new(Mutex::new(V3DebugBoundedTextCapture::new())),
-        }))
+            capture_client,
+            "live_server_gemini_stream"
+        )))
     }
 
     pub(crate) fn from_responses_relay(
@@ -562,24 +579,23 @@ impl V3LiveSnapFinalSseResponseCapture {
         if !state.debug.should_capture_snapshot_stage("client-response") {
             return None;
         }
-        Some(Self::new(V3LiveSnapSseRecorderCore {
-            state: Arc::clone(state),
-            entry_protocol: entry_protocol.to_string(),
-            endpoint: endpoint.to_string(),
-            request_id: request_id.to_string(),
-            status: output.status,
-            node_trace: output.node_trace.clone(),
-            error_chain: output.error_chain.clone(),
-            observability: output
+        Some(Self::new(live_snap_recorder_core!(
+            state,
+            entry_protocol,
+            endpoint,
+            request_id,
+            output.status,
+            output.node_trace.clone(),
+            output.error_chain.clone(),
+            output
                 .observability
                 .as_ref()
                 .map(project_v3_runtime_observability_debug),
-            finalized_response: output.finalized_response.clone(),
-            provider_observation: None,
-            capture_client_response: true,
-            source: "live_server_response_stream",
-            raw_sse: Arc::new(Mutex::new(V3DebugBoundedTextCapture::new())),
-        }))
+            output.finalized_response.clone(),
+            None,
+            true,
+            "live_server_response_stream"
+        )))
     }
 
     /// Attach the recorder so the transport boundary wraps the final client wire.
@@ -845,21 +861,32 @@ pub(crate) fn capture_v3_responses_relay_provider_snapshots(
         None => return None,
     };
     let error_status = (output.status >= 400).then_some(output.status);
-    if let Some(provider_request) = snapshots.provider_request.take() {
-        if capture_for_evidence
-            || state
-                .debug
-                .should_capture_snapshot_stage("provider-request")
-        {
-            let provider_request = state.debug.project_payload_verbatim(provider_request);
+    let stages = [
+        (
+            "provider-request",
+            "provider-request.json",
+            snapshots.provider_request.take(),
+            "V3DebugProviderRequestCaptured",
+        ),
+        (
+            "provider-response",
+            "provider-response.json",
+            snapshots.provider_response.take(),
+            "V3DebugProviderResponseCaptured",
+        ),
+    ];
+    for (stage, filename, value, debug_stage) in stages {
+        if !capture_for_evidence || state.debug.should_capture_snapshot_stage(stage) {
+            let Some(value) = value else { continue };
+            let value = state.debug.project_payload_verbatim(value);
             let result = if force_error_evidence {
                 persist_v3_error_evidence_payload(
                     state,
                     entry_protocol,
                     endpoint,
                     request_id,
-                    "provider-request.json",
-                    &provider_request,
+                    filename,
+                    &value,
                     error_status,
                 )
             } else {
@@ -868,48 +895,13 @@ pub(crate) fn capture_v3_responses_relay_provider_snapshots(
                     entry_protocol,
                     endpoint,
                     request_id,
-                    "provider-request.json",
-                    &provider_request,
+                    filename,
+                    &value,
                 )
             };
             if let Err(error) = result {
                 return Some(foundation_output_response(project_v3_debug_failure(
-                    "V3DebugProviderRequestCaptured",
-                    V3DebugError::Sink(error),
-                )));
-            }
-        }
-    }
-    if let Some(provider_response) = snapshots.provider_response.take() {
-        if capture_for_evidence
-            || state
-                .debug
-                .should_capture_snapshot_stage("provider-response")
-        {
-            let provider_response = state.debug.project_payload_verbatim(provider_response);
-            let result = if force_error_evidence {
-                persist_v3_error_evidence_payload(
-                    state,
-                    entry_protocol,
-                    endpoint,
-                    request_id,
-                    "provider-response.json",
-                    &provider_response,
-                    error_status,
-                )
-            } else {
-                persist_v3_codex_sample_payload(
-                    state,
-                    entry_protocol,
-                    endpoint,
-                    request_id,
-                    "provider-response.json",
-                    &provider_response,
-                )
-            };
-            if let Err(error) = result {
-                return Some(foundation_output_response(project_v3_debug_failure(
-                    "V3DebugProviderResponseCaptured",
+                    debug_stage,
                     V3DebugError::Sink(error),
                 )));
             }

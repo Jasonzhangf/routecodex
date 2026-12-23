@@ -268,10 +268,31 @@ fn compile_hub_v1(
             )));
         }
     }
-    if protocols.len() != HUB_V1_ENTRY_PROTOCOLS.len() {
+    // Existing v3 configs predate the closed `openai_images` protocol. Keep
+    // those configs loadable across upgrades by completing the newly closed
+    // declaration with its default binding.
+    let legacy_missing_openai_images =
+        !protocols.contains("openai_images") && protocols.len() + 1 == HUB_V1_ENTRY_PROTOCOLS.len();
+    if protocols.len() != HUB_V1_ENTRY_PROTOCOLS.len() && !legacy_missing_openai_images {
         return Err(validation(
             "hub_v1 entry_protocols must declare all closed protocols",
         ));
+    }
+    if legacy_missing_openai_images {
+        authoring.entry_protocols.push("openai_images".to_string());
+        if !authoring
+            .entry_protocol_bindings
+            .iter()
+            .any(|binding| binding.entry_protocol.trim() == "openai_images")
+        {
+            if let Some(binding) = defaults
+                .entry_protocol_bindings
+                .iter()
+                .find(|binding| binding.entry_protocol == "openai_images")
+            {
+                authoring.entry_protocol_bindings.push(binding.clone());
+            }
+        }
     }
     let entry_protocol_bindings = compile_entry_protocol_bindings(
         authoring.entry_protocol_bindings,

@@ -110,10 +110,6 @@ impl V3InFlightTracker {
         self.slot_released.notified()
     }
 
-    pub fn fifo_changed_notified(&self) -> tokio::sync::futures::Notified<'_> {
-        self.fifo_changed.notified()
-    }
-
     /// Enqueue a caller at the tail of the strict FIFO queue for `queue_key`.
     pub fn enqueue_fifo_waiter(&self, queue_key: &str) -> V3FifoWaiterTicket {
         let ticket_id = self.next_ticket_id.fetch_add(1, Ordering::Relaxed) + 1;
@@ -160,27 +156,6 @@ impl V3InFlightTracker {
                 return;
             }
             notified.await;
-        }
-    }
-
-    /// Wait until either a slot is released or the FIFO queue changes.
-    pub async fn wait_slot_or_deadline(&self, deadline: Option<tokio::time::Instant>) -> bool {
-        let slot_notified = self.slot_released.notified();
-        let fifo_notified = self.fifo_changed.notified();
-        tokio::pin!(slot_notified);
-        tokio::pin!(fifo_notified);
-        let wait_fut = async {
-            tokio::select! {
-                _ = slot_notified => {},
-                _ = fifo_notified => {},
-            }
-        };
-        match deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline, wait_fut).await.is_ok(),
-            None => {
-                wait_fut.await;
-                true
-            }
         }
     }
 

@@ -103,6 +103,9 @@ impl SseStreamTransducer {
     /// Parse usage only from a completed terminal frame on the same-wire path.
     pub(crate) fn sniff_terminal_usage(frame: &[u8]) -> Option<serde_json::Value> {
         let text = std::str::from_utf8(frame).ok()?;
+        if !frame_may_contain_terminal_event(text) {
+            return None;
+        }
         for segment in routecodex_v3_sse::split_sse_text_segments(text) {
             let data = segment
                 .lines()
@@ -169,8 +172,8 @@ impl SseStreamTransducer {
         if provider_protocol == V3HubProviderWireProtocol::Responses {
             return super::is_v3_provider_sse_transport_keepalive_frame(fields);
         }
-        let data = super::collect_v3_provider_sse_json_data(fields);
-        super::is_v3_provider_sse_transport_keepalive_data(&data)
+        let data = super::collect_v3_provider_sse_json_data_cow(fields);
+        super::is_v3_provider_sse_transport_keepalive_data(data.as_ref())
     }
 
     /// Hooks run before choosing raw provenance. Pass keeps the shared Bytes;
@@ -195,6 +198,22 @@ impl SseStreamTransducer {
         self.terminal_seen |= terminal;
         Self::project_frame(frame, consumer)
     }
+}
+
+fn frame_may_contain_terminal_event(text: &str) -> bool {
+    [
+        "response.completed",
+        "response.incomplete",
+        "response.done",
+        "message_delta",
+        "choices",
+        "finish_reason",
+        "finishReason",
+        "candidates",
+        "[DONE]",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
 }
 
 #[cfg(test)]

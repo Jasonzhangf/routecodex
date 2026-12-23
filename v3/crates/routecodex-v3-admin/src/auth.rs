@@ -177,7 +177,6 @@ fn reject(state: &AppState, request: &Request) -> Option<Response> {
 }
 
 struct AdminPermissionRule {
-    actor: &'static str,
     channel: &'static str,
     target: &'static str,
     effect: &'static str,
@@ -187,21 +186,18 @@ struct AdminPermissionRule {
 // @table:permissions module=admin
 const ADMIN_PERMISSION_MATRIX: &[AdminPermissionRule] = &[
     AdminPermissionRule {
-        actor: "loopback_client",
         channel: "admin_http",
         target: "admin.read",
         effect: "allow",
         guard: "loopback_host+loopback_origin",
     },
     AdminPermissionRule {
-        actor: "admin_token_holder",
         channel: "admin_http",
         target: "admin.mutate",
         effect: "allow",
         guard: "loopback_host+loopback_origin+admin_token",
     },
     AdminPermissionRule {
-        actor: "loopback_client",
         channel: "admin_http",
         target: "admin.mutate",
         effect: "deny",

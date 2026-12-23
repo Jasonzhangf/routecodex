@@ -1,6 +1,24 @@
 use super::super::V3HubProviderWireProtocol;
 use super::*;
 
+fn record_v3_provider_sse_json_frame(
+    fields: &[SseField],
+    stream_observation: &V3RuntimeStreamObservation,
+) -> Result<(), String> {
+    let data = collect_v3_provider_sse_json_data(fields);
+    if is_v3_provider_sse_keepalive_text(&data) {
+        return Ok(());
+    }
+    let Some(event) = parse_v3_provider_sse_json_data(&data)? else {
+        return Ok(());
+    };
+    record_v3_provider_sse_json_event_for_protocol(
+        &event,
+        stream_observation,
+        V3HubProviderWireProtocol::Responses,
+    )
+}
+
 #[test]
 fn responses_precommit_classification_is_protocol_owned() {
     let classify = |data| {
@@ -638,6 +656,63 @@ fn provider_json_continuation_without_data_prefix_is_preserved() {
         .expect("JSON continuation without data prefix must be recoverable")
         .expect("continuation must contain an event");
     assert_eq!(value["delta"], "first\nsecond");
+}
+
+#[test]
+fn keepalive_candidate_prefilters_ordinary_provider_frames() {
+    let fields = vec![SseField::Named {
+        name: "data".to_string(),
+        value: r#"{"type":"response.output_text.delta","delta":"hello"}"#.to_string(),
+    }];
+    assert!(!is_v3_provider_sse_keepalive_candidate(
+        &fields,
+        r#"{"type":"response.output_text.delta","delta":"hello"}"#
+    ));
+    assert!(is_v3_provider_sse_keepalive_candidate(
+        &fields,
+        r#"{"type":"ping"}"#
+    ));
+    assert!(is_v3_provider_sse_keepalive_candidate(&fields, " null "));
+    let event_fields = vec![SseField::Named {
+        name: "event".to_string(),
+        value: "keepalive".to_string(),
+    }];
+    assert!(is_v3_provider_sse_keepalive_candidate(
+        &event_fields,
+        "not-json"
+    ));
+}
+
+#[test]
+fn single_data_field_is_borrowed_without_copying_json() {
+    let value = r#"{"type":"response.completed"}"#;
+    let fields = vec![SseField::Named {
+        name: "data".to_string(),
+        value: value.to_string(),
+    }];
+    let data = collect_v3_provider_sse_json_data_cow(&fields);
+    assert!(matches!(data, std::borrow::Cow::Borrowed(_)));
+    assert_eq!(data.as_ref(), value);
+}
+
+#[test]
+fn multi_data_fields_are_joined_into_owned_buffer() {
+    let fields = vec![
+        SseField::Named {
+            name: "data".to_string(),
+            value: r#"{"type":"response.output_text.delta","#.to_string(),
+        },
+        SseField::Named {
+            name: "data".to_string(),
+            value: r#""delta":"ok"}"#.to_string(),
+        },
+    ];
+    let data = collect_v3_provider_sse_json_data_cow(&fields);
+    assert!(matches!(data, std::borrow::Cow::Owned(_)));
+    assert_eq!(
+        data.as_ref(),
+        "{\"type\":\"response.output_text.delta\",\n\"delta\":\"ok\"}"
+    );
 }
 
 #[test]

@@ -90,7 +90,7 @@ for (const testCase of cases) {
     }
     for (const [file, source] of declarations) write(file, [...source].join('\n'));
     write(serverFile, `${[...(declarations.get(serverFile) ?? [])].join('\n')}\n${routes.join('\n')}`);
-    write('v3/crates/routecodex-v3-config/src/validate.rs', 'const HUB_V1_ENTRY_PROTOCOLS: [&str; 4] = ["responses", "anthropic", "openai_chat", "gemini"];');
+    write('v3/crates/routecodex-v3-config/src/validate.rs', 'const HUB_V1_ENTRY_PROTOCOLS: [&str; 5] = ["responses", "anthropic", "openai_chat", "gemini", "openai_images"];');
     const options = { cwd: root, encoding: 'utf8', env: { ...process.env, ROUTECODEX_V3_SOURCE_ROOT: root } };
     if (!baselineChecked) {
       const baseline = spawnSync(process.execPath, [verifier], options);
