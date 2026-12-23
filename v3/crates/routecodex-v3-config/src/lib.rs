@@ -109,7 +109,7 @@ pub(crate) fn validate_v3_config_03_schema_from_v3_config_02(
 pub(crate) fn build_v3_config_04_resource_registry_from_v3_config_03(
     validated: V3Config03SchemaValidated,
 ) -> Result<V3Config04ResourceRegistryBuilt, V3ConfigError> {
-    validate::build_resource_registry(validated)
+    validate::build_resource_registry(validated, &V3ConfigCompileEnvironment::capture())
 }
 
 pub(crate) fn publish_v3_config_05_manifest_from_v3_config_04(
@@ -135,7 +135,12 @@ pub fn compile_v3_config_05_manifest_from_source(
 ) -> Result<V3Config05ManifestPublished, V3ConfigError> {
     use pipeline_runtime::ontology::CompositeChip;
     v3_config_publish_manifest_circuit()
-        .run(&V3ConfigPublishManifestColdPolicy::canonical(), source)
+        .run(
+            &V3ConfigPublishManifestColdPolicy::with_environment(
+                V3ConfigCompileEnvironment::capture(),
+            ),
+            source,
+        )
         .map_err(validation)?
 }
 
@@ -180,22 +185,61 @@ pub fn resolve_v3_http_sse_keepalive_ms(
     }
 }
 
-pub(crate) fn compile_v3_http_sse_keepalive_ms_from_environment() -> Result<u64, V3ConfigError> {
-    fn read(name: &str) -> Result<Option<String>, V3ConfigError> {
-        std::env::var_os(name)
-            .map(|value| {
-                value.into_string().map_err(|_| {
-                    validation(format!(
-                        "{name} must contain valid UTF-8 positive integer milliseconds"
-                    ))
-                })
-            })
-            .transpose()
+/// Explicit process inputs for configuration compilation. Capture belongs to the
+/// public I/O shell; the circuit consumes this snapshot instead of ambient environment.
+/// Raw OS strings preserve existing non-Unicode diagnostics and error ordering.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct V3ConfigCompileEnvironment {
+    keepalive: Option<std::ffi::OsString>,
+    legacy_keepalive: Option<std::ffi::OsString>,
+    admin_bind: Option<std::ffi::OsString>,
+}
+
+impl V3ConfigCompileEnvironment {
+    pub const fn from_values(
+        keepalive: Option<std::ffi::OsString>,
+        legacy_keepalive: Option<std::ffi::OsString>,
+        admin_bind: Option<std::ffi::OsString>,
+    ) -> Self {
+        Self {
+            keepalive,
+            legacy_keepalive,
+            admin_bind,
+        }
     }
 
-    let routecodex_value = read("ROUTECODEX_HTTP_SSE_KEEPALIVE_MS")?;
-    let legacy_value = read("RCC_HTTP_SSE_KEEPALIVE_MS")?;
-    resolve_v3_http_sse_keepalive_ms(routecodex_value.as_deref(), legacy_value.as_deref())
+    pub fn capture() -> Self {
+        Self::from_values(
+            std::env::var_os("ROUTECODEX_HTTP_SSE_KEEPALIVE_MS"),
+            std::env::var_os("RCC_HTTP_SSE_KEEPALIVE_MS"),
+            std::env::var_os("ROUTECODEX_V3_ADMIN_BIND"),
+        )
+    }
+
+    pub(crate) fn http_sse_keepalive_ms(&self) -> Result<u64, V3ConfigError> {
+        fn read<'a>(
+            name: &str,
+            value: &'a Option<std::ffi::OsString>,
+        ) -> Result<Option<&'a str>, V3ConfigError> {
+            value
+                .as_ref()
+                .map(|value| {
+                    value.to_str().ok_or_else(|| {
+                        validation(format!(
+                            "{name} must contain valid UTF-8 positive integer milliseconds"
+                        ))
+                    })
+                })
+                .transpose()
+        }
+        let primary = read("ROUTECODEX_HTTP_SSE_KEEPALIVE_MS", &self.keepalive)?;
+        let legacy = read("RCC_HTTP_SSE_KEEPALIVE_MS", &self.legacy_keepalive)?;
+        resolve_v3_http_sse_keepalive_ms(primary, legacy)
+    }
+
+    pub(crate) fn admin_bind(&self) -> Option<&str> {
+        self.admin_bind.as_ref().and_then(|value| value.to_str())
+    }
 }
 
 #[cfg(test)]
@@ -242,7 +286,9 @@ mod http_sse_keepalive_environment_tests {
         std::env::set_var(PRIMARY, "invalid");
         std::env::remove_var(LEGACY);
 
-        let error = compile_v3_http_sse_keepalive_ms_from_environment().unwrap_err();
+        let error = V3ConfigCompileEnvironment::capture()
+            .http_sse_keepalive_ms()
+            .unwrap_err();
         assert!(error.to_string().contains(PRIMARY), "{error}");
     }
 
@@ -253,7 +299,9 @@ mod http_sse_keepalive_environment_tests {
         std::env::set_var(PRIMARY, "25");
         std::env::set_var(LEGACY, "25");
 
-        let error = compile_v3_http_sse_keepalive_ms_from_environment().unwrap_err();
+        let error = V3ConfigCompileEnvironment::capture()
+            .http_sse_keepalive_ms()
+            .unwrap_err();
         assert!(error.to_string().contains("not supported"), "{error}");
     }
 
@@ -267,7 +315,9 @@ mod http_sse_keepalive_environment_tests {
         std::env::set_var(PRIMARY, OsString::from_vec(vec![0xff]));
         std::env::remove_var(LEGACY);
 
-        let error = compile_v3_http_sse_keepalive_ms_from_environment().unwrap_err();
+        let error = V3ConfigCompileEnvironment::capture()
+            .http_sse_keepalive_ms()
+            .unwrap_err();
         assert!(error.to_string().contains("valid UTF-8"), "{error}");
     }
 }
@@ -1041,5 +1091,65 @@ targets = [{ kind = "forwarder", id = "fwd.secondary", priority = 1 }]
         assert!(!refs.contains_key("gpt-5.5"));
         assert!(!refs.contains_key("offroute-alias"));
         assert!(!refs.contains_key("gpt-5.6-sol"));
+    }
+}
+
+#[cfg(test)]
+mod compile_environment_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn a1_keepalive_snapshot_equivalence_matrix() {
+        for (primary, legacy, expected) in [
+            (None, None, Ok(V3_DEFAULT_HTTP_SSE_KEEPALIVE_MS)),
+            (Some(" 25 "), None, Ok(25)),
+            (Some(""), None, Err("positive integer")),
+            (Some("0"), None, Err("positive integer")),
+            (Some("bad"), None, Err("positive integer")),
+            (None, Some(""), Err("not supported")),
+            (Some("25"), Some("25"), Err("not supported")),
+        ] {
+            let snapshot = V3ConfigCompileEnvironment::from_values(
+                primary.map(Into::into),
+                legacy.map(Into::into),
+                None,
+            );
+            match expected {
+                Ok(value) => assert_eq!(snapshot.http_sse_keepalive_ms().unwrap(), value),
+                Err(message) => assert!(snapshot
+                    .http_sse_keepalive_ms()
+                    .unwrap_err()
+                    .to_string()
+                    .contains(message)),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a1_snapshot_non_unicode_preserves_keepalive_error_and_ignores_admin() {
+        use std::os::unix::ffi::OsStringExt;
+        let invalid = std::ffi::OsString::from_vec(vec![0xff]);
+        for (primary, legacy, name) in [
+            (
+                Some(invalid.clone()),
+                Some("25".into()),
+                "ROUTECODEX_HTTP_SSE_KEEPALIVE_MS",
+            ),
+            (
+                Some("25".into()),
+                Some(invalid.clone()),
+                "RCC_HTTP_SSE_KEEPALIVE_MS",
+            ),
+        ] {
+            let snapshot =
+                V3ConfigCompileEnvironment::from_values(primary, legacy, Some(invalid.clone()));
+            let error = snapshot.http_sse_keepalive_ms().unwrap_err().to_string();
+            assert!(
+                error.contains(name) && error.contains("valid UTF-8"),
+                "{error}"
+            );
+            assert_eq!(snapshot.admin_bind(), None);
+        }
     }
 }

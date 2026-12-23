@@ -356,9 +356,7 @@ use provider_req_compat_06_reasoning_effort::project_reasoning_effort_for_select
 
 #[path = "operators/provider_compat/provider_req_compat_06_deepseek.rs"]
 mod provider_req_compat_06_deepseek;
-use provider_req_compat_06_deepseek::{
-    is_deepseek_compat_profile, is_v3_deepseek_v4_compat_model, normalize_deepseek_tool_choice,
-};
+use provider_req_compat_06_deepseek::{deepseek_compat_plan, normalize_deepseek_tool_choice};
 
 #[path = "operators/provider_compat/provider_req_compat_06_glm.rs"]
 mod provider_req_compat_06_glm;

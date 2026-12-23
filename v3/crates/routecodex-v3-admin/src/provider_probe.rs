@@ -14,7 +14,7 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use routecodex_v3_config::V2ProviderConfigFile;
 use routecodex_v3_config::V3Config05ManifestPublished;
@@ -29,7 +29,7 @@ use routecodex_v3_runtime::{
     build_v3_provider_global_probe_target, probe_v3_provider_global_target,
     V3ProviderHealthProbeFailure,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -38,6 +38,7 @@ use tokio::sync::mpsc;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/providers/probe", post(probe_candidate))
+        .route("/api/providers/probe/metadata", get(probe_metadata))
         .route("/api/providers/:id/probe", post(probe_existing))
 }
 
@@ -275,6 +276,40 @@ const PROVIDER_PROBE_STAGES: &[(&str, &str, bool)] = &[
     (STAGE_L2, "L2 reachability + auth", true),
     (STAGE_L3, "L3 runtime HTTP 2xx", true),
 ];
+
+/// Read-only projection of the execution stage spec; never an admission policy.
+#[derive(Serialize)]
+struct ProbeStageMetadata {
+    id: &'static str,
+    label: &'static str,
+    default_selected: bool,
+}
+
+#[derive(Serialize)]
+struct ProbePatrolMetadata {
+    advisory: bool,
+    stages: Vec<ProbeStageMetadata>,
+    patrol: crate::provider_patrol::PatrolMetadata,
+}
+
+async fn probe_metadata() -> Json<ProbePatrolMetadata> {
+    Json(ProbePatrolMetadata {
+        advisory: true,
+        stages: PROVIDER_PROBE_STAGES
+            .iter()
+            .map(|row| ProbeStageMetadata {
+                id: row.0,
+                label: row.1,
+                default_selected: row.2,
+            })
+            .collect(),
+        patrol: crate::provider_patrol::metadata(),
+    })
+}
+
+pub(crate) fn is_probe_stage(stage: &str) -> bool {
+    provider_probe_stage(stage).is_some()
+}
 
 fn provider_probe_stage(stage: &str) -> Option<&'static (&'static str, &'static str, bool)> {
     routecodex_v3_config::table_fsm::select(PROVIDER_PROBE_STAGES, |row| row.0 == stage)

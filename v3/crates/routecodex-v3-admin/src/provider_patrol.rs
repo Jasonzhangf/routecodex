@@ -30,6 +30,8 @@ const MIN_TICK_MS: u64 = 1_000;
 const MAX_TICK_MS: u64 = 30_000;
 const IDLE_TICK_MS: u64 = 15_000;
 const DEFAULT_INTERVAL_SECS: u64 = 300;
+const MIN_INTERVAL_SECS: u64 = 0;
+const ENABLED_MIN_INTERVAL_SECS: u64 = 1;
 const MAX_INTERVAL_SECS: u64 = 86_400;
 const DEFAULT_RESULT_LIMIT: usize = 50;
 const MAX_RESULT_LIMIT: usize = 500;
@@ -595,7 +597,7 @@ fn validate_plan(plan: &PatrolPlan) -> Result<(), String> {
     if plan.provider_id.trim().is_empty() {
         return Err("patrol plan provider_id is required".to_string());
     }
-    if plan.enabled && plan.interval_secs == 0 {
+    if plan.enabled && plan.interval_secs < ENABLED_MIN_INTERVAL_SECS {
         return Err("enabled patrol plan requires interval_secs > 0".to_string());
     }
     if plan.interval_secs > MAX_INTERVAL_SECS {
@@ -608,11 +610,45 @@ fn validate_plan(plan: &PatrolPlan) -> Result<(), String> {
         return Err("patrol plan requires at least one stage".to_string());
     }
     for stage in &plan.stages {
-        if !matches!(stage.as_str(), STAGE_L1 | STAGE_L3 | "l2_reachability_auth") {
+        if !crate::provider_probe::is_probe_stage(stage) {
             return Err(format!("unknown patrol stage {stage:?}"));
         }
     }
     Ok(())
+}
+
+/// Authoring constraints, separate from the advisory diagnostic outcome.
+#[derive(Serialize)]
+pub(crate) struct PatrolMetadata {
+    defaults: PatrolPlan,
+    validation: PatrolValidationMetadata,
+}
+
+#[derive(Serialize)]
+struct PatrolValidationMetadata {
+    interval_secs: PatrolIntervalMetadata,
+    stages_nonempty: bool,
+}
+
+#[derive(Serialize)]
+struct PatrolIntervalMetadata {
+    minimum: u64,
+    enabled_minimum: u64,
+    maximum: u64,
+}
+
+pub(crate) fn metadata() -> PatrolMetadata {
+    PatrolMetadata {
+        defaults: PatrolPlan::default_for(""),
+        validation: PatrolValidationMetadata {
+            interval_secs: PatrolIntervalMetadata {
+                minimum: MIN_INTERVAL_SECS,
+                enabled_minimum: ENABLED_MIN_INTERVAL_SECS,
+                maximum: MAX_INTERVAL_SECS,
+            },
+            stages_nonempty: true,
+        },
+    }
 }
 
 /// Claim the single background patrol loop slot for this process.

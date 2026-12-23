@@ -45,3 +45,50 @@ fn openai_chat_deepseek_v41_preserves_standard_chat_parallel_tool_calls() {
     let payload = req_compat.provider_semantic_payload();
     assert_eq!(payload["parallel_tool_calls"], true, "{payload}");
 }
+
+#[test]
+fn deepseek_runtime_consumer_equivalence_matrix() {
+    for profile in [None, Some(""), Some(" "), Some("\t\r\n"), Some("chat:deepseek-max"), Some("responses:deepseek-console-go"), Some(" chat:deepseek-max "), Some("\tresponses:deepseek-console-go\r\n"), Some(" chat:deepseek-max "), Some(" responses:deepseek-console-go "), Some("\u{200B}chat:deepseek-max"), Some("chat:deepseek-max\u{200B}"), Some("CHAT:DEEPSEEK-MAX"), Some("chat: deepseek-max"), Some("xchat:deepseek-max"), Some("chat:deepseek-maxx"), Some("unknown")] {
+        for model in ["alias", " DEEPSEEK-V4.1-FLASH ", "deepseek-v3"] {
+            for protocol in [
+                V3HubProviderWireProtocol::OpenAiChat,
+                V3HubProviderWireProtocol::Responses,
+                V3HubProviderWireProtocol::Anthropic,
+                V3HubProviderWireProtocol::Gemini,
+            ] {
+                for wire_model in ["other", "deepseek-v4-flash", " DEEPSEEK-V4.1-FLASH ", "deepseek-v3"] {
+                let req = relay_req07_for_entry(
+                    V3HubEntryProtocol::OpenAiChat,
+                    json!({"model":"alias","messages":[{"role":"user","content":"hello"}]}),
+                    protocol,
+                );
+                let mut selected = req.previous.selected_target;
+                selected.compatibility_profile = profile.map(str::to_string);
+                selected.model_id = model.to_string();
+                selected.wire_model = wire_model.to_string();
+                let mut actual =
+                    json!({"store":false,"tool_choice":"required","parallel_tool_calls":true,"opaque":{"keep":[1,2]},"tools":[{"type":"function","function":{"name":"echo","parameters":{"type":"object"}}}],"messages":[{"role":"assistant","tool_calls":[{"id":"call_1","type":"function","function":{"name":"echo","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call_1","content":"ok"}]});
+                let mut expected = actual.clone();
+                let family = matches!(
+                    profile.map(str::trim),
+                    Some("chat:deepseek-max" | "responses:deepseek-console-go")
+                ) || matches!(
+                    model.trim().to_ascii_lowercase().as_str(),
+                    "deepseek-v4-flash" | "deepseek-v4.1-flash"
+                ) || matches!(wire_model.trim().to_ascii_lowercase().as_str(), "deepseek-v4-flash" | "deepseek-v4.1-flash");
+                if family
+                    && matches!(
+                        protocol,
+                        V3HubProviderWireProtocol::OpenAiChat
+                            | V3HubProviderWireProtocol::Responses
+                    )
+                {
+                    provider_compat_core::apply_deepseek_v4_request_compat(&mut expected);
+                }
+                normalize_deepseek_tool_choice(&mut actual, &selected, protocol);
+                assert_eq!(actual, expected, "{profile:?}/{model}/{protocol:?}");
+                }
+            }
+        }
+    }
+}

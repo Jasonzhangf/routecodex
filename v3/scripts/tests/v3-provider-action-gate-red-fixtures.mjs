@@ -394,10 +394,10 @@ const cases = [
     name: 'Responses Relay event codec accepts response.done as provider semantic terminal',
     path: 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs',
     mutate: (source) => source.replace(
-      '| "response.done"',
-      '| "response.done_removed"',
+      '("response.done", true)',
+      '("response.done", false)',
     ),
-    diagnostic: /missing \| "response\.done"/u,
+    diagnostic: /missing \("response\.done", true\)/u,
   },
   {
     name: 'Direct provider outcome accepts response.done as provider semantic terminal',
@@ -523,8 +523,8 @@ const cases = [
     name: 'Shared catch-all mentions the missing typed variant only inside its body',
     path: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
     mutate: (source) => source.replace(
-      'Action::Reselect, None, retry(true, Planned)',
-      'other, None, retry(true, Planned) /* (Action::Reselect, None, retry(true, Planned)) */',
+      'Action::Reselect,\n            None,\n            RequestErrorDirectiveKind::ContinueNextAttempt,',
+      'other,\n            None,\n            RequestErrorDirectiveKind::ContinueNextAttempt, /* (Action::Reselect, None, RequestErrorDirectiveKind::ContinueNextAttempt) */',
     ),
     diagnostic: /typed action match must handle V3Error05ExecutionAction::Reselect/u,
   },
@@ -550,8 +550,8 @@ const cases = [
     name: 'Error05 reintroduces retry of an excluded Provider',
     path: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
     mutate: (source) => source.replace(
-      'Action::Reselect, None, retry(true, Planned)',
-      'Action::WaitThenRetrySame, None, retry(true, Planned)',
+      'Action::Reselect,\n            None,\n            RequestErrorDirectiveKind::ContinueNextAttempt,',
+      'Action::WaitThenRetrySame,\n            None,\n            RequestErrorDirectiveKind::ContinueNextAttempt,',
     ),
     diagnostic: /Error05 must not revive same-provider retry/u,
   },
@@ -559,8 +559,8 @@ const cases = [
     name: 'Shared typed action match drops a required variant',
     path: 'v3/crates/routecodex-v3-runtime/src/operation_runner/request_fsm.rs',
     mutate: (source) => source.replace(
-      'Action::Reselect, None, retry(true, Planned)',
-      'Action::Bypass, None, retry(true, Planned)',
+      'Action::Reselect,\n            None,\n            RequestErrorDirectiveKind::ContinueNextAttempt,',
+      'Action::Bypass,\n            None,\n            RequestErrorDirectiveKind::ContinueNextAttempt,',
     ),
     diagnostic: /typed action match must handle V3Error05ExecutionAction::Reselect/u,
   },

@@ -7,16 +7,26 @@
 // module: no bundler, no npm runtime deps.
 // feature_id: v3.admin_provider_onboarding (v3/admin-webui/app/probe.js)
 
-import { copyText, el, fmtMs, showStatus } from "./core.js";
+import { api, copyText, el, fmtMs, showStatus } from "./core.js";
 import { requireAdminSession } from "./shell.js";
 
-export const PROBE_STAGES = ["l1_contract", "l2_reachability_auth", "l3_semantic"];
-
-export const PROBE_STAGE_LABELS = {
-  l1_contract: "L1 contract (offline candidate validation)",
-  l2_reachability_auth: "L2 reachability + auth",
-  l3_semantic: "L3 semantic minimal chat",
-};
+// Populated only from the Rust execution spec. No local stage/default policy.
+export const PROBE_STAGES = [];
+const PROBE_STAGE_LABELS = {};
+let metadataRequest;
+export function loadProbeMetadata() {
+  if (!metadataRequest) {
+    metadataRequest = api("/api/providers/probe/metadata").then((metadata) => {
+      PROBE_STAGES.splice(0, PROBE_STAGES.length, ...metadata.stages.filter((stage) => stage.default_selected).map((stage) => stage.id));
+      for (const stage of metadata.stages) PROBE_STAGE_LABELS[stage.id] = stage.label;
+      return metadata;
+    }).catch((error) => {
+      metadataRequest = null;
+      throw error;
+    });
+  }
+  return metadataRequest;
+}
 
 /** Normalise a probe stage id to the ladder order used for row rendering. */
 export function probeStageLabel(stage) {

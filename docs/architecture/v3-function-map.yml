@@ -496,6 +496,9 @@ features:
   - V3ConfigStore::load_snapshot
   - parse_v3_config_02_authoring
   - validate_v3_config_03_schema_from_v3_config_02
+  - compile_v3_config_05_manifest_from_source
+  - V3ConfigCompileEnvironment::capture
+  - v3_config_publish_manifest_circuit
   - build_v3_config_04_resource_registry_from_v3_config_03
   - publish_v3_config_05_manifest_from_v3_config_04
   - compile_error
@@ -1517,6 +1520,7 @@ features:
   - run_req_outbound_stage3_compat
   - run_resp_inbound_stage3_compat
   - validate_provider_payload_boundary
+  - plan_deepseek_compat
   - compile_opencode_zen_tcm_bridge
   - apply_opencode_zen_tcm_request
   - apply_opencode_zen_tcm_response
@@ -6068,6 +6072,8 @@ features:
   - bind_provider_to_route
   - probe_candidate
   - probe_existing
+  - metadata
+  - probe_metadata
   - start_probe
   - run_probe
   - put_plan
