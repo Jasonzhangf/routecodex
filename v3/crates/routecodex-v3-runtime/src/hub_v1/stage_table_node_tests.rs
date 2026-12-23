@@ -284,3 +284,39 @@ fn black_box_response_inbound_gemini_node_uses_stage_table() {
     assert!(response.get("candidates").is_none());
     assert!(response.get("usageMetadata").is_none());
 }
+
+#[test]
+fn black_box_response_inbound_anthropic_node_uses_stage_table() {
+    let response = project_v3_anthropic_message_as_responses_response(&json!({
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-test",
+        "content": [{"type": "text", "text": "hello"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 5, "output_tokens": 2},
+        "opaque_business_field": {"keep": true}
+    }))
+    .expect("Anthropic response inbound stage table must project canonical response");
+    assert_eq!(response["id"], "msg_1");
+    assert_eq!(response["object"], "response");
+    assert_eq!(response["status"], "completed");
+    assert_eq!(response["model"], "claude-test");
+    assert_eq!(response["output"][0]["content"][0]["text"], "hello");
+    assert_eq!(response["usage"]["input_tokens"], 5);
+    assert_eq!(response["usage"]["output_tokens"], 2);
+    assert_eq!(response["opaque_business_field"], json!({"keep": true}));
+    for consumed in [
+        "type",
+        "role",
+        "content",
+        "stop_reason",
+        "stop_sequence",
+        "stop_details",
+    ] {
+        assert!(
+            response.get(consumed).is_none(),
+            "consumed field {consumed} must be dropped: {response}"
+        );
+    }
+}

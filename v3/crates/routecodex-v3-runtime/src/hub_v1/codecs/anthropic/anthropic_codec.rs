@@ -92,7 +92,8 @@ use response_projection::{
     anthropic_history_reasoning_part_as_responses_reasoning,
     anthropic_reasoning_part_as_responses_reasoning,
     flush_v3_anthropic_text_content_as_responses_message,
-    project_v3_anthropic_terminal_as_responses_terminal, V3AnthropicResponseContentBlockKind,
+    project_v3_anthropic_terminal_as_responses_terminal,
+    V3AnthropicResponseContentBlockKind, V3AnthropicResponsesTerminalProjection,
     V3AnthropicTerminalKind,
 };
 use responses_to_anthropic::is_unmapped_responses_search_type;
@@ -1027,82 +1028,143 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
     // explicitly interpret, in place, so its inverse association survives
     // instead of being silently dropped. Only the Anthropic message fields
     // owned by an explicit semantic mapping below are consumed.
-    let mut response = object.clone();
-    if let Some(extension) = response
-        .get_mut("routecodex_chat_extension")
-        .and_then(Value::as_object_mut)
-    {
-        extension.remove(ANTHROPIC_NATIVE_SEARCH_BLOCKS_RESPONSE_EXTENSION);
-    }
-    for consumed in [
-        "id",
-        "type",
-        "role",
-        "content",
-        "model",
-        "stop_reason",
-        "stop_sequence",
-        "stop_details",
-        "usage",
-    ] {
-        response.remove(consumed);
-    }
-    response.insert(
-        "id".to_string(),
-        object
-            .get("id")
-            .cloned()
-            .unwrap_or_else(|| Value::String("resp_anthropic_relay".to_string())),
-    );
-    response.insert("object".to_string(), Value::String("response".to_string()));
-    response.insert(
-        "status".to_string(),
-        Value::String(terminal.responses_status.to_string()),
-    );
-    if let Some(model) = object.get("model") {
-        response.insert("model".to_string(), model.clone());
-    }
-    response.insert("output".to_string(), Value::Array(output_items));
-    if let Some(usage) = object
-        .get("usage")
-        .and_then(project_v3_responses_usage_from_canonical)
-    {
-        response.insert("usage".to_string(), usage);
-    }
-    // Responses has no `finish_reason` field. Terminality is carried by
-    // `status` alone; carrying the Anthropic `stop_reason` as `finish_reason`
-    // would fabricate a Chat-only field into a Responses client projection.
-    if let Some(reason) = terminal.incomplete_reason {
-        response.insert("incomplete_details".to_string(), json!({"reason": reason}));
-    }
-    if let Some(stop_sequence) = terminal.stop_sequence {
-        response.insert("stop_sequence".to_string(), Value::String(stop_sequence));
-    } else if let Some(extra_stop_sequence) = object.get("stop_sequence").filter(|v| !v.is_null()) {
+    let native_search_extension = if !native_search_blocks.is_empty() {
+        Some(
+            serde_json::to_string(&native_search_blocks)
+                .map_err(|_| V3AnthropicCodecError::MalformedField {
+                    field: "native search blocks",
+                })?,
+        )
+    } else {
+        None
+    };
+    let operators = AnthropicResponseInboundOperators {
+        terminal,
+        output_items: std::cell::RefCell::new(output_items),
+        native_search_extension,
+        metadata: context.metadata().cloned(),
+        extra_stop_sequence_drop: std::cell::RefCell::new(None),
+    };
+    let response = crate::protocol_tables::stage_tables::run_stage(
+        crate::protocol_tables::stage_tables::V3Stage::ResponseInbound,
+        "anthropic",
+        payload,
+        &operators,
+    )
+    .map_err(|_| V3AnthropicCodecError::MalformedField {
+        field: "response_inbound_stage_map",
+    })?;
+    if let Some(extra_stop_sequence) = operators.extra_stop_sequence_drop.borrow_mut().take() {
         response_drops.push(V3ProjectionDropRecord::new_response_drop(
             "responses",
             "$.stop_sequence",
             "unrepresentable_target_protocol_field_omitted",
             extra_stop_sequence.clone(),
-            extra_stop_sequence.clone(),
+            extra_stop_sequence,
             "project_v3_anthropic_message_as_responses_response_with_context",
         ));
     }
-    if let Some(stop_details) = terminal.stop_details {
-        response.insert("stop_details".to_string(), stop_details);
-    }
-    if let Some(metadata) = context.metadata() {
-        response.insert("metadata".to_string(), metadata.clone());
-    }
     context.record_response_drops(&mut response_drops);
-    if !native_search_blocks.is_empty() {
-        response.insert(
-            "routecodex_chat_extension".to_string(),
-            // An opaque serialized value survives generic reasoning-cipher
-            // governance without classifying native result data as reasoning.
-            json!({ (ANTHROPIC_NATIVE_SEARCH_BLOCKS_RESPONSE_EXTENSION): serde_json::to_string(&native_search_blocks).map_err(|_| V3AnthropicCodecError::MalformedField { field: "native search blocks" })? }),
-        );
+    Ok(response)
+}
+
+struct AnthropicResponseInboundOperators {
+    terminal: V3AnthropicResponsesTerminalProjection,
+    output_items: std::cell::RefCell<Vec<Value>>,
+    native_search_extension: Option<String>,
+    metadata: Option<Value>,
+    extra_stop_sequence_drop: std::cell::RefCell<Option<Value>>,
+}
+
+impl crate::protocol_tables::stage_tables::V3StageOperator for AnthropicResponseInboundOperators {
+    fn apply(
+        &self,
+        operator: &str,
+        root: &Value,
+        _source: Option<&Value>,
+        output: &mut Map<String, Value>,
+        _scratch: &mut std::collections::BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        let root = root
+            .as_object()
+            .ok_or("Anthropic response payload must be an object")?;
+        match operator {
+            "anthropic.response_id" => {
+                output.insert(
+                    "id".to_string(),
+                    root.get("id")
+                        .cloned()
+                        .unwrap_or_else(|| Value::String("resp_anthropic_relay".to_string())),
+                );
+            }
+            "anthropic.response_status" => {
+                output.insert(
+                    "status".to_string(),
+                    Value::String(self.terminal.responses_status.to_string()),
+                );
+            }
+            "anthropic.output_items" => {
+                let items = std::mem::take(&mut *self.output_items.borrow_mut());
+                output.insert("output".to_string(), Value::Array(items));
+            }
+            "anthropic.usage" => {
+                if let Some(usage) = root
+                    .get("usage")
+                    .and_then(project_v3_responses_usage_from_canonical)
+                {
+                    output.insert("usage".to_string(), usage);
+                }
+            }
+            "anthropic.incomplete_details" => {
+                if let Some(reason) = self.terminal.incomplete_reason {
+                    output.insert("incomplete_details".to_string(), json!({"reason": reason}));
+                }
+            }
+            "anthropic.stop_sequence" => {
+                if let Some(stop_sequence) = &self.terminal.stop_sequence {
+                    output.insert(
+                        "stop_sequence".to_string(),
+                        Value::String(stop_sequence.clone()),
+                    );
+                } else if let Some(extra_stop_sequence) =
+                    root.get("stop_sequence").filter(|value| !value.is_null())
+                {
+                    *self.extra_stop_sequence_drop.borrow_mut() =
+                        Some(extra_stop_sequence.clone());
+                }
+            }
+            "anthropic.stop_details" => {
+                if let Some(stop_details) = &self.terminal.stop_details {
+                    output.insert("stop_details".to_string(), stop_details.clone());
+                }
+            }
+            "anthropic.metadata" => {
+                if let Some(metadata) = &self.metadata {
+                    output.insert("metadata".to_string(), metadata.clone());
+                }
+            }
+            "anthropic.response_extension" => {
+                if let Some(extension) = output
+                    .get_mut("routecodex_chat_extension")
+                    .and_then(Value::as_object_mut)
+                {
+                    extension.remove(ANTHROPIC_NATIVE_SEARCH_BLOCKS_RESPONSE_EXTENSION);
+                }
+                if let Some(serialized) = &self.native_search_extension {
+                    output.insert(
+                        "routecodex_chat_extension".to_string(),
+                        json!({ (ANTHROPIC_NATIVE_SEARCH_BLOCKS_RESPONSE_EXTENSION): serialized }),
+                    );
+                }
+            }
+            other => {
+                return Err(format!(
+                    "unknown Anthropic response inbound operator: {other}"
+                ))
+            }
+        }
+        Ok(())
     }
-    Ok(Value::Object(response))
 }
 
 fn require_object(value: &Value) -> Result<&Map<String, Value>, V3AnthropicCodecError> {
