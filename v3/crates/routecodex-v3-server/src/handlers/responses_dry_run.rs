@@ -94,25 +94,14 @@ pub(crate) fn execute_v3_provider_request_dry_run_branch<'a>(
                 responses_client_identity_headers(request_headers),
             )
             .await;
-            let raw_input_items = payload
-                .get("input")
-                .and_then(Value::as_array)
-                .map_or(1, Vec::len);
-            emit_v3_dry_run_console_lines(
-                &build_v3_console_emission_context(
-                    state,
-                    entry_protocol,
-                    &path,
-                    request_identity,
-                    request_headers,
-                    &payload,
-                ),
-                &resolve_v3_dry_run_target_label(state),
-                "provider-request-dry-run",
-                raw_input_items,
-                raw_input_items,
-                output.status,
-                output.node_trace.len(),
+            emit_v3_provider_request_dry_run_console_lines(
+                state,
+                entry_protocol,
+                &path,
+                request_identity,
+                request_headers,
+                &payload,
+                &output,
             );
             if v3_codex_sample_scope_allows(state, execution_mode) {
                 if let Err(error) = persist_v3_codex_sample_payload(
@@ -142,37 +131,16 @@ pub(crate) fn execute_v3_provider_request_dry_run_branch<'a>(
                     ));
                 }
             }
-            if let Some(response) = record_v3_live_snapshot_projection(
+            return finalize_v3_provider_request_dry_run_response(
                 state,
                 trace_scope,
                 snapshot_session_id,
-                output.status,
-                &output.node_trace,
-                "provider_request_dry_run",
-            ) {
-                return response;
-            }
-            if let Some(response) = capture_v3_foundation_runtime_response(
-                state,
-                trace_scope,
                 entry_protocol,
                 execution_mode,
                 &path,
                 &request_id,
-                &output,
-            ) {
-                return response;
-            }
-            persist_v3_chat_failure_evidence_sources(
-                state,
-                entry_protocol,
-                &path,
-                &request_id,
-                &[],
-                output.diagnostic_source.as_ref(),
-                output.diagnostic_cause.as_ref(),
+                output,
             );
-            return foundation_output_response(output);
         }
         if entry_protocol == "responses" && execution_mode == V3EntryProtocolExecutionMode::Relay {
             let output = execute_v3_responses_relay_provider_request_dry_run(
@@ -195,57 +163,25 @@ pub(crate) fn execute_v3_provider_request_dry_run_branch<'a>(
                 request_headers,
             )
             .await;
-            let raw_input_items = payload
-                .get("input")
-                .and_then(Value::as_array)
-                .map_or(1, Vec::len);
-            emit_v3_dry_run_console_lines(
-                &build_v3_console_emission_context(
-                    state,
-                    entry_protocol,
-                    &path,
-                    request_identity,
-                    request_headers,
-                    &payload,
-                ),
-                &resolve_v3_dry_run_target_label(state),
-                "provider-request-dry-run",
-                raw_input_items,
-                raw_input_items,
-                output.status,
-                output.node_trace.len(),
+            emit_v3_provider_request_dry_run_console_lines(
+                state,
+                entry_protocol,
+                &path,
+                request_identity,
+                request_headers,
+                &payload,
+                &output,
             );
-            if let Some(response) = record_v3_live_snapshot_projection(
+            return finalize_v3_provider_request_dry_run_response(
                 state,
                 trace_scope,
                 snapshot_session_id,
-                output.status,
-                &output.node_trace,
-                "provider_request_dry_run",
-            ) {
-                return response;
-            }
-            if let Some(response) = capture_v3_foundation_runtime_response(
-                state,
-                trace_scope,
                 entry_protocol,
                 execution_mode,
                 &path,
                 &request_id,
-                &output,
-            ) {
-                return response;
-            }
-            persist_v3_chat_failure_evidence_sources(
-                state,
-                entry_protocol,
-                &path,
-                &request_id,
-                &[],
-                output.diagnostic_source.as_ref(),
-                output.diagnostic_cause.as_ref(),
+                output,
             );
-            return foundation_output_response(output);
         }
         if entry_protocol == "anthropic" && execution_mode == V3EntryProtocolExecutionMode::Relay {
             let client_headers = match collect_anthropic_relay_client_headers(request_headers) {
@@ -271,38 +207,93 @@ pub(crate) fn execute_v3_provider_request_dry_run_branch<'a>(
                 client_headers,
             )
             .await;
-            if let Some(response) = record_v3_live_snapshot_projection(
+            return finalize_v3_provider_request_dry_run_response(
                 state,
                 trace_scope,
                 snapshot_session_id,
-                output.status,
-                &output.node_trace,
-                "provider_request_dry_run",
-            ) {
-                return response;
-            }
-            if let Some(response) = capture_v3_foundation_runtime_response(
-                state,
-                trace_scope,
                 entry_protocol,
                 execution_mode,
                 &path,
                 &request_id,
-                &output,
-            ) {
-                return response;
-            }
-            persist_v3_chat_failure_evidence_sources(
-                state,
-                entry_protocol,
-                &path,
-                &request_id,
-                &[],
-                output.diagnostic_source.as_ref(),
-                output.diagnostic_cause.as_ref(),
+                output,
             );
-            return foundation_output_response(output);
         }
         unreachable!("provider-request dry-run branch requires a supported protocol")
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_v3_provider_request_dry_run_console_lines(
+    state: &Arc<V3ListenerState>,
+    entry_protocol: &str,
+    path: &str,
+    request_identity: &V3AllocatedRequestIdentity,
+    request_headers: &HeaderMap,
+    payload: &Value,
+    output: &V3FoundationRuntimeOutput,
+) {
+    let raw_input_items = payload
+        .get("input")
+        .and_then(Value::as_array)
+        .map_or(1, Vec::len);
+    emit_v3_dry_run_console_lines(
+        &build_v3_console_emission_context(
+            state,
+            entry_protocol,
+            path,
+            request_identity,
+            request_headers,
+            payload,
+        ),
+        &resolve_v3_dry_run_target_label(state),
+        "provider-request-dry-run",
+        raw_input_items,
+        raw_input_items,
+        output.status,
+        output.node_trace.len(),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_v3_provider_request_dry_run_response(
+    state: &Arc<V3ListenerState>,
+    trace_scope: &V3DebugTraceScope,
+    snapshot_session_id: Option<&str>,
+    entry_protocol: &str,
+    execution_mode: V3EntryProtocolExecutionMode,
+    path: &str,
+    request_id: &str,
+    output: V3FoundationRuntimeOutput,
+) -> Response<Body> {
+    if let Some(response) = record_v3_live_snapshot_projection(
+        state,
+        trace_scope,
+        snapshot_session_id,
+        output.status,
+        &output.node_trace,
+        "provider_request_dry_run",
+    ) {
+        return response;
+    }
+    if let Some(response) = capture_v3_foundation_runtime_response(
+        state,
+        trace_scope,
+        entry_protocol,
+        execution_mode,
+        path,
+        request_id,
+        &output,
+    ) {
+        return response;
+    }
+    persist_v3_chat_failure_evidence_sources(
+        state,
+        entry_protocol,
+        path,
+        request_id,
+        &[],
+        output.diagnostic_source.as_ref(),
+        output.diagnostic_cause.as_ref(),
+    );
+    foundation_output_response(output)
 }
