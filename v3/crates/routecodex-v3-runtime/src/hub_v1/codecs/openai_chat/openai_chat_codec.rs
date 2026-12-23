@@ -31,6 +31,16 @@ const OPENAI_CHAT_TOOL_ARGUMENTS_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.custom_tool_call_input.done", true),
 ];
 
+// @table:decisions object=OpenAiChatFinishReasonAliases module=openai-chat-codec
+const OPENAI_CHAT_FINISH_REASON_ALIASES: &[(&str, &str)] = &[
+    ("end_turn", "stop"),
+    ("STOP", "stop"),
+    ("tool_use", "tool_calls"),
+    ("max_tokens", "length"),
+    ("MAX_TOKENS", "length"),
+    ("refusal", "content_filter"),
+];
+
 fn openai_chat_codec_table_contains(table: &[(&str, bool)], value: &str) -> bool {
     routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
 }
@@ -281,12 +291,13 @@ pub(crate) fn project_v3_openai_chat_client_response_with_source_terminal(
             .and_then(|details| details.get("reason"))
             .and_then(Value::as_str)
             .or_else(|| {
-                source_terminal_reason.map(|reason| match reason {
-                    "end_turn" | "STOP" => "stop",
-                    "tool_use" => "tool_calls",
-                    "max_tokens" | "MAX_TOKENS" => "length",
-                    "refusal" => "content_filter",
-                    reason => reason,
+                source_terminal_reason.map(|reason| {
+                    routecodex_v3_config::table_fsm::select(
+                        OPENAI_CHAT_FINISH_REASON_ALIASES,
+                        |row| row.0 == reason,
+                    )
+                    .map(|row| row.1)
+                    .unwrap_or(reason)
                 })
             }),
     );

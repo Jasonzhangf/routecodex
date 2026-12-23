@@ -16,6 +16,21 @@ const REASONING_EFFORT_DISABLED_VALUES: &[(&str, bool)] = &[
 const REASONING_CONTEXT_POLICIES: &[(&str, bool)] =
     &[("auto", true), ("current_turn", true), ("all_turns", true)];
 
+// @table:decisions object=OpenAiChatReasoningSummaryPolicyEffort module=outbound-format
+const OPENAI_CHAT_REASONING_SUMMARY_POLICY_EFFORT: &[(&str, &str)] =
+    &[("auto", "medium"), ("concise", "low"), ("detailed", "high")];
+// @table:decisions object=ReasoningEffortRanks module=outbound-format
+const REASONING_EFFORT_RANKS: &[(&str, u8)] = &[
+    ("none", 0),
+    ("minimal", 0),
+    ("low", 1),
+    ("medium", 2),
+    ("high", 3),
+    ("xhigh", 4),
+    ("ultra", 5),
+    ("max", 5),
+];
+
 fn outbound_metadata_table_contains(table: &[(&str, bool)], value: &str) -> bool {
     routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
 }
@@ -108,17 +123,19 @@ pub(super) fn project_openai_chat_reasoning_summary_policy(
     let Some(summary) = row.remove("reasoning_summary_policy") else {
         return Ok(());
     };
-    let summary_effort = match summary.as_str() {
-        Some("auto") => "medium",
-        Some("concise") => "low",
-        Some("detailed") => "high",
-        _ => {
-            return Err(
-                "MalformedOutboundField target_protocol=openai_chat path=$.request.reasoning_summary_policy"
-                    .to_string(),
+    let summary_effort = summary
+        .as_str()
+        .and_then(|policy| {
+            routecodex_v3_config::table_fsm::select(
+                OPENAI_CHAT_REASONING_SUMMARY_POLICY_EFFORT,
+                |row| row.0 == policy,
             )
-        }
-    };
+            .map(|row| row.1)
+        })
+        .ok_or_else(|| {
+            "MalformedOutboundField target_protocol=openai_chat path=$.request.reasoning_summary_policy"
+                .to_string()
+        })?;
     let selected = match row.get("reasoning_effort") {
         None => summary_effort,
         Some(Value::String(value)) => {
@@ -183,13 +200,6 @@ pub(super) fn project_openai_chat_reasoning_context_policy(
 }
 
 fn reasoning_effort_rank(value: &str) -> Option<u8> {
-    match value {
-        "none" | "minimal" => Some(0),
-        "low" => Some(1),
-        "medium" => Some(2),
-        "high" => Some(3),
-        "xhigh" => Some(4),
-        "ultra" | "max" => Some(5),
-        _ => None,
-    }
+    routecodex_v3_config::table_fsm::select(REASONING_EFFORT_RANKS, |row| row.0 == value)
+        .map(|row| row.1)
 }

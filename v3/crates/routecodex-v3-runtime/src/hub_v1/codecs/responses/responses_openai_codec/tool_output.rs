@@ -96,13 +96,24 @@ pub(crate) fn canonical_content(output: &Value) -> Result<Value, String> {
     }
 }
 
+// @table:decisions object=ResponsesOpenAiChatImagePartTypes module=responses-tool-output
+const RESPONSES_TOOL_OUTPUT_IMAGE_PART_TYPES: &[(&str, bool)] =
+    &[("input_image", true), ("image_url", true), ("image", true)];
+// @table:decisions object=ResponsesOpenAiChatImageFallbackFields module=responses-tool-output
+const RESPONSES_TOOL_OUTPUT_IMAGE_FALLBACK_FIELDS: &[(&str, bool)] =
+    &[("image_url", true), ("file_url", true), ("data", true)];
+
+fn tool_output_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 pub(crate) fn image_url(part: &Map<String, Value>) -> Option<Value> {
     match part.get("type").and_then(Value::as_str) {
-        Some("input_image" | "image_url" | "image") => {}
+        Some(kind) if tool_output_table_contains(RESPONSES_TOOL_OUTPUT_IMAGE_PART_TYPES, kind) => {}
         Some(_) => return None,
-        None if part.contains_key("image_url")
-            || part.contains_key("file_url")
-            || part.contains_key("data") => {}
+        None if part.keys().any(|key| {
+            tool_output_table_contains(RESPONSES_TOOL_OUTPUT_IMAGE_FALLBACK_FIELDS, key)
+        }) => {}
         None => return None,
     }
     let source = part

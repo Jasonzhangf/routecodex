@@ -15,6 +15,14 @@ const GEMINI_USAGE_FIELDS: &[(&str, &str, Option<&str>)] = &[
     ("totalTokenCount", "total_tokens", None),
 ];
 
+// @table:decisions object=GeminiFinishReasonProjection module=runtime-codecs
+const GEMINI_FINISH_REASON_PROJECTION: &[(&str, &str)] = &[
+    ("length", "max_tokens"),
+    ("max_output_tokens", "max_tokens"),
+    ("end_turn", "stop"),
+    ("tool_calls", "stop"),
+];
+
 pub(crate) fn project_gemini_response(payload: &Value, request_id: &str) -> Result<Value, String> {
     let terminal = interpret_gemini_terminal(payload)?;
     let candidates = terminal.candidates;
@@ -202,9 +210,13 @@ pub(crate) fn project_responses_to_gemini_client(
                     .and_then(Value::as_str)
             });
         let hub_reason = match reason {
-            Some("length" | "max_output_tokens") => Some("max_tokens"),
-            Some("end_turn" | "tool_calls") => Some("stop"),
-            Some(reason) => Some(reason),
+            Some(reason) => Some(
+                routecodex_v3_config::table_fsm::select(GEMINI_FINISH_REASON_PROJECTION, |row| {
+                    row.0 == reason
+                })
+                .map(|row| row.1)
+                .unwrap_or(reason),
+            ),
             None if root.get("status").and_then(Value::as_str) == Some("completed") => Some("stop"),
             None => None,
         };

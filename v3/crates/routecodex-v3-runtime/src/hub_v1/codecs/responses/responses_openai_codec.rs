@@ -1524,6 +1524,21 @@ fn copy_v3_responses_item_extension_fields(
     Ok(())
 }
 
+// @table:decisions object=ResponsesOpenAiChatTextContentPartTypes module=responses-codec
+const RESPONSES_OPENAI_CHAT_TEXT_PART_TYPES: &[(&str, bool)] =
+    &[("input_text", true), ("output_text", true), ("text", true)];
+// @table:decisions object=ResponsesOpenAiChatReasoningContentPartTypes module=responses-codec
+const RESPONSES_OPENAI_CHAT_REASONING_PART_TYPES: &[(&str, bool)] = &[
+    ("reasoning_text", true),
+    ("thinking", true),
+    ("reasoning", true),
+];
+// @table:decisions object=ResponsesOpenAiChatImageContentPartTypes module=responses-codec
+const RESPONSES_OPENAI_CHAT_IMAGE_PART_TYPES: &[(&str, bool)] =
+    &[("input_image", true), ("image_url", true)];
+// @table:decisions object=ResponsesOpenAiChatRefusalContentPartTypes module=responses-codec
+const RESPONSES_OPENAI_CHAT_REFUSAL_PART_TYPES: &[(&str, bool)] = &[("refusal", true)];
+
 fn build_v3_openai_chat_content_from_responses_content(
     content: Option<&Value>,
 ) -> Result<(Value, Vec<String>), String> {
@@ -1543,46 +1558,49 @@ fn build_v3_openai_chat_content_from_responses_content(
             "Responses message content part must be an object before OpenAI Chat encoding"
                 .to_string()
         })?;
-        match object.get("type").and_then(Value::as_str) {
-            Some("input_text" | "output_text" | "text") => {
-                let mut converted = object.clone();
-                converted.insert("type".to_string(), Value::String("text".to_string()));
-                if let Some(text) = converted.get_mut("text") {
-                    if !text.is_string() {
-                        *text = Value::String(text.to_string());
-                    }
+        let Some(part_type) = object.get("type").and_then(Value::as_str) else {
+            return Err(
+                "Responses message content part is missing type before OpenAI Chat encoding"
+                    .to_string(),
+            );
+        };
+        if responses_openai_codec_table_contains(RESPONSES_OPENAI_CHAT_TEXT_PART_TYPES, part_type) {
+            let mut converted = object.clone();
+            converted.insert("type".to_string(), Value::String("text".to_string()));
+            if let Some(text) = converted.get_mut("text") {
+                if !text.is_string() {
+                    *text = Value::String(text.to_string());
                 }
-                converted_parts.push(Value::Object(converted));
             }
-            Some("reasoning_text" | "thinking" | "reasoning") => {
-                reasoning_segments.extend(collect_v3_openai_chat_reasoning_segments(Some(part)));
-            }
-            Some("input_image" | "image_url") => {
-                converted_parts.push(convert_v3_responses_image_part_to_openai_chat_part(object));
-            }
-            Some("refusal") => {
-                // A provider refusal is legal business content: preserve it
-                // faithfully in the continuation history rather than treating
-                // the whole assistant message as unsupported.
-                let mut converted = object.clone();
-                if let Some(text) = converted.get_mut("refusal") {
-                    if !text.is_string() {
-                        *text = Value::String(text.to_string());
-                    }
+            converted_parts.push(Value::Object(converted));
+        } else if responses_openai_codec_table_contains(
+            RESPONSES_OPENAI_CHAT_REASONING_PART_TYPES,
+            part_type,
+        ) {
+            reasoning_segments.extend(collect_v3_openai_chat_reasoning_segments(Some(part)));
+        } else if responses_openai_codec_table_contains(
+            RESPONSES_OPENAI_CHAT_IMAGE_PART_TYPES,
+            part_type,
+        ) {
+            converted_parts.push(convert_v3_responses_image_part_to_openai_chat_part(object));
+        } else if responses_openai_codec_table_contains(
+            RESPONSES_OPENAI_CHAT_REFUSAL_PART_TYPES,
+            part_type,
+        ) {
+            // A provider refusal is legal business content: preserve it
+            // faithfully in the continuation history rather than treating
+            // the whole assistant message as unsupported.
+            let mut converted = object.clone();
+            if let Some(text) = converted.get_mut("refusal") {
+                if !text.is_string() {
+                    *text = Value::String(text.to_string());
                 }
-                converted_parts.push(Value::Object(converted));
             }
-            Some(other) => {
-                return Err(format!(
-                    "unsupported Responses message content part for OpenAI Chat provider encoding: {other}"
-                ));
-            }
-            None => {
-                return Err(
-                    "Responses message content part is missing type before OpenAI Chat encoding"
-                        .to_string(),
-                );
-            }
+            converted_parts.push(Value::Object(converted));
+        } else {
+            return Err(format!(
+                "unsupported Responses message content part for OpenAI Chat provider encoding: {part_type}"
+            ));
         }
     }
     Ok((Value::Array(converted_parts), reasoning_segments))

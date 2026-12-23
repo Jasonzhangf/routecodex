@@ -476,14 +476,20 @@ fn compile_v2_provider_models(
         .collect()
 }
 
+// @table:decisions object=ProviderCapabilityAliases module=config-provider
+const PROVIDER_CAPABILITY_ALIASES: &[(&str, &str)] = &[
+    ("thinking", "reasoning"),
+    ("web_search_direct", "web_search"),
+];
+
 fn normalize_v2_capabilities(capabilities: Vec<String>) -> Vec<String> {
     let mut result = BTreeSet::new();
     for capability in capabilities {
-        let mapped = match capability.as_str() {
-            "thinking" => "reasoning",
-            "web_search_direct" => "web_search",
-            value => value,
-        };
+        let mapped = crate::table_fsm::select(PROVIDER_CAPABILITY_ALIASES, |row| {
+            row.0 == capability.as_str()
+        })
+        .map(|row| row.1)
+        .unwrap_or(capability.as_str());
         result.insert(mapped.to_string());
     }
     result.into_iter().collect()

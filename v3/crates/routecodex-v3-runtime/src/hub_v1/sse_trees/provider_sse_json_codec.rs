@@ -17,6 +17,16 @@ pub(crate) enum V3ProviderResponsesJsonFrameOutcome {
     Failure { code: String, message: String },
 }
 
+// @table:decisions object=AnthropicDeltaRequiredStringFields module=runtime-sse
+const ANTHROPIC_DELTA_REQUIRED_STRING_FIELDS: &[(&str, &str)] = &[
+    ("text_delta", "text"),
+    ("thinking_delta", "thinking"),
+    ("input_json_delta", "partial_json"),
+    ("signature_delta", "signature"),
+];
+// @table:decisions object=AnthropicCitationDeltaTypes module=runtime-sse
+const ANTHROPIC_CITATION_DELTA_TYPES: &[(&str, bool)] = &[("citations_delta", true)];
+
 pub(crate) fn parse_v3_provider_sse_json_data(data: &str) -> Result<Option<Value>, String> {
     let data = data.trim();
     if data.is_empty() || data == "[DONE]" {
@@ -740,20 +750,29 @@ fn classify_v3_provider_anthropic_json_event(
             let delta_type = delta.get("type").and_then(Value::as_str).ok_or_else(|| {
                 "provider Anthropic content_block_delta requires delta.type".to_string()
             })?;
-            let has_output = match delta_type {
-                "text_delta" => has_string(delta.get("text"))?,
-                "thinking_delta" => {
-                    has_string(delta.get("thinking").or_else(|| delta.get("text")))?
-                }
-                "input_json_delta" => has_string(delta.get("partial_json"))?,
-                "signature_delta" => has_string(delta.get("signature"))?,
-                "citations_delta" => delta.get("citation").is_some(),
-                other => {
-                    eprintln!(
-                        "[v3-sse-warning] protocol=anthropic stage=content_block_delta delta_type={other:?} reason=unregistered_delta_ignored"
-                    );
-                    false
-                }
+            let has_output = if let Some(row) = routecodex_v3_config::table_fsm::select(
+                ANTHROPIC_DELTA_REQUIRED_STRING_FIELDS,
+                |row| row.0 == delta_type,
+            ) {
+                let field = row.1;
+                let value = if field == "thinking" {
+                    delta.get("thinking").or_else(|| delta.get("text"))
+                } else {
+                    delta.get(field)
+                };
+                has_string(value)?
+            } else if routecodex_v3_config::table_fsm::select(
+                ANTHROPIC_CITATION_DELTA_TYPES,
+                |&(row, _)| row == delta_type,
+            )
+            .is_some()
+            {
+                delta.get("citation").is_some()
+            } else {
+                eprintln!(
+                    "[v3-sse-warning] protocol=anthropic stage=content_block_delta delta_type={delta_type:?} reason=unregistered_delta_ignored"
+                );
+                false
             };
             Ok(if has_output {
                 V3ProviderResponsesJsonFrameOutcome::StartClientStream

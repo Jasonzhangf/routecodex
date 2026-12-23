@@ -19,6 +19,62 @@ pub(super) enum V3AnthropicResponseContentBlockKind {
     Unknown,
 }
 
+// @table:decisions object=AnthropicResponseContentBlockTypes module=anthropic-codec
+const ANTHROPIC_RESPONSE_CONTENT_BLOCK_TYPES: &[(&str, V3AnthropicResponseContentBlockKind)] = &[
+    ("text", V3AnthropicResponseContentBlockKind::Text),
+    ("thinking", V3AnthropicResponseContentBlockKind::Thinking),
+    (
+        "redacted_thinking",
+        V3AnthropicResponseContentBlockKind::RedactedThinking,
+    ),
+    ("tool_use", V3AnthropicResponseContentBlockKind::ToolUse),
+    (
+        "server_tool_use",
+        V3AnthropicResponseContentBlockKind::ServerToolUse,
+    ),
+    (
+        "web_search_tool_result",
+        V3AnthropicResponseContentBlockKind::WebSearchToolResult,
+    ),
+    (
+        "web_fetch_tool_result",
+        V3AnthropicResponseContentBlockKind::WebFetchToolResult,
+    ),
+    (
+        "code_execution_tool_result",
+        V3AnthropicResponseContentBlockKind::CodeExecutionToolResult,
+    ),
+    (
+        "bash_code_execution_tool_result",
+        V3AnthropicResponseContentBlockKind::BashCodeExecutionToolResult,
+    ),
+    (
+        "text_editor_code_execution_tool_result",
+        V3AnthropicResponseContentBlockKind::TextEditorCodeExecutionToolResult,
+    ),
+    (
+        "tool_search_tool_result",
+        V3AnthropicResponseContentBlockKind::ToolSearchToolResult,
+    ),
+    (
+        "container_upload",
+        V3AnthropicResponseContentBlockKind::ContainerUpload,
+    ),
+];
+// @table:decisions object=AnthropicTerminalHubReasons module=anthropic-codec
+const ANTHROPIC_TERMINAL_KINDS_BY_HUB_REASON: &[(&str, V3AnthropicTerminalKind)] = &[
+    ("stop", V3AnthropicTerminalKind::EndTurn),
+    ("tool_calls", V3AnthropicTerminalKind::ToolUse),
+    ("max_tokens", V3AnthropicTerminalKind::MaxTokens),
+    ("stop_sequence", V3AnthropicTerminalKind::StopSequence),
+    ("pause_turn", V3AnthropicTerminalKind::PauseTurn),
+    ("content_filter", V3AnthropicTerminalKind::Refusal),
+    (
+        "context_window_exceeded",
+        V3AnthropicTerminalKind::ContextWindowExceeded,
+    ),
+];
+
 impl V3AnthropicResponseContentBlockKind {
     pub(super) fn parse(part: &Value, index: usize) -> Result<Self, V3AnthropicCodecError> {
         let content_type = part
@@ -26,22 +82,16 @@ impl V3AnthropicResponseContentBlockKind {
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
             .ok_or(V3AnthropicCodecError::MalformedResponseContentBlockType { index })?;
-        match content_type {
-            "text" => Ok(Self::Text),
-            "thinking" => Ok(Self::Thinking),
-            "redacted_thinking" => Ok(Self::RedactedThinking),
-            "tool_use" => Ok(Self::ToolUse),
-            "server_tool_use" => Ok(Self::ServerToolUse),
-            "web_search_tool_result" => Ok(Self::WebSearchToolResult),
-            "web_fetch_tool_result" => Ok(Self::WebFetchToolResult),
-            "code_execution_tool_result" => Ok(Self::CodeExecutionToolResult),
-            "bash_code_execution_tool_result" => Ok(Self::BashCodeExecutionToolResult),
-            "text_editor_code_execution_tool_result" => Ok(Self::TextEditorCodeExecutionToolResult),
-            "tool_search_tool_result" => Ok(Self::ToolSearchToolResult),
-            "container_upload" => Ok(Self::ContainerUpload),
-            other => {
+        match routecodex_v3_config::table_fsm::select(
+            ANTHROPIC_RESPONSE_CONTENT_BLOCK_TYPES,
+            |row| row.0 == content_type,
+        )
+        .map(|row| row.1)
+        {
+            Some(kind) => Ok(kind),
+            None => {
                 eprintln!(
-                    "[v3-response-warning] protocol=anthropic stage=response_content_block index={index} content_type={other:?} reason=unknown_block_ignored"
+                    "[v3-response-warning] protocol=anthropic stage=response_content_block index={index} content_type={content_type:?} reason=unknown_block_ignored"
                 );
                 Ok(Self::Unknown)
             }
@@ -130,21 +180,15 @@ pub(super) fn project_v3_anthropic_terminal_as_responses_terminal(
         reason: format!("unknown value '{stop_reason}'"),
     })?;
 
-    let kind = match hub_reason {
-        "stop" => V3AnthropicTerminalKind::EndTurn,
-        "tool_calls" => V3AnthropicTerminalKind::ToolUse,
-        "max_tokens" => V3AnthropicTerminalKind::MaxTokens,
-        "stop_sequence" => V3AnthropicTerminalKind::StopSequence,
-        "pause_turn" => V3AnthropicTerminalKind::PauseTurn,
-        "content_filter" => V3AnthropicTerminalKind::Refusal,
-        "context_window_exceeded" => V3AnthropicTerminalKind::ContextWindowExceeded,
-        other => {
-            return Err(V3AnthropicCodecError::InvalidTerminalField {
-                field: "stop_reason",
-                reason: format!("finish_reason_map produced unsupported hub value '{other}'"),
-            })
-        }
-    };
+    let kind =
+        routecodex_v3_config::table_fsm::select(ANTHROPIC_TERMINAL_KINDS_BY_HUB_REASON, |row| {
+            row.0 == hub_reason
+        })
+        .map(|row| row.1)
+        .ok_or_else(|| V3AnthropicCodecError::InvalidTerminalField {
+            field: "stop_reason",
+            reason: format!("finish_reason_map produced unsupported hub value '{hub_reason}'"),
+        })?;
 
     let stop_sequence = match (kind, object.get("stop_sequence")) {
         (V3AnthropicTerminalKind::StopSequence, Some(Value::String(value)))
