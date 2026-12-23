@@ -2,7 +2,25 @@ use provider_compat_core::deepseek_capability::{plan_deepseek_compat, DeepseekCo
 
 #[test]
 fn deepseek_capability_prechange_equivalence_matrix() {
-    for profile in [None, Some(""), Some(" "), Some("\t\r\n"), Some("chat:deepseek-max"), Some("responses:deepseek-console-go"), Some(" chat:deepseek-max "), Some("\tresponses:deepseek-console-go\r\n"), Some(" chat:deepseek-max "), Some(" responses:deepseek-console-go "), Some("​chat:deepseek-max"), Some("chat:deepseek-max​"), Some("CHAT:DEEPSEEK-MAX"), Some("chat: deepseek-max"), Some("xchat:deepseek-max"), Some("chat:deepseek-maxx"), Some("unknown")] {
+    for profile in [
+        None,
+        Some(""),
+        Some(" "),
+        Some("\t\r\n"),
+        Some("chat:deepseek-max"),
+        Some("responses:deepseek-console-go"),
+        Some(" chat:deepseek-max "),
+        Some("\tresponses:deepseek-console-go\r\n"),
+        Some(" chat:deepseek-max "),
+        Some(" responses:deepseek-console-go "),
+        Some("\u{200B}chat:deepseek-max"),
+        Some("chat:deepseek-max\u{200B}"),
+        Some("CHAT:DEEPSEEK-MAX"),
+        Some("chat: deepseek-max"),
+        Some("xchat:deepseek-max"),
+        Some("chat:deepseek-maxx"),
+        Some("unknown"),
+    ] {
         for model in [
             "alias",
             "deepseek-v4-flash",

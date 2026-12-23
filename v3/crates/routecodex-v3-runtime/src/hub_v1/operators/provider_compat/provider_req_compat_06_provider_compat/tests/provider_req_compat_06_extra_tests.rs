@@ -48,7 +48,7 @@ fn openai_chat_deepseek_v41_preserves_standard_chat_parallel_tool_calls() {
 
 #[test]
 fn deepseek_runtime_consumer_equivalence_matrix() {
-    for profile in [None, Some(""), Some(" "), Some("\t\r\n"), Some("chat:deepseek-max"), Some("responses:deepseek-console-go"), Some(" chat:deepseek-max "), Some("\tresponses:deepseek-console-go\r\n"), Some(" chat:deepseek-max "), Some(" responses:deepseek-console-go "), Some("​chat:deepseek-max"), Some("chat:deepseek-max​"), Some("CHAT:DEEPSEEK-MAX"), Some("chat: deepseek-max"), Some("xchat:deepseek-max"), Some("chat:deepseek-maxx"), Some("unknown")] {
+    for profile in [None, Some(""), Some(" "), Some("\t\r\n"), Some("chat:deepseek-max"), Some("responses:deepseek-console-go"), Some(" chat:deepseek-max "), Some("\tresponses:deepseek-console-go\r\n"), Some(" chat:deepseek-max "), Some(" responses:deepseek-console-go "), Some("\u{200B}chat:deepseek-max"), Some("chat:deepseek-max\u{200B}"), Some("CHAT:DEEPSEEK-MAX"), Some("chat: deepseek-max"), Some("xchat:deepseek-max"), Some("chat:deepseek-maxx"), Some("unknown")] {
         for model in ["alias", " DEEPSEEK-V4.1-FLASH ", "deepseek-v3"] {
             for protocol in [
                 V3HubProviderWireProtocol::OpenAiChat,

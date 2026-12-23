@@ -1,7 +1,4 @@
-use super::{
-    deepseek_compat_plan, V3HubProviderWireProtocol,
-    V3ProviderCompatError,
-};
+use super::{deepseek_compat_plan, V3HubProviderWireProtocol, V3ProviderCompatError};
 use crate::projection_drop_log::V3ProjectionDropRecord;
 use routecodex_v3_config::table_fsm::{decide_one, select, DecisionError};
 use serde_json::Value;
