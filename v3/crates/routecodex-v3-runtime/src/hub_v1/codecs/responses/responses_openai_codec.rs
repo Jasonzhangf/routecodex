@@ -15,6 +15,56 @@ pub(super) use tool_output::{
     canonical_content as responses_tool_output_content, image_url as responses_image_url,
 };
 
+// @table:decisions object=ResponsesToChatPassthroughFields module=responses-openai-codec
+const RESPONSES_TO_CHAT_PASSTHROUGH_FIELDS: &[(&str, bool)] = &[
+    ("tool_choice", true),
+    ("parallel_tool_calls", true),
+    ("user", true),
+    ("temperature", true),
+    ("top_p", true),
+    ("top_k", true),
+    ("logit_bias", true),
+    ("seed", true),
+    ("stream", true),
+    ("response_format", true),
+    ("max_tokens", true),
+    ("stop", true),
+    ("service_tier", true),
+    ("prompt_cache_retention", true),
+    ("background", true),
+    ("conversation", true),
+    ("max_tool_calls", true),
+    ("prompt", true),
+    ("truncation", true),
+    ("web_search_options", true),
+    ("thinking", true),
+];
+
+// @table:decisions object=ResponsesRequestExtensionFields module=responses-openai-codec
+const RESPONSES_REQUEST_EXTENSION_FIELDS: &[(&str, bool)] =
+    &[("prompt_cache_key", true), ("store", true), ("text", true)];
+
+// @table:decisions object=ResponsesReasoningTextFields module=responses-openai-codec
+const RESPONSES_REASONING_TEXT_FIELDS: &[(&str, bool)] = &[
+    ("text", true),
+    ("content", true),
+    ("summary", true),
+    ("reasoning_content", true),
+    ("thinking", true),
+];
+
+// @table:decisions object=ResponsesImageSourceKeyFields module=responses-openai-codec
+const RESPONSES_IMAGE_SOURCE_KEY_FIELDS: &[(&str, bool)] = &[
+    ("image_url", true),
+    ("url", true),
+    ("file_url", true),
+    ("data", true),
+];
+
+// @table:decisions object=ResponsesImageMediaTypeFields module=responses-openai-codec
+const RESPONSES_IMAGE_MEDIA_TYPE_FIELDS: &[(&str, bool)] =
+    &[("media_type", true), ("mime_type", true)];
+
 // @table:decisions object=ResponsesInputItemKind module=responses-openai-codec
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResponsesInputItemKind {
@@ -390,30 +440,8 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
         request.insert("tools".to_string(), value.clone());
     }
     request.extend(routecodex_v3_config::table_fsm::matching_map(
-        &[
-            "tool_choice",
-            "parallel_tool_calls",
-            "user",
-            "temperature",
-            "top_p",
-            "top_k",
-            "logit_bias",
-            "seed",
-            "stream",
-            "response_format",
-            "max_tokens",
-            "stop",
-            "service_tier",
-            "prompt_cache_retention",
-            "background",
-            "conversation",
-            "max_tool_calls",
-            "prompt",
-            "truncation",
-            "web_search_options",
-            "thinking",
-        ],
-        |&key| root.get(key).map(|value| (key.to_string(), value.clone())),
+        RESPONSES_TO_CHAT_PASSTHROUGH_FIELDS,
+        |&(key, _)| root.get(key).map(|value| (key.to_string(), value.clone())),
     ));
     let mut responses_request_extension = Map::new();
     if let Some(metadata) = root.get("metadata") {
@@ -429,8 +457,8 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
         responses_request_extension.insert("client_metadata".to_string(), client_metadata.clone());
     }
     responses_request_extension.extend(routecodex_v3_config::table_fsm::matching_map(
-        &["prompt_cache_key", "store", "text"],
-        |&key| root.get(key).map(|value| (key.to_string(), value.clone())),
+        RESPONSES_REQUEST_EXTENSION_FIELDS,
+        |&(key, _)| root.get(key).map(|value| (key.to_string(), value.clone())),
     ));
     if !responses_request_extension.is_empty() {
         request.insert(
@@ -1506,14 +1534,8 @@ fn collect_v3_openai_chat_reasoning_segments(value: Option<&Value>) -> Vec<Strin
             // Codex 回传的 reasoning item 常带显式 `content: null` 占位（明文在
             // `summary`），JSON null 等价于缺失，必须按 key 顺序取第一个非 null 值。
             let picked = routecodex_v3_config::table_fsm::matching_map(
-                &[
-                    "text",
-                    "content",
-                    "summary",
-                    "reasoning_content",
-                    "thinking",
-                ],
-                |&key| row.get(key).filter(|value| !value.is_null()),
+                RESPONSES_REASONING_TEXT_FIELDS,
+                |&(key, _)| row.get(key).filter(|value| !value.is_null()),
             )
             .next();
             picked
@@ -1544,10 +1566,10 @@ fn read_v3_trimmed_owned(text: &str) -> Option<String> {
 fn convert_v3_responses_image_part_to_openai_chat_part(part: &Map<String, Value>) -> Value {
     let image_url = responses_image_url(part);
     let source_key = image_url.as_ref().and_then(|_| {
-        routecodex_v3_config::table_fsm::ordered(&["image_url", "url", "file_url", "data"], |key| {
+        routecodex_v3_config::table_fsm::ordered(RESPONSES_IMAGE_SOURCE_KEY_FIELDS, |(key, _)| {
             part.contains_key(*key)
         })
-        .copied()
+        .map(|&(key, _)| key)
     });
     let mut converted = part.clone();
     converted.insert("type".to_string(), Value::String("image_url".to_string()));
@@ -1561,11 +1583,10 @@ fn convert_v3_responses_image_part_to_openai_chat_part(part: &Map<String, Value>
                 .and_then(Value::as_str)
                 .is_some_and(|data| !data.starts_with("data:image/"))
         {
-            if let Some(&media_type_key) =
-                routecodex_v3_config::table_fsm::ordered(&["media_type", "mime_type"], |key| {
-                    part.contains_key(*key)
-                })
-            {
+            if let Some(&(media_type_key, _)) = routecodex_v3_config::table_fsm::ordered(
+                RESPONSES_IMAGE_MEDIA_TYPE_FIELDS,
+                |(key, _)| part.contains_key(*key),
+            ) {
                 converted.remove(media_type_key);
             }
         }

@@ -131,8 +131,12 @@ pub fn characterize_v3_openai_chat_hub_response_semantic_to_client_projection(
 /// the next turn's `tool_call_id` is rejected as an orphan. If no field carries a
 /// non-empty identity the projection yields an empty id, which the request-side
 /// governance rejects explicitly rather than fabricating one.
+// @table:decisions object=OpenAiChatToolIdentityFields module=openai-chat-codec
+const OPENAI_CHAT_TOOL_IDENTITY_FIELDS: &[(&str, bool)] =
+    &[("call_id", true), ("tool_call_id", true), ("id", true)];
+
 fn read_v3_openai_chat_tool_identity(item: &Map<String, Value>) -> &str {
-    routecodex_v3_config::table_fsm::matching_map(&["call_id", "tool_call_id", "id"], |&key| {
+    routecodex_v3_config::table_fsm::matching_map(OPENAI_CHAT_TOOL_IDENTITY_FIELDS, |&(key, _)| {
         item.get(key)
             .and_then(Value::as_str)
             .map(str::trim)

@@ -853,9 +853,10 @@ pub fn apply_target_scheduler_transition(
     (*plan).into_scheduler_state()
 }
 
-pub const DEFAULT_AUTOMATIC_COOLDOWN_SCOPES: &[&str] = &[
-    "provider_key_health_cooldown",
-    "provider_cooldown_probe_pending",
+// @table:decisions object=DefaultAutomaticCooldownScopes module=target-select
+pub const DEFAULT_AUTOMATIC_COOLDOWN_SCOPES: &[(&str, bool)] = &[
+    ("provider_key_health_cooldown", true),
+    ("provider_cooldown_probe_pending", true),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -912,7 +913,7 @@ pub const DEFAULT_HEALTH_BLOCK_RULES: &[V3HealthBlockRuleRow] = &[
 ];
 
 pub fn resolve_health_block_with_rules(
-    automatic_cooldown_scopes: &[&str],
+    automatic_cooldown_scopes: &[(&str, bool)],
     health_block_rules: &[V3HealthBlockRuleRow],
     available: bool,
     manual: bool,
@@ -922,7 +923,10 @@ pub fn resolve_health_block_with_rules(
     let automatic = logic::and(
         logic::not(scopes.is_empty()),
         scopes.iter().all(|scope| {
-            ordered(automatic_cooldown_scopes, |name| cmp::eq(*name, scope)).is_some()
+            ordered(automatic_cooldown_scopes, |&(name, enabled)| {
+                enabled && cmp::eq(name, scope)
+            })
+            .is_some()
         }),
     );
     decide_one(
@@ -1531,7 +1535,7 @@ pub struct V3ColdTargetCandidateRow {
 pub struct V3TargetSelectColdTable {
     pub active_key_success_rules: &'static [V3ActiveKeySuccessRuleRow],
     pub active_key_delivery_rules: &'static [V3ActiveKeyDeliveryRuleRow],
-    pub automatic_cooldown_scopes: &'static [&'static str],
+    pub automatic_cooldown_scopes: &'static [(&'static str, bool)],
     pub health_block_rules: &'static [V3HealthBlockRuleRow],
     pub eligibility_rules: &'static [V3CandidateEligibilityRuleRow],
     pub revival_permission_rules: &'static [V3RevivalPermissionRuleRow],

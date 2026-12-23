@@ -745,6 +745,13 @@ fn provider_failure_output(
     }
 }
 
+// @table:decisions object=GeminiModelActionSuffixes module=gemini-codec
+const GEMINI_MODEL_ACTION_SUFFIXES: &[(&str, bool)] = &[
+    ("/generateContent", true),
+    (":generateContent", true),
+    (":streamGenerateContent", true),
+];
+
 pub(crate) fn gemini_model_from_endpoint_path(
     endpoint_path: &str,
 ) -> Result<String, V3GeminiRelayRuntimeError> {
@@ -752,14 +759,10 @@ pub(crate) fn gemini_model_from_endpoint_path(
         .strip_prefix("/v1beta/models/")
         .and_then(|value| {
             routecodex_v3_config::table_fsm::ordered(
-                &[
-                    "/generateContent",
-                    ":generateContent",
-                    ":streamGenerateContent",
-                ],
-                |&action| value.ends_with(action),
+                GEMINI_MODEL_ACTION_SUFFIXES,
+                |&(action, _)| value.ends_with(action),
             )
-            .and_then(|&action| value.strip_suffix(action))
+            .and_then(|&(action, _)| value.strip_suffix(action))
         })
         .filter(|value| !value.is_empty() && !value.contains('/') && !value.contains(':'))
         .ok_or_else(|| V3GeminiRelayRuntimeError::EndpointPath(endpoint_path.to_string()))?;

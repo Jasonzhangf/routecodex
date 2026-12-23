@@ -1147,32 +1147,32 @@ fn direct_responses_item_has_visible_text(item: &Value) -> bool {
     }
 }
 
+// @table:decisions object=DirectResponsesReasonPointers module=runtime-sse
+const DIRECT_RESPONSES_REASON_POINTERS: &[(&str, bool)] = &[
+    ("/finish_reason", true),
+    ("/finishReason", true),
+    ("/stop_reason", true),
+    ("/stopReason", true),
+    ("/delta/stop_reason", true),
+    ("/message/stop_reason", true),
+    ("/response/finish_reason", true),
+    ("/response/finishReason", true),
+    ("/response/stop_reason", true),
+    ("/response/stopReason", true),
+    ("/choices/0/finish_reason", true),
+    ("/candidates/0/finishReason", true),
+];
+
 fn read_direct_responses_explicit_reason(payload: &Value) -> Option<String> {
     // Match the existing outer-first protocol helper priority, but retain the
     // provider's complete string. This does not change generic/Relay reading.
-    routecodex_v3_config::table_fsm::matching_map(
-        &[
-            "/finish_reason",
-            "/finishReason",
-            "/stop_reason",
-            "/stopReason",
-            "/delta/stop_reason",
-            "/message/stop_reason",
-            "/response/finish_reason",
-            "/response/finishReason",
-            "/response/stop_reason",
-            "/response/stopReason",
-            "/choices/0/finish_reason",
-            "/candidates/0/finishReason",
-        ],
-        |path| {
-            payload
-                .pointer(path)
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .map(str::to_owned)
-        },
-    )
+    routecodex_v3_config::table_fsm::matching_map(DIRECT_RESPONSES_REASON_POINTERS, |&(path, _)| {
+        payload
+            .pointer(path)
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+    })
     .next()
 }
 

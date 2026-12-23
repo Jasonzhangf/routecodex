@@ -210,16 +210,26 @@ fn v3_custom_tool_thinking_wrapper_at_resp03(
     Some((fields, native_input))
 }
 
-const TOOL_THINKING_RESPONSE_FIELDS: &[&str] = &["reason", "goal_alignment_confidence", "model_id"];
+// @table:decisions object=ToolThinkingResponseFields module=resp-chat-process
+const TOOL_THINKING_RESPONSE_FIELDS: &[(&str, bool)] = &[
+    ("reason", true),
+    ("goal_alignment_confidence", true),
+    ("model_id", true),
+];
 
 pub(super) fn tool_thinking_response_fields(
     wrapper: &Map<String, Value>,
 ) -> impl Iterator<Item = (String, Value)> + '_ {
-    routecodex_v3_config::table_fsm::matching_map(TOOL_THINKING_RESPONSE_FIELDS, |&key| {
-        wrapper
-            .get(key)
-            .map(|value| (key.to_owned(), value.clone()))
-    })
+    routecodex_v3_config::table_fsm::matching_map(
+        TOOL_THINKING_RESPONSE_FIELDS,
+        |&(key, enabled)| {
+            enabled.then(|| {
+                wrapper
+                    .get(key)
+                    .map(|value| (key.to_owned(), value.clone()))
+            })?
+        },
+    )
 }
 
 /// The complete registered custom wrapper boundary. Unknown business fields
@@ -230,9 +240,10 @@ pub(super) fn recognized_v3_custom_tool_wrapper_input_at_resp03(
 ) -> Option<&str> {
     if wrapper.keys().any(|key| {
         key != "input"
-            && routecodex_v3_config::table_fsm::select(TOOL_THINKING_RESPONSE_FIELDS, |&field| {
-                field == key
-            })
+            && routecodex_v3_config::table_fsm::select(
+                TOOL_THINKING_RESPONSE_FIELDS,
+                |&(field, enabled)| enabled && field == key,
+            )
             .is_none()
     }) {
         return None;
@@ -251,7 +262,7 @@ fn strip_v3_tool_thinking_fields_from_object_at_resp03(
             if let Some((_fields, native_input)) = v3_custom_tool_thinking_wrapper_at_resp03(object)
             {
                 object.insert("input".to_string(), Value::String(native_input));
-                for &field in TOOL_THINKING_RESPONSE_FIELDS {
+                for &(field, _) in TOOL_THINKING_RESPONSE_FIELDS {
                     object.remove(field);
                 }
             }
@@ -2114,12 +2125,12 @@ pub(crate) fn strip_v3_tool_thinking_request_artifacts_at_resp03(payload: &mut V
         // field names while dropping their descriptions.  Req04 rejects
         // native collisions before injection, so field names are the stable
         // request-local identity at Resp03; description matching is not.
-        let removed: Vec<_> =
-            routecodex_v3_config::table_fsm::matching(TOOL_THINKING_RESPONSE_FIELDS, |name| {
-                properties.contains_key(*name)
-            })
-            .copied()
-            .collect();
+        let removed: Vec<_> = routecodex_v3_config::table_fsm::matching(
+            TOOL_THINKING_RESPONSE_FIELDS,
+            |(name, _)| properties.contains_key(*name),
+        )
+        .map(|(name, _)| *name)
+        .collect();
         for name in &removed {
             properties.remove(*name);
         }
