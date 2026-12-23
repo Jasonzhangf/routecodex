@@ -2,6 +2,21 @@ use super::ResponsesTextFormatClass;
 use super::V3HubEntryProtocol;
 use serde_json::{json, Map, Value};
 
+// @table:decisions object=ResponsesToolAssociationFields module=outbound-format
+const RESPONSES_TOOL_ASSOCIATION_FIELDS: &[(&str, bool)] = &[
+    ("tool_index", true),
+    ("declaration_index", true),
+    ("canonical_index", true),
+    ("tool_fields", true),
+    ("bindings", true),
+    ("fields", true),
+    ("parameters_json_schema_present", true),
+];
+
+fn outbound_format_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 /// Gemini's URL action carries transport intent. The other standard protocols
 /// represent that same intent in the provider request's `stream` field.
 pub(crate) fn project_standard_request_transport_intent(
@@ -1003,15 +1018,9 @@ fn take_responses_request_chat_extension(
                         .and_then(Value::as_object)
                         .is_some_and(|tool| tool.keys().all(|key| key == "functionDeclarations"));
                     let known_association_fields = association.keys().all(|key| {
-                        matches!(
+                        outbound_format_table_contains(
+                            RESPONSES_TOOL_ASSOCIATION_FIELDS,
                             key.as_str(),
-                            "tool_index"
-                                | "declaration_index"
-                                | "canonical_index"
-                                | "tool_fields"
-                                | "bindings"
-                                | "fields"
-                                | "parameters_json_schema_present"
                         )
                     });
 

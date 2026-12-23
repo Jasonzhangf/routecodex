@@ -29,6 +29,17 @@ impl V3ToolThinkingTurnContext {
     }
 }
 
+// @table:decisions object=ToolThinkingContinuationOutputTypes module=runtime-tool-thinking-hooks
+const TOOL_THINKING_CONTINUATION_OUTPUT_TYPES: &[(&str, bool)] = &[
+    ("function_call_output", true),
+    ("custom_tool_call_output", true),
+    ("tool_call_output", true),
+];
+
+fn tool_thinking_hooks_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 pub(crate) fn compile_v3_tool_thinking_turn_context_at_req04(
     payload: &mut Value,
     current_payload_start: usize,
@@ -123,12 +134,14 @@ pub(crate) fn is_v3_tool_thinking_output_continuation(payload: &Value) -> bool {
         .is_some_and(|items| {
             !items.is_empty()
                 && items.iter().all(|item| {
-                    matches!(
-                        item.get("type").and_then(Value::as_str),
-                        Some(
-                            "function_call_output" | "custom_tool_call_output" | "tool_call_output"
-                        )
-                    )
+                    item.get("type")
+                        .and_then(Value::as_str)
+                        .is_some_and(|item_type| {
+                            tool_thinking_hooks_table_contains(
+                                TOOL_THINKING_CONTINUATION_OUTPUT_TYPES,
+                                item_type,
+                            )
+                        })
                 })
         })
 }

@@ -4,6 +4,22 @@ use super::client_metadata_projection::is_supported_client_metadata_key;
 use super::request_outbound_format::json_path_child;
 use crate::projection_drop_log::V3ProjectionDropRecord;
 
+// @table:decisions object=ReasoningEffortDisabledValues module=outbound-format
+const REASONING_EFFORT_DISABLED_VALUES: &[(&str, bool)] = &[
+    ("none", true),
+    ("off", true),
+    ("disabled", true),
+    ("disable", true),
+    ("false", true),
+];
+// @table:decisions object=ReasoningContextPolicies module=outbound-format
+const REASONING_CONTEXT_POLICIES: &[(&str, bool)] =
+    &[("auto", true), ("current_turn", true), ("all_turns", true)];
+
+fn outbound_metadata_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 pub(super) fn project_openai_client_metadata_to_metadata(
     projected: &mut Value,
     target_protocol: &str,
@@ -141,11 +157,8 @@ pub(super) fn project_openai_chat_reasoning_effort_from_reasoning(
         .map(str::trim)
         .filter(|effort| !effort.is_empty())?
         .to_ascii_lowercase();
-    (!matches!(
-        effort.as_str(),
-        "none" | "off" | "disabled" | "disable" | "false"
-    ))
-    .then_some(Value::String(effort))
+    (!outbound_metadata_table_contains(REASONING_EFFORT_DISABLED_VALUES, effort.as_str()))
+        .then_some(Value::String(effort))
 }
 
 pub(super) fn project_openai_chat_reasoning_context_policy(
@@ -159,7 +172,7 @@ pub(super) fn project_openai_chat_reasoning_context_policy(
     };
     let valid = context
         .as_str()
-        .is_some_and(|value| matches!(value, "auto" | "current_turn" | "all_turns"));
+        .is_some_and(|value| outbound_metadata_table_contains(REASONING_CONTEXT_POLICIES, value));
     if !valid {
         return Err(
             "MalformedOutboundField target_protocol=openai_chat path=$.request.reasoning_context_policy"

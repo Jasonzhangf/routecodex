@@ -18,6 +18,23 @@ fn is_local_web_search_tool_name(name: &str) -> bool {
     .unwrap_or(false)
 }
 
+// @table:decisions object=OpenAiChatResponsesItemEventTypes module=openai-chat-codec
+const OPENAI_CHAT_RESPONSES_ITEM_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.output_item.added", true),
+    ("response.output_item.done", true),
+];
+// @table:decisions object=OpenAiChatToolArgumentsEventTypes module=openai-chat-codec
+const OPENAI_CHAT_TOOL_ARGUMENTS_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.function_call_arguments.delta", true),
+    ("response.function_call_arguments.done", true),
+    ("response.custom_tool_call_input.delta", true),
+    ("response.custom_tool_call_input.done", true),
+];
+
+fn openai_chat_codec_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 pub type V3OpenAiChatCodecStage = V3ProtocolCodecStage;
 pub type V3OpenAiChatCodecTrace = V3ProtocolCodecTrace;
 pub type V3OpenAiChatHubRequestSemantic = V3ProtocolCodecEnvelope<HubRequestTag>;
@@ -852,17 +869,8 @@ impl V3OpenAiChatResponsesSseTransducer {
         }
         let has_item = object.get("item").is_some_and(Value::is_object);
         if (has_item
-            && matches!(
-                event_type,
-                "response.output_item.added" | "response.output_item.done"
-            ))
-            || matches!(
-                event_type,
-                "response.function_call_arguments.delta"
-                    | "response.function_call_arguments.done"
-                    | "response.custom_tool_call_input.delta"
-                    | "response.custom_tool_call_input.done"
-            )
+            && openai_chat_codec_table_contains(OPENAI_CHAT_RESPONSES_ITEM_EVENT_TYPES, event_type))
+            || openai_chat_codec_table_contains(OPENAI_CHAT_TOOL_ARGUMENTS_EVENT_TYPES, event_type)
         {
             self.pending_items
                 .apply_event(&event)
