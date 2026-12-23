@@ -1105,22 +1105,6 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
     Ok(Value::Object(response))
 }
 
-pub fn validate_v3_anthropic_hub_response_payload_for_client_projection(
-    payload: &Value,
-    entry_protocol: V3HubEntryProtocol,
-    transport_intent: V3HubTransportIntent,
-) -> Result<(), V3AnthropicCodecError> {
-    if entry_protocol != V3HubEntryProtocol::Anthropic {
-        return Err(V3AnthropicCodecError::EntryProtocolNotAnthropic);
-    }
-    require_object(payload)?;
-    match transport_intent {
-        V3HubTransportIntent::Json => validate_json_response(payload)?,
-        V3HubTransportIntent::Sse => validate_sse_event(payload)?,
-    }
-    Ok(())
-}
-
 fn require_object(value: &Value) -> Result<&Map<String, Value>, V3AnthropicCodecError> {
     value
         .as_object()

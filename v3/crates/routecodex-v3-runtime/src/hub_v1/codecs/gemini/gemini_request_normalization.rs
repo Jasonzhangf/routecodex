@@ -426,25 +426,46 @@ fn gemini_content_part(
     nested_part_index: Option<usize>,
     part: &Map<String, Value>,
 ) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let opaque = || {
+        Ok((
+            Vec::new(),
+            vec![gemini_opaque_part_record(
+                content_index,
+                part_index,
+                nested_part_index,
+                part,
+            )],
+        ))
+    };
+    let mapped = |canonical: Value,
+                  bindings: Vec<Value>,
+                  residual_paths: &[&[&str]]|
+     -> (Vec<Value>, Vec<Value>) {
+        let residual = residual_part(part, residual_paths);
+        let mut canonical = canonical;
+        attach_native_record(
+            &mut canonical,
+            native_record(
+                content_index,
+                Some(part_index),
+                nested_part_index,
+                bindings,
+                Vec::new(),
+                residual,
+            ),
+        );
+        (vec![canonical], Vec::new())
+    };
     if let Some(text) = part.get("text") {
         if gemini_registered_part_hub("text")?.is_some() {
             let text = text
                 .as_str()
                 .ok_or_else(|| "Gemini text part must be a string".to_string())?;
-            let residual = residual_part(part, &[&["text"]]);
-            let mut canonical = json!({"type":"text","text":text});
-            attach_native_record(
-                &mut canonical,
-                native_record(
-                    content_index,
-                    Some(part_index),
-                    nested_part_index,
-                    vec![native_binding(&["text"], &["text"], "identity")],
-                    Vec::new(),
-                    residual,
-                ),
-            );
-            return Ok((vec![canonical], Vec::new()));
+            return Ok(mapped(
+                json!({"type":"text","text":text}),
+                vec![native_binding(&["text"], &["text"], "identity")],
+                &[&["text"]],
+            ));
         }
     }
     if let Some(inline_data) = part.get("inlineData") {
@@ -452,144 +473,54 @@ fn gemini_content_part(
             .as_object()
             .ok_or_else(|| "Gemini inlineData must be an object".to_string())?;
         if gemini_registered_part_hub("inlineData")?.is_some() {
+            let paths: &[&[&str]] = &[&["inlineData", "mimeType"], &["inlineData", "data"]];
             if let Some(media) = gemini_inline_data_as_image_url(inline_data) {
-                let residual = residual_part(
-                    part,
-                    &[&["inlineData", "mimeType"], &["inlineData", "data"]],
-                );
-                let mut canonical = media;
-                attach_native_record(
-                    &mut canonical,
-                    native_record(
-                        content_index,
-                        Some(part_index),
-                        nested_part_index,
-                        vec![
-                            native_binding(
-                                &["inlineData", "mimeType"],
-                                &["image_url", "url"],
-                                "inline_data_uri",
-                            ),
-                            native_binding(
-                                &["inlineData", "data"],
-                                &["image_url", "url"],
-                                "inline_data_uri",
-                            ),
-                        ],
-                        Vec::new(),
-                        residual,
-                    ),
-                );
-                return Ok((vec![canonical], Vec::new()));
+                return Ok(mapped(
+                    media,
+                    vec![
+                        native_binding(&["inlineData", "mimeType"], &["image_url", "url"], "inline_data_uri"),
+                        native_binding(&["inlineData", "data"], &["image_url", "url"], "inline_data_uri"),
+                    ],
+                    paths,
+                ));
             }
             if let Some(file) = gemini_inline_data_as_file(inline_data) {
-                let residual = residual_part(
-                    part,
-                    &[&["inlineData", "mimeType"], &["inlineData", "data"]],
-                );
-                let mut canonical = file;
-                attach_native_record(
-                    &mut canonical,
-                    native_record(
-                        content_index,
-                        Some(part_index),
-                        nested_part_index,
-                        vec![
-                            native_binding(
-                                &["inlineData", "mimeType"],
-                                &["file", "file_data"],
-                                "file_data_uri",
-                            ),
-                            native_binding(
-                                &["inlineData", "data"],
-                                &["file", "file_data"],
-                                "file_data_uri",
-                            ),
-                        ],
-                        Vec::new(),
-                        residual,
-                    ),
-                );
-                return Ok((vec![canonical], Vec::new()));
+                return Ok(mapped(
+                    file,
+                    vec![
+                        native_binding(&["inlineData", "mimeType"], &["file", "file_data"], "file_data_uri"),
+                        native_binding(&["inlineData", "data"], &["file", "file_data"], "file_data_uri"),
+                    ],
+                    paths,
+                ));
             }
         }
-        return Ok((
-            Vec::new(),
-            vec![gemini_opaque_part_record(
-                content_index,
-                part_index,
-                nested_part_index,
-                part,
-            )],
-        ));
+        return opaque();
     }
     if let Some(file_data) = part.get("fileData") {
         let file_data = file_data
             .as_object()
             .ok_or_else(|| "Gemini fileData must be an object".to_string())?;
         if let Some(media) = gemini_file_data_as_image_url(file_data) {
-            let residual =
-                residual_part(part, &[&["fileData", "mimeType"], &["fileData", "fileUri"]]);
-            let mut canonical = media;
-            attach_native_record(
-                &mut canonical,
-                native_record(
-                    content_index,
-                    Some(part_index),
-                    nested_part_index,
-                    vec![
-                        native_binding(
-                            &["fileData", "mimeType"],
-                            &["image_url", "url"],
-                            "file_uri",
-                        ),
-                        native_binding(&["fileData", "fileUri"], &["image_url", "url"], "file_uri"),
-                    ],
-                    Vec::new(),
-                    residual,
-                ),
-            );
-            return Ok((vec![canonical], Vec::new()));
+            return Ok(mapped(
+                media,
+                vec![
+                    native_binding(&["fileData", "mimeType"], &["image_url", "url"], "file_uri"),
+                    native_binding(&["fileData", "fileUri"], &["image_url", "url"], "file_uri"),
+                ],
+                &[&["fileData", "mimeType"], &["fileData", "fileUri"]],
+            ));
         }
         if let Some(file) = gemini_file_data_as_file(file_data) {
-            let residual = residual_part(part, &[&["fileData", "fileUri"]]);
-            let mut canonical = file;
-            attach_native_record(
-                &mut canonical,
-                native_record(
-                    content_index,
-                    Some(part_index),
-                    nested_part_index,
-                    vec![native_binding(
-                        &["fileData", "fileUri"],
-                        &["file", "file_url"],
-                        "file_uri",
-                    )],
-                    Vec::new(),
-                    residual,
-                ),
-            );
-            return Ok((vec![canonical], Vec::new()));
+            return Ok(mapped(
+                file,
+                vec![native_binding(&["fileData", "fileUri"], &["file", "file_url"], "file_uri")],
+                &[&["fileData", "fileUri"]],
+            ));
         }
-        return Ok((
-            Vec::new(),
-            vec![gemini_opaque_part_record(
-                content_index,
-                part_index,
-                nested_part_index,
-                part,
-            )],
-        ));
+        return opaque();
     }
-    Ok((
-        Vec::new(),
-        vec![gemini_opaque_part_record(
-            content_index,
-            part_index,
-            nested_part_index,
-            part,
-        )],
-    ))
+    opaque()
 }
 
 /// opaque-only part：不产生 canonical 对象，整段保留在所属 message 的同一 family。
