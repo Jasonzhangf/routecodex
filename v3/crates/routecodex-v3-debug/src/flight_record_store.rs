@@ -95,19 +95,28 @@ impl FlightRecordStore {
     }
 }
 
+// @table:decisions object=FlightRecordTopLevelArtifacts module=flight-record
+const FLIGHT_RECORD_TOP_LEVEL_ARTIFACTS: &[(&str, bool)] =
+    &[("client-request.json", true), ("replay.sh", true)];
+// @table:decisions object=FlightRecordAttemptArtifacts module=flight-record
+const FLIGHT_RECORD_ATTEMPT_ARTIFACTS: &[(&str, bool)] = &[
+    ("provider-request.json", true),
+    ("provider-response.json", true),
+    ("provider-response.sse", true),
+    ("provider-response.txt", true),
+];
+
+fn flight_record_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 fn valid_artifact_path(name: &str) -> bool {
-    matches!(name, "client-request.json" | "replay.sh") || {
+    flight_record_table_contains(FLIGHT_RECORD_TOP_LEVEL_ARTIFACTS, name) || {
         let parts: Vec<_> = name.split('/').collect();
         parts.len() == 3
             && parts[0] == "attempts"
             && parts[1].parse::<u32>().is_ok()
-            && matches!(
-                parts[2],
-                "provider-request.json"
-                    | "provider-response.json"
-                    | "provider-response.sse"
-                    | "provider-response.txt"
-            )
+            && flight_record_table_contains(FLIGHT_RECORD_ATTEMPT_ARTIFACTS, parts[2])
     }
 }
 

@@ -707,30 +707,36 @@ fn strip_v3_response_encrypted_fields(
     }
 }
 
+// @table:decisions object=ResponsesToolBusinessItems module=response-projection
+const RESPONSES_TOOL_BUSINESS_ITEMS: &[(&str, bool)] = &[
+    ("function_call", true),
+    ("function_call_output", true),
+    ("custom_tool_call", true),
+    ("custom_tool_call_output", true),
+    ("local_shell_call", true),
+    ("local_shell_call_output", true),
+    ("web_search_call", true),
+    ("file_search_call", true),
+    ("code_interpreter_call", true),
+    ("computer_call", true),
+    ("computer_call_output", true),
+    ("mcp_call", true),
+    ("mcp_list_tools", true),
+    ("mcp_approval_request", true),
+    ("mcp_approval_response", true),
+    ("tool_search_call", true),
+    ("tool_search_output", true),
+    ("apply_patch_call", true),
+    ("apply_patch_call_output", true),
+    ("image_generation_call", true),
+];
+
+fn responses_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 fn is_v3_responses_tool_business_item(item_type: &str) -> bool {
-    matches!(
-        item_type,
-        "function_call"
-            | "function_call_output"
-            | "custom_tool_call"
-            | "custom_tool_call_output"
-            | "local_shell_call"
-            | "local_shell_call_output"
-            | "web_search_call"
-            | "file_search_call"
-            | "code_interpreter_call"
-            | "computer_call"
-            | "computer_call_output"
-            | "mcp_call"
-            | "mcp_list_tools"
-            | "mcp_approval_request"
-            | "mcp_approval_response"
-            | "tool_search_call"
-            | "tool_search_output"
-            | "apply_patch_call"
-            | "apply_patch_call_output"
-            | "image_generation_call"
-    )
+    responses_table_contains(RESPONSES_TOOL_BUSINESS_ITEMS, item_type)
 }
 
 /// DeepSeek 官方 Responses（provider 声明 profile `responses:deepseek-official`）
