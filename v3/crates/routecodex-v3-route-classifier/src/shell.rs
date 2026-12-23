@@ -156,17 +156,23 @@ fn classify_sed(args: &[String]) -> Option<ShellOperation> {
     None
 }
 
+// @table:decisions object=ShellCommandWrapper module=route-classifier
+const SHELL_COMMAND_WRAPPERS: &[(&str, bool)] =
+    &[("bash -lc", true), ("sh -c", true), ("zsh -c", true)];
+// @table:decisions object=ShellCommandQuote module=route-classifier
+const SHELL_COMMAND_QUOTES: &[(&str, bool)] = &[("'", true), ("\"", true)];
+
 fn unwrap_shell_command(command: &str) -> &str {
     let trimmed = command.trim();
-    let Some(rest) = matching_map(&["bash -lc", "sh -c", "zsh -c"], |wrapper| {
+    let Some(rest) = matching_map(SHELL_COMMAND_WRAPPERS, |&(wrapper, _)| {
         trimmed.strip_prefix(wrapper)
     })
     .next() else {
         return trimmed;
     };
     let rest = rest.trim();
-    matching_map(&['\'', '"'], |quote| {
-        rest.strip_prefix(*quote)?.strip_suffix(*quote)
+    matching_map(SHELL_COMMAND_QUOTES, |&(quote, _)| {
+        rest.strip_prefix(quote)?.strip_suffix(quote)
     })
     .next()
     .unwrap_or(rest)

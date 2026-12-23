@@ -600,9 +600,12 @@ fn normalize_openai_chat_tool_search(
     let mut function_row = Map::new();
     function_row.insert("type".to_string(), Value::String("function".to_string()));
     function_row.insert("name".to_string(), Value::String("tool_search".to_string()));
+    // @table:decisions object=HostedToolSearchField module=outbound-format
+    const HOSTED_TOOL_SEARCH_FIELDS: &[(&str, bool)] =
+        &[("description", true), ("parameters", true)];
     function_row.extend(routecodex_v3_config::table_fsm::matching_map(
-        &["description", "parameters"],
-        |&key| row.get(key).map(|value| (key.to_owned(), value.clone())),
+        HOSTED_TOOL_SEARCH_FIELDS,
+        |&(key, _)| row.get(key).map(|value| (key.to_owned(), value.clone())),
     ));
     normalize_openai_chat_function_tool(&function_row, path).map(Some)
 }

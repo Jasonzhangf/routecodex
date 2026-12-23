@@ -886,18 +886,20 @@ pub(super) fn v3_responses_output_item_has_deliverable_content(item: &Value) -> 
         None => item.as_object().is_some_and(|object| {
             object.iter().any(|(field, value)| {
                 // Membership only: repeated exclusions still exclude the field.
+                // @table:decisions object=BusinessContentNonPayloadField module=provider-compat
+                const BUSINESS_CONTENT_NON_PAYLOAD_FIELDS: &[(&str, bool)] = &[
+                    ("id", true),
+                    ("model", true),
+                    ("object", true),
+                    ("role", true),
+                    ("status", true),
+                    ("output_index", true),
+                    ("metadata", true),
+                    ("usage", true),
+                ];
                 routecodex_v3_config::table_fsm::ordered(
-                    &[
-                        "id",
-                        "model",
-                        "object",
-                        "role",
-                        "status",
-                        "output_index",
-                        "metadata",
-                        "usage",
-                    ],
-                    |&key| key == field,
+                    BUSINESS_CONTENT_NON_PAYLOAD_FIELDS,
+                    |&(key, _)| key == field,
                 )
                 .is_none()
                     && match value {
