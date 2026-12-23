@@ -302,18 +302,6 @@ pub struct V3RequestFactScope<'a> {
 const DEFAULT_TIER_DROPPED_CAPABILITIES: &[(&str, bool)] =
     &[("web_search", true), ("multimodal", true), ("vision", true)];
 
-pub fn classify_health_block_kind(
-    projection: &V3ProviderSchedulingProjection,
-    cooldown_until_ms: Option<u64>,
-) -> V3HealthBlockKind {
-    select_chip::resolve_health_block(
-        projection.available,
-        false,
-        &projection.blocked_scopes,
-        cooldown_until_ms,
-    )
-}
-
 pub struct V3TopologyTargetFactInput<'a> {
     pub manifest: &'a V3Config05ManifestPublished,
     pub listener_id: &'a str,
@@ -1320,17 +1308,6 @@ impl V3TargetInterpreter {
             .and_then(|provider| provider.models.get(&candidate.model_id))
             .and_then(|model| model.exclude_at_estimated_turns)
             .is_none_or(|threshold| estimate < threshold.get())
-    }
-
-    pub fn ignores_single_candidate_automatic_cooldown(
-        candidate_count: usize,
-        blocked_scopes: &[String],
-    ) -> bool {
-        candidate_count == 1
-            && matches!(
-                select_chip::resolve_health_block(false, false, blocked_scopes, None),
-                V3HealthBlockKind::RevivableAutoCooldown { .. }
-            )
     }
 
     /// Whether `now_ms` falls inside the candidate's declared availability

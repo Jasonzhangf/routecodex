@@ -70,10 +70,6 @@ impl V3FrontDeadlineBudget {
         self.absolute_deadline <= now || self.idle_deadline <= now
     }
 
-    pub fn observe_activity(&mut self, now: Instant, idle: Duration) {
-        self.idle_deadline = (now + idle).min(self.absolute_deadline);
-    }
-
     pub fn restore_remaining(
         now: Instant,
         absolute_remaining: Duration,
