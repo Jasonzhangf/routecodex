@@ -807,13 +807,14 @@ async fn start_configured_hooks_sidecar_with_timeout_and_cancel(
     }
     let runtime_mode = hooks_runtime_mode(&record, &record_path)
         .map_err(|error| optional_hooks_error_reason(HooksUnavailableReason::Missing, error))?;
-    let internal_hooksd = match runtime_mode {
-        HooksRuntimeMode::InternalHooksd => Some(
+    let internal_hooksd = if hooks_runtime_mode_uses_internal_hooksd(runtime_mode) {
+        Some(
             internal_hooksd_binary_from_record(&record, &record_path).map_err(|error| {
                 optional_hooks_error_reason(HooksUnavailableReason::Missing, error)
             })?,
-        ),
-        HooksRuntimeMode::LegacySupervisor => None,
+        )
+    } else {
+        None
     };
     let wrapper = if internal_hooksd.is_none() {
         Some(

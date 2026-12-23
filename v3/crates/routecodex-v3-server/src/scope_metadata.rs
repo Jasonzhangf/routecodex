@@ -28,21 +28,47 @@ pub(crate) fn responses_entry_facts_allow_fresh_protocol_plan(
     !entry_facts.has_unpaired_function_call_output
 }
 
+// @table:decisions object=ResponsesEffectiveExecutionMode module=server-scope
+// Row output `None` keeps the configured mode; `Some(mode)` overrides it.
+const RESPONSES_EFFECTIVE_EXECUTION_MODES: &[(
+    V3EntryProtocolExecutionMode,
+    Option<bool>,
+    Option<V3EntryProtocolExecutionMode>,
+)] = &[
+    (
+        V3EntryProtocolExecutionMode::PendingNotImplemented,
+        None,
+        None,
+    ),
+    (
+        V3EntryProtocolExecutionMode::Direct,
+        Some(true),
+        Some(V3EntryProtocolExecutionMode::Relay),
+    ),
+    (
+        V3EntryProtocolExecutionMode::Relay,
+        Some(true),
+        Some(V3EntryProtocolExecutionMode::Relay),
+    ),
+    (V3EntryProtocolExecutionMode::Direct, Some(false), None),
+    (V3EntryProtocolExecutionMode::Relay, Some(false), None),
+];
+
 pub(crate) fn responses_effective_execution_mode_for_entry_facts(
     configured_mode: V3EntryProtocolExecutionMode,
     entry_facts: &V3ResponsesEntryFacts,
 ) -> V3EntryProtocolExecutionMode {
-    match configured_mode {
-        V3EntryProtocolExecutionMode::PendingNotImplemented => configured_mode,
-        V3EntryProtocolExecutionMode::Direct | V3EntryProtocolExecutionMode::Relay
-            if responses_entry_facts_allow_fresh_protocol_plan(entry_facts) =>
-        {
-            V3EntryProtocolExecutionMode::Relay
-        }
-        V3EntryProtocolExecutionMode::Direct | V3EntryProtocolExecutionMode::Relay => {
-            configured_mode
-        }
-    }
+    let allows_fresh_plan = responses_entry_facts_allow_fresh_protocol_plan(entry_facts);
+    routecodex_v3_config::table_fsm::decide_one(
+        RESPONSES_EFFECTIVE_EXECUTION_MODES,
+        |&(row_mode, rule_allows, _)| {
+            row_mode == configured_mode && rule_allows.is_none_or(|v| v == allows_fresh_plan)
+        },
+        |&(_, _, effective)| effective,
+    )
+    .ok()
+    .flatten()
+    .unwrap_or(configured_mode)
 }
 
 #[cfg(test)]
@@ -61,26 +87,24 @@ pub(crate) fn responses_control_scope_headers(
     headers: &HeaderMap,
     payload: Option<&Value>,
 ) -> Result<(Option<String>, Option<String>), String> {
-    let direct_session_id = first_header_text(
-        headers,
-        &[
-            "session-id",
-            "session_id",
-            "x-session-id",
-            "x-routecodex-session-id",
-            "x-rcc-session-id",
-        ],
-    )?;
-    let direct_conversation_id = first_header_text(
-        headers,
-        &[
-            "thread-id",
-            "thread_id",
-            "conversation-id",
-            "conversation_id",
-            "x-conversation-id",
-        ],
-    )?;
+    // @table:decisions object=ScopeSessionHeader module=server-scope
+    const SCOPE_SESSION_HEADER_NAMES: &[(&str, bool)] = &[
+        ("session-id", true),
+        ("session_id", true),
+        ("x-session-id", true),
+        ("x-routecodex-session-id", true),
+        ("x-rcc-session-id", true),
+    ];
+    // @table:decisions object=ScopeConversationHeader module=server-scope
+    const SCOPE_CONVERSATION_HEADER_NAMES: &[(&str, bool)] = &[
+        ("thread-id", true),
+        ("thread_id", true),
+        ("conversation-id", true),
+        ("conversation_id", true),
+        ("x-conversation-id", true),
+    ];
+    let direct_session_id = first_header_text_table(headers, SCOPE_SESSION_HEADER_NAMES)?;
+    let direct_conversation_id = first_header_text_table(headers, SCOPE_CONVERSATION_HEADER_NAMES)?;
     if direct_session_id.is_some() && direct_conversation_id.is_some() {
         return Ok((direct_session_id, direct_conversation_id));
     }
@@ -359,6 +383,24 @@ pub(crate) fn payload_input_has_function_call_output(input: Option<&Value>) -> b
     }
 }
 
+// @table:decisions object=ResponsesToolCallItemType module=server-scope
+const RESPONSES_TOOL_CALL_ITEM_TYPES: &[(&str, bool)] = &[
+    ("function_call", true),
+    ("custom_tool_call", true),
+    ("tool_call", true),
+];
+// @table:decisions object=ResponsesToolOutputItemType module=server-scope
+const RESPONSES_TOOL_OUTPUT_ITEM_TYPES: &[(&str, bool)] = &[
+    ("function_call_output", true),
+    ("custom_tool_call_output", true),
+    ("tool_call_output", true),
+];
+
+fn item_type_in_table(item_type: &str, table: &[(&str, bool)]) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row_type, _)| row_type == item_type)
+        .is_some_and(|(_, enabled)| *enabled)
+}
+
 pub(crate) fn payload_input_has_unpaired_function_call_output(input: Option<&Value>) -> bool {
     let Some(input) = input else {
         return false;
@@ -368,20 +410,14 @@ pub(crate) fn payload_input_has_unpaired_function_call_output(input: Option<&Val
             .get("type")
             .and_then(Value::as_str)
             .is_some_and(|item_type| {
-                matches!(
-                    item_type,
-                    "function_call_output" | "custom_tool_call_output" | "tool_call_output"
-                )
+                item_type_in_table(item_type, RESPONSES_TOOL_OUTPUT_ITEM_TYPES)
             });
     };
     let paired_call_ids: Vec<&str> = items
         .iter()
         .filter_map(|item| {
             let item_type = item.get("type").and_then(Value::as_str)?;
-            if !matches!(
-                item_type,
-                "function_call" | "custom_tool_call" | "tool_call"
-            ) {
+            if !item_type_in_table(item_type, RESPONSES_TOOL_CALL_ITEM_TYPES) {
                 return None;
             }
             item.get("call_id")
@@ -394,10 +430,7 @@ pub(crate) fn payload_input_has_unpaired_function_call_output(input: Option<&Val
         let Some(item_type) = item.get("type").and_then(Value::as_str) else {
             return false;
         };
-        if !matches!(
-            item_type,
-            "function_call_output" | "custom_tool_call_output" | "tool_call_output"
-        ) {
+        if !item_type_in_table(item_type, RESPONSES_TOOL_OUTPUT_ITEM_TYPES) {
             return false;
         }
         let Some(call_id) = item
@@ -575,6 +608,21 @@ pub(crate) fn first_header_text(
     names: &[&str],
 ) -> Result<Option<String>, String> {
     for name in names {
+        if let Some(value) = header_text(headers, name)? {
+            return Ok(Some(value));
+        }
+    }
+    Ok(None)
+}
+
+fn first_header_text_table(
+    headers: &HeaderMap,
+    names: &[(&str, bool)],
+) -> Result<Option<String>, String> {
+    for &(name, enabled) in names {
+        if !enabled {
+            continue;
+        }
         if let Some(value) = header_text(headers, name)? {
             return Ok(Some(value));
         }

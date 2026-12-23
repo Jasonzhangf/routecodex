@@ -32,6 +32,19 @@ pub(crate) fn declared_hooks_runtime_mode(mode: &str) -> Option<HooksRuntimeMode
         .map(|(_, runtime_mode)| *runtime_mode)
 }
 
+// @table:decisions object=HooksRuntimeBackend module=lifecycle
+const HOOKS_RUNTIME_BACKENDS: &[(HooksRuntimeMode, bool)] = &[
+    (HooksRuntimeMode::InternalHooksd, true),
+    (HooksRuntimeMode::LegacySupervisor, false),
+];
+
+/// Whether a declared runtime mode launches the internal hooksd binary
+/// instead of the legacy external supervisor.
+pub(crate) fn hooks_runtime_mode_uses_internal_hooksd(mode: HooksRuntimeMode) -> bool {
+    select(HOOKS_RUNTIME_BACKENDS, |(row_mode, _)| *row_mode == mode)
+        .is_some_and(|(_, internal_hooksd)| *internal_hooksd)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
