@@ -46,6 +46,7 @@ impl V3HubEntryProtocol {
             Self::Anthropic => "anthropic",
             Self::Gemini => "gemini",
             Self::OpenAiChat => "openai_chat",
+            Self::OpenAiImages => "openai_images",
         }
     }
 }
@@ -120,6 +121,7 @@ impl V3HubProviderWireProtocol {
             Self::Anthropic => "anthropic",
             Self::Gemini => "gemini",
             Self::OpenAiChat => "openai_chat",
+            Self::OpenAiImages => "openai_images",
         }
     }
 
