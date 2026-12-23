@@ -223,16 +223,38 @@ fn normalize_v3_direct_thinking_object(
     true
 }
 
+// @table:decisions object=ThinkingCompatOutputItemFields module=shared-direct-thinking-compat
+const THINKING_COMPAT_OUTPUT_ITEM_FIELDS: &[(&str, bool)] = &[
+    ("id", true),
+    ("type", true),
+    ("role", true),
+    ("status", true),
+    ("content", true),
+    ("text", true),
+];
+// @table:decisions object=ThinkingCompatOutputTextPartFields module=shared-direct-thinking-compat
+const THINKING_COMPAT_OUTPUT_TEXT_PART_FIELDS: &[(&str, bool)] = &[
+    ("type", true),
+    ("text", true),
+    ("annotations", true),
+    ("logprobs", true),
+];
+// @table:decisions object=ThinkingCompatOutputTextOptionalFields module=shared-direct-thinking-compat
+const THINKING_COMPAT_OUTPUT_TEXT_OPTIONAL_FIELDS: &[(&str, bool)] =
+    &[("annotations", true), ("logprobs", true)];
+
+fn thinking_compat_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value)
+        .is_some_and(|(_, enabled)| *enabled)
+}
+
 fn project_output_item_texts(
     item: &Value,
     has_complete_tools: bool,
 ) -> Option<(Vec<String>, Vec<String>, bool)> {
     let fields = item.as_object()?;
     if fields.keys().any(|key| {
-        !matches!(
-            key.as_str(),
-            "id" | "type" | "role" | "status" | "content" | "text"
-        )
+        !thinking_compat_table_contains(THINKING_COMPAT_OUTPUT_ITEM_FIELDS, key.as_str())
     }) {
         return None;
     }
@@ -246,17 +268,19 @@ fn project_output_item_texts(
                             || !part["text"].is_string()
                             || part.as_object().is_none_or(|fields| {
                                 fields.keys().any(|key| {
-                                    !matches!(
+                                    !thinking_compat_table_contains(
+                                        THINKING_COMPAT_OUTPUT_TEXT_PART_FIELDS,
                                         key.as_str(),
-                                        "type" | "text" | "annotations" | "logprobs"
                                     )
                                 })
                             })
-                            || ["annotations", "logprobs"].iter().any(|key| {
-                                part.get(*key).is_some_and(|value| {
-                                    value.as_array().is_none_or(|a| !a.is_empty())
-                                })
-                            })
+                            || THINKING_COMPAT_OUTPUT_TEXT_OPTIONAL_FIELDS.iter().any(
+                                |&(key, _)| {
+                                    part.get(key).is_some_and(|value| {
+                                        value.as_array().is_none_or(|a| !a.is_empty())
+                                    })
+                                },
+                            )
                     })
                 {
                     return None;

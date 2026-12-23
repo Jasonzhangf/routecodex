@@ -1296,16 +1296,24 @@ pub(crate) fn source_code_for_external_provider_error(error: &V3ProviderError) -
     run_provider_failure_mapping("V3ProviderResp14Raw", error).external_code
 }
 
+// @table:decisions object=UpstreamRequestIdHeaders module=runtime-hooks
+const UPSTREAM_REQUEST_ID_HEADERS: &[(&str, bool)] = &[
+    ("x-request-id", true),
+    ("request-id", true),
+    ("openai-request-id", true),
+    ("x-openai-request-id", true),
+];
+
 fn upstream_request_id_from_headers(
     headers: &[routecodex_v3_provider_responses::V3ProviderResponseHeader],
 ) -> Option<String> {
     headers
         .iter()
         .find(|header| {
-            matches!(
-                header.name.to_ascii_lowercase().as_str(),
-                "x-request-id" | "request-id" | "openai-request-id" | "x-openai-request-id"
-            )
+            routecodex_v3_config::table_fsm::select(UPSTREAM_REQUEST_ID_HEADERS, |&(name, _)| {
+                name == header.name.to_ascii_lowercase().as_str()
+            })
+            .is_some()
         })
         .and_then(|header| std::str::from_utf8(&header.value).ok())
         .map(str::trim)

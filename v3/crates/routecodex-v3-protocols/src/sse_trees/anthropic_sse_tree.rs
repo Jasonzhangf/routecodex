@@ -232,12 +232,7 @@ impl V3AnthropicSseReducerState {
             Some(AnthropicSseEventAction::MessageDelta) => self.apply_message_delta(event)?,
             Some(AnthropicSseEventAction::MessageStop) => {
                 for block in self.blocks.values_mut() {
-                    if matches!(
-                        block.kind,
-                        V3AnthropicSseBlockKind::Text
-                            | V3AnthropicSseBlockKind::Thinking
-                            | V3AnthropicSseBlockKind::RedactedThinking
-                    ) {
+                    if block_kind_stops_on_message_stop(&block.kind) {
                         block.stopped = true;
                     }
                 }
@@ -567,6 +562,13 @@ fn block_kind_name(kind: &V3AnthropicSseBlockKind) -> String {
     })
 }
 
+fn block_kind_stops_on_message_stop(kind: &V3AnthropicSseBlockKind) -> bool {
+    table_fsm::select(ANTHROPIC_BLOCK_KINDS, |row| {
+        std::mem::discriminant(&row.1) == std::mem::discriminant(kind)
+    })
+    .is_some_and(|row| row.2)
+}
+
 impl V3AnthropicSseUsage {
     fn to_value(&self) -> Value {
         let mut value = Map::new();
@@ -659,18 +661,25 @@ fn parse_usage(value: &Value) -> Result<V3AnthropicSseUsage, V3AnthropicSseTreeE
 }
 
 // @table:decisions object=AnthropicSseBlockKind module=anthropic-sse
-const ANTHROPIC_BLOCK_KINDS: &[(&str, V3AnthropicSseBlockKind)] = &[
-    ("text", V3AnthropicSseBlockKind::Text),
-    ("tool_use", V3AnthropicSseBlockKind::ToolUse),
-    ("thinking", V3AnthropicSseBlockKind::Thinking),
+// Columns: wire type, block kind, stops when message_stop arrives.
+const ANTHROPIC_BLOCK_KINDS: &[(&str, V3AnthropicSseBlockKind, bool)] = &[
+    ("text", V3AnthropicSseBlockKind::Text, true),
+    ("tool_use", V3AnthropicSseBlockKind::ToolUse, false),
+    ("thinking", V3AnthropicSseBlockKind::Thinking, true),
     (
         "redacted_thinking",
         V3AnthropicSseBlockKind::RedactedThinking,
+        true,
     ),
-    ("server_tool_use", V3AnthropicSseBlockKind::ServerToolUse),
+    (
+        "server_tool_use",
+        V3AnthropicSseBlockKind::ServerToolUse,
+        false,
+    ),
     (
         "web_search_tool_result",
         V3AnthropicSseBlockKind::WebSearchToolResult,
+        false,
     ),
 ];
 

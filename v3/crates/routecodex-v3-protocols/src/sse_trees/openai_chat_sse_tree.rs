@@ -113,6 +113,14 @@ const OPENAI_CHAT_SSE_CONTENT_REWRITE_COMPATIBILITY: &[(
     ),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeltaExtensionTarget {
+    Content,
+    Reasoning,
+    Refusal,
+    Role,
+}
+
 fn delta_class(delta: &V3OpenAiChatSseDelta) -> OpenAiChatSseDeltaClass {
     match delta {
         V3OpenAiChatSseDelta::Empty => OpenAiChatSseDeltaClass::Empty,
@@ -342,26 +350,39 @@ impl V3OpenAiChatSseMaterializedChoice {
                 }
             }
         }
+        // @table:decisions object=OpenAiChatSseDeltaExtensionTarget module=openai-chat-sse
+        const DELTA_EXTENSION_TARGETS: &[(&str, DeltaExtensionTarget)] = &[
+            ("content", DeltaExtensionTarget::Content),
+            ("reasoning_content", DeltaExtensionTarget::Reasoning),
+            ("reasoning", DeltaExtensionTarget::Reasoning),
+            ("refusal", DeltaExtensionTarget::Refusal),
+            ("role", DeltaExtensionTarget::Role),
+        ];
         for extension in &choice.delta_extensions {
             if let Some(text) = extension.value.as_str() {
-                match extension.name.as_str() {
-                    "content" => {
+                let target = routecodex_v3_config::table_fsm::select(
+                    DELTA_EXTENSION_TARGETS,
+                    |(name, _)| *name == extension.name.as_str(),
+                )
+                .map(|(_, target)| *target);
+                match target {
+                    Some(DeltaExtensionTarget::Content) => {
                         self.content.push_str(text);
                         continue;
                     }
-                    "reasoning_content" | "reasoning" => {
+                    Some(DeltaExtensionTarget::Reasoning) => {
                         self.reasoning_content.push_str(text);
                         continue;
                     }
-                    "refusal" => {
+                    Some(DeltaExtensionTarget::Refusal) => {
                         self.refusal.push_str(text);
                         continue;
                     }
-                    "role" => {
+                    Some(DeltaExtensionTarget::Role) => {
                         self.role = Some(text.to_owned());
                         continue;
                     }
-                    _ => {}
+                    None => {}
                 }
             }
             accumulate_extension(&mut self.message_extensions, extension);
