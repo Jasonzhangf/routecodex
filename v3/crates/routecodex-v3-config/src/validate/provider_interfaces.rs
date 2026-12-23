@@ -23,8 +23,7 @@ pub(super) fn resolve_v3_native_provider_default_compatibility_profile(
         ("cc-sol", "responses:thinking-tags"),
     ];
     let provider_id = provider_id.trim();
-    crate::table_fsm::select(DEFAULT_PROFILES, |row| row.0 == provider_id)
-        .map(|row| row.1.to_owned())
+    crate::table_fsm::lookup_value(DEFAULT_PROFILES, provider_id).map(str::to_owned)
 }
 
 fn compile_provider_responses(

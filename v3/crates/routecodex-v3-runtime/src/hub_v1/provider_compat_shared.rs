@@ -108,22 +108,28 @@ const GEMINI_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
     ("gemini-chat", true),
 ];
 
-fn provider_type_alias_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(crate) fn provider_wire_protocol_for_provider_type(
     provider_id: &str,
     provider_type: &str,
 ) -> Result<V3HubProviderWireProtocol, String> {
     let provider_type = provider_type.trim();
-    if provider_type_alias_contains(RESPONSES_PROVIDER_TYPE_ALIASES, provider_type) {
+    if routecodex_v3_config::table_fsm::contains_key(RESPONSES_PROVIDER_TYPE_ALIASES, provider_type)
+    {
         Ok(V3HubProviderWireProtocol::Responses)
-    } else if provider_type_alias_contains(ANTHROPIC_PROVIDER_TYPE_ALIASES, provider_type) {
+    } else if routecodex_v3_config::table_fsm::contains_key(
+        ANTHROPIC_PROVIDER_TYPE_ALIASES,
+        provider_type,
+    ) {
         Ok(V3HubProviderWireProtocol::Anthropic)
-    } else if provider_type_alias_contains(OPENAI_CHAT_PROVIDER_TYPE_ALIASES, provider_type) {
+    } else if routecodex_v3_config::table_fsm::contains_key(
+        OPENAI_CHAT_PROVIDER_TYPE_ALIASES,
+        provider_type,
+    ) {
         Ok(V3HubProviderWireProtocol::OpenAiChat)
-    } else if provider_type_alias_contains(GEMINI_PROVIDER_TYPE_ALIASES, provider_type) {
+    } else if routecodex_v3_config::table_fsm::contains_key(
+        GEMINI_PROVIDER_TYPE_ALIASES,
+        provider_type,
+    ) {
         Ok(V3HubProviderWireProtocol::Gemini)
     } else {
         Err(format!(

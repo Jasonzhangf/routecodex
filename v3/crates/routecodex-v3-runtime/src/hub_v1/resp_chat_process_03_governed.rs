@@ -347,10 +347,6 @@ const RESP03_TOOL_CALL_OBJECT_TYPES: &[(&str, bool)] = &[
     ("custom_tool_call", true),
 ];
 
-fn resp03_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 fn strip_v3_tool_thinking_fields_from_json_at_resp03(value: &mut Value) {
     match value {
         Value::Object(object) => {
@@ -363,7 +359,10 @@ fn strip_v3_tool_thinking_fields_from_json_at_resp03(value: &mut Value) {
                 strip_v3_tool_thinking_fields_from_json_at_resp03(function);
             }
             for (key, child) in object.iter_mut() {
-                if resp03_table_contains(RESP03_TOOL_THINKING_PAYLOAD_KEYS, key.as_str()) {
+                if routecodex_v3_config::table_fsm::contains_key(
+                    RESP03_TOOL_THINKING_PAYLOAD_KEYS,
+                    key.as_str(),
+                ) {
                     continue;
                 }
                 strip_v3_tool_thinking_fields_from_json_at_resp03(child);
@@ -1329,7 +1328,7 @@ fn collect_v3_resp03_responses_tool_calls(
             continue;
         };
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
-        if !resp03_table_contains(RESP03_TOOL_CALL_ITEM_TYPES, kind) {
+        if !routecodex_v3_config::table_fsm::contains_key(RESP03_TOOL_CALL_ITEM_TYPES, kind) {
             continue;
         }
         let call_id = item
@@ -2331,9 +2330,10 @@ pub(crate) fn map_v3_tool_thinking_stream_event_at_resp03(
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let Some(action) =
-        super::sse_table_engine::lookup_str_table(RESPONSES_TOOL_THINKING_EVENT_TABLE, event_type)
-    else {
+    let Some(action) = routecodex_v3_config::table_fsm::lookup_value(
+        RESPONSES_TOOL_THINKING_EVENT_TABLE,
+        event_type,
+    ) else {
         return;
     };
     let output_index = payload
@@ -2449,7 +2449,7 @@ fn strip_v3_openai_chat_tool_thinking_chunk_at_resp03(
 fn v3_is_tool_call_object_at_resp03(object: &serde_json::Map<String, Value>) -> bool {
     let object_type = object.get("type").and_then(Value::as_str);
     if object_type.is_some_and(|object_type| {
-        resp03_table_contains(RESP03_TOOL_CALL_OBJECT_TYPES, object_type)
+        routecodex_v3_config::table_fsm::contains_key(RESP03_TOOL_CALL_OBJECT_TYPES, object_type)
     }) {
         return true;
     }
@@ -2582,7 +2582,10 @@ fn project_v3_apply_patch_freeform_output_item_at_resp03(row: &mut Map<String, V
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    if !resp03_table_contains(RESP03_TOOL_CALL_ITEM_TYPES, item_type.as_str()) {
+    if !routecodex_v3_config::table_fsm::contains_key(
+        RESP03_TOOL_CALL_ITEM_TYPES,
+        item_type.as_str(),
+    ) {
         return false;
     }
     if read_v3_apply_patch_tool_name(row).as_deref() != Some("apply_patch") {

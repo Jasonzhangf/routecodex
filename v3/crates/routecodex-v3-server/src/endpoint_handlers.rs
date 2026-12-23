@@ -22,10 +22,6 @@ pub(crate) use crate::handlers::*;
 const NON_RESPONSES_ENTRY_PROTOCOLS: &[(&str, bool)] =
     &[("gemini", true), ("anthropic", true), ("openai_chat", true)];
 
-fn endpoint_handlers_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(crate) fn pending_endpoint_after_json_parse(
     state: Arc<V3ListenerState>,
     front_connection_identity: Option<V3FrontConnectionIdentity>,
@@ -422,7 +418,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
         .await;
     }
     if entry_protocol != "responses"
-        && endpoint_handlers_table_contains(NON_RESPONSES_ENTRY_PROTOCOLS, entry_protocol.as_str())
+        && routecodex_v3_config::table_fsm::contains_key(NON_RESPONSES_ENTRY_PROTOCOLS, entry_protocol.as_str())
         && matches!(
             execution_mode,
             V3EntryProtocolExecutionMode::Direct | V3EntryProtocolExecutionMode::Relay

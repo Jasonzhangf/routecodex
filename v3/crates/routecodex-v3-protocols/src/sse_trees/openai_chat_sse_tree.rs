@@ -1,7 +1,7 @@
 use super::openai_chat_delta_policy as openai_delta_policy;
 use crate::sse_trees::sse_table_engine::{
     collect_extensions_from_map, insert_extensions, insert_opt_str, insert_opt_u64, json_str,
-    json_u64, lookup_str_table, step_upstream_sse_phase, V3SseExtension, V3SseTransportObject,
+    json_u64, step_upstream_sse_phase, V3SseExtension, V3SseTransportObject,
 };
 use crate::sse_trees::sse_terminal_fsm::{resolve_chat_finish_reason, ChatFinishRule, CHAT_FINISH};
 use serde_json::Value;
@@ -38,7 +38,8 @@ const OPENAI_CHAT_SSE_KNOWN_FIELD_SETS: &[(&str, &[&str])] = &[
 ];
 
 fn openai_chat_sse_known_fields(scope: &str) -> &'static [&'static str] {
-    lookup_str_table(OPENAI_CHAT_SSE_KNOWN_FIELD_SETS, scope).unwrap_or(&[])
+    routecodex_v3_config::table_fsm::lookup_value(OPENAI_CHAT_SSE_KNOWN_FIELD_SETS, scope)
+        .unwrap_or(&[])
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,8 +58,11 @@ const OPENAI_CHAT_SSE_CHOICE_EXTENSION_ACCUMULATION: &[(
 )];
 
 fn choice_extension_accumulation(name: &str) -> OpenAiChatSseChoiceExtensionAccumulation {
-    lookup_str_table(OPENAI_CHAT_SSE_CHOICE_EXTENSION_ACCUMULATION, name)
-        .unwrap_or(OpenAiChatSseChoiceExtensionAccumulation::FirstWins)
+    routecodex_v3_config::table_fsm::lookup_value(
+        OPENAI_CHAT_SSE_CHOICE_EXTENSION_ACCUMULATION,
+        name,
+    )
+    .unwrap_or(OpenAiChatSseChoiceExtensionAccumulation::FirstWins)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

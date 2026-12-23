@@ -29,10 +29,6 @@ const FIELD_WALKER_RULE_SHAPES: &[(&str, bool)] = &[
     ("unrepresentable", true),
 ];
 
-fn field_walker_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(crate) struct FieldProfile {
     pub(crate) protocol: String,
     pub(crate) direction: FieldDirection,
@@ -253,7 +249,10 @@ impl FieldProfile {
         let whitelist_value = &manifest["field_walker"]["request_field_whitelists"][protocol];
         let allowed_top_level: BTreeSet<String> = if whitelist_value.is_null() {
             if has_whitelists
-                && field_walker_table_contains(FIELD_WALKER_REQUIRED_WHITELIST_PROTOCOLS, protocol)
+                && routecodex_v3_config::table_fsm::contains_key(
+                    FIELD_WALKER_REQUIRED_WHITELIST_PROTOCOLS,
+                    protocol,
+                )
             {
                 return Err(ProfileError(format!(
                     "missing request_field_whitelists entry for protocol {protocol}"
@@ -275,8 +274,10 @@ impl FieldProfile {
                 })?;
                 set.insert(name.to_owned());
             }
-            if field_walker_table_contains(FIELD_WALKER_REQUIRED_WHITELIST_PROTOCOLS, protocol)
-                && set.is_empty()
+            if routecodex_v3_config::table_fsm::contains_key(
+                FIELD_WALKER_REQUIRED_WHITELIST_PROTOCOLS,
+                protocol,
+            ) && set.is_empty()
             {
                 return Err(ProfileError(format!(
                     "empty request_field_whitelists.{protocol}"
@@ -328,10 +329,12 @@ impl FieldProfile {
                 .strip_prefix("enum(")
                 .and_then(|shape| shape.strip_suffix(')'))
                 .unwrap_or(&rule.shape);
-            if shapes
-                .split(',')
-                .any(|shape| !field_walker_table_contains(FIELD_WALKER_RULE_SHAPES, shape.trim()))
-            {
+            if shapes.split(',').any(|shape| {
+                !routecodex_v3_config::table_fsm::contains_key(
+                    FIELD_WALKER_RULE_SHAPES,
+                    shape.trim(),
+                )
+            }) {
                 return Err(ProfileError(format!("invalid shape: {}", rule.shape)));
             }
             if !table_fsm::member(&self.inventory, &rule.path) {

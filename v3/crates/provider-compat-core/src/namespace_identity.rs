@@ -306,7 +306,7 @@ impl NamespaceToolIdentityRegistry {
                     .get("type")
                     .and_then(Value::as_str)
                     .is_some_and(|tool_type| {
-                        tool_type_in_table(NAMESPACE_DECLARATION_TOOL_TYPES, tool_type)
+                        routecodex_v3_fsm::contains_key(NAMESPACE_DECLARATION_TOOL_TYPES, tool_type)
                     })
             })
             .cloned()
@@ -330,7 +330,7 @@ impl NamespaceToolIdentityRegistry {
             let registry = self;
             if native.is_some()
                 && !value["type"].as_str().is_some_and(|tool_type| {
-                    tool_type_in_table(NAMESPACE_REFERENCE_TOOL_TYPES, tool_type)
+                    routecodex_v3_fsm::contains_key(NAMESPACE_REFERENCE_TOOL_TYPES, tool_type)
                 })
             {
                 return;
@@ -408,7 +408,9 @@ impl NamespaceToolIdentityRegistry {
             if item
                 .get("type")
                 .and_then(Value::as_str)
-                .is_some_and(|tool_type| tool_type_in_table(NAMESPACE_TOOL_CALL_TYPES, tool_type))
+                .is_some_and(|tool_type| {
+                    routecodex_v3_fsm::contains_key(NAMESPACE_TOOL_CALL_TYPES, tool_type)
+                })
             {
                 rewrite(item);
             }
@@ -505,7 +507,7 @@ impl NamespaceToolIdentityRegistry {
                     .get("type")
                     .and_then(Value::as_str)
                     .is_some_and(|tool_type| {
-                        tool_type_in_table(NAMESPACE_EXECUTABLE_TOOL_TYPES, tool_type)
+                        routecodex_v3_fsm::contains_key(NAMESPACE_EXECUTABLE_TOOL_TYPES, tool_type)
                     })
                     || !tool
                         .get("name")
@@ -652,7 +654,7 @@ impl NamespaceToolIdentityRegistry {
                     .get("type")
                     .and_then(Value::as_str)
                     .is_some_and(|tool_type| {
-                        tool_type_in_table(NAMESPACE_DECLARATION_TOOL_TYPES, tool_type)
+                        routecodex_v3_fsm::contains_key(NAMESPACE_DECLARATION_TOOL_TYPES, tool_type)
                     })
             })
             .cloned()
@@ -786,7 +788,7 @@ impl NamespaceToolIdentityRegistry {
             .flatten()
             .filter(|item| {
                 item["type"].as_str().is_some_and(|tool_type| {
-                    tool_type_in_table(NAMESPACE_TOOL_CALL_TYPES, tool_type)
+                    routecodex_v3_fsm::contains_key(NAMESPACE_TOOL_CALL_TYPES, tool_type)
                 })
             });
         let chat_history = request["messages"]
@@ -907,7 +909,9 @@ impl NamespaceToolIdentityRegistry {
             if item
                 .get("type")
                 .and_then(Value::as_str)
-                .is_some_and(|tool_type| tool_type_in_table(NAMESPACE_TOOL_CALL_TYPES, tool_type))
+                .is_some_and(|tool_type| {
+                    routecodex_v3_fsm::contains_key(NAMESPACE_TOOL_CALL_TYPES, tool_type)
+                })
             {
                 rewrite(item.get_mut("name"));
             }
@@ -2092,7 +2096,3 @@ const NAMESPACE_TOOL_CALL_TYPES: &[(&str, bool)] = &[
     ("custom_tool_call", true),
     ("tool_call", true),
 ];
-
-fn tool_type_in_table(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_fsm::select(table, |&(row, _)| row == value).is_some()
-}

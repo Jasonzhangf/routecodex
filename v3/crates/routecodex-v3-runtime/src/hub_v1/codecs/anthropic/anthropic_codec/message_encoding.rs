@@ -37,16 +37,15 @@ const ANTHROPIC_NATIVE_SEARCH_BLOCK_TYPES: &[(&str, bool)] =
 const ANTHROPIC_IMAGE_SOURCE_PART_FIELDS: &[(&str, bool)] =
     &[("type", true), ("source", true), ("image_url", true)];
 
-fn message_encoding_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(super) fn encode_anthropic_messages_as_responses_semantic(
     messages: &[Value],
 ) -> Result<Vec<Value>, V3AnthropicCodecError> {
     let is_native_search_block = |part: &Value| {
         part["type"].as_str().is_some_and(|part_type| {
-            message_encoding_table_contains(ANTHROPIC_NATIVE_SEARCH_BLOCK_TYPES, part_type)
+            routecodex_v3_config::table_fsm::contains_key(
+                ANTHROPIC_NATIVE_SEARCH_BLOCK_TYPES,
+                part_type,
+            )
         })
     };
     let preserve_assistant_layout = messages.iter().any(|message| {
@@ -362,7 +361,10 @@ pub(super) fn anthropic_image_part_as_responses_input_image(
     converted.insert("image_url".to_string(), Value::String(image_url));
     if let Some(object) = part.as_object() {
         for (key, value) in object {
-            if !message_encoding_table_contains(ANTHROPIC_IMAGE_SOURCE_PART_FIELDS, key.as_str()) {
+            if !routecodex_v3_config::table_fsm::contains_key(
+                ANTHROPIC_IMAGE_SOURCE_PART_FIELDS,
+                key.as_str(),
+            ) {
                 converted.insert(key.clone(), value.clone());
             }
         }

@@ -61,10 +61,6 @@ const GENERIC_QUERY_SECRETS: &[(&str, &str)] = &[
     ("x-amz-signature", "x-amz-signature"),
 ];
 
-fn table_contains(table: &[(&str, &str)], candidate: &str) -> bool {
-    routecodex_v3_fsm::select(table, |entry| entry.0 == candidate).is_some()
-}
-
 pub fn is_credential_field(name: &str) -> bool {
     if name.len() < 3 {
         return false;
@@ -97,10 +93,10 @@ pub fn is_credential_field(name: &str) -> bool {
     }
     if len <= 25 {
         let compact = std::str::from_utf8(&buf[..len]).unwrap_or_default();
-        if table_contains(CREDENTIAL_FIELD_EXACT, compact) {
+        if routecodex_v3_config::table_fsm::contains_key(CREDENTIAL_FIELD_EXACT, compact) {
             return true;
         }
-        if table_contains(CREDENTIAL_FIELD_EXCLUDED, compact) {
+        if routecodex_v3_config::table_fsm::contains_key(CREDENTIAL_FIELD_EXCLUDED, compact) {
             return false;
         }
     }

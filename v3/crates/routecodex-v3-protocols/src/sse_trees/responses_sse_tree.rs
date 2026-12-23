@@ -1,8 +1,7 @@
 use crate::sse_trees::sse_table_engine::{
     collect_extensions_from_map, insert_extensions, insert_opt_str, insert_opt_u64,
-    insert_opt_usize, json_str, json_u64, json_usize, lookup_key_by_val, lookup_sse_event_row,
-    lookup_str_table, step_upstream_sse_phase, SseEventTableRow, V3SseExtension,
-    V3SseTransportObject,
+    insert_opt_usize, json_str, json_u64, json_usize, lookup_sse_event_row,
+    step_upstream_sse_phase, SseEventTableRow, V3SseExtension, V3SseTransportObject,
 };
 use crate::sse_trees::sse_terminal_fsm::{
     classify_responses_sse_terminal_event, V3UpstreamSseProtocol, V3UpstreamSseStreamOp,
@@ -24,10 +23,6 @@ const RESPONSES_DOCUMENT_EXTENSION_FIELDS: &[(&str, bool)] = &[
     ("usage", true),
     ("error", true),
 ];
-
-fn responses_sse_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
 
 const RESPONSES_OUTPUT_ITEM_KIND_TABLE: &[(&str, V3ResponsesSseOutputItemKind)] = &[
     ("output_text", V3ResponsesSseOutputItemKind::OutputText),
@@ -578,7 +573,7 @@ impl V3ResponsesJsonDocument {
             .ok_or(V3ResponsesSseTreeError::EventNotObject)?;
         let mut response = parse_response_container(value)?;
         response.extensions.retain(|extension| {
-            responses_sse_table_contains(
+            routecodex_v3_config::table_fsm::contains_key(
                 RESPONSES_DOCUMENT_EXTENSION_FIELDS,
                 extension.name.as_str(),
             )
@@ -808,11 +803,10 @@ impl V3ResponsesSseReducerState {
 
 impl V3ResponsesSseOutputItemKind {
     fn parse(value: &str) -> Result<Self, V3ResponsesSseTreeError> {
-        lookup_str_table(RESPONSES_OUTPUT_ITEM_KIND_TABLE, value).ok_or_else(|| {
-            V3ResponsesSseTreeError::UnsupportedItemType {
+        routecodex_v3_config::table_fsm::lookup_value(RESPONSES_OUTPUT_ITEM_KIND_TABLE, value)
+            .ok_or_else(|| V3ResponsesSseTreeError::UnsupportedItemType {
                 item_type: value.to_owned(),
-            }
-        })
+            })
     }
 }
 
@@ -1119,7 +1113,8 @@ pub enum V3ResponsesSseTreeError {
 impl fmt::Display for V3ResponsesSseOutputItemKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(
-            lookup_key_by_val(RESPONSES_OUTPUT_ITEM_KIND_TABLE, *self).unwrap_or("unknown"),
+            routecodex_v3_config::table_fsm::lookup_key(RESPONSES_OUTPUT_ITEM_KIND_TABLE, *self)
+                .unwrap_or("unknown"),
         )
     }
 }
@@ -1225,7 +1220,10 @@ pub fn classify_v3_responses_sse_event(
         .map(classify_v3_responses_sse_output_item)
         .transpose()?;
     let item = item_object.as_ref().map(|item| item.kind());
-    let content = lookup_str_table(RESPONSES_CONTENT_KIND_TABLE, &metadata.event_type);
+    let content = routecodex_v3_config::table_fsm::lookup_value(
+        RESPONSES_CONTENT_KIND_TABLE,
+        &metadata.event_type,
+    );
     let (content_field, content_value) = ["delta", "text", "refusal"]
         .iter()
         .find_map(|field| {

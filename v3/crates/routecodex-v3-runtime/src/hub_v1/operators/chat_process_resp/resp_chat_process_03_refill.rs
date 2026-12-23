@@ -244,7 +244,10 @@ pub(crate) fn build_v3_chat_process_refill_continuation_request(
                     // Native associations still come only from decoding input.
                     for item in input.as_array_mut().expect("Responses input array") {
                         if !item["type"].as_str().is_some_and(|item_type| {
-                            refill_table_contains(REFILL_TOOL_OUTPUT_ITEM_TYPES, item_type)
+                            routecodex_v3_config::table_fsm::contains_key(
+                                REFILL_TOOL_OUTPUT_ITEM_TYPES,
+                                item_type,
+                            )
                         }) {
                             continue;
                         }
@@ -494,10 +497,6 @@ const REFILL_TOOL_OUTPUT_ITEM_TYPES: &[(&str, bool)] = &[
 // @table:decisions object=RefillTextPartTypes module=runtime-resp03-refill
 const REFILL_TEXT_PART_TYPES: &[(&str, bool)] = &[("output_text", true), ("text", true)];
 
-fn refill_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 fn refill_association(entry: V3HubEntryProtocol) -> (Association, bool) {
     use Association::*;
     use V3HubEntryProtocol::*;
@@ -625,7 +624,9 @@ fn v3_chat_process_refill_gemini_parts(business_message: &Value) -> Vec<Value> {
         if row
             .get("type")
             .and_then(Value::as_str)
-            .is_some_and(|part_type| refill_table_contains(REFILL_TEXT_PART_TYPES, part_type))
+            .is_some_and(|part_type| {
+                routecodex_v3_config::table_fsm::contains_key(REFILL_TEXT_PART_TYPES, part_type)
+            })
         {
             let text = row.get("text").and_then(Value::as_str).unwrap_or("");
             if text.is_empty() {

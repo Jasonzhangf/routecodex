@@ -396,11 +396,6 @@ const RESPONSES_TOOL_OUTPUT_ITEM_TYPES: &[(&str, bool)] = &[
     ("tool_call_output", true),
 ];
 
-fn item_type_in_table(item_type: &str, table: &[(&str, bool)]) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row_type, _)| row_type == item_type)
-        .is_some_and(|(_, enabled)| *enabled)
-}
-
 pub(crate) fn payload_input_has_unpaired_function_call_output(input: Option<&Value>) -> bool {
     let Some(input) = input else {
         return false;
@@ -410,14 +405,20 @@ pub(crate) fn payload_input_has_unpaired_function_call_output(input: Option<&Val
             .get("type")
             .and_then(Value::as_str)
             .is_some_and(|item_type| {
-                item_type_in_table(item_type, RESPONSES_TOOL_OUTPUT_ITEM_TYPES)
+                routecodex_v3_config::table_fsm::enabled_key(
+                    RESPONSES_TOOL_OUTPUT_ITEM_TYPES,
+                    item_type,
+                )
             });
     };
     let paired_call_ids: Vec<&str> = items
         .iter()
         .filter_map(|item| {
             let item_type = item.get("type").and_then(Value::as_str)?;
-            if !item_type_in_table(item_type, RESPONSES_TOOL_CALL_ITEM_TYPES) {
+            if !routecodex_v3_config::table_fsm::enabled_key(
+                RESPONSES_TOOL_CALL_ITEM_TYPES,
+                item_type,
+            ) {
                 return None;
             }
             item.get("call_id")
@@ -430,7 +431,10 @@ pub(crate) fn payload_input_has_unpaired_function_call_output(input: Option<&Val
         let Some(item_type) = item.get("type").and_then(Value::as_str) else {
             return false;
         };
-        if !item_type_in_table(item_type, RESPONSES_TOOL_OUTPUT_ITEM_TYPES) {
+        if !routecodex_v3_config::table_fsm::enabled_key(
+            RESPONSES_TOOL_OUTPUT_ITEM_TYPES,
+            item_type,
+        ) {
             return false;
         }
         let Some(call_id) = item

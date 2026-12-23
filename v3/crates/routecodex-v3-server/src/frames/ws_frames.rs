@@ -26,10 +26,6 @@ const WS_HOP_BY_HOP_HEADERS: &[(&str, bool)] = &[
     ("content-length", true),
 ];
 
-fn ws_frames_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(crate) fn model_no_response_output(streaming: bool) -> Response<Body> {
     let mut response = Response::new(Body::empty());
     response.extensions_mut().insert(V3ModelClientNoResponse {
@@ -321,7 +317,7 @@ fn encode_provider_sse_error_event(event_name: Option<&str>, body: &[u8]) -> Opt
 }
 
 fn is_hop_by_hop_header(name: &HeaderName) -> bool {
-    ws_frames_table_contains(WS_HOP_BY_HOP_HEADERS, name.as_str())
+    routecodex_v3_config::table_fsm::contains_key(WS_HOP_BY_HOP_HEADERS, name.as_str())
 }
 
 /// Break the model client's transport for a terminal outcome that has no client payload.

@@ -1390,15 +1390,11 @@ fn report_active_key_control_startup_failure(handle: &mut V3ServerAggregateHandl
 const SSE_DUMP_ENV_TRUTHY_VALUES: &[(&str, bool)] =
     &[("1", true), ("true", true), ("yes", true), ("on", true)];
 
-fn server_lib_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 fn v3_sse_dump_env_flag() -> bool {
     let Ok(value) = std::env::var("ROUTECODEX_V3_SSE_DUMP") else {
         return false;
     };
-    server_lib_table_contains(
+    routecodex_v3_config::table_fsm::contains_key(
         SSE_DUMP_ENV_TRUTHY_VALUES,
         value.trim().to_ascii_lowercase().as_str(),
     )

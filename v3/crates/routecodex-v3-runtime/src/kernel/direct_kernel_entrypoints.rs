@@ -418,7 +418,7 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
                                 let is_terminal = segment.value.as_ref().is_some_and(|value| {
                                     value.get("type").and_then(Value::as_str).is_some_and(
                                         |event_type| {
-                                            kernel_entrypoints_table_contains(
+                                            routecodex_v3_config::table_fsm::contains_key(
                                                 DIRECT_REFILL_TERMINAL_EVENT_TYPES,
                                                 event_type,
                                             )
@@ -537,10 +537,6 @@ const DIRECT_REFILL_TERMINAL_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.done", true),
     ("response.failed", true),
 ];
-
-fn kernel_entrypoints_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
 
 // Completed rounds contribute returned diagnostics only. Never seed these
 // observations into another round's accounting, provider policy or health sink.

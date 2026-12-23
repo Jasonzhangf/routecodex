@@ -64,10 +64,6 @@ const RESPONSES_PROGRESS_TOOL_CALL_TYPES: &[(&str, bool)] = &[
     ("tool_search_call", true),
 ];
 
-fn responses_relay_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 impl V3ResponsesRelayProviderHealthHandle {
     pub fn with_active_keys(
         mut self,
@@ -1228,7 +1224,7 @@ fn append_v3_responses_client_function_call_progress_frames(
 ) -> Result<(), String> {
     let item_type = item.get("type").and_then(Value::as_str);
     if !item_type.is_some_and(|item_type| {
-        responses_relay_table_contains(RESPONSES_PROGRESS_TOOL_CALL_TYPES, item_type)
+        routecodex_v3_config::table_fsm::contains_key(RESPONSES_PROGRESS_TOOL_CALL_TYPES, item_type)
     }) {
         return Ok(());
     }

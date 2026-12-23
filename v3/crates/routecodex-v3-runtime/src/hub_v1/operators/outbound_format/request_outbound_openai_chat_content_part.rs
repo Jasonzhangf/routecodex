@@ -9,10 +9,6 @@ const OPENAI_CHAT_TEXT_PART_ALIASES: &[(&str, bool)] = &[
 // @table:decisions object=OpenAiChatImagePartAliases module=outbound-format
 const OPENAI_CHAT_IMAGE_PART_ALIASES: &[(&str, bool)] = &[("input_image", true)];
 
-fn openai_chat_part_alias_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(super) fn normalize_openai_chat_message_content_part(part: &Value) -> Result<Value, String> {
     let mut normalized = part.clone();
     let Some(row) = normalized.as_object_mut() else {
@@ -24,9 +20,15 @@ pub(super) fn normalize_openai_chat_message_content_part(part: &Value) -> Result
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if openai_chat_part_alias_contains(OPENAI_CHAT_TEXT_PART_ALIASES, part_type.as_str()) {
+    if routecodex_v3_config::table_fsm::contains_key(
+        OPENAI_CHAT_TEXT_PART_ALIASES,
+        part_type.as_str(),
+    ) {
         row.insert("type".to_string(), Value::String("text".to_string()));
-    } else if openai_chat_part_alias_contains(OPENAI_CHAT_IMAGE_PART_ALIASES, part_type.as_str()) {
+    } else if routecodex_v3_config::table_fsm::contains_key(
+        OPENAI_CHAT_IMAGE_PART_ALIASES,
+        part_type.as_str(),
+    ) {
         row.insert("type".to_string(), Value::String("image_url".to_string()));
         let image_url_value = match row.get("image_url").cloned() {
             Some(Value::String(url)) => Some(Value::Object(Map::from_iter([(

@@ -44,14 +44,12 @@ const DIRECT_SSE_USAGE_TERMINAL_EVENT_TYPES: &[(&str, bool)] = &[
 // @table:decisions object=DirectSseCompletedStatuses module=runtime-kernel-stream
 const DIRECT_SSE_COMPLETED_STATUSES: &[(&str, bool)] = &[("completed", true), ("done", true)];
 
-fn direct_sse_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 fn direct_sse_terminal_completed(status: Option<&str>, allow_none: bool) -> bool {
     match status {
         None => allow_none,
-        Some(status) => direct_sse_table_contains(DIRECT_SSE_COMPLETED_STATUSES, status),
+        Some(status) => {
+            routecodex_v3_config::table_fsm::contains_key(DIRECT_SSE_COMPLETED_STATUSES, status)
+        }
     }
 }
 
@@ -975,7 +973,10 @@ pub(crate) fn inspect_direct_sse_governed_frames<T: AsRef<[u8]>>(
         let Some(event_type) = value.get("type").and_then(serde_json::Value::as_str) else {
             continue;
         };
-        let is_terminal = direct_sse_table_contains(DIRECT_SSE_TERMINAL_EVENT_TYPES, event_type);
+        let is_terminal = routecodex_v3_config::table_fsm::contains_key(
+            DIRECT_SSE_TERMINAL_EVENT_TYPES,
+            event_type,
+        );
         if !is_terminal {
             continue;
         }
@@ -1027,7 +1028,10 @@ pub(crate) fn rewrite_direct_sse_terminal_usage(
             .get("type")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|event_type| {
-                direct_sse_table_contains(DIRECT_SSE_TERMINAL_EVENT_TYPES, event_type)
+                routecodex_v3_config::table_fsm::contains_key(
+                    DIRECT_SSE_TERMINAL_EVENT_TYPES,
+                    event_type,
+                )
             });
         if is_terminal {
             if let Some(response) = value.get_mut("response") {
@@ -1192,7 +1196,10 @@ fn materialize_direct_responses_terminal_usage(frame: Bytes) -> Bytes {
             .get("type")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|event_type| {
-                direct_sse_table_contains(DIRECT_SSE_USAGE_TERMINAL_EVENT_TYPES, event_type)
+                routecodex_v3_config::table_fsm::contains_key(
+                    DIRECT_SSE_USAGE_TERMINAL_EVENT_TYPES,
+                    event_type,
+                )
             });
         if !usage_terminal {
             return value;

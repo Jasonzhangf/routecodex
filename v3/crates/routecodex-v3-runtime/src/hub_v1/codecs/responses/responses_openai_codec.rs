@@ -33,10 +33,6 @@ const RESPONSES_TOOL_SCHEMA_PROPERTY_FIELDS: &[(&str, bool)] = &[
     ("enum", true),
 ];
 
-fn responses_openai_codec_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 const ANTHROPIC_REASONING_EXTENSION: &str = "anthropic_reasoning";
 const ANTHROPIC_REASONING_BLOCKS_EXTENSION: &str = "anthropic_reasoning_blocks";
 pub(super) const RESPONSES_REASONING_ITEMS_EXTENSION: &str = "responses_reasoning_items";
@@ -1324,11 +1320,11 @@ fn build_v3_openai_chat_tool_result_message(
     let extra_fields: Map<String, Value> = item
         .iter()
         .filter(|(key, _)| {
-            !(responses_openai_codec_table_contains(
+            !(routecodex_v3_config::table_fsm::contains_key(
                 RESPONSES_TOOL_OUTPUT_ITEM_FIELDS,
                 key.as_str(),
             ) || (call_id.is_none()
-                && responses_openai_codec_table_contains(
+                && routecodex_v3_config::table_fsm::contains_key(
                     RESPONSES_TOOL_OUTPUT_IDENTITY_FIELDS,
                     key.as_str(),
                 )))
@@ -1381,7 +1377,7 @@ fn copy_v3_responses_tool_result_status(
         None => Ok(()),
         Some(_)
             if !item["status"].as_str().is_some_and(|status| {
-                responses_openai_codec_table_contains(
+                routecodex_v3_config::table_fsm::contains_key(
                     RESPONSES_TOOL_RESULT_ACCEPTED_STATUSES,
                     status,
                 )
@@ -1564,7 +1560,10 @@ fn build_v3_openai_chat_content_from_responses_content(
                     .to_string(),
             );
         };
-        if responses_openai_codec_table_contains(RESPONSES_OPENAI_CHAT_TEXT_PART_TYPES, part_type) {
+        if routecodex_v3_config::table_fsm::contains_key(
+            RESPONSES_OPENAI_CHAT_TEXT_PART_TYPES,
+            part_type,
+        ) {
             let mut converted = object.clone();
             converted.insert("type".to_string(), Value::String("text".to_string()));
             if let Some(text) = converted.get_mut("text") {
@@ -1573,17 +1572,17 @@ fn build_v3_openai_chat_content_from_responses_content(
                 }
             }
             converted_parts.push(Value::Object(converted));
-        } else if responses_openai_codec_table_contains(
+        } else if routecodex_v3_config::table_fsm::contains_key(
             RESPONSES_OPENAI_CHAT_REASONING_PART_TYPES,
             part_type,
         ) {
             reasoning_segments.extend(collect_v3_openai_chat_reasoning_segments(Some(part)));
-        } else if responses_openai_codec_table_contains(
+        } else if routecodex_v3_config::table_fsm::contains_key(
             RESPONSES_OPENAI_CHAT_IMAGE_PART_TYPES,
             part_type,
         ) {
             converted_parts.push(convert_v3_responses_image_part_to_openai_chat_part(object));
-        } else if responses_openai_codec_table_contains(
+        } else if routecodex_v3_config::table_fsm::contains_key(
             RESPONSES_OPENAI_CHAT_REFUSAL_PART_TYPES,
             part_type,
         ) {
@@ -1875,7 +1874,7 @@ pub(crate) fn is_registered_codex_tool_schema(
             return false;
         };
         if !property.keys().all(|key| {
-            responses_openai_codec_table_contains(
+            routecodex_v3_config::table_fsm::contains_key(
                 RESPONSES_TOOL_SCHEMA_PROPERTY_FIELDS,
                 key.as_str(),
             )

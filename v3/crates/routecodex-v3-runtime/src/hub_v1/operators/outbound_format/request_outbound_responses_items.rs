@@ -15,10 +15,6 @@ mod signature_target_projection_tests;
 // @table:decisions object=ResponsesImagePartTypes module=outbound-format
 const RESPONSES_IMAGE_PART_TYPES: &[(&str, bool)] = &[("image_url", true), ("input_image", true)];
 
-fn outbound_items_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(super) fn normalize_responses_content_part_for_role(
     part: &Value,
     role: &str,
@@ -327,7 +323,10 @@ pub(super) fn chat_tool_result_to_responses_input_item(
                         part.get("type")
                             .and_then(Value::as_str)
                             .is_some_and(|part_type| {
-                                outbound_items_table_contains(RESPONSES_IMAGE_PART_TYPES, part_type)
+                                routecodex_v3_config::table_fsm::contains_key(
+                                    RESPONSES_IMAGE_PART_TYPES,
+                                    part_type,
+                                )
                             })
                     })
                 })

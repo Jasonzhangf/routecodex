@@ -103,16 +103,19 @@ const RESPONSES_TOOL_OUTPUT_IMAGE_PART_TYPES: &[(&str, bool)] =
 const RESPONSES_TOOL_OUTPUT_IMAGE_FALLBACK_FIELDS: &[(&str, bool)] =
     &[("image_url", true), ("file_url", true), ("data", true)];
 
-fn tool_output_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(crate) fn image_url(part: &Map<String, Value>) -> Option<Value> {
     match part.get("type").and_then(Value::as_str) {
-        Some(kind) if tool_output_table_contains(RESPONSES_TOOL_OUTPUT_IMAGE_PART_TYPES, kind) => {}
+        Some(kind)
+            if routecodex_v3_config::table_fsm::contains_key(
+                RESPONSES_TOOL_OUTPUT_IMAGE_PART_TYPES,
+                kind,
+            ) => {}
         Some(_) => return None,
         None if part.keys().any(|key| {
-            tool_output_table_contains(RESPONSES_TOOL_OUTPUT_IMAGE_FALLBACK_FIELDS, key)
+            routecodex_v3_config::table_fsm::contains_key(
+                RESPONSES_TOOL_OUTPUT_IMAGE_FALLBACK_FIELDS,
+                key,
+            )
         }) => {}
         None => return None,
     }

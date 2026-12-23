@@ -731,12 +731,8 @@ const RESPONSES_TOOL_BUSINESS_ITEMS: &[(&str, bool)] = &[
     ("image_generation_call", true),
 ];
 
-fn responses_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 fn is_v3_responses_tool_business_item(item_type: &str) -> bool {
-    responses_table_contains(RESPONSES_TOOL_BUSINESS_ITEMS, item_type)
+    routecodex_v3_config::table_fsm::contains_key(RESPONSES_TOOL_BUSINESS_ITEMS, item_type)
 }
 
 /// DeepSeek 官方 Responses（provider 声明 profile `responses:deepseek-official`）
@@ -1037,14 +1033,20 @@ fn insert_v3_deepseek_interleaved_tool_segment_reasoning(body: &mut Value) {
             .get("type")
             .and_then(Value::as_str)
             .is_some_and(|kind| {
-                responses_table_contains(DEEPSEEK_REASONING_CONTINUATION_OUTPUT_ITEMS, kind)
+                routecodex_v3_config::table_fsm::contains_key(
+                    DEEPSEEK_REASONING_CONTINUATION_OUTPUT_ITEMS,
+                    kind,
+                )
             });
         let next_is_call = input
             .get(index + 1)
             .and_then(|item| item.get("type"))
             .and_then(Value::as_str)
             .is_some_and(|kind| {
-                responses_table_contains(DEEPSEEK_REASONING_CONTINUATION_CALL_ITEMS, kind)
+                routecodex_v3_config::table_fsm::contains_key(
+                    DEEPSEEK_REASONING_CONTINUATION_CALL_ITEMS,
+                    kind,
+                )
             });
         if is_output && next_is_call {
             let text = last_reasoning_text

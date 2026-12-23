@@ -8,10 +8,6 @@ use super::*;
 const WEBSOCKET_TERMINAL_RESPONSE_EVENTS: &[(&str, bool)] =
     &[("response.completed", true), ("response.incomplete", true)];
 
-fn websocket_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(super) async fn acquire_connection_slot(
     sessions: &Arc<Mutex<BTreeMap<String, SharedResponsesWebSocket>>>,
     request: &mut V3Transport13ResponsesRequest,
@@ -516,7 +512,10 @@ pub(super) fn websocket_sse_stream(
                 Ok(frame) => frame,
                 Err(error) => return state.finish_with_error(true, error),
             };
-            if websocket_table_contains(WEBSOCKET_TERMINAL_RESPONSE_EVENTS, event_type) {
+            if routecodex_v3_config::table_fsm::contains_key(
+                WEBSOCKET_TERMINAL_RESPONSE_EVENTS,
+                event_type,
+            ) {
                 state.advance(WebSocketSseOp::QueueDone);
             }
             return Some((Ok(frame.into()), state));

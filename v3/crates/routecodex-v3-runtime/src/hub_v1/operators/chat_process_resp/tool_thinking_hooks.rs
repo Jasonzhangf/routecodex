@@ -36,10 +36,6 @@ const TOOL_THINKING_CONTINUATION_OUTPUT_TYPES: &[(&str, bool)] = &[
     ("tool_call_output", true),
 ];
 
-fn tool_thinking_hooks_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(crate) fn compile_v3_tool_thinking_turn_context_at_req04(
     payload: &mut Value,
     current_payload_start: usize,
@@ -137,7 +133,7 @@ pub(crate) fn is_v3_tool_thinking_output_continuation(payload: &Value) -> bool {
                     item.get("type")
                         .and_then(Value::as_str)
                         .is_some_and(|item_type| {
-                            tool_thinking_hooks_table_contains(
+                            routecodex_v3_config::table_fsm::contains_key(
                                 TOOL_THINKING_CONTINUATION_OUTPUT_TYPES,
                                 item_type,
                             )

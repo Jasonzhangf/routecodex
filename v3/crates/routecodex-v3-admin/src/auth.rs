@@ -277,19 +277,18 @@ const ADMIN_LOOPBACK_HOSTS: &[(&str, bool)] = &[
 // @table:decisions object=AdminLoopbackSchemes module=admin-auth
 const ADMIN_LOOPBACK_SCHEMES: &[(&str, bool)] = &[("http", true), ("https", true)];
 
-fn admin_auth_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 fn host_is_loopback(value: &str) -> bool {
-    admin_auth_table_contains(ADMIN_LOOPBACK_HOSTS, host_only(value))
+    routecodex_v3_config::table_fsm::contains_key(ADMIN_LOOPBACK_HOSTS, host_only(value))
 }
 
 fn origin_is_loopback(value: &str) -> bool {
     let Some((scheme, rest)) = value.split_once("://") else {
         return false;
     };
-    if !admin_auth_table_contains(ADMIN_LOOPBACK_SCHEMES, &scheme.to_ascii_lowercase()) {
+    if !routecodex_v3_config::table_fsm::contains_key(
+        ADMIN_LOOPBACK_SCHEMES,
+        &scheme.to_ascii_lowercase(),
+    ) {
         return false;
     }
     let authority = rest.split('/').next().unwrap_or_default();

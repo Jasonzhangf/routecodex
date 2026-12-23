@@ -79,10 +79,6 @@ const SHELL_READ_COMMANDS: &[(&str, bool)] = &[
 // @table:decisions object=ShellCatFamilyBinaries module=route-classifier
 const SHELL_CAT_FAMILY_BINARIES: &[(&str, bool)] = &[("cat", true), ("head", true), ("tail", true)];
 
-fn shell_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(crate) fn classify_shell_command(command: &str) -> String {
     let command = unwrap_shell_command(command);
     let Some(segments) = shell_command_segments(command) else {
@@ -105,7 +101,7 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
     use ShellOperation::{Read, Search, Setup, Write};
     let (binary, args) = command_invocation(segment)?;
     let args = args.as_slice();
-    if shell_table_contains(SHELL_TEST_SYNTAX_BINARIES, binary.as_str()) {
+    if routecodex_v3_fsm::contains_key(SHELL_TEST_SYNTAX_BINARIES, binary.as_str()) {
         return None;
     }
     if has_file_redirect(segment)? {
@@ -113,7 +109,7 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
     }
     if args
         .iter()
-        .any(|arg| shell_table_contains(SHELL_INFO_FLAGS, arg.as_str()))
+        .any(|arg| routecodex_v3_fsm::contains_key(SHELL_INFO_FLAGS, arg.as_str()))
     {
         return None;
     }
@@ -121,17 +117,17 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
         "cd" | ":" => Some(Setup),
         "git" => {
             let subcommand = args.first()?.as_str();
-            if shell_table_contains(SHELL_GIT_SEARCH_SUBCOMMANDS, subcommand)
+            if routecodex_v3_fsm::contains_key(SHELL_GIT_SEARCH_SUBCOMMANDS, subcommand)
                 || (subcommand == "diff"
-                    && args
-                        .iter()
-                        .any(|arg| shell_table_contains(SHELL_GIT_DIFF_STAT_FLAGS, arg.as_str())))
+                    && args.iter().any(|arg| {
+                        routecodex_v3_fsm::contains_key(SHELL_GIT_DIFF_STAT_FLAGS, arg.as_str())
+                    }))
             {
                 return Some(Search);
             }
-            if shell_table_contains(SHELL_GIT_READ_SUBCOMMANDS, subcommand)
+            if routecodex_v3_fsm::contains_key(SHELL_GIT_READ_SUBCOMMANDS, subcommand)
                 && !args.iter().any(|arg| {
-                    shell_table_contains(GIT_UNSAFE_DIFF_FLAGS, arg.as_str())
+                    routecodex_v3_fsm::contains_key(GIT_UNSAFE_DIFF_FLAGS, arg.as_str())
                         || arg.starts_with("--output")
                 })
             {
@@ -141,26 +137,26 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
         }
         "bd" => {
             let subcommand = args.first()?.as_str();
-            if shell_table_contains(SHELL_BD_SEARCH_SUBCOMMANDS, subcommand) {
+            if routecodex_v3_fsm::contains_key(SHELL_BD_SEARCH_SUBCOMMANDS, subcommand) {
                 Some(Search)
-            } else if shell_table_contains(SHELL_BD_WRITE_SUBCOMMANDS, subcommand) {
+            } else if routecodex_v3_fsm::contains_key(SHELL_BD_WRITE_SUBCOMMANDS, subcommand) {
                 Some(Write)
             } else {
                 None
             }
         }
         "sed" => classify_sed(args),
-        name if shell_table_contains(SHELL_READ_COMMANDS, name) => Some(Read),
+        name if routecodex_v3_fsm::contains_key(SHELL_READ_COMMANDS, name) => Some(Read),
         "cat" if args.iter().any(|arg| arg.starts_with("<<")) => Some(Setup),
-        name if shell_table_contains(SHELL_CAT_FAMILY_BINARIES, name)
+        name if routecodex_v3_fsm::contains_key(SHELL_CAT_FAMILY_BINARIES, name)
             && !has_input_file_operand(args) =>
         {
             Some(Setup)
         }
         "find"
-            if args
-                .iter()
-                .any(|arg| shell_table_contains(FIND_DESTRUCTIVE_ARGUMENTS, arg.as_str())) =>
+            if args.iter().any(|arg| {
+                routecodex_v3_fsm::contains_key(FIND_DESTRUCTIVE_ARGUMENTS, arg.as_str())
+            }) =>
         {
             None
         }
@@ -499,7 +495,7 @@ fn has_file_redirect(command: &str) -> Option<bool> {
         if target.starts_with('$') {
             return None;
         }
-        if shell_table_contains(SHELL_NULL_DEVICE_TARGETS, target.as_str())
+        if routecodex_v3_fsm::contains_key(SHELL_NULL_DEVICE_TARGETS, target.as_str())
             || target.starts_with("/dev/fd/")
         {
             continue;

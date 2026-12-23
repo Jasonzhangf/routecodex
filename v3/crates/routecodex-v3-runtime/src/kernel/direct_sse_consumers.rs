@@ -26,10 +26,6 @@ const ANTHROPIC_TOOL_BLOCK_SSE_EVENT_TYPES: &[(&str, bool)] = &[
     ("content_block_stop", true),
 ];
 
-fn direct_sse_consumers_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 impl V3ProviderSseSemanticObject {
     fn new(value: serde_json::Value) -> Self {
         Self(value)
@@ -369,7 +365,7 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
             .get("type")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|event_type| {
-                direct_sse_consumers_table_contains(
+                routecodex_v3_config::table_fsm::contains_key(
                     ANTHROPIC_TOOL_BLOCK_SSE_EVENT_TYPES,
                     event_type,
                 )

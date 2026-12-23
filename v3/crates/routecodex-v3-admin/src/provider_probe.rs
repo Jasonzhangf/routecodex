@@ -729,12 +729,11 @@ const PROVIDER_PROBE_SECRET_HEADERS: &[(&str, bool)] = &[
     ("cookie", true),
 ];
 
-fn provider_probe_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 fn is_secret_header_key(key: &str) -> bool {
-    provider_probe_table_contains(PROVIDER_PROBE_SECRET_HEADERS, &key.to_ascii_lowercase())
+    routecodex_v3_config::table_fsm::contains_key(
+        PROVIDER_PROBE_SECRET_HEADERS,
+        &key.to_ascii_lowercase(),
+    )
 }
 
 fn now_ms() -> u64 {

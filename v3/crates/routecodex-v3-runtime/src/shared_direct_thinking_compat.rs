@@ -243,18 +243,16 @@ const THINKING_COMPAT_OUTPUT_TEXT_PART_FIELDS: &[(&str, bool)] = &[
 const THINKING_COMPAT_OUTPUT_TEXT_OPTIONAL_FIELDS: &[(&str, bool)] =
     &[("annotations", true), ("logprobs", true)];
 
-fn thinking_compat_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value)
-        .is_some_and(|(_, enabled)| *enabled)
-}
-
 fn project_output_item_texts(
     item: &Value,
     has_complete_tools: bool,
 ) -> Option<(Vec<String>, Vec<String>, bool)> {
     let fields = item.as_object()?;
     if fields.keys().any(|key| {
-        !thinking_compat_table_contains(THINKING_COMPAT_OUTPUT_ITEM_FIELDS, key.as_str())
+        !routecodex_v3_config::table_fsm::enabled_key(
+            THINKING_COMPAT_OUTPUT_ITEM_FIELDS,
+            key.as_str(),
+        )
     }) {
         return None;
     }
@@ -268,7 +266,7 @@ fn project_output_item_texts(
                             || !part["text"].is_string()
                             || part.as_object().is_none_or(|fields| {
                                 fields.keys().any(|key| {
-                                    !thinking_compat_table_contains(
+                                    !routecodex_v3_config::table_fsm::enabled_key(
                                         THINKING_COMPAT_OUTPUT_TEXT_PART_FIELDS,
                                         key.as_str(),
                                     )
@@ -406,7 +404,10 @@ pub(crate) fn output_item_has_complete_tool(item: &Value) -> bool {
     item.get("type")
         .and_then(Value::as_str)
         .is_some_and(|item_type| {
-            thinking_compat_table_contains(SHARED_THINKING_COMPLETE_TOOL_TYPES, item_type)
+            routecodex_v3_config::table_fsm::enabled_key(
+                SHARED_THINKING_COMPLETE_TOOL_TYPES,
+                item_type,
+            )
         })
 }
 

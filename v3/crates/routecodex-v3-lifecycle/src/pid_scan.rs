@@ -5,12 +5,8 @@ const NETSTAT_TCP_PROTOCOLS: &[(&str, bool)] = &[("tcp4", true), ("tcp6", true),
 // @table:decisions object=ZombieProcessStates module=lifecycle-pid-scan
 const ZOMBIE_PROCESS_STATES: &[(&str, bool)] = &[("Z", true), ("Z+", true)];
 
-fn pid_scan_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(crate) fn is_zombie_process_state(state: &str) -> bool {
-    pid_scan_table_contains(ZOMBIE_PROCESS_STATES, state)
+    routecodex_v3_config::table_fsm::contains_key(ZOMBIE_PROCESS_STATES, state)
 }
 
 pub(crate) fn explicit_listener_pids_for_ports(
@@ -311,7 +307,7 @@ fn parse_netstat_listener_rows(stdout: &str) -> Vec<NetstatListenerRow> {
         .filter_map(|line| {
             let fields = line.split_whitespace().collect::<Vec<_>>();
             if fields.len() < 11
-                || !pid_scan_table_contains(NETSTAT_TCP_PROTOCOLS, fields[0])
+                || !routecodex_v3_config::table_fsm::contains_key(NETSTAT_TCP_PROTOCOLS, fields[0])
                 || fields[5] != "LISTEN"
             {
                 return None;

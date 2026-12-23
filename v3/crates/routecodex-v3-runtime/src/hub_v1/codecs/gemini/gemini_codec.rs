@@ -2,7 +2,6 @@ use super::codec_table_engine::{
     ClientProjectionTag, HubRequestTag, HubResponseTag, ProviderWireTag, V3ProtocolCodecEnvelope,
     V3ProtocolCodecStage, V3ProtocolCodecTrace,
 };
-use super::sse_table_engine::lookup_str_table;
 use super::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
 use serde_json::{Map, Value};
 
@@ -611,7 +610,7 @@ fn validate_content_shapes(contents: &[Value]) -> Result<(), V3GeminiCodecError>
 fn map_gemini_function_calling_mode_to_chat_tool_choice_policy(
     mode: &str,
 ) -> V3GeminiChatToolChoicePolicy {
-    lookup_str_table(GEMINI_FUNCTION_CALLING_MODE_TABLE, mode)
+    routecodex_v3_config::table_fsm::lookup_value(GEMINI_FUNCTION_CALLING_MODE_TABLE, mode)
         .unwrap_or(V3GeminiChatToolChoicePolicy::Unspecified)
 }
 

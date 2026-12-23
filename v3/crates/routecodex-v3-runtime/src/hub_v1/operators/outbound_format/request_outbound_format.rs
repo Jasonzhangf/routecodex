@@ -13,10 +13,6 @@ const RESPONSES_TOOL_ASSOCIATION_FIELDS: &[(&str, bool)] = &[
     ("parameters_json_schema_present", true),
 ];
 
-fn outbound_format_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 /// Gemini's URL action carries transport intent. The other standard protocols
 /// represent that same intent in the provider request's `stream` field.
 pub(crate) fn project_standard_request_transport_intent(
@@ -1018,7 +1014,7 @@ fn take_responses_request_chat_extension(
                         .and_then(Value::as_object)
                         .is_some_and(|tool| tool.keys().all(|key| key == "functionDeclarations"));
                     let known_association_fields = association.keys().all(|key| {
-                        outbound_format_table_contains(
+                        routecodex_v3_config::table_fsm::contains_key(
                             RESPONSES_TOOL_ASSOCIATION_FIELDS,
                             key.as_str(),
                         )

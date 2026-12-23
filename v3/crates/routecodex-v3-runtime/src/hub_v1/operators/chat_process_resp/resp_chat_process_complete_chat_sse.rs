@@ -97,10 +97,6 @@ const COMPLETE_CHAT_SSE_TEXT_PART_TYPES: &[(&str, bool)] = &[("text", true), ("o
 const COMPLETE_CHAT_SSE_HARVEST_CARRIERS: &[(&str, bool)] =
     &[("message/content", true), ("delta/content", true)];
 
-fn complete_chat_sse_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 #[cfg(test)]
 fn govern_complete_chat_sse(
     frames: &[Vec<u8>],
@@ -172,7 +168,7 @@ pub(crate) fn govern_complete_chat_sse_with_context(
                                 part.get("type")
                                     .and_then(Value::as_str)
                                     .is_some_and(|part_type| {
-                                        complete_chat_sse_table_contains(
+                                        routecodex_v3_config::table_fsm::contains_key(
                                             COMPLETE_CHAT_SSE_TEXT_PART_TYPES,
                                             part_type,
                                         )
@@ -208,7 +204,7 @@ pub(crate) fn govern_complete_chat_sse_with_context(
         let empty = V3HubRelaySerializedToolContext::default();
         // The existing Chat adapter harvests string content only. Structured
         // content and opaque native carriers retain their business shape.
-        let context = if complete_chat_sse_table_contains(
+        let context = if routecodex_v3_config::table_fsm::contains_key(
             COMPLETE_CHAT_SSE_HARVEST_CARRIERS,
             carrier.as_str(),
         ) && !opaque_choices.contains(&identity)

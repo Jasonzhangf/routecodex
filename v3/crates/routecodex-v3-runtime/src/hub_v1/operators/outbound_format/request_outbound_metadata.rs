@@ -31,10 +31,6 @@ const REASONING_EFFORT_RANKS: &[(&str, u8)] = &[
     ("max", 5),
 ];
 
-fn outbound_metadata_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(super) fn project_openai_client_metadata_to_metadata(
     projected: &mut Value,
     target_protocol: &str,
@@ -174,8 +170,11 @@ pub(super) fn project_openai_chat_reasoning_effort_from_reasoning(
         .map(str::trim)
         .filter(|effort| !effort.is_empty())?
         .to_ascii_lowercase();
-    (!outbound_metadata_table_contains(REASONING_EFFORT_DISABLED_VALUES, effort.as_str()))
-        .then_some(Value::String(effort))
+    (!routecodex_v3_config::table_fsm::contains_key(
+        REASONING_EFFORT_DISABLED_VALUES,
+        effort.as_str(),
+    ))
+    .then_some(Value::String(effort))
 }
 
 pub(super) fn project_openai_chat_reasoning_context_policy(
@@ -187,9 +186,9 @@ pub(super) fn project_openai_chat_reasoning_context_policy(
     let Some(context) = row.remove("reasoning_context_policy") else {
         return Ok(());
     };
-    let valid = context
-        .as_str()
-        .is_some_and(|value| outbound_metadata_table_contains(REASONING_CONTEXT_POLICIES, value));
+    let valid = context.as_str().is_some_and(|value| {
+        routecodex_v3_config::table_fsm::contains_key(REASONING_CONTEXT_POLICIES, value)
+    });
     if !valid {
         return Err(
             "MalformedOutboundField target_protocol=openai_chat path=$.request.reasoning_context_policy"

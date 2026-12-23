@@ -240,14 +240,12 @@ const IMAGE_HISTORY_FILE_ID_PART_TYPES: &[(&str, bool)] = &[
     ("image_url", true),
 ];
 
-fn image_history_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value)
-        .is_some_and(|(_, enabled)| *enabled)
-}
-
 fn is_responses_tool_output(item: &Value) -> bool {
     item["type"].as_str().is_some_and(|item_type| {
-        image_history_table_contains(IMAGE_HISTORY_TOOL_OUTPUT_ITEM_TYPES, item_type)
+        routecodex_v3_config::table_fsm::enabled_key(
+            IMAGE_HISTORY_TOOL_OUTPUT_ITEM_TYPES,
+            item_type,
+        )
     })
 }
 
@@ -315,7 +313,7 @@ fn image_reference(part: &Value) -> Option<ImageReference<'_>> {
         }
     }
     if !part["type"].as_str().is_none_or(|part_type| {
-        image_history_table_contains(IMAGE_HISTORY_MEDIA_PART_TYPES, part_type)
+        routecodex_v3_config::table_fsm::enabled_key(IMAGE_HISTORY_MEDIA_PART_TYPES, part_type)
     }) {
         return None;
     }
@@ -336,7 +334,10 @@ fn image_reference(part: &Value) -> Option<ImageReference<'_>> {
             part["type"]
                 .as_str()
                 .is_some_and(|part_type| {
-                    image_history_table_contains(IMAGE_HISTORY_FILE_ID_PART_TYPES, part_type)
+                    routecodex_v3_config::table_fsm::enabled_key(
+                        IMAGE_HISTORY_FILE_ID_PART_TYPES,
+                        part_type,
+                    )
                 })
                 .then(|| {
                     part["file_id"]

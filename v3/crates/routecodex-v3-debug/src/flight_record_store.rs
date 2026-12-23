@@ -106,17 +106,16 @@ const FLIGHT_RECORD_ATTEMPT_ARTIFACTS: &[(&str, bool)] = &[
     ("provider-response.txt", true),
 ];
 
-fn flight_record_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 fn valid_artifact_path(name: &str) -> bool {
-    flight_record_table_contains(FLIGHT_RECORD_TOP_LEVEL_ARTIFACTS, name) || {
+    routecodex_v3_config::table_fsm::contains_key(FLIGHT_RECORD_TOP_LEVEL_ARTIFACTS, name) || {
         let parts: Vec<_> = name.split('/').collect();
         parts.len() == 3
             && parts[0] == "attempts"
             && parts[1].parse::<u32>().is_ok()
-            && flight_record_table_contains(FLIGHT_RECORD_ATTEMPT_ARTIFACTS, parts[2])
+            && routecodex_v3_config::table_fsm::contains_key(
+                FLIGHT_RECORD_ATTEMPT_ARTIFACTS,
+                parts[2],
+            )
     }
 }
 

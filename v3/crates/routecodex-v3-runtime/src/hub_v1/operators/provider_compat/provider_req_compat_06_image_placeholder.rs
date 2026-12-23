@@ -10,10 +10,6 @@ const IMAGE_PLACEHOLDER_TOOL_OUTPUT_TYPES: &[(&str, bool)] = &[
     ("custom_tool_call_output", true),
 ];
 
-fn image_placeholder_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 const IMAGE_PLACEHOLDER: &str = "[Image]";
 
 /// Only visit protocol content fields in the selected attempt's wire body.
@@ -35,7 +31,10 @@ pub(super) fn project_default_text_attempt_images(
             layout.default_text_type
         };
         if message["type"].as_str().is_some_and(|message_type| {
-            image_placeholder_table_contains(IMAGE_PLACEHOLDER_TOOL_OUTPUT_TYPES, message_type)
+            routecodex_v3_config::table_fsm::contains_key(
+                IMAGE_PLACEHOLDER_TOOL_OUTPUT_TYPES,
+                message_type,
+            )
         }) && protocol == V3HubProviderWireProtocol::Responses
         {
             if let Some(output) = message.get_mut("output") {

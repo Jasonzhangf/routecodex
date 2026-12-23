@@ -34,10 +34,6 @@ const PROVIDER_TYPED_RESPONSES_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.done", true),
 ];
 
-fn provider_event_codec_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 struct V3ResponsesRelayTypedSemanticHook<'a> {
     observation: &'a V3RuntimeStreamObservation,
     catalog: V3RelaySseHookCatalog,
@@ -177,7 +173,8 @@ pub(super) fn observe_v3_runtime_responses_sse_semantic_frame_typed_with_hook(
             ),
         ));
     }
-    if provider_event_codec_table_contains(PROVIDER_RESPONSE_ITEM_EVENT_TYPES, event_type) {
+    if routecodex_v3_config::table_fsm::contains_key(PROVIDER_RESPONSE_ITEM_EVENT_TYPES, event_type)
+    {
         if let Some(item) = event.get("item").filter(|value| !value.is_null()) {
             if let Err(V3ResponsesSseTreeError::UnsupportedItemType { item_type }) =
                 classify_v3_responses_sse_output_item(item)
@@ -273,7 +270,10 @@ fn apply_v3_typed_responses_event(
         .and_then(Value::as_str)
         .map(str::trim)
         .is_some_and(|event_type| {
-            provider_event_codec_table_contains(PROVIDER_RESPONSE_PROGRESS_EVENT_TYPES, event_type)
+            routecodex_v3_config::table_fsm::contains_key(
+                PROVIDER_RESPONSE_PROGRESS_EVENT_TYPES,
+                event_type,
+            )
         })
         && event.get("response").is_some()
     {
@@ -354,7 +354,7 @@ fn filter_unknown_responses_output_items_in_event_response(
 }
 
 fn is_supported_typed_responses_event(event_type: &str) -> bool {
-    provider_event_codec_table_contains(PROVIDER_TYPED_RESPONSES_EVENT_TYPES, event_type)
+    routecodex_v3_config::table_fsm::contains_key(PROVIDER_TYPED_RESPONSES_EVENT_TYPES, event_type)
         || crate::hub_v1::sse_terminal_fsm::classify_responses_sse_terminal_event(event_type).is_some()
         || !event_type.starts_with("response.")
         // Provider-owned `response.*` events registered in the provider

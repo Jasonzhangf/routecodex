@@ -14,12 +14,10 @@ const DEEPSEEK_COMPAT_PROFILES: &[(&str, bool)] = &[
 const DEEPSEEK_V4_COMPAT_MODELS: &[(&str, bool)] =
     &[("deepseek-v4-flash", true), ("deepseek-v4.1-flash", true)];
 
-fn deepseek_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(super) fn is_deepseek_compat_profile(profile: Option<&str>) -> bool {
-    profile.is_some_and(|profile| deepseek_table_contains(DEEPSEEK_COMPAT_PROFILES, profile.trim()))
+    profile.is_some_and(|profile| {
+        routecodex_v3_config::table_fsm::contains_key(DEEPSEEK_COMPAT_PROFILES, profile.trim())
+    })
 }
 
 pub(super) fn normalize_deepseek_tool_choice(
@@ -41,7 +39,7 @@ pub(super) fn normalize_deepseek_tool_choice(
 }
 
 pub(super) fn is_v3_deepseek_v4_compat_model(model_id: &str) -> bool {
-    deepseek_table_contains(
+    routecodex_v3_config::table_fsm::contains_key(
         DEEPSEEK_V4_COMPAT_MODELS,
         model_id.trim().to_ascii_lowercase().as_str(),
     )

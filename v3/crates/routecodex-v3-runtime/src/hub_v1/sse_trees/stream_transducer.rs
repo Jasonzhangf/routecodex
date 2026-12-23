@@ -19,10 +19,6 @@ const STREAM_TRANSDUCER_TERMINAL_EVENT_TYPES: &[(&str, bool)] = &[
     ("message_delta", true),
 ];
 
-fn stream_transducer_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(crate) struct SseStreamTransducer {
     decoder: SseIncrementalDecoder,
     same_wire: bool,
@@ -123,7 +119,10 @@ impl SseStreamTransducer {
             let event = serde_json::from_str::<serde_json::Value>(&data).ok()?;
             let event_type = event.get("type").and_then(serde_json::Value::as_str);
             let terminal = event_type.is_some_and(|event_type| {
-                stream_transducer_table_contains(STREAM_TRANSDUCER_TERMINAL_EVENT_TYPES, event_type)
+                routecodex_v3_config::table_fsm::contains_key(
+                    STREAM_TRANSDUCER_TERMINAL_EVENT_TYPES,
+                    event_type,
+                )
             }) || event
                 .get("choices")
                 .and_then(serde_json::Value::as_array)

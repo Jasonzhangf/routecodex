@@ -62,10 +62,6 @@ const PROVIDER_TYPE_ALIASES: &[(&str, &str)] = &[
 const REASONING_EFFORT_SUPPORTED_PROTOCOLS: &[(&str, bool)] =
     &[("openai_chat", true), ("responses", true)];
 
-fn provider_config_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    crate::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(crate) fn validate_provider_protocol(
     id: &str,
     protocol: &str,
@@ -74,13 +70,13 @@ pub(crate) fn validate_provider_protocol(
     if protocol.trim().is_empty() {
         return Err(validation(format!("provider {id} type is empty")));
     }
-    if !provider_config_table_contains(PROVIDER_PROTOCOLS, protocol) {
+    if !crate::table_fsm::contains_key(PROVIDER_PROTOCOLS, protocol) {
         return Err(validation(format!(
             "provider {id} declares unknown protocol {protocol}"
         )));
     }
     if reasoning_effort.is_some()
-        && !provider_config_table_contains(REASONING_EFFORT_SUPPORTED_PROTOCOLS, protocol)
+        && !crate::table_fsm::contains_key(REASONING_EFFORT_SUPPORTED_PROTOCOLS, protocol)
     {
         return Err(validation(format!(
             "provider {id} reasoning_effort is unsupported for protocol {protocol}"
@@ -129,8 +125,8 @@ pub(crate) fn compile_provider_directory(
             String::new()
         } else {
             let declared = provider.provider_type.as_str();
-            crate::table_fsm::select(PROVIDER_TYPE_ALIASES, |row| row.0 == declared)
-                .map(|row| row.1.to_string())
+            crate::table_fsm::lookup_value(PROVIDER_TYPE_ALIASES, declared)
+                .map(str::to_string)
                 .ok_or_else(|| {
                     validation(format!(
                         "v2 provider {provider_id} declares unknown type {declared}"
@@ -485,11 +481,11 @@ const PROVIDER_CAPABILITY_ALIASES: &[(&str, &str)] = &[
 fn normalize_v2_capabilities(capabilities: Vec<String>) -> Vec<String> {
     let mut result = BTreeSet::new();
     for capability in capabilities {
-        let mapped = crate::table_fsm::select(PROVIDER_CAPABILITY_ALIASES, |row| {
-            row.0 == capability.as_str()
-        })
-        .map(|row| row.1)
-        .unwrap_or(capability.as_str());
+        let mapped = crate::table_fsm::lookup_value_or(
+            PROVIDER_CAPABILITY_ALIASES,
+            capability.as_str(),
+            capability.as_str(),
+        );
         result.insert(mapped.to_string());
     }
     result.into_iter().collect()

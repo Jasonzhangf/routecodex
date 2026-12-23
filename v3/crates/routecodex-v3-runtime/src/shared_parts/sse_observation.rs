@@ -33,10 +33,6 @@ use super::stream_idle_budget::{
 const CC_SOL_THINKING_TAG_PROFILES: &[(&str, bool)] =
     &[("responses:thinking-tags", true), ("responses:cc", true)];
 
-fn sse_observation_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub(crate) fn build_v3_provider_sse_json_error(
     provider_id: &str,
     code: &str,
@@ -347,7 +343,7 @@ pub(crate) fn apply_cc_sol_thinking_tags_to_sse_chunk(chunk: &[u8]) -> Vec<u8> {
 }
 
 pub(crate) fn is_cc_sol_thinking_tags_profile(profile: &str) -> bool {
-    sse_observation_table_contains(CC_SOL_THINKING_TAG_PROFILES, profile.trim())
+    routecodex_v3_config::table_fsm::contains_key(CC_SOL_THINKING_TAG_PROFILES, profile.trim())
 }
 
 pub(crate) fn apply_deepseek_console_go_sse_chunk(frame: &[u8]) -> Vec<u8> {

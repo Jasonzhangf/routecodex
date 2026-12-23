@@ -20,10 +20,6 @@ pub const ASCII_TOOL_CALLS: &str = "<|DSML|tool_calls>";
 // @table:decisions object=JsonBooleanLiteralTexts module=protocols-tool-markup-parser
 const JSON_BOOLEAN_LITERAL_TEXTS: &[(&str, bool)] = &[("true", true), ("false", true)];
 
-fn parser_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 const ORPHAN_TOOL_CLOSE: &str = "</｜DSML｜tool_calls>";
 // @table:decisions object=ToolMarkupAnalysisClosings module=tool-markup
 pub const ANALYSIS_CLOSINGS: &[(&str, bool)] = &[
@@ -311,7 +307,7 @@ fn render_function_arguments(arguments: &[(String, String)]) -> String {
 fn render_alternate_value(text: &str, kind: Option<ToolMarkupParamKind>) -> String {
     let valid_json = serde_json::from_str::<IgnoredAny>(text).is_ok();
     let number = matches!(text.as_bytes().first().copied(), Some(b'-' | b'0'..=b'9')) && valid_json;
-    let boolean = parser_table_contains(JSON_BOOLEAN_LITERAL_TEXTS, text);
+    let boolean = routecodex_v3_config::table_fsm::contains_key(JSON_BOOLEAN_LITERAL_TEXTS, text);
     let facts = super::alternate_value_chip::AlternateValueFacts {
         kind,
         valid_json,

@@ -202,10 +202,6 @@ const RESPONSES_FUNCTION_CALL_ITEM_TYPES: &[(&str, &str)] = &[("function_call", 
 // @table:decisions object=ResponsesTextPartType module=tool-markup
 const RESPONSES_TEXT_PART_TYPES: &[(&str, &str)] = &[("output_text", "output_text")];
 
-fn known_wire_type(value: Option<&str>, table: &[(&str, &str)]) -> bool {
-    table_fsm::select(table, |entry| Some(entry.0) == value).is_some()
-}
-
 fn responses_event_rule(event_type: Option<&str>) -> Option<&'static ResponsesEventRule> {
     table_fsm::select(RESPONSES_EVENT_RULES, |rule| {
         Some(rule.event_type) == event_type
@@ -366,11 +362,18 @@ fn event_requires_message_association(event: &Value) -> bool {
     let facts = super::message_association_chip::MessageAssociationFacts {
         has_item: item.is_some(),
         item_is_message: item.is_some_and(|item| {
-            known_wire_type(item["type"].as_str(), RESPONSES_MESSAGE_ITEM_TYPES)
+            routecodex_v3_config::table_fsm::contains_key_opt(
+                RESPONSES_MESSAGE_ITEM_TYPES,
+                item["type"].as_str(),
+            )
         }),
         has_part: part.is_some(),
-        part_is_output_text: part
-            .is_some_and(|part| known_wire_type(part["type"].as_str(), RESPONSES_TEXT_PART_TYPES)),
+        part_is_output_text: part.is_some_and(|part| {
+            routecodex_v3_config::table_fsm::contains_key_opt(
+                RESPONSES_TEXT_PART_TYPES,
+                part["type"].as_str(),
+            )
+        }),
         rule_association: responses_event_rule(event["type"].as_str())
             .is_some_and(|rule| rule.message_association),
     };
@@ -402,7 +405,10 @@ fn rewrite_snapshot(
     for item in original {
         if let Some(index) = association.item_index(&item) {
             associated.push((index, item));
-        } else if known_wire_type(item["type"].as_str(), RESPONSES_MESSAGE_ITEM_TYPES) {
+        } else if routecodex_v3_config::table_fsm::contains_key_opt(
+            RESPONSES_MESSAGE_ITEM_TYPES,
+            item["type"].as_str(),
+        ) {
             return false;
         } else {
             if !associated.is_empty() {
@@ -1115,7 +1121,10 @@ fn push_event(output: &mut Vec<Vec<u8>>, sequence: &mut u64, mut event: Value) -
 fn emit_item(output: &mut Vec<Vec<u8>>, sequence: &mut u64, index: usize, item: &Value) -> bool {
     let mut added = item.clone();
     added["status"] = "in_progress".into();
-    if known_wire_type(item["type"].as_str(), RESPONSES_FUNCTION_CALL_ITEM_TYPES) {
+    if routecodex_v3_config::table_fsm::contains_key_opt(
+        RESPONSES_FUNCTION_CALL_ITEM_TYPES,
+        item["type"].as_str(),
+    ) {
         added["arguments"] = "".into();
     } else {
         added["content"] = json!([]);
@@ -1127,7 +1136,10 @@ fn emit_item(output: &mut Vec<Vec<u8>>, sequence: &mut u64, index: usize, item: 
     ) {
         return false;
     }
-    if known_wire_type(item["type"].as_str(), RESPONSES_FUNCTION_CALL_ITEM_TYPES) {
+    if routecodex_v3_config::table_fsm::contains_key_opt(
+        RESPONSES_FUNCTION_CALL_ITEM_TYPES,
+        item["type"].as_str(),
+    ) {
         for kind in [
             "response.function_call_arguments.delta",
             "response.function_call_arguments.done",
@@ -1145,7 +1157,10 @@ fn emit_item(output: &mut Vec<Vec<u8>>, sequence: &mut u64, index: usize, item: 
     } else if let Some(parts) = item["content"].as_array() {
         for (ci, part) in parts.iter().enumerate() {
             let mut added_part = part.clone();
-            if known_wire_type(part["type"].as_str(), RESPONSES_TEXT_PART_TYPES) {
+            if routecodex_v3_config::table_fsm::contains_key_opt(
+                RESPONSES_TEXT_PART_TYPES,
+                part["type"].as_str(),
+            ) {
                 added_part["text"] = "".into();
             }
             if !push_event(
@@ -1155,7 +1170,10 @@ fn emit_item(output: &mut Vec<Vec<u8>>, sequence: &mut u64, index: usize, item: 
             ) {
                 return false;
             }
-            if known_wire_type(part["type"].as_str(), RESPONSES_TEXT_PART_TYPES) {
+            if routecodex_v3_config::table_fsm::contains_key_opt(
+                RESPONSES_TEXT_PART_TYPES,
+                part["type"].as_str(),
+            ) {
                 if !push_event(
                     output,
                     sequence,
@@ -1341,7 +1359,10 @@ fn resume_emitted_items(
         let part_state = delivered.parts.get(&content_index);
         if kinds.part_added && !part_state.is_some_and(|part_state| part_state.added) {
             let mut added_part = part.clone();
-            if known_wire_type(part["type"].as_str(), RESPONSES_TEXT_PART_TYPES) {
+            if routecodex_v3_config::table_fsm::contains_key_opt(
+                RESPONSES_TEXT_PART_TYPES,
+                part["type"].as_str(),
+            ) {
                 added_part["text"] = "".into();
             }
             if !push_event(
@@ -1352,7 +1373,10 @@ fn resume_emitted_items(
                 return false;
             }
         }
-        if known_wire_type(part["type"].as_str(), RESPONSES_TEXT_PART_TYPES) {
+        if routecodex_v3_config::table_fsm::contains_key_opt(
+            RESPONSES_TEXT_PART_TYPES,
+            part["type"].as_str(),
+        ) {
             let text = part["text"].as_str().unwrap_or_default();
             let Some(remaining) =
                 text.strip_prefix(part_state.map_or("", |part_state| part_state.text.as_str()))

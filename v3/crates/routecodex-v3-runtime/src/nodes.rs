@@ -576,17 +576,13 @@ const HOSTED_SEARCH_TOOL_TYPES: &[(&str, bool)] =
 const CLIENT_TOOL_DECLARATION_TYPES: &[(&str, bool)] =
     &[("function", true), ("custom", true), ("", true)];
 
-fn nodes_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 fn is_v3_client_tool_declaration(tool: &Value) -> bool {
     let kind = tool
         .get("type")
         .and_then(Value::as_str)
         .map(|value| value.trim().to_ascii_lowercase())
         .unwrap_or_default();
-    if nodes_table_contains(HOSTED_SEARCH_TOOL_TYPES, kind.as_str()) {
+    if routecodex_v3_config::table_fsm::contains_key(HOSTED_SEARCH_TOOL_TYPES, kind.as_str()) {
         return false;
     }
     let name = tool
@@ -595,7 +591,11 @@ fn is_v3_client_tool_declaration(tool: &Value) -> bool {
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default();
-    !name.is_empty() && nodes_table_contains(CLIENT_TOOL_DECLARATION_TYPES, kind.as_str())
+    !name.is_empty()
+        && routecodex_v3_config::table_fsm::contains_key(
+            CLIENT_TOOL_DECLARATION_TYPES,
+            kind.as_str(),
+        )
 }
 
 pub fn configured_v3_longcontext_threshold_tokens(

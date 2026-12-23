@@ -50,10 +50,6 @@ const STREAM_ROTATION_OBSERVED_STAGES: &[(&str, bool)] = &[
     ("V3ProviderReqOutbound09TransportRequest", true),
 ];
 
-fn account_rotation_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 // @table:decisions object=AccountRotationDispatch module=failure-policy
 const OBSERVE_DISPATCH_RULES: &[ObserveDispatchRule] = &[
     ObserveDispatchRule {
@@ -389,8 +385,10 @@ fn observe_upstream_stream_failure_with_rules(
     };
     let is_provider_failure =
         source.source_kind == routecodex_v3_error::V3ErrorSourceKind::ProviderFailure;
-    let is_observed_stage =
-        account_rotation_table_contains(STREAM_ROTATION_OBSERVED_STAGES, source.source_stage);
+    let is_observed_stage = routecodex_v3_config::table_fsm::contains_key(
+        STREAM_ROTATION_OBSERVED_STAGES,
+        source.source_stage,
+    );
     let is_empty_response = source.code == "provider_response_empty";
     let action = decide_one(
         rules,

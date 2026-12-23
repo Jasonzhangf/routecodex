@@ -41,10 +41,6 @@ const OPENAI_CHAT_FINISH_REASON_ALIASES: &[(&str, &str)] = &[
     ("refusal", "content_filter"),
 ];
 
-fn openai_chat_codec_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 pub type V3OpenAiChatCodecStage = V3ProtocolCodecStage;
 pub type V3OpenAiChatCodecTrace = V3ProtocolCodecTrace;
 pub type V3OpenAiChatHubRequestSemantic = V3ProtocolCodecEnvelope<HubRequestTag>;
@@ -880,8 +876,14 @@ impl V3OpenAiChatResponsesSseTransducer {
         }
         let has_item = object.get("item").is_some_and(Value::is_object);
         if (has_item
-            && openai_chat_codec_table_contains(OPENAI_CHAT_RESPONSES_ITEM_EVENT_TYPES, event_type))
-            || openai_chat_codec_table_contains(OPENAI_CHAT_TOOL_ARGUMENTS_EVENT_TYPES, event_type)
+            && routecodex_v3_config::table_fsm::contains_key(
+                OPENAI_CHAT_RESPONSES_ITEM_EVENT_TYPES,
+                event_type,
+            ))
+            || routecodex_v3_config::table_fsm::contains_key(
+                OPENAI_CHAT_TOOL_ARGUMENTS_EVENT_TYPES,
+                event_type,
+            )
         {
             self.pending_items
                 .apply_event(&event)

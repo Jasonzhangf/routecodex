@@ -20,10 +20,6 @@ const COOLDOWN_REMOVAL_KINDS: &[(&str, bool)] =
 // @table:decisions object=ManualCooldownKinds module=admin-observability-cooldown
 const MANUAL_COOLDOWN_KINDS: &[(&str, bool)] = &[("auth_key", true), ("probe", true)];
 
-fn cooldown_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 fn default_interface_id() -> String {
     "default".to_string()
 }
@@ -204,7 +200,10 @@ pub(super) async fn remove_cooldown(
     Json(request): Json<RemoveCooldownRequest>,
 ) -> Response {
     if request.provider_id.trim().is_empty()
-        || !cooldown_table_contains(COOLDOWN_REMOVAL_KINDS, request.kind.as_str())
+        || !routecodex_v3_config::table_fsm::contains_key(
+            COOLDOWN_REMOVAL_KINDS,
+            request.kind.as_str(),
+        )
     {
         return (
             StatusCode::BAD_REQUEST,
@@ -226,7 +225,10 @@ pub(super) async fn add_cooldown(
     Json(request): Json<AddCooldownRequest>,
 ) -> Response {
     if request.provider_id.trim().is_empty()
-        || !cooldown_table_contains(MANUAL_COOLDOWN_KINDS, request.kind.as_str())
+        || !routecodex_v3_config::table_fsm::contains_key(
+            MANUAL_COOLDOWN_KINDS,
+            request.kind.as_str(),
+        )
     {
         return (
             StatusCode::BAD_REQUEST,

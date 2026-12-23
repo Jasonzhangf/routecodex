@@ -58,10 +58,6 @@ const DIRECT_THINKING_CARRIER_ITEM_FIELDS: &[(&str, bool)] = &[
     ("content", true),
 ];
 
-fn direct_thinking_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
-}
-
 #[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ThinkingTagConsumerPhase {
@@ -194,7 +190,7 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
                             v3_direct_sse_frame_semantic(frame)
                                 .map(|semantic| semantic.protocol.event_type)
                                 .is_some_and(|kind| {
-                                    direct_thinking_table_contains(
+                                    routecodex_v3_config::table_fsm::contains_key(
                                         DIRECT_THINKING_TERMINAL_EVENT_TYPES,
                                         kind.as_str(),
                                     )
@@ -268,7 +264,10 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
                 .get("type")
                 .and_then(Value::as_str)
                 .is_some_and(|event_type| {
-                    direct_thinking_table_contains(DIRECT_THINKING_TERMINAL_EVENT_TYPES, event_type)
+                    routecodex_v3_config::table_fsm::contains_key(
+                        DIRECT_THINKING_TERMINAL_EVENT_TYPES,
+                        event_type,
+                    )
                 })
         })
     })?;
@@ -407,7 +406,10 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
             continue;
         };
         if value["type"].as_str().is_some_and(|event_type| {
-            direct_thinking_table_contains(DIRECT_THINKING_PROGRESS_EVENT_TYPES, event_type)
+            routecodex_v3_config::table_fsm::contains_key(
+                DIRECT_THINKING_PROGRESS_EVENT_TYPES,
+                event_type,
+            )
         }) && value["response"]["output"].is_array()
         {
             let mut snapshot = value.clone();
@@ -575,7 +577,10 @@ fn thinking_carrier_can_rewrite(event: &Value) -> bool {
     let plain_part = |part: &Value| {
         part.as_object().is_some_and(|fields| {
             fields.keys().all(|key| {
-                direct_thinking_table_contains(DIRECT_THINKING_PLAIN_PART_FIELDS, key.as_str())
+                routecodex_v3_config::table_fsm::contains_key(
+                    DIRECT_THINKING_PLAIN_PART_FIELDS,
+                    key.as_str(),
+                )
             })
         }) && ["annotations", "logprobs"].iter().all(|key| {
             part.get(*key)
@@ -583,12 +588,18 @@ fn thinking_carrier_can_rewrite(event: &Value) -> bool {
         })
     };
     let known = event["type"].as_str().is_some_and(|event_type| {
-        direct_thinking_table_contains(DIRECT_THINKING_CARRIER_EVENT_TYPES, event_type)
+        routecodex_v3_config::table_fsm::contains_key(
+            DIRECT_THINKING_CARRIER_EVENT_TYPES,
+            event_type,
+        )
     });
     known
         && event.as_object().is_some_and(|fields| {
             fields.keys().all(|key| {
-                direct_thinking_table_contains(DIRECT_THINKING_CARRIER_EVENT_FIELDS, key.as_str())
+                routecodex_v3_config::table_fsm::contains_key(
+                    DIRECT_THINKING_CARRIER_EVENT_FIELDS,
+                    key.as_str(),
+                )
             })
         })
         && event
@@ -597,7 +608,7 @@ fn thinking_carrier_can_rewrite(event: &Value) -> bool {
         && event.get("item").is_none_or(|item| {
             item.as_object().is_some_and(|fields| {
                 fields.keys().all(|key| {
-                    direct_thinking_table_contains(
+                    routecodex_v3_config::table_fsm::contains_key(
                         DIRECT_THINKING_CARRIER_ITEM_FIELDS,
                         key.as_str(),
                     )
@@ -821,7 +832,7 @@ fn rewrite_v3_direct_thinking_tag_sse_frames(
         .iter()
         .filter_map(v3_direct_sse_frame_semantic)
         .any(|semantic| {
-            direct_thinking_table_contains(
+            routecodex_v3_config::table_fsm::contains_key(
                 DIRECT_THINKING_TERMINAL_EVENT_TYPES,
                 semantic.protocol.event_type.as_str(),
             )

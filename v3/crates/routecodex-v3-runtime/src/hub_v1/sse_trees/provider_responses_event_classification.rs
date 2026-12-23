@@ -3,7 +3,6 @@ use super::{
     response_message_part_has_client_output, response_output_item_has_client_output,
     response_terminal_has_client_output, V3ProviderResponsesJsonFrameOutcome,
 };
-use crate::hub_v1::sse_table_engine::lookup_str_table;
 use crate::hub_v1::sse_terminal_fsm::{
     classify_responses_sse_terminal_event, V3UpstreamSseTerminalKind as Terminal,
 };
@@ -265,7 +264,10 @@ pub(crate) fn classify_v3_provider_responses_json_event(
         Some(Terminal::Completed | Terminal::Incomplete) => {
             Some(ResponsesProviderEventRule::TerminalCompleted)
         }
-        _ => lookup_str_table(RESPONSES_PROVIDER_EVENT_TABLE, event_type),
+        _ => routecodex_v3_config::table_fsm::lookup_value(
+            RESPONSES_PROVIDER_EVENT_TABLE,
+            event_type,
+        ),
     };
     if let Some(rule) = rule {
         return match rule {

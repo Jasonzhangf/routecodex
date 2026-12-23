@@ -432,14 +432,9 @@ const PROVIDER_SSE_KEEPALIVE_EVENT_NAMES: &[(&str, bool)] = &[
     ("heartbeat", true),
 ];
 
-fn provider_sse_table_contains(table: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value)
-        .is_some_and(|(_, enabled)| *enabled)
-}
-
 fn is_v3_provider_sse_keepalive_event_name(event_name: Option<&str>) -> bool {
     event_name.map(str::trim).is_some_and(|name| {
-        provider_sse_table_contains(
+        routecodex_v3_config::table_fsm::enabled_key(
             PROVIDER_SSE_KEEPALIVE_EVENT_NAMES,
             &name.to_ascii_lowercase(),
         )
@@ -559,7 +554,10 @@ pub(super) fn response_output_item_has_client_output(item: &Value) -> Result<boo
             Ok(true)
         }
         Some(output_type)
-            if provider_sse_table_contains(RESPONSES_REMOTE_CALL_ITEM_TYPES, output_type) =>
+            if routecodex_v3_config::table_fsm::enabled_key(
+                RESPONSES_REMOTE_CALL_ITEM_TYPES,
+                output_type,
+            ) =>
         {
             Ok(RESPONSES_CALL_IDENTITY_FIELDS
                 .iter()
@@ -1088,7 +1086,7 @@ const DIRECT_RESPONSES_TOOL_CALL_ITEM_TYPES: &[(&str, bool)] =
 const DIRECT_RESPONSES_TEXT_ITEM_TYPES: &[(&str, bool)] = &[("text", true), ("output_text", true)];
 
 fn direct_responses_status_is_completed(status: &str) -> bool {
-    provider_sse_table_contains(DIRECT_RESPONSES_COMPLETED_STATUSES, status)
+    routecodex_v3_config::table_fsm::enabled_key(DIRECT_RESPONSES_COMPLETED_STATUSES, status)
 }
 
 fn direct_responses_completion_is_terminal(payload: &Value) -> bool {
@@ -1141,7 +1139,10 @@ pub(crate) fn v3_direct_responses_inferred_finish_reason(payload: &Value) -> Opt
         item.get("type")
             .and_then(Value::as_str)
             .is_some_and(|item_type| {
-                provider_sse_table_contains(DIRECT_RESPONSES_TOOL_CALL_ITEM_TYPES, item_type)
+                routecodex_v3_config::table_fsm::enabled_key(
+                    DIRECT_RESPONSES_TOOL_CALL_ITEM_TYPES,
+                    item_type,
+                )
             })
             && item
                 .get("status")
@@ -1177,7 +1178,10 @@ fn direct_responses_text_part_has_visible_text(part: &Value) -> bool {
             .get("type")
             .and_then(Value::as_str)
             .is_some_and(|part_type| {
-                provider_sse_table_contains(DIRECT_RESPONSES_TEXT_ITEM_TYPES, part_type)
+                routecodex_v3_config::table_fsm::enabled_key(
+                    DIRECT_RESPONSES_TEXT_ITEM_TYPES,
+                    part_type,
+                )
             })
         && part
             .get("text")
@@ -1196,7 +1200,10 @@ fn direct_responses_item_has_visible_text(item: &Value) -> bool {
         .filter(|value| !value.is_empty());
     match item_type {
         Some(item_type)
-            if provider_sse_table_contains(DIRECT_RESPONSES_TEXT_ITEM_TYPES, item_type) =>
+            if routecodex_v3_config::table_fsm::enabled_key(
+                DIRECT_RESPONSES_TEXT_ITEM_TYPES,
+                item_type,
+            ) =>
         {
             item.get("text")
                 .and_then(Value::as_str)
