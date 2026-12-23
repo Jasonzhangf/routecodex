@@ -46,6 +46,7 @@ impl ProviderResponsesTransport {
                 auth_carrier,
                 stream_intent,
                 body,
+                None,
                 provider_headers,
                 deadline,
                 sse_first_frame_timeout_ms,

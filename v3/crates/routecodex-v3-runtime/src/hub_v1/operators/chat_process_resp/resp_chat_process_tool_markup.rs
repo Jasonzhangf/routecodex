@@ -355,7 +355,9 @@ pub(super) fn govern(
     match input.semantic_protocol() {
         V3HubProviderWireProtocol::Responses => responses(&mut next, context)?,
         V3HubProviderWireProtocol::OpenAiChat => chat(&mut next, context)?,
-        V3HubProviderWireProtocol::Gemini | V3HubProviderWireProtocol::Anthropic => return Ok(()),
+        V3HubProviderWireProtocol::Gemini
+        | V3HubProviderWireProtocol::Anthropic
+        | V3HubProviderWireProtocol::OpenAiImages => return Ok(()),
     }
     *input.provider_payload_mut() = Arc::new(next);
     Ok(())
@@ -517,7 +519,9 @@ pub(super) fn govern_thinking(input: &mut V3HubRespInbound02Normalized) {
                 }
             }
         }
-        V3HubProviderWireProtocol::Gemini | V3HubProviderWireProtocol::Anthropic => return,
+        V3HubProviderWireProtocol::Gemini
+        | V3HubProviderWireProtocol::Anthropic
+        | V3HubProviderWireProtocol::OpenAiImages => return,
     }
     *input.provider_payload_mut() = Arc::new(next);
 }

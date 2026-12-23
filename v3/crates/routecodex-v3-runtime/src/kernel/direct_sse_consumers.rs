@@ -473,9 +473,9 @@ fn project_direct_typed_protocol_data(
                 })?;
             Ok(project_v3_responses_sse_event_json(&semantic))
         }
-        V3HubProviderWireProtocol::Anthropic | V3HubProviderWireProtocol::Gemini => {
-            Ok(value.clone())
-        }
+        V3HubProviderWireProtocol::Anthropic
+        | V3HubProviderWireProtocol::Gemini
+        | V3HubProviderWireProtocol::OpenAiImages => Ok(value.clone()),
     }
 }
 

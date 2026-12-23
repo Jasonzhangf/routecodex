@@ -642,6 +642,7 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
         core_state,
         manifest,
         V3Server03HttpRequestRaw {
+            raw_http_body: None,
             server_id: fixture.server_id.clone(),
             port: dry_port,
             // Dry Run still traverses the typed transport handoff. Its

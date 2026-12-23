@@ -940,6 +940,8 @@ pub fn format_v3_codex_sample_endpoint_dir(entry_protocol: &str, endpoint: &str)
     match (entry_protocol, endpoint) {
         ("responses", "/v1/responses") => "openai-responses".to_string(),
         ("openai_chat", "/v1/chat/completions") => "openai-chat-completions".to_string(),
+        ("openai_images", "/v1/images/generations") => "openai-images-generations".to_string(),
+        ("openai_images", "/v1/images/edits") => "openai-images-edits".to_string(),
         ("anthropic", "/v1/messages") => "anthropic-messages".to_string(),
         ("gemini", _) => "gemini-generate-content".to_string(),
         _ => encode_v3_codex_sample_path_segment(

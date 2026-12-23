@@ -443,7 +443,8 @@ pub(crate) fn bind_v3_selected_business_auth_kind(
         }
         V3HubProviderWireProtocol::Responses
         | V3HubProviderWireProtocol::Anthropic
-        | V3HubProviderWireProtocol::OpenAiChat => Ok(request),
+        | V3HubProviderWireProtocol::OpenAiChat
+        | V3HubProviderWireProtocol::OpenAiImages => Ok(request),
     }
 }
 
@@ -1536,6 +1537,9 @@ fn observe_relay_client_sse_usage_chunk(
                     observation
                         .record_semantic_terminal(super::V3RuntimeSemanticTerminal::Success)?;
                 }
+            }
+            V3HubEntryProtocol::OpenAiImages => {
+                observation.record_provider_event_json(event)?;
             }
         }
     }

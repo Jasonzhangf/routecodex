@@ -19,8 +19,12 @@ use std::time::{Duration, Instant};
 pub(crate) use crate::handlers::*;
 
 // @table:decisions object=NonResponsesEntryProtocols module=server-endpoint-handlers
-const NON_RESPONSES_ENTRY_PROTOCOLS: &[(&str, bool)] =
-    &[("gemini", true), ("anthropic", true), ("openai_chat", true)];
+const NON_RESPONSES_ENTRY_PROTOCOLS: &[(&str, bool)] = &[
+    ("gemini", true),
+    ("anthropic", true),
+    ("openai_chat", true),
+    ("openai_images", true),
+];
 
 pub(crate) fn pending_endpoint_after_json_parse(
     state: Arc<V3ListenerState>,

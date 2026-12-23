@@ -350,7 +350,7 @@ fn project_json_response(
                 )));
             }
         }
-        V3HubProviderWireProtocol::Gemini => {}
+        V3HubProviderWireProtocol::Gemini | V3HubProviderWireProtocol::OpenAiImages => {}
     }
     if provider_protocol == V3HubProviderWireProtocol::Gemini {
         request_id.ok_or_else(|| {

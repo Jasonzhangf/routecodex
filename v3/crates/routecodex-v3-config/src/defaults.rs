@@ -87,6 +87,24 @@ pub(crate) fn default_hub_v1_authoring() -> V3HubV1AuthoringConfig {
                 pending_owner_symbol: None,
                 pending_owner_path: None,
             },
+            V3EntryProtocolBindingAuthoringConfig {
+                entry_protocol: "openai_images".to_string(),
+                endpoint_patterns: endpoint_patterns("openai_images"),
+                execution_mode: V3EntryProtocolExecutionMode::Direct,
+                protocol_profile_owner: "v3.entry_protocol_registry_contract".to_string(),
+                implemented: true,
+                forbidden_reentry_behavior:
+                    "OpenAI Images endpoint must enter its Direct runtime owner and must not enter Chat Process, Relay, or pending runtime."
+                        .to_string(),
+                runtime_owner_symbol: Some(
+                    "execute_v3_openai_images_direct_server_outcome".to_string(),
+                ),
+                runtime_owner_path: Some(
+                    "v3/crates/routecodex-v3-server/src/executors.rs".to_string(),
+                ),
+                pending_owner_symbol: None,
+                pending_owner_path: None,
+            },
         ],
         resources: BTreeMap::from([
             (

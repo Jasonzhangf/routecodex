@@ -1001,6 +1001,7 @@ fn project_v3_output_cap_wire(
         V3HubProviderWireProtocol::Responses => "responses",
         V3HubProviderWireProtocol::Anthropic => "anthropic",
         V3HubProviderWireProtocol::Gemini => "gemini",
+        V3HubProviderWireProtocol::OpenAiImages => "openai_images",
     };
     let req01 = build_v3_hub_req_inbound_01_client_raw(
         client_payload,

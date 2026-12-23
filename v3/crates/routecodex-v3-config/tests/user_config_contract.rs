@@ -714,3 +714,137 @@ tiers = [[{ use = "cc/m-sub" }]]
     assert!(pools["web_search"].targets.is_empty());
     fs::remove_dir_all(config_path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn openai_images_endpoint_and_image_route_pool_compile_cleanly() {
+    let dir = std::env::temp_dir().join(format!(
+        "routecodex-v3-openai-images-cfg-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let provider_dir = dir.join("provider").join("local-image");
+    fs::create_dir_all(&provider_dir).unwrap();
+    fs::write(
+        provider_dir.join("config.v2.toml"),
+        r#"
+version = "2.0.0"
+providerId = "local-image"
+
+[provider]
+id = "local-image"
+enabled = true
+type = "openai_images"
+baseURL = "http://127.0.0.1:8101/v1"
+local = true
+defaultModel = "ideogram-4.6-dev-mlx-8bit"
+timeout = 900000
+
+[provider.auth]
+apiKey = "test-image-key"
+
+[provider.concurrency]
+maxInFlight = 1
+acquireTimeoutMs = 600000
+staleLeaseMs = 900000
+waitUntilSlot = true
+backoffLadderMs = [15000, 35000, 69000]
+
+[provider.models."ideogram-4.6-dev-mlx-8bit"]
+aliases = ["ideogram-4.6", "ideogram"]
+capabilities = ["image_generation", "image_edit"]
+supportsStreaming = false
+"#,
+    )
+    .unwrap();
+    let llm_dir = dir.join("provider").join("cc");
+    fs::create_dir_all(&llm_dir).unwrap();
+    fs::write(
+        llm_dir.join("config.v2.toml"),
+        r#"
+version = "2.0.0"
+providerId = "cc"
+
+[provider]
+id = "cc"
+enabled = true
+type = "responses"
+baseURL = "http://127.0.0.1:9999/v1"
+defaultModel = "m-main"
+
+[provider.auth]
+apiKey = "test-llm-key"
+
+[provider.models.m-main]
+capabilities = ["text"]
+"#,
+    )
+    .unwrap();
+    let config_path = dir.join("config.toml");
+    fs::write(
+        &config_path,
+        r#"
+version = 3
+
+[servers.default_llm]
+enabled = true
+bind = "127.0.0.1"
+port = 18090
+
+[servers.default_llm.routes.main]
+tiers = [[{ use = "cc/m-main" }]]
+
+[servers.shared_port]
+enabled = true
+bind = "127.0.0.1"
+port = 18091
+endpoints = ["responses", "anthropic", "gemini", "openai_chat", "openai_images"]
+
+[servers.shared_port.routes.main]
+tiers = [[{ use = "cc/m-main" }]]
+
+[servers.shared_port.routes.image]
+tiers = [[{ use = "local-image/ideogram-4.6-dev-mlx-8bit" }]]
+
+[servers.image_only]
+enabled = true
+bind = "127.0.0.1"
+port = 18092
+endpoints = ["openai_images"]
+
+[servers.image_only.routes.image]
+tiers = [[{ use = "local-image/ideogram-4.6-dev-mlx-8bit" }]]
+"#,
+    )
+    .unwrap();
+    let manifest = V3UserConfigStore::new(&config_path)
+        .load_manifest()
+        .unwrap();
+    // Default endpoints omit openai_images so existing servers stay isolated.
+    assert!(!manifest.servers["default_llm"]
+        .endpoints
+        .iter()
+        .any(|ep| ep == "openai_images"));
+    assert!(manifest.servers["shared_port"]
+        .endpoints
+        .iter()
+        .any(|ep| ep == "openai_images"));
+    assert_eq!(
+        manifest.servers["image_only"].endpoints,
+        vec!["openai_images".to_string()]
+    );
+    let shared_image = &manifest.route_groups["shared_port"].pools["image"];
+    assert_eq!(shared_image.targets.len(), 1);
+    assert_eq!(
+        shared_image
+            .match_rule
+            .as_ref()
+            .unwrap()
+            .entry_protocol
+            .as_deref(),
+        Some("openai_images")
+    );
+    // Shared port's default pool remains text-only.
+    let shared_default = &manifest.route_groups["shared_port"].pools["default"];
+    assert_eq!(shared_default.targets[0].provider.as_deref(), Some("cc"));
+    let _ = fs::remove_dir_all(&dir);
+}
