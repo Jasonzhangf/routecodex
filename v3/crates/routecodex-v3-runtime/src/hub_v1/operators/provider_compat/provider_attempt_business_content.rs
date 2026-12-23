@@ -7,6 +7,29 @@ use futures_util::StreamExt;
 use routecodex_v3_config::table_fsm::{decide_one, DecisionError};
 
 // @table:decisions object=ProviderDeliverableTerminalReason module=provider-compat
+// @table:decisions object=GeminiKnownBusinessPartFields module=provider-compat-business-content
+const GEMINI_KNOWN_BUSINESS_PART_FIELDS: &[(&str, bool)] = &[
+    ("text", true),
+    ("functionCall", true),
+    ("inlineData", true),
+    ("executableCode", true),
+    ("codeExecutionResult", true),
+    ("thought", true),
+    ("thoughtSignature", true),
+    ("type", true),
+];
+// @table:decisions object=ResponsesCompactItemFailureStatuses module=provider-compat-business-content
+const RESPONSES_COMPACT_ITEM_FAILURE_STATUSES: &[(&str, bool)] = &[
+    ("failed", true),
+    ("incomplete", true),
+    ("in_progress", true),
+    ("cancelled", true),
+];
+
+fn business_content_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 const PROVIDER_DELIVERABLE_TERMINAL_REASON_TABLE: &[(V3HubProviderWireProtocol, &str, bool)] = &[
     (V3HubProviderWireProtocol::Responses, "content_filter", true),
     (
@@ -380,17 +403,8 @@ fn v3_gemini_part_has_deliverable_content(part: &Value) -> bool {
             .is_some_and(|result| !result.is_empty())
         || part.as_object().is_some_and(|row| {
             row.iter().any(|(key, value)| {
-                !matches!(
-                    key.as_str(),
-                    "text"
-                        | "functionCall"
-                        | "inlineData"
-                        | "executableCode"
-                        | "codeExecutionResult"
-                        | "thought"
-                        | "thoughtSignature"
-                        | "type"
-                ) && opaque_gemini_value_has_content(value)
+                !business_content_table_contains(GEMINI_KNOWN_BUSINESS_PART_FIELDS, key.as_str())
+                    && opaque_gemini_value_has_content(value)
             })
         })
 }
@@ -834,10 +848,9 @@ pub(crate) fn v3_responses_compact_summary_completed(response: &Value) -> bool {
     let usable = |item: &Value| {
         item["type"] != "refusal"
             && item["refusal"].is_null()
-            && !matches!(
-                item["status"].as_str(),
-                Some("failed" | "incomplete" | "in_progress" | "cancelled")
-            )
+            && !item["status"].as_str().is_some_and(|status| {
+                business_content_table_contains(RESPONSES_COMPACT_ITEM_FAILURE_STATUSES, status)
+            })
     };
     if response["status"] != "completed"
         || !response["incomplete_details"].is_null()

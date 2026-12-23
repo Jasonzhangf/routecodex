@@ -49,7 +49,7 @@ fn direct_sse_table_contains(table: &[(&str, bool)], value: &str) -> bool {
     routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
 }
 
-fn direct_sse_terminal_completed(event_type: &str, status: Option<&str>, allow_none: bool) -> bool {
+fn direct_sse_terminal_completed(status: Option<&str>, allow_none: bool) -> bool {
     match status {
         None => allow_none,
         Some(status) => direct_sse_table_contains(DIRECT_SSE_COMPLETED_STATUSES, status),
@@ -987,8 +987,8 @@ pub(crate) fn inspect_direct_sse_governed_frames<T: AsRef<[u8]>>(
         // The event type is authoritative for completion; `done` must still
         // carry the real final status. `incomplete` and `failed` never refill.
         facts.response_completed = match event_type {
-            "response.completed" => direct_sse_terminal_completed(event_type, status, true),
-            "response.done" => direct_sse_terminal_completed(event_type, status, false),
+            "response.completed" => direct_sse_terminal_completed(status, true),
+            "response.done" => direct_sse_terminal_completed(status, false),
             _ => false,
         };
         if facts.response_completed {
@@ -1157,8 +1157,8 @@ pub(crate) fn inspect_direct_sse_raw_provider(raw: &str) -> V3DirectSseProviderF
                 // legacy/late `response.done` must still carry the real final
                 // status. `incomplete` and `failed` are never refillable.
                 facts.response_completed = match event_type {
-                    "response.completed" => direct_sse_terminal_completed(event_type, status, true),
-                    "response.done" => direct_sse_terminal_completed(event_type, status, false),
+                    "response.completed" => direct_sse_terminal_completed(status, true),
+                    "response.done" => direct_sse_terminal_completed(status, false),
                     _ => false,
                 };
                 if let Some(response) = value.get("response") {

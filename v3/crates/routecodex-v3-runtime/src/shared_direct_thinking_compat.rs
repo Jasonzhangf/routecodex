@@ -386,24 +386,28 @@ fn reasoning_summary_value(reasoning: &[String]) -> Value {
     )
 }
 
+// @table:decisions object=SharedThinkingCompleteToolTypes module=runtime-thinking-compat
+const SHARED_THINKING_COMPLETE_TOOL_TYPES: &[(&str, bool)] = &[
+    ("function_call", true),
+    ("custom_tool_call", true),
+    ("tool_call", true),
+    ("web_search_call", true),
+    ("file_search_call", true),
+    ("code_interpreter_call", true),
+    ("computer_call", true),
+    ("mcp_call", true),
+    ("mcp_list_tools", true),
+    ("mcp_approval_request", true),
+    ("tool_search_call", true),
+    ("apply_patch_call", true),
+];
+
 pub(crate) fn output_item_has_complete_tool(item: &Value) -> bool {
-    matches!(
-        item.get("type").and_then(Value::as_str),
-        Some(
-            "function_call"
-                | "custom_tool_call"
-                | "tool_call"
-                | "web_search_call"
-                | "file_search_call"
-                | "code_interpreter_call"
-                | "computer_call"
-                | "mcp_call"
-                | "mcp_list_tools"
-                | "mcp_approval_request"
-                | "tool_search_call"
-                | "apply_patch_call"
-        )
-    )
+    item.get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|item_type| {
+            thinking_compat_table_contains(SHARED_THINKING_COMPLETE_TOOL_TYPES, item_type)
+        })
 }
 
 pub(crate) fn find_unprotected(

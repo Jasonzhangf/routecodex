@@ -15,6 +15,14 @@ pub(crate) use crate::tool_markup::{
 
 pub(crate) use crate::tool_markup::V3DirectResponseHookFailure;
 
+// @table:decisions object=DirectReasoningCapabilityAliases module=runtime-direct-response-hooks
+const DIRECT_REASONING_CAPABILITY_ALIASES: &[(&str, bool)] =
+    &[("reasoning", true), ("thinking", true)];
+
+fn direct_hooks_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 pub(crate) fn normalize_v3_direct_complete_json_response(
     payload: &mut serde_json::Value,
     context: &V3DirectDsmlContext,
@@ -384,10 +392,9 @@ pub fn compile_direct_response_compat_plan(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_ascii_lowercase);
-    let supports_reasoning = facts
-        .model_capabilities
-        .iter()
-        .any(|capability| matches!(capability.trim(), "reasoning" | "thinking"));
+    let supports_reasoning = facts.model_capabilities.iter().any(|capability| {
+        direct_hooks_table_contains(DIRECT_REASONING_CAPABILITY_ALIASES, capability.trim())
+    });
     let profile_kind = classify_direct_compat_profile(profile.as_deref());
     let outcome = evaluate_direct_response_compat_plan_rules(
         DIRECT_RESPONSE_COMPAT_PLAN_RULES,

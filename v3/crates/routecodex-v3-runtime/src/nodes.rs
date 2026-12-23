@@ -569,13 +569,24 @@ fn request_declares_v3_client_tool_surface(body: &Value) -> bool {
             })
 }
 
+// @table:decisions object=HostedSearchToolTypes module=runtime-nodes
+const HOSTED_SEARCH_TOOL_TYPES: &[(&str, bool)] =
+    &[("web_search", true), ("web_search_preview", true)];
+// @table:decisions object=ClientToolDeclarationTypes module=runtime-nodes
+const CLIENT_TOOL_DECLARATION_TYPES: &[(&str, bool)] =
+    &[("function", true), ("custom", true), ("", true)];
+
+fn nodes_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 fn is_v3_client_tool_declaration(tool: &Value) -> bool {
     let kind = tool
         .get("type")
         .and_then(Value::as_str)
         .map(|value| value.trim().to_ascii_lowercase())
         .unwrap_or_default();
-    if matches!(kind.as_str(), "web_search" | "web_search_preview") {
+    if nodes_table_contains(HOSTED_SEARCH_TOOL_TYPES, kind.as_str()) {
         return false;
     }
     let name = tool
@@ -584,7 +595,7 @@ fn is_v3_client_tool_declaration(tool: &Value) -> bool {
         .and_then(Value::as_str)
         .map(str::trim)
         .unwrap_or_default();
-    !name.is_empty() && matches!(kind.as_str(), "function" | "custom" | "")
+    !name.is_empty() && nodes_table_contains(CLIENT_TOOL_DECLARATION_TYPES, kind.as_str())
 }
 
 pub fn configured_v3_longcontext_threshold_tokens(

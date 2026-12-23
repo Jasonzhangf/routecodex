@@ -4,6 +4,16 @@ use serde_json::{json, Value};
 
 use super::V3HubProviderWireProtocol;
 
+// @table:decisions object=ImagePlaceholderToolOutputTypes module=provider-compat-images
+const IMAGE_PLACEHOLDER_TOOL_OUTPUT_TYPES: &[(&str, bool)] = &[
+    ("function_call_output", true),
+    ("custom_tool_call_output", true),
+];
+
+fn image_placeholder_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 const IMAGE_PLACEHOLDER: &str = "[Image]";
 
 /// Only visit protocol content fields in the selected attempt's wire body.
@@ -24,10 +34,9 @@ pub(super) fn project_default_text_attempt_images(
         } else {
             layout.default_text_type
         };
-        if matches!(
-            message["type"].as_str(),
-            Some("function_call_output" | "custom_tool_call_output")
-        ) && protocol == V3HubProviderWireProtocol::Responses
+        if message["type"].as_str().is_some_and(|message_type| {
+            image_placeholder_table_contains(IMAGE_PLACEHOLDER_TOOL_OUTPUT_TYPES, message_type)
+        }) && protocol == V3HubProviderWireProtocol::Responses
         {
             if let Some(output) = message.get_mut("output") {
                 project_tool_output(output, text_type);

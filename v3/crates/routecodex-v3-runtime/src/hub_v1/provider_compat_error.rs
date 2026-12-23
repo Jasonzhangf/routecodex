@@ -44,6 +44,14 @@ impl V3ProviderCompatError {
     }
 }
 
+// @table:decisions object=ProviderCompatRequestStages module=provider-compat-error
+const PROVIDER_COMPAT_REQUEST_STAGES: &[(&str, bool)] =
+    &[("request", true), ("request_protocol", true)];
+
+fn provider_compat_error_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 pub(crate) fn classify_v3_provider_compat_error(
     stage: &'static str,
     profile: &V3ProviderCompatProfileId,
@@ -51,7 +59,7 @@ pub(crate) fn classify_v3_provider_compat_error(
 ) -> V3ProviderCompatError {
     if reason.starts_with("ProviderCompatPayloadBoundaryViolation") {
         V3ProviderCompatError::new_payload_boundary(stage, profile.as_str().to_string(), reason)
-    } else if matches!(stage, "request" | "request_protocol")
+    } else if provider_compat_error_table_contains(PROVIDER_COMPAT_REQUEST_STAGES, stage)
         && (reason.starts_with("ProviderCompatIncompatibleContent")
             || reason.contains("MalformedOutboundField")
             || reason.contains("codec malformed"))

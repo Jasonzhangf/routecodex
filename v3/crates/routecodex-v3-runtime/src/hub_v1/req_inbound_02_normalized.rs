@@ -35,6 +35,20 @@ pub(crate) enum V3HubInboundHistoryField {
 /// The single decision that maps a request to the field inbound will read as
 /// the conversation history. Owned here so the canonicalizer and the refill
 /// continuation construction cannot diverge.
+// @table:decisions object=InboundOpaqueResponsesInputTypes module=runtime-inbound-normalized
+const INBOUND_OPAQUE_RESPONSES_INPUT_TYPES: &[(&str, bool)] = &[
+    ("agent_message", true),
+    ("web_search", true),
+    ("web_search_call", true),
+];
+// @table:decisions object=InboundCanonicalToolDeclarationTypes module=runtime-inbound-normalized
+const INBOUND_CANONICAL_TOOL_DECLARATION_TYPES: &[(&str, bool)] =
+    &[("namespace", true), ("function", true), ("custom", true)];
+
+fn inbound_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 pub(crate) fn v3_hub_inbound_history_field(
     entry_protocol: V3HubEntryProtocol,
     payload: &Value,
@@ -429,10 +443,11 @@ fn v3_caller_agent_projection_keys_present(payload: &Value) -> bool {
 }
 
 fn is_opaque_responses_input_item(item: &Value) -> bool {
-    matches!(
-        item.get("type").and_then(Value::as_str),
-        Some("agent_message" | "web_search" | "web_search_call")
-    )
+    item.get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|item_type| {
+            inbound_table_contains(INBOUND_OPAQUE_RESPONSES_INPUT_TYPES, item_type)
+        })
 }
 
 /// The complete business contribution inbound accepts for a Responses payload.
@@ -488,10 +503,13 @@ fn v3_hub_responses_effective_tool_declarations(
         .into_iter()
         .flatten()
     {
-        if matches!(
-            tool.get("type").and_then(Value::as_str),
-            Some("namespace" | "function" | "custom")
-        ) {
+        if tool
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|tool_type| {
+                inbound_table_contains(INBOUND_CANONICAL_TOOL_DECLARATION_TYPES, tool_type)
+            })
+        {
             continue;
         }
         if !hosted.iter().any(|seen| seen == tool) {

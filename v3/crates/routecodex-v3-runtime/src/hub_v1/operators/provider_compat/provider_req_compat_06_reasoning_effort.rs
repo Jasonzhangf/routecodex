@@ -1,4 +1,7 @@
-use super::{is_v3_deepseek_v4_compat_model, V3HubProviderWireProtocol, V3ProviderCompatError};
+use super::{
+    is_deepseek_compat_profile, is_v3_deepseek_v4_compat_model, V3HubProviderWireProtocol,
+    V3ProviderCompatError,
+};
 use crate::projection_drop_log::V3ProjectionDropRecord;
 use routecodex_v3_config::table_fsm::{decide_one, select, DecisionError};
 use serde_json::Value;
@@ -288,10 +291,8 @@ pub(super) fn project_reasoning_effort_for_selected_target_with_drops(
     if selected.reasoning_effort.is_some() {
         return Ok(());
     }
-    let is_deepseek = matches!(
-        selected.compatibility_profile.as_deref(),
-        Some("chat:deepseek-max" | "responses:deepseek-console-go")
-    ) || is_v3_deepseek_v4_compat_model(&selected.model_id)
+    let is_deepseek = is_deepseek_compat_profile(selected.compatibility_profile.as_deref())
+        || is_v3_deepseek_v4_compat_model(&selected.model_id)
         || is_v3_deepseek_v4_compat_model(&selected.wire_model);
     let is_minimax = selected.compatibility_profile.as_deref() == Some("chat:minimax");
     let is_opencode_go_zen = selected.provider_id == "opencode-go-zen";
