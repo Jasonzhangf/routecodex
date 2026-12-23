@@ -10,7 +10,7 @@ enum ShellOperation {
 }
 
 // @table:decisions object=ShellCommand module=route-classifier
-const SHELL_COMMANDS: &[(&[&str], bool, ShellOperation)] = &[
+const SHELL_COMMANDS: &[(&[(&str, bool)], bool, ShellOperation)] = &[
     (SHELL_WRITE_COMMANDS, true, ShellOperation::Write),
     (SHELL_THINKING_COMMANDS, false, ShellOperation::Read),
     (SHELL_SEARCH_COMMANDS, false, ShellOperation::Search),
@@ -100,7 +100,7 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
             None
         }
         name => ordered(SHELL_COMMANDS, |(names, needs_operand, _)| {
-            select(names, |item| *item == name).is_some()
+            select(names, |(item, enabled)| *enabled && *item == name).is_some()
                 && (!needs_operand || args.iter().any(|arg| !arg.starts_with('-')))
         })
         .map(|(_, _, op)| *op),
