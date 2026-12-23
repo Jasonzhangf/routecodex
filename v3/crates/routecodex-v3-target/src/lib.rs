@@ -298,6 +298,14 @@ pub struct V3RequestFactScope<'a> {
     pub blocked_compact_providers: &'a BTreeSet<String>,
 }
 
+// @table:decisions object=DefaultTierDroppedCapabilities module=target
+const DEFAULT_TIER_DROPPED_CAPABILITIES: &[(&str, bool)] =
+    &[("web_search", true), ("multimodal", true), ("vision", true)];
+
+fn target_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 pub fn classify_health_block_kind(
     projection: &V3ProviderSchedulingProjection,
     cooldown_until_ms: Option<u64>,
@@ -1070,7 +1078,7 @@ impl V3TargetInterpreter {
             // session placeholder for a selected text-only target.
             if entry.pool_id == "default" {
                 required_capabilities.retain(|capability| {
-                    !matches!(capability.as_str(), "web_search" | "multimodal" | "vision")
+                    !target_table_contains(DEFAULT_TIER_DROPPED_CAPABILITIES, capability.as_str())
                 });
             }
             let mut visited = BTreeSet::new();

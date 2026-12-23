@@ -42,6 +42,21 @@ pub enum V3ReasoningEffort {
     Xhigh,
 }
 
+// @table:decisions object=ProviderProtocols module=config-provider
+const PROVIDER_PROTOCOLS: &[(&str, bool)] = &[
+    ("responses", true),
+    ("anthropic", true),
+    ("gemini", true),
+    ("openai_chat", true),
+];
+// @table:decisions object=ReasoningEffortSupportedProtocols module=config-provider
+const REASONING_EFFORT_SUPPORTED_PROTOCOLS: &[(&str, bool)] =
+    &[("openai_chat", true), ("responses", true)];
+
+fn provider_config_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    crate::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 pub(crate) fn validate_provider_protocol(
     id: &str,
     protocol: &str,
@@ -50,15 +65,14 @@ pub(crate) fn validate_provider_protocol(
     if protocol.trim().is_empty() {
         return Err(validation(format!("provider {id} type is empty")));
     }
-    if !matches!(
-        protocol,
-        "responses" | "anthropic" | "gemini" | "openai_chat"
-    ) {
+    if !provider_config_table_contains(PROVIDER_PROTOCOLS, protocol) {
         return Err(validation(format!(
             "provider {id} declares unknown protocol {protocol}"
         )));
     }
-    if reasoning_effort.is_some() && !matches!(protocol, "openai_chat" | "responses") {
+    if reasoning_effort.is_some()
+        && !provider_config_table_contains(REASONING_EFFORT_SUPPORTED_PROTOCOLS, protocol)
+    {
         return Err(validation(format!(
             "provider {id} reasoning_effort is unsupported for protocol {protocol}"
         )));

@@ -16,6 +16,35 @@ const SHELL_COMMANDS: &[(&[(&str, bool)], bool, ShellOperation)] = &[
     (SHELL_SEARCH_COMMANDS, false, ShellOperation::Search),
 ];
 
+// @table:decisions object=ShellTestSyntaxBinaries module=route-classifier
+const SHELL_TEST_SYNTAX_BINARIES: &[(&str, bool)] = &[("[", true), ("[[", true), ("test", true)];
+// @table:decisions object=ShellInfoFlags module=route-classifier
+const SHELL_INFO_FLAGS: &[(&str, bool)] = &[("--help", true), ("--version", true)];
+// @table:decisions object=GitUnsafeDiffFlags module=route-classifier
+const GIT_UNSAFE_DIFF_FLAGS: &[(&str, bool)] = &[("--ext-diff", true), ("--textconv", true)];
+// @table:decisions object=FindDestructiveArguments module=route-classifier
+const FIND_DESTRUCTIVE_ARGUMENTS: &[(&str, bool)] = &[
+    ("-delete", true),
+    ("-exec", true),
+    ("-execdir", true),
+    ("-ok", true),
+    ("-okdir", true),
+    ("-fprint", true),
+    ("-fprint0", true),
+    ("-fprintf", true),
+    ("-fls", true),
+];
+// @table:decisions object=ShellNullDeviceTargets module=route-classifier
+const SHELL_NULL_DEVICE_TARGETS: &[(&str, bool)] = &[
+    ("/dev/null", true),
+    ("/dev/stdout", true),
+    ("/dev/stderr", true),
+];
+
+fn shell_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    select(table, |&(row, _)| row == value).is_some()
+}
+
 pub(crate) fn classify_shell_command(command: &str) -> String {
     let command = unwrap_shell_command(command);
     let Some(segments) = shell_command_segments(command) else {
@@ -38,7 +67,7 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
     use ShellOperation::{Read, Search, Setup, Write};
     let (binary, args) = command_invocation(segment)?;
     let args = args.as_slice();
-    if matches!(binary.as_str(), "[" | "[[" | "test") {
+    if shell_table_contains(SHELL_TEST_SYNTAX_BINARIES, binary.as_str()) {
         return None;
     }
     if has_file_redirect(segment)? {
@@ -46,7 +75,7 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
     }
     if args
         .iter()
-        .any(|arg| matches!(arg.as_str(), "--help" | "--version"))
+        .any(|arg| shell_table_contains(SHELL_INFO_FLAGS, arg.as_str()))
     {
         return None;
     }
@@ -58,7 +87,7 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
             "diff" if args.iter().any(|arg| arg == "--stat") => Some(Search),
             "diff" | "show"
                 if !args.iter().any(|arg| {
-                    matches!(arg.as_str(), "--ext-diff" | "--textconv")
+                    shell_table_contains(GIT_UNSAFE_DIFF_FLAGS, arg.as_str())
                         || arg.starts_with("--output")
                 }) =>
             {
@@ -76,20 +105,9 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
         "cat" if args.iter().any(|arg| arg.starts_with("<<")) => Some(Setup),
         "cat" | "head" | "tail" if !has_input_file_operand(args) => Some(Setup),
         "find"
-            if args.iter().any(|arg| {
-                matches!(
-                    arg.as_str(),
-                    "-delete"
-                        | "-exec"
-                        | "-execdir"
-                        | "-ok"
-                        | "-okdir"
-                        | "-fprint"
-                        | "-fprint0"
-                        | "-fprintf"
-                        | "-fls"
-                )
-            }) =>
+            if args
+                .iter()
+                .any(|arg| shell_table_contains(FIND_DESTRUCTIVE_ARGUMENTS, arg.as_str())) =>
         {
             None
         }
@@ -428,7 +446,7 @@ fn has_file_redirect(command: &str) -> Option<bool> {
         if target.starts_with('$') {
             return None;
         }
-        if matches!(target.as_str(), "/dev/null" | "/dev/stdout" | "/dev/stderr")
+        if shell_table_contains(SHELL_NULL_DEVICE_TARGETS, target.as_str())
             || target.starts_with("/dev/fd/")
         {
             continue;
