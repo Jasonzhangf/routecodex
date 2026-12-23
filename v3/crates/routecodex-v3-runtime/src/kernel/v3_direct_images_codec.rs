@@ -1,5 +1,4 @@
 use crate::direct_response_hooks::{V3DirectResponseCompatContext, V3DirectResponseCompatPlan};
-use crate::kernel::direct_request_key_hooks::V3DirectRequestKeyHookCatalog;
 use crate::kernel::v3_direct_protocol_codec::{
     build_direct_transport_handoff_scope, direct_internal_source_error,
     V3DirectResponseProjectionFuture,
@@ -485,6 +484,3 @@ fn rewrite_multipart_model_field(
         bytes: updated.into(),
     })
 }
-
-#[allow(dead_code)]
-fn _keep_unused_key_catalog_ref(_: &V3DirectRequestKeyHookCatalog) {}

@@ -141,7 +141,6 @@ impl V3HubProviderWireProtocol {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3HubTargetResolution {
     Routed,
-    Pinned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +150,6 @@ pub enum V3HubInvocationSource {
     /// client execution stays `Client`; only an actually launched continuation
     /// carries this typed origin.
     Refill,
-    DryRun,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
