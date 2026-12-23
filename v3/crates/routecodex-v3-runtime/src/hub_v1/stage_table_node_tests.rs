@@ -320,3 +320,27 @@ fn black_box_response_inbound_anthropic_node_uses_stage_table() {
         );
     }
 }
+
+#[test]
+fn black_box_response_outbound_responses_node_uses_stage_table() {
+    let projected = responses_relay_runtime::project_v3_responses_client_completed_response(
+        &json!({
+            "id": "resp_1",
+            "object": "response",
+            "status": "completed",
+            "output": [
+                {"type": "output_text", "id": "txt_1", "text": "hello"},
+                {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "already"}]}
+            ],
+            "unknown_business_field": {"keep": true}
+        }),
+    )
+    .expect("Responses response outbound stage table must project client response");
+    assert_eq!(projected["id"], "resp_1");
+    assert_eq!(projected["output"][0]["type"], "message");
+    assert_eq!(projected["output"][0]["id"], "txt_1");
+    assert_eq!(projected["output"][0]["content"][0]["text"], "hello");
+    assert_eq!(projected["output"][1]["type"], "message");
+    assert_eq!(projected["output"][1]["content"][0]["text"], "already");
+    assert_eq!(projected["unknown_business_field"], json!({"keep": true}));
+}

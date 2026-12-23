@@ -123,6 +123,19 @@
       "target": "responseId",
       "op": "operator",
       "operator": "gemini.response_id"
+    },
+    {
+      "protocol": "responses",
+      "source": "$",
+      "target": "$",
+      "op": "preserve"
+    },
+    {
+      "protocol": "responses",
+      "source": "$",
+      "target": "output",
+      "op": "operator",
+      "operator": "responses.output_done_items"
     }
   ]
 }

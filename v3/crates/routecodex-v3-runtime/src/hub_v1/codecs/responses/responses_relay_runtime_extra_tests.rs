@@ -49,7 +49,8 @@ fn responses_relay_json_projects_legacy_output_text_items_without_losing_fields(
             }
         ]
     });
-    let response = project_v3_responses_client_completed_response(&provider_response);
+    let response = project_v3_responses_client_completed_response(&provider_response)
+        .expect("Responses response outbound stage table must project client response");
 
     let output = response["output"]
         .as_array()
