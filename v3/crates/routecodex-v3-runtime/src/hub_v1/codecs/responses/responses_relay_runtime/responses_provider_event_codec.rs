@@ -1,6 +1,43 @@
 use super::*;
 use crate::hub_v1::relay_sse_hooks::V3RelaySseHookCatalog;
 
+// @table:decisions object=ProviderResponseItemEventTypes module=runtime-responses-event-codec
+const PROVIDER_RESPONSE_ITEM_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.output_item.added", true),
+    ("response.output_item.done", true),
+];
+// @table:decisions object=ProviderResponseProgressEventTypes module=runtime-responses-event-codec
+const PROVIDER_RESPONSE_PROGRESS_EVENT_TYPES: &[(&str, bool)] =
+    &[("response.created", true), ("response.in_progress", true)];
+// @table:decisions object=ProviderTypedResponsesEventTypes module=runtime-responses-event-codec
+const PROVIDER_TYPED_RESPONSES_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.created", true),
+    ("response.in_progress", true),
+    ("response.output_item.added", true),
+    ("response.output_item.done", true),
+    ("response.content_part.added", true),
+    ("response.content_part.done", true),
+    ("response.output_text.delta", true),
+    ("response.output_text.done", true),
+    ("response.reasoning_text.delta", true),
+    ("response.reasoning_text.done", true),
+    ("response.reasoning_summary_part.added", true),
+    ("response.reasoning_summary_part.done", true),
+    ("response.reasoning_summary_text.delta", true),
+    ("response.reasoning_summary_text.done", true),
+    ("response.function_call_arguments.delta", true),
+    ("response.function_call_arguments.done", true),
+    ("response.custom_tool_call_input.delta", true),
+    ("response.custom_tool_call_input.done", true),
+    ("response.error", true),
+    ("response.requires_action", true),
+    ("response.done", true),
+];
+
+fn provider_event_codec_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 struct V3ResponsesRelayTypedSemanticHook<'a> {
     observation: &'a V3RuntimeStreamObservation,
     catalog: V3RelaySseHookCatalog,
@@ -140,10 +177,7 @@ pub(super) fn observe_v3_runtime_responses_sse_semantic_frame_typed_with_hook(
             ),
         ));
     }
-    if matches!(
-        event_type,
-        "response.output_item.added" | "response.output_item.done"
-    ) {
+    if provider_event_codec_table_contains(PROVIDER_RESPONSE_ITEM_EVENT_TYPES, event_type) {
         if let Some(item) = event.get("item").filter(|value| !value.is_null()) {
             if let Err(V3ResponsesSseTreeError::UnsupportedItemType { item_type }) =
                 classify_v3_responses_sse_output_item(item)
@@ -234,10 +268,14 @@ fn apply_v3_typed_responses_event(
     reducer.apply_event(event).map_err(|error| {
         V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(error.to_string())
     })?;
-    if matches!(
-        event.get("type").and_then(Value::as_str).map(str::trim),
-        Some("response.created" | "response.in_progress")
-    ) && event.get("response").is_some()
+    if event
+        .get("type")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .is_some_and(|event_type| {
+            provider_event_codec_table_contains(PROVIDER_RESPONSE_PROGRESS_EVENT_TYPES, event_type)
+        })
+        && event.get("response").is_some()
     {
         reducer.response_output_slots = terminal_original_slots.to_vec();
     }
@@ -316,30 +354,8 @@ fn filter_unknown_responses_output_items_in_event_response(
 }
 
 fn is_supported_typed_responses_event(event_type: &str) -> bool {
-    matches!(
-        event_type,
-        "response.created"
-            | "response.in_progress"
-            | "response.output_item.added"
-            | "response.output_item.done"
-            | "response.content_part.added"
-            | "response.content_part.done"
-            | "response.output_text.delta"
-            | "response.output_text.done"
-            | "response.reasoning_text.delta"
-            | "response.reasoning_text.done"
-            | "response.reasoning_summary_part.added"
-            | "response.reasoning_summary_part.done"
-            | "response.reasoning_summary_text.delta"
-            | "response.reasoning_summary_text.done"
-            | "response.function_call_arguments.delta"
-            | "response.function_call_arguments.done"
-            | "response.custom_tool_call_input.delta"
-            | "response.custom_tool_call_input.done"
-            | "response.error"
-            | "response.requires_action"
-            | "response.done"
-    ) || crate::hub_v1::sse_terminal_fsm::classify_responses_sse_terminal_event(event_type).is_some()
+    provider_event_codec_table_contains(PROVIDER_TYPED_RESPONSES_EVENT_TYPES, event_type)
+        || crate::hub_v1::sse_terminal_fsm::classify_responses_sse_terminal_event(event_type).is_some()
         || !event_type.starts_with("response.")
         // Provider-owned `response.*` events registered in the provider
         // response event table (for example devsail's standard

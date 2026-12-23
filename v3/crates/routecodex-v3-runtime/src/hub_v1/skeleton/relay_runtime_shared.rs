@@ -57,6 +57,37 @@ pub enum V3RelayCoreError {
     ExecutionControlResponse(String),
 }
 
+// @table:decisions object=FailedAttemptCredentialHeaders module=runtime-relay-shared
+const FAILED_ATTEMPT_CREDENTIAL_HEADERS: &[(&str, bool)] = &[
+    ("authorization", true),
+    ("proxy-authorization", true),
+    ("x-api-key", true),
+    ("api-key", true),
+    ("cookie", true),
+    ("set-cookie", true),
+];
+// @table:decisions object=FailedAttemptCredentialJsonKeys module=runtime-relay-shared
+const FAILED_ATTEMPT_CREDENTIAL_JSON_KEYS: &[(&str, bool)] = &[
+    ("authorization", true),
+    ("proxy-authorization", true),
+    ("x-api-key", true),
+    ("api-key", true),
+    ("api_key", true),
+    ("apikey", true),
+    ("cookie", true),
+    ("set-cookie", true),
+    ("token", true),
+    ("access_token", true),
+    ("refresh_token", true),
+    ("client_secret", true),
+    ("password", true),
+    ("secret", true),
+];
+
+fn relay_shared_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 impl V3RelayCoreError {
     pub(crate) fn into_target_message(self) -> String {
         match self {
@@ -754,29 +785,16 @@ pub(crate) fn external_http_witness_from_provider_error(
 }
 
 fn v3_failed_attempt_response_header_is_credential(name: &str) -> bool {
-    matches!(
-        name.trim().to_ascii_lowercase().as_str(),
-        "authorization" | "proxy-authorization" | "x-api-key" | "api-key" | "cookie" | "set-cookie"
+    relay_shared_table_contains(
+        FAILED_ATTEMPT_CREDENTIAL_HEADERS,
+        &name.trim().to_ascii_lowercase(),
     )
 }
 
 fn v3_failed_attempt_json_key_is_credential(name: &str) -> bool {
-    matches!(
-        name.trim().to_ascii_lowercase().as_str(),
-        "authorization"
-            | "proxy-authorization"
-            | "x-api-key"
-            | "api-key"
-            | "api_key"
-            | "apikey"
-            | "cookie"
-            | "set-cookie"
-            | "token"
-            | "access_token"
-            | "refresh_token"
-            | "client_secret"
-            | "password"
-            | "secret"
+    relay_shared_table_contains(
+        FAILED_ATTEMPT_CREDENTIAL_JSON_KEYS,
+        &name.trim().to_ascii_lowercase(),
     )
 }
 

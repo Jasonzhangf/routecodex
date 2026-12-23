@@ -56,6 +56,18 @@ pub struct V3ResponsesRelayProviderHealthHandle {
     active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
 }
 
+// @table:decisions object=ResponsesProgressToolCallTypes module=runtime-responses-relay
+const RESPONSES_PROGRESS_TOOL_CALL_TYPES: &[(&str, bool)] = &[
+    ("function_call", true),
+    ("custom_tool_call", true),
+    ("tool_call", true),
+    ("tool_search_call", true),
+];
+
+fn responses_relay_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 impl V3ResponsesRelayProviderHealthHandle {
     pub fn with_active_keys(
         mut self,
@@ -1215,10 +1227,9 @@ fn append_v3_responses_client_function_call_progress_frames(
     item: &Value,
 ) -> Result<(), String> {
     let item_type = item.get("type").and_then(Value::as_str);
-    if !matches!(
-        item_type,
-        Some("function_call" | "custom_tool_call" | "tool_call" | "tool_search_call")
-    ) {
+    if !item_type.is_some_and(|item_type| {
+        responses_relay_table_contains(RESPONSES_PROGRESS_TOOL_CALL_TYPES, item_type)
+    }) {
         return Ok(());
     }
     let mut added_item = item.clone();

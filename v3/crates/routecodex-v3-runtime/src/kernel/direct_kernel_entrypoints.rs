@@ -416,14 +416,13 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
                                 );
                             for segment in &segments {
                                 let is_terminal = segment.value.as_ref().is_some_and(|value| {
-                                    matches!(
-                                        value.get("type").and_then(Value::as_str),
-                                        Some(
-                                            "response.completed"
-                                                | "response.incomplete"
-                                                | "response.done"
-                                                | "response.failed"
-                                        )
+                                    value.get("type").and_then(Value::as_str).is_some_and(
+                                        |event_type| {
+                                            kernel_entrypoints_table_contains(
+                                                DIRECT_REFILL_TERMINAL_EVENT_TYPES,
+                                                event_type,
+                                            )
+                                        },
                                     )
                                 });
                                 let bytes = if is_terminal {
@@ -529,6 +528,18 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
         prepend_refill_observations(&mut output, accumulated_node_trace, accumulated_failures);
         return output;
     }
+}
+
+// @table:decisions object=DirectRefillTerminalEventTypes module=runtime-kernel-entrypoints
+const DIRECT_REFILL_TERMINAL_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.completed", true),
+    ("response.incomplete", true),
+    ("response.done", true),
+    ("response.failed", true),
+];
+
+fn kernel_entrypoints_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
 }
 
 // Completed rounds contribute returned diagnostics only. Never seed these

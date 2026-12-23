@@ -60,6 +60,17 @@ enum V3RelayAttemptCollectFailure {
     Observation(String),
 }
 
+// @table:decisions object=RelayTransportErrorCodes module=runtime-relay-core
+const RELAY_TRANSPORT_ERROR_CODES: &[(&str, bool)] = &[
+    ("provider_transport_error", true),
+    ("provider_response_header_timeout", true),
+    ("provider_request_budget_exhausted", true),
+];
+
+fn relay_core_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 fn frame_projected_sse_attempt(
     protocol: V3HubProviderWireProtocol,
     committed: V3CommittedClientSseBuilder,
@@ -3950,14 +3961,8 @@ fn attach_stream_provider_status_if_applicable(
     provider_status: u16,
 ) {
     let is_transport_code = |code: Option<&str>| {
-        matches!(
-            code,
-            Some(
-                "provider_transport_error"
-                    | "provider_response_header_timeout"
-                    | "provider_request_budget_exhausted"
-            )
-        ) || code == Some(routecodex_v3_error::V3_TRANSIENT_TRANSPORT_HANG_CODE)
+        code.is_some_and(|code| relay_core_table_contains(RELAY_TRANSPORT_ERROR_CODES, code))
+            || code == Some(routecodex_v3_error::V3_TRANSIENT_TRANSPORT_HANG_CODE)
     };
     let error_type = failure
         .error_shape

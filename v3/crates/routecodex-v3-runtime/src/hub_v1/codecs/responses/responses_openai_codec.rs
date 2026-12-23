@@ -7,6 +7,36 @@ use std::collections::HashSet;
 mod chat_extension_merge;
 #[path = "responses_openai_codec/tool_output.rs"]
 mod tool_output;
+// @table:decisions object=ResponsesToolOutputItemFields module=runtime-responses-openai-codec
+const RESPONSES_TOOL_OUTPUT_ITEM_FIELDS: &[(&str, bool)] = &[
+    ("type", true),
+    ("id", true),
+    ("status", true),
+    ("call_id", true),
+    ("tool_call_id", true),
+    ("tool_use_id", true),
+    ("output", true),
+    ("content", true),
+    ("routecodex_chat_extension", true),
+];
+// @table:decisions object=ResponsesToolOutputIdentityFields module=runtime-responses-openai-codec
+const RESPONSES_TOOL_OUTPUT_IDENTITY_FIELDS: &[(&str, bool)] =
+    &[("name", true), ("namespace", true)];
+// @table:decisions object=ResponsesToolResultAcceptedStatuses module=runtime-responses-openai-codec
+const RESPONSES_TOOL_RESULT_ACCEPTED_STATUSES: &[(&str, bool)] =
+    &[("completed", true), ("incomplete", true)];
+// @table:decisions object=ResponsesToolSchemaPropertyFields module=runtime-responses-openai-codec
+const RESPONSES_TOOL_SCHEMA_PROPERTY_FIELDS: &[(&str, bool)] = &[
+    ("type", true),
+    ("description", true),
+    ("items", true),
+    ("enum", true),
+];
+
+fn responses_openai_codec_table_contains(table: &[(&str, bool)], value: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(table, |&(row, _)| row == value).is_some()
+}
+
 const ANTHROPIC_REASONING_EXTENSION: &str = "anthropic_reasoning";
 const ANTHROPIC_REASONING_BLOCKS_EXTENSION: &str = "anthropic_reasoning_blocks";
 pub(super) const RESPONSES_REASONING_ITEMS_EXTENSION: &str = "responses_reasoning_items";
@@ -1294,18 +1324,14 @@ fn build_v3_openai_chat_tool_result_message(
     let extra_fields: Map<String, Value> = item
         .iter()
         .filter(|(key, _)| {
-            !(matches!(
+            !(responses_openai_codec_table_contains(
+                RESPONSES_TOOL_OUTPUT_ITEM_FIELDS,
                 key.as_str(),
-                "type"
-                    | "id"
-                    | "status"
-                    | "call_id"
-                    | "tool_call_id"
-                    | "tool_use_id"
-                    | "output"
-                    | "content"
-                    | "routecodex_chat_extension"
-            ) || (call_id.is_none() && matches!(key.as_str(), "name" | "namespace")))
+            ) || (call_id.is_none()
+                && responses_openai_codec_table_contains(
+                    RESPONSES_TOOL_OUTPUT_IDENTITY_FIELDS,
+                    key.as_str(),
+                )))
         })
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
@@ -1353,7 +1379,14 @@ fn copy_v3_responses_tool_result_status(
 ) -> Result<(), String> {
     match item.get("status") {
         None => Ok(()),
-        Some(_) if !matches!(item["status"].as_str(), Some("completed" | "incomplete")) => {
+        Some(_)
+            if !item["status"].as_str().is_some_and(|status| {
+                responses_openai_codec_table_contains(
+                    RESPONSES_TOOL_RESULT_ACCEPTED_STATUSES,
+                    status,
+                )
+            }) =>
+        {
             Err(TOOL_RESULT_STATUS_ERROR.to_string())
         }
         Some(status) => {
@@ -1823,10 +1856,12 @@ pub(crate) fn is_registered_codex_tool_schema(
         let Some(property) = property.as_object() else {
             return false;
         };
-        if !property
-            .keys()
-            .all(|key| matches!(key.as_str(), "type" | "description" | "items" | "enum"))
-        {
+        if !property.keys().all(|key| {
+            responses_openai_codec_table_contains(
+                RESPONSES_TOOL_SCHEMA_PROPERTY_FIELDS,
+                key.as_str(),
+            )
+        }) {
             return false;
         }
         if property.get("items").is_some()
