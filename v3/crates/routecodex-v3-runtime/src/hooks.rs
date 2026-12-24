@@ -1152,6 +1152,19 @@ fn extract_provider_failure_facts(
             provider_id,
             reason,
             ..
+        } if routecodex_v3_error::is_v3_provider_empty_before_first_frame_reason(reason) => {
+            ProviderFailureFacts::external(
+                stage,
+                C::ExternalEmptyBeforeFirstFrame,
+                msg,
+                provider_id.clone(),
+                reason.clone(),
+            )
+        }
+        V3ProviderError::Transport {
+            provider_id,
+            reason,
+            ..
         }
         | V3ProviderError::WebSocketTransport {
             provider_id,

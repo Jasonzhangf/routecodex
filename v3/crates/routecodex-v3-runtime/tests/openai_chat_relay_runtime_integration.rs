@@ -2257,6 +2257,281 @@ async fn sse_done_before_terminal_fails_and_terminal_without_done_succeeds() {
     );
 }
 
+async fn run_chat_sse_chunks_with_stream(
+    server_id: &str,
+    request_id: &str,
+    chunks: Vec<Vec<u8>>,
+    stream: bool,
+) -> V3OpenAiChatRelayRuntimeOutput {
+    let transport = StaticSseTransport {
+        chunks: Mutex::new(Some(chunks)),
+    };
+    execute_v3_openai_chat_relay_runtime(
+        &manifest_with_identity(server_id),
+        V3OpenAiChatRelayRuntimeInput {
+            server_id: server_id.into(),
+            failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope::new(
+                "test-server",
+                "test-group",
+                server_id,
+            )
+            .expect("test provider failure session scope"),
+            request_id: request_id.into(),
+            payload: json!({
+                "model":"chat-client-alias",
+                "messages":[{"role":"user","content":"zero frame EOF"}],
+                "stream":stream
+            }),
+        },
+        &transport,
+    )
+    .await
+    .expect("zero-frame provider EOF must enter the typed provider failure path")
+}
+
+async fn run_chat_sse_chunks(
+    server_id: &str,
+    request_id: &str,
+    chunks: Vec<Vec<u8>>,
+) -> V3OpenAiChatRelayRuntimeOutput {
+    run_chat_sse_chunks_with_stream(server_id, request_id, chunks, true).await
+}
+
+fn zero_frame_eof_body(output: &V3OpenAiChatRelayRuntimeOutput) -> Value {
+    eprintln!(
+        "ZERO_FRAME_EOF_OUTPUT status={} class={:?} detail={:?} trace={:?} chain={:?} disposition={:?} attempts={:?}",
+        output.status,
+        output.error_class,
+        output.error_detail,
+        output.node_trace,
+        output.error_chain,
+        output.terminal_disposition,
+        output.provider_failure_attempts
+    );
+    match &output.client_body {
+        V3OpenAiChatRelayClientBody::Json(body) => body.clone(),
+        V3OpenAiChatRelayClientBody::Sse(_) => {
+            panic!("zero-frame provider EOF must not project a successful SSE client body")
+        }
+    }
+}
+
+// BUG-proj--Users-fanzha-0048: goaichat/deepseek 零业务帧 EOF 被投影成
+// 502 network_error。本用例只锁定票面症状，确认症状在当前基线上仍然存在。
+#[tokio::test]
+async fn zero_frame_eof_projects_network_error_502() {
+    for (label, chunks) in [
+        ("no chunk at all", Vec::new()),
+        ("one empty byte chunk", vec![Vec::new()]),
+        (
+            "keepalive-only frames",
+            vec![b"\n\n".to_vec(), b": ping\n\n".to_vec()],
+        ),
+        (
+            "openai chat ping only",
+            vec![br#"data: {"type":"ping"}
+
+"#
+            .to_vec()],
+        ),
+    ] {
+        let output = run_chat_sse_chunks(
+            &format!("zero_frame_eof_{}", label.replace(' ', "_")),
+            &format!("req-zero-frame-eof-{}", label.replace(' ', "-")),
+            chunks,
+        )
+        .await;
+        let body = zero_frame_eof_body(&output);
+        assert_eq!(output.status, 502, "{label}: {output:?}");
+        assert_eq!(
+            output.error_class,
+            Some("provider_failure"),
+            "{label}: {output:?}"
+        );
+        assert_eq!(body["error"]["code"], "network_error", "{label}: {body:?}");
+        assert_eq!(
+            body["error"]["message"], "network error",
+            "{label}: {body:?}"
+        );
+    }
+}
+
+// 非流式请求（JSON transport intent）零帧 EOF 也必须进入同一 typed 路径。
+#[tokio::test]
+async fn zero_frame_eof_projects_network_error_502_for_json_intent() {
+    let output = run_chat_sse_chunks_with_stream(
+        "zero_frame_eof_json_intent",
+        "req-zero-frame-eof-json-intent",
+        Vec::new(),
+        false,
+    )
+    .await;
+    let body = zero_frame_eof_body(&output);
+    assert_eq!(output.status, 502, "{output:?}");
+    assert_eq!(body["error"]["code"], "network_error", "{body:?}");
+}
+
+// 红测：零帧 EOF 在 contract 边界应归类为 provider_response_empty（上游已
+// 声明 SSE 却零业务帧），而不是 transport 类错误。当前基线归类为
+// provider_transport_error，因此本断言失败。
+#[tokio::test]
+async fn zero_frame_eof_classifies_as_provider_response_empty() {
+    let output = run_chat_sse_chunks(
+        "zero_frame_eof_empty_classification",
+        "req-zero-frame-eof-empty-classification",
+        Vec::new(),
+    )
+    .await;
+    let _ = zero_frame_eof_body(&output);
+    assert_eq!(
+        output.error_detail.as_deref(),
+        Some("provider_response_empty"),
+        "zero-frame provider EOF must be classified as provider_response_empty"
+    );
+}
+
+// BUG0048 C-evidence: a zero-frame provider EOF must count toward provider
+// health. Before the classification fix it mapped to provider_transport_error,
+// which PROVIDER_HEALTH_DECISION_TABLE keeps neutral (rank 60/61/62), so the
+// provider never cooled. This case drives the public relay entry with a real
+// healthy secondary present and pins the counted behaviour and the resulting
+// cooldown.
+struct ZeroFrameThenHealthySecondaryTransport {
+    primary_provider_id: String,
+}
+
+#[async_trait]
+impl ResponsesTransport for ZeroFrameThenHealthySecondaryTransport {
+    async fn send(
+        &self,
+        request: V3Transport13ResponsesHttpRequest,
+    ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
+        let provider_id = request.provider_id().to_string();
+        // The primary answers 200 with an SSE content type and then ends the
+        // stream before any business frame: the exact zero-frame EOF symptom.
+        let chunks: Vec<Vec<u8>> = if provider_id == self.primary_provider_id {
+            Vec::new()
+        } else {
+            vec![
+                br#"data: {"id":"chatcmpl-secondary","object":"chat.completion.chunk","model":"chat-wire-model","choices":[{"index":0,"delta":{"role":"assistant","content":"secondary-healthy"},"finish_reason":null}]}
+
+"#
+                .to_vec(),
+                br#"data: {"id":"chatcmpl-secondary","object":"chat.completion.chunk","model":"chat-wire-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+"#
+                .to_vec(),
+                b"data: [DONE]\n\n".to_vec(),
+            ]
+        };
+        Ok(V3ProviderResp14Raw::from_sse(
+            request.request_id().to_string(),
+            provider_id,
+            200,
+            vec![V3ProviderResponseHeader {
+                name: "content-type".to_string(),
+                value: b"text/event-stream".to_vec(),
+            }],
+            Box::pin(futures_util::stream::iter(
+                chunks.into_iter().map(|chunk| Ok(Bytes::from(chunk))),
+            )),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn zero_frame_eof_counts_toward_provider_health_and_cools() {
+    let scope = "zero_frame_eof_health_charge";
+    let mut manifest = manifest_with_two_providers_for_scope(scope, true);
+    let primary = format!("{scope}_primary");
+    let provider = manifest
+        .providers
+        .get_mut(&primary)
+        .expect("primary provider must exist");
+    provider.health = Some(routecodex_v3_config::V3ProviderHealthAuthoringConfig {
+        enabled: true,
+        failure_threshold: 3,
+        cooldown_ms: 900_000,
+        probe_interval_ms: Some(5_000),
+        advisory_probe: false,
+    });
+    let provider_health =
+        V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest);
+    // Failure counting is bound to one complete session scope, so every round
+    // must reuse the same session identity to accumulate a streak.
+    let failure_session_scope = routecodex_v3_error::V3ProviderFailureSessionScope::new(
+        "test-server",
+        scope,
+        "zero-frame-eof-health-charge",
+    )
+    .expect("test provider failure session scope");
+    let threshold =
+        routecodex_v3_config::internal::v3_internal_health_policy().recoverable_streak_threshold;
+    let mut observed_counts = Vec::new();
+    for round in 0..threshold {
+        let transport = ZeroFrameThenHealthySecondaryTransport {
+            primary_provider_id: primary.clone(),
+        };
+        let output = execute_v3_openai_chat_relay_runtime_with_provider_health(
+            &manifest,
+            V3OpenAiChatRelayRuntimeInput {
+                server_id: scope.into(),
+                failure_session_scope: failure_session_scope.clone(),
+                request_id: format!("req-zero-frame-eof-health-charge-{round}"),
+                payload: json!({
+                    "model":"chat-client-alias",
+                    "messages":[{"role":"user","content":"zero frame EOF health charge"}],
+                    "stream":true
+                }),
+            },
+            &transport,
+            provider_health.runtime_health(),
+        )
+        .await
+        .expect("the healthy secondary must deliver while the primary fails");
+        let events = output
+            .observability
+            .as_ref()
+            .map(|observability| observability.provider_failure_events.as_slice())
+            .unwrap_or(&[]);
+        let attempt = events
+            .iter()
+            .find(|attempt| attempt.provider_id == primary)
+            .unwrap_or_else(|| {
+                panic!(
+                    "round {round}: the zero-frame primary attempt must be published: {events:?}"
+                )
+            });
+        assert_eq!(
+            attempt.error_type.as_deref(),
+            Some("provider_response_empty"),
+            "round {round}: zero-frame EOF must classify as an empty provider response"
+        );
+        assert!(
+            attempt.failure_count >= 1,
+            "round {round}: a zero-frame EOF must increment the provider failure count, not stay neutral: {attempt:?}"
+        );
+        observed_counts.push(attempt.failure_count);
+    }
+    for (index, count) in observed_counts.iter().enumerate() {
+        assert_eq!(
+            *count,
+            index as u32 + 1,
+            "each zero-frame EOF must advance the streak by exactly one: {observed_counts:?}"
+        );
+    }
+    let availability = provider_health.store().availability(
+        primary.as_str(),
+        Some(primary.as_str()),
+        Some("chat-wire-model"),
+        probe_now_ms(),
+    );
+    assert!(
+        !availability.available,
+        "a full zero-frame failure streak must cool the provider: {availability:?}"
+    );
+}
+
 #[tokio::test]
 async fn sse_empty_terminal_without_done_is_rejected_as_provider_response_empty() {
     // Negative control: a Chat attempt whose only terminal is an empty stop

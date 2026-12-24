@@ -1130,6 +1130,11 @@ pub fn provider_runtime_failure(
         {
             V3_TRANSIENT_TRANSPORT_HANG_CODE.to_string()
         }
+        V3ProviderError::Transport { reason, .. }
+            if routecodex_v3_error::is_v3_provider_empty_before_first_frame_reason(reason) =>
+        {
+            "provider_response_empty".to_string()
+        }
         V3ProviderError::Transport { .. }
         | V3ProviderError::WebSocketTransport { .. }
         | V3ProviderError::ResponseBodyUnreadable { .. } => "provider_transport_error".to_string(),
