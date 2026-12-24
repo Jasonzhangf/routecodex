@@ -9,10 +9,7 @@ async fn issue1f60200_relay_dry_run_handoff_preserves_client_identity() {
     let declaration = hub_v1_fixture::hub_v1_test_declaration();
     let port = addr.port();
     let _home_lock = TEST_HOME_LOCK.lock().await;
-    let test_home = std::env::temp_dir().join(format!(
-        "routecodex-issue1f60200-handoff-{}-{port}",
-        std::process::id()
-    ));
+    let test_home = crate::test_instance_dir(&format!("routecodex-issue1f60200-handoff-{port}"));
     std::fs::create_dir(&test_home).unwrap();
     let home = TestHomeGuard::set(&test_home);
     let key_env = "V3_ISSUE_1F60200_HANDOFF_KEY";

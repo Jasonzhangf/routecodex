@@ -754,8 +754,12 @@ fn record_exact_health(directory: &Path, key: &str, value: impl std::fmt::Displa
         .append(true)
         .open(directory.join("records.log"))
         .expect("open exact-health child record");
-    std::io::Write::write_fmt(&mut file, format_args!("{key}={value}\n"))
-        .expect("write exact-health child record");
+    // The parent and its child process append to this shared file, so one record
+    // must reach the kernel in a single write. A formatted write emits one
+    // syscall per argument fragment and lets two processes interleave inside a
+    // record; a pre-rendered line is appended atomically.
+    let line = format!("{key}={value}\n");
+    std::io::Write::write_all(&mut file, line.as_bytes()).expect("write exact-health child record");
     file.sync_all().expect("sync exact-health child record");
 }
 
@@ -1656,10 +1660,7 @@ async fn queued_upstream_arrival_during_ready_shutdown_is_counted_and_released()
 #[tokio::test]
 async fn exact_health_cleanup_failure_preserves_assertion_and_restores_environment() {
     let _lock = TEST_HOME_LOCK.lock().await;
-    let home = std::env::temp_dir().join(format!(
-        "target-origin-health-neutrality-cleanup-{}",
-        std::process::id()
-    ));
+    let home = crate::test_instance_dir("target-origin-health-neutrality-cleanup");
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     let original_key = std::env::var_os("TARGET_ORIGIN_HEALTH_KEY");

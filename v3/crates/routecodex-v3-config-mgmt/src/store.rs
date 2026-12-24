@@ -9,6 +9,7 @@ use routecodex_v3_config::{
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+use crate::ledger_lock::LedgerLock;
 use crate::provider::backup_file;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -84,6 +85,11 @@ impl RevisionStore {
     }
 
     pub fn list(&self) -> Result<Vec<ConfigRevision>, V3ConfigMgmtError> {
+        self.read_ledger()
+    }
+
+    /// 未加锁读取 ledger 内容；只允许 `list`（只读）与已持锁的 `append` 使用。
+    fn read_ledger(&self) -> Result<Vec<ConfigRevision>, V3ConfigMgmtError> {
         let raw = match std::fs::read_to_string(&self.path) {
             Ok(raw) => raw,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -93,19 +99,23 @@ impl RevisionStore {
         };
         let decoded: serde_json::Value = serde_json::from_str(&raw)
             .map_err(|error| V3ConfigMgmtError::Revision(error.to_string()))?;
-        let revisions = match decoded
+        // 结构错误必须显式失败：缺 `revisions` 键或该键不是数组时若退化为空账本，
+        // 下一次 append 会从 seq 1 覆写该文件并静默丢账。只有文件不存在才是空账本。
+        let revisions = decoded
             .get("revisions")
             .and_then(serde_json::Value::as_array)
-        {
-            Some(items) => items
-                .iter()
-                .map(|item| {
-                    serde_json::from_value::<ConfigRevision>(item.clone())
-                        .map_err(|error| V3ConfigMgmtError::Revision(error.to_string()))
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-            None => Vec::new(),
-        };
+            .ok_or_else(|| {
+                V3ConfigMgmtError::Revision(format!(
+                    "revision ledger {} has no revisions array",
+                    self.path.display()
+                ))
+            })?
+            .iter()
+            .map(|item| {
+                serde_json::from_value::<ConfigRevision>(item.clone())
+                    .map_err(|error| V3ConfigMgmtError::Revision(error.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(revisions)
     }
 
@@ -118,7 +128,10 @@ impl RevisionStore {
         source_sha256: &str,
         result: &str,
     ) -> Result<ConfigRevision, V3ConfigMgmtError> {
-        let mut revisions = self.list()?;
+        // 跨进程独占：seq 计算与整文件替换必须在同一锁窗口内，
+        // 否则并发写入会读到同一份旧 ledger 并互相覆盖。
+        let _lock = LedgerLock::acquire(&self.path)?;
+        let mut revisions = self.read_ledger()?;
         let seq = revisions.last().map(|last| last.seq + 1).unwrap_or(1);
         let revision = ConfigRevision {
             seq,

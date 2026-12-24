@@ -61,14 +61,7 @@ pub(crate) mod tests {
     }
 
     fn isolated_store(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "v3-provider-usage-{label}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("system time")
-                .as_nanos()
-        ));
+        let dir = crate::test_instance_dir(&format!("v3-provider-usage-{label}"));
         std::fs::create_dir_all(&dir).expect("isolated store directory");
         dir
     }
@@ -812,6 +805,8 @@ pub(crate) mod tests {
             .test_drop_joined = Some(done_tx);
         writer.enqueue(terminal_close_test_row(4444, "drop-terminal", 10), None);
         drop(writer);
+        // The reaper joins the writer thread, which syncs the persisted store to
+        // disk. This receipt uses the existing 2 s budget for that join.
         done_rx
             .recv_timeout(std::time::Duration::from_secs(2))
             .expect("reaper did not join the writer")

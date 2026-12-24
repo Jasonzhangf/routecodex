@@ -481,6 +481,9 @@ pub(crate) fn observe_sse_usage_frame(
 
 pub(crate) fn provider_body_source(error: V3ProviderError) -> V3DirectSourceError {
     let message = error.to_string();
+    // The external link code must carry the same error identity as the Error01
+    // source code, so both come from the one provider-failure mapping table.
+    let external_code = crate::hooks::source_code_for_external_provider_error(&error);
     match error {
         V3ProviderError::ClientDisconnect { provider_id, .. } => direct_plain_error(
             V3ErrorSourceKind::ClientDisconnect,
@@ -500,7 +503,7 @@ pub(crate) fn provider_body_source(error: V3ProviderError) -> V3DirectSourceErro
             V3ExternalErrorLink {
                 kind: V3ExternalErrorKind::Provider,
                 status: None,
-                code: Some("PROVIDER_RESPONSE_BODY".to_string()),
+                code: Some(external_code),
                 provider_id: Some(provider_id.clone()),
                 upstream_request_id: None,
                 message: Some(reason.clone()),

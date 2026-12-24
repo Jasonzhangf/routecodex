@@ -25,6 +25,7 @@ pub(super) enum ProviderFailureClass {
     ClientDisconnect,
     ExternalHttpStatus,
     ExternalTransport,
+    ExternalEmptyBeforeFirstFrame,
     ExternalResponseBodyUnreadable,
     ExternalWebSocketProtocol,
     ExternalWebSocketApplicationEvent,
@@ -155,6 +156,7 @@ pub(super) enum ProviderFailureCodeKind {
     ProviderConcurrencyBusy,
     ClientDisconnect,
     ProviderTransportError,
+    ProviderResponseEmpty,
     RecoverableHttpStatus,
     ProviderWebsocketProtocolError,
     ProviderContentTypeUnexpected,
@@ -312,11 +314,17 @@ fn attach_external_response_body(
     facts: &ProviderFailureFacts,
     _effective_stage: &'static str,
 ) -> ProviderFailurePlannedAttachment {
+    // The external link code is the same error identity as the Error01 source
+    // code, so it is resolved from the shared contract literal table instead of
+    // a second hand-written alias.
     external_link(
         facts,
         V3ExternalErrorKind::Provider,
         None,
-        Some("PROVIDER_RESPONSE_BODY".to_string()),
+        Some(resolve_provider_failure_code(
+            ProviderFailureCodeKind::ProviderResponseBodyError,
+            facts,
+        )),
     )
 }
 
@@ -415,6 +423,14 @@ const PROVIDER_FAILURE_MAPPING_TABLE: &[ProviderFailureMappingRow] = &[
         ProviderFailureAttachmentKind::ExternalTransport,
     ),
     (
+        ProviderFailureClass::ExternalEmptyBeforeFirstFrame,
+        V3ErrorSourceKind::ProviderFailure,
+        ProviderFailureStageKind::Caller,
+        ProviderFailureCodeKind::ProviderResponseEmpty,
+        ProviderFailureCodeKind::ProviderResponseEmpty,
+        ProviderFailureAttachmentKind::Plain,
+    ),
+    (
         ProviderFailureClass::ExternalResponseBodyUnreadable,
         V3ErrorSourceKind::ProviderFailure,
         ProviderFailureStageKind::Caller,
@@ -497,6 +513,10 @@ const PROVIDER_FAILURE_CODE_LITERAL_TABLE: &[(ProviderFailureCodeKind, &str)] = 
     (
         ProviderFailureCodeKind::ProviderTransportError,
         "provider_transport_error",
+    ),
+    (
+        ProviderFailureCodeKind::ProviderResponseEmpty,
+        "provider_response_empty",
     ),
     (
         ProviderFailureCodeKind::ProviderWebsocketProtocolError,

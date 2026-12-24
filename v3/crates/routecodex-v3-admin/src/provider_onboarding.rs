@@ -840,11 +840,11 @@ async fn bind_provider_to_route(
         .store
         .commit_user_routing_with_backup(&selection, "route.bind", reason)
         .map_err(|error| {
-            api_error(
+            let (status, message) = crate::api::routes::project_routes_commit_error_with(
+                &error,
                 StatusCode::UNPROCESSABLE_ENTITY,
-                "route_commit_failed",
-                error.to_string(),
-            )
+            );
+            api_error(status, "route_commit_failed", message)
         })?;
     Ok(Json(json!({
         "ok": true,

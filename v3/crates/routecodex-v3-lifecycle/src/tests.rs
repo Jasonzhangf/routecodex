@@ -1209,6 +1209,58 @@ fn operation_lock_is_exclusive_and_auth_handle_is_required() {
 }
 
 #[test]
+fn lifecycle_accepts_oauth_only_and_keeps_five_field_validation() {
+    let _guard = TEST_ENV_LOCK.lock().unwrap();
+    let root = TempDir::new().unwrap();
+    let (config, executable, state) = fixture(&root);
+    let lifecycle = V3ManagedLifecycle::with_state_root(&config, &state);
+    let (_, mut manifest) = lifecycle.declaration(&executable).unwrap();
+    let entry = &mut manifest.providers.get_mut("test").unwrap().auth.entries[0];
+    entry.env = None;
+    entry.token_file = None;
+    entry.secret_file = None;
+    entry.secret_key = None;
+    entry.api_key = None;
+    entry.oauth_declaration = Some(routecodex_v3_config::V3OAuthDeclaration {
+        oauth_source: routecodex_v3_config::V3OAuthSource::CodexAuthJson {
+            path: "/tmp/codex-auth.json".to_string(),
+        },
+        refresh_endpoint: "https://auth.openai.com/oauth/token".to_string(),
+        client_id: "app_test_client".to_string(),
+        refresh_before_seconds: 300,
+        oauth_store: routecodex_v3_config::V3OAuthStore::Memory,
+    });
+    validate_auth_handles(&manifest).unwrap();
+
+    // Legacy path still requires exactly one of the five-field handle shapes.
+    let entry = &mut manifest.providers.get_mut("test").unwrap().auth.entries[0];
+    entry.oauth_declaration = None;
+    assert!(matches!(
+        validate_auth_handles(&manifest),
+        Err(V3LifecycleError::Validation(message))
+            if message.contains("has no auth handle")
+    ));
+
+    // OAuth mixed with a legacy handle stays rejected.
+    let entry = &mut manifest.providers.get_mut("test").unwrap().auth.entries[0];
+    entry.oauth_declaration = Some(routecodex_v3_config::V3OAuthDeclaration {
+        oauth_source: routecodex_v3_config::V3OAuthSource::CodexAuthJson {
+            path: "/tmp/codex-auth.json".to_string(),
+        },
+        refresh_endpoint: "https://auth.openai.com/oauth/token".to_string(),
+        client_id: "app_test_client".to_string(),
+        refresh_before_seconds: 300,
+        oauth_store: routecodex_v3_config::V3OAuthStore::Memory,
+    });
+    entry.api_key = Some("inline-secret".to_string());
+    assert!(matches!(
+        validate_auth_handles(&manifest),
+        Err(V3LifecycleError::Validation(message))
+            if message.contains("mixes OAuth with legacy secret handles")
+    ));
+}
+
+#[test]
 fn lifecycle_accepts_api_key_only_and_rejects_mixed_auth_handles() {
     let _guard = TEST_ENV_LOCK.lock().unwrap();
     let root = TempDir::new().unwrap();
@@ -1228,6 +1280,67 @@ fn lifecycle_accepts_api_key_only_and_rejects_mixed_auth_handles() {
         Err(V3LifecycleError::Validation(message))
             if message.contains("invalid handle shape")
     ));
+}
+
+#[test]
+fn auth_handle_modes_keep_each_declared_check() {
+    let _guard = TEST_ENV_LOCK.lock().unwrap();
+    let root = TempDir::new().unwrap();
+    let (config, executable, state) = fixture(&root);
+    let lifecycle = V3ManagedLifecycle::with_state_root(&config, &state);
+    let (_, mut manifest) = lifecycle.declaration(&executable).unwrap();
+
+    // env: declared name must resolve in the process environment.
+    std::env::remove_var("V3_LIFECYCLE_ABSENT_KEY");
+    let entry = &mut manifest.providers.get_mut("test").unwrap().auth.entries[0];
+    entry.env = Some("V3_LIFECYCLE_ABSENT_KEY".to_string());
+    assert!(matches!(
+        validate_auth_handles(&manifest),
+        Err(V3LifecycleError::Validation(message))
+            if message.contains("environment handle V3_LIFECYCLE_ABSENT_KEY is unavailable")
+    ));
+
+    // token_file: file must exist and be non-empty.
+    let empty_token = root.path().join("empty-token");
+    fs::write(&empty_token, b"").unwrap();
+    let entry = &mut manifest.providers.get_mut("test").unwrap().auth.entries[0];
+    entry.env = None;
+    entry.token_file = Some(empty_token.display().to_string());
+    assert!(matches!(
+        validate_auth_handles(&manifest),
+        Err(V3LifecycleError::Validation(message))
+            if message.contains("token-file handle is empty")
+    ));
+
+    let filled_token = root.path().join("filled-token");
+    fs::write(&filled_token, b"token-value").unwrap();
+    let entry = &mut manifest.providers.get_mut("test").unwrap().auth.entries[0];
+    entry.token_file = Some(filled_token.display().to_string());
+    validate_auth_handles(&manifest).unwrap();
+
+    // secret_file + secret_key: key must resolve non-empty in the secret file.
+    let secret_file = root.path().join("secret-file.toml");
+    fs::write(&secret_file, "test.key = \"sk-lifecycle\"\n").unwrap();
+    let entry = &mut manifest.providers.get_mut("test").unwrap().auth.entries[0];
+    entry.token_file = None;
+    entry.secret_file = Some(secret_file.display().to_string());
+    entry.secret_key = Some("test.key".to_string());
+    validate_auth_handles(&manifest).unwrap();
+
+    // secret_key alone (no secret_file) is not a declared shape.
+    let entry = &mut manifest.providers.get_mut("test").unwrap().auth.entries[0];
+    entry.secret_file = None;
+    assert!(matches!(
+        validate_auth_handles(&manifest),
+        Err(V3LifecycleError::Validation(message))
+            if message.contains("invalid handle shape")
+    ));
+
+    // api_key alone is always valid.
+    let entry = &mut manifest.providers.get_mut("test").unwrap().auth.entries[0];
+    entry.secret_key = None;
+    entry.api_key = Some("inline-secret".to_string());
+    validate_auth_handles(&manifest).unwrap();
 }
 
 #[test]

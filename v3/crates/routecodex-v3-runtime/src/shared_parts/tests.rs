@@ -1,7 +1,7 @@
 use super::*;
 use crate::hub_v1::V3RuntimeStreamObservation;
 use futures_util::{stream, Stream, StreamExt};
-use routecodex_v3_error::{V3Error01SourceRaised, V3ErrorSourceKind};
+use routecodex_v3_error::{V3Error01SourceRaised, V3ErrorSourceKind, V3ExternalErrorKind};
 use routecodex_v3_provider_responses::V3ProviderResponseHeader;
 use routecodex_v3_provider_responses::{V3ProviderError, V3ProviderResp14Raw, V3ProviderSseStream};
 use routecodex_v3_sse::build_v3_sse_transport_in_01_raw_chunk;
@@ -959,6 +959,65 @@ async fn direct_sse_projection_keeps_post_first_frame_provider_error_on_live_str
     );
     assert_eq!(error.source_kind, V3ErrorSourceKind::ProviderFailure);
     assert_eq!(error.code, "provider_response_body_error");
+}
+
+/// The Error01 source code and the external link code describe the same
+/// provider failure, so they must stay aligned. Downstream projections
+/// (`webui_observability/projection.rs`, `live_snapshot.rs`,
+/// `routecodex-v3-error/src/active_keys.rs`,
+/// `routecodex-v3-admin/src/api/observability/row_projection.rs`) branch on the
+/// contract code `provider_response_body_error`; an upper-case alias makes
+/// those lanes unreachable.
+#[tokio::test]
+async fn direct_sse_post_first_frame_body_failure_keeps_external_code_on_contract_code() {
+    let first =
+        b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n".to_vec();
+    let source: V3ProviderSseStream = provider_sse_bytes(futures_util::stream::iter(vec![
+        Ok(first),
+        Err(V3ProviderError::ResponseBody {
+            request_id: "req".to_string(),
+            provider_id: "provider".to_string(),
+            reason: "upstream closed stream".to_string(),
+        }),
+    ]));
+    let raw = V3ProviderResp14Raw::from_sse(
+        "req".to_string(),
+        "provider".to_string(),
+        200,
+        vec![V3ProviderResponseHeader {
+            name: "content-type".to_string(),
+            value: b"text/event-stream".to_vec(),
+        }],
+        source,
+    );
+    let projection = project_provider_raw_to_client_payload(raw)
+        .await
+        .expect("first semantic frame admits the Direct client stream");
+    let V3ProviderAttemptBody::Sse(mut stream) = projection.attempt_payload.body else {
+        panic!("post-first-frame provider failure must remain on the live SSE stream");
+    };
+    assert!(stream.next().await.expect("first frame").is_ok());
+    let error = expect_ordinary_source(
+        stream
+            .next()
+            .await
+            .expect("provider failure must not become silent EOF"),
+    );
+    let external = error
+        .external_error
+        .as_ref()
+        .expect("the provider body failure must carry its typed external link");
+    assert_eq!(external.kind, V3ExternalErrorKind::Provider);
+    assert_eq!(
+        external.code.as_deref(),
+        Some(error.code.as_str()),
+        "the external link code must be the same identity as the source code: {error:?}"
+    );
+    assert_eq!(
+        external.code.as_deref(),
+        Some("provider_response_body_error"),
+        "the external link code must be the contract code the projections branch on: {error:?}"
+    );
 }
 
 #[tokio::test]

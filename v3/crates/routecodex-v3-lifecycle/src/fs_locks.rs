@@ -1,9 +1,131 @@
 use super::*;
+use routecodex_v3_fsm::select;
 use std::os::unix::io::AsRawFd;
 use std::time::{Duration, Instant};
 
 const STATUS_LOCK_TIMEOUT: Duration = Duration::from_millis(250);
 const STATUS_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(5);
+
+/// One auth entry under validation, shared by every mode check.
+pub(crate) struct AuthHandleCheckCtx<'a> {
+    provider_id: &'a str,
+    alias: &'a str,
+    entry: &'a routecodex_v3_config::V3ProviderAuthEntryManifest,
+}
+
+type AuthHandleCheck = fn(&AuthHandleCheckCtx<'_>) -> Result<(), V3LifecycleError>;
+
+// @table:decisions object=AuthHandleRejectionText module=lifecycle
+const AUTH_HANDLE_REJECTION_TEXT: &[(AuthHandleRejection, &str)] = &[
+    (
+        AuthHandleRejection::Empty,
+        "has no auth handle (env, token_file, secret_file, or api_key)",
+    ),
+    (
+        AuthHandleRejection::OAuthMixed,
+        "mixes OAuth with legacy secret handles",
+    ),
+    (
+        AuthHandleRejection::InvalidShape,
+        "has invalid handle shape (mutually exclusive)",
+    ),
+];
+
+// @table:decisions object=AuthHandleModeCheck module=lifecycle
+const AUTH_HANDLE_MODE_CHECKS: &[(AuthHandleMode, AuthHandleCheck)] = &[
+    (AuthHandleMode::OAuth, check_oauth_handle),
+    (AuthHandleMode::Env, check_env_handle),
+    (AuthHandleMode::TokenFile, check_token_file_handle),
+    (AuthHandleMode::SecretFileKey, check_secret_file_key_handle),
+    (AuthHandleMode::ApiKey, check_api_key_handle),
+];
+
+fn auth_handle_rejection_message(
+    provider_id: &str,
+    alias: &str,
+    rejection: AuthHandleRejection,
+) -> V3LifecycleError {
+    let tail = select(AUTH_HANDLE_REJECTION_TEXT, |(row, _)| *row == rejection)
+        .map(|(_, tail)| *tail)
+        .unwrap_or("has invalid handle shape (mutually exclusive)");
+    V3LifecycleError::Validation(format!("provider {provider_id} auth {alias} {tail}"))
+}
+
+fn invalid_shape(ctx: &AuthHandleCheckCtx<'_>) -> V3LifecycleError {
+    auth_handle_rejection_message(
+        ctx.provider_id,
+        ctx.alias,
+        AuthHandleRejection::InvalidShape,
+    )
+}
+
+/// OAuth source material is validated by its owning compiler (config crate)
+/// and resolved at request time; startup must not demand a legacy secret handle.
+fn check_oauth_handle(_ctx: &AuthHandleCheckCtx<'_>) -> Result<(), V3LifecycleError> {
+    Ok(())
+}
+
+fn check_env_handle(ctx: &AuthHandleCheckCtx<'_>) -> Result<(), V3LifecycleError> {
+    let Some(name) = ctx.entry.env.as_deref() else {
+        return Err(invalid_shape(ctx));
+    };
+    if std::env::var_os(name).is_none() {
+        return Err(V3LifecycleError::Validation(format!(
+            "provider {} auth {} environment handle {} is unavailable",
+            ctx.provider_id, ctx.alias, name
+        )));
+    }
+    Ok(())
+}
+
+fn check_token_file_handle(ctx: &AuthHandleCheckCtx<'_>) -> Result<(), V3LifecycleError> {
+    let Some(path) = ctx.entry.token_file.as_deref() else {
+        return Err(invalid_shape(ctx));
+    };
+    let mut file = File::open(path).map_err(|error| {
+        V3LifecycleError::Validation(format!(
+            "provider {} auth {} token-file handle is unreadable: {error}",
+            ctx.provider_id, ctx.alias
+        ))
+    })?;
+    let mut one = [0_u8; 1];
+    if file.read(&mut one)? == 0 {
+        return Err(V3LifecycleError::Validation(format!(
+            "provider {} auth {} token-file handle is empty",
+            ctx.provider_id, ctx.alias
+        )));
+    }
+    Ok(())
+}
+
+fn check_secret_file_key_handle(ctx: &AuthHandleCheckCtx<'_>) -> Result<(), V3LifecycleError> {
+    // 集中 secret 文件：文件读取与解析归 config crate（模块边界 gate：
+    // config authoring file IO 只能在 config crate），lifecycle 只做 fail-fast 校验。
+    let (Some(path), Some(key)) = (
+        ctx.entry.secret_file.as_deref(),
+        ctx.entry.secret_key.as_deref(),
+    ) else {
+        return Err(invalid_shape(ctx));
+    };
+    let value = routecodex_v3_config::read_v3_secret_file_key(path, key).map_err(|error| {
+        V3LifecycleError::Validation(format!(
+            "provider {} auth {} secret-file handle is invalid: {error}",
+            ctx.provider_id, ctx.alias
+        ))
+    })?;
+    if value.trim().is_empty() {
+        return Err(V3LifecycleError::Validation(format!(
+            "provider {} auth {} secret-file handle is empty",
+            ctx.provider_id, ctx.alias
+        )));
+    }
+    Ok(())
+}
+
+/// api_key: inline literal is always valid, no runtime check needed.
+fn check_api_key_handle(_ctx: &AuthHandleCheckCtx<'_>) -> Result<(), V3LifecycleError> {
+    Ok(())
+}
 
 pub(crate) fn validate_auth_handles(
     manifest: &V3Config05ManifestPublished,
@@ -14,79 +136,32 @@ pub(crate) fn validate_auth_handles(
         .filter(|provider| provider.enabled)
     {
         for entry in &provider.auth.entries {
-            // Support four auth handle shapes:
-            // 1. env: read from environment variable (checked at runtime)
-            // 2. token_file: read from file (file must be non-empty)
-            // 3. secret_file + secret_key: read key from centralized secret file
-            //    (file must be readable and the key must resolve non-empty)
-            // 4. api_key: inline literal (always valid, no runtime check needed)
-            match (
-                &entry.env,
-                &entry.token_file,
-                &entry.secret_file,
-                &entry.secret_key,
-                &entry.api_key,
-            ) {
-                (Some(name), None, None, None, None) => {
-                    if std::env::var_os(name).is_none() {
-                        return Err(V3LifecycleError::Validation(format!(
-                            "provider {} auth {} environment handle {} is unavailable",
-                            provider.id, entry.alias, name
-                        )));
-                    }
-                }
-                (None, Some(path), None, None, None) => {
-                    let mut file = File::open(path).map_err(|error| {
-                        V3LifecycleError::Validation(format!(
-                            "provider {} auth {} token-file handle is unreadable: {error}",
-                            provider.id, entry.alias
-                        ))
-                    })?;
-                    let mut one = [0_u8; 1];
-                    if file.read(&mut one)? == 0 {
-                        return Err(V3LifecycleError::Validation(format!(
-                            "provider {} auth {} token-file handle is empty",
-                            provider.id, entry.alias
-                        )));
-                    }
-                }
-                (None, None, Some(path), Some(key), None) => {
-                    // 集中 secret 文件：文件读取与解析归 config crate（模块边界
-                    // gate：config authoring file IO 只能在 config crate），
-                    // lifecycle 只做 fail-fast 校验。
-                    let value =
-                        routecodex_v3_config::read_v3_secret_file_key(path, key).map_err(
-                            |error| {
-                                V3LifecycleError::Validation(format!(
-                                    "provider {} auth {} secret-file handle is invalid: {error}",
-                                    provider.id, entry.alias
-                                ))
-                            },
-                        )?;
-                    if value.trim().is_empty() {
-                        return Err(V3LifecycleError::Validation(format!(
-                            "provider {} auth {} secret-file handle is empty",
-                            provider.id, entry.alias
-                        )));
-                    }
-                }
-                // api_key: inline literal is always valid, no runtime check needed
-                (None, None, None, None, Some(_)) => {}
-                // Explicit empty entries are invalid
-                (None, None, None, None, None) => {
-                    return Err(V3LifecycleError::Validation(format!(
-                        "provider {} auth {} has no auth handle (env, token_file, secret_file, or api_key)",
-                        provider.id, entry.alias
-                    )))
-                }
-                // Mixed handles are invalid
-                _ => {
-                    return Err(V3LifecycleError::Validation(format!(
-                        "provider {} auth {} has invalid handle shape (mutually exclusive)",
-                        provider.id, entry.alias
-                    )))
-                }
-            }
+            // 认证模式是离散策略：存在性向量 -> 模式 -> 校验函数，全部来自声明式表。
+            let presence = AuthHandlePresence {
+                oauth: entry.oauth_declaration.is_some(),
+                env: entry.env.is_some(),
+                token_file: entry.token_file.is_some(),
+                secret_file: entry.secret_file.is_some(),
+                secret_key: entry.secret_key.is_some(),
+                api_key: entry.api_key.is_some(),
+            };
+            let mode = auth_handle_mode(presence).map_err(|rejection| {
+                auth_handle_rejection_message(&provider.id, &entry.alias, rejection)
+            })?;
+            let check = select(AUTH_HANDLE_MODE_CHECKS, |(row_mode, _)| *row_mode == mode)
+                .map(|(_, check)| *check)
+                .ok_or_else(|| {
+                    auth_handle_rejection_message(
+                        &provider.id,
+                        &entry.alias,
+                        AuthHandleRejection::InvalidShape,
+                    )
+                })?;
+            check(&AuthHandleCheckCtx {
+                provider_id: &provider.id,
+                alias: &entry.alias,
+                entry,
+            })?;
         }
     }
     Ok(())

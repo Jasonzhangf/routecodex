@@ -336,6 +336,9 @@ function startCargoTestDriver(probeExpression, {
   driverExitCleanup = null,
   naturalExit = false,
   captureToFiles = false,
+  staleLockDeadPid = null,
+  staleLockLiveGroup = false,
+  executeSucceeds = false,
 } = {}) {
   const targetRoot = sharedTargetRoot ?? join(
     root,
@@ -355,6 +358,25 @@ function startCargoTestDriver(probeExpression, {
     descendantStdio,
     exitAfterMs,
   });
+  if (staleLockDeadPid !== null) {
+    // Reproduce a lock left behind by a wrapper that died while holding the
+    // execution marker: the marker survives, the owner PID does not.
+    const staleLockDir = join(targetRoot, '.routecodex-v3-test.lock');
+    mkdirSync(staleLockDir, { recursive: true });
+    writeFileSync(
+      join(staleLockDir, 'execution-in-progress'),
+      'canonical V3 Cargo test execution in progress\n',
+    );
+    writeFileSync(
+      join(staleLockDir, 'owner.json'),
+      JSON.stringify({
+        pid: staleLockDeadPid,
+        cwd: root,
+        startedAt: '2026-12-08T16:30:05.705Z',
+        processStartedAt: '2026-12-08T16:30:05.000Z',
+      }),
+    );
+  }
   const driverPath = join(fixtureDir, 'driver.mjs');
   writeFileSync(driverPath, [
     `import { chmodSync } from 'node:fs';`,
@@ -363,15 +385,43 @@ function startCargoTestDriver(probeExpression, {
     'const unhandled = [];',
     "process.on('unhandledRejection', (reason) => unhandled.push(reason));",
     `const probeCommand = ${probeExpression};`,
-    'const execute = async (args, executables) => {',
-    ...(executePrelude ? [`  ${executePrelude}`] : []),
-    `  return executeCargo([${JSON.stringify(cargoPath)}, 'test'], executables, {`,
-    '    command: process.execPath,',
-    '    timeoutMs: 300,',
-    '    killGraceMs: 200,',
-    '    probeCommand,',
-    '  });',
-    '};',
+    ...(staleLockLiveGroup
+      ? [
+        "import { spawn, execFileSync } from 'node:child_process';",
+        "import { mkdirSync, writeFileSync } from 'node:fs';",
+        "import { join } from 'node:path';",
+        "const staleLockDir = join(process.env.CARGO_TARGET_DIR_ABS, '.routecodex-v3-test.lock');",
+        'mkdirSync(staleLockDir, { recursive: true });',
+        "writeFileSync(join(staleLockDir, 'execution-in-progress'), 'canonical V3 Cargo test execution in progress\\n');",
+        // The lock owner is the group leader of a wrapper whose own process is
+        // gone while one member of its group survives and still owns the target.
+        "const leader = spawn(process.execPath, ['-e', \"const { spawn } = require('node:child_process'); spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); setInterval(() => {}, 1000);\"], { detached: true, stdio: 'ignore' });",
+        'leader.unref();',
+        'await new Promise((resolve) => setTimeout(resolve, 400));',
+        "const groupMembers = execFileSync('pgrep', ['-g', String(leader.pid)], { encoding: 'utf8' }).trim().split('\\n').map(Number).filter((pid) => Number.isInteger(pid) && pid > 0);",
+        "leader.kill('SIGKILL');",
+        'await new Promise((resolve) => setTimeout(resolve, 300));',
+        "const survivor = groupMembers.find((pid) => pid !== leader.pid);",
+        "writeFileSync(fixturePidsPath, JSON.stringify({ cargoPid: survivor ?? 0, descendantPid: leader.pid }));",
+        'writeFileSync(',
+        "  join(staleLockDir, 'owner.json'),",
+        "  JSON.stringify({ pid: leader.pid, cwd: process.cwd(), startedAt: '2026-12-08T16:30:05.705Z', processStartedAt: '2026-12-08T16:30:05.000Z' }),",
+        ');',
+      ]
+      : []),
+    ...(executeSucceeds
+      ? ['const execute = async () => 0;']
+      : [
+        'const execute = async (args, executables) => {',
+        ...(executePrelude ? [`  ${executePrelude}`] : []),
+        `  return executeCargo([${JSON.stringify(cargoPath)}, 'test'], executables, {`,
+        '    command: process.execPath,',
+        '    timeoutMs: 300,',
+        '    killGraceMs: 200,',
+        '    probeCommand,',
+        '  });',
+        '};',
+      ]),
     'const code = await runV3CargoTest([], { execute, probeCommand, activeBuilders: async () => [] });',
     'await new Promise((resolve) => setTimeout(resolve, 100));',
     ...(driverExitCleanup ? [driverExitCleanup] : []),
@@ -379,7 +429,7 @@ function startCargoTestDriver(probeExpression, {
     naturalExit ? 'process.exitCode = code;' : 'process.exit(code);',
     '',
   ].join('\n'));
-  const env = { ...process.env, CARGO_TARGET_DIR: relative(root, targetRoot) };
+  const env = { ...process.env, CARGO_TARGET_DIR: relative(root, targetRoot), CARGO_TARGET_DIR_ABS: targetRoot };
   let driver;
   if (captureToFiles) {
     // A surviving fixture inherits the driver's stdout/stderr, so a piped
@@ -827,6 +877,65 @@ async function assertConfirmedGoneRetainsSignalErrorDiagnostic() {
   }
 }
 
+// A wrapper that dies while holding the execution marker leaves a lock whose
+// owner PID no longer exists. Nothing owns the target then, so the next run must
+// reclaim it instead of blocking forever on the marker alone.
+async function assertDeadOwnerWithExecutionMarkerIsReclaimed() {
+  const dead = spawnSync(process.execPath, ['-e', 'process.exit(0)']);
+  const deadPid = dead.pid;
+  assert.equal(processGone(deadPid), true, 'the fixture owner PID must be gone before the reclaim runs');
+  const state = startCargoTestDriver("() => ({ status: 1, stdout: '', stderr: '' })", {
+    staleLockDeadPid: deadPid,
+    executeSucceeds: true,
+  });
+  try {
+    assert.equal(state.driver.error, undefined, `driver must not hang: ${state.driver.error?.message ?? ''}`);
+    assert.equal(
+      state.driver.status,
+      0,
+      `a dead owner PID with no live group must be reclaimed; stderr:\n${state.driver.stderr}`,
+    );
+    assert.doesNotMatch(
+      state.driver.stderr,
+      /another canonical V3 Cargo test owns/u,
+      `the stale lock must not block the run; stderr:\n${state.driver.stderr}`,
+    );
+    assert.equal(existsSync(state.lockDir), false, 'the run must release the reclaimed lock');
+  } finally {
+    closeCargoTestDriver(state);
+  }
+}
+
+// The marker is only stale evidence once its group is empty. A surviving member
+// still owns the target, so the run must refuse and name the recovery step.
+async function assertLiveGroupUnderExecutionMarkerIsRefused() {
+  const state = startCargoTestDriver("() => ({ status: 0, stdout: '', stderr: '' })", {
+    staleLockLiveGroup: true,
+    executeSucceeds: true,
+  });
+  try {
+    assert.equal(state.driver.error, undefined, `driver must not hang: ${state.driver.error?.message ?? ''}`);
+    assert.equal(
+      state.driver.status,
+      CLEANUP_FAILURE_EXIT,
+      `a group with live members must refuse the target; stderr:\n${state.driver.stderr}`,
+    );
+    assert.match(
+      state.driver.stderr,
+      /another canonical V3 Cargo test owns .*: lock execution marker owner \d+ is dead but process group \d+ still has live members; inspect `pgrep -g \d+`, stop those orphans, then remove /u,
+      'the refusal must name the live group and the recovery command',
+    );
+    assert.doesNotMatch(
+      state.driver.stderr,
+      /cargo timeout/u,
+      'a refused run must never start Cargo on the target',
+    );
+    assert.equal(existsSync(state.lockDir), true, 'a refused run must not release the lock');
+  } finally {
+    closeCargoTestDriver(state);
+  }
+}
+
 await assertDescendantHoldingStdoutIsBounded();
 await assertEarlyCargoExitStillReapsGroupAndSettles();
 await assertCargoExitOnSigtermWaitsForGroupKillBeforeSettling();
@@ -846,6 +955,8 @@ await assertOwnerWriteFailureStillBlocksNextCall();
 await assertSignalDeliveryFailureRetainsLockAndArtifacts();
 await assertUnreapedGroupDoesNotHoldWrapperExit();
 await assertConfirmedGoneRetainsSignalErrorDiagnostic();
+await assertDeadOwnerWithExecutionMarkerIsReclaimed();
+await assertLiveGroupUnderExecutionMarkerIsRefused();
 
 assert.match(source, /CARGO_TEST_TIMEOUT_MS\s*=\s*75\s*\*\s*60\s*\*\s*1000/u);
 assert.match(source, /detached:\s*true/u);
