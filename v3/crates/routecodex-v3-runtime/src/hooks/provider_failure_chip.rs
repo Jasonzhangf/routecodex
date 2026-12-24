@@ -25,6 +25,7 @@ pub(super) enum ProviderFailureClass {
     ClientDisconnect,
     ExternalHttpStatus,
     ExternalTransport,
+    ExternalEmptyBeforeFirstFrame,
     ExternalResponseBodyUnreadable,
     ExternalWebSocketProtocol,
     ExternalWebSocketApplicationEvent,
@@ -155,6 +156,7 @@ pub(super) enum ProviderFailureCodeKind {
     ProviderConcurrencyBusy,
     ClientDisconnect,
     ProviderTransportError,
+    ProviderResponseEmpty,
     RecoverableHttpStatus,
     ProviderWebsocketProtocolError,
     ProviderContentTypeUnexpected,
@@ -421,6 +423,14 @@ const PROVIDER_FAILURE_MAPPING_TABLE: &[ProviderFailureMappingRow] = &[
         ProviderFailureAttachmentKind::ExternalTransport,
     ),
     (
+        ProviderFailureClass::ExternalEmptyBeforeFirstFrame,
+        V3ErrorSourceKind::ProviderFailure,
+        ProviderFailureStageKind::Caller,
+        ProviderFailureCodeKind::ProviderResponseEmpty,
+        ProviderFailureCodeKind::ProviderResponseEmpty,
+        ProviderFailureAttachmentKind::Plain,
+    ),
+    (
         ProviderFailureClass::ExternalResponseBodyUnreadable,
         V3ErrorSourceKind::ProviderFailure,
         ProviderFailureStageKind::Caller,
@@ -503,6 +513,10 @@ const PROVIDER_FAILURE_CODE_LITERAL_TABLE: &[(ProviderFailureCodeKind, &str)] = 
     (
         ProviderFailureCodeKind::ProviderTransportError,
         "provider_transport_error",
+    ),
+    (
+        ProviderFailureCodeKind::ProviderResponseEmpty,
+        "provider_response_empty",
     ),
     (
         ProviderFailureCodeKind::ProviderWebsocketProtocolError,

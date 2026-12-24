@@ -915,6 +915,24 @@ pub const V3_TRANSIENT_TRANSPORT_HANG_CODE: &str = "provider_response_header_tim
 pub const V3_PROVIDER_RESPONSE_HEADER_TIMEOUT_REASON_PREFIX: &str =
     "provider did not return response headers within configured SSE first-frame timeout";
 
+/// Canonical reasons for a provider SSE stream that reached EOF before any
+/// semantic business frame. The upstream already committed a response head
+/// (the SSE stream existed), so this is an empty provider response, not a
+/// request-side transport failure. Matching stays exact on purpose: a truncated
+/// stream that already delivered business content and only missed its semantic
+/// terminal keeps its transport classification.
+pub const V3_PROVIDER_EMPTY_BEFORE_FIRST_FRAME_REASONS: &[&str] = &[
+    "provider SSE stream ended before semantic first frame",
+    "provider SSE stream ended before first frame",
+];
+
+/// Returns whether a provider transport reason denotes an SSE stream that ended
+/// before its first semantic frame, i.e. an empty provider response rather than
+/// a request-side transport failure.
+pub fn is_v3_provider_empty_before_first_frame_reason(reason: &str) -> bool {
+    V3_PROVIDER_EMPTY_BEFORE_FIRST_FRAME_REASONS.contains(&reason)
+}
+
 /// Returns whether a provider transport reason denotes the canonical
 /// response-header wait timeout shared by direct and relay failure policies.
 pub fn is_v3_provider_response_header_timeout_reason(reason: &str) -> bool {
