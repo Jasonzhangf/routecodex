@@ -9,23 +9,11 @@ pub struct V3RouteGroupManifest {
     pub features: BTreeMap<String, bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3RoutePolicyManifest {
-    pub id: String,
-    pub precedence: i32,
-    pub condition: V3RouteConditionManifest,
-    pub action: V3RouteActionManifest,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum V3RouteConditionManifest {
-    CurrentCompaction,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3RouteActionManifest {
-    pub select_route_pool: String,
-}
+/// Route policy/condition/action manifests share the authoring shape; the
+/// compiler validates and normalizes them in place.
+pub type V3RoutePolicyManifest = V3RoutePolicyAuthoringConfig;
+pub type V3RouteConditionManifest = V3RouteConditionAuthoringConfig;
+pub type V3RouteActionManifest = V3RouteActionAuthoringConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3RoutePoolManifest {
@@ -62,14 +50,4 @@ pub struct V3RoutePoolMatchManifest {
     pub max_input_tokens: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3RoutePoolTargetManifest {
-    pub kind: V3RouteTargetKind,
-    pub id: Option<String>,
-    pub provider: Option<String>,
-    pub model: Option<String>,
-    pub key: Option<String>,
-    pub interface: Option<String>,
-    pub priority: Option<i32>,
-    pub weight: Option<u32>,
-}
+pub type V3RoutePoolTargetManifest = V3RoutePoolTargetAuthoringConfig;

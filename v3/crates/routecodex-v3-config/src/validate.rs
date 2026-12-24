@@ -319,7 +319,7 @@ fn compile_hub_v1(
     let mut hook_ids = BTreeSet::new();
     let mut slots = BTreeSet::new();
     let mut hooks = Vec::with_capacity(authoring.hooks.len());
-    for hook in authoring.hooks {
+    for mut hook in authoring.hooks {
         let expected_id = format!(
             "hub_v1.{}.{}.not_implemented",
             hook.node.node_id(),
@@ -379,17 +379,9 @@ fn compile_hub_v1(
                 hook.hook_id
             )));
         }
-        hooks.push(V3HubHookManifest {
-            hook_id: hook.hook_id,
-            node: hook.node,
-            phase: hook.phase,
-            requirement: hook.requirement,
-            enabled: hook.enabled,
-            priority: hook.priority,
-            order: hook.order,
-            allowed_resources: allowed.into_iter().collect(),
-            forbidden_resources: forbidden.into_iter().collect(),
-        });
+        hook.allowed_resources = allowed.into_iter().collect();
+        hook.forbidden_resources = forbidden.into_iter().collect();
+        hooks.push(hook);
     }
     for node in V3HubFixedNode::ALL {
         for phase in V3HubHookPhase::ALL {
@@ -1074,86 +1066,30 @@ fn compile_forwarders(
         .map(|(id, forwarder)| {
             require_id("forwarder", &id)?;
             if forwarder.selection.strategy == V3SelectionStrategy::ActiveQueue {
-                return Err(validation("active_queue is supported only by route pools with active_keys"));
+                return Err(validation(
+                    "active_queue is supported only by route pools with active_keys",
+                ));
             }
             require_id("forwarder model", &forwarder.model)?;
             if forwarder.targets.is_empty() {
                 return Err(validation(format!("forwarder {id} has no targets")));
             }
-            let mut targets = Vec::new();
+            let scope = format!("forwarder {id}");
+            let mut targets = Vec::with_capacity(forwarder.targets.len());
             for target in forwarder.targets {
-                match target.kind {
-                    V3RouteTargetKind::ProviderModel => {
-                        let provider = target.provider.as_deref().ok_or_else(|| {
-                            validation(format!(
-                                "forwarder {id} provider_model target missing provider"
-                            ))
-                        })?;
-                        let model = target.model.as_deref().ok_or_else(|| {
-                            validation(format!(
-                                "forwarder {id} provider_model target missing model"
-                            ))
-                        })?;
-                        validate_provider_model_ref(
-                            &format!("forwarder {id}"),
-                            provider,
-                            model,
-                            providers,
-                        )?;
-                        validate_auth_alias_ref(
-                            &format!("forwarder {id}"),
-                            provider,
-                            target.key.as_deref(),
-                            providers,
-                        )?;
-                        validate_provider_interface_ref(
-                            &format!("forwarder {id}"),
-                            provider,
-                            target.interface.as_deref(),
-                            providers,
-                        )?;
-                        if target.id.is_some() {
-                            return Err(validation(format!(
-                                "forwarder {id} provider_model target cannot define id"
-                            )));
-                        }
-                    }
-                    V3RouteTargetKind::Forwarder => {
-                        let child = target.id.as_deref().ok_or_else(|| {
-                            validation(format!("forwarder {id} forwarder target missing id"))
-                        })?;
-                        if !forwarder_ids.contains(child) {
-                            return Err(validation(format!(
-                                "forwarder {id} references unknown forwarder {child}"
-                            )));
-                        }
-                        if target.provider.is_some()
-                            || target.model.is_some()
-                            || target.key.is_some()
-                            || target.interface.is_some()
-                        {
-                            return Err(validation(format!(
-                                "forwarder {id} forwarder target cannot define provider/model/key/interface"
-                            )));
-                        }
-                    }
-                }
+                validate_target_refs(
+                    &scope,
+                    &target,
+                    providers,
+                    ForwarderTargetLookup::DeclaredIds(&forwarder_ids),
+                )?;
                 validate_selection_weight(
-                    &format!("forwarder {id}"),
+                    &scope,
                     &forwarder.selection,
                     target.priority,
                     target.weight,
                 )?;
-                targets.push(V3ForwarderTargetManifest {
-                    kind: target.kind,
-                    id: target.id,
-                    provider: target.provider,
-                    model: target.model,
-                    key: target.key,
-                    interface: target.interface,
-                    priority: target.priority,
-                    weight: target.weight,
-                });
+                targets.push(target);
             }
             Ok((
                 id.clone(),
@@ -1231,7 +1167,6 @@ fn compile_route_groups(
                 .into_iter()
                 .map(|(pool_id, pool)| {
                     require_id("route pool", &pool_id)?;
-                    let mut targets = Vec::new();
                     let match_rule = match (pool_id.as_str(), pool.match_rule) {
                         ("default", Some(_)) => {
                             return Err(validation(format!(
@@ -1248,57 +1183,22 @@ fn compile_route_groups(
                             )))
                         }
                     };
+                    let scope = format!("route group {group_id} pool {pool_id}");
+                    let mut targets = Vec::with_capacity(pool.targets.len());
                     for target in pool.targets {
-                        match target.kind {
-                            V3RouteTargetKind::ProviderModel => {
-                                let provider = target.provider.as_deref().ok_or_else(|| {
-                                    validation(format!("route group {group_id} pool {pool_id} provider_model target missing provider"))
-                                })?;
-                                let model = target.model.as_deref().ok_or_else(|| {
-                                    validation(format!("route group {group_id} pool {pool_id} provider_model target missing model"))
-                                })?;
-                                validate_provider_model_ref(&format!("route group {group_id} pool {pool_id}"), provider, model, providers)?;
-                                validate_auth_alias_ref(&format!("route group {group_id} pool {pool_id}"), provider, target.key.as_deref(), providers)?;
-                                validate_provider_interface_ref(&format!("route group {group_id} pool {pool_id}"), provider, target.interface.as_deref(), providers)?;
-                                if target.id.is_some() {
-                                    return Err(validation(format!("route group {group_id} pool {pool_id} provider_model target cannot define id")));
-                                }
-                            }
-                            V3RouteTargetKind::Forwarder => {
-                                let id = target.id.as_deref().ok_or_else(|| {
-                                    validation(format!("route group {group_id} pool {pool_id} forwarder target missing id"))
-                                })?;
-                                if !forwarders.contains_key(id) {
-                                    return Err(validation(format!(
-                                        "route group {group_id} pool {pool_id} references unknown forwarder {id}"
-                                    )));
-                                }
-                                if target.provider.is_some() || target.model.is_some() || target.key.is_some() {
-                                    return Err(validation(format!("route group {group_id} pool {pool_id} forwarder target cannot define provider/model/key")));
-                                }
-                                if target.interface.is_some() {
-                                    return Err(validation(format!(
-                                        "route group {group_id} pool {pool_id} forwarder target cannot define interface"
-                                    )));
-                                }
-                            }
-                        }
+                        validate_target_refs(
+                            &scope,
+                            &target,
+                            providers,
+                            ForwarderTargetLookup::Compiled(forwarders),
+                        )?;
                         validate_selection_weight(
-                            &format!("route group {group_id} pool {pool_id}"),
+                            &scope,
                             &pool.selection,
                             target.priority,
                             target.weight,
                         )?;
-                        targets.push(V3RoutePoolTargetManifest {
-                            kind: target.kind,
-                            id: target.id,
-                            provider: target.provider,
-                            model: target.model,
-                            key: target.key,
-                            interface: target.interface,
-                            priority: target.priority,
-                            weight: target.weight,
-                        });
+                        targets.push(target);
                     }
                     Ok((
                         pool_id.clone(),
@@ -1578,6 +1478,71 @@ fn unique_sorted_nonempty_values(
     Ok(unique.into_iter().collect())
 }
 
+/// Forwarder references resolve against the authoring id set while compiling
+/// forwarders, and against the already compiled forwarder map while compiling
+/// route groups.
+enum ForwarderTargetLookup<'a> {
+    DeclaredIds(&'a BTreeSet<String>),
+    Compiled(&'a BTreeMap<String, V3ForwarderManifest>),
+}
+
+/// Shared validation for one forwarder or route-pool target reference.
+fn validate_target_refs(
+    scope: &str,
+    target: &V3RoutePoolTargetAuthoringConfig,
+    providers: &BTreeMap<String, V3ProviderManifest>,
+    forwarders: ForwarderTargetLookup<'_>,
+) -> Result<(), V3ConfigError> {
+    match target.kind {
+        V3RouteTargetKind::ProviderModel => {
+            let provider = target.provider.as_deref().ok_or_else(|| {
+                validation(format!("{scope} provider_model target missing provider"))
+            })?;
+            let model = target.model.as_deref().ok_or_else(|| {
+                validation(format!("{scope} provider_model target missing model"))
+            })?;
+            validate_provider_model_ref(scope, provider, model, providers)?;
+            validate_auth_alias_ref(scope, provider, target.key.as_deref(), providers)?;
+            validate_provider_interface_ref(
+                scope,
+                provider,
+                target.interface.as_deref(),
+                providers,
+            )?;
+            if target.id.is_some() {
+                return Err(validation(format!(
+                    "{scope} provider_model target cannot define id"
+                )));
+            }
+        }
+        V3RouteTargetKind::Forwarder => {
+            let id = target
+                .id
+                .as_deref()
+                .ok_or_else(|| validation(format!("{scope} forwarder target missing id")))?;
+            let known = match forwarders {
+                ForwarderTargetLookup::DeclaredIds(ids) => ids.contains(id),
+                ForwarderTargetLookup::Compiled(compiled) => compiled.contains_key(id),
+            };
+            if !known {
+                return Err(validation(format!(
+                    "{scope} references unknown forwarder {id}"
+                )));
+            }
+            if target.provider.is_some()
+                || target.model.is_some()
+                || target.key.is_some()
+                || target.interface.is_some()
+            {
+                return Err(validation(format!(
+                    "{scope} forwarder target cannot define provider/model/key/interface"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_provider_model_ref(
     owner: &str,
     provider_id: &str,
@@ -1682,24 +1647,16 @@ fn compile_admin_webui(
     // ROUTECODEX_V3_ADMIN_BIND overrides authoring for dev/test scenarios
     // (e.g., CLI tests that pre-bind port 8777 to verify lifecycle release).
     let env_bind = std::env::var("ROUTECODEX_V3_ADMIN_BIND").ok();
-    let (enabled, bind, port) = if let Some(env_val) = env_bind {
-        let val = env_val.trim();
-        if !val.is_empty() {
-            let parts: Vec<&str> = val.rsplitn(2, ':').collect();
-            if parts.len() == 2 {
-                let port_str = parts[0];
-                let ip = parts[1];
-                let port: u16 = port_str.parse().unwrap_or(8777);
-                (true, ip.to_string(), port)
-            } else {
-                (authoring.enabled, authoring.bind.clone(), authoring.port)
-            }
-        } else {
-            (authoring.enabled, authoring.bind.clone(), authoring.port)
-        }
-    } else {
-        (authoring.enabled, authoring.bind.clone(), authoring.port)
-    };
+    let (enabled, bind, port) = env_bind
+        .as_deref()
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .and_then(|val| val.rsplit_once(':'))
+        .map(|(ip, port_str)| {
+            let port: u16 = port_str.parse().unwrap_or(8777);
+            (true, ip.to_string(), port)
+        })
+        .unwrap_or((authoring.enabled, authoring.bind.clone(), authoring.port));
     if bind.trim().is_empty() {
         return Err(validation("admin_webui bind is empty"));
     }

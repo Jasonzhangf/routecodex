@@ -291,12 +291,22 @@ pub fn collect_v3_route_group_catalog_model_refs(
     let mut visiting_forwarders = BTreeSet::new();
     for pool in group.pools.values() {
         for target in &pool.targets {
-            collect_v3_catalog_model_refs_from_target(
+            walk_v3_route_targets(
                 manifest,
                 target,
                 None,
                 &mut visiting_forwarders,
-                &mut out,
+                &mut |provider_id, model_id, model, visible_ids| {
+                    for visible_id in visible_ids {
+                        insert_v3_catalog_model_ref(
+                            &mut out,
+                            visible_id,
+                            provider_id,
+                            model_id,
+                            model.capabilities.iter().cloned().collect(),
+                        );
+                    }
+                },
             );
         }
     }
@@ -320,63 +330,74 @@ pub fn collect_v3_route_group_direct_provider_models(
     let mut visiting_forwarders = BTreeSet::new();
     for pool in group.pools.values() {
         for target in &pool.targets {
-            collect_v3_direct_provider_models_from_target(
+            walk_v3_route_targets(
                 manifest,
                 target,
+                None,
                 &mut visiting_forwarders,
-                &mut out,
+                &mut |provider_id, model_id, _, _| {
+                    out.insert((provider_id.to_string(), model_id.to_string()));
+                },
             );
         }
     }
     out
 }
 
-fn collect_v3_direct_provider_models_from_target(
+/// Shared depth-first walk over route-pool/forwarder targets (both share the
+/// same target shape). Forwarder cycles are cut by `visiting_forwarders`, and
+/// the visible-id set inherited from an enclosing forwarder is passed through
+/// `visible_ids_override`.
+fn walk_v3_route_targets(
     manifest: &V3Config05ManifestPublished,
     target: &V3RoutePoolTargetManifest,
+    visible_ids_override: Option<&[String]>,
     visiting_forwarders: &mut BTreeSet<String>,
-    out: &mut BTreeSet<(String, String)>,
+    visit: &mut impl FnMut(&str, &str, &V3ProviderModelManifest, &[String]),
 ) {
     match target.kind {
         V3RouteTargetKind::ProviderModel => {
             let (Some(provider_id), Some(model_id)) =
-                (target.provider.as_ref(), target.model.as_ref())
+                (target.provider.as_deref(), target.model.as_deref())
             else {
                 return;
             };
             let Some(provider) = manifest.providers.get(provider_id) else {
                 return;
             };
-            if !provider.enabled || !provider.models.contains_key(model_id) {
+            if !provider.enabled {
                 return;
             }
-            out.insert((provider_id.clone(), model_id.clone()));
-        }
-        V3RouteTargetKind::Forwarder => {
-            let Some(forwarder_id) = target.id.as_ref() else {
+            let Some(model) = provider.models.get(model_id) else {
                 return;
             };
-            if !visiting_forwarders.insert(forwarder_id.clone()) {
+            let visible_ids = visible_ids_override
+                .map(<[String]>::to_vec)
+                .unwrap_or_else(|| v3_model_catalog_visible_ids(&model.id, &model.aliases));
+            visit(provider_id, model_id, model, &visible_ids);
+        }
+        V3RouteTargetKind::Forwarder => {
+            let Some(forwarder_id) = target.id.as_deref() else {
+                return;
+            };
+            if !visiting_forwarders.insert(forwarder_id.to_string()) {
                 return;
             }
             if let Some(forwarder) = manifest.forwarders.get(forwarder_id) {
                 if forwarder.enabled {
+                    let visible_ids =
+                        visible_ids_override
+                            .map(<[String]>::to_vec)
+                            .unwrap_or_else(|| {
+                                v3_model_catalog_visible_ids(&forwarder.model, &forwarder.aliases)
+                            });
                     for child in &forwarder.targets {
-                        let route_target = V3RoutePoolTargetManifest {
-                            kind: child.kind.clone(),
-                            id: child.id.clone(),
-                            provider: child.provider.clone(),
-                            model: child.model.clone(),
-                            key: child.key.clone(),
-                            interface: child.interface.clone(),
-                            priority: child.priority,
-                            weight: child.weight,
-                        };
-                        collect_v3_direct_provider_models_from_target(
+                        walk_v3_route_targets(
                             manifest,
-                            &route_target,
+                            child,
+                            Some(&visible_ids),
                             visiting_forwarders,
-                            out,
+                            visit,
                         );
                     }
                 }
@@ -403,184 +424,25 @@ pub fn is_v3_route_group_single_provider_visible_model(
     let mut visiting_forwarders = BTreeSet::new();
     for pool in group.pools.values() {
         for target in &pool.targets {
-            collect_v3_visible_provider_ids_from_target(
+            walk_v3_route_targets(
                 manifest,
                 target,
                 None,
                 &mut visiting_forwarders,
-                &mut providers_by_visible,
+                &mut |provider_id, _, _, visible_ids| {
+                    for visible_id in visible_ids {
+                        providers_by_visible
+                            .entry(visible_id.clone())
+                            .or_default()
+                            .insert(provider_id.to_string());
+                    }
+                },
             );
         }
     }
     providers_by_visible
         .get(visible_id)
         .is_some_and(|providers| providers.len() == 1)
-}
-
-fn collect_v3_visible_provider_ids_from_target(
-    manifest: &V3Config05ManifestPublished,
-    target: &V3RoutePoolTargetManifest,
-    visible_ids_override: Option<&[String]>,
-    visiting_forwarders: &mut BTreeSet<String>,
-    out: &mut BTreeMap<String, BTreeSet<String>>,
-) {
-    match target.kind {
-        V3RouteTargetKind::ProviderModel => {
-            let (Some(provider_id), Some(model_id)) =
-                (target.provider.as_ref(), target.model.as_ref())
-            else {
-                return;
-            };
-            let Some(provider) = manifest.providers.get(provider_id) else {
-                return;
-            };
-            if !provider.enabled {
-                return;
-            }
-            let Some(model) = provider.models.get(model_id) else {
-                return;
-            };
-            let visible_ids = visible_ids_override
-                .map(|ids| ids.to_vec())
-                .unwrap_or_else(|| v3_model_catalog_visible_ids(&model.id, &model.aliases));
-            for visible_id in visible_ids {
-                out.entry(visible_id)
-                    .or_default()
-                    .insert(provider_id.clone());
-            }
-        }
-        V3RouteTargetKind::Forwarder => {
-            let Some(forwarder_id) = target.id.as_ref() else {
-                return;
-            };
-            if !visiting_forwarders.insert(forwarder_id.clone()) {
-                return;
-            }
-            if let Some(forwarder) = manifest.forwarders.get(forwarder_id) {
-                if forwarder.enabled {
-                    let visible_ids =
-                        visible_ids_override
-                            .map(|ids| ids.to_vec())
-                            .unwrap_or_else(|| {
-                                v3_model_catalog_visible_ids(&forwarder.model, &forwarder.aliases)
-                            });
-                    for child in &forwarder.targets {
-                        let route_target = V3RoutePoolTargetManifest {
-                            kind: child.kind.clone(),
-                            id: child.id.clone(),
-                            provider: child.provider.clone(),
-                            model: child.model.clone(),
-                            key: child.key.clone(),
-                            interface: child.interface.clone(),
-                            priority: child.priority,
-                            weight: child.weight,
-                        };
-                        collect_v3_visible_provider_ids_from_target(
-                            manifest,
-                            &route_target,
-                            Some(&visible_ids),
-                            visiting_forwarders,
-                            out,
-                        );
-                    }
-                }
-            }
-            visiting_forwarders.remove(forwarder_id);
-        }
-    }
-}
-
-fn collect_v3_catalog_model_refs_from_target(
-    manifest: &V3Config05ManifestPublished,
-    target: &V3RoutePoolTargetManifest,
-    visible_ids_override: Option<&[String]>,
-    visiting_forwarders: &mut BTreeSet<String>,
-    out: &mut BTreeMap<String, V3CatalogModelRef>,
-) {
-    match target.kind {
-        V3RouteTargetKind::ProviderModel => {
-            let (Some(provider_id), Some(model_id)) =
-                (target.provider.as_ref(), target.model.as_ref())
-            else {
-                return;
-            };
-            let Some(provider) = manifest.providers.get(provider_id) else {
-                return;
-            };
-            if !provider.enabled {
-                return;
-            }
-            let Some(model) = provider.models.get(model_id) else {
-                return;
-            };
-            let visible_ids = visible_ids_override
-                .map(|ids| ids.to_vec())
-                .unwrap_or_else(|| v3_model_catalog_visible_ids(&model.id, &model.aliases));
-            for visible_id in visible_ids {
-                insert_v3_catalog_model_ref(
-                    out,
-                    visible_id,
-                    provider_id.clone(),
-                    model_id.clone(),
-                    model.capabilities.iter().cloned().collect(),
-                );
-            }
-        }
-        V3RouteTargetKind::Forwarder => {
-            let Some(forwarder_id) = target.id.as_ref() else {
-                return;
-            };
-            if !visiting_forwarders.insert(forwarder_id.clone()) {
-                return;
-            }
-            if let Some(forwarder) = manifest.forwarders.get(forwarder_id) {
-                if forwarder.enabled {
-                    let visible_ids =
-                        visible_ids_override
-                            .map(|ids| ids.to_vec())
-                            .unwrap_or_else(|| {
-                                v3_model_catalog_visible_ids(&forwarder.model, &forwarder.aliases)
-                            });
-                    for child in &forwarder.targets {
-                        collect_v3_catalog_model_refs_from_forwarder_target(
-                            manifest,
-                            child,
-                            &visible_ids,
-                            visiting_forwarders,
-                            out,
-                        );
-                    }
-                }
-            }
-            visiting_forwarders.remove(forwarder_id);
-        }
-    }
-}
-
-fn collect_v3_catalog_model_refs_from_forwarder_target(
-    manifest: &V3Config05ManifestPublished,
-    target: &V3ForwarderTargetManifest,
-    visible_ids: &[String],
-    visiting_forwarders: &mut BTreeSet<String>,
-    out: &mut BTreeMap<String, V3CatalogModelRef>,
-) {
-    let route_target = V3RoutePoolTargetManifest {
-        kind: target.kind.clone(),
-        id: target.id.clone(),
-        provider: target.provider.clone(),
-        model: target.model.clone(),
-        key: target.key.clone(),
-        interface: target.interface.clone(),
-        priority: target.priority,
-        weight: target.weight,
-    };
-    collect_v3_catalog_model_refs_from_target(
-        manifest,
-        &route_target,
-        Some(visible_ids),
-        visiting_forwarders,
-        out,
-    );
 }
 
 fn v3_model_catalog_visible_ids(model_id: &str, aliases: &[String]) -> Vec<String> {
@@ -593,9 +455,9 @@ fn v3_model_catalog_visible_ids(model_id: &str, aliases: &[String]) -> Vec<Strin
 
 fn insert_v3_catalog_model_ref(
     out: &mut BTreeMap<String, V3CatalogModelRef>,
-    visible_id: String,
-    provider_id: String,
-    model_id: String,
+    visible_id: &str,
+    provider_id: &str,
+    model_id: &str,
     capabilities: BTreeSet<String>,
 ) {
     let visible_id = visible_id.trim().to_string();
@@ -606,8 +468,8 @@ fn insert_v3_catalog_model_ref(
         .and_modify(|existing| existing.capabilities.extend(capabilities.iter().cloned()))
         .or_insert(V3CatalogModelRef {
             visible_id,
-            provider_id,
-            model_id,
+            provider_id: provider_id.to_string(),
+            model_id: model_id.to_string(),
             capabilities,
         });
 }

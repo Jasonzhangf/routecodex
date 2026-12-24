@@ -56,9 +56,14 @@ fn v3_path_decisions_use_the_public_gate() {
         ("docs/goals/v3-gate.md", true, &["v3_architecture"]),
         ("docs/schemas/v3-gate.yml", true, &["v3_architecture"]),
         (".agents/skills/gate/SKILL.md", false, &[]),
+        (
+            ".agents/skills/verify-routecodex/scripts/verify-routecodex.sh",
+            true,
+            &["v3_architecture", "v3_build"],
+        ),
         ("scripts/unrelated-tool.mjs", false, &[]),
         (
-            "scripts/architecture/verify-runtime-lifecycle-pid-rebase.mjs",
+            "scripts/architecture/verify-repository-filesystem-governance.mjs",
             true,
             &["v3_architecture"],
         ),
@@ -73,12 +78,7 @@ fn v3_path_decisions_use_the_public_gate() {
             &["v3_architecture"],
         ),
         (
-            "scripts/architecture/verify-runtime-responses-provider-compat.mjs",
-            true,
-            &["v3_architecture", "v3_provider"],
-        ),
-        (
-            "scripts/architecture/verify-sse-architecture-boundary.mjs",
+            "scripts/architecture/verify-v3-resource-map.mjs",
             true,
             &["v3_architecture"],
         ),
@@ -904,11 +904,10 @@ fn workflow_uses_one_scope_step_and_keeps_build_dependencies() {
         ("Fallback and internal policy hardcode gate", "v3"),
         ("V3 Responses session admission behavior", "v3_session"),
         ("V3 provider action gate", "v3_provider"),
-        ("V3 provider action architecture gate", "v3_provider"),
         ("V3 5520 duplicate response tool identity", "v3_tool"),
         ("V3 debug side-channel contract", "v3_debug"),
-        ("V3 debug payload budget", "v3_debug"),
         ("V3 route-classifier semantic gate", "v3_router"),
+        ("Empirical public-entry verification", "v3_build"),
         ("V3 cargo test stack environment regression", "v3_build"),
     ];
     for (name, key) in planned_cases(&scoped_steps, |r| r.0) {
