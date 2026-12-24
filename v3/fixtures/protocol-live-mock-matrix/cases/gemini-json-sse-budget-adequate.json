@@ -14,6 +14,7 @@
       "content-type": "application/json"
     },
     "body": {
+      "tools": [{"functionDeclarations": [{"name": "lookup", "parameters": {"type": "object", "properties": {}}}]}],
       "contents": [
         {
           "role": "user",

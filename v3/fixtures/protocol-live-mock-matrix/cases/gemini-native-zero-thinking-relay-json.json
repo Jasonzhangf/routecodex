@@ -7,6 +7,7 @@
     "path": "/v1beta/models/mock.gemini-model/generateContent",
     "headers": {"content-type": "application/json"},
     "body": {
+      "tools": [{"functionDeclarations": [{"name": "lookup", "parameters": {"type": "object", "properties": {}}}]}],
       "contents": [{"role": "user", "parts": [{"text": "native zero thinking control"}]}],
       "generationConfig": {
         "maxOutputTokens": 8192,

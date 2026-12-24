@@ -723,15 +723,29 @@ impl V3ProviderUsagePersistenceStore {
         self.write_coverage_if_changed()
     }
 
+    /// Close the generation, publishing the closed state last.
+    ///
+    /// Coverage is the companion state of the generation, so a reader that
+    /// observes `open == false` must be able to conclude that every coverage
+    /// fact of that generation is already durable. Coverage is therefore
+    /// written first and the closed generation is the final publication. If the
+    /// coverage write fails, the in-memory generation stays open with no normal
+    /// end stamped, the on-disk closed marker is never published, and the error
+    /// returns.
     pub fn close_generation(&mut self) -> Result<(), V3WebuiObservabilityStoreError> {
         let listeners = self.coverage.keys().copied().collect::<Vec<_>>();
         for listener_id in listeners {
             self.apply_pending_repair_gaps_for(listener_id);
         }
+        #[cfg(test)]
+        enter_closing_coverage();
+        let coverage = self.write_coverage_if_changed();
+        #[cfg(test)]
+        leave_closing_coverage();
+        coverage?;
         self.generation.open = false;
         self.generation.last_normal_end_epoch_ms = Some(now_epoch_ms());
-        self.write_generation_if_changed()?;
-        self.write_coverage_if_changed()
+        self.write_generation_if_changed()
     }
 
     fn ensure_coverage_entry(&mut self, listener_id: u16) -> &mut V3ProviderUsageCoverage {
@@ -901,9 +915,13 @@ impl V3ProviderUsagePersistenceStore {
                 .ok()
                 .flatten();
         if current_bytes.as_deref() == Some(next_bytes.as_slice()) {
+            #[cfg(test)]
+            run_coverage_before_close_fence();
             return Ok(());
         }
         write_encoded_file_atomically(&self.coverage_path, &next_bytes)?;
+        #[cfg(test)]
+        run_coverage_before_close_fence();
         Ok(())
     }
 
@@ -1279,6 +1297,47 @@ fn write_provider_usage_facts_atomically(
 thread_local! {
     static V3_PROVIDER_USAGE_FACTS_POST_RENAME_FAILURE: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
+}
+
+// Test-only fence at the last coverage publication of a closing generation.
+//
+// The owner writes coverage before it publishes the closed generation, so this
+// fence runs between both writes and lets a test observe the generation file
+// while the last coverage write is still outstanding.
+#[cfg(test)]
+thread_local! {
+    static V3_PROVIDER_USAGE_COVERAGE_BEFORE_CLOSE: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+    static V3_PROVIDER_USAGE_CLOSING_COVERAGE_DEPTH: std::cell::Cell<u32> =
+        const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn install_coverage_before_close_fence(fence: Box<dyn FnMut()>) {
+    V3_PROVIDER_USAGE_COVERAGE_BEFORE_CLOSE.with(|slot| *slot.borrow_mut() = Some(fence));
+}
+
+/// Mark the coverage write that belongs to a closing generation.
+#[cfg(test)]
+fn enter_closing_coverage() {
+    V3_PROVIDER_USAGE_CLOSING_COVERAGE_DEPTH.with(|depth| depth.set(depth.get() + 1));
+}
+
+#[cfg(test)]
+fn leave_closing_coverage() {
+    V3_PROVIDER_USAGE_CLOSING_COVERAGE_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+}
+
+#[cfg(test)]
+fn run_coverage_before_close_fence() {
+    if V3_PROVIDER_USAGE_CLOSING_COVERAGE_DEPTH.with(std::cell::Cell::get) == 0 {
+        return;
+    }
+    V3_PROVIDER_USAGE_COVERAGE_BEFORE_CLOSE.with(|slot| {
+        if let Some(fence) = slot.borrow_mut().as_mut() {
+            fence();
+        }
+    });
 }
 
 #[cfg(test)]

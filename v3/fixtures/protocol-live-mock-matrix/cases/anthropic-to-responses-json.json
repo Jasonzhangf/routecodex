@@ -6,7 +6,7 @@
     "method": "POST",
     "path": "/v1/messages",
     "headers": {"content-type": "application/json"},
-    "body": {"model": "mock.responses-model", "max_tokens": 64, "system": [{"type":"text","text":"cache this system block","cache_control":{"type":"ephemeral"}}], "messages": [{"role": "user", "content": "hello"}], "stream": false}
+    "body": {"model": "mock.responses-model", "tools": [{"name": "lookup", "input_schema": {"type": "object", "properties": {}}}], "max_tokens": 64, "system": [{"type":"text","text":"cache this system block","cache_control":{"type":"ephemeral"}}], "messages": [{"role": "user", "content": "hello"}], "stream": false}
   },
   "expected_provider": {
     "paths": ["/v1/responses"],

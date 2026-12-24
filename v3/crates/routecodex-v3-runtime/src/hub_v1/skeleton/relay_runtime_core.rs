@@ -1971,6 +1971,8 @@ where
 {
     compile_v3_hub_v1_static_registry()
         .map_err(|error| V3RelayCoreError::StaticRegistry(error.to_string()))?;
+    let client_has_tools =
+        super::resp_chat_process_03_governed::v3_chat_process_request_has_client_tools(&payload);
     let mut trace = Vec::with_capacity(17);
     let active_keys = refill.active_keys.clone();
     let (handoff_timing, mut initial_busy, mut retry_selected) =
@@ -2780,7 +2782,7 @@ where
             }};
         }
         macro_rules! complete_materialized_response {
-            ($provider_value:expr, $is_json_body:expr, $receipt:expr, $stream_obs_opt:expr) => {{
+            ($provider_value:expr, $is_json_body:expr, $receipt:expr, $stream_obs_opt:expr, $client_has_tools:expr) => {{
                 capture_source(&$provider_value);
                 let projected = match C::project_materialized_response(
                     &request_state,
@@ -2816,11 +2818,17 @@ where
                 };
                 let max_refills =
                     super::resp_chat_process_03_governed::v3_chat_process_refill_max_consecutive();
+                let has_complete_nonempty_answer = projected.response_completed
+                    && super::resp_chat_process_03_governed::v3_chat_process_response_has_complete_nonempty_answer(
+                        &projected.finalized_response,
+                    );
                 let disposition =
                     super::resp_chat_process_03_governed::decide_v3_chat_process_refill(
                         projected.governed_facts.has_tool_calls,
                         projected.governed_facts.has_source_summary,
                         projected.response_completed,
+                        $client_has_tools,
+                        has_complete_nonempty_answer,
                         request_execution_control.refill_used(),
                         max_refills,
                     );
@@ -2938,7 +2946,13 @@ where
                 if C::SSE_MODE == V3RelaySseMode::MaterializedCanonical {
                     let receipt =
                         crate::nodes::V3AttemptSuccessReceipt::from_buffered_terminal_attempt();
-                    complete_materialized_response!(provider_value, true, receipt, None);
+                    complete_materialized_response!(
+                        provider_value,
+                        true,
+                        receipt,
+                        None,
+                        client_has_tools
+                    );
                 }
                 let provider_response_snapshot =
                     super::skeleton::unified_attempt::should_capture_provider_snapshot(
@@ -3078,7 +3092,8 @@ where
                     provider_value,
                     false,
                     receipt,
-                    Some(stream_observation)
+                    Some(stream_observation),
+                    client_has_tools
                 );
             }
             V3ProviderResponseBody::Sse(stream)
@@ -3900,6 +3915,12 @@ pub(crate) fn try_advance_chat_process_refill_round(
     accumulated_usage: &mut Option<V3RuntimeUsageSummary>,
     request_origin_kind: &mut crate::operation_runner::V3RequestOriginKind,
 ) -> Result<bool, String> {
+    let has_client_tools =
+        super::resp_chat_process_03_governed::v3_chat_process_request_has_client_tools(payload);
+    let has_complete_nonempty_answer = response_completed
+        && finalized_response.is_some_and(
+            super::resp_chat_process_03_governed::v3_chat_process_response_has_complete_nonempty_answer,
+        );
     let refill_plan = crate::operation_runner::evaluate_refill_round(
         *refill_state,
         &crate::operation_runner::V3RefillOpContext {
@@ -3907,6 +3928,8 @@ pub(crate) fn try_advance_chat_process_refill_round(
             has_source_summary,
             response_completed,
             deliver_immediately: false,
+            has_client_tools,
+            has_complete_nonempty_answer,
             refill_used: control.refill_used(),
             max_consecutive_refills: max_refills,
             has_finalized_response: finalized_response.is_some(),

@@ -337,6 +337,7 @@ function startCargoTestDriver(probeExpression, {
   naturalExit = false,
   captureToFiles = false,
   staleLockDeadPid = null,
+  staleLockMarkerOnly = false,
   staleLockLiveGroup = false,
   executeSucceeds = false,
 } = {}) {
@@ -407,6 +408,16 @@ function startCargoTestDriver(probeExpression, {
         "  join(staleLockDir, 'owner.json'),",
         "  JSON.stringify({ pid: leader.pid, cwd: process.cwd(), startedAt: '2026-12-08T16:30:05.705Z', processStartedAt: '2026-12-08T16:30:05.000Z' }),",
         ');',
+      ]
+      : []),
+    ...(staleLockMarkerOnly
+      ? [
+        "import { mkdirSync, writeFileSync } from 'node:fs';",
+        "import { join } from 'node:path';",
+        "const ownerlessLockDir = join(process.env.CARGO_TARGET_DIR_ABS, '.routecodex-v3-test.lock');",
+        'mkdirSync(ownerlessLockDir, { recursive: true });',
+        "writeFileSync(join(ownerlessLockDir, 'execution-in-progress'), 'canonical V3 Cargo test execution in progress\\n');",
+        "writeFileSync(fixturePidsPath, JSON.stringify({ cargoPid: 0, descendantPid: 0 }));",
       ]
       : []),
     ...(executeSucceeds
@@ -936,6 +947,47 @@ async function assertLiveGroupUnderExecutionMarkerIsRefused() {
   }
 }
 
+// A wrapper that wrote the execution marker and then failed to persist
+// owner.json leaves a lock with no owner record at all. The wrapper may still
+// own the target, so the run must keep refusing it, but the refusal has to name
+// the lock directory and the manual recovery command instead of blocking the
+// target forever with no way out.
+async function assertOwnerlessExecutionMarkerNamesRecovery() {
+  const state = startCargoTestDriver("() => ({ status: 0, stdout: '', stderr: '' })", {
+    staleLockMarkerOnly: true,
+    executeSucceeds: true,
+  });
+  try {
+    assert.equal(state.driver.error, undefined, `driver must not hang: ${state.driver.error?.message ?? ''}`);
+    assert.equal(
+      state.driver.status,
+      CLEANUP_FAILURE_EXIT,
+      `a marker without owner.json must refuse the target; stderr:\n${state.driver.stderr}`,
+    );
+    assert.match(
+      state.driver.stderr,
+      /another canonical V3 Cargo test owns .*: lock execution marker has no persisted unreaped group; remove \S+ after confirming no cargo\/rustc process uses \S+/u,
+      'the refusal must name the lock directory and the recovery command',
+    );
+    assert.ok(
+      state.driver.stderr.includes(state.lockDir),
+      `the refusal must include the lock directory ${state.lockDir}; stderr:\n${state.driver.stderr}`,
+    );
+    assert.ok(
+      state.driver.stderr.includes(`remove ${state.lockDir}`),
+      `the refusal must include the remove command for ${state.lockDir}; stderr:\n${state.driver.stderr}`,
+    );
+    assert.doesNotMatch(
+      state.driver.stderr,
+      /cargo timeout/u,
+      'a refused run must never start Cargo on the target',
+    );
+    assert.equal(existsSync(state.lockDir), true, 'a refused run must not release the lock');
+  } finally {
+    closeCargoTestDriver(state);
+  }
+}
+
 await assertDescendantHoldingStdoutIsBounded();
 await assertEarlyCargoExitStillReapsGroupAndSettles();
 await assertCargoExitOnSigtermWaitsForGroupKillBeforeSettling();
@@ -956,6 +1008,7 @@ await assertSignalDeliveryFailureRetainsLockAndArtifacts();
 await assertUnreapedGroupDoesNotHoldWrapperExit();
 await assertConfirmedGoneRetainsSignalErrorDiagnostic();
 await assertDeadOwnerWithExecutionMarkerIsReclaimed();
+await assertOwnerlessExecutionMarkerNamesRecovery();
 await assertLiveGroupUnderExecutionMarkerIsRefused();
 
 assert.match(source, /CARGO_TEST_TIMEOUT_MS\s*=\s*75\s*\*\s*60\s*\*\s*1000/u);

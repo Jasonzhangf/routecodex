@@ -74,6 +74,17 @@ struct UpstreamState {
     plans: Arc<Mutex<VecDeque<Vec<String>>>>,
 }
 
+/// Tool declaration for the refill fixtures.
+///
+/// The bounded refill policy asks for a continuation only when the client
+/// declared tools (a tool-free client with a complete nonempty answer is
+/// delivered after the first round). Every fixture here expects an automatic
+/// continuation, so it sends this OpenAI-style function declaration, in the
+/// same shape as `no_response_adjudication_blackbox::refill_tool_declaration`.
+fn refill_tool_declaration() -> Value {
+    json!([{"type": "function", "name": "lookup", "parameters": {"type": "object", "properties": {}}}])
+}
+
 fn default_plan() -> Vec<String> {
     vec![
         chat_delta("complete-response-text"),
@@ -930,7 +941,7 @@ async fn relay_public_governed_refill_releases_held_tail_before_round_close() {
     let (entry, mut captures) = start_with_plans_and_refill(plans, Some(1)).await;
     let body = relay_body(
         &entry,
-        json!({"model": "test", "input": "hello", "stream": true}),
+        json!({"model": "test", "input": "hello", "stream": true, "tools": refill_tool_declaration()}),
     )
     .await;
     let events = response_sse_events(&body);
@@ -969,8 +980,20 @@ async fn relay_public_governed_refill_releases_held_tail_before_round_close() {
         .collect();
     assert_eq!(
         messages,
-        vec!["answer\nafter".to_string(), "final".to_string()],
+        vec![
+            "answer\n".to_string(),
+            "after".to_string(),
+            "final".to_string()
+        ],
         "each round must keep one fully governed message item: {completed}"
+    );
+    // The governed marker boundary splits the committed prefix from the held
+    // tail into separate message items for a tool-enabled conversation; the
+    // baseline at 3196206ef reports the same split for this fixture.
+    assert_eq!(
+        messages.concat(),
+        "answer\nafterfinal",
+        "the message items must cover both rounds' text exactly once: {completed}"
     );
     assert!(
         !body.contains("\"error\"") && !body.contains("network_error"),
@@ -1014,7 +1037,7 @@ async fn relay_public_849ed8f_governed_commit_public_refill_round_state_resets()
     let (entry, mut captures) = start_with_plans_and_refill(plans, Some(2)).await;
     let body = relay_body(
         &entry,
-        json!({"model": "test", "input": "hello", "stream": true}),
+        json!({"model": "test", "input": "hello", "stream": true, "tools": refill_tool_declaration()}),
     )
     .await;
     let events = response_sse_events(&body);
@@ -1037,9 +1060,14 @@ async fn relay_public_849ed8f_governed_commit_public_refill_round_state_resets()
         .filter(|event| event["type"] == "response.output_item.done")
         .filter(|event| event["item"]["type"] == "message")
         .count();
+    // A tool-enabled conversation opens a new message item at every governed
+    // marker boundary, so round one's committed prefix and its released held
+    // tail are two items. The baseline at 3196206ef reports the same four
+    // items for this fixture, so the count is tool-session projection, not the
+    // refill narrowing. One round still yields one item each.
     assert_eq!(
-        message_done_count, 3,
-        "each accepted round must produce one complete message item: {body}"
+        message_done_count, 4,
+        "the tool-session marker boundary must produce the declared message items: {body}"
     );
     assert_eq!(
         events
@@ -1063,11 +1091,17 @@ async fn relay_public_849ed8f_governed_commit_public_refill_round_state_resets()
     assert_eq!(
         messages,
         vec![
-            "one\ntail-one".to_string(),
+            "one\n".to_string(),
+            "tail-one".to_string(),
             "two".to_string(),
             "three".to_string()
         ],
         "the terminal must keep each round's message exactly once: {completed}"
+    );
+    assert_eq!(
+        messages.concat(),
+        "one\ntail-onetwothree",
+        "the message items must cover every round's text exactly once: {completed}"
     );
     assert!(
         !body.contains("\"error\"") && !body.contains("network_error"),
@@ -1296,7 +1330,7 @@ async fn relay_public_governed_uncommitted_round_does_not_reemit_earlier_text() 
     let (entry, mut captures) = start_with_plans_and_refill(plans, Some(2)).await;
     let body = relay_body(
         &entry,
-        json!({"model": "test", "input": "hello", "stream": true}),
+        json!({"model": "test", "input": "hello", "stream": true, "tools": refill_tool_declaration()}),
     )
     .await;
     let events = response_sse_events(&body);

@@ -423,28 +423,28 @@ fn resp03_govern_runtime_path_strips_all_non_tool_cipher_without_typed_anthropic
 fn refill_decision_respects_zero_default_and_three() {
     // 0 disables
     assert_eq!(
-        decide_v3_chat_process_refill(false, false, true, 0, 0),
+        decide_v3_chat_process_refill(false, false, true, true, true, 0, 0),
         V3ChatProcessRefillDisposition::Deliver
     );
-    // default 1: original + at most one new execution
+    // default 1: original + at most one new execution when tools are declared
     assert_eq!(
-        decide_v3_chat_process_refill(false, false, true, 0, 1),
+        decide_v3_chat_process_refill(false, false, true, true, true, 0, 1),
         V3ChatProcessRefillDisposition::RequestRefill
     );
     assert_eq!(
-        decide_v3_chat_process_refill(false, false, true, 1, 1),
+        decide_v3_chat_process_refill(false, false, true, true, true, 1, 1),
         V3ChatProcessRefillDisposition::Deliver
     );
     // 3: original + up to three
     for used in 0..3 {
         assert_eq!(
-            decide_v3_chat_process_refill(false, false, true, used, 3),
+            decide_v3_chat_process_refill(false, false, true, true, true, used, 3),
             V3ChatProcessRefillDisposition::RequestRefill,
             "used={used}"
         );
     }
     assert_eq!(
-        decide_v3_chat_process_refill(false, false, true, 3, 3),
+        decide_v3_chat_process_refill(false, false, true, true, true, 3, 3),
         V3ChatProcessRefillDisposition::Deliver
     );
 }
@@ -452,7 +452,7 @@ fn refill_decision_respects_zero_default_and_three() {
 #[test]
 fn refill_decision_stops_on_governed_tool_call() {
     assert_eq!(
-        decide_v3_chat_process_refill(true, false, true, 0, 1),
+        decide_v3_chat_process_refill(true, false, true, true, true, 0, 1),
         V3ChatProcessRefillDisposition::Deliver
     );
 }
@@ -460,7 +460,7 @@ fn refill_decision_stops_on_governed_tool_call() {
 #[test]
 fn refill_decision_stops_on_source_summary() {
     assert_eq!(
-        decide_v3_chat_process_refill(false, true, true, 0, 1),
+        decide_v3_chat_process_refill(false, true, true, true, true, 0, 1),
         V3ChatProcessRefillDisposition::Deliver
     );
 }
@@ -470,9 +470,122 @@ fn refill_decision_requires_a_completed_response() {
     // Only a real completed business response is refillable. `incomplete`,
     // `content_filter` and `failed` terminals are delivered as-is.
     assert_eq!(
-        decide_v3_chat_process_refill(false, false, false, 0, 3),
+        decide_v3_chat_process_refill(false, false, false, true, false, 0, 3),
         V3ChatProcessRefillDisposition::Deliver
     );
+}
+
+#[test]
+fn refill_decision_stops_on_toolless_complete_nonempty_answer_without_changing_tool_enabled() {
+    // Client declared no tools and already received a complete nonempty answer -> Deliver.
+    assert_eq!(
+        decide_v3_chat_process_refill(false, false, true, false, true, 0, 1),
+        V3ChatProcessRefillDisposition::Deliver
+    );
+    // Client declared tools and received text without tool calls/summary -> RequestRefill.
+    assert_eq!(
+        decide_v3_chat_process_refill(false, false, true, true, true, 0, 1),
+        V3ChatProcessRefillDisposition::RequestRefill
+    );
+    // Client declared no tools, empty answer (no deliverable content) -> not blocked by this guard.
+    assert_eq!(
+        decide_v3_chat_process_refill(false, false, true, false, false, 0, 1),
+        V3ChatProcessRefillDisposition::RequestRefill
+    );
+    assert!(v3_chat_process_request_has_client_tools(&json!({
+        "model": "m",
+        "input": "hi",
+        "tools": [{"type": "function", "name": "echo", "parameters": {"type": "object"}}]
+    })));
+    assert!(!v3_chat_process_request_has_client_tools(&json!({
+        "model": "m",
+        "input": "Reply with exactly: PING-OK",
+        "tools": []
+    })));
+    assert!(!v3_chat_process_request_has_client_tools(&json!({
+        "model": "m",
+        "input": "Reply with exactly: PING-OK"
+    })));
+    // A follow-up turn that does not repeat the declaration is still a tool
+    // request: the paired call/result can only exist because tools were declared.
+    assert!(v3_chat_process_request_has_client_tools(&json!({
+        "model": "m",
+        "input": [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "call echo"}]},
+            {"type": "function_call", "call_id": "call_1", "name": "echo", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_1", "output": "ok"}
+        ]
+    })));
+    assert!(v3_chat_process_request_has_client_tools(&json!({
+        "model": "m",
+        "messages": [
+            {"role": "user", "content": "call echo"},
+            {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "echo", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "ok"}
+        ]
+    })));
+    assert!(v3_chat_process_request_has_client_tools(&json!({
+        "model": "m",
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "call echo"}]},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "call_1", "name": "echo", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_1", "content": "ok"}]}
+        ]
+    })));
+    assert!(v3_chat_process_request_has_client_tools(&json!({
+        "contents": [
+            {"role": "model", "parts": [{"functionCall": {"id": "c1", "name": "read", "args": {}}}]},
+            {"role": "user", "parts": [{"functionResponse": {"id": "c1", "name": "read", "response": {"output": "ok"}}}]}
+        ]
+    })));
+    assert!(!v3_chat_process_request_has_client_tools(&json!({
+        "model": "m",
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "hello"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "hi"}]}
+        ]
+    })));
+    // 放宽后仍不得把无工具历史误判为有工具：Gemini 纯文本 contents。
+    assert!(!v3_chat_process_request_has_client_tools(&json!({
+        "contents": [{"role": "user", "parts": [{"text": "hi"}]}]
+    })));
+    // 放宽后仍不得把无工具历史误判为有工具：Gemini 纯文本多轮。
+    assert!(!v3_chat_process_request_has_client_tools(&json!({
+        "contents": [
+            {"role": "user", "parts": [{"text": "hi"}]},
+            {"role": "model", "parts": [{"text": "hello"}]}
+        ]
+    })));
+    // 放宽后仍不得把无工具历史误判为有工具：Gemini 纯文本 + tools 空数组。
+    assert!(!v3_chat_process_request_has_client_tools(&json!({
+        "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+        "tools": []
+    })));
+    // 放宽后仍不得把无工具历史误判为有工具：Anthropic 原生 messages 纯文本。
+    assert!(!v3_chat_process_request_has_client_tools(&json!({
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}
+        ]
+    })));
+    assert!(v3_chat_process_response_has_complete_nonempty_answer(
+        &json!({
+            "status": "completed",
+            "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "PING-OK"}]}]
+        })
+    ));
+    assert!(!v3_chat_process_response_has_complete_nonempty_answer(
+        &json!({
+            "status": "completed",
+            "output": [{"type": "reasoning", "id": "rsn_1", "summary": []}]
+        })
+    ));
+    assert!(!v3_chat_process_response_has_complete_nonempty_answer(
+        &json!({
+            "status": "incomplete",
+            "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "PING-OK"}]}]
+        })
+    ));
 }
 
 #[test]
