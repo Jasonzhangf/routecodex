@@ -49,6 +49,7 @@ pub enum V3StageOp {
     CopyOrConst(Value),
     ContextCopy(String),
     ContextCopyIfPresent(String),
+    ScratchCopy(String),
     MapValue {
         kind: V3TableKind,
         direction: V3TableDirection,
@@ -263,6 +264,15 @@ fn parse_rule(
                 })?
                 .to_string(),
         ),
+        "scratch" => V3StageOp::ScratchCopy(
+            rule.get("key")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    format!("stage table '{table_id}' rules[{index}] scratch missing 'key'")
+                })?
+                .to_string(),
+        ),
         "map_value" => {
             let table_kind = rule
                 .get("table")
@@ -409,6 +419,11 @@ pub fn run_stage_with_context(
             V3StageOp::ContextCopyIfPresent(key) => {
                 if let Some(value) = context.and_then(|context| context.get(key)) {
                     set_path_value(&mut output, &rule.target, value.clone())?;
+                }
+            }
+            V3StageOp::ScratchCopy(key) => {
+                if let Some(value) = scratch.remove(key) {
+                    set_path_value(&mut output, &rule.target, value)?;
                 }
             }
             V3StageOp::Preserve => {
@@ -569,7 +584,8 @@ pub fn run_process_stage_static(
             V3StageOp::Drop => remove_path_value(root, &rule.source),
             V3StageOp::CopyOrConst(_)
             | V3StageOp::ContextCopy(_)
-            | V3StageOp::ContextCopyIfPresent(_) => {
+            | V3StageOp::ContextCopyIfPresent(_)
+            | V3StageOp::ScratchCopy(_) => {
                 return Err(format!(
                     "process stage does not support context/decorated ops for target '{}'",
                     rule.target
@@ -755,5 +771,40 @@ mod tests {
         )
         .expect("preserved stage run");
         assert_eq!(preserved["id"], json!("custom_id"));
+    }
+    #[test]
+    fn scratch_op_moves_operator_scratch_value_to_target_field() {
+        struct ScratchSeed;
+        impl V3StageOperator for ScratchSeed {
+            fn apply(
+                &self,
+                operator: &str,
+                _root: &Value,
+                _source: Option<&Value>,
+                _output: &mut Map<String, Value>,
+                scratch: &mut BTreeMap<String, Value>,
+            ) -> Result<(), String> {
+                if operator == "gemini.response_output" {
+                    scratch.insert(
+                        "gemini_candidate_outcomes".to_string(),
+                        json!([{"ok": true}]),
+                    );
+                }
+                Ok(())
+            }
+        }
+        let mut context = Map::new();
+        context.insert("response_id".to_string(), json!("r"));
+        context.insert("finish_reason".to_string(), json!("stop"));
+        context.insert("status".to_string(), json!("completed"));
+        let output = run_stage_with_context(
+            V3Stage::ResponseInbound,
+            "gemini",
+            &json!({}),
+            &ScratchSeed,
+            Some(&context),
+        )
+        .expect("scratch stage run");
+        assert_eq!(output["gemini_candidate_outcomes"], json!([{"ok": true}]));
     }
 }
