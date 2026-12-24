@@ -85,7 +85,6 @@ pub(super) fn relay_failure_to_responses_failure(
         terminal_disposition: failure.terminal_disposition,
         error_operator_fault: failure.error_operator_fault,
         failed_attempt_evidence: failure.failed_attempt_evidence,
-        matched_policy: None,
         response_processing_code: None,
         attempt_source: failure.attempt_source,
     };

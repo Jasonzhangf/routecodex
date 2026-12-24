@@ -1,5 +1,6 @@
+use crate::contains_str;
 use crate::tools::{SHELL_SEARCH_COMMANDS, SHELL_THINKING_COMMANDS, SHELL_WRITE_COMMANDS};
-use routecodex_v3_fsm::{contains_str, matching_map, ordered, select};
+use routecodex_v3_fsm::{matching_map, ordered, select};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ShellOperation {

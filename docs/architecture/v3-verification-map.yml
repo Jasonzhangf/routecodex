@@ -4812,7 +4812,6 @@ features:
   - node: construct_transport_request
     tests:
     - active_key_selection_public::provider_operators::relay_request_executes_provider_operators_before_sending_once
-    - provider_req_outbound_09_transport_request::tests::construct_transport_request_consumes_sdk_input_not_captured_wire_body
   - node: adjust_provider_private_response
     tests:
     - provider_resp_compat_02_provider_compat::tests::canonical_adjust_node_executes_the_real_custom_tool_response_compat
@@ -4881,7 +4880,6 @@ features:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime operation_runner --lib
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime provider_req_compat_06_provider_compat --lib
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime provider_req_outbound_08_wire_payload --lib
-  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime provider_req_outbound_09_transport_request --lib
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime provider_resp_compat_02_provider_compat --lib
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime resp_inbound_02_normalized --lib
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime resp_chat_process_03_governed --lib

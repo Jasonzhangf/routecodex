@@ -9,17 +9,8 @@ use routecodex_v3_route_classifier::DEFAULT_ROUTE;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
-pub mod route_chip;
-mod route_types;
-pub use route_chip::{
-    apply_virtual_router_transition, enabled_virtual_router_operations,
-    evaluate_virtual_router_transition, resolve_virtual_router_pool_path,
-    v3_route_classify_and_hit_chain_descriptor, v3_route_classify_and_hit_circuit, V3ColdPoolRow,
-    V3ColdPoolTargetRow, V3RouteClassifiedPort, V3RouteClassifyAndHitColdTable, V3RouteHitDecision,
-    V3RouteHitHotInput, V3RouteTiersResolvedPort, V3VirtualRouterEnabledOp, V3VirtualRouterOp,
-    V3VirtualRouterOpContext, V3VirtualRouterPoolPath, V3VirtualRouterState,
-    V3VirtualRouterTransitionPlan,
-};
+pub mod route_table;
+use route_table::{resolve_route_table_row, V3RoutePlanKind, V3RouteTableContext, V3RouteTierSpec};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3RouterRequestFacts {
@@ -277,37 +268,39 @@ impl V3VirtualRouter {
                     }
                 },
             );
-        if is_openai_images {
-            return resolve_openai_images_pool_plan(manifest, classified, direct_candidate);
-        }
-        let router_ctx = V3VirtualRouterOpContext {
+        let route_row = resolve_route_table_row(&V3RouteTableContext {
+            is_openai_images,
             is_compaction,
             has_image,
             has_unprojected_history_images,
             has_route_policy_pool: classified.route_policy_pool.is_some(),
             has_direct_model_match: direct_candidate.is_some(),
-        };
-        match resolve_virtual_router_pool_path(&router_ctx) {
-            V3VirtualRouterPoolPath::RoutePolicyPool => {
+        });
+        match route_row.kind {
+            V3RoutePlanKind::ImageDirect => Ok(resolve_direct_model_plan(
+                manifest,
+                classified,
+                direct_candidate.expect("image direct model enabled by route table"),
+                false,
+            )),
+            V3RoutePlanKind::ImagePool => resolve_single_pool_plan(manifest, classified, "image"),
+            V3RoutePlanKind::RoutePolicyPool => {
                 let route_pool_id = classified
                     .route_policy_pool
                     .take()
-                    .expect("route policy pool enabled by router_fsm");
+                    .expect("route policy pool enabled by route table");
                 resolve_single_pool_plan(manifest, classified, &route_pool_id)
             }
-            V3VirtualRouterPoolPath::CompactionPool => {
-                resolve_compaction_pool_plan(manifest, classified)
-            }
-            V3VirtualRouterPoolPath::DirectModelPool => Ok(resolve_v3_direct_model_plan(
+            V3RoutePlanKind::CompactionPool => resolve_compaction_pool_plan(manifest, classified),
+            V3RoutePlanKind::DirectModelPool => Ok(resolve_direct_model_plan(
                 manifest,
                 classified,
-                direct_candidate.expect("direct model enabled by router_fsm"),
+                direct_candidate.expect("direct model enabled by route table"),
+                true,
             )),
-            V3VirtualRouterPoolPath::ClassifiedPool => resolve_classified_pool_plan(
-                manifest,
-                classified,
-                route_chip::classified_tiers(&router_ctx),
-            ),
+            V3RoutePlanKind::ClassifiedPool => {
+                resolve_classified_pool_plan(manifest, classified, route_row.tiers)
+            }
         }
     }
 
@@ -442,27 +435,6 @@ fn direct_provider_model_tier(
     }
 }
 
-fn resolve_openai_images_pool_plan(
-    manifest: &V3Config05ManifestPublished,
-    classified: V3Router05RequestClassified,
-    direct_candidate: Option<(String, String)>,
-) -> Result<V3Router06RoutePoolResolved, V3VirtualRouterError> {
-    if let Some((direct_provider_id, direct_model_id)) = direct_candidate {
-        let mut facts = classified.facts;
-        facts.client_model = Some(direct_model_id.clone());
-        return Ok(V3Router06RoutePoolResolved {
-            server_id: classified.server_id,
-            routing_group_id: classified.routing_group_id,
-            facts,
-            tiers: vec![direct_provider_model_tier(
-                direct_provider_id,
-                direct_model_id,
-            )],
-        });
-    }
-    resolve_single_pool_plan(manifest, classified, "image")
-}
-
 fn resolve_compaction_pool_plan(
     manifest: &V3Config05ManifestPublished,
     classified: V3Router05RequestClassified,
@@ -482,23 +454,21 @@ fn resolve_compaction_pool_plan(
     let has_non_empty_compact = compact_pool_id
         .and_then(|pool_id| group.pools.get(pool_id))
         .is_some_and(|pool| !pool.targets.is_empty());
-    match route_chip::resolve_compaction_pool_choice(has_non_empty_compact) {
-        route_chip::V3CompactionPoolChoice::UseCompactPool => resolve_single_pool_plan(
+    if has_non_empty_compact {
+        return resolve_single_pool_plan(
             manifest,
             classified,
             compact_pool_id.expect("non-empty compact pool selected"),
-        ),
-        route_chip::V3CompactionPoolChoice::FallbackDefaultPool => {
-            non_empty_default_pool(group, &classified.routing_group_id)?;
-            resolve_single_pool_plan(manifest, classified, DEFAULT_ROUTE)
-        }
+        );
     }
+    non_empty_default_pool(group, &classified.routing_group_id)?;
+    resolve_single_pool_plan(manifest, classified, DEFAULT_ROUTE)
 }
 
 fn resolve_classified_pool_plan(
     manifest: &V3Config05ManifestPublished,
     classified: V3Router05RequestClassified,
-    tier_plan: &[route_chip::V3ClassifiedTierSpec],
+    tier_plan: &[V3RouteTierSpec],
 ) -> Result<V3Router06RoutePoolResolved, V3VirtualRouterError> {
     let group = route_group_for(manifest, &classified)?;
     let default_pool = non_empty_default_pool(group, &classified.routing_group_id)?;
@@ -518,8 +488,8 @@ fn resolve_classified_pool_plan(
     let mut tiers = Vec::with_capacity(tier_plan.len());
     for tier in tier_plan {
         let pool = match tier {
-            route_chip::V3ClassifiedTierSpec::Default => Some(default_pool),
-            route_chip::V3ClassifiedTierSpec::FirstNonDefault { signal_slot } => matching_map(
+            V3RouteTierSpec::Default => Some(default_pool),
+            V3RouteTierSpec::FirstNonDefault { signal_slot } => matching_map(
                 &classified.facts.route_classification.candidates,
                 |candidate| {
                     let required_signal = signal_slot.and_then(|slot| {
@@ -615,7 +585,7 @@ fn select_best_matching_pool<'a>(
     if let Some(pool) = find_for_signal(route_signal)? {
         return Ok(Some(pool));
     }
-    if let Some(simplified) = route_chip::simplified_pool_for_signal(route_signal) {
+    if let Some(simplified) = route_table::simplified_pool_for_signal(route_signal) {
         return find_for_signal(simplified);
     }
     Ok(None)
@@ -624,19 +594,21 @@ fn select_best_matching_pool<'a>(
 /// Materialize the config-resolved provider/model only after the FSM selects it.
 /// When `direct_model_backup_to_default` is enabled (default), append the group's
 /// `default` pool as the backup tier if available and non-empty.
-fn resolve_v3_direct_model_plan(
+fn resolve_direct_model_plan(
     manifest: &V3Config05ManifestPublished,
     classified: V3Router05RequestClassified,
     (direct_provider_id, direct_model_id): (String, String),
+    use_server_backup: bool,
 ) -> V3Router06RoutePoolResolved {
     let mut facts = classified.facts;
     // Rewrite to the bare canonical model so downstream requested-model
     // filtering matches the provider's visible model ids.
     facts.client_model = Some(direct_model_id.clone());
-    let backup_to_default = manifest
-        .servers
-        .get(&classified.server_id)
-        .is_none_or(|server| server.direct_model_backup_to_default);
+    let backup_to_default = use_server_backup
+        && manifest
+            .servers
+            .get(&classified.server_id)
+            .is_none_or(|server| server.direct_model_backup_to_default);
     let mut tiers = vec![direct_provider_model_tier(
         direct_provider_id,
         direct_model_id,

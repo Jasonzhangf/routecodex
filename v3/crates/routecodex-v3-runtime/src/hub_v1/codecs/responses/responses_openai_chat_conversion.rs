@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol_tables::stage_tables::{run_stage, V3Stage, V3StageOperator};
+use crate::protocol_tables::stage_tables::{run_stage_with_context, V3Stage};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -139,7 +139,7 @@ pub(crate) fn build_v3_responses_provider_response_from_openai_chat_payload(
     payload: &Value,
     provider_semantic_body: &Value,
 ) -> Result<Value, V3ResponsesRelayRuntimeError> {
-    payload
+    let choices = payload
         .get("choices")
         .and_then(Value::as_array)
         .ok_or_else(|| {
@@ -153,134 +153,102 @@ pub(crate) fn build_v3_responses_provider_response_from_openai_chat_payload(
     // Relay projector uses this same resolver.
     let tool_call_projection =
         V3OpenAiChatToolCallProjection::from_request(provider_semantic_body)?;
-    run_stage(
+    let mut stage_context =
+        project_openai_chat_choices_to_responses_output(choices, &tool_call_projection)?;
+    if let Some(usage) = payload
+        .get("usage")
+        .and_then(project_v3_responses_usage_from_canonical)
+    {
+        stage_context.insert("usage".to_string(), usage);
+    }
+    run_stage_with_context(
         V3Stage::ResponseInbound,
         "openai_chat",
         payload,
-        &OpenAiChatResponseInboundOperators {
-            tool_call_projection,
-        },
+        Some(&stage_context),
     )
     .map_err(V3ResponsesRelayRuntimeError::ProviderResponseEventCodec)
 }
 
-struct OpenAiChatResponseInboundOperators {
-    tool_call_projection: V3OpenAiChatToolCallProjection,
-}
-
-impl V3StageOperator for OpenAiChatResponseInboundOperators {
-    fn apply(
-        &self,
-        operator: &str,
-        root: &Value,
-        source: Option<&Value>,
-        output: &mut Map<String, Value>,
-        _scratch: &mut BTreeMap<String, Value>,
-    ) -> Result<(), String> {
-        match operator {
-            "responses.id_from_openai_chat" => {
-                output.insert(
-                    "id".to_string(),
-                    root.get("id")
-                        .cloned()
-                        .unwrap_or_else(|| Value::String("resp_openai_chat_relay".to_string())),
-                );
-                Ok(())
+fn project_openai_chat_choices_to_responses_output(
+    choices: &[Value],
+    tool_call_projection: &V3OpenAiChatToolCallProjection,
+) -> Result<Map<String, Value>, String> {
+    let mut items = Vec::new();
+    let mut output_text_parts = Vec::new();
+    let mut finish_reason = None;
+    for choice in choices {
+        if finish_reason.is_none() {
+            finish_reason = choice
+                .get("finish_reason")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+        }
+        if let Some(message) = choice.get("message").and_then(Value::as_object) {
+            if let Some(reasoning) =
+                build_v3_responses_reasoning_item_from_openai_chat_message(message)
+            {
+                items.push(reasoning);
             }
-            "responses.usage_from_openai_chat" => {
-                if let Some(usage) = source.and_then(project_v3_responses_usage_from_canonical) {
-                    output.insert("usage".to_string(), usage);
+            if let Some(content) = message.get("content").and_then(Value::as_str) {
+                if !content.trim().is_empty() {
+                    output_text_parts.push(content.to_string());
+                    items.push(json!({"type":"output_text","text":content}));
                 }
-                Ok(())
             }
-            "responses.output_from_openai_chat_choices" => {
-                let choices = source.and_then(Value::as_array).ok_or_else(|| {
-                    "OpenAI Chat provider response must contain choices before Responses projection"
-                        .to_string()
-                })?;
-                let mut items = Vec::new();
-                let mut output_text_parts = Vec::new();
-                let mut finish_reason = None;
-                for choice in choices {
-                    if finish_reason.is_none() {
-                        finish_reason = choice
-                            .get("finish_reason")
-                            .and_then(Value::as_str)
-                            .map(str::to_string);
-                    }
-                    if let Some(message) = choice.get("message").and_then(Value::as_object) {
-                        if let Some(reasoning) =
-                            build_v3_responses_reasoning_item_from_openai_chat_message(message)
-                        {
-                            items.push(reasoning);
-                        }
-                        if let Some(content) = message.get("content").and_then(Value::as_str) {
-                            if !content.trim().is_empty() {
-                                output_text_parts.push(content.to_string());
-                                items.push(json!({"type":"output_text","text":content}));
-                            }
-                        }
-                        if let Some(tool_calls) =
-                            message.get("tool_calls").and_then(Value::as_array)
-                        {
-                            for call in tool_calls {
-                                items.push(
-                                    self.tool_call_projection
-                                        .project(call)
-                                        .map_err(|error| error.to_string())?,
-                                );
-                            }
-                        }
-                        if let Some(refusal) = message.get("refusal").and_then(Value::as_str) {
-                            items.push(json!({
-                                "type":"message",
-                                "role":"assistant",
-                                "content":[{"type":"refusal","refusal":refusal}]
-                            }));
-                        }
-                    }
-                }
-                // A tool call is a normal Responses output item, so a completed provider turn
-                // keeps the terminal status `completed`. `requires_action` is not a Responses
-                // status; fabricating it here makes clients that wait for a terminal status
-                // hang. The presence of tool calls is carried by `output`, not by `status`.
-                // Content filtering and output caps are business terminals, represented by
-                // Responses incomplete details without changing the provider output.
-                let incomplete_reason = finish_reason.as_deref().and_then(|reason| {
-                    routecodex_v3_config::table_fsm::select(
-                        RESPONSES_OPENAI_CHAT_INCOMPLETE_REASONS,
-                        |row| row.0 == reason,
-                    )
-                    .map(|row| row.1)
-                });
-                output.insert(
-                    "status".to_string(),
-                    Value::String(
-                        if incomplete_reason.is_some() {
-                            "incomplete"
-                        } else {
-                            "completed"
-                        }
-                        .to_string(),
-                    ),
-                );
-                output.insert("output".to_string(), Value::Array(items));
-                if !output_text_parts.is_empty() {
-                    output.insert(
-                        "output_text".to_string(),
-                        Value::String(output_text_parts.join("")),
+            if let Some(tool_calls) = message.get("tool_calls").and_then(Value::as_array) {
+                for call in tool_calls {
+                    items.push(
+                        tool_call_projection
+                            .project(call)
+                            .map_err(|error| error.to_string())?,
                     );
                 }
-                if let Some(reason) = incomplete_reason {
-                    output.insert("incomplete_details".to_string(), json!({"reason": reason}));
-                }
-                Ok(())
             }
-            other => Err(format!(
-                "unknown openai_chat response inbound stage operator '{other}'"
-            )),
+            if let Some(refusal) = message.get("refusal").and_then(Value::as_str) {
+                items.push(json!({
+                    "type":"message",
+                    "role":"assistant",
+                    "content":[{"type":"refusal","refusal":refusal}]
+                }));
+            }
         }
     }
+    // A tool call is a normal Responses output item, so a completed provider turn
+    // keeps the terminal status `completed`. `requires_action` is not a Responses
+    // status; fabricating it here makes clients that wait for a terminal status
+    // hang. The presence of tool calls is carried by `output`, not by `status`.
+    // Content filtering and output caps are business terminals, represented by
+    // Responses incomplete details without changing the provider output.
+    let incomplete_reason = finish_reason.as_deref().and_then(|reason| {
+        routecodex_v3_config::table_fsm::select(RESPONSES_OPENAI_CHAT_INCOMPLETE_REASONS, |row| {
+            row.0 == reason
+        })
+        .map(|row| row.1)
+    });
+    let mut stage_context = Map::new();
+    stage_context.insert(
+        "status".to_string(),
+        Value::String(
+            if incomplete_reason.is_some() {
+                "incomplete"
+            } else {
+                "completed"
+            }
+            .to_string(),
+        ),
+    );
+    stage_context.insert("output_items".to_string(), Value::Array(items));
+    if !output_text_parts.is_empty() {
+        stage_context.insert(
+            "output_text".to_string(),
+            Value::String(output_text_parts.join("")),
+        );
+    }
+    if let Some(reason) = incomplete_reason {
+        stage_context.insert("incomplete_details".to_string(), json!({"reason": reason}));
+    }
+    Ok(stage_context)
 }
 
 pub(crate) fn build_v3_responses_reasoning_item_from_openai_chat_message(

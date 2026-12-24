@@ -8,10 +8,11 @@
 //! combinational operators (`cmp`, `logic`, `lut`, `mux`). No handwritten
 //! `if` / `match` policy branch lives outside `#[cfg(test)]`.
 
+use crate::contains_str;
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, logic, mux};
-use routecodex_v3_fsm::{contains_str, select};
+use routecodex_v3_fsm::select;
 
 use crate::{ResponsesTurnKind, ResponsesTurnRole, RouteToolCallClassification, TurnPartKind};
 

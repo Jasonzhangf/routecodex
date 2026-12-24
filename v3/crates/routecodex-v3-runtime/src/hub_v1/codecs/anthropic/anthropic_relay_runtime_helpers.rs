@@ -730,7 +730,7 @@ mod tests {
                     terminal_disposition: terminal_disposition.clone(),
                     error_operator_fault: Some(fault),
                     failed_attempt_evidence: None,
-                    error_shape: V3RelayErrorShape::Unused,
+                    error_shape: V3RelayErrorShape::CodeStyle,
                 },
                 vec!["V3ProviderRespInbound01Raw"],
                 attempts.clone(),

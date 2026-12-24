@@ -26,8 +26,11 @@ pub(crate) enum RequestStage {
     Resolve,
     Plan,
     Govern,
+    #[cfg(test)]
     Project,
+    #[cfg(test)]
     Compat,
+    #[cfg(test)]
     Wire,
     Transport,
 }
@@ -216,8 +219,11 @@ impl RequestStage {
             Self::Resolve => "resolve_target",
             Self::Plan => "plan_execution",
             Self::Govern => "govern_chat_request",
+            #[cfg(test)]
             Self::Project => "project_standard_provider_request",
+            #[cfg(test)]
             Self::Compat => "adjust_provider_private_request",
+            #[cfg(test)]
             Self::Wire => "encode_provider_wire",
             Self::Transport => "construct_transport_request",
         }
