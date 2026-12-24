@@ -1,140 +1,58 @@
-use routecodex_v3_fsm::{ordered, select};
+use routecodex_v3_fsm::{contains_str, ordered};
 use serde_json::Value;
 
 use crate::shell::classify_shell_command;
 
 // @table:decisions object=ThinkingToolExactNames module=route-classifier
-const THINKING_TOOL_EXACT: &[(&str, bool)] = &[
-    ("analyze_code", true),
-    ("analyze_document", true),
-    ("compare_files", true),
-    ("inspect_file", true),
-    ("review_code", true),
-    ("request_user_input", true),
-    ("update_plan", true),
-    ("read", true),
-    ("read_file", true),
-    ("read_text", true),
-    ("read_text_file", true),
-    ("read_document", true),
-    ("view_file", true),
-    ("view_code", true),
-    ("view_document", true),
-    ("view_image", true),
-    ("open_file", true),
-    ("get_file", true),
-    ("describe_current_request", true),
+#[rustfmt::skip]
+const THINKING_TOOL_EXACT: &[&str] = &[
+    "analyze_code", "analyze_document", "compare_files", "inspect_file", "review_code",
+    "request_user_input", "update_plan", "read", "read_file", "read_text", "read_text_file",
+    "read_document", "view_file", "view_code", "view_document", "view_image", "open_file",
+    "get_file", "describe_current_request",
 ];
 // @table:decisions object=WriteToolExactNames module=route-classifier
-const WRITE_TOOL_EXACT: &[(&str, bool)] = &[
-    ("edit", true),
-    ("write", true),
-    ("multiedit", true),
-    ("apply_patch", true),
-    ("write_file", true),
-    ("create_file", true),
-    ("modify_file", true),
-    ("edit_file", true),
-    ("update_file", true),
-    ("save_file", true),
-    ("append_file", true),
-    ("replace_file", true),
+#[rustfmt::skip]
+const WRITE_TOOL_EXACT: &[&str] = &[
+    "edit", "write", "multiedit", "apply_patch", "write_file", "create_file", "modify_file",
+    "edit_file", "update_file", "save_file", "append_file", "replace_file",
 ];
 // @table:decisions object=SearchToolExactNames module=route-classifier
-const SEARCH_TOOL_EXACT: &[(&str, bool)] = &[
-    ("list", true),
-    ("search_files", true),
-    ("find_files", true),
-    ("search_documents", true),
-    ("search_repo", true),
-    ("glob_search", true),
-    ("grep_files", true),
-    ("code_search", true),
-    ("lookup_symbol", true),
-    ("list_files", true),
-    ("list_directory", true),
-    ("list_dir", true),
+#[rustfmt::skip]
+const SEARCH_TOOL_EXACT: &[&str] = &[
+    "list", "search_files", "find_files", "search_documents", "search_repo", "glob_search",
+    "grep_files", "code_search", "lookup_symbol", "list_files", "list_directory", "list_dir",
 ];
 // @table:decisions object=SearchToolKeywords module=route-classifier
-const SEARCH_TOOL_KEYWORDS: &[(&str, bool)] = &[
-    ("find", true),
-    ("grep", true),
-    ("glob", true),
-    ("lookup", true),
-    ("locate", true),
-];
+const SEARCH_TOOL_KEYWORDS: &[&str] = &["find", "grep", "glob", "lookup", "locate"];
 // @table:decisions object=WebToolKeywords module=route-classifier
-const WEB_TOOL_KEYWORDS: &[(&str, bool)] = &[
-    ("websearch", true),
-    ("web_search", true),
-    ("web-search", true),
-    ("webfetch", true),
-    ("web_fetch", true),
-    ("web_request", true),
-    ("search_web", true),
-    ("internet_search", true),
+#[rustfmt::skip]
+const WEB_TOOL_KEYWORDS: &[&str] = &[
+    "websearch", "web_search", "web-search", "webfetch", "web_fetch", "web_request",
+    "search_web", "internet_search",
 ];
 // @table:decisions object=SearchToolPrefixes module=route-classifier
-const SEARCH_TOOL_PREFIXES: &[(&str, bool)] = &[("list_", true), ("list-", true)];
+const SEARCH_TOOL_PREFIXES: &[&str] = &["list_", "list-"];
 // @table:decisions object=ShellToolNames module=route-classifier
-const SHELL_TOOL_NAMES: &[(&str, bool)] = &[
-    ("shell_command", true),
-    ("shell", true),
-    ("bash", true),
-    ("exec_command", true),
-];
+const SHELL_TOOL_NAMES: &[&str] = &["shell_command", "shell", "bash", "exec_command"];
 // @table:decisions object=ShellThinkingCommands module=route-classifier
-pub(crate) const SHELL_THINKING_COMMANDS: &[(&str, bool)] = &[
-    ("cat", true),
-    ("head", true),
-    ("tail", true),
-    ("strings", true),
-    ("less", true),
-    ("more", true),
-    ("nl", true),
-];
+pub(crate) const SHELL_THINKING_COMMANDS: &[&str] =
+    &["cat", "head", "tail", "strings", "less", "more", "nl"];
 // @table:decisions object=ShellSearchCommands module=route-classifier
-pub(crate) const SHELL_SEARCH_COMMANDS: &[(&str, bool)] = &[
-    ("rg", true),
-    ("ripgrep", true),
-    ("grep", true),
-    ("egrep", true),
-    ("fgrep", true),
-    ("ag", true),
-    ("ack", true),
-    ("find", true),
-    ("fd", true),
-    ("locate", true),
-    ("codesearch", true),
-    ("ls", true),
-    ("tree", true),
-    ("pwd", true),
+#[rustfmt::skip]
+pub(crate) const SHELL_SEARCH_COMMANDS: &[&str] = &[
+    "rg", "ripgrep", "grep", "egrep", "fgrep", "ag", "ack", "find", "fd", "locate", "codesearch",
+    "ls", "tree", "pwd",
 ];
 // @table:decisions object=ShellWriteCommands module=route-classifier
-pub(crate) const SHELL_WRITE_COMMANDS: &[(&str, bool)] = &[
-    ("apply_patch", true),
-    ("tee", true),
-    ("touch", true),
-    ("truncate", true),
-    ("patch", true),
-    ("cp", true),
-    ("mv", true),
-    ("rm", true),
-    ("mkdir", true),
-    ("rmdir", true),
-    ("ln", true),
-    ("chmod", true),
-    ("chown", true),
+#[rustfmt::skip]
+pub(crate) const SHELL_WRITE_COMMANDS: &[&str] = &[
+    "apply_patch", "tee", "touch", "truncate", "patch", "cp", "mv", "rm", "mkdir", "rmdir", "ln",
+    "chmod", "chown",
 ];
 // @table:decisions object=CommandTextCandidateFields module=route-classifier
-const COMMAND_TEXT_CANDIDATE_FIELDS: &[(&str, bool)] = &[
-    ("command", true),
-    ("cmd", true),
-    ("input", true),
-    ("code", true),
-    ("script", true),
-    ("text", true),
-    ("prompt", true),
+const COMMAND_TEXT_CANDIDATE_FIELDS: &[&str] = &[
+    "command", "cmd", "input", "code", "script", "text", "prompt",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,8 +76,8 @@ pub fn classify_tool_call(
     }
     let args = parse_tool_arguments(raw_arguments);
     let command_text = extract_command_text(args.as_ref());
-    let shell_category = select(SHELL_TOOL_NAMES, |(item, _)| *item == function_name)
-        .map(|_| classify_shell_command(&command_text));
+    let shell_category = contains_str(SHELL_TOOL_NAMES, &function_name)
+        .then(|| classify_shell_command(&command_text));
     let category = categorize_tool_name(&function_name, shell_category.as_deref()).to_owned();
     Some(RouteToolCallClassification {
         category,
@@ -196,7 +114,7 @@ fn should_skip_malformed_tool_call_for_routing(
     if normalized == "write_stdin" {
         return !looks_like_valid_write_stdin_arguments_for_routing(raw_arguments);
     }
-    if select(SHELL_TOOL_NAMES, |(item, _)| *item == normalized).is_some() {
+    if contains_str(SHELL_TOOL_NAMES, &normalized) {
         return !looks_like_valid_shell_like_arguments_for_routing(raw_arguments);
     }
     false
@@ -341,7 +259,7 @@ fn extract_command_text(args: Option<&Value>) -> String {
     let Some(record) = value.as_object() else {
         return String::new();
     };
-    for (key, _) in COMMAND_TEXT_CANDIDATE_FIELDS {
+    for key in COMMAND_TEXT_CANDIDATE_FIELDS {
         if let Some(text) = record.get(*key).and_then(Value::as_str) {
             if !text.trim().is_empty() {
                 return text.to_string();
@@ -389,53 +307,29 @@ fn build_command_snippet(command_text: &str) -> Option<String> {
 type ToolRule = (
     &'static str,
     Option<&'static str>,
-    &'static [(&'static str, bool)],
-    &'static [(&'static str, bool)],
-    &'static [(&'static str, bool)],
+    &'static [&'static str],
+    &'static [&'static str],
+    &'static [&'static str],
     bool,
 );
 
 // First match wins, including overlapping names such as web_search_grep.
 // @table:decisions object=ToolCategory module=route-classifier
+#[rustfmt::skip]
 const TOOL_RULES: &[ToolRule] = &[
-    (
-        "websearch",
-        Some("websearch"),
-        &[],
-        WEB_TOOL_KEYWORDS,
-        &[],
-        false,
-    ),
+    ("websearch", Some("websearch"), &[], WEB_TOOL_KEYWORDS, &[], false),
     ("coding", Some("coding"), WRITE_TOOL_EXACT, &[], &[], false),
-    (
-        "thinking",
-        Some("thinking"),
-        THINKING_TOOL_EXACT,
-        &[],
-        &[],
-        false,
-    ),
-    (
-        "search",
-        Some("search"),
-        SEARCH_TOOL_EXACT,
-        SEARCH_TOOL_KEYWORDS,
-        SEARCH_TOOL_PREFIXES,
-        false,
-    ),
+    ("thinking", Some("thinking"), THINKING_TOOL_EXACT, &[], &[], false),
+    ("search", Some("search"), SEARCH_TOOL_EXACT, SEARCH_TOOL_KEYWORDS, SEARCH_TOOL_PREFIXES, false),
     ("other", None, &[], &[], &[], true),
 ];
 
 fn tool_rule_matches(rule: &ToolRule, name: &str, shell_category: Option<&str>) -> bool {
     let (_, shell, exact, keywords, prefixes, terminal) = *rule;
     let shell_matches = shell.is_some_and(|expected| shell_category == Some(expected));
-    let exact_matches = ordered(exact, |(item, enabled)| *enabled && *item == name).is_some();
-    let keyword_matches =
-        ordered(keywords, |(word, enabled)| *enabled && name.contains(word)).is_some();
-    let prefix_matches = ordered(prefixes, |(prefix, enabled)| {
-        *enabled && name.starts_with(prefix)
-    })
-    .is_some();
+    let exact_matches = contains_str(exact, name);
+    let keyword_matches = keywords.iter().any(|word| name.contains(word));
+    let prefix_matches = prefixes.iter().any(|prefix| name.starts_with(prefix));
     shell_matches || exact_matches || keyword_matches || prefix_matches || terminal
 }
 

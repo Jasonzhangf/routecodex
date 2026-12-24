@@ -1,5 +1,5 @@
 use crate::tools::{SHELL_SEARCH_COMMANDS, SHELL_THINKING_COMMANDS, SHELL_WRITE_COMMANDS};
-use routecodex_v3_fsm::{matching_map, ordered, select};
+use routecodex_v3_fsm::{contains_str, matching_map, ordered, select};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ShellOperation {
@@ -10,74 +10,50 @@ enum ShellOperation {
 }
 
 // @table:decisions object=ShellCommand module=route-classifier
-const SHELL_COMMANDS: &[(&[(&str, bool)], bool, ShellOperation)] = &[
+#[rustfmt::skip]
+const SHELL_COMMANDS: &[(&[&str], bool, ShellOperation)] = &[
     (SHELL_WRITE_COMMANDS, true, ShellOperation::Write),
     (SHELL_THINKING_COMMANDS, false, ShellOperation::Read),
     (SHELL_SEARCH_COMMANDS, false, ShellOperation::Search),
 ];
 
 // @table:decisions object=ShellTestSyntaxBinaries module=route-classifier
-const SHELL_TEST_SYNTAX_BINARIES: &[(&str, bool)] = &[("[", true), ("[[", true), ("test", true)];
+const SHELL_TEST_SYNTAX_BINARIES: &[&str] = &["[", "[[", "test"];
 // @table:decisions object=ShellInfoFlags module=route-classifier
-const SHELL_INFO_FLAGS: &[(&str, bool)] = &[("--help", true), ("--version", true)];
+const SHELL_INFO_FLAGS: &[&str] = &["--help", "--version"];
 // @table:decisions object=GitUnsafeDiffFlags module=route-classifier
-const GIT_UNSAFE_DIFF_FLAGS: &[(&str, bool)] = &[("--ext-diff", true), ("--textconv", true)];
+const GIT_UNSAFE_DIFF_FLAGS: &[&str] = &["--ext-diff", "--textconv"];
 // @table:decisions object=FindDestructiveArguments module=route-classifier
-const FIND_DESTRUCTIVE_ARGUMENTS: &[(&str, bool)] = &[
-    ("-delete", true),
-    ("-exec", true),
-    ("-execdir", true),
-    ("-ok", true),
-    ("-okdir", true),
-    ("-fprint", true),
-    ("-fprint0", true),
-    ("-fprintf", true),
-    ("-fls", true),
+#[rustfmt::skip]
+const FIND_DESTRUCTIVE_ARGUMENTS: &[&str] = &[
+    "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls",
 ];
 // @table:decisions object=ShellNullDeviceTargets module=route-classifier
-const SHELL_NULL_DEVICE_TARGETS: &[(&str, bool)] = &[
-    ("/dev/null", true),
-    ("/dev/stdout", true),
-    ("/dev/stderr", true),
-];
+const SHELL_NULL_DEVICE_TARGETS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr"];
 
 // @table:decisions object=ShellGitSearchSubcommands module=route-classifier
-const SHELL_GIT_SEARCH_SUBCOMMANDS: &[(&str, bool)] = &[
-    ("status", true),
-    ("log", true),
-    ("ls-files", true),
-    ("rev-parse", true),
-    ("grep", true),
-    ("blame", true),
-    ("shortlog", true),
-    ("reflog", true),
+const SHELL_GIT_SEARCH_SUBCOMMANDS: &[&str] = &[
+    "status",
+    "log",
+    "ls-files",
+    "rev-parse",
+    "grep",
+    "blame",
+    "shortlog",
+    "reflog",
 ];
 // @table:decisions object=ShellGitReadSubcommands module=route-classifier
-const SHELL_GIT_READ_SUBCOMMANDS: &[(&str, bool)] = &[("diff", true), ("show", true)];
+const SHELL_GIT_READ_SUBCOMMANDS: &[&str] = &["diff", "show"];
 // @table:decisions object=ShellGitDiffStatFlags module=route-classifier
-const SHELL_GIT_DIFF_STAT_FLAGS: &[(&str, bool)] = &[("--stat", true)];
+const SHELL_GIT_DIFF_STAT_FLAGS: &[&str] = &["--stat"];
 // @table:decisions object=ShellBdSearchSubcommands module=route-classifier
-const SHELL_BD_SEARCH_SUBCOMMANDS: &[(&str, bool)] =
-    &[("search", true), ("list", true), ("show", true)];
+const SHELL_BD_SEARCH_SUBCOMMANDS: &[&str] = &["search", "list", "show"];
 // @table:decisions object=ShellBdWriteSubcommands module=route-classifier
-const SHELL_BD_WRITE_SUBCOMMANDS: &[(&str, bool)] = &[
-    ("create", true),
-    ("update", true),
-    ("close", true),
-    ("reopen", true),
-];
+const SHELL_BD_WRITE_SUBCOMMANDS: &[&str] = &["create", "update", "close", "reopen"];
 // @table:decisions object=ShellReadCommands module=route-classifier
-const SHELL_READ_COMMANDS: &[(&str, bool)] = &[
-    ("diff", true),
-    ("cmp", true),
-    ("comm", true),
-    ("wc", true),
-    ("cut", true),
-    ("tr", true),
-    ("jq", true),
-];
+const SHELL_READ_COMMANDS: &[&str] = &["diff", "cmp", "comm", "wc", "cut", "tr", "jq"];
 // @table:decisions object=ShellCatFamilyBinaries module=route-classifier
-const SHELL_CAT_FAMILY_BINARIES: &[(&str, bool)] = &[("cat", true), ("head", true), ("tail", true)];
+const SHELL_CAT_FAMILY_BINARIES: &[&str] = &["cat", "head", "tail"];
 
 pub(crate) fn classify_shell_command(command: &str) -> String {
     let command = unwrap_shell_command(command);
@@ -101,7 +77,7 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
     use ShellOperation::{Read, Search, Setup, Write};
     let (binary, args) = command_invocation(segment)?;
     let args = args.as_slice();
-    if routecodex_v3_fsm::contains_key(SHELL_TEST_SYNTAX_BINARIES, binary.as_str()) {
+    if contains_str(SHELL_TEST_SYNTAX_BINARIES, binary.as_str()) {
         return None;
     }
     if has_file_redirect(segment)? {
@@ -109,7 +85,7 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
     }
     if args
         .iter()
-        .any(|arg| routecodex_v3_fsm::contains_key(SHELL_INFO_FLAGS, arg.as_str()))
+        .any(|arg| contains_str(SHELL_INFO_FLAGS, arg.as_str()))
     {
         return None;
     }
@@ -117,18 +93,17 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
         "cd" | ":" => Some(Setup),
         "git" => {
             let subcommand = args.first()?.as_str();
-            if routecodex_v3_fsm::contains_key(SHELL_GIT_SEARCH_SUBCOMMANDS, subcommand)
+            if contains_str(SHELL_GIT_SEARCH_SUBCOMMANDS, subcommand)
                 || (subcommand == "diff"
-                    && args.iter().any(|arg| {
-                        routecodex_v3_fsm::contains_key(SHELL_GIT_DIFF_STAT_FLAGS, arg.as_str())
-                    }))
+                    && args
+                        .iter()
+                        .any(|arg| contains_str(SHELL_GIT_DIFF_STAT_FLAGS, arg.as_str())))
             {
                 return Some(Search);
             }
-            if routecodex_v3_fsm::contains_key(SHELL_GIT_READ_SUBCOMMANDS, subcommand)
+            if contains_str(SHELL_GIT_READ_SUBCOMMANDS, subcommand)
                 && !args.iter().any(|arg| {
-                    routecodex_v3_fsm::contains_key(GIT_UNSAFE_DIFF_FLAGS, arg.as_str())
-                        || arg.starts_with("--output")
+                    contains_str(GIT_UNSAFE_DIFF_FLAGS, arg.as_str()) || arg.starts_with("--output")
                 })
             {
                 return Some(Read);
@@ -137,26 +112,24 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
         }
         "bd" => {
             let subcommand = args.first()?.as_str();
-            if routecodex_v3_fsm::contains_key(SHELL_BD_SEARCH_SUBCOMMANDS, subcommand) {
+            if contains_str(SHELL_BD_SEARCH_SUBCOMMANDS, subcommand) {
                 Some(Search)
-            } else if routecodex_v3_fsm::contains_key(SHELL_BD_WRITE_SUBCOMMANDS, subcommand) {
+            } else if contains_str(SHELL_BD_WRITE_SUBCOMMANDS, subcommand) {
                 Some(Write)
             } else {
                 None
             }
         }
         "sed" => classify_sed(args),
-        name if routecodex_v3_fsm::contains_key(SHELL_READ_COMMANDS, name) => Some(Read),
+        name if contains_str(SHELL_READ_COMMANDS, name) => Some(Read),
         "cat" if args.iter().any(|arg| arg.starts_with("<<")) => Some(Setup),
-        name if routecodex_v3_fsm::contains_key(SHELL_CAT_FAMILY_BINARIES, name)
-            && !has_input_file_operand(args) =>
-        {
+        name if contains_str(SHELL_CAT_FAMILY_BINARIES, name) && !has_input_file_operand(args) => {
             Some(Setup)
         }
         "find"
-            if args.iter().any(|arg| {
-                routecodex_v3_fsm::contains_key(FIND_DESTRUCTIVE_ARGUMENTS, arg.as_str())
-            }) =>
+            if args
+                .iter()
+                .any(|arg| contains_str(FIND_DESTRUCTIVE_ARGUMENTS, arg)) =>
         {
             None
         }
@@ -167,7 +140,7 @@ fn classify_shell_segment(segment: &str) -> Option<ShellOperation> {
             None
         }
         name => ordered(SHELL_COMMANDS, |(names, needs_operand, _)| {
-            select(names, |(item, enabled)| *enabled && *item == name).is_some()
+            contains_str(names, name)
                 && (!needs_operand || args.iter().any(|arg| !arg.starts_with('-')))
         })
         .map(|(_, _, op)| *op),
@@ -224,21 +197,21 @@ fn classify_sed(args: &[String]) -> Option<ShellOperation> {
 }
 
 // @table:decisions object=ShellCommandWrapper module=route-classifier
-const SHELL_COMMAND_WRAPPERS: &[(&str, bool)] =
-    &[("bash -lc", true), ("sh -c", true), ("zsh -c", true)];
+const SHELL_COMMAND_WRAPPERS: &[&str] = &["bash -lc", "sh -c", "zsh -c"];
 // @table:decisions object=ShellCommandQuote module=route-classifier
-const SHELL_COMMAND_QUOTES: &[(&str, bool)] = &[("'", true), ("\"", true)];
+const SHELL_COMMAND_QUOTES: &[&str] = &["'", "\""];
 
 fn unwrap_shell_command(command: &str) -> &str {
     let trimmed = command.trim();
-    let Some(rest) = matching_map(SHELL_COMMAND_WRAPPERS, |&(wrapper, _)| {
-        trimmed.strip_prefix(wrapper)
+    let Some(rest) = matching_map(SHELL_COMMAND_WRAPPERS, |wrapper| {
+        trimmed.strip_prefix(*wrapper)
     })
     .next() else {
         return trimmed;
     };
     let rest = rest.trim();
-    matching_map(SHELL_COMMAND_QUOTES, |&(quote, _)| {
+    matching_map(SHELL_COMMAND_QUOTES, |quote| {
+        let quote = *quote;
         rest.strip_prefix(quote)?.strip_suffix(quote)
     })
     .next()
@@ -248,29 +221,15 @@ fn unwrap_shell_command(command: &str) -> &str {
 type Names = &'static [&'static str];
 // Wrapper, options consuming the next word, standalone flags, inline prefixes.
 // @table:decisions object=ShellWrapper module=route-classifier
+#[rustfmt::skip]
 const SHELL_WRAPPERS: &[(&str, Names, Names, Names)] = &[
-    (
-        "env",
-        &["-u", "--unset", "-C", "--chdir"],
-        &["-i", "--ignore-environment"],
-        &[],
-    ),
-    (
-        "sudo",
-        &["-u", "-g", "-h", "-C", "-D", "-R", "-T"],
-        &["-n", "-E", "-H"],
-        &[],
-    ),
+    ("env", &["-u", "--unset", "-C", "--chdir"], &["-i", "--ignore-environment"], &[]),
+    ("sudo", &["-u", "-g", "-h", "-C", "-D", "-R", "-T"], &["-n", "-E", "-H"], &[]),
     ("nice", &["-n", "--adjustment"], &[], &[]),
     ("time", &[], &["-p"], &[]),
     ("command", &[], &["-p"], &[]),
     ("nohup", &[], &[], &[]),
-    (
-        "stdbuf",
-        &["-i", "-o", "-e", "--input", "--output", "--error"],
-        &[],
-        &["-i", "-o", "-e"],
-    ),
+    ("stdbuf", &["-i", "-o", "-e", "--input", "--output", "--error"], &[], &["-i", "-o", "-e"]),
 ];
 
 fn command_invocation(command: &str) -> Option<(String, std::vec::IntoIter<String>)> {
@@ -495,7 +454,7 @@ fn has_file_redirect(command: &str) -> Option<bool> {
         if target.starts_with('$') {
             return None;
         }
-        if routecodex_v3_fsm::contains_key(SHELL_NULL_DEVICE_TARGETS, target.as_str())
+        if contains_str(SHELL_NULL_DEVICE_TARGETS, target.as_str())
             || target.starts_with("/dev/fd/")
         {
             continue;

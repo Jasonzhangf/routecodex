@@ -12,14 +12,7 @@ pub(super) fn compile_error(
             if policy.action.trim().is_empty() {
                 return Err(validation(format!("error policy {id} action is empty")));
             }
-            Ok((
-                id,
-                V3ErrorPolicyManifest {
-                    action: policy.action,
-                    cooldown_ms: policy.cooldown_ms,
-                    max_attempts: policy.max_attempts,
-                },
-            ))
+            Ok((id, policy))
         })
         .collect::<Result<_, V3ConfigError>>()?;
     authoring
@@ -169,44 +162,8 @@ fn compile_provider_error_path(
     policy_id: &str,
     path: Vec<V3ProviderDispositionStepAuthoringConfig>,
 ) -> Result<Vec<V3ProviderDispositionStepManifest>, V3ConfigError> {
-    let compiled = path
-        .into_iter()
-        .map(|step| match step {
-            V3ProviderDispositionStepAuthoringConfig::WaitRetry {
-                retry_mode,
-                max_attempts,
-                backoff_ms,
-                backoff_multiplier,
-            } => V3ProviderDispositionStepManifest::WaitRetry {
-                retry_mode,
-                max_attempts,
-                backoff_ms,
-                backoff_multiplier,
-            },
-            V3ProviderDispositionStepAuthoringConfig::Cooldown {
-                scope,
-                duration_ms,
-                until_restart,
-                provider_global_failure,
-                failure_threshold,
-            } => V3ProviderDispositionStepManifest::Cooldown {
-                scope,
-                duration_ms,
-                until_restart,
-                provider_global_failure,
-                failure_threshold,
-            },
-            V3ProviderDispositionStepAuthoringConfig::Project {
-                reason_code,
-                public_code,
-            } => V3ProviderDispositionStepManifest::Project {
-                reason_code,
-                public_code,
-            },
-        })
-        .collect::<Vec<_>>();
-    validate_provider_error_path(policy_id, &compiled)?;
-    Ok(compiled)
+    validate_provider_error_path(policy_id, &path)?;
+    Ok(path)
 }
 
 fn validate_provider_error_path(

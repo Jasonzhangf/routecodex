@@ -153,27 +153,13 @@ pub fn build_v3_current_turn_route_facts(entries: &V3CurrentTurnEntries) -> V3Cu
 }
 
 fn extract_chat_signals(entries: &[ChatTurnEntry]) -> V3CurrentTurnSignals {
-    let latest_role = entries.iter().rev().map(|entry| entry.role).next();
-    let latest_user_index = entries
-        .iter()
-        .rposition(|entry| matches!(entry.role, ChatTurnRole::User));
-    let current_user_start = latest_user_index
-        .map(|index| chat_current_user_run_start(entries, index))
-        .unwrap_or(0);
-    let latest_is_user = matches!(latest_role, Some(ChatTurnRole::User));
-    let current_entries = if latest_is_user {
-        &entries[current_user_start..]
-    } else {
-        let continuation = &entries[latest_user_index.map_or(0, |index| index + 1)..];
-        let mut start = continuation
-            .iter()
-            .rposition(|entry| entry.role == ChatTurnRole::Assistant)
-            .unwrap_or(0);
-        while start > 0 && continuation[start - 1].role == ChatTurnRole::Assistant {
-            start -= 1;
-        }
-        &continuation[start..]
-    };
+    let (latest_is_user, current_entries) = current_turn_window(
+        entries,
+        |entry| entry.role == ChatTurnRole::User,
+        |continuation| {
+            last_assistant_run_start(continuation, |entry| entry.role == ChatTurnRole::Assistant)
+        },
+    );
     let mut has_current_turn_tool_output = false;
     let mut has_current_turn_tool_execution_error = false;
     let mut last_assistant_tool = None;
@@ -183,20 +169,14 @@ fn extract_chat_signals(entries: &[ChatTurnEntry]) -> V3CurrentTurnSignals {
             if matches!(entry.role, ChatTurnRole::Assistant) && part.kind == TurnPartKind::ToolCall
             {
                 has_current_turn_tool_output = true;
-                if !part.tool_name.is_empty() {
-                    let arguments = part
-                        .tool_arguments
-                        .as_deref()
-                        .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
-                    if let Some(classification) =
-                        classify_tool_call(&part.tool_name, arguments.as_ref())
-                    {
-                        push_tool_category(
-                            &mut current_turn_tool_categories,
-                            &classification.category,
-                        );
-                        last_assistant_tool = Some(classification);
-                    }
+                if let Some(classification) =
+                    classify_tool_name_and_args(&part.tool_name, part.tool_arguments.as_deref())
+                {
+                    push_tool_classification(
+                        &mut current_turn_tool_categories,
+                        &mut last_assistant_tool,
+                        classification,
+                    );
                 }
             }
             if matches!(entry.role, ChatTurnRole::Tool) {
@@ -209,13 +189,14 @@ fn extract_chat_signals(entries: &[ChatTurnEntry]) -> V3CurrentTurnSignals {
         if matches!(entry.role, ChatTurnRole::Assistant) {
             for call in &entry.tool_calls {
                 has_current_turn_tool_output = true;
-                let arguments = call
-                    .arguments
-                    .as_deref()
-                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
-                if let Some(classification) = classify_tool_call(&call.name, arguments.as_ref()) {
-                    push_tool_category(&mut current_turn_tool_categories, &classification.category);
-                    last_assistant_tool = Some(classification);
+                if let Some(classification) =
+                    classify_tool_name_and_args(&call.name, call.arguments.as_deref())
+                {
+                    push_tool_classification(
+                        &mut current_turn_tool_categories,
+                        &mut last_assistant_tool,
+                        classification,
+                    );
                 }
             }
         }
@@ -245,38 +226,24 @@ fn extract_chat_signals(entries: &[ChatTurnEntry]) -> V3CurrentTurnSignals {
 }
 
 fn extract_responses_signals(entries: &[ResponsesTurnEntry]) -> V3CurrentTurnSignals {
-    let latest_role = entries.iter().rev().map(|entry| entry.role).next();
-    let latest_user_index = entries
-        .iter()
-        .rposition(|entry| matches!(entry.role, ResponsesTurnRole::User));
-    let current_turn_start = latest_user_index
-        .map(|index| responses_current_user_run_start(entries, index))
-        .unwrap_or(0);
-    let latest_is_user = matches!(latest_role, Some(ResponsesTurnRole::User));
-    let current_entries = if latest_is_user {
-        &entries[current_turn_start..]
-    } else {
-        let continuation = &entries[latest_user_index.map_or(0, |index| index + 1)..];
-        &continuation[latest_responses_tool_batch_start(continuation)..]
-    };
+    let (latest_is_user, current_entries) = current_turn_window(
+        entries,
+        |entry| entry.role == ResponsesTurnRole::User,
+        latest_responses_tool_batch_start,
+    );
     let mut has_current_turn_tool_output = false;
     let mut has_current_turn_tool_execution_error = false;
     let mut is_compaction = false;
     let mut last_assistant_tool = None;
     let mut current_turn_tool_categories = Vec::new();
     let current_user_text = if latest_is_user {
-        latest_user_index
-            .map(|index| {
-                let start = responses_current_user_run_start(entries, index);
-                entries[start..=index]
-                    .iter()
-                    .filter(|entry| entry.role == ResponsesTurnRole::User)
-                    .map(|entry| entry.text.as_str())
-                    .filter(|text| !text.is_empty())
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })
-            .unwrap_or_default()
+        current_entries
+            .iter()
+            .filter(|entry| entry.role == ResponsesTurnRole::User)
+            .map(|entry| entry.text.as_str())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
     } else {
         String::new()
     };
@@ -284,15 +251,18 @@ fn extract_responses_signals(entries: &[ResponsesTurnEntry]) -> V3CurrentTurnSig
         if entry.kind == ResponsesTurnKind::Compaction {
             is_compaction = true;
         }
-    }
-    for entry in current_entries {
         if matches!(entry.kind, ResponsesTurnKind::ToolCall) {
             has_current_turn_tool_output = true;
-            if let Some(category) = &entry.tool_call_category {
-                if let Some(classification) = classify_category(category) {
-                    push_tool_category(&mut current_turn_tool_categories, &classification.category);
-                    last_assistant_tool = Some(classification);
-                }
+            if let Some(classification) = entry
+                .tool_call_category
+                .as_deref()
+                .and_then(classify_category)
+            {
+                push_tool_classification(
+                    &mut current_turn_tool_categories,
+                    &mut last_assistant_tool,
+                    classification,
+                );
             }
             continue;
         }
@@ -306,12 +276,17 @@ fn extract_responses_signals(entries: &[ResponsesTurnEntry]) -> V3CurrentTurnSig
         if entry.role != ResponsesTurnRole::Assistant {
             continue;
         }
-        if let Some(category) = &entry.tool_call_category {
+        if let Some(classification) = entry
+            .tool_call_category
+            .as_deref()
+            .and_then(classify_category)
+        {
             has_current_turn_tool_output = true;
-            if let Some(classification) = classify_category(category) {
-                push_tool_category(&mut current_turn_tool_categories, &classification.category);
-                last_assistant_tool = Some(classification);
-            }
+            push_tool_classification(
+                &mut current_turn_tool_categories,
+                &mut last_assistant_tool,
+                classification,
+            );
         }
     }
     V3CurrentTurnSignals {
@@ -371,30 +346,15 @@ fn latest_responses_tool_batch_start(entries: &[ResponsesTurnEntry]) -> usize {
 }
 
 fn extract_gemini_signals(entries: &[GeminiTurnEntry]) -> V3CurrentTurnSignals {
-    let latest_role = entries.iter().rev().map(|entry| entry.role).next();
-    let latest_user_index = entries
-        .iter()
-        .rposition(|entry| matches!(entry.role, GeminiTurnRole::User));
-    let mut current_turn_start = latest_user_index.unwrap_or(0);
-    while current_turn_start > 0
-        && matches!(entries[current_turn_start - 1].role, GeminiTurnRole::User)
-    {
-        current_turn_start -= 1;
-    }
-    let latest_is_user = matches!(latest_role, Some(GeminiTurnRole::User));
-    let current_entries = if latest_is_user {
-        &entries[current_turn_start..]
-    } else {
-        let continuation = &entries[latest_user_index.map_or(0, |index| index + 1)..];
-        let mut start = continuation
-            .iter()
-            .rposition(|entry| entry.role == GeminiTurnRole::Assistant)
-            .unwrap_or(0);
-        while start > 0 && continuation[start - 1].role == GeminiTurnRole::Assistant {
-            start -= 1;
-        }
-        &continuation[start..]
-    };
+    let (latest_is_user, current_entries) = current_turn_window(
+        entries,
+        |entry| entry.role == GeminiTurnRole::User,
+        |continuation| {
+            last_assistant_run_start(continuation, |entry| {
+                entry.role == GeminiTurnRole::Assistant
+            })
+        },
+    );
     let mut has_current_turn_image = false;
     let mut has_current_turn_tool_output = false;
     let mut last_assistant_tool = None;
@@ -405,16 +365,15 @@ fn extract_gemini_signals(entries: &[GeminiTurnEntry]) -> V3CurrentTurnSignals {
             if matches!(part.kind, TurnPartKind::ToolCall | TurnPartKind::ToolOutput) {
                 has_current_turn_tool_output = true;
             }
-            if part.kind == TurnPartKind::ToolCall && !part.tool_name.is_empty() {
-                let arguments = part
-                    .tool_arguments
-                    .as_deref()
-                    .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+            if part.kind == TurnPartKind::ToolCall {
                 if let Some(classification) =
-                    classify_tool_call(&part.tool_name, arguments.as_ref())
+                    classify_tool_name_and_args(&part.tool_name, part.tool_arguments.as_deref())
                 {
-                    push_tool_category(&mut current_turn_tool_categories, &classification.category);
-                    last_assistant_tool = Some(classification);
+                    push_tool_classification(
+                        &mut current_turn_tool_categories,
+                        &mut last_assistant_tool,
+                        classification,
+                    );
                 }
             }
         }
@@ -440,27 +399,58 @@ fn extract_gemini_signals(entries: &[GeminiTurnEntry]) -> V3CurrentTurnSignals {
     }
 }
 
-fn chat_current_user_run_start(entries: &[ChatTurnEntry], latest_user_index: usize) -> usize {
-    let mut start = latest_user_index;
-    while start > 0 && matches!(entries[start - 1].role, ChatTurnRole::User) {
+/// Current-turn entry window shared by the Chat / Responses / Gemini
+/// extractors. Returns `(latest_is_user, current_entries)`: a trailing user
+/// message yields the trailing user run (Responses `input` has no turn id, so
+/// consecutive user carriers mirror the Chat boundary); otherwise the window
+/// starts wherever `continuation_start` cuts the continuation slice after the
+/// latest user message.
+fn current_turn_window<'a, T>(
+    entries: &'a [T],
+    is_user: impl Fn(&T) -> bool,
+    continuation_start: impl Fn(&[T]) -> usize,
+) -> (bool, &'a [T]) {
+    let latest_is_user = entries.last().is_some_and(|entry| is_user(entry));
+    let latest_user_index = entries.iter().rposition(|entry| is_user(entry));
+    if latest_is_user {
+        let mut start = latest_user_index.unwrap_or(0);
+        while start > 0 && is_user(&entries[start - 1]) {
+            start -= 1;
+        }
+        (true, &entries[start..])
+    } else {
+        let continuation = &entries[latest_user_index.map_or(0, |index| index + 1)..];
+        (false, &continuation[continuation_start(continuation)..])
+    }
+}
+
+/// Start of the trailing assistant run inside a continuation slice.
+fn last_assistant_run_start<T>(entries: &[T], is_assistant: impl Fn(&T) -> bool) -> usize {
+    let mut start = entries
+        .iter()
+        .rposition(|entry| is_assistant(entry))
+        .unwrap_or(0);
+    while start > 0 && is_assistant(&entries[start - 1]) {
         start -= 1;
     }
     start
 }
 
-fn responses_current_user_run_start(
-    entries: &[ResponsesTurnEntry],
-    latest_user_index: usize,
-) -> usize {
-    // Responses `input` has no turn id. Consecutive user carriers, whether bare
-    // `role:user`, an explicit `message`, or content parts, belong to one
-    // current turn; only an assistant/tool/system entry opens a new turn. This
-    // mirrors the Chat boundary so the whole trailing user run is aggregated.
-    let mut start = latest_user_index;
-    while start > 0 && entries[start - 1].role == ResponsesTurnRole::User {
-        start -= 1;
-    }
-    start
+fn classify_tool_name_and_args(
+    tool_name: &str,
+    tool_arguments: Option<&str>,
+) -> Option<RouteToolCallClassification> {
+    let arguments = tool_arguments.and_then(|raw| serde_json::from_str::<Value>(raw).ok());
+    classify_tool_call(tool_name, arguments.as_ref())
+}
+
+fn push_tool_classification(
+    categories: &mut Vec<String>,
+    last_assistant_tool: &mut Option<RouteToolCallClassification>,
+    classification: RouteToolCallClassification,
+) {
+    push_tool_category(categories, &classification.category);
+    *last_assistant_tool = Some(classification);
 }
 
 fn extract_chat_user_text(entry: &ChatTurnEntry) -> String {

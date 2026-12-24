@@ -472,7 +472,7 @@ function reclaimStaleLock(probeCommand) {
     if (executionInProgress) {
       return {
         reclaimed: false,
-        reason: 'lock execution marker has no persisted unreaped group; refusing to reuse the target',
+        reason: `lock execution marker has no persisted unreaped group; remove ${lockDir} after confirming no cargo/rustc process uses ${targetDir}`,
       };
     }
     if (Date.now() - lockStat.mtimeMs <= STALE_LOCK_GRACE_MS) {

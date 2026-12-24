@@ -101,6 +101,11 @@ pub fn contains_key<T>(table: &[(&str, T)], value: &str) -> bool {
     select(table, |&(row, _)| row == value).is_some()
 }
 
+/// Membership query for string-only declaration tables (no per-row payload).
+pub fn contains_str(table: &[&str], value: &str) -> bool {
+    table.iter().any(|row| *row == value)
+}
+
 /// Optional-key form of [`contains_key`] for absent wire fields.
 pub fn contains_key_opt<T>(table: &[(&str, T)], value: Option<&str>) -> bool {
     value.is_some_and(|value| contains_key(table, value))
@@ -309,4 +314,8 @@ fn shared_decision_queries_preserve_membership_enabled_and_lookup_semantics() {
     assert_eq!(lookup_value_or(&aliases, "missing", "fallback"), "fallback");
     assert_eq!(lookup_key(&aliases, "openai_chat"), Some("openai"));
     assert_eq!(lookup_key(&aliases, "missing"), None);
+
+    let members = ["alpha", "beta"];
+    assert!(contains_str(&members, "beta"));
+    assert!(!contains_str(&members, "gamma"));
 }

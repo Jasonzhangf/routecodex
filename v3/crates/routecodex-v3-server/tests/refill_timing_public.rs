@@ -256,6 +256,7 @@ async fn run_public_case(label: &str, client_stream: bool, scenario: Scenario) -
         .json(&json!({
             "model": CLIENT_MODEL,
             "input": "bounded Direct refill timing public case",
+            "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object", "properties": {}}}],
             "stream": client_stream
         }))
         .send()

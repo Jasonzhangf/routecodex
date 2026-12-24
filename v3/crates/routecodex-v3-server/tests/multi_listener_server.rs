@@ -13939,7 +13939,7 @@ targets = [
     let root = format!("http://{}", handle.listeners[0].addr);
     let response = client
         .post(format!("{root}/v1/responses"))
-        .json(&json!({"model":"client-test","input":"issue4aeb668-refill","stream":stream}))
+        .json(&json!({"model":"client-test","input":"issue4aeb668-refill","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}}],"stream":stream}))
         .send()
         .await;
     let business = if exhausted {
@@ -14155,6 +14155,7 @@ async fn assert_nested_handoff_observations(case: NestedHandoffCase) {
                 {"type":"reasoning","summary":[],"encrypted_content":{"opaque":true}},
                 {"role":"user","content":"relay direct relay direct handoff drain"}
             ]) } else { json!("relay direct relay direct handoff drain") },
+            "tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}}],
             "stream":stream
         }))
         .send()
