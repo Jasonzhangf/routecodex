@@ -546,151 +546,128 @@ pub(crate) async fn guard_initial_direct_sse_provider_failure_with_timeout(
     .await
 }
 
-async fn guard_initial_direct_sse_provider_failure_with_timeout_and_status(
-    provider_id: &str,
-    provider_status: Option<u16>,
+/// Shared first-frame guard for Direct and Relay provider SSE streams.
+///
+/// Both paths consume the same incremental decoder and semantic classifier.
+/// The caller owns only the transport error projection, so timeout, empty
+/// stream, malformed SSE, and provider failure detection cannot drift.
+pub(crate) enum V3SseFirstFrameGuardError {
+    Timeout { before_any_chunk: bool },
+    Empty { before_any_chunk: bool },
+    Transport(routecodex_v3_provider_responses::V3ProviderError),
+    SseTransport(routecodex_v3_sse::SseTransportError),
+    InvalidEvent { code: &'static str, message: String },
+    ProviderFailure { code: String, message: String },
+}
+
+pub(crate) async fn guard_v3_provider_sse_first_frame(
+    provider_protocol: V3HubProviderWireProtocol,
     mut stream: V3ProviderSseStream,
-    first_event_timeout: std::time::Duration,
-    compatibility_profile: Option<&str>,
-    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
-) -> V3DirectSourceResult<V3ProviderSseStream> {
+    first_frame_timeout: std::time::Duration,
+    allow_responses_incomplete: bool,
+    validate_responses_event: bool,
+    finish_on_eof: bool,
+) -> Result<V3ProviderSseStream, V3SseFirstFrameGuardError> {
     let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
-    let mut buffered = Vec::<bytes::Bytes>::new();
-    // This is a deadline for the first semantic event, not a per-chunk idle
-    // timer. Transport keepalives must preserve the client connection, but
-    // must not extend a provider stream that never produces a semantic frame.
-    let first_event_deadline = tokio::time::Instant::now() + first_event_timeout;
+    let mut consumed = Vec::<bytes::Bytes>::new();
+    let deadline = tokio::time::Instant::now() + first_frame_timeout;
+    let mut chunk_seen = false;
     loop {
-        // 首帧超时守卫：provider 返回 200 但 SSE 首帧挂起（连接保持、无数据）时，
-        // 必须 fail-fast 产生显式 provider 错误（而不是无限等待 -> 客户端超时/EOF
-        // 且无 console 打印）。超时错误进入 provider 失败链，可触发 reselect 与
-        // console 错误投影；客户端连接由 server 侧 keepalive 保持存活，与 provider
-        // 状态解耦。
-        let next = tokio::time::timeout_at(first_event_deadline, stream.next())
+        let next = tokio::time::timeout_at(deadline, stream.next())
             .await
-            .map_err(|_| {
-                direct_external_error(
-                    V3ErrorSourceKind::ProviderFailure,
-                    "V3ProviderResp14Raw",
-                    "provider_response_sse_first_event_timeout",
-                    "provider response SSE stream did not produce a first semantic event within timeout",
-                    V3ExternalErrorLink {
-                        kind: V3ExternalErrorKind::Provider,
-                        status: provider_status,
-                        code: Some("PROVIDER_RESPONSE_SSE_FIRST_EVENT_TIMEOUT".to_string()),
-                        provider_id: Some(provider_id.to_string()),
-                        upstream_request_id: None,
-                        message: Some(
-                            "provider response SSE stream did not produce a first semantic event within timeout"
-                                .to_string(),
-                        ),
-                    },
-                )
+            .map_err(|_| V3SseFirstFrameGuardError::Timeout {
+                before_any_chunk: !chunk_seen,
             })?;
-        let Some(next) = next else {
-            decoder
-                .finish()
-                .map_err(|error| sse_transport_source(provider_id, error))?;
-            return Err(direct_external_error(
-                V3ErrorSourceKind::ProviderFailure,
-                "V3ProviderResp14Raw",
-                "provider_response_sse_empty",
-                "provider response SSE stream ended before first semantic event",
-                V3ExternalErrorLink {
-                    kind: V3ExternalErrorKind::Provider,
-                    status: provider_status,
-                    code: Some("PROVIDER_RESPONSE_SSE_EMPTY".to_string()),
-                    provider_id: Some(provider_id.to_string()),
-                    upstream_request_id: None,
-                    message: Some(
-                        "provider response SSE stream ended before first semantic event"
-                            .to_string(),
-                    ),
-                },
-            ));
+        let chunk = match next {
+            Some(Ok(chunk)) => chunk,
+            Some(Err(error)) => return Err(V3SseFirstFrameGuardError::Transport(error)),
+            None => {
+                if finish_on_eof {
+                    decoder
+                        .finish()
+                        .map_err(V3SseFirstFrameGuardError::SseTransport)?;
+                }
+                return Err(V3SseFirstFrameGuardError::Empty {
+                    before_any_chunk: !chunk_seen,
+                });
+            }
         };
-        let chunk = next.map_err(provider_body_source)?;
+        chunk_seen = true;
+        consumed.push(chunk.clone());
         let frames = decoder
             .push(build_v3_sse_transport_in_01_raw_chunk(&chunk))
-            .map_err(|error| sse_transport_source(provider_id, error))?;
-        let mut should_start_client_stream = false;
+            .map_err(V3SseFirstFrameGuardError::SseTransport)?;
+        let mut start = false;
         for frame in frames {
-            if direct_sse_frame_provider_failure_source(
-                provider_id,
-                frame.frame().fields(),
-                compatibility_profile,
+            match classify_v3_sse_first_frame_fields(
                 provider_protocol,
-            )? == DirectSseInitialFrameAction::StartClientStream
-            {
-                should_start_client_stream = true;
+                frame.frame().fields(),
+                allow_responses_incomplete,
+                validate_responses_event,
+            )? {
+                DirectSseInitialFrameAction::StartClientStream => start = true,
+                DirectSseInitialFrameAction::ContinueBuffering => {}
             }
         }
-        buffered.push(chunk);
-        if should_start_client_stream {
-            let replay = stream::iter(buffered.into_iter().map(Ok)).chain(stream);
+        if start {
+            let replay = stream::iter(consumed.into_iter().map(Ok)).chain(stream);
             return Ok(Box::pin(replay));
         }
     }
 }
 
-pub(crate) fn direct_sse_frame_provider_failure_source(
-    provider_id: &str,
+fn classify_v3_sse_first_frame_fields(
+    provider_protocol: V3HubProviderWireProtocol,
     fields: &[SseField],
-    _compatibility_profile: Option<&str>,
-    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
-) -> V3DirectSourceResult<DirectSseInitialFrameAction> {
-    let data = normalize_v3_provider_sse_json_data_for_event_name(provider_protocol, fields)
-        .map_err(|message| {
-            build_v3_provider_sse_json_error(
-                provider_id,
-                "provider_response_sse_event_invalid",
-                message,
-            )
-        })?;
-    let parsed = match classify_v3_provider_sse_json_data(provider_protocol, &data) {
-        Ok(parsed) => parsed,
-        Err(message) => {
-            return Err(build_v3_provider_sse_json_error(
-                provider_id,
-                "provider_response_sse_event_invalid",
-                message,
-            ));
-        }
+    allow_responses_incomplete: bool,
+    validate_responses_event: bool,
+) -> Result<DirectSseInitialFrameAction, V3SseFirstFrameGuardError> {
+    let invalid = |message: String| V3SseFirstFrameGuardError::InvalidEvent {
+        code: "provider_response_sse_event_invalid",
+        message,
     };
+    let data = normalize_v3_provider_sse_json_data_for_event_name(provider_protocol, fields)
+        .map_err(invalid)?;
+    if data.trim() == "[DONE]" || crate::hub_v1::is_v3_provider_sse_transport_keepalive_data(&data)
+    {
+        return Ok(DirectSseInitialFrameAction::ContinueBuffering);
+    }
+    if allow_responses_incomplete && provider_protocol == V3HubProviderWireProtocol::Responses {
+        let terminal = serde_json::from_str::<serde_json::Value>(&data).ok();
+        if terminal
+            .as_ref()
+            .and_then(|event| event.get("type"))
+            .and_then(serde_json::Value::as_str)
+            == Some("response.incomplete")
+            && matches!(
+                terminal.as_ref().and_then(|event| {
+                    event
+                        .pointer("/response/incomplete_details/reason")
+                        .or_else(|| event.pointer("/incomplete_details/reason"))
+                        .and_then(serde_json::Value::as_str)
+                }),
+                Some("max_output_tokens" | "content_filter")
+            )
+        {
+            return Ok(DirectSseInitialFrameAction::StartClientStream);
+        }
+    }
+    let parsed = classify_v3_provider_sse_json_data(provider_protocol, &data)
+        .map_err(|message| invalid(message))?;
     let Some(outcome) = parsed else {
         return Ok(DirectSseInitialFrameAction::ContinueBuffering);
     };
-    if matches!(
-        provider_protocol,
-        crate::hub_v1::V3HubProviderWireProtocol::Responses
-    ) {
+    if validate_responses_event && provider_protocol == V3HubProviderWireProtocol::Responses {
         let event = parse_v3_provider_sse_json_data(&data)
-            .map_err(|message| {
-                build_v3_provider_sse_json_error(
-                    provider_id,
-                    "provider_response_sse_event_invalid",
-                    message,
-                )
-            })?
-            .ok_or_else(|| {
-                build_v3_provider_sse_json_error(
-                    provider_id,
-                    "provider_response_sse_event_invalid",
-                    "provider Responses SSE semantic event is empty".to_owned(),
-                )
-            })?;
+            .map_err(invalid)?
+            .ok_or_else(|| invalid("provider Responses SSE semantic event is empty".to_owned()))?;
         if event
             .get("type")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|event_type| event_type.starts_with("response."))
         {
-            crate::hub_v1::classify_v3_responses_sse_event(&event).map_err(|error| {
-                build_v3_provider_sse_json_error(
-                    provider_id,
-                    "provider_response_sse_event_invalid",
-                    error.to_string(),
-                )
-            })?;
+            crate::hub_v1::classify_v3_responses_sse_event(&event)
+                .map_err(|error| invalid(error.to_string()))?;
         }
     }
     match outcome {
@@ -702,10 +679,99 @@ pub(crate) fn direct_sse_frame_provider_failure_source(
         | V3ProviderResponsesJsonFrameOutcome::TerminalWithoutOutput => {
             Ok(DirectSseInitialFrameAction::StartClientStream)
         }
-        V3ProviderResponsesJsonFrameOutcome::Failure { code, message } => Err(
-            build_v3_provider_sse_json_error(provider_id, &code, message),
-        ),
+        V3ProviderResponsesJsonFrameOutcome::Failure { code, message } => {
+            Err(V3SseFirstFrameGuardError::ProviderFailure { code, message })
+        }
     }
+}
+
+async fn guard_initial_direct_sse_provider_failure_with_timeout_and_status(
+    provider_id: &str,
+    provider_status: Option<u16>,
+    stream: V3ProviderSseStream,
+    first_event_timeout: std::time::Duration,
+    _compatibility_profile: Option<&str>,
+    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
+) -> V3DirectSourceResult<V3ProviderSseStream> {
+    match guard_v3_provider_sse_first_frame(
+        provider_protocol,
+        stream,
+        first_event_timeout,
+        false,
+        true,
+        true,
+    )
+    .await
+    {
+        Ok(stream) => Ok(stream),
+        Err(V3SseFirstFrameGuardError::Timeout { .. }) => Err(direct_external_error(
+            V3ErrorSourceKind::ProviderFailure,
+            "V3ProviderResp14Raw",
+            "provider_response_sse_first_event_timeout",
+            "provider response SSE stream did not produce a first semantic event within timeout",
+            V3ExternalErrorLink {
+                kind: V3ExternalErrorKind::Provider,
+                status: provider_status,
+                code: Some("PROVIDER_RESPONSE_SSE_FIRST_EVENT_TIMEOUT".to_string()),
+                provider_id: Some(provider_id.to_string()),
+                upstream_request_id: None,
+                message: Some(
+                    "provider response SSE stream did not produce a first semantic event within timeout"
+                        .to_string(),
+                ),
+            },
+        )),
+        Err(V3SseFirstFrameGuardError::Empty { .. }) => Err(direct_external_error(
+            V3ErrorSourceKind::ProviderFailure,
+            "V3ProviderResp14Raw",
+            "provider_response_sse_empty",
+            "provider response SSE stream ended before first semantic event",
+            V3ExternalErrorLink {
+                kind: V3ExternalErrorKind::Provider,
+                status: provider_status,
+                code: Some("PROVIDER_RESPONSE_SSE_EMPTY".to_string()),
+                provider_id: Some(provider_id.to_string()),
+                upstream_request_id: None,
+                message: Some(
+                    "provider response SSE stream ended before first semantic event".to_string(),
+                ),
+            },
+        )),
+        Err(V3SseFirstFrameGuardError::Transport(error)) => Err(provider_body_source(error)),
+        Err(V3SseFirstFrameGuardError::SseTransport(error)) => {
+            Err(sse_transport_source(provider_id, error))
+        }
+        Err(V3SseFirstFrameGuardError::InvalidEvent { code, message }) => {
+            Err(build_v3_provider_sse_json_error(provider_id, code, message))
+        }
+        Err(V3SseFirstFrameGuardError::ProviderFailure { code, message }) => {
+            Err(build_v3_provider_sse_json_error(provider_id, &code, message))
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn direct_sse_frame_provider_failure_source(
+    _provider_id: &str,
+    fields: &[SseField],
+    _compatibility_profile: Option<&str>,
+    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
+) -> V3DirectSourceResult<DirectSseInitialFrameAction> {
+    classify_v3_sse_first_frame_fields(provider_protocol, fields, false, true).map_err(|error| {
+        match error {
+            V3SseFirstFrameGuardError::InvalidEvent { code, message } => {
+                build_v3_provider_sse_json_error(_provider_id, code, message)
+            }
+            V3SseFirstFrameGuardError::ProviderFailure { code, message } => {
+                build_v3_provider_sse_json_error(_provider_id, &code, message)
+            }
+            _ => build_v3_provider_sse_json_error(
+                _provider_id,
+                "provider_response_sse_event_invalid",
+                "first-frame classifier returned a transport error".to_string(),
+            ),
+        }
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

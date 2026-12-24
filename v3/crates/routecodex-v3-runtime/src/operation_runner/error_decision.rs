@@ -17,10 +17,6 @@ use serde_json::{json, Value};
 pub(super) enum ErrorStage {
     Source,
     Classify,
-    #[cfg(test)]
-    Exhaustion,
-    #[cfg(test)]
-    Decision,
 }
 
 impl ErrorStage {
@@ -28,10 +24,6 @@ impl ErrorStage {
         match self {
             Self::Source => "error_err01_source_raised",
             Self::Classify => "error_err02_classified",
-            #[cfg(test)]
-            Self::Exhaustion => "error_err04_target_exhaustion",
-            #[cfg(test)]
-            Self::Decision => "error_err05_execution_decision",
         }
     }
 
@@ -85,7 +77,6 @@ pub fn v3_dagpipe_inspect_report() -> Result<Value, OperationRunnerError> {
     native_chains.push(super::refill_continuation_policy_chain_descriptor());
     native_chains.push(super::request_execution_policy_chain_descriptor());
     native_chains.push(crate::hooks_api::provider_failure_mapping_chain_descriptor());
-    native_chains.push(routecodex_v3_virtual_router::v3_route_classify_and_hit_chain_descriptor());
     native_chains.push(routecodex_v3_target::v3_target_select_and_lease_key_chain_descriptor());
     native_chains.push(
         routecodex_v3_provider_responses::v3_health_record_and_schedule_probe_chain_descriptor(),
@@ -284,7 +275,7 @@ mod tests {
             report["ontology"]["write_guards"].as_array().unwrap().len(),
             6
         );
-        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 17);
+        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 16);
         assert_eq!(
             report["native_chip_chains"][0]["id"],
             "v3.operation_runner.error.error_err02_to_error_err05"

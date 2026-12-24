@@ -384,6 +384,7 @@ pub struct V3HubRespChatProcess03Governed {
     pub(crate) tool_calls: Vec<V3HubResponseToolCall>,
 }
 
+#[cfg(test)]
 pub fn build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(
     mut input: V3HubRespInbound02Normalized,
 ) -> V3HubRespChatProcess03Governed {

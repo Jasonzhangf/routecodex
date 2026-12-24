@@ -701,6 +701,7 @@ impl V3FrontTransportBroker {
             .cloned()
     }
 
+    #[cfg(test)]
     pub fn reattach_client_connection(
         &self,
         old_key: &V3FrontRequestLeaseKey,
@@ -758,6 +759,7 @@ pub(crate) fn v3_front_epoch_ms() -> u64 {
 }
 
 enum V3StableFrontConnectionCommand {
+    #[cfg(test)]
     SendClientFrame(Vec<u8>),
     DetachRuntime,
     Close(oneshot::Sender<()>),
@@ -780,6 +782,7 @@ impl V3StableFrontConnection {
             let mut stream = stream;
             while let Some(command) = command_rx.recv().await {
                 match command {
+                    #[cfg(test)]
                     V3StableFrontConnectionCommand::SendClientFrame(frame) => {
                         if stream.write_all(&frame).await.is_err() {
                             break;
@@ -817,6 +820,7 @@ impl V3StableFrontConnection {
             .clone()
     }
 
+    #[cfg(test)]
     fn rebind_lease(&self, lease: V3FrontRequestLease) -> Result<(), String> {
         let mut current = self.lease.lock().expect("stable front lease lock");
         if current.key.request_id != lease.key.request_id
@@ -839,6 +843,7 @@ impl V3StableFrontConnection {
             .map_err(|_| "stable front connection is closed".to_string())
     }
 
+    #[cfg(test)]
     pub async fn send_client_frame(&self, sequence: u64, frame: &[u8]) -> Result<(), String> {
         let frame_decision = {
             let mut lease = self.lease.lock().expect("stable front lease lock");
@@ -861,6 +866,7 @@ impl V3StableFrontConnection {
             .map_err(|_| "stable front connection is closed".to_string())
     }
 
+    #[cfg(test)]
     pub async fn send_client_terminal(&self, sequence: u64, frame: &[u8]) -> Result<(), String> {
         let frame_decision = {
             let mut lease = self.lease.lock().expect("stable front lease lock");
