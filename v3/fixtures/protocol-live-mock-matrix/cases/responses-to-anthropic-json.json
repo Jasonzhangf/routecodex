@@ -6,7 +6,7 @@
     "method": "POST",
     "path": "/v1/responses",
     "headers": {"content-type": "application/json"},
-    "body": {"model": "mock.anthropic-model", "input": "hello", "max_output_tokens": 64, "stream": false}
+    "body": {"model": "mock.anthropic-model", "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object", "properties": {}}}], "input": "hello", "max_output_tokens": 64, "stream": false}
   },
   "expected_provider": {
     "paths": ["/v1/messages"],

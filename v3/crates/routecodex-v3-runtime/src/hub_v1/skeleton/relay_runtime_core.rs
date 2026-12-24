@@ -2946,7 +2946,13 @@ where
                 if C::SSE_MODE == V3RelaySseMode::MaterializedCanonical {
                     let receipt =
                         crate::nodes::V3AttemptSuccessReceipt::from_buffered_terminal_attempt();
-                    complete_materialized_response!(provider_value, true, receipt, None, client_has_tools);
+                    complete_materialized_response!(
+                        provider_value,
+                        true,
+                        receipt,
+                        None,
+                        client_has_tools
+                    );
                 }
                 let provider_response_snapshot =
                     super::skeleton::unified_attempt::should_capture_provider_snapshot(

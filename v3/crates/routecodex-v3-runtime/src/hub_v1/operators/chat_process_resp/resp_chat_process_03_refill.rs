@@ -12,7 +12,23 @@ use std::collections::BTreeMap;
 
 use super::{V3ChatProcessRefillDisposition, V3HubRelayResponseError};
 
-/// Whether the original client request declared any tools.
+/// Item types that prove the conversation is a tool session even when the
+/// current turn does not repeat the declaration: a tool result or tool call
+/// can only exist because tools were declared earlier.
+const V3_CHAT_PROCESS_TOOL_SESSION_ITEM_TYPES: [&str; 6] = [
+    "function_call",
+    "function_call_output",
+    "custom_tool_call",
+    "custom_tool_call_output",
+    "tool_use",
+    "tool_result",
+];
+
+/// Whether the client request belongs to a tool-enabled conversation.
+///
+/// A declaration in this turn counts, and so does history evidence from an
+/// earlier turn: a follow-up that carries the paired call/result is still a
+/// tool request, so the bounded continuation stays available.
 pub(crate) fn v3_chat_process_request_has_client_tools(request_payload: &Value) -> bool {
     request_payload
         .get("tools")
@@ -30,6 +46,59 @@ pub(crate) fn v3_chat_process_request_has_client_tools(request_payload: &Value) 
                     item.get("tools")
                         .and_then(Value::as_array)
                         .is_some_and(|tools| !tools.is_empty())
+                        || item
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .is_some_and(|item_type| {
+                                V3_CHAT_PROCESS_TOOL_SESSION_ITEM_TYPES
+                                    .iter()
+                                    .any(|known| *known == item_type)
+                            })
+                })
+            })
+        || request_payload
+            .get("messages")
+            .and_then(Value::as_array)
+            .is_some_and(|messages| {
+                messages.iter().any(|message| {
+                    message
+                        .get("tool_calls")
+                        .and_then(Value::as_array)
+                        .is_some_and(|calls| !calls.is_empty())
+                        || message
+                            .get("role")
+                            .and_then(Value::as_str)
+                            .is_some_and(|role| role == "tool")
+                        || message
+                            .get("content")
+                            .and_then(Value::as_array)
+                            .is_some_and(|parts| {
+                                parts.iter().any(|part| {
+                                    part.get("type").and_then(Value::as_str).is_some_and(
+                                        |part_type| {
+                                            V3_CHAT_PROCESS_TOOL_SESSION_ITEM_TYPES
+                                                .iter()
+                                                .any(|known| *known == part_type)
+                                        },
+                                    )
+                                })
+                            })
+                })
+            })
+        || request_payload
+            .get("contents")
+            .and_then(Value::as_array)
+            .is_some_and(|contents| {
+                contents.iter().any(|content| {
+                    content
+                        .get("parts")
+                        .and_then(Value::as_array)
+                        .is_some_and(|parts| {
+                            parts.iter().any(|part| {
+                                part.get("functionCall").is_some()
+                                    || part.get("functionResponse").is_some()
+                            })
+                        })
                 })
             })
 }

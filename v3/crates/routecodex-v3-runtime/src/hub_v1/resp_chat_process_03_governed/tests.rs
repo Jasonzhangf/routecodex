@@ -506,18 +506,63 @@ fn refill_decision_stops_on_toolless_complete_nonempty_answer_without_changing_t
         "model": "m",
         "input": "Reply with exactly: PING-OK"
     })));
-    assert!(v3_chat_process_response_has_complete_nonempty_answer(&json!({
-        "status": "completed",
-        "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "PING-OK"}]}]
+    // A follow-up turn that does not repeat the declaration is still a tool
+    // request: the paired call/result can only exist because tools were declared.
+    assert!(v3_chat_process_request_has_client_tools(&json!({
+        "model": "m",
+        "input": [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "call echo"}]},
+            {"type": "function_call", "call_id": "call_1", "name": "echo", "arguments": "{}"},
+            {"type": "function_call_output", "call_id": "call_1", "output": "ok"}
+        ]
     })));
-    assert!(!v3_chat_process_response_has_complete_nonempty_answer(&json!({
-        "status": "completed",
-        "output": [{"type": "reasoning", "id": "rsn_1", "summary": []}]
+    assert!(v3_chat_process_request_has_client_tools(&json!({
+        "model": "m",
+        "messages": [
+            {"role": "user", "content": "call echo"},
+            {"role": "assistant", "content": null, "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "echo", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "ok"}
+        ]
     })));
-    assert!(!v3_chat_process_response_has_complete_nonempty_answer(&json!({
-        "status": "incomplete",
-        "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "PING-OK"}]}]
+    assert!(v3_chat_process_request_has_client_tools(&json!({
+        "model": "m",
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "call echo"}]},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "call_1", "name": "echo", "input": {}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_1", "content": "ok"}]}
+        ]
     })));
+    assert!(v3_chat_process_request_has_client_tools(&json!({
+        "contents": [
+            {"role": "model", "parts": [{"functionCall": {"id": "c1", "name": "read", "args": {}}}]},
+            {"role": "user", "parts": [{"functionResponse": {"id": "c1", "name": "read", "response": {"output": "ok"}}}]}
+        ]
+    })));
+    assert!(!v3_chat_process_request_has_client_tools(&json!({
+        "model": "m",
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "hello"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "hi"}]}
+        ]
+    })));
+    assert!(v3_chat_process_response_has_complete_nonempty_answer(
+        &json!({
+            "status": "completed",
+            "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "PING-OK"}]}]
+        })
+    ));
+    assert!(!v3_chat_process_response_has_complete_nonempty_answer(
+        &json!({
+            "status": "completed",
+            "output": [{"type": "reasoning", "id": "rsn_1", "summary": []}]
+        })
+    ));
+    assert!(!v3_chat_process_response_has_complete_nonempty_answer(
+        &json!({
+            "status": "incomplete",
+            "output": [{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "PING-OK"}]}]
+        })
+    ));
 }
 
 #[test]

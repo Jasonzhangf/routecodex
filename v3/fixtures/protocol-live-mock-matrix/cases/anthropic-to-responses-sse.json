@@ -6,7 +6,7 @@
     "method": "POST",
     "path": "/v1/messages",
     "headers": {"content-type": "application/json"},
-    "body": {"model": "mock.responses-model", "max_tokens": 64, "messages": [{"role": "user", "content": "hello"}], "stream": true}
+    "body": {"model": "mock.responses-model", "tools": [{"name": "lookup", "input_schema": {"type": "object", "properties": {}}}], "max_tokens": 64, "messages": [{"role": "user", "content": "hello"}], "stream": true}
   },
   "expected_provider": {
     "paths": ["/v1/responses"],
