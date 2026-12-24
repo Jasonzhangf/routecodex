@@ -172,21 +172,12 @@ impl V3StageOperator for OpenAiChatResponseInboundOperators {
     fn apply(
         &self,
         operator: &str,
-        root: &Value,
+        _root: &Value,
         source: Option<&Value>,
         output: &mut Map<String, Value>,
         _scratch: &mut BTreeMap<String, Value>,
     ) -> Result<(), String> {
         match operator {
-            "responses.id_from_openai_chat" => {
-                output.insert(
-                    "id".to_string(),
-                    root.get("id")
-                        .cloned()
-                        .unwrap_or_else(|| Value::String("resp_openai_chat_relay".to_string())),
-                );
-                Ok(())
-            }
             "responses.usage_from_openai_chat" => {
                 if let Some(usage) = source.and_then(project_v3_responses_usage_from_canonical) {
                     output.insert("usage".to_string(), usage);
