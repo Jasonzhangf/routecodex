@@ -4,8 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 use crate::types::{
-    V3ForwarderManifest, V3ForwarderTargetManifest, V3RouteGroupManifest,
-    V3RoutePoolTargetManifest, V3RouteTargetKind,
+    V3ForwarderManifest, V3RouteGroupManifest, V3RoutePoolTargetManifest, V3RouteTargetKind,
 };
 use crate::{validation, V3ConfigError};
 
@@ -336,52 +335,7 @@ fn collect_route_target_provider_priorities(
                 return Ok(());
             };
             for nested in &forwarder.targets {
-                collect_forwarder_target_provider_priorities(
-                    nested,
-                    scheduled_provider,
-                    forwarders,
-                    visited_forwarders,
-                    contains_provider,
-                    priorities,
-                )?;
-            }
-            visited_forwarders.remove(forwarder_id);
-        }
-    }
-    Ok(())
-}
-
-fn collect_forwarder_target_provider_priorities(
-    target: &V3ForwarderTargetManifest,
-    scheduled_provider: &str,
-    forwarders: &std::collections::BTreeMap<String, V3ForwarderManifest>,
-    visited_forwarders: &mut BTreeSet<String>,
-    contains_provider: &mut bool,
-    priorities: &mut BTreeSet<i32>,
-) -> Result<(), V3ConfigError> {
-    match target.kind {
-        V3RouteTargetKind::ProviderModel => {
-            if target.provider.as_deref() == Some(scheduled_provider) {
-                *contains_provider = true;
-            }
-            priorities.insert(target.priority.unwrap_or(0));
-        }
-        V3RouteTargetKind::Forwarder => {
-            let forwarder_id = target
-                .id
-                .as_deref()
-                .ok_or_else(|| validation("forwarder target missing id"))?;
-            if !visited_forwarders.insert(forwarder_id.to_string()) {
-                return Ok(());
-            }
-            let Some(forwarder) = forwarders
-                .get(forwarder_id)
-                .filter(|forwarder| forwarder.enabled)
-            else {
-                return Ok(());
-            };
-            for nested in &forwarder.targets {
-                collect_forwarder_target_provider_priorities(
+                collect_route_target_provider_priorities(
                     nested,
                     scheduled_provider,
                     forwarders,
