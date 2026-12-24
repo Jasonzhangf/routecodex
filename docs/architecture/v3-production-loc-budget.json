@@ -2,31 +2,91 @@
   "version": 1,
   "baseline_commit": "6172e5153",
   "source_root": "v3/crates",
-  "methodology": "Production Rust LOC: scan v3/crates/**/*.rs; exclude target/tests dirs, test_*.rs, *_test.rs, files whose stem contains tests, and inline #[cfg(test)] items; keep comments and blank lines.",
-  "redline_50pct": 99603,
+  "methodology": "Production Rust LOC: scan v3/crates/**/*.rs; exclude target/tests dirs, test_*.rs, *_test.rs, files whose stem contains tests, inline #[cfg(test)] items and standalone #[test]/#[tokio::test] functions; keep comments and blank lines.",
+  "redline_50pct": 99333,
   "target": 94100,
-  "total": 199205,
-  "nonempty_total": 189383,
+  "total": 198666,
+  "nonempty_total": 188865,
   "crates": {
-    "routecodex-v3-runtime": { "current": 79676, "target": 39500 },
-    "routecodex-v3-server": { "current": 22372, "target": 10500 },
-    "routecodex-v3-provider-responses": { "current": 15032, "target": 7200 },
-    "routecodex-v3-admin": { "current": 12587, "target": 5800 },
-    "routecodex-v3-config": { "current": 10709, "target": 5000 },
-    "routecodex-v3-lifecycle": { "current": 10594, "target": 4700 },
-    "routecodex-v3-protocols": { "current": 10335, "target": 4100 },
-    "routecodex-v3-target": { "current": 6760, "target": 3050 },
-    "routecodex-v3-debug": { "current": 6252, "target": 2600 },
-    "provider-compat-core": { "current": 6114, "target": 2700 },
-    "routecodex-v3-hooks": { "current": 3969, "target": 1700 },
-    "routecodex-v3-error": { "current": 2756, "target": 1300 },
-    "routecodex-v3-route-classifier": { "current": 2698, "target": 1200 },
-    "routecodex-v3-virtual-router": { "current": 2311, "target": 1050 },
-    "routecodex-v3-config-mgmt": { "current": 1495, "target": 900 },
-    "routecodex-v3-sse": { "current": 1327, "target": 700 },
-    "routecodex-v3-cli": { "current": 1170, "target": 650 },
-    "routecodex-v3-oauth": { "current": 1148, "target": 600 },
-    "routecodex-v3-agent-memory": { "current": 1047, "target": 500 },
-    "routecodex-v3-fsm": { "current": 853, "target": 350 }
+    "routecodex-v3-runtime": {
+      "current": 79489,
+      "target": 39500
+    },
+    "routecodex-v3-server": {
+      "current": 22372,
+      "target": 10500
+    },
+    "routecodex-v3-provider-responses": {
+      "current": 14894,
+      "target": 7200
+    },
+    "routecodex-v3-admin": {
+      "current": 12587,
+      "target": 5800
+    },
+    "routecodex-v3-config": {
+      "current": 10709,
+      "target": 5000
+    },
+    "routecodex-v3-lifecycle": {
+      "current": 10594,
+      "target": 4700
+    },
+    "routecodex-v3-protocols": {
+      "current": 10335,
+      "target": 4100
+    },
+    "routecodex-v3-target": {
+      "current": 6760,
+      "target": 3050
+    },
+    "routecodex-v3-debug": {
+      "current": 6064,
+      "target": 2600
+    },
+    "provider-compat-core": {
+      "current": 6114,
+      "target": 2700
+    },
+    "routecodex-v3-hooks": {
+      "current": 3969,
+      "target": 1700
+    },
+    "routecodex-v3-error": {
+      "current": 2735,
+      "target": 1300
+    },
+    "routecodex-v3-route-classifier": {
+      "current": 2693,
+      "target": 1200
+    },
+    "routecodex-v3-virtual-router": {
+      "current": 2311,
+      "target": 1050
+    },
+    "routecodex-v3-config-mgmt": {
+      "current": 1495,
+      "target": 900
+    },
+    "routecodex-v3-sse": {
+      "current": 1327,
+      "target": 700
+    },
+    "routecodex-v3-cli": {
+      "current": 1170,
+      "target": 650
+    },
+    "routecodex-v3-oauth": {
+      "current": 1148,
+      "target": 600
+    },
+    "routecodex-v3-agent-memory": {
+      "current": 1047,
+      "target": 500
+    },
+    "routecodex-v3-fsm": {
+      "current": 853,
+      "target": 350
+    }
   }
 }

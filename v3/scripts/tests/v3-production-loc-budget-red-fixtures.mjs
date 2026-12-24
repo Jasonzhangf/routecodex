@@ -45,6 +45,10 @@ try {
   writeFileSync(join(fixtureRoot, 'v3/crates/demo/src/tests/helper.rs'), 'fn test_helper() {}\n'.repeat(20));
   writeFileSync(join(fixtureRoot, 'v3/crates/demo/src/lib_tests.rs'), 'fn extra_test() {}\n'.repeat(20));
   writeFileSync(
+    join(fixtureRoot, 'v3/crates/demo/src/standalone_probe.rs'),
+    `#[test]\nfn standalone_probe() {\n${'    let _ = 1;\n'.repeat(20)}}\n#[tokio::test]\nasync fn standalone_async_probe() {\n${'    let _ = 2;\n'.repeat(20)}}\n`,
+  );
+  writeFileSync(
     join(fixtureRoot, 'v3/crates/demo/src/cfg_tests.rs'),
     `${baselineSource}\n#[cfg(test)]\nmod tests {\n${'    fn t() {}\n'.repeat(20)}}\n`,
   );

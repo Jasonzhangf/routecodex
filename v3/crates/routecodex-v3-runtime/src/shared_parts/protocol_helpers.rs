@@ -750,6 +750,7 @@ async fn guard_initial_direct_sse_provider_failure_with_timeout_and_status(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn direct_sse_frame_provider_failure_source(
     _provider_id: &str,
     fields: &[SseField],

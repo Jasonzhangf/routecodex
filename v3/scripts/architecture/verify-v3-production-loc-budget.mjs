@@ -6,7 +6,8 @@
 // - Scan `v3/crates/**/*.rs`.
 // - Exclude `target` / `tests` directories and test helper files
 //   (`tests.rs`, any stem containing `tests`, `test_*.rs`, `*_test.rs`).
-// - Exclude inline `#[cfg(test)]` items.
+// - Exclude inline `#[cfg(test)]` items and test functions (`#[test]`,
+//   `#[tokio::test]`), even when they are not wrapped in a test module.
 // - Keep comments and blank lines; report non-empty lines as a secondary metric.
 //
 // This gate fails when current production LOC grows above the recorded baseline
@@ -34,7 +35,10 @@ function productionLines(source) {
   const out = [];
   let i = 0;
   while (i < lines.length) {
-    if (lines[i].trim().startsWith('#[cfg(test)]')) {
+    const trimmed = lines[i].trim();
+    const isTestItem = trimmed.startsWith('#[cfg(test)]')
+      || /^#\[(?:tokio::)?test\]/.test(trimmed);
+    if (isTestItem) {
       let j = i + 1;
       while (j < lines.length && lines[j].trim().startsWith('#[')) j += 1;
       if (j < lines.length) {
@@ -185,6 +189,7 @@ const summary = {
   gap_to_redline: current.total - redline,
   gap_to_target: current.total - target,
   reductions,
+  crates: current.crates,
 };
 
 if (jsonOutput) {
