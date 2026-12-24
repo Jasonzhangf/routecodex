@@ -1701,6 +1701,62 @@ fn half_fact_tail_marks_every_listener_discovered_from_detail() {
 }
 
 #[test]
+fn provider_usage_close_generation_publishes_closed_state_last() {
+    let dir = temp_dir("usage-close-order");
+    let path = dir.join("records.jsonl");
+    let mut store = V3ProviderUsagePersistenceStore::open(&path).unwrap();
+    store.ensure_statistics_coverage(4444, 100).unwrap();
+    store
+        .append_fact(usage_fact(
+            "4444:r-close-order",
+            200,
+            V3ProviderUsageFactResult::Success,
+            Some("p1"),
+            Vec::new(),
+        ))
+        .unwrap();
+    assert!(v3_provider_usage_read_generation(&path).unwrap().open);
+
+    let (fenced_tx, fenced_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let writer = std::thread::spawn(move || {
+        install_coverage_before_close_fence(Box::new(move || {
+            fenced_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        }));
+        store.close_generation()
+    });
+
+    // The writer is parked inside the coverage publication of the closing
+    // generation, so the closed state must not be visible yet.
+    fenced_rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("close_generation reaches the coverage fence");
+    let during_close = v3_provider_usage_read_generation(&path).unwrap();
+    let coverage_during_close = v3_webui_observability_read_provider_usage(&path).unwrap();
+    release_tx.send(()).unwrap();
+    let closed = writer.join().unwrap();
+
+    let final_generation = v3_provider_usage_read_generation(&path).unwrap();
+    let final_read = v3_webui_observability_read_provider_usage(&path).unwrap();
+    let _ = fs::remove_dir_all(dir);
+
+    assert!(
+        during_close.open,
+        "a reader must not observe a closed generation before its coverage is durable"
+    );
+    assert!(
+        coverage_during_close.coverage_for(4444).is_some(),
+        "the coverage publication of a closing generation is complete at the fence"
+    );
+    closed.unwrap();
+    assert!(!final_generation.open);
+    assert!(final_generation.last_normal_end_epoch_ms.is_some());
+    let coverage = final_read.coverage_for(4444).expect("listener coverage");
+    assert_eq!(coverage.statistics_started_epoch_ms, Some(100));
+}
+
+#[test]
 fn generation_boundary_distinguishes_abnormal_and_normal_end() {
     let dir = temp_dir("usage-generation");
     let path = dir.join("records.jsonl");
