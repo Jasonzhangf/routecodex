@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "baseline_commit": "6172e5153",
+  "profile": "release",
+  "methodology": "Fixed hotpath_perf_fixture scenarios; proxy-own CPU ns, allocation count/bytes, p50/p99. Compare current release run to this baseline.",
+  "scenarios": {
+    "request_responses_inbound_8kb": {
+      "alloc_bytes_per_iter": 85535,
+      "alloc_bytes_total": 8553500,
+      "alloc_count_per_iter": 449,
+      "alloc_count_total": 44900,
+      "cpu_ns_per_iter": 17119.2,
+      "iterations": 100,
+      "p50_ns": 16958,
+      "p99_ns": 21042,
+      "scenario": "request_responses_inbound_8kb"
+    },
+    "request_responses_inbound_128kb": {
+      "alloc_bytes_per_iter": 1336065,
+      "alloc_bytes_total": 40081950,
+      "alloc_count_per_iter": 6577,
+      "alloc_count_total": 197310,
+      "cpu_ns_per_iter": 241809.63333333333,
+      "iterations": 30,
+      "p50_ns": 236125,
+      "p99_ns": 305333,
+      "scenario": "request_responses_inbound_128kb"
+    },
+    "request_responses_inbound_1mb": {
+      "alloc_bytes_per_iter": 10676985,
+      "alloc_bytes_total": 106769850,
+      "alloc_count_per_iter": 52279,
+      "alloc_count_total": 522790,
+      "cpu_ns_per_iter": 1881591.8,
+      "iterations": 10,
+      "p50_ns": 1883375,
+      "p99_ns": 1982875,
+      "scenario": "request_responses_inbound_1mb"
+    },
+    "sse_frames_100": {
+      "alloc_bytes_per_iter": 8064,
+      "alloc_bytes_total": 806400,
+      "alloc_count_per_iter": 6,
+      "alloc_count_total": 600,
+      "cpu_ns_per_iter": 18189.98,
+      "iterations": 100,
+      "p50_ns": 18125,
+      "p99_ns": 19709,
+      "scenario": "sse_frames_100"
+    },
+    "sse_frames_1000": {
+      "alloc_bytes_per_iter": 65408,
+      "alloc_bytes_total": 1308160,
+      "alloc_count_per_iter": 9,
+      "alloc_count_total": 180,
+      "cpu_ns_per_iter": 178593.75,
+      "iterations": 20,
+      "p50_ns": 177375,
+      "p99_ns": 184792,
+      "scenario": "sse_frames_1000"
+    },
+    "response_responses_json_128kb": {
+      "alloc_bytes_per_iter": 299907,
+      "alloc_bytes_total": 8997210,
+      "alloc_count_per_iter": 2070,
+      "alloc_count_total": 62100,
+      "cpu_ns_per_iter": 165355.6,
+      "iterations": 30,
+      "p50_ns": 162334,
+      "p99_ns": 178084,
+      "scenario": "response_responses_json_128kb"
+    }
+  }
+}

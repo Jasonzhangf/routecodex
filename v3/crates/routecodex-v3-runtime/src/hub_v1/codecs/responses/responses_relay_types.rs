@@ -264,8 +264,6 @@ pub(crate) struct V3ResponsesRelayProviderFailure {
     pub(crate) terminal_disposition: Option<routecodex_v3_error::V3ProviderTerminalDisposition>,
     pub(crate) error_operator_fault: Option<V3RelayErrorOperatorFault>,
     pub(crate) failed_attempt_evidence: Option<Arc<V3RuntimeProviderFailedAttemptEvidence>>,
-    #[allow(dead_code)]
-    pub(crate) matched_policy: Option<V3ProviderFailureDirective>,
     pub(crate) response_processing_code: Option<routecodex_v3_error::V3InternalErrorCode>,
     pub(crate) attempt_source: Option<routecodex_v3_error::V3Error01SourceRaised>,
 }
@@ -286,16 +284,9 @@ impl From<V3RelayErrorOperatorFault> for V3ResponsesRelayProviderFailure {
             terminal_disposition: None,
             error_operator_fault: Some(fault),
             failed_attempt_evidence: None,
-            matched_policy: None,
             response_processing_code: None,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct V3ProviderFailureDirective {
-    #[allow(dead_code)]
-    policy: V3ProviderErrorActionPolicyManifest,
 }
 
 impl V3RuntimeStreamObservation {

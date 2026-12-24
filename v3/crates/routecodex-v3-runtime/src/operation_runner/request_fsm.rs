@@ -473,6 +473,7 @@ impl V3RequestExecutionDriver {
         Ok(())
     }
 
+    #[cfg(test)]
     pub fn apply_error_decision(
         &mut self,
         action: V3Error05ExecutionAction,

@@ -66,16 +66,6 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
         sealed_ref: "",
     },
     ChipRegistryRow {
-        chip_id: "routecodex.v3.l0.weighted_candidate_pick",
-        tier: "L0",
-        cold_policy: "V3L0CandidatePickPolicy",
-        in_port: "adjudicated-candidate-lanes",
-        out_port: "picked-candidate-decision",
-        effect: "Pure",
-        owner: "routecodex-v3-fsm",
-        sealed_ref: "",
-    },
-    ChipRegistryRow {
         chip_id: "routecodex.v3.l0.project_json_payload",
         tier: "L0",
         cold_policy: "V3L0JsonProjectionPolicy",
@@ -164,16 +154,6 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
         out_port: "verify-receipt",
         effect: "Read",
         owner: "routecodex-v3-config",
-        sealed_ref: "",
-    },
-    ChipRegistryRow {
-        chip_id: "routecodex.v3.route.classify_and_hit",
-        tier: "L1",
-        cold_policy: "V3RouteClassifyAndHitColdTable",
-        in_port: "route-hot-facts",
-        out_port: "route-hit-decision",
-        effect: "Pure",
-        owner: "routecodex-v3-virtual-router",
         sealed_ref: "",
     },
     ChipRegistryRow {

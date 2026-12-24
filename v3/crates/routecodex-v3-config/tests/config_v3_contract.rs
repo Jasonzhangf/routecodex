@@ -2262,7 +2262,7 @@ targets = [{ kind = "provider_model", provider = "multi", model = "gpt-test", in
 }
 
 #[test]
-fn multi_interface_route_target_expands_priority_baselines() {
+fn multi_interface_route_target_keeps_provider_wide_policy_scope() {
     let source = r#"
 version = 3
 
@@ -2310,19 +2310,11 @@ targets = [{ kind = "provider_model", provider = "multi", model = "gpt-test", ke
 
     let manifest = compile_v3_config_05_manifest(parse_v3_config_02_authoring(source).unwrap())
         .expect("multi-interface route target must compile");
-    let mut interfaces = manifest
-        .provider_priority_baselines()
-        .into_iter()
-        .map(|baseline| {
-            assert_eq!(baseline.provider_id, "multi");
-            assert_eq!(baseline.auth_alias, "key1");
-            assert_eq!(baseline.model_id, "gpt-test");
-            assert_eq!(baseline.priority, 7);
-            baseline.interface_id
-        })
-        .collect::<Vec<_>>();
-    interfaces.sort();
-    assert_eq!(interfaces, vec!["chat", "responses"]);
+    let target = &manifest.route_groups["primary"].pools["default"].targets[0];
+    assert_eq!(target.provider.as_deref(), Some("multi"));
+    assert_eq!(target.key.as_deref(), Some("key1"));
+    assert_eq!(target.model.as_deref(), Some("gpt-test"));
+    assert_eq!(target.priority, Some(7));
 
     let provider_policy = manifest
         .error

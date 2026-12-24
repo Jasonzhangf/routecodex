@@ -102,24 +102,6 @@ pub trait V3DirectProtocolCodec {
         standardized: &Self::Standardized,
     ) -> routecodex_v3_error::V3ProviderFailureSessionScope;
 
-    /// 协议控制面：续接精确 pin 目标（responses 实现；chat 无）。
-    fn pinned_target(
-        control: &mut Self::Control,
-        manifest: &routecodex_v3_config::V3Config05ManifestPublished,
-        standardized: &Self::Standardized,
-        provider_health: &crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
-        now_epoch_ms: u64,
-    ) -> Result<Option<V3Target10ConcreteProviderSelected>, V3Error01SourceRaised> {
-        let _ = (
-            control,
-            manifest,
-            standardized,
-            provider_health,
-            now_epoch_ms,
-        );
-        Ok(None)
-    }
-
     /// 协议控制面：发送前的控制准备（responses 的 web search；
     /// chat 等默认无）。返回 false 表示骨架应跳过控制准备。
     fn prepare_before_send(
