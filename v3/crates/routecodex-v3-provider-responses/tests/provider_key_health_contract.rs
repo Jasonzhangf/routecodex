@@ -130,7 +130,7 @@ fn recoverable_429_is_counted_for_exact_identity() {
     let store = V3ProviderKeyHealthStore::default();
     let action = real_http_429_action();
     assert_eq!(action.recovery, V3ProviderRecoveryKind::RecoverableCounted);
-    for time in 100..109 {
+    for time in 100..102 {
         let state = store
             .record_provider_failure_action("p", "a", "m", &action, time)
             .unwrap();
@@ -140,10 +140,10 @@ fn recoverable_429_is_counted_for_exact_identity() {
     }
     assert_eq!(
         store
-            .record_provider_failure_action("p", "a", "m", &action, 109)
+            .record_provider_failure_action("p", "a", "m", &action, 102)
             .unwrap()
             .cooldown_until_ms,
-        Some(15_109)
+        Some(30_102)
     );
     // A repeated 429 on the same identity never blocks a sibling identity.
     for (provider, key, model) in [("p", "b", "m"), ("p", "a", "n"), ("q", "a", "m")] {
@@ -198,11 +198,11 @@ fn tenth_429_timer_and_late_eleventh_owned_hour_have_distinct_recovery() {
             .unwrap()
     };
     for key in ["boundary", "late"] {
-        for at in 1_000..1_009 {
+        for at in 1_000..1_002 {
             assert!(record(key, at).available);
         }
     }
-    assert_eq!(record("boundary", 121_000).cooldown_until_ms, Some(136_000));
+    assert_eq!(record("boundary", 121_000).cooldown_until_ms, Some(151_000));
     let acquire = |key, at| {
         store
             .acquire_provider_business_recovery_trial_for_interface(
@@ -214,7 +214,7 @@ fn tenth_429_timer_and_late_eleventh_owned_hour_have_distinct_recovery() {
             )
             .unwrap()
     };
-    assert!(matches!(acquire("boundary", 136_000), NotRequired));
+    assert!(matches!(acquire("boundary", 151_000), NotRequired));
     assert!(record("late", 121_001).available);
     assert_eq!(record("late", 121_002).cooldown_until_ms, Some(3_721_002));
     assert!(
@@ -264,7 +264,7 @@ fn tenth_429_timer_and_late_eleventh_owned_hour_have_distinct_recovery() {
 fn concurrent_429s_count_once_without_sliding_the_short_deadline() {
     let store = V3ProviderHealthStore::default();
     let action = real_http_429_action();
-    for time in 1_000..1_010 {
+    for time in 1_000..1_003 {
         store
             .record_provider_failure_action("p", "k", "m", &action, time)
             .unwrap();
@@ -277,23 +277,23 @@ fn concurrent_429s_count_once_without_sliding_the_short_deadline() {
                 let observed = store
                     .record_provider_failure_action("p", "k", "m", action, time)
                     .unwrap();
-                assert_eq!(observed.cooldown_until_ms, Some(16_009));
+                assert_eq!(observed.cooldown_until_ms, Some(31_002));
             });
         }
     });
     let short = store.cooldown_entries(2_008);
     assert_eq!(short.len(), 1);
-    assert_eq!(short[0].failure_count, Some(18));
+    assert_eq!(short[0].failure_count, Some(11));
     assert!(
         store
-            .scheduling_projection("p", "k", "m", 1, 1, 16_009)
+            .scheduling_projection("p", "k", "m", 1, 1, 31_002)
             .unwrap()
             .available
     );
     let sustained = store
         .record_provider_failure_action("p", "k", "m", &action, 121_001)
         .unwrap();
-    assert_eq!(sustained.failure_streak, 19);
+    assert_eq!(sustained.failure_streak, 12);
     assert_eq!(sustained.cooldown_until_ms, Some(3_721_001));
 }
 
@@ -594,7 +594,7 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
     let _ = std::fs::remove_file(&path);
     let store = V3ProviderHealthStore::from_manifest_with_persistence_path(&manifest, path.clone());
     let action = real_http_429_action();
-    for now in 1_000..1_009 {
+    for now in 1_000..1_002 {
         store
             .record_provider_failure_action_for_interface("p", "default", "k", "m", &action, now)
             .unwrap();
@@ -604,22 +604,22 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
         .expect("flush partial 429 episode");
     drop(store);
     let store = V3ProviderHealthStore::from_manifest_with_persistence_path(&manifest, path.clone());
-    let tenth = store
+    let third = store
         .record_provider_failure_action("p", "k", "m", &action, 121_000)
         .unwrap();
-    assert_eq!(tenth.cooldown_until_ms, Some(136_000));
+    assert_eq!(third.cooldown_until_ms, Some(151_000));
     store.flush_persistence().expect("flush short 429 cooldown");
     drop(store);
     let store = V3ProviderHealthStore::from_manifest_with_persistence_path(&manifest, path.clone());
     assert!(
         !store
-            .scheduling_projection("p", "k", "m", 1, 1, 135_999)
+            .scheduling_projection("p", "k", "m", 1, 1, 150_999)
             .unwrap()
             .available
     );
     assert!(
         store
-            .scheduling_projection("p", "k", "m", 1, 1, 136_000)
+            .scheduling_projection("p", "k", "m", 1, 1, 151_000)
             .unwrap()
             .available
     );
@@ -630,13 +630,13 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
                 "default",
                 Some("k"),
                 Some("m"),
-                136_000,
+                151_000,
             )
             .unwrap(),
         routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::NotRequired
     ));
     store
-        .record_provider_failure_action("p", "k", "m", &action, 136_000)
+        .record_provider_failure_action("p", "k", "m", &action, 151_000)
         .unwrap();
     store.flush_persistence().expect("flush scoped persistence");
     drop(store);
@@ -653,10 +653,10 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "k", pr
         episode.failure_count, 0,
         "429 must not inflate the shared streak"
     );
-    assert_eq!(episode.real_429_count, 11);
+    assert_eq!(episode.real_429_count, 4);
     assert_eq!(episode.first_429_at_ms, Some(1_000));
-    assert_eq!(episode.last_429_at_ms, Some(136_000));
-    let cooldown_end = 3_736_000;
+    assert_eq!(episode.last_429_at_ms, Some(151_000));
+    let cooldown_end = 3_751_000;
     assert_eq!(episode.not_before_ms, Some(cooldown_end));
     assert_eq!(episode.short_cooldown_until_ms, None);
     assert!(episode.probe_required);
@@ -841,8 +841,13 @@ fn hs03_zero_score_does_not_independently_cool_exact_key() {
         .record_provider_failure_action("p", "k", "m", &rate_limit, 102)
         .expect("zero-score failure");
     assert_eq!(zero.score_milli, 10);
-    assert!(!zero.cooldown);
-    assert!(zero.available);
+    assert!(zero.cooldown);
+    assert_eq!(zero.cooldown_until_ms, Some(30_102));
+    let expired = store
+        .scheduling_projection("p", "k", "m", 100, 1, 30_102)
+        .expect("post-short-cooldown projection");
+    assert_eq!(expired.score_milli, 10);
+    assert!(expired.available);
     for (provider, key, model) in [("p", "sibling-key", "m"), ("p", "k", "sibling-model")] {
         let sibling = store
             .scheduling_projection(provider, key, model, 100, 1, 102)
@@ -852,17 +857,17 @@ fn hs03_zero_score_does_not_independently_cool_exact_key() {
     }
 
     let action = V3ProviderFailureAction::recoverable("transport");
-    for now_ms in 103..107 {
+    for now_ms in 30_103..30_107 {
         store
             .record_provider_failure_action("p", "k", "m", &action, now_ms)
             .expect("shared threshold failure");
     }
     let committed = store
-        .record_provider_failure_action("p", "k", "m", &action, 107)
+        .record_provider_failure_action("p", "k", "m", &action, 30_107)
         .expect("fifth shared failure");
     assert!(committed.cooldown);
     assert!(!committed.available);
-    assert_eq!(committed.cooldown_until_ms, Some(1_800_107));
+    assert_eq!(committed.cooldown_until_ms, Some(1_830_107));
 }
 
 #[test]
@@ -918,25 +923,25 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", key = "a", pr
     assert_eq!(first_scheduling.effective_weight_milli, 95);
     assert!(first_scheduling.blocked_scopes.is_empty());
 
-    for now_ms in 101..109 {
+    for now_ms in 101..104 {
         store
             .record_provider_failure_action("p", "a", "m", &action, now_ms)
             .expect("shared threshold failure");
     }
-    let tenth = store
-        .record_provider_failure_action("p", "a", "m", &action, 109)
-        .expect("tenth recoverable failure");
+    let fifth = store
+        .record_provider_failure_action("p", "a", "m", &action, 104)
+        .expect("fifth recoverable failure");
     assert!(
-        tenth.cooldown,
+        fifth.cooldown,
         "the shared threshold must cool the key down"
     );
-    assert!(!tenth.available);
-    let tenth_scheduling = store
-        .scheduling_projection("p", "a", "m", 1, 1, 109)
-        .expect("tenth scheduling projection");
-    assert!(!tenth_scheduling.available);
+    assert!(!fifth.available);
+    let fifth_scheduling = store
+        .scheduling_projection("p", "a", "m", 1, 1, 104)
+        .expect("fifth scheduling projection");
+    assert!(!fifth_scheduling.available);
     assert_eq!(
-        tenth_scheduling.blocked_scopes,
+        fifth_scheduling.blocked_scopes,
         vec!["provider_cooldown_probe_pending".to_string()]
     );
 }

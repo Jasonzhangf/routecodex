@@ -1433,7 +1433,7 @@ async fn runtime_policy_maps_account_and_recoverable_http_classes_to_global_heal
         (403, "permission_error", 5),
         (403, "insufficient_quota", 5),
         (429, "insufficient_quota", 5),
-        (429, "provider_http_error", 10),
+        (429, "provider_http_error", 3),
         (500, "provider_http_error", 5),
         (502, "provider_http_error", 5),
         (599, "provider_http_error", 5),
@@ -2944,7 +2944,7 @@ targets = [
             message: Some("rate limited".to_string()),
         },
     );
-    for idx in 0..10u64 {
+    for idx in 0..3u64 {
         health
             .record_provider_failure_record_from_source_with_policy_for_interface(
                 Some(&manifest),
@@ -2964,7 +2964,7 @@ targets = [
         !health
             .availability_for_interface("prov_a", "default", Some("key-b"), Some("model-b"), 21_000)
             .available,
-        "10x 429 within 120s cools key-b"
+        "3x 429 within 120s cools key-b"
     );
     // Session B success on prov_b does NOT clear prov_a key-a / key-b cooldown state.
     health

@@ -169,10 +169,10 @@ impl V3ProviderRateLimitEpisode {
 
 #[test]
 fn rate_limit_actions_cover_window_edges_and_preserve_stale_observations() {
-    for prior in [8, 9, 10, u32::MAX] {
+    for prior in [1, 2, 3, u32::MAX] {
         for now in [120_000, 120_001] {
             for probe_active in [false, true] {
-                for timer in [None, Some(150_000)] {
+                for timer in [None, Some(160_000)] {
                     let mut episode = V3ProviderRateLimitEpisode {
                         first_429_at_ms: Some(0),
                         last_429_at_ms: Some(100),
@@ -184,14 +184,11 @@ fn rate_limit_actions_cover_window_edges_and_preserve_stale_observations() {
                     assert!(!episode.observe_http_429(now, Some(now + 1), probe_active));
                     assert_eq!(episode, before);
                     let start_recovery = episode.observe_http_429(now, Some(now), probe_active);
-                    assert_eq!(
-                        start_recovery,
-                        prior >= 10 && now > 120_000 && !probe_active
-                    );
+                    assert_eq!(start_recovery, prior >= 3 && now > 120_000 && !probe_active);
                     assert_eq!(episode.real_429_count, prior.saturating_add(1));
                     assert_eq!(episode.last_429_at_ms, Some(now));
                     let expected_timer = match (prior, now, probe_active, timer) {
-                        (9.., 120_000, false, None) => Some(135_000),
+                        (2.., 120_000, false, None) => Some(150_000),
                         _ => timer,
                     };
                     assert_eq!(episode.short_cooldown_until_ms, expected_timer);
@@ -206,15 +203,15 @@ fn rate_limit_table_mutation_controls_behavior_and_conflict_rejects_without_writ
     let base = V3ProviderRateLimitEpisode {
         first_429_at_ms: Some(0),
         last_429_at_ms: Some(100),
-        real_429_count: 9,
+        real_429_count: 2,
         short_cooldown_until_ms: None,
         ..Default::default()
     };
 
-    // Baseline table: 10th 429 at 120_000 starts short timer without business recovery.
+    // Baseline table: 3rd 429 at 120_000 starts short timer without business recovery.
     let mut normal = base.clone();
     assert!(!normal.observe_http_429_with_rules(RATE_LIMIT_RULES, 120_000, None, false));
-    assert_eq!(normal.short_cooldown_until_ms, Some(135_000));
+    assert_eq!(normal.short_cooldown_until_ms, Some(150_000));
 
     // Mutate only the matching table row -> same input triggers business recovery without short timer.
     let mut mutated_rules = RATE_LIMIT_RULES.to_vec();
@@ -231,7 +228,7 @@ fn rate_limit_table_mutation_controls_behavior_and_conflict_rejects_without_writ
         decide_rate_limit_action(
             &ambiguous_rules,
             false,
-            10,
+            3,
             120_000,
             false,
             false,
