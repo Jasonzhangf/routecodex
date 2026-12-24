@@ -10,6 +10,8 @@
 
 不因每次编辑或记录笔记重复运行全部 gate。完整且重大的 milestone 在作者验收后、提交或集成前做一次整体 review。提交、CI、main 合并、推送和清理沿 `05-foundation-contract.md`。
 
+Server 黑盒测试的线程栈前提：`routecodex-v3-server` 的 blackbox 套件在默认 2 MiB 线程栈下会栈溢出中止（`stack overflow, aborting`，SIGABRT），且中止点在不同运行间漂移，属调试构建下的既有环境事实，不是某个提交的回归。CI 经 `v3/scripts/run-v3-cargo-test.mjs` 注入 `RUST_MIN_STACK`（默认 8 MiB）。直接用 `cargo test` 复现这些套件时须显式抬高，例如 `RUST_MIN_STACK=33554432 cargo test -p routecodex-v3-server --test no_response_adjudication_blackbox refill`；不加该变量得到的失败不能作为功能红证据。
+
 ## 安装与运行边界
 
 安装命令及其副作用以实际 `scripts/install-global.sh`、`scripts/install-release.sh` 和 `v3/package.json` 为准。`install:release` 当前包含安装及运行时重启/健康检查，不是普通开发检查。不要为治理、文档或 gate 消融调用安装脚本。

@@ -13587,6 +13587,137 @@ async fn refill_toolless_complete_answer_stops_public() {
     std::env::remove_var(KEY_ENV);
 }
 
+/// Green guard on the native Anthropic `/v1/messages` entry: a client that
+/// declared no tools and received a complete nonempty native Anthropic answer
+/// must stop after one upstream request without emitting a refill instruction.
+/// Uses `kind = "anthropic"` and `process = "chat"` to match the existing
+/// `/v1/messages` Chat Process refill entry tests (`refill_anthropic_relay_entry_bounded_refill_public`
+/// and `refill_anthropic_json_two_refills_public`).
+#[tokio::test]
+async fn refill_anthropic_native_toolless_complete_answer_stops_public() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    let wire = json!({
+        "id": "msg_toolless_anthropic",
+        "type": "message",
+        "role": "assistant",
+        "model": "wire-test",
+        "content": [{"type": "text", "text": "ANTHROPIC_TOOLLESS_COMPLETE"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 10, "output_tokens": 4}
+    })
+    .to_string();
+    let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+        "anthropic",
+        "chat",
+        StatusCode::OK,
+        "application/json",
+        wire,
+        EntryOptions {
+            refill_max: None,
+            ..EntryOptions::default()
+        },
+    )
+    .await;
+    let consumed = consume_response(
+        client()
+            .post(endpoint.replace("/v1/responses", "/v1/messages"))
+            .json(&json!({
+                "model": "test.test",
+                "max_tokens": 64,
+                "messages": [{"role": "user", "content": "toolless answered task"}],
+                "stream": false
+            }))
+            .send()
+            .await,
+    )
+    .await;
+    let attempts = std::iter::from_fn(|| captures.try_recv().ok()).count();
+    stop_entry(handle, shutdown).await;
+    std::env::remove_var(KEY_ENV);
+    assert_eq!(
+        attempts, 1,
+        "anthropic native toolless complete answer must not refill: {consumed:?}"
+    );
+    assert!(
+        consumed.transport_error.is_none(),
+        "anthropic native toolless answer must deliver normally: {consumed:?}"
+    );
+    assert!(
+        consumed.body.contains("ANTHROPIC_TOOLLESS_COMPLETE"),
+        "the first answer must reach the anthropic client: {consumed:?}"
+    );
+    assert!(
+        !consumed.body.contains(REFILL_INSTRUCTION),
+        "no continuation instruction may reach the anthropic client: {consumed:?}"
+    );
+    assert_no_error_payload(&consumed.body);
+}
+
+/// Green guard on the native Gemini `/v1beta/models/:model:generateContent`
+/// entry: a client that declared no tools and received a complete nonempty
+/// native Gemini answer must stop after one upstream request without emitting
+/// a refill instruction. Uses `kind = "gemini"` and `process = "chat"` to match
+/// `refill_gemini_native_provider_entry_bounded_refill_public`.
+#[tokio::test]
+async fn refill_gemini_native_toolless_complete_answer_stops_public() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    let wire = json!({
+        "candidates": [{
+            "index": 0,
+            "finishReason": "STOP",
+            "content": {
+                "role": "model",
+                "parts": [{"text": "GEMINI_TOOLLESS_COMPLETE"}]
+            }
+        }]
+    })
+    .to_string();
+    let (endpoint, handle, mut captures, _, shutdown) = start_entry_configured(
+        "gemini",
+        "chat",
+        StatusCode::OK,
+        "application/json",
+        wire,
+        EntryOptions {
+            refill_max: None,
+            ..EntryOptions::default()
+        },
+    )
+    .await;
+    let consumed = consume_response(
+        client()
+            .post(endpoint.replace("/v1/responses", "/v1beta/models/test.test:generateContent"))
+            .json(&json!({
+                "contents": [{"role": "user", "parts": [{"text": "toolless answered task"}]}]
+            }))
+            .send()
+            .await,
+    )
+    .await;
+    let attempts = std::iter::from_fn(|| captures.try_recv().ok()).count();
+    stop_entry(handle, shutdown).await;
+    std::env::remove_var(KEY_ENV);
+    assert_eq!(
+        attempts, 1,
+        "gemini native toolless complete answer must not refill: {consumed:?}"
+    );
+    assert!(
+        consumed.transport_error.is_none(),
+        "gemini native toolless answer must deliver normally: {consumed:?}"
+    );
+    assert!(
+        consumed.body.contains("GEMINI_TOOLLESS_COMPLETE"),
+        "the first answer must reach the gemini client: {consumed:?}"
+    );
+    assert!(
+        !consumed.body.contains(REFILL_INSTRUCTION),
+        "no continuation instruction may reach the gemini client: {consumed:?}"
+    );
+    assert_no_error_payload(&consumed.body);
+}
+
 /// Green guard: an explicit non-empty source reasoning summary stops refill.
 #[tokio::test]
 async fn refill_summary_stops_public() {

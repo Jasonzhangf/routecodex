@@ -4840,6 +4840,8 @@ features:
     - refill_default_one_second_request_red
     - refill_summary_stops_public
     - refill_toolless_complete_answer_stops_public
+    - refill_anthropic_native_toolless_complete_answer_stops_public
+    - refill_gemini_native_toolless_complete_answer_stops_public
     - refill_tool_call_stops_public
     - refill_default_one_tool_roundtrip_public
     - refill_concurrent_cancel_public

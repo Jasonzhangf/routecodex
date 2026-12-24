@@ -545,6 +545,29 @@ fn refill_decision_stops_on_toolless_complete_nonempty_answer_without_changing_t
             {"role": "assistant", "content": [{"type": "text", "text": "hi"}]}
         ]
     })));
+    // 放宽后仍不得把无工具历史误判为有工具：Gemini 纯文本 contents。
+    assert!(!v3_chat_process_request_has_client_tools(&json!({
+        "contents": [{"role": "user", "parts": [{"text": "hi"}]}]
+    })));
+    // 放宽后仍不得把无工具历史误判为有工具：Gemini 纯文本多轮。
+    assert!(!v3_chat_process_request_has_client_tools(&json!({
+        "contents": [
+            {"role": "user", "parts": [{"text": "hi"}]},
+            {"role": "model", "parts": [{"text": "hello"}]}
+        ]
+    })));
+    // 放宽后仍不得把无工具历史误判为有工具：Gemini 纯文本 + tools 空数组。
+    assert!(!v3_chat_process_request_has_client_tools(&json!({
+        "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+        "tools": []
+    })));
+    // 放宽后仍不得把无工具历史误判为有工具：Anthropic 原生 messages 纯文本。
+    assert!(!v3_chat_process_request_has_client_tools(&json!({
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "ok"}]}
+        ]
+    })));
     assert!(v3_chat_process_response_has_complete_nonempty_answer(
         &json!({
             "status": "completed",
