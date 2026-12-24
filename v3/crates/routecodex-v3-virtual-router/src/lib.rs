@@ -1,7 +1,8 @@
 use routecodex_v3_config::table_fsm::{matching_map, member, precedence};
 use routecodex_v3_config::{
-    V3Config05ManifestPublished, V3DirectModelResolution, V3RoutePoolManifest,
-    V3RoutePoolMatchManifest, V3RoutePoolTargetManifest, V3RouteTargetKind, V3SelectionStrategy,
+    V3Config05ManifestPublished, V3DirectModelResolution, V3RouteGroupManifest,
+    V3RoutePoolManifest, V3RoutePoolMatchManifest, V3RoutePoolTargetManifest, V3RouteTargetKind,
+    V3SelectionStrategy,
 };
 pub use routecodex_v3_route_classifier::RouteClassification;
 use routecodex_v3_route_classifier::DEFAULT_ROUTE;
@@ -394,6 +395,53 @@ impl V3VirtualRouter {
     }
 }
 
+fn route_group_for<'a>(
+    manifest: &'a V3Config05ManifestPublished,
+    classified: &V3Router05RequestClassified,
+) -> Result<&'a V3RouteGroupManifest, V3VirtualRouterError> {
+    manifest
+        .route_groups
+        .get(&classified.routing_group_id)
+        .ok_or_else(|| V3VirtualRouterError::RouteGroupMissing(classified.routing_group_id.clone()))
+}
+
+fn non_empty_default_pool<'a>(
+    group: &'a V3RouteGroupManifest,
+    routing_group_id: &str,
+) -> Result<&'a V3RoutePoolManifest, V3VirtualRouterError> {
+    let pool = group
+        .pools
+        .get(DEFAULT_ROUTE)
+        .ok_or_else(|| V3VirtualRouterError::DefaultPoolMissing(routing_group_id.to_string()))?;
+    if pool.targets.is_empty() {
+        return Err(V3VirtualRouterError::DefaultPoolEmpty(
+            routing_group_id.to_string(),
+        ));
+    }
+    Ok(pool)
+}
+
+fn direct_provider_model_tier(
+    direct_provider_id: String,
+    direct_model_id: String,
+) -> V3Router06SelectionPlanTier {
+    V3Router06SelectionPlanTier {
+        pool_id: "direct".to_string(),
+        selection: V3SelectionStrategy::RoundRobin,
+        targets: vec![V3RoutePoolTargetManifest {
+            kind: V3RouteTargetKind::ProviderModel,
+            id: None,
+            provider: Some(direct_provider_id.clone()),
+            model: Some(direct_model_id.clone()),
+            key: None,
+            interface: None,
+            priority: Some(1),
+            weight: Some(1),
+        }],
+        direct_provider_model: Some((direct_provider_id, direct_model_id)),
+    }
+}
+
 fn resolve_openai_images_pool_plan(
     manifest: &V3Config05ManifestPublished,
     classified: V3Router05RequestClassified,
@@ -406,21 +454,10 @@ fn resolve_openai_images_pool_plan(
             server_id: classified.server_id,
             routing_group_id: classified.routing_group_id,
             facts,
-            tiers: vec![V3Router06SelectionPlanTier {
-                pool_id: "direct".to_string(),
-                selection: V3SelectionStrategy::RoundRobin,
-                targets: vec![V3RoutePoolTargetManifest {
-                    kind: V3RouteTargetKind::ProviderModel,
-                    id: None,
-                    provider: Some(direct_provider_id.clone()),
-                    model: Some(direct_model_id.clone()),
-                    key: None,
-                    interface: None,
-                    priority: Some(1),
-                    weight: Some(1),
-                }],
-                direct_provider_model: Some((direct_provider_id, direct_model_id)),
-            }],
+            tiers: vec![direct_provider_model_tier(
+                direct_provider_id,
+                direct_model_id,
+            )],
         });
     }
     resolve_single_pool_plan(manifest, classified, "image")
@@ -430,12 +467,7 @@ fn resolve_compaction_pool_plan(
     manifest: &V3Config05ManifestPublished,
     classified: V3Router05RequestClassified,
 ) -> Result<V3Router06RoutePoolResolved, V3VirtualRouterError> {
-    let group = manifest
-        .route_groups
-        .get(&classified.routing_group_id)
-        .ok_or_else(|| {
-            V3VirtualRouterError::RouteGroupMissing(classified.routing_group_id.clone())
-        })?;
+    let group = route_group_for(manifest, &classified)?;
     let compact_pool_id = match group.compact_route_object.as_deref() {
         Some(compact_route_object) => Some(
             group
@@ -457,14 +489,7 @@ fn resolve_compaction_pool_plan(
             compact_pool_id.expect("non-empty compact pool selected"),
         ),
         route_chip::V3CompactionPoolChoice::FallbackDefaultPool => {
-            let default_pool = group.pools.get(DEFAULT_ROUTE).ok_or_else(|| {
-                V3VirtualRouterError::DefaultPoolMissing(classified.routing_group_id.clone())
-            })?;
-            if default_pool.targets.is_empty() {
-                return Err(V3VirtualRouterError::DefaultPoolEmpty(
-                    classified.routing_group_id,
-                ));
-            }
+            non_empty_default_pool(group, &classified.routing_group_id)?;
             resolve_single_pool_plan(manifest, classified, DEFAULT_ROUTE)
         }
     }
@@ -475,21 +500,8 @@ fn resolve_classified_pool_plan(
     classified: V3Router05RequestClassified,
     tier_plan: &[route_chip::V3ClassifiedTierSpec],
 ) -> Result<V3Router06RoutePoolResolved, V3VirtualRouterError> {
-    let group = manifest
-        .route_groups
-        .get(&classified.routing_group_id)
-        .ok_or_else(|| {
-            V3VirtualRouterError::RouteGroupMissing(classified.routing_group_id.clone())
-        })?;
-
-    let default_pool = group.pools.get(DEFAULT_ROUTE).ok_or_else(|| {
-        V3VirtualRouterError::DefaultPoolMissing(classified.routing_group_id.clone())
-    })?;
-    if default_pool.targets.is_empty() {
-        return Err(V3VirtualRouterError::DefaultPoolEmpty(
-            classified.routing_group_id,
-        ));
-    }
+    let group = route_group_for(manifest, &classified)?;
+    let default_pool = non_empty_default_pool(group, &classified.routing_group_id)?;
 
     for (pool_id, pool) in &group.pools {
         if pool_id == DEFAULT_ROUTE {
@@ -548,12 +560,7 @@ fn resolve_single_pool_plan(
     classified: V3Router05RequestClassified,
     pool_id: &str,
 ) -> Result<V3Router06RoutePoolResolved, V3VirtualRouterError> {
-    let group = manifest
-        .route_groups
-        .get(&classified.routing_group_id)
-        .ok_or_else(|| {
-            V3VirtualRouterError::RouteGroupMissing(classified.routing_group_id.clone())
-        })?;
+    let group = route_group_for(manifest, &classified)?;
     let pool = group
         .pools
         .get(pool_id)
@@ -630,21 +637,10 @@ fn resolve_v3_direct_model_plan(
         .servers
         .get(&classified.server_id)
         .is_none_or(|server| server.direct_model_backup_to_default);
-    let mut tiers = vec![V3Router06SelectionPlanTier {
-        pool_id: "direct".to_string(),
-        selection: V3SelectionStrategy::RoundRobin,
-        targets: vec![V3RoutePoolTargetManifest {
-            kind: V3RouteTargetKind::ProviderModel,
-            id: None,
-            provider: Some(direct_provider_id.clone()),
-            model: Some(direct_model_id.clone()),
-            key: None,
-            interface: None,
-            priority: Some(1),
-            weight: Some(1),
-        }],
-        direct_provider_model: Some((direct_provider_id, direct_model_id)),
-    }];
+    let mut tiers = vec![direct_provider_model_tier(
+        direct_provider_id,
+        direct_model_id,
+    )];
     if backup_to_default {
         if let Some(default_pool) = manifest
             .route_groups
