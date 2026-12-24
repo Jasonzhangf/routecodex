@@ -28,9 +28,9 @@ pub(crate) use provider_request_dry_run::{
 };
 mod provider_compat_shared;
 pub(crate) use provider_compat_shared::{
-    build_v3_direct_provider_target, construct_direct_provider_transport,
-    is_v3_retain_request_cipher, provider_protocol_compat_id,
-    provider_wire_protocol_for_provider_type, provider_wire_protocol_for_selected_candidate,
+    construct_direct_provider_transport, is_v3_retain_request_cipher,
+    provider_protocol_compat_id, provider_wire_protocol_for_provider_type,
+    provider_wire_protocol_for_selected_candidate,
     v3_provider_profile_requires_upstream_sse,
 };
 #[cfg(test)]
@@ -47,13 +47,15 @@ pub(crate) use relay_runtime_shared::{
     build_v3_runtime_provider_failed_attempt_evidence_from_response, error_output,
     external_http_witness_from_provider_error, external_http_witness_head,
     extract_error_type_style, extract_message_type_style, provider_pool_exhausted_source,
-    provider_request_failure, provider_runtime_failure, provider_target,
+    provider_request_failure, provider_runtime_failure,
     push_sse_response_chain_trace, relay_external_kind_label, server_routing_group,
     terminalize_provider_failure, wrap_v3_relay_client_sse_usage_observation,
     V3RelayCommittedSseStream, V3RelayProjectedSseStream, V3RelayProviderFailure,
 };
 #[path = "hub_v1/skeleton/relay_runtime_core.rs"]
 mod relay_runtime_core;
+#[path = "hub_v1/relay_request_ingress.rs"]
+mod relay_request_ingress;
 #[cfg(test)]
 pub(crate) use relay_runtime_core::v3_relay_transport_response_timeout;
 pub(crate) use relay_runtime_core::{

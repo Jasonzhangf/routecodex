@@ -28,8 +28,7 @@ use routecodex_v3_error::{
     V3_TRANSIENT_TRANSPORT_HANG_CODE,
 };
 use routecodex_v3_provider_responses::{
-    v3_provider_auth_handle_from_manifest_entry, V3ProviderError, V3ProviderHttpFailure,
-    V3ProviderResp14Raw, V3ProviderResponseHeader, V3ResponsesProviderTarget,
+    V3ProviderError, V3ProviderHttpFailure, V3ProviderResp14Raw, V3ProviderResponseHeader,
     V3Transport13ResponsesHttpRequest,
 };
 use routecodex_v3_sse::{
@@ -316,51 +315,13 @@ pub fn server_routing_group<'a>(
 pub(crate) fn provider_pool_exhausted_source(
     source_stage: &'static str,
     attempted_candidates: &[String],
-) -> crate::shared_parts::V3DirectSourceError {
-    crate::shared_parts::direct_plain_error(
+) -> crate::direct_source_error_api::V3DirectSourceError {
+    crate::direct_source_error_api::direct_plain_error(
         V3ErrorSourceKind::TargetPoolExhausted,
         source_stage,
         "selected_target_exhausted",
         format!("selected target exhausted after {attempted_candidates:?}"),
     )
-}
-
-/// selected candidate -> provider target 解析（共享版）。
-///
-/// `expected_provider_type`：gemini runtime 传 `Some("gemini")` 以保留其 provider_type
-/// 校验；其他协议传 `None`（与原实现一致）。
-pub fn provider_target(
-    manifest: &V3Config05ManifestPublished,
-    selected: &routecodex_v3_target::V3TargetCandidate,
-    expected_provider_type: Option<&str>,
-) -> Result<V3ResponsesProviderTarget, String> {
-    if let Some(expected) = expected_provider_type {
-        if selected.provider_type != expected.to_ascii_lowercase() {
-            return Err(format!(
-                "no compatible {expected} provider target: selected provider {} has protocol {}",
-                selected.provider_id, selected.provider_type
-            ));
-        }
-    }
-    let provider = manifest
-        .providers
-        .get(&selected.provider_id)
-        .ok_or_else(|| "selected provider missing".to_string())?;
-    let auth = provider
-        .auth
-        .entries
-        .iter()
-        .find(|entry| entry.alias == selected.auth_alias)
-        .ok_or_else(|| "selected auth handle missing".to_string())?;
-    let auth = v3_provider_auth_handle_from_manifest_entry(selected.auth_alias.clone(), auth)?;
-    let mut target = super::provider_compat_shared::build_v3_selected_provider_target(
-        selected,
-        auth,
-        provider.headers.clone(),
-    );
-    target.request_timeout_ms = provider.request_timeout_ms;
-    target.sse_first_frame_timeout_ms = provider.sse_first_frame_timeout_ms;
-    Ok(target)
 }
 
 /// 从已选 provider 的编译 auth 类型选择业务 wire 认证载体。仅 typed Gemini
@@ -621,103 +582,8 @@ pub fn provider_http_failure(
     }
 }
 
-/// The canonical provider-terminal witness builder: the upstream HTTP response
-/// is recorded losslessly whenever one was received, whatever its status.
-///
-/// Client-projection eligibility (bug `705d624` keeps HTTP 502 out of any
-/// client response) is deliberately not part of this. Evidence capture is
-/// decoupled from the rule that decides whether a client may see the response,
-/// and a failed body read is recorded as such instead of erasing the status
-/// and headers that were really received.
-pub fn external_http_witness(response: &V3ProviderHttpFailure) -> V3ExternalHttpWitness {
-    let witness = V3ExternalHttpWitness::new(
-        response.status,
-        response
-            .headers
-            .iter()
-            .map(|header| (header.name.clone(), header.value.clone()))
-            .collect(),
-        response.body.clone(),
-    );
-    match response.body_read_failure.as_deref() {
-        Some(reason) => witness.with_body_read_failure(reason),
-        None => witness,
-    }
-}
-
-/// The witness for a head that really arrived, whatever the status.
-///
-/// An SSE body is not materialized here, so the empty body is the truthful
-/// statement that no readable bytes were captured at this instant.
-fn external_http_witness_from_head(
-    status: u16,
-    headers: &[V3ProviderResponseHeader],
-    body: Vec<u8>,
-) -> V3ExternalHttpWitness {
-    V3ExternalHttpWitness::new(
-        status,
-        headers
-            .iter()
-            .map(|header| (header.name.clone(), header.value.clone()))
-            .collect(),
-        body,
-    )
-}
-
-/// The witness for a raw provider response the moment its head arrives,
-/// whatever its status or body kind.
-///
-/// `external_http_witness` only ever sees responses that came back through the
-/// transport-error path (`V3ProviderError::HttpStatus`). A stream does not: it
-/// is returned as `Ok`, held for buffering, and only fails once its body has
-/// been consumed. For a stream whose payload never decodes, the arrival of the
-/// head is the only moment the runtime observes that upstream really answered,
-/// so recording it here keeps the evidence honest: a received head is never
-/// reported as `no_response`. An already-buffered JSON body is kept losslessly;
-/// an SSE body is not materialized, so the empty body is the truthful statement
-/// that no readable bytes were captured. A branch that can read a body replaces
-/// this with the fuller witness.
-///
-/// Evidence capture only. It does not change client projection, provider
-/// rotation, or health.
-pub fn external_http_witness_head(response: &V3ProviderResp14Raw) -> V3ExternalHttpWitness {
-    let body = response.json_body();
-    let witness = external_http_witness_from_head(
-        response.status(),
-        response.headers(),
-        body.map(<[u8]>::to_vec).unwrap_or_default(),
-    );
-    if response.status() >= 400 && body.is_none() {
-        witness.with_body_read_failure("Provider HTTP error body was not materialized")
-    } else {
-        witness
-    }
-}
-
-/// Build the witness from a provider error that carries a real response head.
-///
-/// Only errors raised *after* the head was read qualify: `HttpStatus`, and the
-/// two failures the transport raises once it has already parsed the head
-/// (`UnexpectedContentType`, `ResponseBodyUnreadable`). A genuine pre-head
-/// transport failure carries no evidence and stays `None`.
-pub(crate) fn external_http_witness_from_provider_error(
-    error: &V3ProviderError,
-) -> Option<V3ExternalHttpWitness> {
-    match error {
-        V3ProviderError::HttpStatus { response } => Some(external_http_witness(response)),
-        V3ProviderError::UnexpectedContentType {
-            status, headers, ..
-        }
-        | V3ProviderError::ResponseBodyUnreadable {
-            status, headers, ..
-        } => Some(external_http_witness_from_head(
-            *status,
-            headers,
-            Vec::new(),
-        )),
-        _ => None,
-    }
-}
+pub use crate::provider_http_witness::{external_http_witness, external_http_witness_head};
+pub(crate) use crate::provider_http_witness::external_http_witness_from_provider_error;
 
 fn v3_failed_attempt_response_header_is_credential(name: &str) -> bool {
     matches!(
@@ -1049,7 +915,7 @@ pub fn provider_runtime_failure(
             }
         };
         let fallback_message = error.to_string();
-        let source = crate::hooks::build_v3_provider_error_source(source_stage, error);
+        let source = crate::hooks_api::build_v3_provider_error_source(source_stage, error);
         let (message, attempt_source, error_operator_fault, terminal_disposition) = match source {
             Ok(source) => (source.message.clone(), Some(source), None, None),
             Err(fault) => (
@@ -1135,7 +1001,7 @@ pub fn provider_runtime_failure(
         error_type_fn: extract_error_code_style,
         error_message_fn: extract_message_code_style,
     };
-    match crate::hooks::build_v3_provider_error_source(failure.source_stage, error) {
+    match crate::hooks_api::build_v3_provider_error_source(failure.source_stage, error) {
         Ok(source) => failure.attempt_source = Some(source),
         Err(fault) => failure.error_operator_fault = Some(fault),
     }
@@ -1249,7 +1115,7 @@ pub fn terminalize_provider_failure(
         return failure;
     }
     let (external_code, external_link_code) = failure_external_classification(&failure);
-    let source = crate::shared_parts::direct_source_error(
+    let source = crate::direct_source_error_api::direct_source_error(
         V3ErrorSourceKind::ProviderFailure,
         failure.source_stage,
         external_code.as_deref().unwrap_or("provider_error"),
@@ -1670,7 +1536,7 @@ pub(crate) fn classify_v3_relay_provider_compat_error(
             super::provider_request_payload_source("ProviderReqCompat06ProviderCompat", error)
         }
         super::V3ProviderCompatErrorClassification::Other => {
-            crate::shared_parts::direct_plain_error(
+            crate::direct_source_error_api::direct_plain_error(
                 V3ErrorSourceKind::RuntimeFailure,
                 "V3HubRuntime",
                 fallback_error_code,
@@ -1716,7 +1582,7 @@ pub(crate) fn project_v3_relay_failure_source(
         V3RelayFailureClassification::ProviderCompat(error) => {
             classify_v3_relay_provider_compat_error(error, error_code)
         }
-        V3RelayFailureClassification::Other(message) => crate::shared_parts::direct_plain_error(
+        V3RelayFailureClassification::Other(message) => crate::direct_source_error_api::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3HubRuntime",
             error_code,

@@ -675,7 +675,7 @@ fn direct_cipher_permission_reaches_non_gpt_transport_without_prestripping() {
                      {"role":"user","content":"hello"}]
         });
         let target =
-            crate::hub_v1::build_v3_direct_provider_target(&policy.target.candidate).unwrap();
+            crate::provider_target::build_v3_direct_provider_target(&policy.target.candidate).unwrap();
         let standalone = build_v3_provider_12_responses_wire_payload(
             "standalone",
             target,

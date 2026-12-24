@@ -69,7 +69,7 @@ fn superseded_business_recovery_success_does_not_mutate_newer_episode_or_skip_or
         crate::execution_control::V3RequestExecutionControl::from_manifest(&manifest, "recovery")
             .expect("request execution control");
     let scope = health_scope("stale-success");
-    let receipt = crate::nodes::V3AttemptSuccessReceipt::from_buffered_terminal_attempt();
+    let receipt = crate::attempt_receipt::V3AttemptSuccessReceipt::from_buffered_terminal_attempt();
 
     health
         .store()
@@ -166,7 +166,7 @@ fn current_owned_business_recovery_success_clears_the_episode() {
     health
         .record_provider_success_with_business_recovery(
             &control,
-            &crate::nodes::V3AttemptSuccessReceipt::from_buffered_terminal_attempt(),
+            &crate::attempt_receipt::V3AttemptSuccessReceipt::from_buffered_terminal_attempt(),
             &health_scope("current-success"),
             PROVIDER,
             INTERFACE,

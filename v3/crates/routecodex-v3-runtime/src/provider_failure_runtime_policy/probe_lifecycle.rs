@@ -1,5 +1,5 @@
 use crate::operation_runner::V3Err01SourceInput;
-use crate::provider_failure_global_probe::build_v3_provider_global_probe_target;
+use crate::global_probe_api::build_v3_provider_global_probe_target;
 use crate::provider_failure_runtime_policy::{
     classify_v3_provider_health_source_via_err02, probe_v3_provider_global_target,
     raise_v3_source_via_err01, V3ProviderFailureRuntimeHealth, V3ProviderHealthProbeFailure,
@@ -47,7 +47,7 @@ fn classify_provider_probe_failure(
         .map(|(_, provider_id)| provider_id.clone())
         .unwrap_or_else(|| "n/a".to_string());
     let source = if let Some((status, provider_id)) = http {
-        let code = crate::hooks::source_code_for_external_provider_error(&error);
+        let code = crate::hooks_api::source_code_for_external_provider_error(&error);
         let message = format!("{error:?}");
         raise_v3_source_via_err01(
             V3ErrorSourceKind::ProviderFailure,
@@ -65,7 +65,7 @@ fn classify_provider_probe_failure(
         )
         .map(|(_, source)| source)
     } else {
-        crate::hooks::build_v3_provider_error_source("V3ProviderResp14Raw", error)
+        crate::hooks_api::build_v3_provider_error_source("V3ProviderResp14Raw", error)
     }
     .map_err(|error| format!("provider probe Error01 failed: {error:?}"))?;
     let projection = serde_json::to_value(&source).map_err(|error| error.to_string())?;

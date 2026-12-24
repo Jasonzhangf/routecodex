@@ -1,4 +1,4 @@
-use crate::execution_control::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
+use super::attempt_stream::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
 use crate::hub_v1::{
     classify_v3_provider_sse_json_data, collect_v3_provider_sse_json_data,
     is_v3_provider_sse_keepalive_text, normalize_v3_provider_sse_json_data_for_event_name,
@@ -582,8 +582,8 @@ pub(crate) async fn project_provider_raw_to_client_payload(
     } else {
         ["text"].as_slice()
     };
-    let plan = crate::direct_response_hooks::compile_direct_response_compat_plan(
-        crate::direct_response_hooks::V3DirectResponseCompatFacts {
+    let plan = crate::direct_response_compat_plan::compile_direct_response_compat_plan(
+        crate::direct_response_compat_plan::V3DirectResponseCompatFacts {
             provider_protocol: crate::hub_v1::V3HubProviderWireProtocol::Responses,
             canonical_model_id: "test-model",
             model_capabilities: capabilities,

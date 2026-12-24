@@ -370,7 +370,7 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
             .fetch_add(1, Ordering::Relaxed);
         return transport.send(request).await;
     }
-    let target = crate::hub_v1::provider_target(manifest, selected, None).map_err(|reason| {
+    let target = crate::provider_target::provider_target(manifest, selected, None).map_err(|reason| {
         V3ProviderError::Transport {
             request_id: request.request_id().into(),
             provider_id: selected.provider_id.clone(),

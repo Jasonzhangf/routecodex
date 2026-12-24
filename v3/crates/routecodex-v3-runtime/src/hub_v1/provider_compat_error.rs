@@ -1,77 +1,13 @@
-use super::common::V3ProviderCompatProfileId;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3ProviderCompatErrorClassification {
-    PayloadBoundaryViolation,
-    RequestPayloadInvalid,
-    Other,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("provider compat profile {profile} failed at {stage}: {reason}")]
-pub struct V3ProviderCompatError {
-    pub(crate) stage: &'static str,
-    pub(crate) profile: String,
-    pub(crate) reason: String,
-    pub(crate) classification: V3ProviderCompatErrorClassification,
-}
-
-impl V3ProviderCompatError {
-    pub(crate) fn new_payload_boundary(
-        stage: &'static str,
-        profile: String,
-        reason: String,
-    ) -> Self {
-        Self {
-            stage,
-            profile,
-            reason,
-            classification: V3ProviderCompatErrorClassification::PayloadBoundaryViolation,
-        }
-    }
-
-    pub(crate) fn other(stage: &'static str, profile: String, reason: String) -> Self {
-        Self {
-            stage,
-            profile,
-            reason,
-            classification: V3ProviderCompatErrorClassification::Other,
-        }
-    }
-
-    pub(crate) fn classification(&self) -> V3ProviderCompatErrorClassification {
-        self.classification
-    }
-}
-
-pub(crate) fn classify_v3_provider_compat_error(
-    stage: &'static str,
-    profile: &V3ProviderCompatProfileId,
-    reason: String,
-) -> V3ProviderCompatError {
-    if reason.starts_with("ProviderCompatPayloadBoundaryViolation") {
-        V3ProviderCompatError::new_payload_boundary(stage, profile.as_str().to_string(), reason)
-    } else if matches!(stage, "request" | "request_protocol")
-        && (reason.starts_with("ProviderCompatIncompatibleContent")
-            || reason.contains("MalformedOutboundField")
-            || reason.contains("codec malformed"))
-    {
-        V3ProviderCompatError {
-            stage,
-            profile: profile.as_str().to_string(),
-            reason,
-            classification: V3ProviderCompatErrorClassification::RequestPayloadInvalid,
-        }
-    } else {
-        V3ProviderCompatError::other(stage, profile.as_str().to_string(), reason)
-    }
-}
+pub use crate::protocol_contract::{
+    V3ProviderCompatError, V3ProviderCompatErrorClassification,
+};
+pub(crate) use crate::protocol_contract::classify_v3_provider_compat_error;
 
 pub(crate) fn provider_request_payload_source(
     source_stage: &'static str,
     error: &V3ProviderCompatError,
-) -> crate::shared_parts::V3DirectSourceError {
-    crate::shared_parts::direct_internal_error(
+) -> crate::direct_source_error_api::V3DirectSourceError {
+    crate::direct_source_error_api::direct_internal_error(
         routecodex_v3_error::V3ErrorSourceKind::RuntimeFailure,
         source_stage,
         "provider_request_payload_invalid",
@@ -83,7 +19,7 @@ pub(crate) fn provider_request_payload_source(
 pub fn provider_compat_boundary_source(
     source_stage: &'static str,
     error: &V3ProviderCompatError,
-) -> crate::shared_parts::V3DirectSourceError {
+) -> crate::direct_source_error_api::V3DirectSourceError {
     let field = extract_v3_provider_compat_boundary_field(&error.reason)
         .unwrap_or("control_like_top_level_field");
     let raw = routecodex_v3_error::raise_v3_provider_compat_payload_boundary_violation(
@@ -91,7 +27,7 @@ pub fn provider_compat_boundary_source(
         field,
         error.reason.as_str(),
     );
-    crate::shared_parts::direct_internal_error(
+    crate::direct_source_error_api::direct_internal_error(
         raw.source_kind,
         source_stage,
         raw.code,
@@ -121,6 +57,7 @@ pub fn extract_v3_provider_compat_boundary_field(reason: &str) -> Option<&'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol_contract::V3ProviderCompatProfileId;
 
     #[test]
     fn request_shape_compat_failures_are_client_invalid_request() {

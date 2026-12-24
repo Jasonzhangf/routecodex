@@ -48,7 +48,7 @@ pub(crate) struct V3ResolveTargetSideOutput {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum V3ResolveTargetOperatorError {
     Typed(V3Error01SourceRaised),
-    OperatorFault(crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault),
+    OperatorFault(crate::policy_api::V3RelayErrorOperatorFault),
 }
 
 impl std::fmt::Display for V3ResolveTargetOperatorError {
@@ -70,7 +70,7 @@ fn resolve_target_from_value(
     V3ResolveTargetSideOutput,
     Result<
         V3Error01SourceRaised,
-        crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
+        crate::policy_api::V3RelayErrorOperatorFault,
     >,
 > {
     match mode {
@@ -86,7 +86,7 @@ fn resolve_target_from_value(
         } => {
             let routing_view = routing_view_with_requested_model(input, requested_model.as_deref());
             let mut opaque_hit =
-                crate::provider_failure_runtime_policy::resolve_v3_relay_opaque_target_with_history_images(
+                crate::policy_api::resolve_v3_relay_opaque_target_with_history_images(
                     manifest,
                     server_id,
                     entry_kind,
@@ -133,7 +133,7 @@ fn resolve_target_from_value(
             let classified = router
                 .classify_request_with_facts(manifest, server_id, endpoint_path, facts)
                 .map_err(|error| {
-                    crate::shared_parts::raise_v3_runtime_failure_source(
+                    crate::direct_source_error_api::raise_v3_runtime_failure_source(
                         "V3Router05RequestClassified",
                         "v3_route_target_runtime_failure",
                         error.to_string(),
@@ -158,7 +158,7 @@ fn resolve_target_from_value(
                     *now_epoch_ms,
                 )
                 .map_err(|error| {
-                    crate::shared_parts::raise_v3_runtime_failure_source(
+                    crate::direct_source_error_api::raise_v3_runtime_failure_source(
                         "V3Router05RequestClassified",
                         "v3_route_target_runtime_failure",
                         error,
@@ -171,7 +171,7 @@ fn resolve_target_from_value(
                     has_unprojected_history_images,
                 )
                 .map_err(|error| {
-                    crate::shared_parts::v3_route_plan_error_source(
+                    crate::direct_source_error_api::v3_route_plan_error_source(
                         "V3Router06RoutePoolResolved",
                         "v3_route_target_runtime_failure",
                         error,
@@ -180,7 +180,7 @@ fn resolve_target_from_value(
             let opaque_hit = router
                 .hit_opaque_target_plan_once(plan, 0)
                 .map_err(|error| {
-                    crate::shared_parts::raise_v3_runtime_failure_source(
+                    crate::direct_source_error_api::raise_v3_runtime_failure_source(
                         "V3Router07OpaqueTargetHitOnce",
                         "v3_route_target_runtime_failure",
                         error.to_string(),
@@ -238,7 +238,7 @@ fn run_v3_resolve_target_operator(
     )
 }
 
-pub(super) fn resolve_request_target(
+pub(crate) fn resolve_request_target(
     canonical_request: Value,
     mode: V3ResolveTargetExecutionMode,
     has_unprojected_history_images: bool,

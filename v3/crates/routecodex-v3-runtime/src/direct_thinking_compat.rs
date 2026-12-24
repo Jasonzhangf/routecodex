@@ -1,12 +1,23 @@
-use super::direct_runtime_helpers_stream::runtime_source;
-use super::{
+use crate::shared_parts::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
+use futures_util::{stream, StreamExt};
+use routecodex_v3_sse::{
     build_v3_sse_transport_in_01_raw_chunk,
-    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, json, stream, BTreeMap, BTreeSet,
-    SseField, SseIncrementalDecoder, SseTransportIn03ValidatedFrameStream, SseTransportLimits,
-    V3ProviderAttemptSseStream, Value,
+    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, SseField, SseIncrementalDecoder,
+    SseTransportIn03ValidatedFrameStream, SseTransportLimits,
 };
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 
-use futures_util::StreamExt;
+pub(crate) fn runtime_source(
+    stage: &'static str,
+    error: impl std::fmt::Display,
+) -> crate::shared_parts::V3DirectSourceError {
+    crate::shared_parts::raise_v3_runtime_failure_source(
+        stage,
+        "v3_route_target_runtime_failure",
+        error.to_string(),
+    )
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ThinkingTagConsumerPhase {
     Buffering,
@@ -570,7 +581,7 @@ fn replace_v3_direct_thinking_event_data(frame: &[u8], value: &Value) -> Vec<u8>
 }
 
 fn direct_thinking_preserved_event_json(frame: &[u8], value: &Value) -> Option<String> {
-    use crate::direct_response_hooks::V3DirectRawObject;
+    use crate::tool_markup::RawObject as V3DirectRawObject;
     let data = direct_thinking_event_data(frame)?;
     let original: Value = serde_json::from_str(&data).ok()?;
     let mut raw: V3DirectRawObject = serde_json::from_str(&data).ok()?;
@@ -789,5 +800,5 @@ fn v3_direct_sse_frame_semantic(
 
 #[cfg(test)]
 mod thinking_compat_tests {
-    include!("direct_response_thinking_compat_tests.rs");
+    include!("kernel/direct_response_thinking_compat_tests.rs");
 }

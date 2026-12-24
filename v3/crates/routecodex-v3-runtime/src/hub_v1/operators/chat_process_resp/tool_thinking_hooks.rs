@@ -1,33 +1,7 @@
 use super::V3HubRelayRequestError;
+pub use crate::protocol_contract::V3ToolThinkingTurnContext;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct V3ToolThinkingTurnContext {
-    enabled: bool,
-    original_custom_tool_names: BTreeSet<String>,
-}
-
-impl V3ToolThinkingTurnContext {
-    pub(crate) fn disabled() -> Self {
-        Self::default()
-    }
-
-    pub(crate) fn enabled(original_custom_tool_names: BTreeSet<String>) -> Self {
-        Self {
-            enabled: true,
-            original_custom_tool_names,
-        }
-    }
-
-    pub(crate) fn enabled_flag(&self) -> bool {
-        self.enabled
-    }
-
-    pub(crate) fn original_custom_tool_names(&self) -> Option<&BTreeSet<String>> {
-        self.enabled.then_some(&self.original_custom_tool_names)
-    }
-}
 
 pub(crate) fn compile_v3_tool_thinking_turn_context_at_req04(
     payload: &mut Value,

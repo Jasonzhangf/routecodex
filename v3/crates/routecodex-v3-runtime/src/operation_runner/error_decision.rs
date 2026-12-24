@@ -162,7 +162,7 @@ pub fn v3_dagpipe_inspect_report() -> Result<Value, OperationRunnerError> {
     native_chains.push(super::execution_mode_policy_chain_descriptor());
     native_chains.push(super::refill_continuation_policy_chain_descriptor());
     native_chains.push(super::request_execution_policy_chain_descriptor());
-    native_chains.push(crate::hooks::provider_failure_mapping_chain_descriptor());
+    native_chains.push(crate::hooks_api::provider_failure_mapping_chain_descriptor());
     native_chains
         .push(routecodex_v3_protocols::sealed_harvest::v3_protocol_harvest_chain_descriptor());
     native_chains

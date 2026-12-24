@@ -14,36 +14,6 @@ use routecodex_v3_provider_responses::{
 };
 use routecodex_v3_target::{V3ActiveKeyIdentity, V3Target10ConcreteProviderSelected};
 
-pub(crate) struct V3SharedProviderAttemptSseStream {
-    inner: Pin<Box<dyn Stream<Item = crate::shared_parts::V3DirectSourceResult<Bytes>> + Send>>,
-}
-
-impl V3SharedProviderAttemptSseStream {
-    pub(crate) fn new<S, B>(inner: S) -> Self
-    where
-        S: Stream<Item = crate::shared_parts::V3DirectSourceResult<B>> + Send + 'static,
-        B: Into<Bytes> + 'static,
-    {
-        use futures_util::StreamExt;
-        Self {
-            inner: Box::pin(inner.map(|item| item.map(Into::into))),
-        }
-    }
-}
-
-impl Stream for V3SharedProviderAttemptSseStream {
-    type Item = crate::shared_parts::V3DirectSourceResult<Bytes>;
-
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.inner.as_mut().poll_next(cx)
-    }
-}
-
-impl fmt::Debug for V3SharedProviderAttemptSseStream {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("V3SharedProviderAttemptSseStream(<provider-attempt>)")
-    }
-}
 
 const V3_COMMITTED_SSE_ATTEMPT_MAX_BYTES: usize = 64 * 1024 * 1024;
 tokio::task_local! {
@@ -159,9 +129,8 @@ pub struct V3RequestExecutionControl {
             )>,
         >,
     >,
-    fifo_ticket: Arc<
-        Mutex<Option<routecodex_v3_provider_responses::in_flight_tracker::V3FifoWaiterTicket>>,
-    >,
+    fifo_ticket:
+        Arc<Mutex<Option<routecodex_v3_provider_responses::in_flight_tracker::V3FifoWaiterTicket>>>,
     local_unbounded_wait_active: Arc<AtomicBool>,
     local_unbounded_wait_notify: Arc<tokio::sync::Notify>,
 }
@@ -436,7 +405,9 @@ impl V3RequestExecutionControl {
     }
 
     pub(crate) fn reserve_in_flight(&self, provider_key: &str) {
-        let guard = routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
+        let guard =
+            routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared(
+            )
             .enter(provider_key);
         let mut slot = self
             .reserved_in_flight
@@ -980,38 +951,11 @@ pub struct V3CommittedClientSseStream {
     sealed_frames: Option<std::sync::Arc<Vec<Bytes>>>,
 }
 
-/// Runtime-issued proof that one provider attempt reached a protocol-valid
-/// terminal and its complete client payload was sealed. The private field
-/// prevents Server, Transport, diagnostics, and payload code from declaring
-/// success from HTTP headers, a lazy stream, or an observation snapshot.
-#[derive(Clone, Copy)]
-pub struct V3AttemptSuccessReceipt {
-    _runtime_sealed: (),
-}
-
-impl fmt::Debug for V3AttemptSuccessReceipt {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("V3AttemptSuccessReceipt(<runtime-sealed>)")
-    }
-}
+pub use crate::attempt_receipt::V3AttemptSuccessReceipt;
 
 impl V3AttemptSuccessReceipt {
-    pub(crate) fn from_buffered_terminal_attempt() -> Self {
-        Self {
-            _runtime_sealed: (),
-        }
-    }
-
     pub(crate) fn from_sealed_sse_attempt(_sealed: &V3CommittedClientSseStream) -> Self {
-        Self {
-            _runtime_sealed: (),
-        }
-    }
-
-    pub(crate) fn from_protocol_terminal_attempt() -> Self {
-        Self {
-            _runtime_sealed: (),
-        }
+        Self::runtime_sealed()
     }
 }
 

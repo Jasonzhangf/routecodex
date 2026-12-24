@@ -976,7 +976,7 @@ mod tests {
             "compat:passthrough".to_string(),
             "provider response compat failed".to_string(),
         );
-        let expected = crate::shared_parts::direct_plain_error(
+        let expected = crate::direct_source_error_api::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3HubRuntime",
             "gemini_relay_runtime_error",
@@ -1003,7 +1003,7 @@ mod tests {
             "compat:passthrough".to_string(),
             "provider response compat failed".to_string(),
         );
-        let source = crate::shared_parts::direct_plain_error(
+        let source = crate::direct_source_error_api::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3HubRuntime",
             "gemini_relay_runtime_error",

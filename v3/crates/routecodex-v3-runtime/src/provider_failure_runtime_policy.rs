@@ -27,14 +27,14 @@ use std::sync::Arc;
 
 pub(crate) mod account_rotation;
 
-use crate::hub_v1::V3RuntimeProviderFailedAttemptEvidence;
+use crate::provider_failure_observation::V3RuntimeProviderFailedAttemptEvidence;
 use crate::operation_runner::{
     run_v3_err01_source_raised_operator, run_v3_error_02_to_05_decision_operators,
     run_v3_error_06_terminal_projection_operator, V3Err01SourceInput,
 };
 use crate::provider_error_policy_matching::provider_error_policy_matches_source_message;
-pub use crate::provider_failure_global_probe::build_v3_provider_global_probe_target;
-pub(crate) use crate::provider_failure_global_probe::probe_v3_provider_global_target_impl;
+pub use crate::global_probe_api::build_v3_provider_global_probe_target;
+pub(crate) use crate::global_probe_api::probe_v3_provider_global_target_impl;
 pub(crate) use events::v3_relay_provider_policy_now_epoch_ms;
 pub use probe_lifecycle::V3ProviderDiagnosticOutcome;
 pub(crate) use {
@@ -822,9 +822,9 @@ pub(crate) fn begin_v3_active_dispatch(
 pub(crate) fn active_key_durability_diagnostic(
     selected: &V3Target10ConcreteProviderSelected,
     error: Option<String>,
-) -> Option<crate::hub_v1::V3RuntimeProviderFailureObservation> {
+) -> Option<crate::provider_failure_observation::V3RuntimeProviderFailureObservation> {
     error.map(
-        |message| crate::hub_v1::V3RuntimeProviderFailureObservation {
+        |message| crate::provider_failure_observation::V3RuntimeProviderFailureObservation {
             provider_key: v3_relay_provider_candidate_key(&selected.candidate),
             provider_id: selected.candidate.provider_id.clone(),
             auth_alias: Some(selected.candidate.auth_alias.clone()),
@@ -841,7 +841,7 @@ pub(crate) enum V3ActiveKeyDeliverySettlement {
     NoEpisode,
     NeutralCancelled,
     Recorded {
-        durability_diagnostic: Option<crate::hub_v1::V3RuntimeProviderFailureObservation>,
+        durability_diagnostic: Option<crate::provider_failure_observation::V3RuntimeProviderFailureObservation>,
     },
 }
 
@@ -881,7 +881,7 @@ pub(crate) fn settle_relay_fault_delivery(
     active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
     episode: Option<&mut routecodex_v3_target::V3ActiveKeyEpisode>,
     dispatched: bool,
-) -> Option<crate::hub_v1::V3RuntimeProviderFailureObservation> {
+) -> Option<crate::provider_failure_observation::V3RuntimeProviderFailureObservation> {
     let (Some(active_keys), Some(episode)) = (active_keys, episode) else {
         return None;
     };
@@ -951,7 +951,8 @@ pub(crate) fn select_v3_target_with_session_then_global(
     )
 }
 
-static TARGET_SELECTION_GATE: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+static TARGET_SELECTION_GATE: std::sync::OnceLock<std::sync::Mutex<()>> =
+    std::sync::OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum V3PreferredInFlightReservationAction {
@@ -961,15 +962,60 @@ enum V3PreferredInFlightReservationAction {
 }
 
 // @table:decisions object=PreferredInFlightReservation module=failure-policy
-const PREFERRED_IN_FLIGHT_RESERVATION_TABLE: &[(bool, bool, bool, V3PreferredInFlightReservationAction)] = &[
-    (true, false, false, V3PreferredInFlightReservationAction::KeepExisting),
-    (true, false, true, V3PreferredInFlightReservationAction::KeepExisting),
-    (true, true, false, V3PreferredInFlightReservationAction::KeepExisting),
-    (true, true, true, V3PreferredInFlightReservationAction::KeepExisting),
-    (false, true, false, V3PreferredInFlightReservationAction::RejectSaturated),
-    (false, true, true, V3PreferredInFlightReservationAction::RejectSaturated),
-    (false, false, true, V3PreferredInFlightReservationAction::RejectSaturated),
-    (false, false, false, V3PreferredInFlightReservationAction::ReserveNew),
+const PREFERRED_IN_FLIGHT_RESERVATION_TABLE: &[(
+    bool,
+    bool,
+    bool,
+    V3PreferredInFlightReservationAction,
+)] = &[
+    (
+        true,
+        false,
+        false,
+        V3PreferredInFlightReservationAction::KeepExisting,
+    ),
+    (
+        true,
+        false,
+        true,
+        V3PreferredInFlightReservationAction::KeepExisting,
+    ),
+    (
+        true,
+        true,
+        false,
+        V3PreferredInFlightReservationAction::KeepExisting,
+    ),
+    (
+        true,
+        true,
+        true,
+        V3PreferredInFlightReservationAction::KeepExisting,
+    ),
+    (
+        false,
+        true,
+        false,
+        V3PreferredInFlightReservationAction::RejectSaturated,
+    ),
+    (
+        false,
+        true,
+        true,
+        V3PreferredInFlightReservationAction::RejectSaturated,
+    ),
+    (
+        false,
+        false,
+        true,
+        V3PreferredInFlightReservationAction::RejectSaturated,
+    ),
+    (
+        false,
+        false,
+        false,
+        V3PreferredInFlightReservationAction::ReserveNew,
+    ),
 ];
 
 fn resolve_preferred_in_flight_reservation(
@@ -1170,7 +1216,8 @@ impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
     fn in_flight_count(&self, provider_id: &str, auth_alias: &str) -> usize {
         let key = format!("{provider_id}:{auth_alias}");
         let tracker =
-            routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared();
+            routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared(
+            );
         if self
             .reserved_control
             .is_some_and(|control| control.has_reserved_in_flight(&key))
@@ -1267,7 +1314,7 @@ impl V3ProviderFailureRuntimeHealth {
         &self,
         scope: &V3ProviderFailureSessionScope,
         through_generation: u64,
-        _receipt: &crate::nodes::V3AttemptSuccessReceipt,
+        _receipt: &crate::attempt_receipt::V3AttemptSuccessReceipt,
     ) {
         let mut limits = self.turn_limits.lock().unwrap();
         let key = V3ConversationTurnLimits::scope_key(scope);
@@ -2974,7 +3021,7 @@ fn resolve_v3_relay_opaque_target_with_history_images_with_projection(
         crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
     >,
 > {
-    let facts = crate::nodes::build_v3_router_request_facts_for_resolve_target(
+    let facts = crate::router_request_facts::build_v3_router_request_facts_for_resolve_target(
         body,
         entry_kind,
         endpoint_path,

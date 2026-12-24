@@ -175,7 +175,7 @@ pub fn project_v3_responses_relay_runtime_failure(
                 Some(routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse),
             ),
             V3ResponsesRelayRuntimeError::Target(message) => (
-                crate::shared_parts::direct_plain_error(
+                crate::direct_source_error_api::direct_plain_error(
                     V3ErrorSourceKind::RuntimeFailure,
                     "V3HubRuntime",
                     "responses_relay_runtime_error",
@@ -185,7 +185,7 @@ pub fn project_v3_responses_relay_runtime_failure(
                 None,
             ),
             V3ResponsesRelayRuntimeError::ClientInboundCanonical(message) => (
-                crate::shared_parts::direct_plain_error(
+                crate::direct_source_error_api::direct_plain_error(
                     V3ErrorSourceKind::InvalidRequest,
                     "V3HubReqInbound02Normalized",
                     "invalid_responses_request",
@@ -195,7 +195,7 @@ pub fn project_v3_responses_relay_runtime_failure(
                 None,
             ),
             V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(message) => (
-                crate::shared_parts::direct_internal_error(
+                crate::direct_source_error_api::direct_internal_error(
                     V3ErrorSourceKind::RuntimeFailure,
                     "V3ProviderResp14Raw",
                     "provider_response_sse_event_invalid",
@@ -206,7 +206,7 @@ pub fn project_v3_responses_relay_runtime_failure(
                 None,
             ),
             V3ResponsesRelayRuntimeError::ExecutionControlResponse(message) => (
-                crate::shared_parts::direct_plain_error(
+                crate::direct_source_error_api::direct_plain_error(
                     V3ErrorSourceKind::RuntimeFailure,
                     "V3ServerRespOutbound06ClientFrame",
                     "responses_relay_response_execution_control_error",
@@ -218,7 +218,7 @@ pub fn project_v3_responses_relay_runtime_failure(
             error => {
                 let message = error.to_string();
                 (
-                    crate::shared_parts::direct_plain_error(
+                    crate::direct_source_error_api::direct_plain_error(
                         V3ErrorSourceKind::RuntimeFailure,
                         "V3HubRuntime",
                         "responses_relay_runtime_error",

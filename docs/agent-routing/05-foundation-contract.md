@@ -1,8 +1,19 @@
-# 总纲与闭环合同
+# 总纲、Definitions of Ready 与 Definitions of Done
 
 ## 目标
 
 把所有可影响运行时的变更，统一收口为一个默认完成合同。路由、细节、实现顺序都可以后置，但“什么算做完”必须先定。
+
+## Definition of Ready (DoR)
+
+进入修改前必须确认；缺失项只阻塞依赖它的修改，不扩大无关排查范围。
+
+1. 合同、治理规则或运行行为变更已进入 `.appsdk/requirements.json`，并给出唯一 `requirement_id`、`request_id` 和授权来源；局部文档修正必须记录授权来源、影响范围以及为何不改变合同。
+2. 已选定本次变更类别，并据此确定验证档位（见下方变更类型矩阵）。
+3. 已绑定唯一 owner、受影响 feature map、allowed/forbidden paths、相邻调用边和必需 gates。
+4. 已判定错误合同与幂等合同是否受影响；受影响时按 [错误与幂等合同](16-error-and-idempotency-contract.md) 准备分类和幂等矩阵。
+5. 已选定验证路径与证据级别；只有运行态变更才预先纳入 build、install、restart 和 live replay。
+6. 已检查当前 active requirement 是否存在与旧合同、旧 Skill 或旧设计冲突的条款。
 
 ## 默认原则
 
@@ -19,6 +30,30 @@
    - 是否出现“结果对了但实现层错了”的情况
 8. 先完整闭环，再扩展细节。完成合同优先，补充优化后置。
 9. 数据与控制必须分流。能从原始请求/响应负载直接获得的数据字段，优先且只认原始 payload，不允许从中间上下文、零散传递语义、日志侧写或多次派生中重复获取；`MetadataCenter` 只承载控制语义，不替代原始 payload 的数据真源。
+
+## Definitions of Done (DoD)
+
+每个变更按适用性填写以下六个维度。未受影响的维度可以标为 N/A，但不能因为“之前某层通过”省略；“所有适用 gates 全绿”才可进入 `solved` 终态（见 [交付生命周期](60-delivery-lifecycle.md)）。
+
+| DoD 维度 | 必须回答的问题 |
+|---|---|
+| D1 Scope & Requirement | 对应哪个 `requirement_id`？本次变更类别、授权来源和风险边界是什么？ |
+| D2 Boundary & Owner | 唯一 owner、affected feature map、allowed/forbidden paths、DAG、相邻调用边与资源关系是什么？ |
+| D3 Error Contract | 失败属于哪一类？source、owner、boundary、recovery/health、terminal evidence 是什么？是否保持 Provider HTTP 错误与业务响应分离？ |
+| D4 Idempotency Contract | 请求尝试、控制面状态和交付资源各自的幂等身份、重复行为、陈旧 receipt/cancel 行为和副作用边界是什么？ |
+| D5 Verification Evidence | 红测、绿测、公开入口黑盒、必要白盒、`appsdk verify .`、隔离实证及必需架构 gates 的实际证据是什么？ |
+| D6 Delivery & Closeout | 是否需要 build/install/正式 restart/health/same-entry replay/sample audit？Review、CI、PR merge、远端回执、资源清理和 `solved/open` 结论是什么？ |
+
+## 变更类型矩阵
+
+| 变更类别 | 必需 DoD 档位与门禁 |
+|---|---|
+| 文档、Skill、治理规则 | D1、D2、D5（受影响链接/引用、`appsdk verify .`、P0 guard、合同漂移检查）；不触发构建、安装、重启 |
+| 非运行时代码 | D1、D2、D3/D4（如相关）、D5（受影响测试、编译、scoped consumer） |
+| 运行时行为 | D1-D6；受影响测试、公开入口黑盒、必要时 build/install/restart、health、同入口 replay、样本审计 |
+| 协议字段 / 错误 / Provider 健康 / 恢复 | 运行时档位 + 原始样本对照、同一 Provider 身份验证、错误终态与幂等矩阵证据 |
+| 面向用户的 Feature | 运行时档位 + 更新 `.agents/skills/verify-routecodex/features/` 并完成隔离 Launch → Doctor → Drive → Evidence → Cleanup |
+| Chip / 规则表 / 接线 | D1、D2、D5（`chip-change-gate` 双路红绿、registry/reuse/zero-branch、`chip-netlist build --strict`） |
 
 ## 默认闭环顺序
 

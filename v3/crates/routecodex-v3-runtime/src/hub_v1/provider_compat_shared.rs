@@ -2,113 +2,17 @@ use super::V3HubProviderWireProtocol;
 use routecodex_v3_config::table_fsm::{decide_one, DecisionError};
 use routecodex_v3_provider_responses::{
     build_v3_transport_13_responses_http_request_from_parts_with_timeout_and_concurrency,
-    build_v3_transport_13_responses_request_from_wire_parts,
-    v3_provider_auth_secret_handle_from_declaration_fields, V3Provider12ResponsesWirePayload,
-    V3ProviderAuthHandle, V3ProviderRequestHeader, V3ResponsesProviderTarget,
-    V3ResponsesRequestEndpoint, V3ResponsesStreamIntent, V3Transport13ResponsesHttpRequest,
+    build_v3_transport_13_responses_request_from_wire_parts, V3Provider12ResponsesWirePayload,
+    V3ProviderRequestHeader, V3ResponsesProviderTarget, V3ResponsesRequestEndpoint,
+    V3ResponsesStreamIntent, V3Transport13ResponsesHttpRequest,
 };
 use std::cmp::Ordering::{self, Equal, Greater, Less};
 use std::time::Duration;
 
-pub(crate) fn build_v3_direct_provider_target(
-    selected: &routecodex_v3_target::V3TargetCandidate,
-) -> Result<V3ResponsesProviderTarget, String> {
-    let auth = V3ProviderAuthHandle {
-        alias: selected.auth_alias.clone(),
-        secret: v3_provider_auth_secret_handle_from_declaration_fields(
-            selected.oauth_declaration.as_ref(),
-            selected.env_name.as_deref(),
-            selected.token_file.as_deref(),
-            selected.secret_file.as_deref(),
-            selected.secret_key.as_deref(),
-            selected.api_key.as_deref(),
-            &selected.auth_alias,
-        )?,
-    };
-    Ok(build_v3_selected_provider_target(
-        selected,
-        auth,
-        selected.headers.clone(),
-    ))
-}
-
-pub(super) fn build_v3_selected_provider_target(
-    selected: &routecodex_v3_target::V3TargetCandidate,
-    auth: V3ProviderAuthHandle,
-    headers: std::collections::BTreeMap<String, String>,
-) -> V3ResponsesProviderTarget {
-    V3ResponsesProviderTarget {
-        provider_id: selected.provider_id.clone(),
-        interface_id: selected.interface_id.clone(),
-        provider_type: selected.provider_type.clone(),
-        base_url: selected.base_url.clone(),
-        canonical_model_id: selected.model_id.clone(),
-        wire_model: selected.wire_model.clone(),
-        compatibility_profile: selected.compatibility_profile.clone(),
-        headers,
-        auth,
-        responses_transport: selected.responses_transport,
-        websocket_v2_url: selected.websocket_v2_url.clone(),
-        provider_request_cleanup: selected.provider_request_cleanup.clone(),
-        request_timeout_ms: selected.request_timeout_ms,
-        sse_first_frame_timeout_ms: selected.sse_first_frame_timeout_ms,
-        initial_concurrency_budget: selected.initial_concurrency_budget,
-        concurrency_acquire_timeout_ms: selected.concurrency_acquire_timeout_ms,
-    }
-}
-
-/// OpenCode Zen 免费层只接受 OpenCode 客户端的流式请求：非流式请求会直接
-/// 返回 403 `FreeTierError`。该契约声明在上游必须始终走 SSE；客户端响应格式仍由
-/// 客户端 transport intent 决定，因此非流式客户端得到的是缓冲后的 JSON。
-pub(crate) fn v3_provider_profile_requires_upstream_sse(
-    compatibility_profile: Option<&str>,
-) -> bool {
-    compatibility_profile.is_some_and(|profile| {
-        profile
-            .trim()
-            .eq_ignore_ascii_case(provider_compat_core::opencode_zen_tcm::PROFILE)
-    })
-}
-
-pub(crate) fn provider_protocol_compat_id(protocol: V3HubProviderWireProtocol) -> String {
-    match protocol {
-        V3HubProviderWireProtocol::Responses => "openai-responses",
-        V3HubProviderWireProtocol::Anthropic => "anthropic-messages",
-        V3HubProviderWireProtocol::Gemini => "gemini-chat",
-        V3HubProviderWireProtocol::OpenAiChat => "openai-chat",
-    }
-    .to_string()
-}
-
-pub(crate) fn provider_wire_protocol_for_provider_type(
-    provider_id: &str,
-    provider_type: &str,
-) -> Result<V3HubProviderWireProtocol, String> {
-    match provider_type.trim() {
-        "responses" | "openai_responses" | "openai-responses" => {
-            Ok(V3HubProviderWireProtocol::Responses)
-        }
-        "anthropic" | "anthropic_messages" | "anthropic-messages" => {
-            Ok(V3HubProviderWireProtocol::Anthropic)
-        }
-        "openai_chat"
-        | "openai-chat"
-        | "openai_chat_completions"
-        | "openai-chat-completions"
-        | "chat_completions"
-        | "chat-completions" => Ok(V3HubProviderWireProtocol::OpenAiChat),
-        "gemini" | "gemini_chat" | "gemini-chat" => Ok(V3HubProviderWireProtocol::Gemini),
-        other => Err(format!(
-            "selected unsupported provider wire protocol: provider={provider_id} type={other}"
-        )),
-    }
-}
-
-pub(crate) fn provider_wire_protocol_for_selected_candidate(
-    selected: &routecodex_v3_target::V3TargetCandidate,
-) -> Result<V3HubProviderWireProtocol, String> {
-    provider_wire_protocol_for_provider_type(&selected.provider_id, &selected.provider_type)
-}
+pub(crate) use crate::protocol_contract::{
+    provider_protocol_compat_id, provider_wire_protocol_for_provider_type,
+    provider_wire_protocol_for_selected_candidate, v3_provider_profile_requires_upstream_sse,
+};
 
 pub(crate) fn anthropic_messages_url(base_url: &str) -> String {
     format!("{}/v1/messages?beta=true", base_url.trim_end_matches('/'))

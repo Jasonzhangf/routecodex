@@ -336,7 +336,7 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
             output.client_body = project_v3_responses_relay_client_body(
                 v3_responses_relay_transport_intent_from_stream_field(&input.payload),
                 finalized,
-                crate::shared_parts::v3_strip_client_response_id_enabled_for_server(
+                crate::direct_source_error_api::v3_strip_client_response_id_enabled_for_server(
                     manifest,
                     &input.server_id,
                 ),
@@ -367,7 +367,7 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
             *events = accumulated_failures;
         }
         if let Some(handoff) = output.protocol_direct_handoff.as_mut() {
-            handoff.plan.refill_prefix = crate::kernel::V3ResponsesRefillPrefix {
+            handoff.plan.refill_prefix = crate::kernel_protocol_api::V3ResponsesRefillPrefix {
                 items: carrier.accumulated_items,
                 usage: carrier.accumulated_usage,
             };
@@ -503,7 +503,7 @@ fn project_v3_responses_relay_client_body(
 ) -> Result<V3ResponsesRelayClientBody, V3ResponsesRelayRuntimeError> {
     let mut finalized_response = finalized_response;
     if strip_client_response_id {
-        crate::shared_parts::strip_v3_response_id_from_json_body(&mut finalized_response);
+        crate::direct_source_error_api::strip_v3_response_id_from_json_body(&mut finalized_response);
     }
     match client_response_transport_intent {
         V3HubTransportIntent::Json => Ok(V3ResponsesRelayClientBody::Json(finalized_response)),

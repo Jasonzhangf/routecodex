@@ -3,5 +3,6 @@
   "skeleton": "v3/crates/routecodex-v3-runtime",
   "operators": "v3/crates",
   "config": "v3/crates/routecodex-v3-config",
-  "blackbox_test_command": "npm --prefix v3 run test:v3-managed-server-lifecycle"
+  "blackbox_test_command": "npm --prefix v3 run test:v3-managed-server-lifecycle",
+  "verification_skill": ".agents/skills/verify-routecodex"
 }

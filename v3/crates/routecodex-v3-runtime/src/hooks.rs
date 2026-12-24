@@ -2,22 +2,23 @@ use crate::direct_response_hooks::{
     normalize_v3_direct_complete_json_response, rewrite_v3_direct_complete_response_attempt,
     V3DirectResponseCompatContext, V3DirectResponseHookFailure,
 };
-use crate::kernel::direct_request_key_hooks::{
+use crate::kernel_hooks_api::{
     apply_v3_direct_request_key_hook, default_v3_direct_request_key_hook_catalog,
     V3DirectRequestKeyHookCatalog, V3DirectRequestProtocol,
 };
-use crate::kernel::V3DirectSseTypedHookCatalog;
+use crate::kernel_hooks_api::V3DirectSseTypedHookCatalog;
 use crate::nodes::{
     build_v3_responses_direct_11_policy_from_v3_target_10, V3ChatDirect11Policy,
     V3Req04StandardizedResponses, V3ResponsesDirect11Policy,
 };
 use crate::operation_runner::provider_request::{
-    adjust_direct_provider_request, govern_v3_direct_request, V3DirectOutboundHooks,
-    V3DirectProviderRequest, V3DirectProviderRequestError,
+    govern_v3_direct_request, V3DirectOutboundHooks, V3DirectProviderRequest,
+    V3DirectProviderRequestError,
 };
+use crate::hub_v1::adjust_direct_provider_request;
 use crate::operation_runner::V3Err01SourceInput;
 use crate::projection_drop_log::V3ProjectionDropContext;
-use crate::provider_failure_runtime_policy::raise_v3_source_via_err01;
+use crate::error_source_api::raise_v3_source_via_err01;
 use crate::shared_parts::{
     project_provider_raw_to_client_payload_for_complete_response_hooks,
     project_provider_raw_to_client_payload_with_plan_and_projection, V3DirectSourceError,
@@ -378,7 +379,7 @@ pub(crate) fn responses_direct_prepare_before_send(
         if inject_memory {
             routecodex_v3_agent_memory::inject_memory_raw_capture_guidance(&mut body).map_err(
                 |error| {
-                    crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+                    crate::error_source_api::raise_v3_source_via_err01(
                         V3ErrorSourceKind::RuntimeFailure,
                         "V3Req04StandardizedResponses",
                         "direct_memory_raw_capture_guidance_injection_failed",
@@ -399,7 +400,7 @@ pub(crate) fn responses_direct_prepare_before_send(
         }
         let current_payload_start = crate::hub_v1::current_v3_tool_thinking_payload_start(&body)
             .map_err(|error| {
-                crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+                crate::error_source_api::raise_v3_source_via_err01(
                     V3ErrorSourceKind::RuntimeFailure,
                     "V3Req04StandardizedResponses",
                     "direct_tool_thinking_req04_current_boundary_missing",
@@ -414,7 +415,7 @@ pub(crate) fn responses_direct_prepare_before_send(
             enabled,
         )
         .map_err(|error| {
-            crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+            crate::error_source_api::raise_v3_source_via_err01(
                 V3ErrorSourceKind::RuntimeFailure,
                 "V3Req04StandardizedResponses",
                 "direct_tool_thinking_req04_injection_failed",
@@ -737,7 +738,7 @@ fn direct_compat_failure(
     code: &'static str,
     error: crate::hub_v1::V3ProviderCompatError,
 ) -> V3DirectSourceError {
-    crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
+    crate::kernel_hooks_api::direct_internal_source_error(
         stage,
         code,
         error.to_string(),
@@ -763,8 +764,8 @@ fn encode_responses_direct_provider_wire(
     namespace_registry: NamespaceToolIdentityRegistry,
     custom_tool_function_binding: Option<provider_compat_core::CustomToolFunctionBinding>,
 ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    let target = crate::hub_v1::build_v3_direct_provider_target(candidate).map_err(|reason| {
-        crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
+    let target = crate::provider_target::build_v3_direct_provider_target(candidate).map_err(|reason| {
+        crate::kernel_hooks_api::direct_internal_source_error(
             "V3Provider12ResponsesWirePayload",
             "provider_auth_handle_missing",
             reason,
@@ -843,7 +844,7 @@ fn direct_provider_transport_hook(
         retain_request_cipher,
     )
     .map_err(|error| {
-        crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
+        crate::kernel_hooks_api::direct_internal_source_error(
             "V3Transport13ResponsesHttpRequest",
             error_code,
             error,
@@ -861,7 +862,7 @@ fn responses_direct_provider_transport_hook(
         wire.target().provider_type.as_str(),
     )
     .map_err(|error| {
-        crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
+        crate::kernel_hooks_api::direct_internal_source_error(
             "V3Transport13ResponsesHttpRequest",
             "responses_provider_protocol_resolution_failed",
             error,
@@ -884,7 +885,7 @@ fn direct_response_projection_hook_core(
 ) -> ResponseProjectionFuture {
     Box::pin(async move {
         let plan = context.compile_plan().map_err(|error| {
-            crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
+            crate::kernel_hooks_api::direct_internal_source_error(
                 "V3DirectResp14ProviderCompat",
                 "direct_response_compat_plan_compile_failed",
                 error,
@@ -1072,8 +1073,8 @@ fn encode_chat_direct_provider_wire(
     candidate: &routecodex_v3_target::V3TargetCandidate,
     body: Value,
 ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    let target = crate::hub_v1::build_v3_direct_provider_target(candidate).map_err(|reason| {
-        crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
+    let target = crate::provider_target::build_v3_direct_provider_target(candidate).map_err(|reason| {
+        crate::kernel_hooks_api::direct_internal_source_error(
             "V3Provider12ResponsesWirePayload",
             "provider_auth_handle_missing",
             reason,

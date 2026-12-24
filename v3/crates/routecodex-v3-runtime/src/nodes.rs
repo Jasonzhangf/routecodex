@@ -139,7 +139,7 @@ pub struct V3Req04StandardizedResponses {
     pub endpoint: String,
     pub method: String,
     pub request_purpose: V3RequestPurpose,
-    pub tool_thinking_turn_context: crate::hub_v1::V3ToolThinkingTurnContext,
+    pub tool_thinking_turn_context: crate::protocol_contract::V3ToolThinkingTurnContext,
 }
 
 /// Chat 入口标准化（与 V3Req04StandardizedResponses 同构，协议不同）：
@@ -157,7 +157,7 @@ pub struct V3Req04StandardizedChat {
     pub endpoint: String,
     pub method: String,
     pub request_purpose: V3RequestPurpose,
-    pub tool_thinking_turn_context: crate::hub_v1::V3ToolThinkingTurnContext,
+    pub tool_thinking_turn_context: crate::protocol_contract::V3ToolThinkingTurnContext,
 }
 
 /// Chat direct 执行策略节点（与 V3ResponsesDirect11Policy 同构）。
@@ -196,8 +196,8 @@ pub enum V3Execution11ProtocolDecisionMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3Execution11ProtocolDecision {
     pub mode: V3Execution11ProtocolDecisionMode,
-    pub entry_protocol: crate::hub_v1::V3HubProviderWireProtocol,
-    pub selected_provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
+    pub entry_protocol: crate::protocol_contract::V3HubProviderWireProtocol,
+    pub selected_provider_protocol: crate::protocol_contract::V3HubProviderWireProtocol,
     pub target: routecodex_v3_target::V3Target10ConcreteProviderSelected,
 }
 
@@ -269,7 +269,7 @@ pub fn build_v3_req_04_standardized_responses_from_v3_server_03(
         method: raw.method,
         request_purpose: raw.request_purpose,
         body,
-        tool_thinking_turn_context: crate::hub_v1::V3ToolThinkingTurnContext::disabled(),
+        tool_thinking_turn_context: crate::protocol_contract::V3ToolThinkingTurnContext::disabled(),
     })
 }
 
@@ -291,7 +291,7 @@ pub fn build_v3_chat_req_04_standardized_from_v3_server_03(
         method: raw.method,
         request_purpose: raw.request_purpose,
         body,
-        tool_thinking_turn_context: crate::hub_v1::V3ToolThinkingTurnContext::disabled(),
+        tool_thinking_turn_context: crate::protocol_contract::V3ToolThinkingTurnContext::disabled(),
     })
 }
 
@@ -634,12 +634,12 @@ pub struct V3ProtocolDecisionFailure {
 pub(crate) fn raise_v3_execution_11_protocol_decision_failure(
     failure: V3ProtocolDecisionFailure,
 ) -> crate::shared_parts::V3DirectSourceError {
-    crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+    crate::error_source_api::raise_v3_source_via_err01(
         V3ErrorSourceKind::RuntimeFailure,
         "V3Execution11ProtocolDecision",
         failure.code,
         failure.message,
-        crate::operation_runner::V3Err01SourceInput::Plain,
+        crate::operation_runner_api::V3Err01SourceInput::Plain,
     )
     .map(|(_projection, source)| source)
 }
@@ -658,7 +658,7 @@ pub fn build_v3_execution_11_protocol_decision_from_v3_target_10(
                 ),
             }
         })?;
-    let selected_provider_protocol = crate::hub_v1::provider_wire_protocol_for_provider_type(
+    let selected_provider_protocol = crate::protocol_contract::provider_wire_protocol_for_provider_type(
         &selected.candidate.provider_id,
         &selected.candidate.provider_type,
     )
@@ -673,15 +673,15 @@ pub fn build_v3_execution_11_protocol_decision_from_v3_target_10(
         .iter()
         .any(|mode| mode.trim().eq_ignore_ascii_case("relay"));
     let responses_process_requires_relay = selected_provider_protocol
-        == crate::hub_v1::V3HubProviderWireProtocol::Responses
+        == crate::protocol_contract::V3HubProviderWireProtocol::Responses
         && selected
             .candidate
             .responses_process
             .as_deref()
             .map(|process| process.trim().eq_ignore_ascii_case("chat"))
             .unwrap_or(false);
-    let mode = crate::operation_runner::resolve_execution_mode_plan(
-        &crate::operation_runner::V3ExecutionModePlanContext {
+    let mode = crate::operation_runner_api::resolve_execution_mode_plan(
+        &crate::operation_runner_api::V3ExecutionModePlanContext {
             entry_protocol,
             selected_provider_protocol,
             direct_allowed,
@@ -704,19 +704,19 @@ pub fn build_v3_execution_11_protocol_decision_from_v3_target_10(
 
 fn entry_protocol_wire_protocol(
     entry_protocol: &str,
-) -> Result<crate::hub_v1::V3HubProviderWireProtocol, String> {
+) -> Result<crate::protocol_contract::V3HubProviderWireProtocol, String> {
     match entry_protocol.trim() {
         "responses" | "openai_responses" | "openai-responses" => {
-            Ok(crate::hub_v1::V3HubProviderWireProtocol::Responses)
+            Ok(crate::protocol_contract::V3HubProviderWireProtocol::Responses)
         }
         "anthropic" | "anthropic_messages" | "anthropic-messages" => {
-            Ok(crate::hub_v1::V3HubProviderWireProtocol::Anthropic)
+            Ok(crate::protocol_contract::V3HubProviderWireProtocol::Anthropic)
         }
         "openai_chat" | "openai-chat" | "chat_completions" | "chat-completions" => {
-            Ok(crate::hub_v1::V3HubProviderWireProtocol::OpenAiChat)
+            Ok(crate::protocol_contract::V3HubProviderWireProtocol::OpenAiChat)
         }
         "gemini" | "gemini_chat" | "gemini-chat" => {
-            Ok(crate::hub_v1::V3HubProviderWireProtocol::Gemini)
+            Ok(crate::protocol_contract::V3HubProviderWireProtocol::Gemini)
         }
         other => Err(other.to_string()),
     }

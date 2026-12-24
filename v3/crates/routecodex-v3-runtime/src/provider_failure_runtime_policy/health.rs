@@ -79,7 +79,7 @@ impl V3ProviderFailureRuntimeHealth {
     pub(crate) fn record_provider_success_with_business_recovery(
         &self,
         request_control: &crate::execution_control::V3RequestExecutionControl,
-        _receipt: &crate::nodes::V3AttemptSuccessReceipt,
+        _receipt: &crate::attempt_receipt::V3AttemptSuccessReceipt,
         failure_session_scope: &V3ProviderFailureSessionScope,
         provider_id: &str,
         interface_id: &str,
@@ -522,7 +522,7 @@ impl V3ProviderFailureRuntimeHealth {
     #[cfg(test)]
     pub(crate) fn record_provider_success_in_failure_scope(
         &self,
-        _receipt: &crate::nodes::V3AttemptSuccessReceipt,
+        _receipt: &crate::attempt_receipt::V3AttemptSuccessReceipt,
         failure_session_scope: &V3ProviderFailureSessionScope,
         provider_id: &str,
         auth_alias: Option<&str>,
@@ -543,7 +543,7 @@ impl V3ProviderFailureRuntimeHealth {
     #[cfg(test)]
     pub(crate) fn record_provider_success_in_failure_scope_for_interface(
         &self,
-        _receipt: &crate::nodes::V3AttemptSuccessReceipt,
+        _receipt: &crate::attempt_receipt::V3AttemptSuccessReceipt,
         failure_session_scope: &V3ProviderFailureSessionScope,
         provider_id: &str,
         interface_id: &str,

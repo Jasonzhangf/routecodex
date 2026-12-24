@@ -57,13 +57,16 @@ export ANTHROPIC_API_KEY="your_anthropic_key"
 
 ## 文档
 
+- [文档入口](docs/README.md)：当前有效文档的唯一导航
+- [AGENTS.md](AGENTS.md)：项目合同、优先级与任务路由
+- [AppSDK 治理路由](docs/agent-routing/50-appsdk-governance.md)
+- [透明代理与运行时合同](docs/agent-routing/15-transparent-proxy-contract.md)
+- [V3 架构与真源路由](docs/agent-routing/10-runtime-ssot-routing.md)
 - [V3 workspace 与边界](v3/README.md)
-- [V3 系统定义](docs/design/v3-system-definition.md)
-- [V3 入出站设计](docs/V3_INBOUND_OUTBOUND_DESIGN.md)
-- [V3 Hub relay 固定流水线](docs/design/v3-hub-relay-fixed-pipeline-contract.md)
-- [架构总览](docs/ARCHITECTURE.md)
-- [错误处理](docs/error-handling-v2.md)
-- [路由指令](docs/routing-instructions.md)
-- [AGENTS.md](AGENTS.md)
+- [rcc-dev-skills](.agents/skills/rcc-dev-skills/SKILL.md)
+- [rcc-v3-architecture](.agents/skills/rcc-v3-architecture/SKILL.md)
+- [verify-routecodex](.agents/skills/verify-routecodex/SKILL.md)：隔离环境实证验证与 Feature 地图
+
+历史审计、goal 和执行记录保留在 `docs/goals/`、`docs/audits/`、`docs/loops/`；它们不作为当前合同入口，当前约束以 `AGENTS.md` 与 `docs/agent-routing/` 为准。
 
 V2 历史资料已从仓库物理移除，不得恢复 archive、package、build、CI 或默认测试入口。

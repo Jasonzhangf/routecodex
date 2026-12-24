@@ -5,7 +5,7 @@
 use super::table_fsm::{
     eval_deny_guards, ordered, DenyGuard, TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec,
 };
-use crate::hub_v1::V3HubProviderWireProtocol;
+use crate::protocol_contract::V3HubProviderWireProtocol;
 use crate::nodes::V3Execution11ProtocolDecisionMode;
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};

@@ -766,7 +766,7 @@ fn bind_request_ingress_chain<S, O>(
     )
 }
 
-pub(super) fn run_precompiled_request_ingress<N, Out, Err, FNorm, FRes>(
+pub(crate) fn run_precompiled_request_ingress<N, Out, Err, FNorm, FRes>(
     input: Value,
     normalize: FNorm,
     resolve: FRes,

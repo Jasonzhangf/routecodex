@@ -1,7 +1,10 @@
 use super::{OperationRunnerError, V3Err01SourceInput};
-use crate::hub_v1::{V3HubEntryProtocol, V3HubExecutionMode};
+use crate::protocol_contract::{
+    provider_wire_protocol_for_selected_candidate, V3HubEntryProtocol, V3HubExecutionMode,
+    V3HubProviderWireProtocol,
+};
 use crate::nodes::V3Execution11ProtocolDecisionMode;
-use crate::provider_failure_runtime_policy::{
+use crate::policy_api::{
     expand_v3_relay_target_candidates_from_opaque_hit, raise_v3_source_via_err01,
     V3ProviderFailureRuntimeHealth,
 };
@@ -98,7 +101,7 @@ pub(crate) enum V3PlanExecutionStop {
         source: Option<V3Error01SourceRaised>,
     },
     Failed(V3Error01SourceRaised),
-    OperatorFault(crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault),
+    OperatorFault(crate::policy_api::V3RelayErrorOperatorFault),
 }
 
 pub(crate) enum V3PlanExecutionOutcome {
@@ -113,7 +116,7 @@ pub(crate) enum V3PlanExecutionOutcome {
         source: Option<V3Error01SourceRaised>,
     },
     Failed(V3Error01SourceRaised),
-    OperatorFault(crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault),
+    OperatorFault(crate::policy_api::V3RelayErrorOperatorFault),
 }
 
 enum PlanExecutionOperatorOutput {
@@ -131,7 +134,7 @@ enum PlanExecutionOperatorOutput {
         source: Option<V3Error01SourceRaised>,
     },
     Failed(V3Error01SourceRaised),
-    OperatorFault(crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault),
+    OperatorFault(crate::policy_api::V3RelayErrorOperatorFault),
 }
 
 struct PlanExecutionOperator {
@@ -184,7 +187,7 @@ impl PlanExecutionOperator {
     fn decide_execution_mode(
         &self,
         selected: V3Target10ConcreteProviderSelected,
-    ) -> crate::shared_parts::V3DirectSourceResult<crate::nodes::V3Execution11ProtocolDecision>
+    ) -> crate::direct_source_error_api::V3DirectSourceResult<crate::nodes::V3Execution11ProtocolDecision>
     {
         let (entry_protocol, allowed_modes) = match &self.mode_policy {
             V3PlanExecutionModePolicy::RelayOnly { entry_protocol } => {
@@ -202,15 +205,15 @@ impl PlanExecutionOperator {
                     .iter()
                     .any(|mode| mode.eq_ignore_ascii_case("relay"));
                 let mode = super::resolve_execution_mode_plan(&super::V3ExecutionModePlanContext {
-                    entry_protocol: crate::hub_v1::V3HubProviderWireProtocol::Responses,
-                    selected_provider_protocol: crate::hub_v1::V3HubProviderWireProtocol::Responses,
+                    entry_protocol: V3HubProviderWireProtocol::Responses,
+                    selected_provider_protocol: V3HubProviderWireProtocol::Responses,
                     direct_allowed,
                     relay_allowed,
                     responses_process_requires_relay: false,
                     native_compact: true,
                 })
                 .map_err(|rejection| {
-                    crate::shared_parts::direct_plain_error(
+                    crate::direct_source_error_api::direct_plain_error(
                         V3ErrorSourceKind::RuntimeFailure,
                         "V3Execution11ProtocolDecision",
                         rejection.code,
@@ -222,8 +225,8 @@ impl PlanExecutionOperator {
                 // setting cannot represent that compact object.
                 return Ok(crate::nodes::V3Execution11ProtocolDecision {
                     mode,
-                    entry_protocol: crate::hub_v1::V3HubProviderWireProtocol::Responses,
-                    selected_provider_protocol: crate::hub_v1::V3HubProviderWireProtocol::Responses,
+                    entry_protocol: V3HubProviderWireProtocol::Responses,
+                    selected_provider_protocol: V3HubProviderWireProtocol::Responses,
                     target: selected,
                 });
             }
@@ -265,9 +268,9 @@ impl PlanExecutionOperator {
                 .candidates
                 .iter()
                 .filter(|candidate| {
-                    !(crate::hub_v1::provider_wire_protocol_for_selected_candidate(candidate)
+                    !(provider_wire_protocol_for_selected_candidate(candidate)
                         .is_ok_and(|protocol| {
-                            protocol == crate::hub_v1::V3HubProviderWireProtocol::Responses
+                            protocol == V3HubProviderWireProtocol::Responses
                         })
                         && candidate.responses_transport
                             == routecodex_v3_config::V3ResponsesTransportKind::Http)
@@ -292,7 +295,7 @@ impl PlanExecutionOperator {
                     V3PreferredSelection::Fresh(choice) | V3PreferredSelection::FailedRetry(choice),
                 ) => {
                     if let Some(control) = self.request_execution_control.as_ref() {
-                        if !crate::provider_failure_runtime_policy::try_reserve_preferred_in_flight(
+                        if !crate::policy_api::try_reserve_preferred_in_flight(
                             control,
                             &choice.candidate,
                         ) {
@@ -333,7 +336,7 @@ impl PlanExecutionOperator {
                             }),
                             _ => None,
                         };
-                    match crate::provider_failure_runtime_policy::select_v3_target_with_session_then_global_and_skips(
+                    match crate::policy_api::select_v3_target_with_session_then_global_and_skips(
                         &V3TargetInterpreter::default(),
                         expanded.clone(),
                         &self.failure_session_scope,
@@ -359,7 +362,7 @@ impl PlanExecutionOperator {
                 }
             };
             let identity = choice.candidate.active_key_identity();
-            let observation = crate::provider_failure_runtime_policy::refresh_selected_dispatch(
+            let observation = crate::policy_api::refresh_selected_dispatch(
                 &choice,
                 Some(&expanded),
                 self.active_keys.as_deref(),
@@ -378,7 +381,7 @@ impl PlanExecutionOperator {
             }
             if failed_retry
                 || reason
-                    == crate::provider_failure_runtime_policy::V3SelectionInvalidation::Unavailable
+                    == crate::policy_api::V3SelectionInvalidation::Unavailable
             {
                 let in_flight_key = format!(
                     "{}:{}",
@@ -694,7 +697,9 @@ pub(crate) fn saturated_wait_policy(
         .unwrap_or(60_000);
     let queue_key = saturated
         .iter()
-        .find(|candidate| !wait_until_slot || (candidate.is_local && candidate.concurrency_wait_until_slot))
+        .find(|candidate| {
+            !wait_until_slot || (candidate.is_local && candidate.concurrency_wait_until_slot)
+        })
         .map(|candidate| format!("{}:{}", candidate.provider_id, candidate.auth_alias))
         .unwrap_or_else(|| "default".to_string());
     V3SaturatedWaitPolicy {

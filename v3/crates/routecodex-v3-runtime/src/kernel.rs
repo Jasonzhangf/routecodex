@@ -1,5 +1,5 @@
 use crate::direct_response_hooks::V3DirectResponseCompatBlock;
-use crate::execution_control::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
+use crate::shared_parts::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
 use crate::hooks::{build_v3_provider_error_source, V3HookRegistry};
 use crate::hub_v1::{
     record_v3_provider_sse_json_frame_for_protocol, V3HubProviderWireProtocol,
@@ -67,9 +67,7 @@ pub(crate) use direct_runtime_helpers_stream::{
 };
 #[cfg(test)]
 pub(crate) use direct_state::V3DirectDebugNodePublication;
-#[path = "kernel/direct_response_thinking_compat.rs"]
-mod direct_response_thinking_compat;
-pub(crate) use direct_response_thinking_compat::{
+pub(crate) use crate::direct_thinking_compat::{
     rewrite_v3_direct_thinking_attempt, wrap_v3_direct_responses_thinking_tag_consumer_stream,
 };
 #[path = "kernel/direct_protocol_plan.rs"]
