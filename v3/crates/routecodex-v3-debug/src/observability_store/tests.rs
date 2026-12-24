@@ -2,6 +2,44 @@ use super::*;
 use routecodex_v3_config::internal::v3_observability_max_record_bytes;
 use serde_json::json;
 
+// Test-only fence at the last coverage publication of a closing generation.
+//
+// The owner writes coverage before it publishes the closed generation, so this
+// fence runs between both writes and lets a test observe the generation file
+// while the last coverage write is still outstanding.
+thread_local! {
+    static V3_PROVIDER_USAGE_COVERAGE_BEFORE_CLOSE: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+    static V3_PROVIDER_USAGE_CLOSING_COVERAGE_DEPTH: std::cell::Cell<u32> =
+        const { std::cell::Cell::new(0) };
+}
+
+pub(super) fn install_coverage_before_close_fence(fence: Box<dyn FnMut()>) {
+    V3_PROVIDER_USAGE_COVERAGE_BEFORE_CLOSE.with(|slot| *slot.borrow_mut() = Some(fence));
+}
+
+/// Marks the coverage write that belongs to a closing generation.
+pub(super) fn enter_closing_coverage() {
+    V3_PROVIDER_USAGE_CLOSING_COVERAGE_DEPTH.with(|depth| depth.set(depth.get() + 1));
+}
+
+pub(super) fn leave_closing_coverage() {
+    V3_PROVIDER_USAGE_CLOSING_COVERAGE_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
+}
+
+/// Runs the fence at the single coverage publication point of a closing
+/// generation, so the closed state stays unpublished while the writer is parked.
+pub(super) fn run_coverage_before_close_fence() {
+    if V3_PROVIDER_USAGE_CLOSING_COVERAGE_DEPTH.with(std::cell::Cell::get) == 0 {
+        return;
+    }
+    V3_PROVIDER_USAGE_COVERAGE_BEFORE_CLOSE.with(|slot| {
+        if let Some(fence) = slot.borrow_mut().as_mut() {
+            fence();
+        }
+    });
+}
+
 fn temp_dir(label: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("v3-obs-io-test-{label}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
