@@ -472,7 +472,6 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
         V3Stage::RequestInbound,
         "responses",
         payload,
-        &(),
         Some(&stage_context),
     )
 }

@@ -16,11 +16,10 @@
 
 use crate::protocol_tables::{
     map_field as table_map_field, map_value as table_map_value,
-    stage_tables::{run_stage_with_context, V3Stage, V3StageOperator},
+    stage_tables::{run_stage_with_context, V3Stage},
     V3TableDirection, V3TableKind,
 };
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
 
 const V3_GEMINI_PROTOCOL: &str = "gemini";
 const GEMINI_NATIVE_FIELDS_KEY: &str = "gemini_native_fields";
@@ -53,23 +52,122 @@ pub fn build_v3_chat_canonical_request_from_gemini_payload(
     let root = payload.as_object().ok_or_else(|| {
         "Gemini request payload must be an object before Chat canonicalization".to_string()
     })?;
-    root.get("contents")
+    let contents = root
+        .get("contents")
         .and_then(Value::as_array)
         .ok_or_else(|| {
             "Gemini request contents must be an array before Chat canonicalization".to_string()
         })?;
     let mut stage_context = Map::new();
+    let mut messages = Vec::new();
+    if let Some(system_instruction) = root.get("systemInstruction") {
+        if let (Some(content), Some(parts)) = (
+            system_instruction.as_object(),
+            system_instruction.get("parts").and_then(Value::as_array),
+        ) {
+            append_gemini_content_turn(&mut messages, 0, content, "system", parts)?;
+        } else if let Some(text) = gemini_system_instruction_text(system_instruction)? {
+            messages.push(json!({"role":"system","content":text}));
+        }
+    }
+    for (content_index, content) in contents.iter().enumerate() {
+        let content = content.as_object().ok_or_else(|| {
+            "Gemini content must be an object before Chat canonicalization".to_string()
+        })?;
+        let raw_role = content
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("user");
+        let hub_role = gemini_chat_role(raw_role)?;
+        let parts = content
+            .get("parts")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                "Gemini content parts must be an array before Chat canonicalization".to_string()
+            })?;
+        append_gemini_content_turn(&mut messages, content_index, content, hub_role, parts)?;
+    }
+    stage_context.insert("messages".to_string(), Value::Array(messages));
+
     let mut generation_fields = Map::new();
     apply_gemini_generation_config(root.get("generationConfig"), &mut generation_fields)?;
     stage_context.insert(
         "generation_fields".to_string(),
-        Value::Object(generation_fields),
+        Value::Object(generation_fields.clone()),
     );
+
+    let (tools, tool_declarations) = build_gemini_canonical_tools_with_bindings(root.get("tools"))?;
+    if let Some(tools) = tools {
+        stage_context.insert("tools".to_string(), tools);
+    }
+    let tool_config = build_gemini_canonical_tool_choice_with_bindings(root.get("toolConfig"))?;
+    if let Some(tool_choice) = tool_config.choice.clone() {
+        stage_context.insert("tool_choice".to_string(), tool_choice);
+    }
+
+    let mut request_fields = root.clone();
+    request_fields.remove("contents");
+    if let Some(instruction) = request_fields
+        .get_mut("systemInstruction")
+        .and_then(Value::as_object_mut)
+    {
+        instruction.remove("parts");
+        if instruction.is_empty() {
+            request_fields.remove("systemInstruction");
+        }
+    } else {
+        request_fields.remove("systemInstruction");
+    }
+    request_fields.remove("tools");
+    request_fields.remove("toolConfig");
+    request_fields.remove("generationConfig");
+    request_fields.remove("model");
+    request_fields.remove("tool_choice");
+    for key in V3_GEMINI_GENERATION_SCALAR_FIELDS
+        .into_iter()
+        .chain(GEMINI_THINKING_FIELDS)
+    {
+        request_fields.remove(key);
+    }
+    let generation_mapped =
+        routecodex_v3_config::table_fsm::matching(&V3_GEMINI_GENERATION_SCALAR_FIELDS, |key| {
+            generation_fields.contains_key(*key)
+        })
+        .next()
+        .is_some()
+            || routecodex_v3_config::table_fsm::matching(&GEMINI_THINKING_FIELDS, |key| {
+                generation_fields.contains_key(*key)
+            })
+            .next()
+            .is_some();
+    if let Some(tools_declaration_fields) = tool_declarations {
+        request_fields.insert("tools".to_string(), tools_declaration_fields);
+    }
+    if let Some(tool_config_residual) = tool_config.residual {
+        request_fields.insert("toolConfig".to_string(), tool_config_residual);
+    }
+    if generation_fields.contains_key("generation") || generation_mapped {
+        request_fields.insert(
+            "generationConfig".to_string(),
+            generation_fields
+                .get("generation")
+                .cloned()
+                .unwrap_or_else(|| Value::Object(Map::new())),
+        );
+    }
+    if !request_fields.is_empty() {
+        stage_context.insert(
+            "routecodex_chat_extension".to_string(),
+            json!({GEMINI_NATIVE_FIELDS_KEY: [{
+                "kind": "request",
+                "fields": Value::Object(request_fields),
+            }]}),
+        );
+    }
     let request = run_stage_with_context(
         V3Stage::RequestInbound,
         V3_GEMINI_PROTOCOL,
         payload,
-        &GeminiRequestInboundOperators,
         Some(&stage_context),
     )?;
     let has_messages = request
@@ -80,182 +178,6 @@ pub fn build_v3_chat_canonical_request_from_gemini_payload(
         return Err("Gemini Chat canonicalization produced no messages".to_string());
     }
     Ok(request)
-}
-
-struct GeminiRequestInboundOperators;
-
-const GEMINI_TOOL_DECLARATIONS_SCRATCH: &str = "__gemini_tool_declarations";
-const GEMINI_TOOL_CONFIG_RESIDUAL_SCRATCH: &str = "__gemini_tool_config_residual";
-
-fn gemini_stage_messages(output: &mut Map<String, Value>) -> &mut Vec<Value> {
-    let entry = output
-        .entry("messages".to_string())
-        .or_insert_with(|| Value::Array(Vec::new()));
-    if !entry.is_array() {
-        *entry = Value::Array(Vec::new());
-    }
-    entry.as_array_mut().expect("messages is an array")
-}
-
-impl V3StageOperator for GeminiRequestInboundOperators {
-    fn apply(
-        &self,
-        operator: &str,
-        root: &Value,
-        source: Option<&Value>,
-        output: &mut Map<String, Value>,
-        scratch: &mut BTreeMap<String, Value>,
-    ) -> Result<(), String> {
-        match operator {
-            "gemini.system_instruction" => {
-                let Some(system_instruction) = source else {
-                    return Ok(());
-                };
-                if let (Some(content), Some(parts)) = (
-                    system_instruction.as_object(),
-                    system_instruction.get("parts").and_then(Value::as_array),
-                ) {
-                    append_gemini_content_turn(
-                        gemini_stage_messages(output),
-                        0,
-                        content,
-                        "system",
-                        parts,
-                    )?;
-                } else if let Some(text) = gemini_system_instruction_text(system_instruction)? {
-                    gemini_stage_messages(output).push(json!({"role":"system","content":text}));
-                }
-                Ok(())
-            }
-            "gemini.contents" => {
-                let contents = source.and_then(Value::as_array).ok_or_else(|| {
-                    "Gemini request contents must be an array before Chat canonicalization"
-                        .to_string()
-                })?;
-                for (content_index, content) in contents.iter().enumerate() {
-                    let content = content.as_object().ok_or_else(|| {
-                        "Gemini content must be an object before Chat canonicalization".to_string()
-                    })?;
-                    let raw_role = content
-                        .get("role")
-                        .and_then(Value::as_str)
-                        .unwrap_or("user");
-                    let hub_role = gemini_chat_role(raw_role)?;
-                    let parts =
-                        content
-                            .get("parts")
-                            .and_then(Value::as_array)
-                            .ok_or_else(|| {
-                                "Gemini content parts must be an array before Chat canonicalization"
-                                    .to_string()
-                            })?;
-                    append_gemini_content_turn(
-                        gemini_stage_messages(output),
-                        content_index,
-                        content,
-                        hub_role,
-                        parts,
-                    )?;
-                }
-                Ok(())
-            }
-            "gemini.tools" => {
-                let (tools, tool_declarations) =
-                    build_gemini_canonical_tools_with_bindings(source)?;
-                if let Some(tools) = tools {
-                    output.insert("tools".to_string(), tools);
-                }
-                if let Some(tool_declarations) = tool_declarations {
-                    scratch.insert(
-                        GEMINI_TOOL_DECLARATIONS_SCRATCH.to_string(),
-                        tool_declarations,
-                    );
-                }
-                Ok(())
-            }
-            "gemini.tool_config" => {
-                let tool_config = build_gemini_canonical_tool_choice_with_bindings(source)?;
-                if let Some(tool_choice) = tool_config.choice {
-                    output.insert("tool_choice".to_string(), tool_choice);
-                }
-                if let Some(residual) = tool_config.residual {
-                    scratch.insert(GEMINI_TOOL_CONFIG_RESIDUAL_SCRATCH.to_string(), residual);
-                }
-                Ok(())
-            }
-            "gemini.request_residual" => {
-                let root = root.as_object().ok_or_else(|| {
-                    "Gemini request payload must be an object before Chat canonicalization"
-                        .to_string()
-                })?;
-                let mut request_fields = root.clone();
-                request_fields.remove("contents");
-                if let Some(instruction) = request_fields
-                    .get_mut("systemInstruction")
-                    .and_then(Value::as_object_mut)
-                {
-                    instruction.remove("parts");
-                    if instruction.is_empty() {
-                        request_fields.remove("systemInstruction");
-                    }
-                } else {
-                    request_fields.remove("systemInstruction");
-                }
-                request_fields.remove("tools");
-                request_fields.remove("toolConfig");
-                request_fields.remove("generationConfig");
-                request_fields.remove("model");
-                request_fields.remove("tool_choice");
-                for key in V3_GEMINI_GENERATION_SCALAR_FIELDS
-                    .into_iter()
-                    .chain(GEMINI_THINKING_FIELDS)
-                {
-                    request_fields.remove(key);
-                }
-                let generation_mapped = routecodex_v3_config::table_fsm::matching(
-                    &V3_GEMINI_GENERATION_SCALAR_FIELDS,
-                    |key| output.contains_key(*key),
-                )
-                .next()
-                .is_some()
-                    || routecodex_v3_config::table_fsm::matching(&GEMINI_THINKING_FIELDS, |key| {
-                        output.contains_key(*key)
-                    })
-                    .next()
-                    .is_some();
-                if let Some(tools_declaration_fields) =
-                    scratch.remove(GEMINI_TOOL_DECLARATIONS_SCRATCH)
-                {
-                    request_fields.insert("tools".to_string(), tools_declaration_fields);
-                }
-                if let Some(tool_config) = scratch.remove(GEMINI_TOOL_CONFIG_RESIDUAL_SCRATCH) {
-                    request_fields.insert("toolConfig".to_string(), tool_config);
-                }
-                if output.contains_key("generation") || generation_mapped {
-                    request_fields.insert(
-                        "generationConfig".to_string(),
-                        output
-                            .get("generation")
-                            .cloned()
-                            .unwrap_or_else(|| Value::Object(Map::new())),
-                    );
-                }
-                if !request_fields.is_empty() {
-                    output.insert(
-                        "routecodex_chat_extension".to_string(),
-                        json!({GEMINI_NATIVE_FIELDS_KEY: [{
-                            "kind": "request",
-                            "fields": Value::Object(request_fields),
-                        }]}),
-                    );
-                }
-                Ok(())
-            }
-            other => Err(format!(
-                "unknown gemini request inbound stage operator '{other}'"
-            )),
-        }
-    }
 }
 
 /// 查 role_map 的 gemini 列，得到 canonical hub role。表是映射真源。
