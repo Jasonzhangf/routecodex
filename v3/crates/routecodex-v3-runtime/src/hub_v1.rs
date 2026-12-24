@@ -29,10 +29,6 @@ pub(crate) use provider_request_dry_run::{
     V3ProviderRequestDryRunNoNetworkTransport,
 };
 mod provider_compat_shared;
-#[cfg(test)]
-use provider_compat_shared::{
-    build_v3_provider_transport_request_from_parts, V3ProviderWireTransportContext,
-};
 pub(crate) use provider_compat_shared::{
     construct_direct_provider_transport, is_v3_retain_request_cipher, provider_protocol_compat_id,
     provider_wire_protocol_for_provider_type, provider_wire_protocol_for_selected_candidate,
