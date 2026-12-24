@@ -11,7 +11,8 @@
 //! 收敛；JSON 响应链（resp01->02->03->04->05->06）经 `project_json_response` 收敛。
 
 use super::relay_runtime_shared::{
-    provider_response_governance_failure, relay_handoff_entry_state,
+    guard_relay_sse_first_frame_with_elapsed, provider_response_governance_failure,
+    relay_handoff_entry_state,
 };
 use super::*;
 use crate::nodes::{V3AttemptStoreError, V3CommittedClientSseBuilder};
@@ -42,7 +43,7 @@ use std::sync::{Arc, Mutex};
 pub(crate) struct RelayTransportTimeout(Arc<AtomicBool>);
 
 impl RelayTransportTimeout {
-    fn record(&self) {
+    pub(super) fn record(&self) {
         self.0.store(true, Ordering::Release);
     }
 
@@ -230,92 +231,6 @@ async fn guard_relay_sse_first_frame(
         &RelayTransportTimeout::default(),
     )
     .await
-}
-
-pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
-    request_id: &str,
-    provider_id: &str,
-    provider_protocol: V3HubProviderWireProtocol,
-    stream: routecodex_v3_provider_responses::V3ProviderSseStream,
-    sse_first_frame_timeout_ms: Option<u64>,
-    sse_first_frame_elapsed: std::time::Duration,
-    allow_responses_incomplete: bool,
-    timeout: &RelayTransportTimeout,
-) -> Result<routecodex_v3_provider_responses::V3ProviderSseStream, V3ProviderError> {
-    let first_frame_timeout = sse_first_frame_timeout_ms
-        .map(std::time::Duration::from_millis)
-        .ok_or_else(|| V3ProviderError::Transport {
-            request_id: request_id.to_string(),
-            provider_id: provider_id.to_string(),
-            reason: "published provider SSE first-frame timeout is missing".to_string(),
-        })?
-        .saturating_sub(sse_first_frame_elapsed);
-    match crate::shared_parts::protocol_helpers::guard_v3_provider_sse_first_frame(
-        provider_protocol,
-        stream,
-        first_frame_timeout,
-        allow_responses_incomplete,
-        false,
-        false,
-    )
-    .await
-    {
-        Ok(stream) => Ok(stream),
-        Err(crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::Timeout {
-            before_any_chunk,
-        }) => {
-            timeout.record();
-            Err(V3ProviderError::Transport {
-                request_id: request_id.to_string(),
-                provider_id: provider_id.to_string(),
-                reason: if before_any_chunk {
-                    "provider SSE stream did not produce a first frame within timeout".to_string()
-                } else {
-                    "provider SSE stream did not produce a semantic first frame within timeout"
-                        .to_string()
-                },
-            })
-        }
-        Err(crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::Empty {
-            before_any_chunk,
-        }) => Err(V3ProviderError::Transport {
-            request_id: request_id.to_string(),
-            provider_id: provider_id.to_string(),
-            reason: if before_any_chunk {
-                "provider SSE stream ended before first frame".to_string()
-            } else {
-                "provider SSE stream ended before semantic first frame".to_string()
-            },
-        }),
-        Err(crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::Transport(error)) => {
-            Err(error)
-        }
-        Err(crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::SseTransport(
-            error,
-        )) => Err(V3ProviderError::MalformedSse {
-            request_id: request_id.to_string(),
-            provider_id: provider_id.to_string(),
-            reason: error.to_string(),
-        }),
-        Err(crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::InvalidEvent {
-            message,
-            ..
-        }) => Err(V3ProviderError::MalformedSse {
-            request_id: request_id.to_string(),
-            provider_id: provider_id.to_string(),
-            reason: message,
-        }),
-        Err(
-            crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::ProviderFailure {
-                code,
-                message,
-            },
-        ) => Err(V3ProviderError::MalformedSse {
-            request_id: request_id.to_string(),
-            provider_id: provider_id.to_string(),
-            reason: format!("provider emitted {code}: {message}"),
-        }),
-    }
 }
 
 /// The residence deadline can end the wait for the first provider frame.
