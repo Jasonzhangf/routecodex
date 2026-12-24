@@ -529,10 +529,7 @@ async fn test_home_peer_lease_is_admitted_only_after_cleanup() {
         .expect("the peer must be admitted after the owner cleanup completes");
     peer.join().expect("peer observation thread");
 
-    let peer_observed_home = observed_home
-        .lock()
-        .expect("peer observation lock")
-        .clone();
+    let peer_observed_home = observed_home.lock().expect("peer observation lock").clone();
     assert_eq!(
         peer_observed_home, home_before_private_lease,
         "the admitted peer must observe the restored HOME, never the owned fixture path"
