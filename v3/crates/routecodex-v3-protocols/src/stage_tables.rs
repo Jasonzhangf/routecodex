@@ -49,6 +49,7 @@ pub enum V3StageOp {
     CopyOrConst(Value),
     ContextCopy(String),
     ContextCopyIfPresent(String),
+    ContextMerge(String),
     ScratchCopy(String),
     MapValue {
         kind: V3TableKind,
@@ -264,6 +265,15 @@ fn parse_rule(
                 })?
                 .to_string(),
         ),
+        "context_merge" => V3StageOp::ContextMerge(
+            rule.get("key")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    format!("stage table '{table_id}' rules[{index}] context_merge missing 'key'")
+                })?
+                .to_string(),
+        ),
         "scratch" => V3StageOp::ScratchCopy(
             rule.get("key")
                 .and_then(Value::as_str)
@@ -419,6 +429,32 @@ pub fn run_stage_with_context(
             V3StageOp::ContextCopyIfPresent(key) => {
                 if let Some(value) = context.and_then(|context| context.get(key)) {
                     set_path_value(&mut output, &rule.target, value.clone())?;
+                }
+            }
+            V3StageOp::ContextMerge(key) => {
+                let context = context.ok_or_else(|| {
+                    format!(
+                        "stage table '{}' rule for target '{}' requires stage context",
+                        stage.table_id(),
+                        rule.target
+                    )
+                })?;
+                let value = context.get(key).ok_or_else(|| {
+                    format!(
+                        "stage table '{}' context missing key '{key}' for target '{}'",
+                        stage.table_id(),
+                        rule.target
+                    )
+                })?;
+                let object = value.as_object().ok_or_else(|| {
+                    format!(
+                        "stage table '{}' context key '{key}' must be an object for target '{}'",
+                        stage.table_id(),
+                        rule.target
+                    )
+                })?;
+                for (key, value) in object {
+                    output.insert(key.clone(), value.clone());
                 }
             }
             V3StageOp::ScratchCopy(key) => {
@@ -585,6 +621,7 @@ pub fn run_process_stage_static(
             V3StageOp::CopyOrConst(_)
             | V3StageOp::ContextCopy(_)
             | V3StageOp::ContextCopyIfPresent(_)
+            | V3StageOp::ContextMerge(_)
             | V3StageOp::ScratchCopy(_) => {
                 return Err(format!(
                     "process stage does not support context/decorated ops for target '{}'",
@@ -704,8 +741,17 @@ mod tests {
     fn preserve_op_starts_from_the_complete_source_object() {
         let input =
             json!({"input": "hello", "model": "m", "opaque_business_field": {"keep": true}});
-        let output = run_stage(V3Stage::RequestInbound, "responses", &input, &NoopOperators)
-            .expect("responses inbound table run");
+        let mut context = Map::new();
+        context.insert("messages".to_string(), json!([]));
+        context.insert("reasoning_fields".to_string(), json!({}));
+        let output = run_stage_with_context(
+            V3Stage::RequestInbound,
+            "responses",
+            &input,
+            &NoopOperators,
+            Some(&context),
+        )
+        .expect("responses inbound table run");
         assert_eq!(output["opaque_business_field"], json!({"keep": true}));
         assert_eq!(output["model"], "m");
         assert!(output.get("input").is_none());
@@ -806,5 +852,25 @@ mod tests {
         )
         .expect("scratch stage run");
         assert_eq!(output["gemini_candidate_outcomes"], json!([{"ok": true}]));
+    }
+    #[test]
+    fn context_merge_op_merges_context_fields_into_output_root() {
+        let input = json!({"model": "m"});
+        let mut context = Map::new();
+        context.insert("messages".to_string(), json!([]));
+        context.insert(
+            "reasoning_fields".to_string(),
+            json!({"reasoning_effort": "high", "reasoning_mode": "auto"}),
+        );
+        let output = run_stage_with_context(
+            V3Stage::RequestInbound,
+            "responses",
+            &input,
+            &NoopOperators,
+            Some(&context),
+        )
+        .expect("context merge stage run");
+        assert_eq!(output["reasoning_effort"], json!("high"));
+        assert_eq!(output["reasoning_mode"], json!("auto"));
     }
 }

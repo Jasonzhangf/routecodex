@@ -16,7 +16,7 @@
 
 use crate::protocol_tables::{
     map_field as table_map_field, map_value as table_map_value,
-    stage_tables::{run_stage, V3Stage, V3StageOperator},
+    stage_tables::{run_stage_with_context, V3Stage, V3StageOperator},
     V3TableDirection, V3TableKind,
 };
 use serde_json::{json, Map, Value};
@@ -58,11 +58,19 @@ pub fn build_v3_chat_canonical_request_from_gemini_payload(
         .ok_or_else(|| {
             "Gemini request contents must be an array before Chat canonicalization".to_string()
         })?;
-    let request = run_stage(
+    let mut stage_context = Map::new();
+    let mut generation_fields = Map::new();
+    apply_gemini_generation_config(root.get("generationConfig"), &mut generation_fields)?;
+    stage_context.insert(
+        "generation_fields".to_string(),
+        Value::Object(generation_fields),
+    );
+    let request = run_stage_with_context(
         V3Stage::RequestInbound,
         V3_GEMINI_PROTOCOL,
         payload,
         &GeminiRequestInboundOperators,
+        Some(&stage_context),
     )?;
     let has_messages = request
         .get("messages")
@@ -173,10 +181,6 @@ impl V3StageOperator for GeminiRequestInboundOperators {
                 if let Some(residual) = tool_config.residual {
                     scratch.insert(GEMINI_TOOL_CONFIG_RESIDUAL_SCRATCH.to_string(), residual);
                 }
-                Ok(())
-            }
-            "gemini.generation_config" => {
-                apply_gemini_generation_config(source, output)?;
                 Ok(())
             }
             "gemini.request_residual" => {
