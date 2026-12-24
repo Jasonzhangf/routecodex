@@ -323,7 +323,7 @@ pub struct V3ProviderErrorActionPolicyAuthoringConfig {
     pub action: Option<V3ProviderErrorActionAuthoringConfig>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
 pub enum V3ProviderDispositionStepAuthoringConfig {
     WaitRetry {
@@ -789,26 +789,8 @@ pub struct V3ForwarderAuthoringConfig {
     pub features: BTreeMap<String, bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct V3ForwarderTargetAuthoringConfig {
-    #[serde(default)]
-    pub kind: V3RouteTargetKind,
-    #[serde(default)]
-    pub id: Option<String>,
-    #[serde(default)]
-    pub provider: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub key: Option<String>,
-    #[serde(default)]
-    pub interface: Option<String>,
-    #[serde(default)]
-    pub priority: Option<i32>,
-    #[serde(default)]
-    pub weight: Option<u32>,
-}
+/// Forwarder targets share the route-pool target shape.
+pub type V3ForwarderTargetAuthoringConfig = V3RoutePoolTargetAuthoringConfig;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -822,7 +804,7 @@ pub struct V3RouteGroupAuthoringConfig {
     pub features: BTreeMap<String, bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct V3RoutePolicyAuthoringConfig {
     pub id: String,
@@ -831,13 +813,13 @@ pub struct V3RoutePolicyAuthoringConfig {
     pub action: V3RouteActionAuthoringConfig,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum V3RouteConditionAuthoringConfig {
     CurrentCompaction,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct V3RouteActionAuthoringConfig {
     pub select_route_pool: String,
@@ -876,9 +858,10 @@ pub struct V3RoutePoolMatchAuthoringConfig {
     pub max_input_tokens: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct V3RoutePoolTargetAuthoringConfig {
+    #[serde(default)]
     pub kind: V3RouteTargetKind,
     #[serde(default)]
     pub id: Option<String>,
@@ -1329,26 +1312,8 @@ pub struct V3ProviderErrorActionPolicyManifest {
     pub path: Vec<V3ProviderDispositionStepManifest>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum V3ProviderDispositionStepManifest {
-    WaitRetry {
-        retry_mode: V3ProviderErrorRetryMode,
-        max_attempts: u32,
-        backoff_ms: u64,
-        backoff_multiplier: Option<u64>,
-    },
-    Cooldown {
-        scope: V3ProviderErrorActionScope,
-        duration_ms: Option<u64>,
-        until_restart: Option<bool>,
-        provider_global_failure: bool,
-        failure_threshold: Option<u32>,
-    },
-    Project {
-        reason_code: String,
-        public_code: Option<String>,
-    },
-}
+/// Manifest step shares the authoring shape; compilation validates in place.
+pub type V3ProviderDispositionStepManifest = V3ProviderDispositionStepAuthoringConfig;
 
 pub type V3ProviderErrorPolicyScopeManifest = V3ProviderErrorPolicyScopeAuthoringConfig;
 
