@@ -10,7 +10,7 @@ use crate::provider_failure_runtime_policy::{
 use crate::runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingSummary};
 use crate::V3ResponsesProtocolExecutionPlan;
 use futures_util::StreamExt;
-use routecodex_v3_config::{V3Config05ManifestPublished, V3ProviderErrorActionPolicyManifest};
+use routecodex_v3_config::V3Config05ManifestPublished;
 #[cfg(test)]
 use routecodex_v3_debug::V3DebugError;
 use routecodex_v3_error::{V3ErrorActionScope, V3ErrorSourceKind, V3ProviderFailureSessionScope};
@@ -1580,7 +1580,6 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
             terminal_disposition: None,
             error_operator_fault: Some(fault.clone()),
             failed_attempt_evidence: None,
-            matched_policy: None,
             response_processing_code: None,
         };
         let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
