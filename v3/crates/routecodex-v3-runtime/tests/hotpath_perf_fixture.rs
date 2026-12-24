@@ -10,8 +10,8 @@
 use bytes::Bytes;
 use routecodex_v3_runtime::{
     build_v3_hub_req_inbound_01_client_raw, build_v3_provider_resp_inbound_01_raw,
-    compile_v3_hub_relay_request_hooks, compile_v3_hub_relay_response_hooks,
-    V3HubEntryProtocol, V3HubExecutionMode, V3HubInvocationSource, V3HubProviderWireProtocol,
+    compile_v3_hub_relay_request_hooks, compile_v3_hub_relay_response_hooks, V3HubEntryProtocol,
+    V3HubExecutionMode, V3HubInvocationSource, V3HubProviderWireProtocol,
     V3HubRelayResponseHookProfile, V3HubRequestHookProfile, V3HubTransportIntent,
 };
 use routecodex_v3_sse::{SseFrameSplitter, SseTransportLimits};
@@ -217,18 +217,8 @@ fn hotpath_perf_fixture() {
         request_payload(1024, 800),
         10,
     ));
-    emit(bench_sse(
-        "sse_frames_100",
-        sse_payload(100),
-        100,
-        100,
-    ));
-    emit(bench_sse(
-        "sse_frames_1000",
-        sse_payload(1000),
-        1000,
-        20,
-    ));
+    emit(bench_sse("sse_frames_100", sse_payload(100), 100, 100));
+    emit(bench_sse("sse_frames_1000", sse_payload(1000), 1000, 20));
     emit(bench_response(
         "response_responses_json_128kb",
         response_payload(128, 800),

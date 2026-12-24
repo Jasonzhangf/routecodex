@@ -757,18 +757,20 @@ pub(crate) fn direct_sse_frame_provider_failure_source(
     _compatibility_profile: Option<&str>,
     provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
 ) -> V3DirectSourceResult<DirectSseInitialFrameAction> {
-    classify_v3_sse_first_frame_fields(provider_protocol, fields, false, true).map_err(|error| match error {
-        V3SseFirstFrameGuardError::InvalidEvent { code, message } => {
-            build_v3_provider_sse_json_error(_provider_id, code, message)
+    classify_v3_sse_first_frame_fields(provider_protocol, fields, false, true).map_err(|error| {
+        match error {
+            V3SseFirstFrameGuardError::InvalidEvent { code, message } => {
+                build_v3_provider_sse_json_error(_provider_id, code, message)
+            }
+            V3SseFirstFrameGuardError::ProviderFailure { code, message } => {
+                build_v3_provider_sse_json_error(_provider_id, &code, message)
+            }
+            _ => build_v3_provider_sse_json_error(
+                _provider_id,
+                "provider_response_sse_event_invalid",
+                "first-frame classifier returned a transport error".to_string(),
+            ),
         }
-        V3SseFirstFrameGuardError::ProviderFailure { code, message } => {
-            build_v3_provider_sse_json_error(_provider_id, &code, message)
-        }
-        _ => build_v3_provider_sse_json_error(
-            _provider_id,
-            "provider_response_sse_event_invalid",
-            "first-frame classifier returned a transport error".to_string(),
-        ),
     })
 }
 

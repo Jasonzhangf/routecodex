@@ -287,22 +287,20 @@ pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
                 "provider SSE stream ended before semantic first frame".to_string()
             },
         }),
-        Err(
-            crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::Transport(error),
-        ) => Err(error),
-        Err(
-            crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::SseTransport(error),
-        ) => Err(V3ProviderError::MalformedSse {
+        Err(crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::Transport(error)) => {
+            Err(error)
+        }
+        Err(crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::SseTransport(
+            error,
+        )) => Err(V3ProviderError::MalformedSse {
             request_id: request_id.to_string(),
             provider_id: provider_id.to_string(),
             reason: error.to_string(),
         }),
-        Err(
-            crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::InvalidEvent {
-                message,
-                ..
-            },
-        ) => Err(V3ProviderError::MalformedSse {
+        Err(crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::InvalidEvent {
+            message,
+            ..
+        }) => Err(V3ProviderError::MalformedSse {
             request_id: request_id.to_string(),
             provider_id: provider_id.to_string(),
             reason: message,
