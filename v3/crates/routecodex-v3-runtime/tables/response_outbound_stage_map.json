@@ -134,8 +134,8 @@
       "protocol": "responses",
       "source": "$",
       "target": "output",
-      "op": "operator",
-      "operator": "responses.output_done_items"
+      "op": "context_if_present",
+      "key": "output_done_items"
     },
     {
       "protocol": "anthropic",

@@ -6,9 +6,9 @@
   "rules": [
     {"protocol": "openai_chat", "source": "$", "target": "$", "op": "preserve"},
     {"protocol": "openai_chat", "source": "max_output_tokens", "target": "max_completion_tokens", "op": "rename_if_absent"},
-    {"protocol": "openai_chat", "source": "$", "target": "reasoning_effort", "op": "operator", "operator": "openai_chat.reasoning_effort_from_reasoning"},
+    {"protocol": "openai_chat", "source": "$", "target": "reasoning_effort", "op": "context_if_present", "key": "reasoning_effort"},
     {"protocol": "responses", "source": "model", "target": "model", "op": "copy"},
-    {"protocol": "responses", "source": "messages", "target": "input", "op": "operator", "operator": "responses.input_from_messages"},
+    {"protocol": "responses", "source": "$", "target": "input", "op": "context", "key": "input_from_messages"},
     {"protocol": "responses", "source": "tools", "target": "tools", "op": "copy"},
     {"protocol": "responses", "source": "tool_choice", "target": "tool_choice", "op": "copy"},
     {"protocol": "responses", "source": "routecodex_chat_extension", "target": "routecodex_chat_extension", "op": "copy"},

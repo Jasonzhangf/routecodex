@@ -1334,46 +1334,26 @@ fn build_v3_responses_client_progress_response(response: &Value, response_id: &s
 /// SSE 事件级 completed/done 内嵌 response 的 item 表示投影：与
 /// `output_item.done` 事件保持一致（output_text -> message 包裹），
 /// 避免同一 SSE 流内同一 output 条目出现两种 client 语义。
-struct ResponsesResponseOutboundOperators;
-
-impl crate::protocol_tables::stage_tables::V3StageOperator for ResponsesResponseOutboundOperators {
-    fn apply(
-        &self,
-        operator: &str,
-        root: &Value,
-        _source: Option<&Value>,
-        output: &mut serde_json::Map<String, Value>,
-        _scratch: &mut std::collections::BTreeMap<String, Value>,
-    ) -> Result<(), String> {
-        match operator {
-            "responses.output_done_items" => {
-                if let Some(items) = root.get("output").and_then(Value::as_array) {
-                    let projected = items
-                        .iter()
-                        .map(project_v3_responses_client_event_output_item_done_item)
-                        .collect::<Vec<_>>();
-                    output.insert("output".to_string(), Value::Array(projected));
-                }
-                Ok(())
-            }
-            other => Err(format!(
-                "unknown Responses response outbound operator: {other}"
-            )),
-        }
-    }
-}
-
 pub(super) fn project_v3_responses_client_completed_response(
     response: &Value,
 ) -> Result<Value, String> {
     response
         .as_object()
         .ok_or("Responses client response must be an object")?;
-    crate::protocol_tables::stage_tables::run_stage(
+    let mut stage_context = Map::new();
+    if let Some(items) = response.get("output").and_then(Value::as_array) {
+        let projected = items
+            .iter()
+            .map(project_v3_responses_client_event_output_item_done_item)
+            .collect::<Vec<_>>();
+        stage_context.insert("output_done_items".to_string(), Value::Array(projected));
+    }
+    crate::protocol_tables::stage_tables::run_stage_with_context(
         crate::protocol_tables::stage_tables::V3Stage::ResponseOutbound,
         "responses",
         response,
-        &ResponsesResponseOutboundOperators,
+        &(),
+        Some(&stage_context),
     )
 }
 

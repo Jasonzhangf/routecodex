@@ -1,9 +1,9 @@
 use super::V3HubEntryProtocol;
 use crate::protocol_tables::responses_item_extension_field_pairs;
-use crate::protocol_tables::stage_tables::{run_stage_with_context, V3Stage, V3StageOperator};
+use crate::protocol_tables::stage_tables::{run_stage_with_context, V3Stage};
 use provider_compat_core::namespace_tools::resolve_responses_tool_declarations;
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 #[path = "responses_openai_codec/chat_extension_merge.rs"]
 mod chat_extension_merge;
 #[path = "responses_openai_codec/tool_output.rs"]
@@ -417,49 +417,6 @@ fn build_responses_chat_messages_and_tools(
     Ok((messages, tools))
 }
 
-struct ResponsesRequestInboundOperators {
-    entry_protocol: V3HubEntryProtocol,
-}
-
-impl V3StageOperator for ResponsesRequestInboundOperators {
-    fn apply(
-        &self,
-        operator: &str,
-        root: &Value,
-        _source: Option<&Value>,
-        output: &mut Map<String, Value>,
-        _scratch: &mut BTreeMap<String, Value>,
-    ) -> Result<(), String> {
-        let payload = root;
-        let root = payload.as_object().ok_or_else(|| {
-            "Responses request payload must be an object before OpenAI Chat encoding".to_string()
-        })?;
-        match operator {
-            "responses.input_items" => {
-                let (messages, tools) = build_responses_chat_messages_and_tools(
-                    payload,
-                    self.entry_protocol == V3HubEntryProtocol::Responses,
-                )?;
-                output.insert("messages".to_string(), Value::Array(messages));
-                if !tools.is_empty() {
-                    output.insert("tools".to_string(), Value::Array(tools));
-                } else if let Some(value) = root.get("tools").filter(|value| !value.is_null()) {
-                    output.insert("tools".to_string(), value.clone());
-                }
-            }
-            "responses.reasoning" => {
-                project_responses_reasoning_to_chat_fields(root, output)?;
-            }
-            other => {
-                return Err(format!(
-                    "unknown Responses request inbound operator: {other}"
-                ))
-            }
-        }
-        Ok(())
-    }
-}
-
 pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
     payload: &Value,
     entry_protocol: V3HubEntryProtocol,
@@ -495,12 +452,27 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
             json!({"responses_request": Value::Object(responses_request_extension)}),
         );
     }
-    let operators = ResponsesRequestInboundOperators { entry_protocol };
+    let mut reasoning_fields = Map::new();
+    project_responses_reasoning_to_chat_fields(root, &mut reasoning_fields)?;
+    stage_context.insert(
+        "reasoning_fields".to_string(),
+        Value::Object(reasoning_fields),
+    );
+    let (messages, tools) = build_responses_chat_messages_and_tools(
+        payload,
+        entry_protocol == V3HubEntryProtocol::Responses,
+    )?;
+    stage_context.insert("messages".to_string(), Value::Array(messages));
+    if !tools.is_empty() {
+        stage_context.insert("tools".to_string(), Value::Array(tools));
+    } else if let Some(tools) = root.get("tools").filter(|value| !value.is_null()) {
+        stage_context.insert("tools".to_string(), tools.clone());
+    }
     run_stage_with_context(
         V3Stage::RequestInbound,
         "responses",
         payload,
-        &operators,
+        &(),
         Some(&stage_context),
     )
 }

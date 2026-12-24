@@ -1,8 +1,7 @@
 use super::ResponsesTextFormatClass;
 use super::V3HubEntryProtocol;
-use crate::protocol_tables::stage_tables::{run_stage, V3Stage, V3StageOperator};
+use crate::protocol_tables::stage_tables::{run_stage, run_stage_with_context, V3Stage};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
 
 // @table:decisions object=ResponsesToolAssociationFields module=outbound-format
 const RESPONSES_TOOL_ASSOCIATION_FIELDS: &[(&str, bool)] = &[
@@ -131,78 +130,25 @@ fn build_v3_openai_responses_request_from_chat_canonical_with_drops_and_options(
     build_v3_openai_responses_request_from_projected_chat_canonical(projected_source, drops)
 }
 
-struct OpenAiChatRequestOutboundOperators;
-
-impl V3StageOperator for OpenAiChatRequestOutboundOperators {
-    fn apply(
-        &self,
-        operator: &str,
-        _root: &Value,
-        _source: Option<&Value>,
-        output: &mut Map<String, Value>,
-        _scratch: &mut BTreeMap<String, Value>,
-    ) -> Result<(), String> {
-        match operator {
-            "openai_chat.reasoning_effort_from_reasoning" => {
-                if let Some(effort) = project_openai_chat_reasoning_effort_from_reasoning(output) {
-                    output
-                        .entry("reasoning_effort".to_string())
-                        .or_insert(effort);
-                }
-                Ok(())
-            }
-            other => Err(format!(
-                "unknown openai_chat request outbound stage operator '{other}'"
-            )),
-        }
-    }
-}
-
-struct ResponsesRequestOutboundOperators;
-
-impl V3StageOperator for ResponsesRequestOutboundOperators {
-    fn apply(
-        &self,
-        operator: &str,
-        _root: &Value,
-        source: Option<&Value>,
-        output: &mut Map<String, Value>,
-        _scratch: &mut BTreeMap<String, Value>,
-    ) -> Result<(), String> {
-        match operator {
-            "responses.input_from_messages" => {
-                let messages = source.and_then(Value::as_array).ok_or_else(|| {
-                    "Responses provider wire requires Chat canonical messages".to_string()
-                })?;
-                output.insert(
-                    "input".to_string(),
-                    build_responses_input_from_chat_messages(messages)?,
-                );
-                Ok(())
-            }
-            other => Err(format!(
-                "unknown responses request outbound stage operator '{other}'"
-            )),
-        }
-    }
-}
-
 fn build_v3_openai_responses_request_from_projected_chat_canonical(
     projected_source: Value,
     drops: Vec<V3ProjectionDropRecord>,
 ) -> Result<(Value, Vec<V3ProjectionDropRecord>), String> {
-    if projected_source
+    let messages = projected_source
         .get("messages")
         .and_then(Value::as_array)
-        .is_none()
-    {
-        return Err("Responses provider wire requires Chat canonical messages".to_string());
-    }
-    let responses_payload = run_stage(
+        .ok_or_else(|| "Responses provider wire requires Chat canonical messages".to_string())?;
+    let mut stage_context = Map::new();
+    stage_context.insert(
+        "input_from_messages".to_string(),
+        build_responses_input_from_chat_messages(messages)?,
+    );
+    let responses_payload = run_stage_with_context(
         V3Stage::RequestOutbound,
         "responses",
         &projected_source,
-        &ResponsesRequestOutboundOperators,
+        &(),
+        Some(&stage_context),
     )?;
     Ok((
         normalize_responses_payload_for_provider_standard(&responses_payload)?,
@@ -1449,11 +1395,24 @@ fn normalize_openai_chat_messages_payload(
             V3OutboundTargetProtocol::OpenAiChat,
         )?;
     drops.append(&mut carrier_drops);
-    normalized = run_stage(
+    let has_reasoning_effort = normalized
+        .as_object()
+        .is_some_and(|row| row.contains_key("reasoning_effort"));
+    let mut stage_context = Map::new();
+    if let Some(effort) = normalized
+        .as_object_mut()
+        .and_then(project_openai_chat_reasoning_effort_from_reasoning)
+    {
+        if !has_reasoning_effort {
+            stage_context.insert("reasoning_effort".to_string(), effort);
+        }
+    }
+    normalized = run_stage_with_context(
         V3Stage::RequestOutbound,
         "openai_chat",
         &normalized,
-        &OpenAiChatRequestOutboundOperators,
+        &(),
+        Some(&stage_context),
     )?;
     let instructions = normalized
         .as_object_mut()
