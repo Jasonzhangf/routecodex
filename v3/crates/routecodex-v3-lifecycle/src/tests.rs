@@ -1209,6 +1209,58 @@ fn operation_lock_is_exclusive_and_auth_handle_is_required() {
 }
 
 #[test]
+fn lifecycle_accepts_oauth_only_and_keeps_five_field_validation() {
+    let _guard = TEST_ENV_LOCK.lock().unwrap();
+    let root = TempDir::new().unwrap();
+    let (config, executable, state) = fixture(&root);
+    let lifecycle = V3ManagedLifecycle::with_state_root(&config, &state);
+    let (_, mut manifest) = lifecycle.declaration(&executable).unwrap();
+    let entry = &mut manifest.providers.get_mut("test").unwrap().auth.entries[0];
+    entry.env = None;
+    entry.token_file = None;
+    entry.secret_file = None;
+    entry.secret_key = None;
+    entry.api_key = None;
+    entry.oauth_declaration = Some(routecodex_v3_config::V3OAuthDeclaration {
+        oauth_source: routecodex_v3_config::V3OAuthSource::CodexAuthJson {
+            path: "/tmp/codex-auth.json".to_string(),
+        },
+        refresh_endpoint: "https://auth.openai.com/oauth/token".to_string(),
+        client_id: "app_test_client".to_string(),
+        refresh_before_seconds: 300,
+        oauth_store: routecodex_v3_config::V3OAuthStore::Memory,
+    });
+    validate_auth_handles(&manifest).unwrap();
+
+    // Legacy path still requires exactly one of the five-field handle shapes.
+    let entry = &mut manifest.providers.get_mut("test").unwrap().auth.entries[0];
+    entry.oauth_declaration = None;
+    assert!(matches!(
+        validate_auth_handles(&manifest),
+        Err(V3LifecycleError::Validation(message))
+            if message.contains("has no auth handle")
+    ));
+
+    // OAuth mixed with a legacy handle stays rejected.
+    let entry = &mut manifest.providers.get_mut("test").unwrap().auth.entries[0];
+    entry.oauth_declaration = Some(routecodex_v3_config::V3OAuthDeclaration {
+        oauth_source: routecodex_v3_config::V3OAuthSource::CodexAuthJson {
+            path: "/tmp/codex-auth.json".to_string(),
+        },
+        refresh_endpoint: "https://auth.openai.com/oauth/token".to_string(),
+        client_id: "app_test_client".to_string(),
+        refresh_before_seconds: 300,
+        oauth_store: routecodex_v3_config::V3OAuthStore::Memory,
+    });
+    entry.api_key = Some("inline-secret".to_string());
+    assert!(matches!(
+        validate_auth_handles(&manifest),
+        Err(V3LifecycleError::Validation(message))
+            if message.contains("mixes OAuth with legacy secret handles")
+    ));
+}
+
+#[test]
 fn lifecycle_accepts_api_key_only_and_rejects_mixed_auth_handles() {
     let _guard = TEST_ENV_LOCK.lock().unwrap();
     let root = TempDir::new().unwrap();

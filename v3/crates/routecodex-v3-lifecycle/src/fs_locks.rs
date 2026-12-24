@@ -14,12 +14,32 @@ pub(crate) fn validate_auth_handles(
         .filter(|provider| provider.enabled)
     {
         for entry in &provider.auth.entries {
-            // Support four auth handle shapes:
+            // Support four legacy auth handle shapes plus the OAuth declaration:
+            // 0. oauth_declaration: control-plane handles resolved by the OAuth
+            //    crate (source/refresh/client/store) — no legacy secret handle
+            //    is required or permitted.
             // 1. env: read from environment variable (checked at runtime)
             // 2. token_file: read from file (file must be non-empty)
             // 3. secret_file + secret_key: read key from centralized secret file
             //    (file must be readable and the key must resolve non-empty)
             // 4. api_key: inline literal (always valid, no runtime check needed)
+            if entry.oauth_declaration.is_some() {
+                if entry.env.is_some()
+                    || entry.token_file.is_some()
+                    || entry.secret_file.is_some()
+                    || entry.secret_key.is_some()
+                    || entry.api_key.is_some()
+                {
+                    return Err(V3LifecycleError::Validation(format!(
+                        "provider {} auth {} mixes OAuth with legacy secret handles",
+                        provider.id, entry.alias
+                    )));
+                }
+                // OAuth source material is validated by its owning compiler
+                // (config crate) and resolved at request time; startup must not
+                // demand a legacy five-field secret handle.
+                continue;
+            }
             match (
                 &entry.env,
                 &entry.token_file,

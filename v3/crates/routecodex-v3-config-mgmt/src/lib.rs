@@ -6,6 +6,7 @@
 //!   Forwarder 段（config.v3.toml forwarders）的构建与解析。
 //! - 不改变路由算法；runtime 语义真源仍为 routecodex-v3-config 编译链。
 pub mod forwarder;
+mod ledger_lock;
 pub mod provider;
 pub mod route;
 pub mod store;
