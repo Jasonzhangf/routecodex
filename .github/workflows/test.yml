@@ -144,18 +144,12 @@ jobs:
       - name: V3 provider action gate
         if: ${{ !cancelled() && (needs.scope.outputs.v3_provider == 'true' || needs.scope.outputs.full_ci == 'true') }}
         run: npm run test:v3-provider-action-gate
-      - name: V3 provider action architecture gate
-        if: ${{ !cancelled() && (needs.scope.outputs.v3_provider == 'true' || needs.scope.outputs.full_ci == 'true') }}
-        run: npm run verify:v3-provider-action-gate
       - name: V3 5520 duplicate response tool identity
         if: ${{ !cancelled() && (needs.scope.outputs.v3_tool == 'true' || needs.scope.outputs.full_ci == 'true') }}
         run: npm run test:v3-5520-duplicate-tool-identity
       - name: V3 debug side-channel contract
         if: ${{ !cancelled() && (needs.scope.outputs.v3_debug == 'true' || needs.scope.outputs.full_ci == 'true') }}
         run: npm run test:v3-debug-contract
-      - name: V3 debug payload budget
-        if: ${{ !cancelled() && (needs.scope.outputs.v3_debug == 'true' || needs.scope.outputs.full_ci == 'true') }}
-        run: npm run verify:v3-debug-payload-budget
       - name: V3 route-classifier semantic gate
         if: ${{ !cancelled() && (needs.scope.outputs.v3_router == 'true' || needs.scope.outputs.full_ci == 'true') }}
         run: npm run test:route-classifier-semantics
@@ -310,6 +304,9 @@ jobs:
         run: |
           npm run install:v3
           npm run fix:cli-shim
+      - name: Empirical public-entry verification
+        if: needs.scope.outputs.v3_build == 'true' || needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.full_ci == 'true'
+        run: npm run verify:empirical
       - name: Allow unprivileged user namespaces for Codex sandbox
         if: needs.scope.outputs.v3_protocol_matrix == 'true' || needs.scope.outputs.full_ci == 'true'
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
