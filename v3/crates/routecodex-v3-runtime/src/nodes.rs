@@ -66,6 +66,7 @@ impl V3RequestPurpose {
     }
 }
 
+#[cfg(test)]
 pub fn build_v3_server_03_http_request_raw(
     server_id: String,
     failure_session_scope: V3ProviderFailureSessionScope,

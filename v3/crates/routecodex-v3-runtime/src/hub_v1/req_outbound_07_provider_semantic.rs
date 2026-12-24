@@ -30,6 +30,7 @@ pub struct V3HubReqOutbound07ProviderSemantic {
     pub(crate) namespace_registry: NamespaceToolIdentityRegistry,
 }
 
+#[cfg(test)]
 pub fn build_v3_hub_req_outbound_07_from_v3_hub_req_target_06(
     input: V3HubReqTarget06Resolved,
     provider_protocol: V3HubProviderWireProtocol,
@@ -92,6 +93,7 @@ impl V3HubReqOutbound07ProviderSemantic {
             .entry_protocol
     }
 
+    #[cfg(test)]
     pub(crate) fn provider_semantic_payload(&self) -> &Value {
         &self.standard_provider_payload.0
     }

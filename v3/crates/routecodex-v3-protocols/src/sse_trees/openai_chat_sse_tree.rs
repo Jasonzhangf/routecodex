@@ -65,6 +65,7 @@ fn choice_extension_accumulation(name: &str) -> OpenAiChatSseChoiceExtensionAccu
     .unwrap_or(OpenAiChatSseChoiceExtensionAccumulation::FirstWins)
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenAiChatSseDeltaClass {
     Empty,
@@ -76,6 +77,7 @@ enum OpenAiChatSseDeltaClass {
     ToolCalls,
 }
 
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenAiChatSseRewriteClass {
     Text,
@@ -84,6 +86,7 @@ enum OpenAiChatSseRewriteClass {
     FunctionArguments,
 }
 
+#[cfg(test)]
 // @table:decisions object=OpenAiChatSseContentRewriteCompatibility module=openai-chat-sse
 const OPENAI_CHAT_SSE_CONTENT_REWRITE_COMPATIBILITY: &[(
     OpenAiChatSseDeltaClass,
@@ -125,6 +128,7 @@ enum DeltaExtensionTarget {
     Role,
 }
 
+#[cfg(test)]
 fn delta_class(delta: &V3OpenAiChatSseDelta) -> OpenAiChatSseDeltaClass {
     match delta {
         V3OpenAiChatSseDelta::Empty => OpenAiChatSseDeltaClass::Empty,
@@ -137,6 +141,7 @@ fn delta_class(delta: &V3OpenAiChatSseDelta) -> OpenAiChatSseDeltaClass {
     }
 }
 
+#[cfg(test)]
 fn rewrite_class(rewrite: &V3OpenAiChatSseContentRewrite) -> OpenAiChatSseRewriteClass {
     match rewrite {
         V3OpenAiChatSseContentRewrite::Text(_) => OpenAiChatSseRewriteClass::Text,
@@ -148,6 +153,7 @@ fn rewrite_class(rewrite: &V3OpenAiChatSseContentRewrite) -> OpenAiChatSseRewrit
     }
 }
 
+#[cfg(test)]
 fn content_rewrite_compatible(
     delta: OpenAiChatSseDeltaClass,
     rewrite: OpenAiChatSseRewriteClass,
@@ -848,6 +854,7 @@ pub fn classify_v3_openai_chat_sse_chunk(
         })
 }
 
+#[cfg(test)]
 pub fn rewrite_v3_openai_chat_sse_content(
     choice: &mut V3OpenAiChatSseChoice,
     rewrite: V3OpenAiChatSseContentRewrite,

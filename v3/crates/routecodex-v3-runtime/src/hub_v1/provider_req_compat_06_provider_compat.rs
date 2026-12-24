@@ -51,6 +51,7 @@ pub struct ProviderReqCompat06ProviderCompat {
         provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
 }
 
+#[cfg(test)]
 pub fn build_provider_req_compat_06_from_v3_hub_req_outbound_07(
     input: V3HubReqOutbound07ProviderSemantic,
 ) -> Result<ProviderReqCompat06Projected, V3ProviderCompatError> {

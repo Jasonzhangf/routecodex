@@ -701,6 +701,7 @@ impl V3FrontTransportBroker {
             .cloned()
     }
 
+    #[cfg(test)]
     pub fn reattach_client_connection(
         &self,
         old_key: &V3FrontRequestLeaseKey,
@@ -839,6 +840,7 @@ impl V3StableFrontConnection {
             .map_err(|_| "stable front connection is closed".to_string())
     }
 
+    #[cfg(test)]
     pub async fn send_client_frame(&self, sequence: u64, frame: &[u8]) -> Result<(), String> {
         let frame_decision = {
             let mut lease = self.lease.lock().expect("stable front lease lock");
@@ -861,6 +863,7 @@ impl V3StableFrontConnection {
             .map_err(|_| "stable front connection is closed".to_string())
     }
 
+    #[cfg(test)]
     pub async fn send_client_terminal(&self, sequence: u64, frame: &[u8]) -> Result<(), String> {
         let frame_decision = {
             let mut lease = self.lease.lock().expect("stable front lease lock");

@@ -26,6 +26,7 @@ pub struct V3ProviderReqOutbound08WirePayload {
     pub(super) wire: V3Provider12ResponsesWirePayload,
 }
 
+#[cfg(test)]
 pub fn build_v3_provider_req_outbound_08_wire_from_compat_06(
     input: ProviderReqCompat06ProviderCompat,
     request_id: impl Into<String>,
@@ -48,6 +49,7 @@ pub fn build_v3_provider_req_outbound_08_wire_from_compat_06(
     Ok(output)
 }
 
+#[cfg(test)]
 pub(crate) fn encode_relay_provider_wire(
     input: ProviderReqCompat06ProviderCompat,
     request_id: String,

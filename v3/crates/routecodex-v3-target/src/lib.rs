@@ -605,6 +605,7 @@ impl V3TargetInterpreter {
         )
     }
 
+    #[cfg(test)]
     pub fn observe_eligible_occurrences<R: V3ProviderSchedulingReader>(
         &self,
         expanded: &V3Target09CandidateSetExpanded,
@@ -1330,6 +1331,7 @@ impl V3TargetInterpreter {
 
     /// Runtime supplies listener-local custody and request-local closed episode
     /// identities. Selection remains inside the unchanged final health bucket.
+    #[cfg(test)]
     pub fn select_available_with_health_active<R: V3ProviderSchedulingReader>(
         &self,
         expanded: V3Target09CandidateSetExpanded,
