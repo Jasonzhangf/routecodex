@@ -453,6 +453,100 @@ async fn test_home_lease_keeps_cleanup_inside_the_lock() {
     drop(next_guard);
 }
 
+// The HOME lease must cover the whole cleanup window. Cleanup (HOME restore +
+// owned directory removal) runs inside `TestHomeGuard::drop`, and the mutex is a
+// guard field, so it is released only after `Drop::drop` returned.
+//
+// The interleaving is decided by a rendezvous, not by a sleep. The owner drops
+// its documented `(home, token)` lease binding and keeps the guard alive; a peer
+// thread then submits its lease request and blocks. At that instant the only
+// possible releaser of the mutex is the owner's live guard, so `lease_is_held()`
+// is a `try_lock` fact and not a timing guess. The peer's first observation after
+// it is finally admitted is then compared against the restored HOME.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_home_peer_lease_is_admitted_only_after_cleanup() {
+    let (_outer_home, _outer_lock) = TEST_LOCK.lock().await;
+    let home_before_private_lease = std::env::var_os("HOME");
+    let lease = std::sync::Arc::new(test_home::ServerTestLock::new());
+    let (home, token) = lease.lock().await;
+    let fixture = home.path().to_path_buf();
+    assert!(
+        fixture.is_dir(),
+        "the owned fixture home must exist before its cleanup"
+    );
+
+    let (attempt_tx, attempt_rx) = std::sync::mpsc::channel();
+    let (admitted_tx, admitted_rx) = std::sync::mpsc::channel();
+    let observed_home = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let peer = {
+        let peer_lease = std::sync::Arc::clone(&lease);
+        let peer_home = std::sync::Arc::clone(&observed_home);
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("peer runtime");
+            runtime.block_on(async move {
+                attempt_tx
+                    .send(())
+                    .expect("peer must report its lease attempt");
+                // `lock_observed` reports the HOME it saw while holding the
+                // lease, i.e. exactly what the previous owner left behind.
+                let (observed, peer_guard, _token) = peer_lease.lock_observed().await;
+                *peer_home.lock().expect("peer observation lock") = observed;
+                admitted_tx
+                    .send(())
+                    .expect("peer must report its admission");
+                drop(peer_guard);
+            });
+        })
+    };
+
+    attempt_rx
+        .recv()
+        .expect("the rendezvous peer must submit its lease request first");
+
+    // The documented release point of the fixture lease binding. The guard stays
+    // alive, so this must not release the HOME lease.
+    drop(token);
+    assert!(
+        lease.lease_is_held(),
+        "releasing the documented lease binding must not free the HOME lease before cleanup"
+    );
+    assert_eq!(
+        std::env::var_os("HOME"),
+        Some(fixture.clone().into_os_string()),
+        "cleanup must not restore HOME before the owner guard is dropped"
+    );
+    assert!(
+        fixture.exists(),
+        "cleanup must not remove the owned directory before the owner guard is dropped"
+    );
+
+    drop(home);
+    admitted_rx
+        .recv()
+        .expect("the peer must be admitted after the owner cleanup completes");
+    peer.join().expect("peer observation thread");
+
+    let peer_observed_home = observed_home
+        .lock()
+        .expect("peer observation lock")
+        .clone();
+    assert_eq!(
+        peer_observed_home, home_before_private_lease,
+        "the admitted peer must observe the restored HOME, never the owned fixture path"
+    );
+    assert!(
+        !fixture.exists(),
+        "the owned fixture directory must be removed before the peer is admitted"
+    );
+    assert!(
+        !lease.lease_is_held(),
+        "the lease must be released together with the completed cleanup"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn anthropic_messages_dotted_tools_roundtrip_on_openai_chat_first_attempt() {
     let (_home_guard, _lock) = TEST_LOCK.lock().await;

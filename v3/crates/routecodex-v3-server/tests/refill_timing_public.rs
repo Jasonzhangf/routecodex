@@ -126,6 +126,7 @@ struct Entry {
     provider: Arc<ProviderState>,
     server_port: u16,
     peer_shutdown: tokio::sync::oneshot::Sender<()>,
+    peer_task: tokio::task::JoinHandle<()>,
 }
 
 struct AuthEnvGuard(Option<OsString>);
@@ -169,13 +170,13 @@ async fn start_entry(client_stream: bool, scenario: Scenario) -> Entry {
     let app = Router::new()
         .route("/v1/responses", post(controlled_upstream))
         .with_state(Arc::clone(&provider));
-    tokio::spawn(async move {
+    let peer_task = tokio::spawn(async move {
         axum::serve(upstream, app)
             .with_graceful_shutdown(async move {
                 let _ = peer_shutdown_rx.await;
             })
             .await
-            .unwrap();
+            .expect("controlled provider serve must stop cleanly");
     });
 
     routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(None);
@@ -228,6 +229,7 @@ targets = [{{ kind = "provider_model", provider = "timing", model = "{CLIENT_MOD
         provider,
         server_port,
         peer_shutdown: peer_shutdown_tx,
+        peer_task,
     }
 }
 
@@ -267,12 +269,38 @@ async fn run_public_case(label: &str, client_stream: bool, scenario: Scenario) -
         response.headers().get(CONTENT_TYPE).is_some(),
         "{label}: public content type must be present"
     );
-    let body = response
-        .text()
-        .await
-        .unwrap_or_else(|error| panic!("{label}: public body failed: {error}"));
-
+    let status = response.status();
+    let response_headers = format!("{:?}", response.headers());
     let records_path = request_records_path(&home, entry.server_port);
+    let body = match response.text().await {
+        Ok(body) => body,
+        // The failing interleaving is low probability, so the failure report
+        // carries the public status, the response headers, the actual provider
+        // receipts and the request ledger that the same process just wrote.
+        // Assertions below stay unchanged; this only widens the evidence.
+        Err(error) => {
+            let ledger = std::fs::read_to_string(&records_path).unwrap_or_default();
+            let ledger_tail: Vec<&str> = ledger
+                .lines()
+                .rev()
+                .take(5)
+                .collect::<Vec<&str>>()
+                .into_iter()
+                .rev()
+                .collect();
+            let captures = entry
+                .provider
+                .captures
+                .lock()
+                .expect("provider capture lock")
+                .clone();
+            panic!(
+                "{label}: public body failed: {error}; status={status}; headers={response_headers}; \
+                 provider_attempts={}; captures={captures:#?}; ledger_tail={ledger_tail:#?}",
+                captures.len()
+            );
+        }
+    };
     let rows = wait_terminal(&records_path, Duration::from_secs(15)).await;
     let captures = entry
         .provider
@@ -282,8 +310,29 @@ async fn run_public_case(label: &str, client_stream: bool, scenario: Scenario) -
         .clone();
     let terminal = terminal_row(&rows, label).clone();
 
-    entry.handle.shutdown().await;
-    let _ = entry.peer_shutdown.send(());
+    // Every writer of this fixture HOME must be finished before the guard restores
+    // HOME and removes the directory. The aggregate close report proves the
+    // persistence flush and the sample worker drain reported no failure, and the
+    // explicit idle barrier below is the sample writer's own completion signal
+    // rather than a timing guess.
+    entry
+        .handle
+        .wait_for_codex_sample_persistence()
+        .await
+        .expect("codex sample persistence must be idle before fixture HOME cleanup");
+    let close_report = entry.handle.shutdown().await;
+    assert!(
+        close_report.is_empty(),
+        "aggregate server shutdown must complete without persistence or control failures: {close_report}"
+    );
+    entry
+        .peer_shutdown
+        .send(())
+        .expect("controlled provider shutdown receiver must still be present");
+    entry
+        .peer_task
+        .await
+        .expect("controlled provider serve task must join cleanly");
     drop(home_guard);
 
     Outcome {
