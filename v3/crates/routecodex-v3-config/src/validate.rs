@@ -451,7 +451,7 @@ fn compile_entry_protocol_bindings(
             )));
         }
         let mut normalized_patterns = Vec::with_capacity(binding.endpoint_patterns.len());
-        for pattern in binding.endpoint_patterns {
+        for pattern in &binding.endpoint_patterns {
             let pattern = pattern.trim().to_string();
             if pattern.is_empty() {
                 return Err(validation(format!(
@@ -494,11 +494,11 @@ fn compile_entry_protocol_bindings(
                 "hub_v1 entry protocol binding {entry_protocol} forbidden_reentry_behavior is empty"
             )));
         }
-        let runtime_owner_symbol = trim_optional(binding.runtime_owner_symbol);
-        let runtime_owner_path = trim_optional(binding.runtime_owner_path);
-        let pending_owner_symbol = trim_optional(binding.pending_owner_symbol);
-        let pending_owner_path = trim_optional(binding.pending_owner_path);
-        match binding.execution_mode {
+        let runtime_owner_symbol = trim_optional(binding.runtime_owner_symbol.clone());
+        let runtime_owner_path = trim_optional(binding.runtime_owner_path.clone());
+        let pending_owner_symbol = trim_optional(binding.pending_owner_symbol.clone());
+        let pending_owner_path = trim_optional(binding.pending_owner_path.clone());
+        match &binding.execution_mode {
             V3EntryProtocolExecutionMode::Direct | V3EntryProtocolExecutionMode::Relay => {
                 if !binding.implemented {
                     return Err(validation(format!(
@@ -535,18 +535,16 @@ fn compile_entry_protocol_bindings(
             }
         }
 
-        bindings.push(V3EntryProtocolBindingManifest {
-            entry_protocol,
-            endpoint_patterns: normalized_patterns,
-            execution_mode: binding.execution_mode,
-            protocol_profile_owner: binding.protocol_profile_owner.trim().to_string(),
-            implemented: binding.implemented,
-            forbidden_reentry_behavior: binding.forbidden_reentry_behavior.trim().to_string(),
-            runtime_owner_symbol,
-            runtime_owner_path,
-            pending_owner_symbol,
-            pending_owner_path,
-        });
+        let mut binding = binding;
+        binding.entry_protocol = entry_protocol;
+        binding.endpoint_patterns = normalized_patterns;
+        binding.protocol_profile_owner = binding.protocol_profile_owner.trim().to_string();
+        binding.forbidden_reentry_behavior = binding.forbidden_reentry_behavior.trim().to_string();
+        binding.runtime_owner_symbol = runtime_owner_symbol;
+        binding.runtime_owner_path = runtime_owner_path;
+        binding.pending_owner_symbol = pending_owner_symbol;
+        binding.pending_owner_path = pending_owner_path;
+        bindings.push(binding);
     }
 
     if protocols != declared {
@@ -1306,22 +1304,10 @@ fn active_member_reachable(
             .as_ref()
             .and_then(|id| forwarders.get(id))
             .is_some_and(|forwarder| {
-                forwarder.targets.iter().any(|nested| {
-                    active_member_reachable(
-                        &V3RoutePoolTargetManifest {
-                            kind: nested.kind.clone(),
-                            id: nested.id.clone(),
-                            provider: nested.provider.clone(),
-                            model: nested.model.clone(),
-                            key: nested.key.clone(),
-                            interface: nested.interface.clone(),
-                            priority: nested.priority,
-                            weight: nested.weight,
-                        },
-                        member,
-                        forwarders,
-                    )
-                })
+                forwarder
+                    .targets
+                    .iter()
+                    .any(|nested| active_member_reachable(nested, member, forwarders))
             }),
     }
 }
@@ -1355,25 +1341,19 @@ fn compile_route_policies(
                     policy.id, policy.action.select_route_pool
                 )));
             }
-            let condition = match &policy.condition {
-                V3RouteConditionAuthoringConfig::CurrentCompaction => {
-                    if compact_pool_id != Some(route_pool) {
-                        return Err(validation(format!(
-                            "route group {group_id} compaction policy {} must select compact pool",
-                            policy.id
-                        )));
-                    }
-                    V3RouteConditionManifest::CurrentCompaction
-                }
-            };
-            Ok(V3RoutePolicyManifest {
-                id: policy.id.clone(),
-                precedence: policy.precedence,
-                condition,
-                action: V3RouteActionManifest {
-                    select_route_pool: route_pool.to_string(),
-                },
-            })
+            if matches!(
+                policy.condition,
+                V3RouteConditionAuthoringConfig::CurrentCompaction
+            ) && compact_pool_id != Some(route_pool)
+            {
+                return Err(validation(format!(
+                    "route group {group_id} compaction policy {} must select compact pool",
+                    policy.id
+                )));
+            }
+            let mut validated = policy.clone();
+            validated.action.select_route_pool = route_pool.to_string();
+            Ok(validated)
         })
         .collect()
 }
