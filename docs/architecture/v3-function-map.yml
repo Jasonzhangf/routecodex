@@ -909,7 +909,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/shared_parts/mod.rs
   - v3/crates/routecodex-v3-runtime/src/shared_direct_thinking_compat.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs
-  - v3/crates/routecodex-v3-runtime/src/kernel/direct_response_thinking_compat.rs
+  - v3/crates/routecodex-v3-runtime/src/direct_thinking_compat.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_response_thinking_compat_tests.rs
   - v3/crates/routecodex-v3-provider-responses/src
   - v3/crates/routecodex-v3-server/src/lib.rs
@@ -2681,7 +2681,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs
   - v3/crates/routecodex-v3-runtime/src/shared_parts/mod.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs
-  - v3/crates/routecodex-v3-runtime/src/kernel/direct_response_thinking_compat.rs
+  - v3/crates/routecodex-v3-runtime/src/direct_thinking_compat.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_protocol_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hooks.rs
   - v3/crates/routecodex-v3-runtime/tests
