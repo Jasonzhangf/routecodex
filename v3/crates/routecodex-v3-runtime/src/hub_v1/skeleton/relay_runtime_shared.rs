@@ -28,7 +28,7 @@ use routecodex_v3_error::{
     V3_TRANSIENT_TRANSPORT_HANG_CODE,
 };
 use routecodex_v3_provider_responses::{
-    V3ProviderError, V3ProviderHttpFailure, V3ProviderResp14Raw, V3ProviderResponseHeader,
+    V3ProviderError, V3ProviderHttpFailure, V3ProviderResponseHeader,
     V3Transport13ResponsesHttpRequest,
 };
 use routecodex_v3_sse::{
@@ -229,8 +229,6 @@ pub enum V3RelayErrorShape {
     CodeStyle,
     TypeStyle,
     ResponsesPolicy,
-    #[allow(dead_code)]
-    Unused,
 }
 
 impl V3RelayErrorShape {
@@ -243,7 +241,6 @@ impl V3RelayErrorShape {
                 .or_else(|| value.pointer("/error/type"))
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned),
-            Self::Unused => None,
         }
     }
 
@@ -256,7 +253,6 @@ impl V3RelayErrorShape {
                 .and_then(Value::as_str)
                 .unwrap_or("provider failure")
                 .to_string(),
-            Self::Unused => "unused".to_string(),
         }
     }
 }
@@ -1918,6 +1914,90 @@ where
             }
         },
     ))
+}
+
+pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
+    request_id: &str,
+    provider_id: &str,
+    provider_protocol: V3HubProviderWireProtocol,
+    stream: routecodex_v3_provider_responses::V3ProviderSseStream,
+    sse_first_frame_timeout_ms: Option<u64>,
+    sse_first_frame_elapsed: std::time::Duration,
+    allow_responses_incomplete: bool,
+    timeout: &super::relay_runtime_core::RelayTransportTimeout,
+) -> Result<routecodex_v3_provider_responses::V3ProviderSseStream, V3ProviderError> {
+    let first_frame_timeout = sse_first_frame_timeout_ms
+        .map(std::time::Duration::from_millis)
+        .ok_or_else(|| V3ProviderError::Transport {
+            request_id: request_id.to_string(),
+            provider_id: provider_id.to_string(),
+            reason: "published provider SSE first-frame timeout is missing".to_string(),
+        })?
+        .saturating_sub(sse_first_frame_elapsed);
+    match crate::direct_source_error_api::guard_v3_provider_sse_first_frame(
+        provider_protocol,
+        stream,
+        first_frame_timeout,
+        allow_responses_incomplete,
+        false,
+        false,
+    )
+    .await
+    {
+        Ok(stream) => Ok(stream),
+        Err(crate::direct_source_error_api::V3SseFirstFrameGuardError::Timeout {
+            before_any_chunk,
+        }) => {
+            timeout.record();
+            Err(V3ProviderError::Transport {
+                request_id: request_id.to_string(),
+                provider_id: provider_id.to_string(),
+                reason: if before_any_chunk {
+                    "provider SSE stream did not produce a first frame within timeout".to_string()
+                } else {
+                    "provider SSE stream did not produce a semantic first frame within timeout"
+                        .to_string()
+                },
+            })
+        }
+        Err(crate::direct_source_error_api::V3SseFirstFrameGuardError::Empty {
+            before_any_chunk,
+        }) => Err(V3ProviderError::Transport {
+            request_id: request_id.to_string(),
+            provider_id: provider_id.to_string(),
+            reason: if before_any_chunk {
+                "provider SSE stream ended before first frame".to_string()
+            } else {
+                "provider SSE stream ended before semantic first frame".to_string()
+            },
+        }),
+        Err(crate::direct_source_error_api::V3SseFirstFrameGuardError::Transport(error)) => {
+            Err(error)
+        }
+        Err(crate::direct_source_error_api::V3SseFirstFrameGuardError::SseTransport(error)) => {
+            Err(V3ProviderError::MalformedSse {
+                request_id: request_id.to_string(),
+                provider_id: provider_id.to_string(),
+                reason: error.to_string(),
+            })
+        }
+        Err(crate::direct_source_error_api::V3SseFirstFrameGuardError::InvalidEvent {
+            message,
+            ..
+        }) => Err(V3ProviderError::MalformedSse {
+            request_id: request_id.to_string(),
+            provider_id: provider_id.to_string(),
+            reason: message,
+        }),
+        Err(crate::direct_source_error_api::V3SseFirstFrameGuardError::ProviderFailure {
+            code,
+            message,
+        }) => Err(V3ProviderError::MalformedSse {
+            request_id: request_id.to_string(),
+            provider_id: provider_id.to_string(),
+            reason: format!("provider emitted {code}: {message}"),
+        }),
+    }
 }
 
 #[cfg(test)]

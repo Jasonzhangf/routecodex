@@ -35,7 +35,6 @@ mod provider_http_witness;
 mod provider_target;
 mod refill_history;
 pub mod route_policy;
-mod router_request_facts;
 mod runtime_timing;
 mod selected_provider_model_binding;
 mod shared_custom_tool_function_sse;

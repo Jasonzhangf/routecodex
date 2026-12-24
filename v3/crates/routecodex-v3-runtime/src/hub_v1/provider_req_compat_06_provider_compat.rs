@@ -3,6 +3,7 @@ use super::{
     V3HubOpaquePayload, V3HubProviderWireProtocol, V3HubReqOutbound07ProviderSemantic,
     V3ProviderCompatError, V3ProviderCompatProfileId,
 };
+#[cfg(test)]
 use crate::operation_runner::provider_request::RequestStage;
 use crate::projection_drop_log::V3ProjectionDropRecord;
 use provider_compat_core::opencode_zen_tcm::{
@@ -51,6 +52,7 @@ pub struct ProviderReqCompat06ProviderCompat {
         provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
 }
 
+#[cfg(test)]
 pub fn build_provider_req_compat_06_from_v3_hub_req_outbound_07(
     input: V3HubReqOutbound07ProviderSemantic,
 ) -> Result<ProviderReqCompat06Projected, V3ProviderCompatError> {
@@ -366,7 +368,6 @@ use provider_req_compat_06_output_cap::project_provider_declared_output_cap;
 
 #[path = "operators/provider_compat/provider_req_compat_06_image_placeholder.rs"]
 mod image_placeholder;
-pub(crate) use image_placeholder::project_image_part;
 
 #[path = "operators/provider_compat/provider_req_compat_06_reasoning_effort.rs"]
 mod provider_req_compat_06_reasoning_effort;

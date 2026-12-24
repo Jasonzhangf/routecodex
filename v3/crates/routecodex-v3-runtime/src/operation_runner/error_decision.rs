@@ -17,10 +17,6 @@ use serde_json::{json, Value};
 pub(super) enum ErrorStage {
     Source,
     Classify,
-    #[cfg(test)]
-    Exhaustion,
-    #[cfg(test)]
-    Decision,
 }
 
 impl ErrorStage {
@@ -28,10 +24,6 @@ impl ErrorStage {
         match self {
             Self::Source => "error_err01_source_raised",
             Self::Classify => "error_err02_classified",
-            #[cfg(test)]
-            Self::Exhaustion => "error_err04_target_exhaustion",
-            #[cfg(test)]
-            Self::Decision => "error_err05_execution_decision",
         }
     }
 

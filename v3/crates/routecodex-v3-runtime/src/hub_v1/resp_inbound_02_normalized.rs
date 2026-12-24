@@ -144,7 +144,6 @@ pub(super) fn normalize_provider_response_with_context(
                 V3Stage::ResponseInbound,
                 "responses",
                 input.raw().payload.0.as_ref(),
-                &(),
             )
             .map_err(|error| format!("Responses inbound stage projection failed: {error}"))?;
             input.raw_mut().payload.0 = Arc::new(projected);
