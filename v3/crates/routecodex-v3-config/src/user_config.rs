@@ -38,9 +38,7 @@ const STANDARD_ROUTE_POOLS: &[&str] = &[
 enum UserRouteDefaultProjectorKind {
     ExplicitDefault,
     SynthesizeMainThenSub,
-    SynthesizeMainOnly,
-    SynthesizeSubOnly,
-    SynthesizeImageOnly,
+    SynthesizeSingle(&'static str),
     MissingDefault,
 }
 
@@ -69,43 +67,18 @@ fn project_missing_default_route_pool(
     )))
 }
 
-fn project_synthesize_main_only_pool(
+fn project_synthesize_single_pool(
     server_id: &str,
     routes: &BTreeMap<String, V3UserRoutePool>,
+    route_key: &str,
 ) -> Result<V3UserRoutePool, V3ConfigError> {
-    let main = routes["main"].clone();
-    if main.tiers.is_empty() {
+    let pool = routes[route_key].clone();
+    if pool.tiers.is_empty() {
         return Err(validation(format!(
             "user config pool {server_id}.default must contain at least one tier"
         )));
     }
-    Ok(main)
-}
-
-fn project_synthesize_sub_only_pool(
-    server_id: &str,
-    routes: &BTreeMap<String, V3UserRoutePool>,
-) -> Result<V3UserRoutePool, V3ConfigError> {
-    let sub = routes["sub"].clone();
-    if sub.tiers.is_empty() {
-        return Err(validation(format!(
-            "user config pool {server_id}.default must contain at least one tier"
-        )));
-    }
-    Ok(sub)
-}
-
-fn project_synthesize_image_only_pool(
-    server_id: &str,
-    routes: &BTreeMap<String, V3UserRoutePool>,
-) -> Result<V3UserRoutePool, V3ConfigError> {
-    let image = routes["image"].clone();
-    if image.tiers.is_empty() {
-        return Err(validation(format!(
-            "user config pool {server_id}.default must contain at least one tier"
-        )));
-    }
-    Ok(image)
+    Ok(pool)
 }
 
 fn project_synthesize_main_then_sub_pool(
@@ -177,21 +150,21 @@ const USER_ROUTE_DEFAULT_SOURCE_RULES: &[UserRouteDefaultSourceRule] = &[
         require_main: Some(true),
         require_sub: Some(false),
         require_image: None,
-        project: UserRouteDefaultProjectorKind::SynthesizeMainOnly,
+        project: UserRouteDefaultProjectorKind::SynthesizeSingle("main"),
     },
     UserRouteDefaultSourceRule {
         require_default: false,
         require_main: Some(false),
         require_sub: Some(true),
         require_image: None,
-        project: UserRouteDefaultProjectorKind::SynthesizeSubOnly,
+        project: UserRouteDefaultProjectorKind::SynthesizeSingle("sub"),
     },
     UserRouteDefaultSourceRule {
         require_default: false,
         require_main: Some(false),
         require_sub: Some(false),
         require_image: Some(true),
-        project: UserRouteDefaultProjectorKind::SynthesizeImageOnly,
+        project: UserRouteDefaultProjectorKind::SynthesizeSingle("image"),
     },
     UserRouteDefaultSourceRule {
         require_default: false,
@@ -214,14 +187,8 @@ fn project_user_route_default_pool(
         UserRouteDefaultProjectorKind::SynthesizeMainThenSub => {
             project_synthesize_main_then_sub_pool(server_id, routes)
         }
-        UserRouteDefaultProjectorKind::SynthesizeMainOnly => {
-            project_synthesize_main_only_pool(server_id, routes)
-        }
-        UserRouteDefaultProjectorKind::SynthesizeSubOnly => {
-            project_synthesize_sub_only_pool(server_id, routes)
-        }
-        UserRouteDefaultProjectorKind::SynthesizeImageOnly => {
-            project_synthesize_image_only_pool(server_id, routes)
+        UserRouteDefaultProjectorKind::SynthesizeSingle(route_key) => {
+            project_synthesize_single_pool(server_id, routes, route_key)
         }
         UserRouteDefaultProjectorKind::MissingDefault => {
             project_missing_default_route_pool(server_id, routes)
