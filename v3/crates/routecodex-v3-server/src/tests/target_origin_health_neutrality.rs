@@ -754,8 +754,12 @@ fn record_exact_health(directory: &Path, key: &str, value: impl std::fmt::Displa
         .append(true)
         .open(directory.join("records.log"))
         .expect("open exact-health child record");
-    std::io::Write::write_fmt(&mut file, format_args!("{key}={value}\n"))
-        .expect("write exact-health child record");
+    // The parent and its child process append to this shared file, so one record
+    // must reach the kernel in a single write. A formatted write emits one
+    // syscall per argument fragment and lets two processes interleave inside a
+    // record; a pre-rendered line is appended atomically.
+    let line = format!("{key}={value}\n");
+    std::io::Write::write_all(&mut file, line.as_bytes()).expect("write exact-health child record");
     file.sync_all().expect("sync exact-health child record");
 }
 
