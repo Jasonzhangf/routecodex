@@ -9,8 +9,9 @@ use routecodex_v3_route_classifier::is_v3_inline_image_reference;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::execution_control::V3AttemptSuccessReceipt;
-use crate::hub_v1::{protocol_content_layout, V3HubProviderWireProtocol};
+use crate::attempt_receipt::V3AttemptSuccessReceipt;
+use crate::protocol_content_layout::protocol_content_layout;
+use crate::protocol_contract::{project_image_part, V3HubProviderWireProtocol};
 
 #[derive(Clone, Default)]
 struct ImageReferences {
@@ -128,7 +129,7 @@ impl V3ImageHistoryView {
     fn project_carrier(&self, carrier: &mut Value, text_type: &str) {
         for part in carrier.as_array_mut().into_iter().flatten() {
             if image_reference(part).is_some_and(|image| self.sent.contains(&image)) {
-                crate::hub_v1::project_image_part(part, text_type);
+                project_image_part(part, text_type);
             }
         }
     }

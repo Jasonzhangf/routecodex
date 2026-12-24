@@ -671,7 +671,7 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
     let input = req06.previous.governed_payload().clone();
     // This lookup only carries manifest data. The Compat stage consumes its
     // result after projection, preserving the first failure and typed owner.
-    let target = super::relay_runtime_shared::provider_target(
+    let target = crate::provider_target::provider_target(
         manifest,
         &req06.selected_target,
         expected_provider_type,
@@ -2065,8 +2065,9 @@ where
         }
     };
     let ingress_image_history = refill.request_execution_control.image_history.clone();
-    use crate::operation_runner::{V3RelayRequestIngressError, V3ResolveTargetOperatorError};
-    let (req02, resolved_target) = match crate::operation_runner::run_v3_relay_request_ingress(
+    use super::relay_request_ingress::{run_v3_relay_request_ingress, V3RelayRequestIngressError};
+    use crate::operation_runner::V3ResolveTargetOperatorError;
+    let (req02, resolved_target) = match run_v3_relay_request_ingress(
         req01,
         |request| {
             C::validate_client_payload(&request.payload.0)?;

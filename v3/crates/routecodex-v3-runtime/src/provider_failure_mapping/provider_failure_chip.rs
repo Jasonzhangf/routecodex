@@ -108,7 +108,7 @@ impl ProviderFailureFacts {
     }
 }
 
-pub(super) enum ProviderFailurePlannedAttachment {
+pub(crate) enum ProviderFailurePlannedAttachment {
     Plain,
     Internal(V3InternalErrorCode),
     External(V3ExternalErrorLink),
@@ -130,13 +130,13 @@ impl Clone for ProviderFailureFacts {
     }
 }
 
-pub(super) struct ProviderFailureMappedPlan {
-    pub(super) source_kind: V3ErrorSourceKind,
-    pub(super) effective_stage: &'static str,
-    pub(super) direct_code: String,
-    pub(super) external_code: String,
-    pub(super) display_message: String,
-    pub(super) attachment: ProviderFailurePlannedAttachment,
+pub(crate) struct ProviderFailureMappedPlan {
+    pub(crate) source_kind: V3ErrorSourceKind,
+    pub(crate) effective_stage: &'static str,
+    pub(crate) direct_code: String,
+    pub(crate) external_code: String,
+    pub(crate) display_message: String,
+    pub(crate) attachment: ProviderFailurePlannedAttachment,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

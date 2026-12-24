@@ -219,7 +219,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             request_tool_thinking_turn_context: Default::default(),
             invocation_source: Some(invocation_source),
             strip_client_response_id:
-                crate::shared_parts::v3_strip_client_response_id_enabled_for_server(
+                crate::direct_source_error_api::v3_strip_client_response_id_enabled_for_server(
                     manifest, server_id,
                 ),
             allowed_execution_modes: Vec::new(),
@@ -305,30 +305,31 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         request_execution_control: crate::nodes::V3RequestExecutionControl,
         last_external_http: Option<routecodex_v3_error::V3ExternalHttpWitness>,
     ) -> Result<Self::Output, V3RelayCoreError> {
-        let protocol_candidate_keys = match crate::kernel::protocol_candidate_keys_for_decision_mode(
-            retained_expanded,
-            "responses",
-            &state.allowed_execution_modes,
-            protocol_decision.mode,
-        ) {
-            Ok(keys) => keys,
-            Err(Ok(source)) => {
-                return Err(V3RelayCoreError::ExecutionControl(format!(
-                    "{}: {}",
-                    source.code, source.message
-                )))
-            }
-            Err(Err(fault)) => {
-                return Ok(provider_failure_output(
-                    terminalize_v3_responses_relay_provider_failure(
-                        V3ResponsesRelayProviderFailure::from(fault),
-                        last_external_http,
-                    ),
-                    trace,
-                    0,
-                ));
-            }
-        };
+        let protocol_candidate_keys =
+            match crate::kernel_protocol_api::protocol_candidate_keys_for_decision_mode(
+                retained_expanded,
+                "responses",
+                &state.allowed_execution_modes,
+                protocol_decision.mode,
+            ) {
+                Ok(keys) => keys,
+                Err(Ok(source)) => {
+                    return Err(V3RelayCoreError::ExecutionControl(format!(
+                        "{}: {}",
+                        source.code, source.message
+                    )))
+                }
+                Err(Err(fault)) => {
+                    return Ok(provider_failure_output(
+                        terminalize_v3_responses_relay_provider_failure(
+                            V3ResponsesRelayProviderFailure::from(fault),
+                            last_external_http,
+                        ),
+                        trace,
+                        0,
+                    ));
+                }
+            };
         let mut handoff_trace = trace;
         handoff_trace.push("V3Target10ConcreteProviderSelected");
         handoff_trace.push("V3Execution11ProtocolDecision");

@@ -206,7 +206,7 @@ pub(crate) fn project_v3_anthropic_relay_runtime_failure_with_trace(
             )
         }
         V3AnthropicRelayRuntimeError::ExecutionControlRequest(message) => {
-            crate::shared_parts::direct_plain_error(
+            crate::direct_source_error_api::direct_plain_error(
                 V3ErrorSourceKind::RuntimeFailure,
                 "V3ProviderReqOutbound09TransportRequest",
                 "anthropic_relay_request_execution_control_error",
@@ -214,7 +214,7 @@ pub(crate) fn project_v3_anthropic_relay_runtime_failure_with_trace(
             )
         }
         V3AnthropicRelayRuntimeError::ExecutionControlResponse(message) => {
-            crate::shared_parts::direct_plain_error(
+            crate::direct_source_error_api::direct_plain_error(
                 V3ErrorSourceKind::RuntimeFailure,
                 "V3ServerRespOutbound06ClientFrame",
                 "anthropic_relay_response_execution_control_error",
@@ -223,7 +223,7 @@ pub(crate) fn project_v3_anthropic_relay_runtime_failure_with_trace(
         }
         V3AnthropicRelayRuntimeError::Codec(
             V3AnthropicCodecError::UnrepresentableToolArguments { arguments, reason },
-        ) => crate::shared_parts::direct_plain_error(
+        ) => crate::direct_source_error_api::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3ServerRespOutbound06ClientFrame",
             "anthropic_unrepresentable_tool_arguments",
@@ -236,7 +236,7 @@ pub(crate) fn project_v3_anthropic_relay_runtime_failure_with_trace(
                 }
             ),
         ),
-        error => crate::shared_parts::direct_plain_error(
+        error => crate::direct_source_error_api::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3HubRuntime",
             "anthropic_relay_runtime_error",
@@ -872,7 +872,7 @@ mod tests {
             "compat:passthrough".to_string(),
             "provider response compat failed".to_string(),
         );
-        let expected = crate::shared_parts::direct_plain_error(
+        let expected = crate::direct_source_error_api::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3HubRuntime",
             "anthropic_relay_runtime_error",
@@ -899,7 +899,7 @@ mod tests {
             "compat:passthrough".to_string(),
             "provider response compat failed".to_string(),
         );
-        let source = crate::shared_parts::direct_plain_error(
+        let source = crate::direct_source_error_api::direct_plain_error(
             V3ErrorSourceKind::RuntimeFailure,
             "V3HubRuntime",
             "anthropic_relay_runtime_error",

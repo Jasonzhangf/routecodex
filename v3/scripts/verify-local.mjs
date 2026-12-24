@@ -86,6 +86,7 @@ try {
   if (scope.v3_architecture === 'true') {
     await run('npm', ['run', '--silent', 'verify:v3-architecture-docs'], { cwd: repoRoot });
     await run('npm', ['run', '--silent', 'verify:v3-module-boundaries'], { cwd: repoRoot });
+    await run('npm', ['run', '--silent', 'verify:v3-runtime-module-dag'], { cwd: repoRoot });
     await run('npm', ['--prefix', 'v3', 'run', '--silent', 'verify:v3-resource-map'], { cwd: repoRoot });
   }
   if (scope.v3_build === 'true') {

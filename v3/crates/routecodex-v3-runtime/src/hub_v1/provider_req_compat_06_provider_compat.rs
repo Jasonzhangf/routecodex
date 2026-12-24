@@ -344,6 +344,22 @@ pub(crate) fn adjust_v3_provider_request(
     Ok((result, custom_tool_function_binding, drops, restore_plan))
 }
 
+pub(crate) fn adjust_direct_provider_request(
+    body: Value,
+    candidate: &routecodex_v3_target::V3TargetCandidate,
+    protocol: V3HubProviderWireProtocol,
+    drop_context: Option<&crate::projection_drop_log::V3ProjectionDropContext>,
+) -> Result<(Value, Option<CustomToolFunctionBinding>), V3ProviderCompatError> {
+    let profile =
+        V3ProviderCompatProfileId::from_config(candidate.compatibility_profile.as_deref());
+    let (body, binding, mut drops, _) =
+        adjust_v3_provider_request(body, candidate, protocol, &profile)?;
+    if let Some(drop_context) = drop_context {
+        drop_context.restamp_and_emit(&mut drops);
+    }
+    Ok((body, binding))
+}
+
 #[path = "operators/provider_compat/provider_req_compat_06_output_cap.rs"]
 mod provider_req_compat_06_output_cap;
 use provider_req_compat_06_output_cap::project_provider_declared_output_cap;

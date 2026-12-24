@@ -77,7 +77,7 @@ pub(crate) fn provider_runtime_failure(
         ) {
             V3_TRANSIENT_TRANSPORT_HANG_CODE.to_string()
         } else {
-            crate::hooks::source_code_for_external_provider_error(&error)
+            crate::hooks_api::source_code_for_external_provider_error(&error)
         }
     });
     let http_status = match &error {
@@ -546,7 +546,7 @@ mod tests {
 
     #[test]
     fn internal_transport_recovery_preserves_response_source() {
-        let expected_source = crate::hooks::build_v3_provider_error_source(
+        let expected_source = crate::hooks_api::build_v3_provider_error_source(
             "V3ProviderRespInbound01Raw",
             V3ProviderError::InternalTransport {
                 request_id: "req-internal-sdk".to_string(),

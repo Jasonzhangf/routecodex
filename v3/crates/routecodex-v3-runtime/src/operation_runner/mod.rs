@@ -51,7 +51,8 @@ pub use request_fsm::{
     V3RequestExecutionTransitionPlan,
 };
 mod request_ingress;
-pub(crate) use request_ingress::{run_v3_relay_request_ingress, V3RelayRequestIngressError};
+pub(crate) use precompiled::run_precompiled_request_ingress;
+pub(crate) use resolve_target::resolve_request_target;
 mod resolve_target;
 pub(crate) mod response;
 pub use error_decision::v3_dagpipe_inspect_report;

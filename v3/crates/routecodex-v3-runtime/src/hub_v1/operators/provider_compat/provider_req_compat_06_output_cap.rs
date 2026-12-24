@@ -96,7 +96,7 @@ type V3OutputCapRuleRow = (
 const PROVIDER_OUTPUT_CAP_ACTION_TABLE: &[V3OutputCapRuleRow] = &[
     (
         "inject_cap_when_provider_declares_and_client_omitted",
-        Some(true), Some(false), None, V3OutputCapAction::InjectDeclared,
+Some(true), Some(false), None, V3OutputCapAction::InjectDeclared,
     ),
     (
         "clamp_to_cap_when_client_exceeds_cap",
@@ -110,7 +110,7 @@ const PROVIDER_OUTPUT_CAP_ACTION_TABLE: &[V3OutputCapRuleRow] = &[
         // The hub never invents an output limit the client did not ask for:
         // with no declared provider cap there is nothing to inject.
         "keep_when_provider_undeclared_and_client_omitted",
-        Some(false), Some(false), None, V3OutputCapAction::KeepClient,
+Some(false), Some(false), None, V3OutputCapAction::KeepClient,
     ),
 ];
 

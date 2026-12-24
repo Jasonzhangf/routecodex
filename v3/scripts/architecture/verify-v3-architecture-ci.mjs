@@ -35,6 +35,8 @@ const STEPS = [
   ['test:v3-provider-session-cooldown', 'Session cooldown and cross-session revive behavior'],
   ['test:v3-p5-router-target', 'Priority-first and same-priority weighted Router/Target selection'],
   ['verify:v3-module-boundaries', 'V3 declared module ownership and dependency boundaries'],
+  ['verify:v3-runtime-module-dag', 'V3 runtime internal top-level module dependency graph stays within baseline'],
+  ['test:v3-runtime-module-dag-red-fixtures', 'V3 runtime module dependency mutations are rejected'],
   ['test:v3-source-gate-red-fixtures', 'V3 module-boundary mutations are rejected'],
   ['test:v3-execution-control-payload-architecture-red-fixtures', 'Execution-control architecture contract mutations are rejected'],
   ['test:v3-compile-fail', 'V3 private and non-adjacent type boundaries remain compiler-enforced'],

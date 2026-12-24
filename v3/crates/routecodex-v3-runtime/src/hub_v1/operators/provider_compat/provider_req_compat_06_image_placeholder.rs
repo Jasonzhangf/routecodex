@@ -3,14 +3,14 @@ use routecodex_v3_route_classifier::is_v3_inline_image_reference;
 use serde_json::{json, Value};
 
 use super::V3HubProviderWireProtocol;
+pub(crate) use crate::protocol_contract::project_image_part;
+use crate::protocol_contract::IMAGE_PLACEHOLDER;
 
 // @table:decisions object=ImagePlaceholderToolOutputTypes module=provider-compat-images
 const IMAGE_PLACEHOLDER_TOOL_OUTPUT_TYPES: &[(&str, bool)] = &[
     ("function_call_output", true),
     ("custom_tool_call_output", true),
 ];
-
-const IMAGE_PLACEHOLDER: &str = "[Image]";
 
 /// Only visit protocol content fields in the selected attempt's wire body.
 pub(super) fn project_default_text_attempt_images(
@@ -94,41 +94,6 @@ fn project_tool_output_parts(output: &mut Value, mut project: impl FnMut(&mut Va
             }
         }
     }
-}
-
-pub(crate) fn project_image_part(part: &mut Value, text_type: &str) -> bool {
-    let Some(part) = part.as_object_mut() else {
-        return false;
-    };
-    let is_image = match part.get("type").and_then(Value::as_str) {
-        Some("input_image" | "output_image" | "image_url" | "image") => true,
-        None => {
-            part.contains_key("image_url")
-                || part
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .is_some_and(|data| data.starts_with("data:image/"))
-        }
-        _ => false,
-    };
-    if !is_image {
-        return false;
-    }
-    for field in [
-        "image_url",
-        "file_url",
-        "file_id",
-        "source",
-        "data",
-        "media_type",
-        "detail",
-        "url",
-    ] {
-        part.remove(field);
-    }
-    part.insert("type".into(), json!(text_type));
-    part.insert("text".into(), json!(IMAGE_PLACEHOLDER));
-    true
 }
 
 fn project_gemini_parts(parts: &mut Vec<Value>) {

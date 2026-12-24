@@ -81,6 +81,14 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Repo sanity (no root junk)
         run: npm run verify:repo-sanity
+      - name: Agent P0 payload/control guard
+        run: npm run verify:agent-p0-payload-control-guard
+      - name: Agent P0 payload/control guard red fixtures
+        run: npm run test:agent-p0-payload-control-guard-red-fixtures
+      - name: Agent contract drift
+        run: npm run verify:agent-contract-drift
+      - name: Agent contract drift red fixtures
+        run: npm run test:agent-contract-drift-red-fixtures
       - name: Build the locked CI consumer before parallel Node tests
         run: sh v3/ci/cargo.sh build --locked
       - name: CI scheduling and verdict regressions
@@ -156,6 +164,7 @@ jobs:
         run: |
           npm run verify:v3-architecture-docs
           npm run verify:v3-module-boundaries
+          npm run verify:v3-runtime-module-dag
           npm run verify:v3-chip-netlist
           npm run test:v3-chip-netlist-red-fixtures
           npm --prefix v3 run verify:v3-resource-map
