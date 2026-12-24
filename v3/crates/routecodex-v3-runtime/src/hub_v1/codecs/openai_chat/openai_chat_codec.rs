@@ -144,15 +144,6 @@ impl V3StageOperator for OpenAiChatResponseOutboundOperators<'_> {
         _scratch: &mut BTreeMap<String, Value>,
     ) -> Result<(), String> {
         match operator {
-            "openai_chat.id_from_canonical" => {
-                output.insert(
-                    "id".to_string(),
-                    root.get("id")
-                        .cloned()
-                        .unwrap_or_else(|| Value::String("chatcmpl_relay".to_string())),
-                );
-                Ok(())
-            }
             "openai_chat.usage_from_canonical" => {
                 if let Some(normalized) = source.and_then(project_v3_chat_usage_from_canonical) {
                     output.insert("usage".to_string(), normalized);

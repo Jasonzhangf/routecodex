@@ -11,10 +11,10 @@
   "rules": [
     {
       "protocol": "openai_chat",
-      "source": "$",
+      "source": "id",
       "target": "id",
-      "op": "operator",
-      "operator": "openai_chat.id_from_canonical"
+      "op": "copy_or_const",
+      "value": "chatcmpl_relay"
     },
     {
       "protocol": "openai_chat",
@@ -119,10 +119,10 @@
     },
     {
       "protocol": "gemini",
-      "source": "id",
+      "source": "$",
       "target": "responseId",
-      "op": "operator",
-      "operator": "gemini.response_id"
+      "op": "context_if_present",
+      "key": "response_id"
     },
     {
       "protocol": "responses",
@@ -233,29 +233,29 @@
       "protocol": "anthropic",
       "source": "$",
       "target": "id",
-      "op": "operator",
-      "operator": "anthropic.message_id"
+      "op": "context",
+      "key": "message_id"
     },
     {
       "protocol": "anthropic",
       "source": "$",
       "target": "stop_reason",
-      "op": "operator",
-      "operator": "anthropic.stop_reason"
+      "op": "context",
+      "key": "stop_reason"
     },
     {
       "protocol": "anthropic",
       "source": "$",
       "target": "content",
-      "op": "operator",
-      "operator": "anthropic.content"
+      "op": "context",
+      "key": "content"
     },
     {
       "protocol": "anthropic",
       "source": "$",
       "target": "usage",
-      "op": "operator",
-      "operator": "anthropic.usage"
+      "op": "context_if_present",
+      "key": "usage"
     }
   ]
 }

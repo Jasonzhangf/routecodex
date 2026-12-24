@@ -41,9 +41,6 @@ impl crate::protocol_tables::stage_tables::V3StageOperator for GeminiResponseInb
             .as_object()
             .ok_or("Gemini response requires an object")?;
         match operator {
-            "gemini.response_id" => {
-                output.insert("id".into(), json!(self.response_id));
-            }
             "gemini.response_output" => {
                 let candidates = self.terminal.candidates;
                 let response_id = &self.response_id;
@@ -129,18 +126,6 @@ impl crate::protocol_tables::stage_tables::V3StageOperator for GeminiResponseInb
                     output.insert("gemini_candidate_outcomes".into(), value);
                 }
             }
-            "gemini.finish_reason" => {
-                output.insert("finishReason".into(), json!(self.terminal.finish_reason));
-            }
-            "gemini.status" => match self.terminal.incomplete_reason {
-                Some(reason) => {
-                    output.insert("status".into(), json!("incomplete"));
-                    output.insert("incomplete_details".into(), json!({"reason":reason}));
-                }
-                None => {
-                    output.insert("status".into(), json!("completed"));
-                }
-            },
             "gemini.usage" => {
                 if let Some(usage) = root.get("usageMetadata") {
                     let mut canonical_usage = usage.clone();
@@ -170,7 +155,19 @@ pub(crate) fn project_gemini_response(payload: &Value, request_id: &str) -> Resu
     payload
         .as_object()
         .ok_or("Gemini response requires an object")?;
-    crate::protocol_tables::stage_tables::run_stage(
+    let mut stage_context = serde_json::Map::new();
+    stage_context.insert("response_id".into(), json!(response_id));
+    stage_context.insert("finish_reason".into(), json!(terminal.finish_reason));
+    match terminal.incomplete_reason {
+        Some(reason) => {
+            stage_context.insert("status".into(), json!("incomplete"));
+            stage_context.insert("incomplete_details".into(), json!({"reason": reason}));
+        }
+        None => {
+            stage_context.insert("status".into(), json!("completed"));
+        }
+    }
+    crate::protocol_tables::stage_tables::run_stage_with_context(
         crate::protocol_tables::stage_tables::V3Stage::ResponseInbound,
         "gemini",
         payload,
@@ -178,6 +175,7 @@ pub(crate) fn project_gemini_response(payload: &Value, request_id: &str) -> Resu
             terminal,
             response_id,
         },
+        Some(&stage_context),
     )
 }
 
@@ -319,13 +317,6 @@ impl crate::protocol_tables::stage_tables::V3StageOperator for GeminiResponseOut
                     }
                 }
             }
-            "gemini.response_id" => {
-                if self.source != V3HubProviderWireProtocol::Gemini {
-                    if let Some(id) = root.get("id") {
-                        output.insert("responseId".into(), id.clone());
-                    }
-                }
-            }
             other => {
                 return Err(format!(
                     "unknown Gemini response outbound operator: {other}"
@@ -343,11 +334,18 @@ pub(crate) fn project_responses_to_gemini_client(
     payload
         .as_object()
         .ok_or("governed response must be an object")?;
-    crate::protocol_tables::stage_tables::run_stage(
+    let mut stage_context = serde_json::Map::new();
+    if source != super::V3HubProviderWireProtocol::Gemini {
+        if let Some(id) = payload.get("id") {
+            stage_context.insert("response_id".into(), id.clone());
+        }
+    }
+    crate::protocol_tables::stage_tables::run_stage_with_context(
         crate::protocol_tables::stage_tables::V3Stage::ResponseOutbound,
         "gemini",
         payload,
         &GeminiResponseOutboundOperators { source },
+        Some(&stage_context),
     )
 }
 

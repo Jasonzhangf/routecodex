@@ -46,6 +46,9 @@ pub enum V3StageOp {
     Rename,
     RenameIfAbsent,
     Const(Value),
+    CopyOrConst(Value),
+    ContextCopy(String),
+    ContextCopyIfPresent(String),
     MapValue {
         kind: V3TableKind,
         direction: V3TableDirection,
@@ -237,6 +240,29 @@ fn parse_rule(
         "const" => V3StageOp::Const(rule.get("value").cloned().ok_or_else(|| {
             format!("stage table '{table_id}' rules[{index}] const missing 'value'")
         })?),
+        "copy_or_const" => V3StageOp::CopyOrConst(rule.get("value").cloned().ok_or_else(|| {
+            format!("stage table '{table_id}' rules[{index}] copy_or_const missing 'value'")
+        })?),
+        "context" => V3StageOp::ContextCopy(
+            rule.get("key")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    format!("stage table '{table_id}' rules[{index}] context missing 'key'")
+                })?
+                .to_string(),
+        ),
+        "context_if_present" => V3StageOp::ContextCopyIfPresent(
+            rule.get("key")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    format!(
+                        "stage table '{table_id}' rules[{index}] context_if_present missing 'key'"
+                    )
+                })?
+                .to_string(),
+        ),
         "map_value" => {
             let table_kind = rule
                 .get("table")
@@ -316,6 +342,17 @@ pub fn run_stage(
     input: &Value,
     operators: &dyn V3StageOperator,
 ) -> Result<Value, String> {
+    run_stage_with_context(stage, protocol, input, operators, None)
+}
+
+/// Execute a stage table with explicitly supplied request context for `context` rows.
+pub fn run_stage_with_context(
+    stage: V3Stage,
+    protocol: &str,
+    input: &Value,
+    operators: &dyn V3StageOperator,
+    context: Option<&Map<String, Value>>,
+) -> Result<Value, String> {
     let root_object = input
         .as_object()
         .ok_or_else(|| format!("{} input must be an object", stage.table_id()))?;
@@ -346,6 +383,32 @@ pub fn run_stage(
                     if resolve_path_value(&output_snapshot, &rule.target).is_none() {
                         set_path_value(&mut output, &rule.target, value.clone())?;
                     }
+                }
+            }
+            V3StageOp::CopyOrConst(value) => {
+                let resolved = source.cloned().unwrap_or_else(|| value.clone());
+                set_path_value(&mut output, &rule.target, resolved)?;
+            }
+            V3StageOp::ContextCopy(key) => {
+                let context = context.ok_or_else(|| {
+                    format!(
+                        "stage table '{}' rule for target '{}' requires stage context",
+                        stage.table_id(),
+                        rule.target
+                    )
+                })?;
+                let value = context.get(key).ok_or_else(|| {
+                    format!(
+                        "stage table '{}' context missing key '{key}' for target '{}'",
+                        stage.table_id(),
+                        rule.target
+                    )
+                })?;
+                set_path_value(&mut output, &rule.target, value.clone())?;
+            }
+            V3StageOp::ContextCopyIfPresent(key) => {
+                if let Some(value) = context.and_then(|context| context.get(key)) {
+                    set_path_value(&mut output, &rule.target, value.clone())?;
                 }
             }
             V3StageOp::Preserve => {
@@ -504,6 +567,14 @@ pub fn run_process_stage_static(
                 }
             }
             V3StageOp::Drop => remove_path_value(root, &rule.source),
+            V3StageOp::CopyOrConst(_)
+            | V3StageOp::ContextCopy(_)
+            | V3StageOp::ContextCopyIfPresent(_) => {
+                return Err(format!(
+                    "process stage does not support context/decorated ops for target '{}'",
+                    rule.target
+                ));
+            }
             V3StageOp::Operator(operator) => {
                 return Err(format!(
                     "process stage operator '{operator}' requires an explicit process-stage owner"
@@ -622,5 +693,67 @@ mod tests {
         assert_eq!(output["opaque_business_field"], json!({"keep": true}));
         assert_eq!(output["model"], "m");
         assert!(output.get("input").is_none());
+    }
+    #[test]
+    fn context_ops_write_required_and_optional_rows_without_operator_callback() {
+        let input = json!({"model": "m", "max_tokens": 8});
+        let mut context = Map::new();
+        context.insert("input".to_string(), json!("hello"));
+        context.insert("stream".to_string(), json!(true));
+        context.insert("tools".to_string(), json!([{"name": "t"}]));
+        let output = run_stage_with_context(
+            V3Stage::RequestInbound,
+            "anthropic",
+            &input,
+            &NoopOperators,
+            Some(&context),
+        )
+        .expect("context stage run");
+        assert_eq!(output["input"], json!("hello"));
+        assert_eq!(output["stream"], json!(true));
+        assert_eq!(output["tools"], json!([{"name": "t"}]));
+        assert_eq!(output["max_output_tokens"], json!(8));
+        assert!(output.get("instructions").is_none());
+        assert!(output.get("routecodex_chat_extension").is_none());
+    }
+
+    #[test]
+    fn context_op_missing_required_key_is_an_error() {
+        let input = json!({"model": "m"});
+        let context = Map::new();
+        let error = run_stage_with_context(
+            V3Stage::RequestInbound,
+            "anthropic",
+            &input,
+            &NoopOperators,
+            Some(&context),
+        )
+        .expect_err("missing required context must fail");
+        assert!(error.contains("context missing key 'input'"), "{error}");
+    }
+
+    #[test]
+    fn copy_or_const_falls_back_only_when_source_field_is_absent() {
+        let mut context = Map::new();
+        context.insert("response_status".to_string(), json!("completed"));
+        context.insert("output_items".to_string(), json!([]));
+        let fallback = run_stage_with_context(
+            V3Stage::ResponseInbound,
+            "anthropic",
+            &json!({"model": "m"}),
+            &NoopOperators,
+            Some(&context),
+        )
+        .expect("fallback stage run");
+        assert_eq!(fallback["id"], json!("resp_anthropic_relay"));
+        let preserved = run_stage_with_context(
+            V3Stage::ResponseInbound,
+            "anthropic",
+            &json!({"id": "custom_id", "model": "m"}),
+            &NoopOperators,
+            Some(&context),
+        )
+        .expect("preserved stage run");
+        assert_eq!(preserved["id"], json!("custom_id"));
     }
 }

@@ -3,10 +3,9 @@ use super::{
     project_v3_responses_reasoning_item_as_anthropic_content, V3AnthropicCodecError,
     V3HubProviderWireProtocol, V3HubTransportIntent,
 };
-use crate::protocol_tables::stage_tables::{run_stage, V3Stage, V3StageOperator};
+use crate::protocol_tables::stage_tables::{run_stage_with_context, V3Stage};
 use crate::protocol_tables::{map_value as table_map_value, V3TableDirection, V3TableKind};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeMap;
 
 fn native_search_response_blocks(response: &Value) -> Result<Vec<Value>, V3AnthropicCodecError> {
     response
@@ -202,62 +201,32 @@ fn project_responses_message_to_anthropic(
         .get("id")
         .and_then(Value::as_str)
         .unwrap_or("response");
-    let operators = AnthropicResponseOutboundOperators {
-        message_id: response_id.replacen("resp_", "msg_", 1),
-        stop_reason: Value::String(
-            responses_stop_reason_as_anthropic_stop_reason(object, has_tool).to_string(),
-        ),
-        content,
-        usage: object
-            .get("usage")
-            .and_then(project_v3_anthropic_usage_from_canonical),
-    };
-    run_stage(V3Stage::ResponseOutbound, "anthropic", response, &operators).map_err(|_| {
-        V3AnthropicCodecError::MalformedField {
-            field: "response_outbound_stage_map",
-        }
-    })
-}
-
-struct AnthropicResponseOutboundOperators {
-    message_id: String,
-    stop_reason: Value,
-    content: Vec<Value>,
-    usage: Option<Value>,
-}
-
-impl V3StageOperator for AnthropicResponseOutboundOperators {
-    fn apply(
-        &self,
-        operator: &str,
-        _root: &Value,
-        _source: Option<&Value>,
-        output: &mut Map<String, Value>,
-        _scratch: &mut BTreeMap<String, Value>,
-    ) -> Result<(), String> {
-        match operator {
-            "anthropic.message_id" => {
-                output.insert("id".to_string(), Value::String(self.message_id.clone()));
-            }
-            "anthropic.stop_reason" => {
-                output.insert("stop_reason".to_string(), self.stop_reason.clone());
-            }
-            "anthropic.content" => {
-                output.insert("content".to_string(), Value::Array(self.content.clone()));
-            }
-            "anthropic.usage" => {
-                if let Some(usage) = &self.usage {
-                    output.insert("usage".to_string(), usage.clone());
-                }
-            }
-            other => {
-                return Err(format!(
-                    "unknown anthropic response outbound stage operator '{other}'"
-                ));
-            }
-        }
-        Ok(())
+    let mut context = Map::new();
+    context.insert(
+        "message_id".to_string(),
+        Value::String(response_id.replacen("resp_", "msg_", 1)),
+    );
+    context.insert(
+        "stop_reason".to_string(),
+        Value::String(responses_stop_reason_as_anthropic_stop_reason(object, has_tool).to_string()),
+    );
+    context.insert("content".to_string(), Value::Array(content));
+    if let Some(usage) = object
+        .get("usage")
+        .and_then(project_v3_anthropic_usage_from_canonical)
+    {
+        context.insert("usage".to_string(), usage);
     }
+    run_stage_with_context(
+        V3Stage::ResponseOutbound,
+        "anthropic",
+        response,
+        &(),
+        Some(&context),
+    )
+    .map_err(|_| V3AnthropicCodecError::MalformedField {
+        field: "response_outbound_stage_map",
+    })
 }
 
 pub fn project_v3_responses_json_as_anthropic_events(
