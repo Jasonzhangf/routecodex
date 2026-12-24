@@ -236,18 +236,12 @@ pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
     request_id: &str,
     provider_id: &str,
     provider_protocol: V3HubProviderWireProtocol,
-    mut stream: routecodex_v3_provider_responses::V3ProviderSseStream,
+    stream: routecodex_v3_provider_responses::V3ProviderSseStream,
     sse_first_frame_timeout_ms: Option<u64>,
     sse_first_frame_elapsed: std::time::Duration,
     allow_responses_incomplete: bool,
     timeout: &RelayTransportTimeout,
 ) -> Result<routecodex_v3_provider_responses::V3ProviderSseStream, V3ProviderError> {
-    use futures_util::StreamExt;
-    let mut decoder = routecodex_v3_sse::SseIncrementalDecoder::new(
-        routecodex_v3_sse::SseTransportLimits::default(),
-    );
-    let mut consumed = Vec::new();
-    let mut first_semantic_frame_seen = false;
     let first_frame_timeout = sse_first_frame_timeout_ms
         .map(std::time::Duration::from_millis)
         .ok_or_else(|| V3ProviderError::Transport {
@@ -256,140 +250,72 @@ pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
             reason: "published provider SSE first-frame timeout is missing".to_string(),
         })?
         .saturating_sub(sse_first_frame_elapsed);
-    let first_frame_deadline = tokio::time::Instant::now() + first_frame_timeout;
-    let first = tokio::time::timeout_at(first_frame_deadline, stream.next())
-        .await
-        .map_err(|_| {
+    match crate::shared_parts::protocol_helpers::guard_v3_provider_sse_first_frame(
+        provider_protocol,
+        stream,
+        first_frame_timeout,
+        allow_responses_incomplete,
+        false,
+        false,
+    )
+    .await
+    {
+        Ok(stream) => Ok(stream),
+        Err(crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::Timeout {
+            before_any_chunk,
+        }) => {
             timeout.record();
-            V3ProviderError::Transport {
+            Err(V3ProviderError::Transport {
                 request_id: request_id.to_string(),
                 provider_id: provider_id.to_string(),
-                reason: "provider SSE stream did not produce a first frame within timeout"
-                    .to_string(),
-            }
-        })?;
-    match first {
-        Some(Ok(chunk)) => {
-            consumed.push(chunk);
-            loop {
-                let chunk = consumed.last().expect("first provider SSE chunk").clone();
-                let raw = routecodex_v3_sse::build_v3_sse_transport_in_01_raw_chunk(&chunk);
-                let frames = decoder
-                    .push(raw)
-                    .map_err(|error| V3ProviderError::MalformedSse {
-                        request_id: request_id.to_string(),
-                        provider_id: provider_id.to_string(),
-                        reason: error.to_string(),
-                    })?;
-                for frame in frames {
-                    let data = crate::hub_v1::normalize_v3_provider_sse_json_data_for_event_name(
-                        provider_protocol,
-                        frame.frame().fields(),
-                    )
-                    .map_err(|reason| V3ProviderError::MalformedSse {
-                        request_id: request_id.to_string(),
-                        provider_id: provider_id.to_string(),
-                        reason,
-                    })?;
-                    if data.trim() == "[DONE]"
-                        || crate::hub_v1::is_v3_provider_sse_transport_keepalive_data(&data)
-                    {
-                        continue;
-                    }
-                    if allow_responses_incomplete
-                        && provider_protocol == V3HubProviderWireProtocol::Responses
-                    {
-                        let terminal = serde_json::from_str::<Value>(&data).ok();
-                        if terminal
-                            .as_ref()
-                            .and_then(|event| event.get("type"))
-                            .and_then(Value::as_str)
-                            == Some("response.incomplete")
-                            && matches!(
-                                terminal.as_ref().and_then(|event| {
-                                    event
-                                        .pointer("/response/incomplete_details/reason")
-                                        .or_else(|| event.pointer("/incomplete_details/reason"))
-                                        .and_then(Value::as_str)
-                                }),
-                                Some("max_output_tokens" | "content_filter")
-                            )
-                        {
-                            first_semantic_frame_seen = true;
-                            break;
-                        }
-                    }
-                    let outcome =
-                        crate::hub_v1::classify_v3_provider_sse_json_data(provider_protocol, &data)
-                            .map_err(|error| V3ProviderError::MalformedSse {
-                                request_id: request_id.to_string(),
-                                provider_id: provider_id.to_string(),
-                                reason: error,
-                            })?;
-                    match outcome {
-                        Some(crate::hub_v1::V3ProviderResponsesJsonFrameOutcome::StartClientStream) => {
-                            first_semantic_frame_seen = true;
-                            break;
-                        }
-                        Some(
-                            crate::hub_v1::V3ProviderResponsesJsonFrameOutcome::Terminal
-                            | crate::hub_v1::V3ProviderResponsesJsonFrameOutcome::TerminalWithoutOutput,
-                        ) => {
-                            first_semantic_frame_seen = true;
-                            break;
-                        }
-                        Some(crate::hub_v1::V3ProviderResponsesJsonFrameOutcome::Failure {
-                            code,
-                            message,
-                        }) => {
-                            return Err(V3ProviderError::MalformedSse {
-                                request_id: request_id.to_string(),
-                                provider_id: provider_id.to_string(),
-                                reason: format!("provider emitted {code}: {message}"),
-                            });
-                        }
-                        Some(
-                            crate::hub_v1::V3ProviderResponsesJsonFrameOutcome::ContinueBuffering,
-                        )
-                        | None => {}
-                    }
-                }
-                if first_semantic_frame_seen {
-                    break;
-                }
-                let next = tokio::time::timeout_at(first_frame_deadline, stream.next())
-                    .await
-                    .map_err(|_| {
-                        timeout.record();
-                        V3ProviderError::Transport {
-                            request_id: request_id.to_string(),
-                            provider_id: provider_id.to_string(),
-                            reason: "provider SSE stream did not produce a semantic first frame within timeout".to_string(),
-                        }
-                    })?;
-                match next {
-                    Some(Ok(next_chunk)) => consumed.push(next_chunk),
-                    Some(Err(error)) => return Err(error),
-                    None => {
-                        return Err(V3ProviderError::Transport {
-                            request_id: request_id.to_string(),
-                            provider_id: provider_id.to_string(),
-                            reason: "provider SSE stream ended before semantic first frame"
-                                .to_string(),
-                        });
-                    }
-                }
-            }
-            // 预检期间消费的 chunks 原样重放；协议来源是已完成的 provider 路由决策。
-            let replay = futures_util::stream::iter(consumed.into_iter().map(Ok)).chain(stream);
-            Ok(Box::pin(replay))
+                reason: if before_any_chunk {
+                    "provider SSE stream did not produce a first frame within timeout".to_string()
+                } else {
+                    "provider SSE stream did not produce a semantic first frame within timeout"
+                        .to_string()
+                },
+            })
         }
-        Some(Err(error @ V3ProviderError::ClientDisconnect { .. })) => Err(error),
-        Some(Err(error)) => Err(error),
-        None => Err(V3ProviderError::Transport {
+        Err(crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::Empty {
+            before_any_chunk,
+        }) => Err(V3ProviderError::Transport {
             request_id: request_id.to_string(),
             provider_id: provider_id.to_string(),
-            reason: "provider SSE stream ended before first frame".to_string(),
+            reason: if before_any_chunk {
+                "provider SSE stream ended before first frame".to_string()
+            } else {
+                "provider SSE stream ended before semantic first frame".to_string()
+            },
+        }),
+        Err(
+            crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::Transport(error),
+        ) => Err(error),
+        Err(
+            crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::SseTransport(error),
+        ) => Err(V3ProviderError::MalformedSse {
+            request_id: request_id.to_string(),
+            provider_id: provider_id.to_string(),
+            reason: error.to_string(),
+        }),
+        Err(
+            crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::InvalidEvent {
+                message,
+                ..
+            },
+        ) => Err(V3ProviderError::MalformedSse {
+            request_id: request_id.to_string(),
+            provider_id: provider_id.to_string(),
+            reason: message,
+        }),
+        Err(
+            crate::shared_parts::protocol_helpers::V3SseFirstFrameGuardError::ProviderFailure {
+                code,
+                message,
+            },
+        ) => Err(V3ProviderError::MalformedSse {
+            request_id: request_id.to_string(),
+            provider_id: provider_id.to_string(),
+            reason: format!("provider emitted {code}: {message}"),
         }),
     }
 }
