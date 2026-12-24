@@ -1262,9 +1262,36 @@
         "version": 8
       },
       "version": 47
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "要补的限定条款（用户已批准的边界，逐条落地，措辞与现有文档风格一致）：\n1. transport / provider_response_empty 类失败只有在【存在可用后继候选】且【有真实上游响应中断证据（上游读取错误，origin = UpstreamReadError）】时才计入该 Provider 的 health 熔断。\n2. 末候选（无可用后继）与唯一候选一律 health-neutral。\n3. 纯首帧计时器超时（SSE first-frame budget 到期、请求预算到期等 timer 驱动路径）一律 health-neutral，不得与真实上游中断混为一谈。\n4. 说明判据来源：health 决策必须读取结构化 origin 信号（区分上游读取错误与 timer 到期），不得依赖旧的布尔 body_read_failure 位。",
+          "role": "user",
+          "source": "Direct user boundary for BUG-proj--Users-fanzha-0048, relayed by the orchestrator in the current session on 2026-12-24"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "routecodex",
+        "request_id": "user-20261224-upstream-origin-gated-provider-health",
+        "requirement_id": "routecodex-upstream-origin-gated-provider-health",
+        "text": "transport 与 provider_response_empty 类失败只有在同时满足两个条件时才计入该 Provider 的健康连续计数：本请求仍存在可用后继候选，且该失败携带真实上游响应中断证据，即上游响应读取失败且 origin = UpstreamReadError。没有可用后继候选时，末候选与唯一候选的同类失败一律 health-neutral，不创建冷却、不创建恢复探测。纯计时器驱动的到期一律 health-neutral，包括 SSE 首帧预算到期、请求预算到期等 timer 驱动路径；这些路径只作为切换后继候选的失败证据，不得与真实上游中断混为一谈，也不得据此冷却或惩罚 Provider。健康决策必须读取结构化 origin 信号以区分上游读取错误与 timer 到期；旧的布尔 body_read_failure 位不作为健康计费判据，origin 信号缺失时按 health-neutral 处理。本限定不改变真实 HTTP 错误（401/402/403、普通 429、500/502/503）既有的连续计数、分级冷却与恢复试用条款。"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "要补的限定条款（用户已批准的边界，逐条落地，措辞与现有文档风格一致）：\n1. transport / provider_response_empty 类失败只有在【存在可用后继候选】且【有真实上游响应中断证据（上游读取错误，origin = UpstreamReadError）】时才计入该 Provider 的 health 熔断。\n2. 末候选（无可用后继）与唯一候选一律 health-neutral。\n3. 纯首帧计时器超时（SSE first-frame budget 到期、请求预算到期等 timer 驱动路径）一律 health-neutral，不得与真实上游中断混为一谈。\n4. 说明判据来源：health 决策必须读取结构化 origin 信号（区分上游读取错误与 timer 到期），不得依赖旧的布尔 body_read_failure 位。",
+          "role": "user",
+          "source": "Direct user boundary for BUG-proj--Users-fanzha-0048, relayed by the orchestrator in the current session on 2026-12-24"
+        },
+        "requirement_id": "routecodex-upstream-origin-gated-provider-health",
+        "status": "active",
+        "text": "transport 与 provider_response_empty 类失败只有在同时满足两个条件时才计入该 Provider 的健康连续计数：本请求仍存在可用后继候选，且该失败携带真实上游响应中断证据，即上游响应读取失败且 origin = UpstreamReadError。没有可用后继候选时，末候选与唯一候选的同类失败一律 health-neutral，不创建冷却、不创建恢复探测。纯计时器驱动的到期一律 health-neutral，包括 SSE 首帧预算到期、请求预算到期等 timer 驱动路径；这些路径只作为切换后继候选的失败证据，不得与真实上游中断混为一谈，也不得据此冷却或惩罚 Provider。健康决策必须读取结构化 origin 信号以区分上游读取错误与 timer 到期；旧的布尔 body_read_failure 位不作为健康计费判据，origin 信号缺失时按 health-neutral 处理。本限定不改变真实 HTTP 错误（401/402/403、普通 429、500/502/503）既有的连续计数、分级冷却与恢复试用条款。",
+        "version": 1
+      },
+      "version": 48
     }
   ],
   "project_id": "routecodex",
   "schema_version": 1,
-  "version": 47
+  "version": 48
 }

@@ -413,13 +413,18 @@ async fn direct_ordinary_429_streak_uses_the_failure_observation_time() {
 async fn assert_first_byte_timeout_excludes_failed_provider(
     source_stage: &'static str,
     code: &'static str,
+    // The in-flight counter is process-global, so call sites that run in
+    // parallel must not share provider identities or one test's reserved slot
+    // saturates the other test's candidate pool.
+    failed_provider: &'static str,
+    sibling_provider: &'static str,
 ) {
     use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
     use routecodex_v3_error::V3Error05ExecutionAction;
 
     let manifest = provider_concurrency_two_key_then_other_provider_manifest(
-        "hang_sibling_a",
-        "hang_sibling_b",
+        failed_provider,
+        sibling_provider,
         80,
     );
     let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
@@ -449,12 +454,12 @@ async fn assert_first_byte_timeout_excludes_failed_provider(
     let selected_key = candidate_key(&selected.candidate);
     let sibling_key = candidate_key(&plan.expanded.candidates[1]);
     let other_provider_key = candidate_key(&plan.expanded.candidates[2]);
-    assert_eq!(selected.candidate.provider_id, "hang_sibling_a");
+    assert_eq!(selected.candidate.provider_id, failed_provider);
     assert_eq!(selected.candidate.auth_alias, "key1");
-    assert_eq!(sibling_key, "hang_sibling_a:default:key2:test".to_string());
+    assert_eq!(sibling_key, format!("{failed_provider}:default:key2:test"));
     assert_eq!(
         other_provider_key,
-        "hang_sibling_b:default:key:test".to_string()
+        format!("{sibling_provider}:default:key:test")
     );
 
     let availability = health.session_bound_availability(&scope);
@@ -467,7 +472,7 @@ async fn assert_first_byte_timeout_excludes_failed_provider(
             kind: V3ExternalErrorKind::Provider,
             status: None,
             code: Some(code.to_string()),
-            provider_id: Some("hang_sibling_a".to_string()),
+            provider_id: Some(failed_provider.to_string()),
             upstream_request_id: None,
             message: Some(
                 "provider did not produce a first byte within the configured first-frame timeout"
@@ -498,9 +503,16 @@ async fn assert_first_byte_timeout_excludes_failed_provider(
     .expect("first-byte timeout policy");
     let matches_reselect = matches!(result.decision.action, V3Error05ExecutionAction::Reselect);
     if !matches_reselect {
+        let tracker =
+            routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared(
+            );
         panic!(
-            "{code} must reselect away from the failed provider: {:?}",
+            "{code} must reselect away from the failed provider: {:?}; exhaustion={:?}; in_flight_a_key1={} a_key2={} b={}",
             result.decision.action,
+            result.decision.exhaustion,
+            tracker.in_flight(&format!("{failed_provider}:key1")),
+            tracker.in_flight(&format!("{failed_provider}:key2")),
+            tracker.in_flight(&format!("{sibling_provider}:key")),
         );
     }
     let retry_key = result
@@ -516,13 +528,13 @@ async fn assert_first_byte_timeout_excludes_failed_provider(
     assert!(
         control
             .dispatched_failed_providers()
-            .contains("hang_sibling_a"),
+            .contains(failed_provider),
         "failed provider must be excluded in RequestExecutionControl"
     );
     assert!(
         !control
             .dispatched_failed_providers()
-            .contains("hang_sibling_b"),
+            .contains(sibling_provider),
         "another provider stays eligible for this request"
     );
 }
@@ -532,6 +544,8 @@ async fn transport_hang_excludes_failed_provider_for_the_request() {
     assert_first_byte_timeout_excludes_failed_provider(
         "V3Transport13ResponsesHttpRequest",
         routecodex_v3_error::V3_TRANSIENT_TRANSPORT_HANG_CODE,
+        "hang_transport_a",
+        "hang_transport_b",
     )
     .await;
 }
@@ -541,6 +555,8 @@ async fn sse_first_event_timeout_excludes_failed_provider_for_the_request() {
     assert_first_byte_timeout_excludes_failed_provider(
         "V3ProviderResp14Raw",
         "provider_response_sse_first_event_timeout",
+        "hang_sse_a",
+        "hang_sse_b",
     )
     .await;
 }

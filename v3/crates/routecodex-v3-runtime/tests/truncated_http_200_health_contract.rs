@@ -153,6 +153,7 @@ impl ResponsesTransport for TruncatedLimitedThenSuccessTransport {
                 }],
                 reason: "error decoding response body: connection closed while reading body"
                     .to_string(),
+                origin: routecodex_v3_provider_responses::V3ProviderBodyReadFailureOrigin::UpstreamReadError,
             });
         }
         Ok(V3ProviderResp14Raw::from_json(
@@ -243,9 +244,14 @@ async fn truncated_http_200_records_failure_on_exact_identity_and_isolates_other
     assert_eq!(event.provider_key, "limited:default:key1:gpt-5.5");
     assert_eq!(event.status, 502);
     assert_eq!(event.action, "switch_provider");
-    // Transport/body-unreadable errors switch provider directly without mutating cooldown health.
-    assert_eq!(event.failure_count, 0);
-    assert_eq!(event.health_state, "request_local_provider_compat");
+    // A real upstream body interruption with a surviving candidate is charged
+    // on the exact failed identity, so the streak increments while the identity
+    // stays routable below the cooldown threshold.
+    assert_eq!(
+        event.failure_count, 1,
+        "an upstream body interruption with a usable successor must be charged"
+    );
+    assert_eq!(event.health_state, "provider_failure_observed");
     assert_eq!(event.cooldown_until_ms, None);
 
     let now = u64::MAX;

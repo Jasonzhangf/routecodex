@@ -635,7 +635,7 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
             .is_some_and(|http_status| http_status == status && (400..=599).contains(&http_status)),
         provider_http_status,
         witness,
-        body_read_failure: false,
+        body_read_failure: None,
         transport_timed_out: timed_out,
         frame_failure,
         require_terminal_or_reselect: true,

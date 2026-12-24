@@ -1744,10 +1744,16 @@ async fn json_intent_preserves_sse_first_frame_elapsed_budget_over_short_request
             status,
             headers,
             reason,
+            origin,
         } => {
             assert_eq!(status, 200);
             assert_eq!(request_id, "req-deadline-boundary-200");
             assert_eq!(provider_id, "deadline-boundary-provider");
+            assert_eq!(
+                origin,
+                crate::V3ProviderBodyReadFailureOrigin::TimerElapsed,
+                "the SSE first-frame budget is a timer, not an upstream interruption"
+            );
             assert!(
                 headers.iter().any(|header| {
                     header.name.eq_ignore_ascii_case("x-request-id")

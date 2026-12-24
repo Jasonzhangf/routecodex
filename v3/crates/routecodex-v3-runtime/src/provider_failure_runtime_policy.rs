@@ -11,10 +11,11 @@ use routecodex_v3_error::{
     V3ExternalHttpWitness, V3ProviderFailureSessionScope, V3ProviderTerminalDisposition,
 };
 use routecodex_v3_provider_responses::{
-    V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader, V3ProviderError,
-    V3ProviderFailureAction, V3ProviderFailureCooldownScope, V3ProviderFailurePolicy,
-    V3ProviderFailureRecord, V3ProviderHealthStore, V3ProviderSchedulingProjection,
-    V3ProviderSchedulingReader, V3ProviderSessionAvailabilityReader, V3ResponsesProviderTarget,
+    V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader, V3ProviderBodyReadFailure,
+    V3ProviderBodyReadFailureOrigin, V3ProviderError, V3ProviderFailureAction,
+    V3ProviderFailureCooldownScope, V3ProviderFailurePolicy, V3ProviderFailureRecord,
+    V3ProviderHealthStore, V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
+    V3ProviderSessionAvailabilityReader, V3ResponsesProviderTarget,
 };
 use routecodex_v3_target::{
     V3ActiveKeySelectionContext, V3Target09CandidateSetExpanded,
@@ -86,7 +87,15 @@ pub(crate) fn is_health_neutral_request_compat_failure(
         provider_http_status,
         session_turn_limit_rejected,
         is_response_processing_failure,
-        body_read_failure,
+        body_read_failure
+            .then(|| {
+                V3ProviderBodyReadFailure::new(
+                    "request_compat",
+                    V3ProviderBodyReadFailureOrigin::UpstreamReadError,
+                )
+            })
+            .as_ref(),
+        false,
         false,
         false,
         false,
@@ -1699,7 +1708,7 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source(
     response_processing_code: Option<routecodex_v3_error::V3InternalErrorCode>,
     attempt_source: Option<V3Error01SourceRaised>,
     provider_status: Option<u16>,
-    provider_body_read_failure: Option<&str>,
+    provider_body_read_failure: Option<&V3ProviderBodyReadFailure>,
 ) -> Result<V3RelayProviderFailurePolicyResult, Result<String, V3RelayErrorOperatorFault>> {
     run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(
         context,
@@ -1766,7 +1775,7 @@ pub(crate) struct V3SharedProviderFailureHealthInput<'a> {
     pub(crate) provider_http_status: Option<u16>,
     pub(crate) source_stage: &'a str,
     pub(crate) error_type: Option<&'a str>,
-    pub(crate) body_read_failure: bool,
+    pub(crate) body_read_failure: Option<&'a V3ProviderBodyReadFailure>,
     pub(crate) is_response_processing_failure: bool,
     pub(crate) has_matched_cooldown_policy: bool,
     pub(crate) session_turn_limit_rejected: bool,
@@ -1808,6 +1817,13 @@ pub(crate) fn apply_v3_session_turn_limit_and_trial_cancel(
 pub(crate) enum ProviderHealthRuleKey {
     TurnLimit,
     ProcessingFailure,
+    /// A real upstream read interruption whose response head arrived, and where
+    /// the Error05 decision kept a usable successor candidate. The evidence is
+    /// the typed body-read origin plus the Error04/Error05 successor facts.
+    UpstreamBodyInterruption,
+    /// Any body-read failure without interruption-with-successor evidence. It
+    /// stays the neutral floor for a truncated response on its last candidate,
+    /// on its only candidate, and for a local timer-driven wait.
     BodyReadFailure,
     HttpStatus(u16),
     Stage(&'static str),
@@ -1937,6 +1953,9 @@ const PROVIDER_HEALTH_DECISION_TABLE: &[ProviderHealthDecisionRule] = &[
     ProviderHealthDecisionRule::new(11, ProviderHealthRuleKey::TurnLimit, None, None, false, true, false, ProviderHealthEffect::KeepNeutral("session_turn_limit_exceeded")),
     ProviderHealthDecisionRule::new(20, ProviderHealthRuleKey::ProcessingFailure, Some(true), None, true, true, false, ProviderHealthEffect::KeepNeutral("request_local_response_processing")),
     ProviderHealthDecisionRule::new(21, ProviderHealthRuleKey::ProcessingFailure, None, None, false, true, false, ProviderHealthEffect::KeepNeutral("request_local_response_processing")),
+    ProviderHealthDecisionRule::chargeable(25, ProviderHealthRuleKey::UpstreamBodyInterruption, 0),
+    ProviderHealthDecisionRule::chargeable(26, ProviderHealthRuleKey::UpstreamBodyInterruption, 1),
+    ProviderHealthDecisionRule::chargeable(27, ProviderHealthRuleKey::UpstreamBodyInterruption, 2),
     ProviderHealthDecisionRule::neutral(30, ProviderHealthRuleKey::BodyReadFailure, 0),
     ProviderHealthDecisionRule::neutral(31, ProviderHealthRuleKey::BodyReadFailure, 1),
     ProviderHealthDecisionRule::neutral(32, ProviderHealthRuleKey::BodyReadFailure, 2),
@@ -1989,7 +2008,8 @@ fn resolve_provider_health_decision(
     provider_http_status: Option<u16>,
     session_turn_limit_rejected: bool,
     is_response_processing_failure: bool,
-    body_read_failure: bool,
+    body_read_failure: Option<&V3ProviderBodyReadFailure>,
+    upstream_body_interruption_with_successor: bool,
     has_matched_cooldown_policy: bool,
     reselect_health_affecting: bool,
     trial_failed: bool,
@@ -1998,7 +2018,10 @@ fn resolve_provider_health_decision(
         let key_matches = match row.key {
             ProviderHealthRuleKey::TurnLimit => session_turn_limit_rejected,
             ProviderHealthRuleKey::ProcessingFailure => is_response_processing_failure,
-            ProviderHealthRuleKey::BodyReadFailure => body_read_failure,
+            ProviderHealthRuleKey::UpstreamBodyInterruption => {
+                upstream_body_interruption_with_successor
+            }
+            ProviderHealthRuleKey::BodyReadFailure => body_read_failure.is_some(),
             ProviderHealthRuleKey::HttpStatus(status) => provider_http_status == Some(status),
             ProviderHealthRuleKey::Stage(stage) => stage == source_stage,
             ProviderHealthRuleKey::MatchedCooldownPolicy => has_matched_cooldown_policy,
@@ -2016,6 +2039,29 @@ fn resolve_provider_health_decision(
     .map_err(|_| "provider health decision table conflict".to_owned())?
     .copied()
     .ok_or_else(|| "missing provider failure health decision".to_owned())
+}
+
+/// The Error04/Error05 successor facts that authorize charging a real upstream
+/// body-read interruption. `route_pool_remaining_after_exclusion` counts routed
+/// candidates that survive exclusion; `default_pool_available` covers the
+/// default-floor successor that Error05 also authorizes with `Reselect`. Together
+/// they are exactly the two `Flow::Candidate` rows that grant `Reselect`, so a
+/// terminal last or only candidate never qualifies.
+fn upstream_body_interruption_with_successor(
+    body_read_failure: Option<&V3ProviderBodyReadFailure>,
+    decision: &V3Error05ExecutionDecision,
+) -> bool {
+    let interruption =
+        body_read_failure.is_some_and(V3ProviderBodyReadFailure::is_upstream_interruption);
+    interruption && successor_candidate_available(decision)
+}
+
+fn successor_candidate_available(decision: &V3Error05ExecutionDecision) -> bool {
+    use routecodex_v3_error::V3Error05ExecutionAction as Action;
+    decision.action == Action::Reselect
+        && !decision.exhaustion.target_exhausted
+        && (decision.exhaustion.route_pool_remaining_after_exclusion > 0
+            || decision.exhaustion.default_pool_available)
 }
 
 pub(crate) struct V3ProviderHealthPrecheckOutcome {
@@ -2046,6 +2092,8 @@ fn settle_v3_provider_failure_health_precheck_with_rules(
             .local_action
             .action
             .health_affecting;
+    let upstream_body_interruption_with_successor =
+        upstream_body_interruption_with_successor(input.body_read_failure, input.decision);
     let initial = resolve_provider_health_decision(
         rules,
         input.source_stage,
@@ -2054,6 +2102,7 @@ fn settle_v3_provider_failure_health_precheck_with_rules(
         input.session_turn_limit_rejected,
         input.is_response_processing_failure,
         input.body_read_failure,
+        upstream_body_interruption_with_successor,
         input.has_matched_cooldown_policy,
         reselect_health_affecting,
         false,
@@ -2085,6 +2134,7 @@ fn settle_v3_provider_failure_health_precheck_with_rules(
             input.session_turn_limit_rejected,
             input.is_response_processing_failure,
             input.body_read_failure,
+            upstream_body_interruption_with_successor,
             input.has_matched_cooldown_policy,
             reselect_health_affecting,
             true,
@@ -2158,7 +2208,7 @@ pub(crate) struct V3SharedOuterFailureSettlementInput<'a> {
     pub(crate) is_real_http_failure: bool,
     pub(crate) provider_http_status: Option<u16>,
     pub(crate) witness: Option<&'a V3ExternalHttpWitness>,
-    pub(crate) body_read_failure: bool,
+    pub(crate) body_read_failure: Option<&'a V3ProviderBodyReadFailure>,
     pub(crate) transport_timed_out: bool,
     pub(crate) frame_failure: bool,
     pub(crate) require_terminal_or_reselect: bool,
@@ -2555,7 +2605,7 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
     response_processing_code: Option<routecodex_v3_error::V3InternalErrorCode>,
     attempt_source: Option<V3Error01SourceRaised>,
     provider_status: Option<u16>,
-    provider_body_read_failure: Option<&str>,
+    provider_body_read_failure: Option<&V3ProviderBodyReadFailure>,
     active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
     transport_timed_out: bool,
 ) -> Result<V3RelayProviderFailurePolicyResult, Result<String, V3RelayErrorOperatorFault>> {
@@ -2652,7 +2702,7 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         is_real_http_failure,
         provider_http_status: is_real_http_failure.then_some(status),
         witness: state.last_external_http.as_ref(),
-        body_read_failure: provider_body_read_failure.is_some(),
+        body_read_failure: provider_body_read_failure,
         transport_timed_out,
         frame_failure: false,
         require_terminal_or_reselect: false,
@@ -2685,7 +2735,11 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
     )
     .map_err(Err)?;
     let terminal_disposition = if settled.resolution_failure_message.is_none() {
-        terminal_disposition_for(&settled.decision, state, provider_body_read_failure)
+        terminal_disposition_for(
+            &settled.decision,
+            state,
+            provider_body_read_failure.map(|failure| failure.reason.as_str()),
+        )
     } else {
         None
     };

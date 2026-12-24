@@ -15,8 +15,8 @@ use crate::wire::{
     V3Provider12ResponsesWirePayload, V3ProviderAuthHandle, V3ResponsesStreamIntent,
 };
 use crate::{
-    V3ProviderError, V3ProviderHttpFailure, V3ProviderInternalTransportLane,
-    V3ProviderResponseHeader,
+    V3ProviderBodyReadFailureOrigin, V3ProviderError, V3ProviderHttpFailure,
+    V3ProviderInternalTransportLane, V3ProviderResponseHeader,
 };
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -1936,16 +1936,23 @@ async fn read_response_body_bytes(
     // statuses: the upstream really answered, and the head is that evidence.
     let headers = collect_response_headers(response.headers());
     let read = async {
-        let read = response.bytes();
         let result = match deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline.into(), read)
+            Some(deadline) => tokio::time::timeout_at(deadline.into(), response.bytes())
                 .await
                 .map_err(|_| {
-                    "provider request budget exhausted while reading response body".to_string()
+                    (
+                        "provider request budget exhausted while reading response body".to_string(),
+                        crate::error::V3ProviderBodyReadFailureOrigin::TimerElapsed,
+                    )
                 })?,
-            None => read.await,
+            None => response.bytes().await,
         };
-        result.map_err(|error| crate::shared::format_v3_provider_transport_error(&error))
+        result.map_err(|error| {
+            (
+                crate::shared::format_v3_provider_transport_error(&error),
+                crate::error::V3ProviderBodyReadFailureOrigin::UpstreamReadError,
+            )
+        })
     };
     let bytes = match cancellation {
         Some(cancellation) => {
@@ -1961,7 +1968,9 @@ async fn read_response_body_bytes(
         }
         None => read.await,
     }
-    .map_err(|reason| response_body_read_error(status, request_id, provider_id, headers, reason))?;
+    .map_err(|(reason, origin)| {
+        response_body_read_error(status, request_id, provider_id, headers, reason, origin)
+    })?;
     Ok(bytes.to_vec())
 }
 
@@ -1971,6 +1980,7 @@ fn response_body_read_error(
     provider_id: &str,
     headers: Vec<V3ProviderResponseHeader>,
     reason: String,
+    origin: V3ProviderBodyReadFailureOrigin,
 ) -> V3ProviderError {
     if status >= 400 {
         V3ProviderError::HttpStatus {
@@ -1990,6 +2000,7 @@ fn response_body_read_error(
             status,
             headers,
             reason,
+            origin,
         }
     }
 }
@@ -2010,6 +2021,7 @@ fn sse_first_frame_timeout_error(
             "provider SSE stream did not produce a first frame within timeout ({}ms)",
             sse_first_frame_budget.as_millis()
         ),
+        V3ProviderBodyReadFailureOrigin::TimerElapsed,
     )
 }
 
@@ -2047,26 +2059,34 @@ where
 {
     let read = async {
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(
+            return Err((
                 "provider request budget exhausted while reading response body".to_string(),
-            );
+                V3ProviderBodyReadFailureOrigin::TimerElapsed,
+            ));
         }
         let next = match deadline {
             Some(deadline) => tokio::time::timeout_at(deadline.into(), byte_stream.next())
                 .await
                 .map_err(|_| {
-                    "provider request budget exhausted while reading response body".to_string()
+                    (
+                        "provider request budget exhausted while reading response body".to_string(),
+                        V3ProviderBodyReadFailureOrigin::TimerElapsed,
+                    )
                 })?,
             None => byte_stream.next().await,
         };
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(
+            return Err((
                 "provider request budget exhausted while reading response body".to_string(),
-            );
+                V3ProviderBodyReadFailureOrigin::TimerElapsed,
+            ));
         }
         match next {
             Some(Ok(chunk)) => Ok(Some(chunk)),
-            Some(Err(error)) => Err(crate::shared::format_v3_provider_transport_error(&error)),
+            Some(Err(error)) => Err((
+                crate::shared::format_v3_provider_transport_error(&error),
+                V3ProviderBodyReadFailureOrigin::UpstreamReadError,
+            )),
             None => Ok(None),
         }
     };
@@ -2082,8 +2102,15 @@ where
         },
         None => read.await,
     };
-    chunk_result.map_err(|reason| {
-        response_body_read_error(status, request_id, provider_id, headers.to_vec(), reason)
+    chunk_result.map_err(|(reason, origin)| {
+        response_body_read_error(
+            status,
+            request_id,
+            provider_id,
+            headers.to_vec(),
+            reason,
+            origin,
+        )
     })
 }
 
@@ -2160,6 +2187,7 @@ async fn read_json_disguised_as_sse_or_stream(
                         format!(
                             "provider SSE prefix exceeded buffer limit ({sse_prefix_limit} bytes)"
                         ),
+                        V3ProviderBodyReadFailureOrigin::UpstreamReadError,
                     ));
                 }
                 first_non_ws = Some(chunk[pos]);
@@ -2174,6 +2202,7 @@ async fn read_json_disguised_as_sse_or_stream(
                     &provider_id,
                     headers,
                     format!("provider SSE prefix exceeded buffer limit ({sse_prefix_limit} bytes)"),
+                    V3ProviderBodyReadFailureOrigin::UpstreamReadError,
                 ));
             }
         }
@@ -2199,6 +2228,7 @@ async fn read_json_disguised_as_sse_or_stream(
                     &provider_id,
                     headers,
                     "provider request budget exhausted while reading response body".to_string(),
+                    V3ProviderBodyReadFailureOrigin::TimerElapsed,
                 ));
             }
         }

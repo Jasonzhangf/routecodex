@@ -53,7 +53,7 @@ fn ordinary_health_policy_is_declared_and_conflicts_do_not_grant_a_decision() {
         provider_http_status: Some(502),
         source_stage: "V3ProviderRespInbound01Raw",
         error_type: Some("provider_http_error"),
-        body_read_failure: false,
+        body_read_failure: None,
         is_response_processing_failure: false,
         has_matched_cooldown_policy: false,
         session_turn_limit_rejected: false,
@@ -3034,7 +3034,7 @@ fn transport_error_stays_health_neutral_unless_matched_cooldown_policy_applies()
         provider_http_status: None,
         source_stage: "V3Transport13ResponsesHttpRequest",
         error_type: Some("provider_transport_error"),
-        body_read_failure: false,
+        body_read_failure: None,
         is_response_processing_failure: false,
         has_matched_cooldown_policy: false,
         session_turn_limit_rejected: false,
@@ -3044,11 +3044,25 @@ fn transport_error_stays_health_neutral_unless_matched_cooldown_policy_applies()
         error_signature: None,
         failure_now_ms: 1_000,
     };
+    let interrupted_input = V3SharedProviderFailureHealthInput {
+        body_read_failure: Some(&V3ProviderBodyReadFailure::new(
+            "peer closed connection without sending TLS close_notify",
+            V3ProviderBodyReadFailureOrigin::UpstreamReadError,
+        )),
+        ..neutral_input
+    };
+    let interrupted_out = settle_v3_provider_failure_health_precheck(&interrupted_input)
+        .expect("upstream response interruption decision");
+    assert!(
+        interrupted_out.record.is_none(),
+        "a real upstream response body interruption must be charged"
+    );
+
     let neutral_out = settle_v3_provider_failure_health_precheck(&neutral_input)
         .expect("neutral transport decision");
     let record = neutral_out
         .record
-        .expect("unmatched provider_transport_error must remain health-neutral");
+        .expect("unmatched provider_transport_error without interruption evidence must remain health-neutral");
     assert_eq!(record.failure_count, 0);
     assert_eq!(record.cooldown_until_ms, None);
 
@@ -3061,6 +3075,277 @@ fn transport_error_stays_health_neutral_unless_matched_cooldown_policy_applies()
     assert!(
         policy_out.record.is_none(),
         "explicit matched cooldown policy must authorize health failure recording"
+    );
+}
+
+/// Drive the shared Relay failure policy for one body-read failure so the case
+/// under test runs through the real Error04/Error05 successor facts.
+async fn relay_body_read_failure_event(
+    manifest: &V3Config05ManifestPublished,
+    server_id: &str,
+    body_read_failure: Option<&V3ProviderBodyReadFailure>,
+    error_type: &str,
+) -> V3RelayProviderFailurePolicyResult {
+    let health = V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(manifest);
+    let V3RelayProviderTargetResolution::Selected(selected) =
+        resolve_target(manifest, server_id, &health)
+    else {
+        panic!("valid fixture must select the first provider");
+    };
+    let target = V3TargetInterpreter::default();
+    let captured_target_09 = target
+        .expand_candidates(manifest, target.classify_kind(selected.route.clone()), 0)
+        .expect("capture Target09 before execution");
+    let control = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    let context = V3RelayProviderFailurePolicyContext {
+        recovery_control: Some(&control),
+        manifest,
+        captured_target_09: Some(&captured_target_09),
+        failure_session_scope: test_provider_failure_scope(
+            server_id,
+            server_id,
+            "body-read-session",
+        )
+        .expect("test failure session scope"),
+        provider_health: &health,
+        deterministic_sample: 0,
+    };
+    let mut trace = Vec::new();
+    let mut state = V3RelayProviderFailurePolicyState {
+        trace: &mut trace,
+        last_external_http: &mut None,
+    };
+    run_v3_relay_provider_failure_policy_with_response_source(
+        &context,
+        selected,
+        "V3ProviderRespInbound01Raw",
+        502,
+        Some(error_type.to_string()),
+        "error decoding response body: connection closed while reading body".to_string(),
+        None,
+        &mut state,
+        None,
+        None,
+        None,
+        body_read_failure,
+    )
+    .await
+    .expect("upstream body-read failure must settle through the shared policy")
+}
+
+fn upstream_body_interruption(reason: &'static str) -> V3ProviderBodyReadFailure {
+    V3ProviderBodyReadFailure::new(reason, V3ProviderBodyReadFailureOrigin::UpstreamReadError)
+}
+
+#[tokio::test]
+async fn upstream_body_interruption_with_successor_candidate_is_charged() {
+    let manifest = transport_thrash_manifest("body_interruption_successor");
+    let result = relay_body_read_failure_event(
+        &manifest,
+        "body_interruption_successor",
+        Some(&upstream_body_interruption("truncated upstream body")),
+        "provider_transport_error",
+    )
+    .await;
+    assert_eq!(
+        result.decision.action,
+        V3Error05ExecutionAction::Reselect,
+        "a surviving routed candidate must stay selectable: {:?}",
+        result.event
+    );
+    assert_eq!(
+        result
+            .retry_selected
+            .as_ref()
+            .map(|next| next.candidate.provider_id.clone()),
+        Some("second".to_string()),
+        "reselect must move to the surviving routed candidate"
+    );
+    assert_eq!(
+        result.event.health_record.failure_count, 1,
+        "a real upstream interruption with a usable successor must be charged: {:?}",
+        result.event.health_record
+    );
+    assert_eq!(
+        result.event.health_record.provider_key,
+        "first:default:key1:gpt-test"
+    );
+}
+
+#[tokio::test]
+async fn upstream_body_interruption_on_last_candidate_stays_health_neutral() {
+    let manifest = target_resolution_manifest("body_interruption_last_candidate");
+    let result = relay_body_read_failure_event(
+        &manifest,
+        "body_interruption_last_candidate",
+        Some(&upstream_body_interruption("truncated upstream body")),
+        "provider_transport_error",
+    )
+    .await;
+    assert_eq!(
+        result.decision.action,
+        V3Error05ExecutionAction::ProjectTerminal,
+        "the last eligible candidate must keep its terminal decision: {:?}",
+        result.event
+    );
+    assert_eq!(
+        result.event.health_record.failure_count, 0,
+        "no usable successor means no charge: {:?}",
+        result.event.health_record
+    );
+    assert_eq!(result.event.health_record.cooldown_until_ms, None);
+}
+
+#[tokio::test]
+async fn upstream_body_interruption_on_only_candidate_stays_health_neutral() {
+    let manifest = codec_failure_manifest("body_interruption_only_candidate");
+    let result = relay_body_read_failure_event(
+        &manifest,
+        "body_interruption_only_candidate",
+        Some(&upstream_body_interruption("truncated upstream body")),
+        "provider_transport_error",
+    )
+    .await;
+    assert_eq!(
+        result.decision.action,
+        V3Error05ExecutionAction::ProjectTerminal,
+        "a sole candidate has no successor to reselect: {:?}",
+        result.event
+    );
+    assert_eq!(
+        result.event.health_record.failure_count, 0,
+        "a sole candidate must stay health-neutral: {:?}",
+        result.event.health_record
+    );
+    assert_eq!(result.event.health_record.cooldown_until_ms, None);
+}
+
+#[tokio::test]
+async fn transport_failure_without_interruption_evidence_stays_health_neutral() {
+    let manifest = transport_thrash_manifest("body_interruption_absent");
+    let result = relay_body_read_failure_event(
+        &manifest,
+        "body_interruption_absent",
+        None,
+        "provider_transport_error",
+    )
+    .await;
+    assert_eq!(
+        result.decision.action,
+        V3Error05ExecutionAction::Reselect,
+        "a plain transport failure still reselects: {:?}",
+        result.event
+    );
+    assert_eq!(
+        result.event.health_record.failure_count, 0,
+        "a plain transport failure without interruption evidence stays neutral: {:?}",
+        result.event.health_record
+    );
+    assert_eq!(
+        result.event.health_record.state,
+        "request_local_provider_compat"
+    );
+}
+
+#[tokio::test]
+async fn timer_elapsed_body_read_failure_stays_health_neutral() {
+    let manifest = transport_thrash_manifest("body_interruption_timer");
+    let timer_elapsed = V3ProviderBodyReadFailure::new(
+        "provider SSE stream did not produce a first frame within timeout",
+        V3ProviderBodyReadFailureOrigin::TimerElapsed,
+    );
+    let result = relay_body_read_failure_event(
+        &manifest,
+        "body_interruption_timer",
+        Some(&timer_elapsed),
+        "provider_transport_error",
+    )
+    .await;
+    assert_eq!(
+        result.decision.action,
+        V3Error05ExecutionAction::Reselect,
+        "a timer-driven body-read failure still reselects: {:?}",
+        result.event
+    );
+    assert_eq!(
+        result.event.health_record.failure_count, 0,
+        "a local timer budget is a provider timeout, not an upstream interruption: {:?}",
+        result.event.health_record
+    );
+    assert_eq!(
+        result.event.health_record.state,
+        "request_local_provider_compat"
+    );
+}
+
+#[tokio::test]
+async fn zero_frame_empty_response_with_successor_is_charged_and_neutral_without_one() {
+    // `provider_response_empty` is the zero-frame EOF class from BUG-0048. The
+    // upstream really closed before its first frame, so it is a real upstream
+    // interruption rather than a local timer. It must charge only while a usable
+    // successor survives, and stay neutral on the last and the only candidate.
+    let with_successor = transport_thrash_manifest("empty_successor");
+    let charged = relay_body_read_failure_event(
+        &with_successor,
+        "empty_successor",
+        None,
+        "provider_response_empty",
+    )
+    .await;
+    assert_eq!(
+        charged.decision.action,
+        V3Error05ExecutionAction::Reselect,
+        "an empty response with a surviving candidate must reselect: {:?}",
+        charged.event
+    );
+    assert_eq!(
+        charged.event.health_record.failure_count, 1,
+        "an empty response with a usable successor must be charged: {:?}",
+        charged.event.health_record
+    );
+    assert_eq!(
+        charged.event.health_record.provider_key,
+        "first:default:key1:gpt-test"
+    );
+
+    let last_candidate = target_resolution_manifest("empty_last_candidate");
+    let neutral_last = relay_body_read_failure_event(
+        &last_candidate,
+        "empty_last_candidate",
+        None,
+        "provider_response_empty",
+    )
+    .await;
+    assert_eq!(
+        neutral_last.decision.action,
+        V3Error05ExecutionAction::ProjectTerminal,
+        "the last eligible candidate keeps its terminal decision: {:?}",
+        neutral_last.event
+    );
+    assert_eq!(
+        neutral_last.event.health_record.failure_count, 0,
+        "an empty response on the last candidate stays neutral: {:?}",
+        neutral_last.event.health_record
+    );
+
+    let only_candidate = codec_failure_manifest("empty_only_candidate");
+    let neutral_only = relay_body_read_failure_event(
+        &only_candidate,
+        "empty_only_candidate",
+        None,
+        "provider_response_empty",
+    )
+    .await;
+    assert_eq!(
+        neutral_only.decision.action,
+        V3Error05ExecutionAction::ProjectTerminal,
+        "a sole candidate has no successor to reselect: {:?}",
+        neutral_only.event
+    );
+    assert_eq!(
+        neutral_only.event.health_record.failure_count, 0,
+        "an empty response on the only candidate stays neutral: {:?}",
+        neutral_only.event.health_record
     );
 }
 
