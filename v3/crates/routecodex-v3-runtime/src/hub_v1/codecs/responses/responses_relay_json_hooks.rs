@@ -201,7 +201,7 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
             Ok(project_v3_responses_client_completed_response(&normalized)?)
         },
         move |mut payload| {
-            crate::direct_response_hooks::apply_v3_memory_raw_capture_json_payload_with_config(
+            crate::memory_capture::apply_v3_memory_raw_capture_json_payload_with_config(
                 &mut payload,
                 &memory_raw_capture,
                 &frame_request_id,

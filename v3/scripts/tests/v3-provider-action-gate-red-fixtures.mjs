@@ -26,7 +26,7 @@ const copied = [
   'v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/direct_protocol_plan.rs',
-  'v3/crates/routecodex-v3-runtime/src/kernel/direct_response_thinking_compat.rs',
+  'v3/crates/routecodex-v3-runtime/src/direct_thinking_compat.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/direct_response_thinking_compat_tests.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/direct_state.rs',
   'v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs',

@@ -1,5 +1,4 @@
 use crate::direct_response_hooks::V3DirectResponseCompatBlock;
-use crate::execution_control::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
 use crate::hooks::{build_v3_provider_error_source, V3HookRegistry};
 use crate::hub_v1::{
     record_v3_provider_sse_json_event_for_protocol, V3HubProviderWireProtocol,
@@ -10,6 +9,7 @@ use crate::nodes::*;
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use crate::runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingState};
 use crate::shared_parts::V3ProviderAttemptBody;
+use crate::shared_parts::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
 use async_trait::async_trait;
 use futures_util::{stream, StreamExt};
 use routecodex_v3_config::V3Config05ManifestPublished;
@@ -43,6 +43,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub mod direct_request_key_hooks;
 #[path = "kernel/direct_runtime_helpers_stream.rs"]
 pub(crate) mod direct_runtime_helpers_stream;
+pub(crate) use crate::direct_thinking_compat::{
+    rewrite_v3_direct_thinking_attempt, wrap_v3_direct_responses_thinking_tag_consumer_stream,
+};
 #[cfg(test)]
 pub(crate) use crate::runtime_timing::V3RuntimeTimingSummary;
 #[cfg(test)]
@@ -67,11 +70,6 @@ pub(crate) use direct_runtime_helpers_stream::{
 };
 #[cfg(test)]
 pub(crate) use direct_state::V3DirectDebugNodePublication;
-#[path = "kernel/direct_response_thinking_compat.rs"]
-mod direct_response_thinking_compat;
-pub(crate) use direct_response_thinking_compat::{
-    rewrite_v3_direct_thinking_attempt, wrap_v3_direct_responses_thinking_tag_consumer_stream,
-};
 #[path = "kernel/direct_protocol_plan.rs"]
 mod direct_protocol_plan;
 #[cfg(test)]

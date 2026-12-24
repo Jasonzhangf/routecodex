@@ -60,6 +60,7 @@ const entries = [
   'scripts/tests/v3-relay-payload-copy-budget-red-fixtures.mjs',
   'scripts/tests/v3-resource-relation-edge-lock-red-fixtures.mjs',
   'scripts/tests/v3-responses-inbound-websocket-proxy-red-fixtures.mjs',
+  'scripts/tests/v3-runtime-module-dag-red-fixtures.mjs',
   'scripts/tests/v3-responses-session-admission-red-fixtures.mjs',
   'scripts/tests/v3-selected-provider-model-binding-red-fixtures.mjs',
   'scripts/tests/v3-source-gate-red-fixtures.mjs',

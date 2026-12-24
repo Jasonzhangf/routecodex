@@ -2,22 +2,23 @@ use crate::direct_response_hooks::{
     normalize_v3_direct_complete_json_response, rewrite_v3_direct_complete_response_attempt,
     V3DirectResponseCompatContext, V3DirectResponseHookFailure,
 };
-use crate::kernel::direct_request_key_hooks::{
+use crate::error_source_api::raise_v3_source_via_err01;
+use crate::hub_v1::adjust_direct_provider_request;
+use crate::kernel_hooks_api::V3DirectSseTypedHookCatalog;
+use crate::kernel_hooks_api::{
     apply_v3_direct_request_key_hook, default_v3_direct_request_key_hook_catalog,
     V3DirectRequestKeyHookCatalog, V3DirectRequestProtocol,
 };
-use crate::kernel::V3DirectSseTypedHookCatalog;
 use crate::nodes::{
     build_v3_responses_direct_11_policy_from_v3_target_10, V3ChatDirect11Policy,
     V3Req04StandardizedResponses, V3ResponsesDirect11Policy,
 };
 use crate::operation_runner::provider_request::{
-    adjust_direct_provider_request, govern_v3_direct_request, V3DirectOutboundHooks,
-    V3DirectProviderRequest, V3DirectProviderRequestError,
+    govern_v3_direct_request, V3DirectOutboundHooks, V3DirectProviderRequest,
+    V3DirectProviderRequestError,
 };
 use crate::operation_runner::V3Err01SourceInput;
 use crate::projection_drop_log::V3ProjectionDropContext;
-use crate::provider_failure_runtime_policy::raise_v3_source_via_err01;
 use crate::shared_parts::{
     project_provider_raw_to_client_payload_for_complete_response_hooks,
     project_provider_raw_to_client_payload_with_plan_and_projection, V3DirectSourceError,
@@ -37,12 +38,10 @@ use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
 
-mod provider_failure_chip;
-
-pub(crate) use self::provider_failure_chip::provider_failure_mapping_chain_descriptor;
-use self::provider_failure_chip::{
-    ProviderFailureClass, ProviderFailureFacts, ProviderFailureMappedPlan,
-    ProviderFailurePlannedAttachment,
+use crate::provider_failure_mapping::run_provider_failure_mapping;
+pub(crate) use crate::provider_failure_mapping::{
+    provider_failure_mapping_chain_descriptor, source_code_for_external_provider_error,
+    ProviderFailureMappedPlan, ProviderFailurePlannedAttachment,
 };
 
 fn apply_v3_direct_request_key_hook_with_catalog(
@@ -351,7 +350,7 @@ pub(crate) fn responses_direct_prepare_before_send(
         if inject_memory {
             routecodex_v3_agent_memory::inject_memory_raw_capture_guidance(&mut body).map_err(
                 |error| {
-                    crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+                    crate::error_source_api::raise_v3_source_via_err01(
                         V3ErrorSourceKind::RuntimeFailure,
                         "V3Req04StandardizedResponses",
                         "direct_memory_raw_capture_guidance_injection_failed",
@@ -372,7 +371,7 @@ pub(crate) fn responses_direct_prepare_before_send(
         }
         let current_payload_start = crate::hub_v1::current_v3_tool_thinking_payload_start(&body)
             .map_err(|error| {
-                crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+                crate::error_source_api::raise_v3_source_via_err01(
                     V3ErrorSourceKind::RuntimeFailure,
                     "V3Req04StandardizedResponses",
                     "direct_tool_thinking_req04_current_boundary_missing",
@@ -387,7 +386,7 @@ pub(crate) fn responses_direct_prepare_before_send(
             enabled,
         )
         .map_err(|error| {
-            crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+            crate::error_source_api::raise_v3_source_via_err01(
                 V3ErrorSourceKind::RuntimeFailure,
                 "V3Req04StandardizedResponses",
                 "direct_tool_thinking_req04_injection_failed",
@@ -710,7 +709,7 @@ fn direct_compat_failure(
     code: &'static str,
     error: crate::hub_v1::V3ProviderCompatError,
 ) -> V3DirectSourceError {
-    crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
+    crate::kernel_hooks_api::direct_internal_source_error(
         stage,
         code,
         error.to_string(),
@@ -736,14 +735,15 @@ fn encode_responses_direct_provider_wire(
     namespace_registry: NamespaceToolIdentityRegistry,
     custom_tool_function_binding: Option<provider_compat_core::CustomToolFunctionBinding>,
 ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    let target = crate::hub_v1::build_v3_direct_provider_target(candidate).map_err(|reason| {
-        crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
-            "V3Provider12ResponsesWirePayload",
-            "provider_auth_handle_missing",
-            reason,
-            V3InternalErrorCode::V3Provider12ResponsesWirePayload,
-        )
-    })?;
+    let target =
+        crate::provider_target::build_v3_direct_provider_target(candidate).map_err(|reason| {
+            crate::kernel_hooks_api::direct_internal_source_error(
+                "V3Provider12ResponsesWirePayload",
+                "provider_auth_handle_missing",
+                reason,
+                V3InternalErrorCode::V3Provider12ResponsesWirePayload,
+            )
+        })?;
     let endpoint = if native_compaction {
         if let Some(body) = body.as_object_mut() {
             body.remove("stream");
@@ -816,7 +816,7 @@ fn direct_provider_transport_hook(
         retain_request_cipher,
     )
     .map_err(|error| {
-        crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
+        crate::kernel_hooks_api::direct_internal_source_error(
             "V3Transport13ResponsesHttpRequest",
             error_code,
             error,
@@ -834,7 +834,7 @@ fn responses_direct_provider_transport_hook(
         wire.target().provider_type.as_str(),
     )
     .map_err(|error| {
-        crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
+        crate::kernel_hooks_api::direct_internal_source_error(
             "V3Transport13ResponsesHttpRequest",
             "responses_provider_protocol_resolution_failed",
             error,
@@ -857,7 +857,7 @@ fn direct_response_projection_hook_core(
 ) -> ResponseProjectionFuture {
     Box::pin(async move {
         let plan = context.compile_plan().map_err(|error| {
-            crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
+            crate::kernel_hooks_api::direct_internal_source_error(
                 "V3DirectResp14ProviderCompat",
                 "direct_response_compat_plan_compile_failed",
                 error,
@@ -1045,14 +1045,15 @@ fn encode_chat_direct_provider_wire(
     candidate: &routecodex_v3_target::V3TargetCandidate,
     body: Value,
 ) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    let target = crate::hub_v1::build_v3_direct_provider_target(candidate).map_err(|reason| {
-        crate::kernel::v3_direct_protocol_codec::direct_internal_source_error(
-            "V3Provider12ResponsesWirePayload",
-            "provider_auth_handle_missing",
-            reason,
-            V3InternalErrorCode::V3Provider12ResponsesWirePayload,
-        )
-    })?;
+    let target =
+        crate::provider_target::build_v3_direct_provider_target(candidate).map_err(|reason| {
+            crate::kernel_hooks_api::direct_internal_source_error(
+                "V3Provider12ResponsesWirePayload",
+                "provider_auth_handle_missing",
+                reason,
+                V3InternalErrorCode::V3Provider12ResponsesWirePayload,
+            )
+        })?;
     build_v3_provider_12_responses_wire_payload(request_id, target, body)
         .map_err(provider_error_source("V3Provider12ResponsesWirePayload"))
 }
@@ -1067,209 +1068,6 @@ fn chat_direct_provider_transport_hook(
         retain_request_cipher,
         "chat_provider_transport_error",
     )
-}
-
-fn extract_provider_failure_facts(
-    stage: &'static str,
-    error: &V3ProviderError,
-) -> ProviderFailureFacts {
-    use routecodex_v3_provider_responses::V3ProviderInternalTransportLane as Lane;
-    use ProviderFailureClass as C;
-    let msg = error.to_string();
-    match error {
-        V3ProviderError::InvalidWireBody { .. }
-        | V3ProviderError::InvalidStreamIntent { .. }
-        | V3ProviderError::InvalidDataImage { .. }
-        | V3ProviderError::NamespaceToolFlattenFailed { .. }
-        | V3ProviderError::FunctionToolShapeFailed { .. } => {
-            ProviderFailureFacts::local(stage, C::InvalidRequestPayload, msg, None)
-        }
-        V3ProviderError::ProviderModelBindingMismatch { provider_id, .. } => {
-            ProviderFailureFacts::local(
-                stage,
-                C::ModelBindingMismatch,
-                msg,
-                Some(provider_id.clone()),
-            )
-        }
-        V3ProviderError::InvalidBaseUrl { provider_id, .. }
-        | V3ProviderError::MissingAuthSecret { provider_id, .. }
-        | V3ProviderError::AuthSecretRead { provider_id, .. }
-        | V3ProviderError::OAuthCredential { provider_id, .. } => ProviderFailureFacts::local(
-            stage,
-            C::LocalRuntimeConfigOrAuth,
-            msg,
-            Some(provider_id.clone()),
-        ),
-        V3ProviderError::NotSent { provider_id, .. } => {
-            ProviderFailureFacts::local(stage, C::RequestNotSent, msg, Some(provider_id.clone()))
-        }
-        V3ProviderError::InternalTransport {
-            provider_id, lane, ..
-        } => {
-            let class = match lane {
-                Lane::Request => C::InternalTransportRequest,
-                Lane::Response => C::InternalTransportResponse,
-            };
-            ProviderFailureFacts::local(stage, class, msg, Some(provider_id.clone()))
-        }
-        V3ProviderError::ConcurrencyBusy { provider_id, .. } => {
-            ProviderFailureFacts::local(stage, C::ConcurrencyBusy, msg, Some(provider_id.clone()))
-        }
-        V3ProviderError::ClientDisconnect { provider_id, .. } => {
-            ProviderFailureFacts::local(stage, C::ClientDisconnect, msg, Some(provider_id.clone()))
-        }
-        V3ProviderError::HttpStatus { response } => {
-            let irrecoverable_http_code = response
-                .body_read_failure
-                .is_none()
-                .then(|| {
-                    serde_json::from_slice::<serde_json::Value>(&response.body)
-                        .ok()
-                        .and_then(|body| {
-                            routecodex_v3_error::v3_irrecoverable_provider_http_body_code(&body)
-                                .map(str::to_owned)
-                        })
-                })
-                .flatten();
-            let detail = crate::shared_parts::format_v3_provider_http_error_message(
-                response.status,
-                &response.body,
-            );
-            let mut facts = ProviderFailureFacts::external(
-                stage,
-                C::ExternalHttpStatus,
-                msg,
-                response.provider_id.clone(),
-                detail,
-            );
-            facts.http_status = Some(response.status);
-            facts.irrecoverable_http_code = irrecoverable_http_code;
-            facts.upstream_request_id = upstream_request_id_from_headers(&response.headers);
-            facts
-        }
-        V3ProviderError::Transport {
-            provider_id,
-            reason,
-            ..
-        } if routecodex_v3_error::is_v3_provider_empty_before_first_frame_reason(reason) => {
-            ProviderFailureFacts::external(
-                stage,
-                C::ExternalEmptyBeforeFirstFrame,
-                msg,
-                provider_id.clone(),
-                reason.clone(),
-            )
-        }
-        V3ProviderError::Transport {
-            provider_id,
-            reason,
-            ..
-        }
-        | V3ProviderError::WebSocketTransport {
-            provider_id,
-            reason,
-            ..
-        } => ProviderFailureFacts::external(
-            stage,
-            C::ExternalTransport,
-            msg,
-            provider_id.clone(),
-            reason.clone(),
-        ),
-        V3ProviderError::ResponseBodyUnreadable {
-            provider_id,
-            headers,
-            reason,
-            ..
-        } => {
-            let mut facts = ProviderFailureFacts::external(
-                stage,
-                C::ExternalResponseBodyUnreadable,
-                msg,
-                provider_id.clone(),
-                reason.clone(),
-            );
-            facts.upstream_request_id = upstream_request_id_from_headers(headers);
-            facts
-        }
-        V3ProviderError::WebSocketProtocol {
-            provider_id,
-            reason,
-            ..
-        } => ProviderFailureFacts::external(
-            stage,
-            C::ExternalWebSocketProtocol,
-            msg,
-            provider_id.clone(),
-            reason.clone(),
-        ),
-        V3ProviderError::WebSocketProviderEvent {
-            provider_id,
-            status,
-            code,
-            message,
-            ..
-        } => {
-            let mut facts = ProviderFailureFacts::external(
-                stage,
-                C::ExternalWebSocketApplicationEvent,
-                msg,
-                provider_id.clone(),
-                message.clone(),
-            );
-            facts.http_status = *status;
-            facts.event_code = code.clone();
-            facts
-        }
-        V3ProviderError::UnexpectedContentType {
-            provider_id,
-            expected,
-            content_type,
-            ..
-        } => {
-            let detail = format!("expected {expected} content-type, got {content_type:?}");
-            ProviderFailureFacts::external(
-                stage,
-                C::ExternalUnexpectedContentType,
-                msg,
-                provider_id.clone(),
-                detail,
-            )
-        }
-        V3ProviderError::ResponseBody {
-            provider_id,
-            reason,
-            ..
-        } => ProviderFailureFacts::external(
-            stage,
-            C::ExternalResponseBody,
-            msg,
-            provider_id.clone(),
-            reason.clone(),
-        ),
-        V3ProviderError::MalformedSse {
-            provider_id,
-            reason,
-            ..
-        } => ProviderFailureFacts::external(
-            stage,
-            C::ExternalMalformedSse,
-            msg,
-            provider_id.clone(),
-            reason.clone(),
-        ),
-    }
-}
-
-fn run_provider_failure_mapping(
-    caller_stage: &'static str,
-    error: &V3ProviderError,
-) -> ProviderFailureMappedPlan {
-    provider_failure_chip::run_provider_failure_mapping(extract_provider_failure_facts(
-        caller_stage,
-        error,
-    ))
 }
 
 pub(crate) fn build_v3_provider_error_source(
@@ -1303,35 +1101,6 @@ pub(crate) fn build_v3_provider_error_source(
             )
         }
     }
-}
-
-pub(crate) fn source_code_for_external_provider_error(error: &V3ProviderError) -> String {
-    run_provider_failure_mapping("V3ProviderResp14Raw", error).external_code
-}
-
-// @table:decisions object=UpstreamRequestIdHeaders module=runtime-hooks
-const UPSTREAM_REQUEST_ID_HEADERS: &[(&str, bool)] = &[
-    ("x-request-id", true),
-    ("request-id", true),
-    ("openai-request-id", true),
-    ("x-openai-request-id", true),
-];
-
-fn upstream_request_id_from_headers(
-    headers: &[routecodex_v3_provider_responses::V3ProviderResponseHeader],
-) -> Option<String> {
-    headers
-        .iter()
-        .find(|header| {
-            routecodex_v3_config::table_fsm::select(UPSTREAM_REQUEST_ID_HEADERS, |&(name, _)| {
-                name == header.name.to_ascii_lowercase().as_str()
-            })
-            .is_some()
-        })
-        .and_then(|header| std::str::from_utf8(&header.value).ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(ToOwned::to_owned)
 }
 
 pub(crate) fn responses_direct_error_hook(

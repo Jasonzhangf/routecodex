@@ -5,12 +5,12 @@
 //! endpoint action and is carried by the typed provider wire intent.
 
 use crate::direct_response_hooks::V3DirectResponseCompatContext;
+use crate::hub_v1::adjust_direct_provider_request;
 use crate::kernel::direct_request_key_hooks::{
     apply_v3_direct_request_key_hook, V3DirectRequestKeyHookCatalog, V3DirectRequestProtocol,
 };
 use crate::kernel::v3_direct_protocol_codec::V3DirectResponseProjectionFuture;
 use crate::nodes::V3Server03HttpRequestRaw;
-use crate::operation_runner::provider_request::adjust_direct_provider_request;
 use crate::operation_runner::V3Err01SourceInput;
 use crate::provider_failure_runtime_policy::raise_v3_source_via_err01;
 use crate::{V3DirectOutboundHooks, V3DirectProtocolCodec, V3ToolThinkingTurnContext};
@@ -247,7 +247,7 @@ fn encode_gemini_direct_provider_wire(
     requested_stream: bool,
     body: Value,
 ) -> crate::shared_parts::V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    let target = crate::hub_v1::build_v3_direct_provider_target(candidate)
+    let target = crate::provider_target::build_v3_direct_provider_target(candidate)
         .map_err(|reason| gemini_direct_request_failure("provider_auth_handle_missing", reason))?;
     build_v3_provider_12_responses_wire_payload(request_id, target, body)
         .map(|wire| {

@@ -8,8 +8,10 @@ use super::{
 use serde_json::Value;
 use std::sync::Arc;
 
+use crate::direct_source_error_api::{
+    direct_plain_error, V3DirectSourceError, V3DirectSourceResult,
+};
 use crate::projection_drop_log::V3ProjectionDropContext;
-use crate::shared_parts::{direct_plain_error, V3DirectSourceError, V3DirectSourceResult};
 use crate::V3DirectRequestKeyHookCatalog;
 use provider_compat_core::{namespace_identity::NamespaceToolAliases, CustomToolFunctionBinding};
 use routecodex_v3_error::V3ErrorSourceKind;
@@ -103,23 +105,6 @@ pub(crate) fn direct_outbound_graph_error(message: String) -> V3DirectSourceErro
     )
 }
 
-pub(crate) fn adjust_direct_provider_request(
-    body: Value,
-    candidate: &routecodex_v3_target::V3TargetCandidate,
-    protocol: crate::hub_v1::V3HubProviderWireProtocol,
-    drop_context: Option<&crate::projection_drop_log::V3ProjectionDropContext>,
-) -> Result<(Value, Option<CustomToolFunctionBinding>), crate::hub_v1::V3ProviderCompatError> {
-    let profile = crate::hub_v1::V3ProviderCompatProfileId::from_config(
-        candidate.compatibility_profile.as_deref(),
-    );
-    let (body, binding, mut drops, _) =
-        crate::hub_v1::adjust_v3_provider_request(body, candidate, protocol, &profile)?;
-    if let Some(drop_context) = drop_context {
-        drop_context.restamp_and_emit(&mut drops);
-    }
-    Ok((body, binding))
-}
-
 impl V3DirectProviderRequest {
     pub(crate) fn from_wire(
         wire: V3Provider12ResponsesWirePayload,
@@ -128,9 +113,10 @@ impl V3DirectProviderRequest {
         ) -> V3DirectSourceResult<V3Transport13ResponsesHttpRequest>,
     ) -> V3DirectSourceResult<Self> {
         let stream_intent = wire.stream_intent();
-        let upstream_requires_sse = crate::hub_v1::v3_provider_profile_requires_upstream_sse(
-            wire.target().compatibility_profile.as_deref(),
-        );
+        let upstream_requires_sse =
+            crate::protocol_contract::v3_provider_profile_requires_upstream_sse(
+                wire.target().compatibility_profile.as_deref(),
+            );
         let custom_tool_function_binding = wire.custom_tool_function_binding().cloned();
         let namespace_identities = wire.namespace_identities().clone();
         Ok(Self {

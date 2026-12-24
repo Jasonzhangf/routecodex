@@ -340,7 +340,7 @@ fn observe_dispatch_result_with_rules(
 }
 
 fn should_rotate(error: &V3ProviderError) -> bool {
-    let http = crate::hub_v1::external_http_witness_from_provider_error(error);
+    let http = crate::provider_http_witness::external_http_witness_from_provider_error(error);
     let application_code = match error {
         V3ProviderError::WebSocketProviderEvent { code, .. } => code.as_deref(),
         _ => None,
