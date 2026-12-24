@@ -9,8 +9,7 @@ mod fixture;
 async fn local599_server_projection_aborts_real_consumer_and_preserves_healthy_control() {
     for fail in [false, true] {
         let output = fixture::output_for_server(fail).await;
-        let log =
-            std::env::temp_dir().join(format!("rcc-local599-server-{}.log", std::process::id()));
+        let log = crate::test_instance_path("rcc-local599-server", ".log");
         let state = test_v3_listener_state_with_debug(&log, 5555, false, false, None, false);
         let output = Arc::new(tokio::sync::Mutex::new(Some(output)));
         let router = axum::Router::new().route(
@@ -79,7 +78,7 @@ async fn local599_server_projection_aborts_real_consumer_and_preserves_healthy_c
 
 #[tokio::test]
 async fn dagpipe_inspect_http_endpoint_serves_loopback_and_rejects_remote_peers() {
-    let log = std::env::temp_dir().join(format!("rcc-dagpipe-inspect-{}.log", std::process::id()));
+    let log = crate::test_instance_path("rcc-dagpipe-inspect", ".log");
     let state = test_v3_listener_state_with_debug(&log, 5555, false, false, None, false);
     let mut app_for_remote = build_v3_listener_router((*state).clone());
     let remote_request = axum::http::Request::builder()

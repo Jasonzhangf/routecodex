@@ -8,7 +8,7 @@ use super::hub_v1_fixture as fixture;
 #[tokio::test]
 async fn id9_terminal_join_releases_both_listener_probe_permits() {
     let _lock = TEST_HOME_LOCK.lock().await;
-    let directory = std::env::temp_dir().join(format!("id9-terminal-{}", std::process::id()));
+    let directory = crate::test_instance_dir("id9-terminal");
     std::fs::create_dir_all(&directory).unwrap();
     struct RestoreHome(Option<std::ffi::OsString>, std::path::PathBuf);
     impl Drop for RestoreHome {

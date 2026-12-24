@@ -500,12 +500,6 @@ function reclaimStaleLock(probeCommand) {
   if (owner?.unreapedProcessGroup) {
     return reclaimUnreapedLock(owner, probeCommand);
   }
-  if (executionInProgress) {
-    return {
-      reclaimed: false,
-      reason: 'lock execution marker has no unreaped group identity; refusing to reuse the target',
-    };
-  }
   const pid = Number(owner?.pid);
   const liveIdentity = Number.isInteger(pid) && pid > 0 ? currentProcessIdentity(pid) : null;
   if (liveIdentity && lockOwnerMatchesProcess(owner, liveIdentity)) {
@@ -517,6 +511,41 @@ function reclaimStaleLock(probeCommand) {
     && Date.now() - lockStat.mtimeMs <= UNVERIFIABLE_LIVE_LOCK_MAX_AGE_MS
   ) {
     return { reclaimed: false, reason: 'lock owner process identity is unverifiable' };
+  }
+  if (executionInProgress) {
+    return reclaimDeadWrapperLock(owner, pid, probeCommand);
+  }
+  removePath(lockDir);
+  return { reclaimed: true };
+}
+
+// A retained execution marker is only ambiguous while its wrapper may still
+// own the target. Once the recorded owner PID is confirmed dead (or its PID was
+// recycled by a different process), the wrapper that wrote the marker is gone,
+// so the marker alone is stale evidence. The wrapper ran Cargo in its own
+// process group whose leader is that PID, so a live member there is an orphan
+// that still owns the target; only a confirmed-gone group authorizes reclaim.
+function reclaimDeadWrapperLock(owner, pid, probeCommand) {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return {
+      reclaimed: false,
+      reason: `lock execution marker has no usable owner pid; remove ${lockDir} after confirming no cargo/rustc process uses ${targetDir}`,
+    };
+  }
+  let state;
+  try {
+    state = probeProcessGroup(pid, probeCommand);
+  } catch (error) {
+    return {
+      reclaimed: false,
+      reason: `dead lock owner ${pid} process group probe failed: ${error?.message ?? String(error)}; remove ${lockDir} after confirming no cargo/rustc process uses ${targetDir}`,
+    };
+  }
+  if (state !== 'gone') {
+    return {
+      reclaimed: false,
+      reason: `lock execution marker owner ${pid} is dead but process group ${pid} still has live members; inspect \`pgrep -g ${pid}\`, stop those orphans, then remove ${lockDir}`,
+    };
   }
   removePath(lockDir);
   return { reclaimed: true };

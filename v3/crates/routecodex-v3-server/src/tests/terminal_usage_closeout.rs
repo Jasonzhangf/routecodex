@@ -39,14 +39,7 @@ async fn terminal_usage_upstream_response() -> axum::response::Response<axum::bo
 }
 
 fn isolated_home(label: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!(
-        "terminal-usage-closeout-{label}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system time")
-            .as_nanos()
-    ))
+    crate::test_instance_dir(&format!("terminal-usage-closeout-{label}"))
 }
 
 fn terminal_usage_manifest(
