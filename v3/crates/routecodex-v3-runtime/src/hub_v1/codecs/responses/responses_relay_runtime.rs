@@ -1352,7 +1352,6 @@ pub(super) fn project_v3_responses_client_completed_response(
         crate::protocol_tables::stage_tables::V3Stage::ResponseOutbound,
         "responses",
         response,
-        &(),
         Some(&stage_context),
     )
 }

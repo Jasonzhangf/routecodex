@@ -221,7 +221,6 @@ fn project_responses_message_to_anthropic(
         V3Stage::ResponseOutbound,
         "anthropic",
         response,
-        &(),
         Some(&context),
     )
     .map_err(|_| V3AnthropicCodecError::MalformedField {

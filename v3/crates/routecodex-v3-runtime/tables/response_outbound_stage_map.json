@@ -33,8 +33,8 @@
       "protocol": "openai_chat",
       "source": "$",
       "target": "choices",
-      "op": "operator",
-      "operator": "openai_chat.choices_from_canonical_output"
+      "op": "context",
+      "key": "choices"
     },
     {
       "protocol": "openai_chat",
@@ -107,8 +107,8 @@
       "protocol": "gemini",
       "source": "$",
       "target": "candidates",
-      "op": "operator",
-      "operator": "gemini.candidates"
+      "op": "context",
+      "key": "candidates"
     },
     {
       "protocol": "gemini",

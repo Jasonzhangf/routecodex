@@ -147,7 +147,6 @@ fn build_v3_openai_responses_request_from_projected_chat_canonical(
         V3Stage::RequestOutbound,
         "responses",
         &projected_source,
-        &(),
         Some(&stage_context),
     )?;
     Ok((
@@ -575,7 +574,7 @@ fn project_outbound_payload_for_target_protocol_inner_with_drops(
         if identity_table {
             projected
         } else {
-            run_stage(V3Stage::RequestOutbound, "gemini", &projected, &())?
+            run_stage(V3Stage::RequestOutbound, "gemini", &projected)?
         }
     } else {
         projected
@@ -1411,7 +1410,6 @@ fn normalize_openai_chat_messages_payload(
         V3Stage::RequestOutbound,
         "openai_chat",
         &normalized,
-        &(),
         Some(&stage_context),
     )?;
     let instructions = normalized

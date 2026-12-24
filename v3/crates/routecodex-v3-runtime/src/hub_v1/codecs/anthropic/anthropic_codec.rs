@@ -274,7 +274,6 @@ pub fn encode_v3_anthropic_request_as_responses_semantic(
         crate::protocol_tables::stage_tables::V3Stage::RequestInbound,
         "anthropic",
         &input,
-        &(),
         Some(&context),
     )
     .map_err(|_| V3AnthropicCodecError::MalformedField {
@@ -421,7 +420,6 @@ pub(crate) fn encode_v3_responses_semantic_as_anthropic_request_with_drops(
         crate::protocol_tables::stage_tables::V3Stage::RequestOutbound,
         "anthropic",
         &Value::Object(object.clone()),
-        &(),
         Some(&context),
     )
     .map_err(|_| V3AnthropicCodecError::MalformedField {
@@ -1033,7 +1031,6 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
         crate::protocol_tables::stage_tables::V3Stage::ResponseInbound,
         "anthropic",
         payload,
-        &(),
         Some(&stage_context),
     )
     .map_err(|_| V3AnthropicCodecError::MalformedField {
