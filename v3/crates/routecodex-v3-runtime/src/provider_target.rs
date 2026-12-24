@@ -77,11 +77,7 @@ pub(crate) fn provider_target(
         .find(|entry| entry.alias == selected.auth_alias)
         .ok_or_else(|| "selected auth handle missing".to_string())?;
     let auth = v3_provider_auth_handle_from_manifest_entry(selected.auth_alias.clone(), auth)?;
-    let mut target = build_v3_selected_provider_target(
-        selected,
-        auth,
-        provider.headers.clone(),
-    );
+    let mut target = build_v3_selected_provider_target(selected, auth, provider.headers.clone());
     target.request_timeout_ms = provider.request_timeout_ms;
     target.sse_first_frame_timeout_ms = provider.sse_first_frame_timeout_ms;
     Ok(target)

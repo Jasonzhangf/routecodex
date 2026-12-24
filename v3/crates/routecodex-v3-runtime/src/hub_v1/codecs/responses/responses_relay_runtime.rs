@@ -511,7 +511,9 @@ fn project_v3_responses_relay_client_body(
 ) -> Result<V3ResponsesRelayClientBody, V3ResponsesRelayRuntimeError> {
     let mut finalized_response = finalized_response;
     if strip_client_response_id {
-        crate::direct_source_error_api::strip_v3_response_id_from_json_body(&mut finalized_response);
+        crate::direct_source_error_api::strip_v3_response_id_from_json_body(
+            &mut finalized_response,
+        );
     }
     match client_response_transport_intent {
         V3HubTransportIntent::Json => Ok(V3ResponsesRelayClientBody::Json(finalized_response)),

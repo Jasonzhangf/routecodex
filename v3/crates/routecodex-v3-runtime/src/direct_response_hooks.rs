@@ -39,7 +39,9 @@ pub(crate) fn rewrite_v3_direct_complete_response_attempt(
 ) -> V3DirectCompleteRewriteResult {
     let serialized_tools = rewrite_v3_direct_dsml_attempt(frames, flushed, context)?;
     let thinking = match &serialized_tools {
-        Some((rewritten, _)) => crate::direct_thinking_compat::rewrite_v3_direct_thinking_attempt(rewritten),
+        Some((rewritten, _)) => {
+            crate::direct_thinking_compat::rewrite_v3_direct_thinking_attempt(rewritten)
+        }
         None => crate::direct_thinking_compat::rewrite_v3_direct_thinking_attempt(frames),
     };
     Ok(thinking.or(serialized_tools))
@@ -139,7 +141,6 @@ impl V3DirectResponseCompatContext {
         Ok(plan)
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -381,5 +382,4 @@ mod tests {
         assert_eq!(payload["output"][0]["summary"][0]["text"], "chat reasoning");
         assert!(payload["output"][1].get("encrypted_content").is_none());
     }
-
-    }
+}

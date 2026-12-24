@@ -681,14 +681,15 @@ pub fn build_v3_execution_11_protocol_decision_from_v3_target_10(
                 ),
             }
         })?;
-    let selected_provider_protocol = crate::protocol_contract::provider_wire_protocol_for_provider_type(
-        &selected.candidate.provider_id,
-        &selected.candidate.provider_type,
-    )
-    .map_err(|reason| V3ProtocolDecisionFailure {
-        code: "provider_protocol_unresolved",
-        message: reason,
-    })?;
+    let selected_provider_protocol =
+        crate::protocol_contract::provider_wire_protocol_for_provider_type(
+            &selected.candidate.provider_id,
+            &selected.candidate.provider_type,
+        )
+        .map_err(|reason| V3ProtocolDecisionFailure {
+            code: "provider_protocol_unresolved",
+            message: reason,
+        })?;
     let direct_allowed = allowed_modes
         .iter()
         .any(|mode| mode.trim().eq_ignore_ascii_case("direct"));

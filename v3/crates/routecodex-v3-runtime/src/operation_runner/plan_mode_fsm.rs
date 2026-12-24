@@ -10,8 +10,8 @@ use super::table_fsm::l0_chips::{
 use super::table_fsm::{
     decide_one, eval_deny_guards, ordered, select, DenyGuard, TableFsmEnabledOp,
 };
-use crate::protocol_contract::V3HubProviderWireProtocol;
 use crate::nodes::V3Execution11ProtocolDecisionMode;
+use crate::protocol_contract::V3HubProviderWireProtocol;
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, logic, mux};

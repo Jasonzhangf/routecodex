@@ -1,7 +1,5 @@
-pub use crate::protocol_contract::{
-    V3ProviderCompatError, V3ProviderCompatErrorClassification,
-};
 pub(crate) use crate::protocol_contract::classify_v3_provider_compat_error;
+pub use crate::protocol_contract::{V3ProviderCompatError, V3ProviderCompatErrorClassification};
 
 pub(crate) fn provider_request_payload_source(
     source_stage: &'static str,

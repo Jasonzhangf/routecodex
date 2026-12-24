@@ -8,8 +8,10 @@ use super::{
 use serde_json::Value;
 use std::sync::Arc;
 
+use crate::direct_source_error_api::{
+    direct_plain_error, V3DirectSourceError, V3DirectSourceResult,
+};
 use crate::projection_drop_log::V3ProjectionDropContext;
-use crate::direct_source_error_api::{direct_plain_error, V3DirectSourceError, V3DirectSourceResult};
 use crate::V3DirectRequestKeyHookCatalog;
 use provider_compat_core::{namespace_identity::NamespaceToolAliases, CustomToolFunctionBinding};
 use routecodex_v3_error::V3ErrorSourceKind;
@@ -111,9 +113,10 @@ impl V3DirectProviderRequest {
         ) -> V3DirectSourceResult<V3Transport13ResponsesHttpRequest>,
     ) -> V3DirectSourceResult<Self> {
         let stream_intent = wire.stream_intent();
-        let upstream_requires_sse = crate::protocol_contract::v3_provider_profile_requires_upstream_sse(
-            wire.target().compatibility_profile.as_deref(),
-        );
+        let upstream_requires_sse =
+            crate::protocol_contract::v3_provider_profile_requires_upstream_sse(
+                wire.target().compatibility_profile.as_deref(),
+            );
         let custom_tool_function_binding = wire.custom_tool_function_binding().cloned();
         let namespace_identities = wire.namespace_identities().clone();
         Ok(Self {

@@ -625,7 +625,7 @@ pub(crate) fn v3_provider_event_has_deliverable_business_content(
     protocol: V3HubProviderWireProtocol,
     event: &Value,
 ) -> bool {
-provider_event_adapter_accepts(provider_business_content_handler(protocol).2, event)
+    provider_event_adapter_accepts(provider_business_content_handler(protocol).2, event)
 }
 
 fn anthropic_deliverable_terminal(message: &Value) -> bool {

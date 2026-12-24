@@ -350,7 +350,8 @@ pub(crate) fn adjust_direct_provider_request(
     protocol: V3HubProviderWireProtocol,
     drop_context: Option<&crate::projection_drop_log::V3ProjectionDropContext>,
 ) -> Result<(Value, Option<CustomToolFunctionBinding>), V3ProviderCompatError> {
-    let profile = V3ProviderCompatProfileId::from_config(candidate.compatibility_profile.as_deref());
+    let profile =
+        V3ProviderCompatProfileId::from_config(candidate.compatibility_profile.as_deref());
     let (body, binding, mut drops, _) =
         adjust_v3_provider_request(body, candidate, protocol, &profile)?;
     if let Some(drop_context) = drop_context {

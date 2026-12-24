@@ -27,14 +27,14 @@ use std::sync::Arc;
 
 pub(crate) mod account_rotation;
 
-use crate::provider_failure_observation::V3RuntimeProviderFailedAttemptEvidence;
+pub use crate::global_probe_api::build_v3_provider_global_probe_target;
+pub(crate) use crate::global_probe_api::probe_v3_provider_global_target_impl;
 use crate::operation_runner::{
     run_v3_err01_source_raised_operator, run_v3_error_02_to_05_decision_operators,
     run_v3_error_06_terminal_projection_operator, V3Err01SourceInput,
 };
 use crate::provider_error_policy_matching::provider_error_policy_matches_source_message;
-pub use crate::global_probe_api::build_v3_provider_global_probe_target;
-pub(crate) use crate::global_probe_api::probe_v3_provider_global_target_impl;
+use crate::provider_failure_observation::V3RuntimeProviderFailedAttemptEvidence;
 pub(crate) use events::v3_relay_provider_policy_now_epoch_ms;
 pub use probe_lifecycle::V3ProviderDiagnosticOutcome;
 pub(crate) use {
@@ -841,7 +841,8 @@ pub(crate) enum V3ActiveKeyDeliverySettlement {
     NoEpisode,
     NeutralCancelled,
     Recorded {
-        durability_diagnostic: Option<crate::provider_failure_observation::V3RuntimeProviderFailureObservation>,
+        durability_diagnostic:
+            Option<crate::provider_failure_observation::V3RuntimeProviderFailureObservation>,
     },
 }
 

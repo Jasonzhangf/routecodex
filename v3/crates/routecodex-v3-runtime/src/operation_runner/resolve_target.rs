@@ -68,10 +68,7 @@ fn resolve_target_from_value(
     has_unprojected_history_images: bool,
 ) -> Result<
     V3ResolveTargetSideOutput,
-    Result<
-        V3Error01SourceRaised,
-        crate::policy_api::V3RelayErrorOperatorFault,
-    >,
+    Result<V3Error01SourceRaised, crate::policy_api::V3RelayErrorOperatorFault>,
 > {
     match mode {
         V3ResolveTargetExecutionMode::RelayFresh {

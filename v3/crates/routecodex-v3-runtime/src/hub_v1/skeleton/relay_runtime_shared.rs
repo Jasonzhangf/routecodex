@@ -644,8 +644,8 @@ pub fn provider_http_failure(
     }
 }
 
-pub use crate::provider_http_witness::{external_http_witness, external_http_witness_head};
 pub(crate) use crate::provider_http_witness::external_http_witness_from_provider_error;
+pub use crate::provider_http_witness::{external_http_witness, external_http_witness_head};
 
 fn v3_failed_attempt_response_header_is_credential(name: &str) -> bool {
     routecodex_v3_config::table_fsm::contains_key(
@@ -1632,12 +1632,14 @@ pub(crate) fn project_v3_relay_failure_source(
         V3RelayFailureClassification::ProviderCompat(error) => {
             classify_v3_relay_provider_compat_error(error, error_code)
         }
-        V3RelayFailureClassification::Other(message) => crate::direct_source_error_api::direct_plain_error(
-            V3ErrorSourceKind::RuntimeFailure,
-            "V3HubRuntime",
-            error_code,
-            message,
-        ),
+        V3RelayFailureClassification::Other(message) => {
+            crate::direct_source_error_api::direct_plain_error(
+                V3ErrorSourceKind::RuntimeFailure,
+                "V3HubRuntime",
+                error_code,
+                message,
+            )
+        }
     };
     let status = if request_payload_invalid { 400 } else { 500 };
     (source.map(|s| (s, status)), provider_pool_exhausted)

@@ -1,12 +1,12 @@
 use super::{OperationRunnerError, V3Err01SourceInput};
-use crate::protocol_contract::{
-    provider_wire_protocol_for_selected_candidate, V3HubEntryProtocol, V3HubExecutionMode,
-    V3HubProviderWireProtocol,
-};
 use crate::nodes::V3Execution11ProtocolDecisionMode;
 use crate::policy_api::{
     expand_v3_relay_target_candidates_from_opaque_hit, raise_v3_source_via_err01,
     V3ProviderFailureRuntimeHealth,
+};
+use crate::protocol_contract::{
+    provider_wire_protocol_for_selected_candidate, V3HubEntryProtocol, V3HubExecutionMode,
+    V3HubProviderWireProtocol,
 };
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{
@@ -187,8 +187,9 @@ impl PlanExecutionOperator {
     fn decide_execution_mode(
         &self,
         selected: V3Target10ConcreteProviderSelected,
-    ) -> crate::direct_source_error_api::V3DirectSourceResult<crate::nodes::V3Execution11ProtocolDecision>
-    {
+    ) -> crate::direct_source_error_api::V3DirectSourceResult<
+        crate::nodes::V3Execution11ProtocolDecision,
+    > {
         let (entry_protocol, allowed_modes) = match &self.mode_policy {
             V3PlanExecutionModePolicy::RelayOnly { entry_protocol } => {
                 (*entry_protocol, vec!["relay".to_string()])
@@ -270,9 +271,7 @@ impl PlanExecutionOperator {
                 .iter()
                 .filter(|candidate| {
                     !(provider_wire_protocol_for_selected_candidate(candidate)
-                        .is_ok_and(|protocol| {
-                            protocol == V3HubProviderWireProtocol::Responses
-                        })
+                        .is_ok_and(|protocol| protocol == V3HubProviderWireProtocol::Responses)
                         && candidate.responses_transport
                             == routecodex_v3_config::V3ResponsesTransportKind::Http)
                 })
@@ -380,10 +379,7 @@ impl PlanExecutionOperator {
             if let Some(control) = self.request_execution_control.as_ref() {
                 control.release_reserved_in_flight();
             }
-            if failed_retry
-                || reason
-                    == crate::policy_api::V3SelectionInvalidation::Unavailable
-            {
+            if failed_retry || reason == crate::policy_api::V3SelectionInvalidation::Unavailable {
                 let in_flight_key = format!(
                     "{}:{}",
                     choice.candidate.provider_id, choice.candidate.auth_alias

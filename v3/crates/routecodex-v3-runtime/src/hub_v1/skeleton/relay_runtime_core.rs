@@ -2065,10 +2065,8 @@ where
         }
     };
     let ingress_image_history = refill.request_execution_control.image_history.clone();
+    use super::relay_request_ingress::{run_v3_relay_request_ingress, V3RelayRequestIngressError};
     use crate::operation_runner::V3ResolveTargetOperatorError;
-    use super::relay_request_ingress::{
-        run_v3_relay_request_ingress, V3RelayRequestIngressError,
-    };
     let (req02, resolved_target) = match run_v3_relay_request_ingress(
         req01,
         |request| {

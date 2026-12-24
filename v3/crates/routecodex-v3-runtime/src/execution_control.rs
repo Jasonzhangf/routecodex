@@ -14,7 +14,6 @@ use routecodex_v3_provider_responses::{
 };
 use routecodex_v3_target::{V3ActiveKeyIdentity, V3Target10ConcreteProviderSelected};
 
-
 const V3_COMMITTED_SSE_ATTEMPT_MAX_BYTES: usize = 64 * 1024 * 1024;
 tokio::task_local! {
     static INGRESS_FLIGHT_RECORD: Arc<Mutex<Option<routecodex_v3_debug::FlightRecordCapture>>>;

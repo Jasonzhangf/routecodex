@@ -690,7 +690,9 @@ mod tests {
 
     #[test]
     fn direct_terminal_receipt_propagates_cleanup_failure_and_finalizes_success_once() {
-        use crate::kernel_protocol_api::{direct_runtime_helpers_stream, finalize_direct_runtime_output};
+        use crate::kernel_protocol_api::{
+            direct_runtime_helpers_stream, finalize_direct_runtime_output,
+        };
         let output = || {
             let source = routecodex_v3_error::build_v3_error_01_source_raised(
                 V3ErrorSourceKind::InvalidRequest,
