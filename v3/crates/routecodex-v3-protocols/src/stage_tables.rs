@@ -639,18 +639,18 @@ mod tests {
     }
 
     #[test]
-    fn copy_or_const_falls_back_only_when_source_field_is_absent() {
+    fn copy_or_const_uses_source_or_context_default() {
         let mut context = Map::new();
         context.insert("response_status".to_string(), json!("completed"));
         context.insert("output_items".to_string(), json!([]));
-        let fallback = run_stage_with_context(
+        let defaulted = run_stage_with_context(
             V3Stage::ResponseInbound,
             "anthropic",
             &json!({"model": "m"}),
             Some(&context),
         )
-        .expect("fallback stage run");
-        assert_eq!(fallback["id"], json!("resp_anthropic_relay"));
+        .expect("defaulted stage run");
+        assert_eq!(defaulted["id"], json!("resp_anthropic_relay"));
         let preserved = run_stage_with_context(
             V3Stage::ResponseInbound,
             "anthropic",
