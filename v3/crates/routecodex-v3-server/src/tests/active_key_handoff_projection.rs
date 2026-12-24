@@ -71,14 +71,7 @@ struct OwnedFixture {
 
 impl OwnedFixture {
     fn new() -> Self {
-        let home = std::env::temp_dir().join(format!(
-            "handoff-projection-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let home = crate::test_instance_dir("handoff-projection");
         fs::create_dir(&home).unwrap();
         let previous_env = ["HOME", "HANDOFF_PROJECTION_A", "HANDOFF_PROJECTION_B"]
             .into_iter()

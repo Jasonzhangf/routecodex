@@ -119,14 +119,7 @@ fn meta_with_full(req: &str) -> V3ObsRequestMeta {
 
 #[test]
 fn terminal_persists_and_reloads_terminal_records() {
-    let dir = std::env::temp_dir().join(format!(
-        "v3-webui-records-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let dir = crate::test_instance_path("v3-webui-records", "");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("records.jsonl");
     let key = build_v3_obs_request_key(5555, "r-persist");
@@ -168,14 +161,7 @@ fn terminal_persists_and_reloads_terminal_records() {
 
 #[test]
 fn load_persisted_survives_legacy_rows_and_undecodable_lines() {
-    let dir = std::env::temp_dir().join(format!(
-        "v3-webui-records-legacy-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let dir = crate::test_instance_path("v3-webui-records-legacy", "");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("records.jsonl");
     let legacy_key = build_v3_obs_request_key(5555, "r-legacy");
@@ -240,14 +226,7 @@ fn load_persisted_survives_legacy_rows_and_undecodable_lines() {
 
 #[test]
 fn persistence_failure_does_not_change_request_projection_truth() {
-    let path = std::env::temp_dir().join(format!(
-        "v3-webui-records-invalid-target-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system time")
-            .as_nanos()
-    ));
+    let path = crate::test_instance_path("v3-webui-records-invalid-target", "");
     std::fs::create_dir_all(&path).expect("create directory where JSONL file is expected");
     let observability = V3WebuiObservability::with_persistence_path(Some(path.clone()));
     let key = build_v3_obs_request_key(5555, "r-persistence-failure");
@@ -282,14 +261,7 @@ fn persistence_failure_does_not_change_request_projection_truth() {
 
 #[test]
 fn legacy_row_missing_stopless_still_loads() {
-    let dir = std::env::temp_dir().join(format!(
-        "v3-webui-legacy-stopless-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system time")
-            .as_nanos()
-    ));
+    let dir = crate::test_instance_path("v3-webui-legacy-stopless", "");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("records.jsonl");
     let key = build_v3_obs_request_key(5555, "r-legacy-stopless");
@@ -343,14 +315,7 @@ fn history_byte_limit_is_explicit_and_does_not_change_request_projection_truth()
     )
     .expect("request projection");
     let row = observability.rows().expect("rows")[&key].clone();
-    let path = std::env::temp_dir().join(format!(
-        "v3-webui-history-limit-{}-{}.jsonl",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system time")
-            .as_nanos()
-    ));
+    let path = crate::test_instance_path("v3-webui-history-limit", ".jsonl");
 
     let error = V3WebuiObservability::append_persisted_row_with_limit(&path, &row, 1)
         .expect_err("history limit must reject before append");
@@ -553,14 +518,7 @@ fn terminal_provider_attempt_failure_is_persisted_in_row() {
 
 #[test]
 fn provider_switch_row_does_not_repeat_failure_fields_in_records() {
-    let dir = std::env::temp_dir().join(format!(
-        "v3-webui-records-switch-dedup-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let dir = crate::test_instance_path("v3-webui-records-switch-dedup", "");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("records.jsonl");
     let observability = V3WebuiObservability::with_persistence_path(Some(path.clone()));
@@ -764,14 +722,7 @@ fn failed_terminal_cannot_become_completed_or_cancelled() {
 /// a different protocol directory, or a blank request id.
 #[test]
 fn raw_artifact_ref_resolves_only_for_an_existing_sample_dir() {
-    let root = std::env::temp_dir().join(format!(
-        "v3-obs-artifact-ref-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
+    let root = crate::test_instance_path("v3-obs-artifact-ref", "");
     std::fs::create_dir_all(&root).unwrap();
 
     // Absent directory: an honest `None`, not a fabricated path.
@@ -1427,14 +1378,7 @@ fn startup_writer_spawn_failure_raises_alarm_instead_of_panicking() {
     // fail, then enter through the listener startup path
     // (V3WebuiObservability::load_persisted -> with_persistence_path -> start) so
     // the regression covers the boundary that panicked, not just the seam.
-    let path = std::env::temp_dir().join(format!(
-        "v3-webui-records-spawn-failure-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system time")
-            .as_nanos()
-    ));
+    let path = crate::test_instance_path("v3-webui-records-spawn-failure", "");
     set_v3_webui_force_writer_spawn_failure();
 
     let observability = V3WebuiObservability::load_persisted(&path);

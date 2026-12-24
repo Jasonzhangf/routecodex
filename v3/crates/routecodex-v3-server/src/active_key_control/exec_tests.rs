@@ -6,10 +6,7 @@ struct Scope(PathBuf);
 
 impl Scope {
     fn new(case: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!(
-            "rcc-active-control-exec-{case}-{}",
-            std::process::id()
-        ));
+        let dir = crate::test_instance_dir(&format!("rcc-active-control-exec-{case}"));
         std::fs::create_dir(&dir).unwrap();
         Self(dir)
     }

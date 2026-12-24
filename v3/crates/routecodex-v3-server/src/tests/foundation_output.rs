@@ -61,10 +61,7 @@ async fn foundation_nochain_fault_marks_model_no_response_and_keeps_control_diag
 #[test]
 fn foundation_pending_consumer_persists_exact_terminal_source_and_cause() {
     let _home_lock = TEST_HOME_LOCK.blocking_lock();
-    let root = std::env::temp_dir().join(format!(
-        "routecodex-v3-foundation-pending-source-{}",
-        std::process::id()
-    ));
+    let root = crate::test_instance_dir("routecodex-v3-foundation-pending-source");
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     let _home = TestHomeGuard::set(&root);
@@ -125,7 +122,7 @@ async fn foundation_nochain_fault_breaks_model_transport_without_client_payload(
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let (source, cause) = foundation_fault_sources();
-    let log = std::env::temp_dir().join(format!("rcc-m4-foundation-{}.log", std::process::id()));
+    let log = crate::test_instance_path("rcc-m4-foundation", ".log");
     let _ = fs::remove_file(&log);
     let state = test_v3_listener_state_with_debug(&log, 5555, false, false, None, false);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -202,10 +199,7 @@ async fn http_boundary_sdk_fault_preserves_typed_source_cause_and_model_transpor
         original_source: Some(Box::new(original_source.clone())),
     };
 
-    let log = std::env::temp_dir().join(format!(
-        "rcc-m4-http-boundary-fault-{}.log",
-        std::process::id()
-    ));
+    let log = crate::test_instance_path("rcc-m4-http-boundary-fault", ".log");
     let _ = fs::remove_file(&log);
     let state = test_v3_listener_state_with_debug(&log, 5555, false, false, None, false);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

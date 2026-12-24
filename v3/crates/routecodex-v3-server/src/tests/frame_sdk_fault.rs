@@ -25,8 +25,7 @@ async fn frame_sdk_fault_breaks_front_transport_and_preserves_typed_diagnostics(
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let (source, cause) = frame_sdk_fault_sources();
-    let log =
-        std::env::temp_dir().join(format!("rcc-m4-frame-sdk-fault-{}.log", std::process::id()));
+    let log = crate::test_instance_path("rcc-m4-frame-sdk-fault", ".log");
     let _ = fs::remove_file(&log);
     let state = test_v3_listener_state_with_debug(&log, 5555, false, false, None, false);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -128,10 +127,7 @@ async fn server_boundary_sdk_result_reaches_front_consumer_with_original_source(
     );
     assert_eq!(frame.diagnostic_source.as_ref(), Some(&source));
 
-    let log = std::env::temp_dir().join(format!(
-        "rcc-m4-frame-sdk-result-{}.log",
-        std::process::id()
-    ));
+    let log = crate::test_instance_path("rcc-m4-frame-sdk-result", ".log");
     let _ = fs::remove_file(&log);
     let state = test_v3_listener_state_with_debug(&log, 5555, false, false, None, false);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

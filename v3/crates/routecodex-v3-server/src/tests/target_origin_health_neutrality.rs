@@ -1656,10 +1656,7 @@ async fn queued_upstream_arrival_during_ready_shutdown_is_counted_and_released()
 #[tokio::test]
 async fn exact_health_cleanup_failure_preserves_assertion_and_restores_environment() {
     let _lock = TEST_HOME_LOCK.lock().await;
-    let home = std::env::temp_dir().join(format!(
-        "target-origin-health-neutrality-cleanup-{}",
-        std::process::id()
-    ));
+    let home = crate::test_instance_dir("target-origin-health-neutrality-cleanup");
     let _ = std::fs::remove_dir_all(&home);
     std::fs::create_dir_all(&home).unwrap();
     let original_key = std::env::var_os("TARGET_ORIGIN_HEALTH_KEY");

@@ -1886,10 +1886,10 @@ mod direct_sse_observability_none_tests {
             console_enabled: false,
             sse_dump_enabled: false,
             request_counter: Arc::new(Mutex::new(V3RequestIdCounter {
-                state_file: std::env::temp_dir().join(format!(
-                    "routecodex-v3-direct-sse-no-observability-{port}-{}.json",
-                    std::process::id()
-                )),
+                state_file: crate::test_instance_path(
+                    &format!("routecodex-v3-direct-sse-no-observability-{port}"),
+                    ".json",
+                ),
                 state: V3RequestCounterState::default(),
                 loaded: false,
                 persistence_degraded: false,
