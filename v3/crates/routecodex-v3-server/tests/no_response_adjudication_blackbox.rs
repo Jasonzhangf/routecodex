@@ -13587,6 +13587,61 @@ async fn refill_toolless_complete_answer_stops_public() {
     std::env::remove_var(KEY_ENV);
 }
 
+/// Positive twin of `refill_toolless_complete_answer_stops_public` at the same
+/// public entry: the follow-up turn declares no `tools`, but it carries earlier
+/// tool-session history (a paired `function_call` + `function_call_output` in
+/// `input`, and a `tool_calls` assistant message in `messages`). That history is
+/// tool-enabled, so the bounded continuation budget still applies and exactly
+/// one refill must occur. Without the history evidence this request would be
+/// tool-free and the complete answer would stop it after one attempt.
+#[tokio::test]
+async fn refill_tool_history_without_tools_declaration_refills_public() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    for (process, stream) in [
+        ("chat", false),
+        ("chat", true),
+        ("direct", false),
+        ("direct", true),
+    ] {
+        let response = text_response("HISTORY_BUSINESS");
+        let wire = if stream {
+            response_sse(&response)
+        } else {
+            response.to_string()
+        };
+        let (consumed, attempts) = refill_public_attempt(
+            process,
+            stream,
+            &wire,
+            json!({
+                "model": "test.test",
+                "input": [
+                    {"type":"message","role":"user","content":[{"type":"input_text","text":"read the history value"}]},
+                    {"type":"function_call","id":"fc_hist","call_id":"call_hist","name":"lookup","arguments":"{\"q\":\"history\"}"},
+                    {"type":"function_call_output","call_id":"call_hist","output":"history-value"}
+                ],
+                "stream": stream
+            }),
+        )
+        .await;
+        assert_eq!(
+            attempts, 2,
+            "{process}/{stream}: tool history without a tools declaration must still refill: {consumed:?}"
+        );
+        assert!(
+            consumed.transport_error.is_none(),
+            "{process}/{stream}: history refill chain must deliver normally: {consumed:?}"
+        );
+        assert!(
+            consumed.body.contains("HISTORY_BUSINESS"),
+            "{process}/{stream}: the business answer must reach the client: {consumed:?}"
+        );
+        assert_no_error_payload(&consumed.body);
+    }
+    std::env::remove_var(KEY_ENV);
+}
+
 /// Green guard on the native Anthropic `/v1/messages` entry: a client that
 /// declared no tools and received a complete nonempty native Anthropic answer
 /// must stop after one upstream request without emitting a refill instruction.

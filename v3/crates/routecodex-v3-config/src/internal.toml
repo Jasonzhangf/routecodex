@@ -207,8 +207,9 @@ port = 8777
   max_record_bytes = 104857600
 # Bounded Chat Process refill budget. A continuation is requested only when the
 # client is in a tool-enabled conversation: either this turn declares tools, or
-# the turn carries earlier tool history (a paired tool call/result, which can
-# only exist because tools were declared). A tool-free client that already
+# the turn carries earlier tool history (any tool-session entry: a tool call, a
+# tool result, or a message/part of a known tool-session type; they need not be
+# paired, since only a tool-enabled turn can produce one). A tool-free client that already
 # received a complete nonempty answer is delivered after the first round without
 # a continuation; a tool-free client without such an answer keeps the budget.
 [chat_process.refill]

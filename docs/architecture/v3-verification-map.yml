@@ -4829,7 +4829,7 @@ features:
     - resp_chat_process_03_governed::canonical_govern_registry_tests::canonical_govern_operator_uses_sdk_output_as_business_payload
   refill_gate:
     work_item: "66301e2"
-    contract: The bounded Chat Process refill delivers immediately when the client is not in a tool-enabled conversation (neither declaring tools in this turn nor carrying earlier tool-call/result history) and the completed response already carries a complete nonempty answer; tool-enabled requests and incomplete/empty responses keep their prior continuation behavior.
+    contract: The bounded Chat Process refill delivers immediately when the client is not in a tool-enabled conversation (neither declaring tools in this turn nor carrying any earlier tool-session entry, i.e. a tool call, a tool result, or a message/content part of a known tool-session type; presence is enough and pairing is not required) and the completed response already carries a complete nonempty answer; tool-enabled requests and incomplete/empty responses keep their prior continuation behavior.
     public_tests:
     - refill_limit_zero_public
     - refill_default_exactly_two_public
@@ -4840,6 +4840,7 @@ features:
     - refill_default_one_second_request_red
     - refill_summary_stops_public
     - refill_toolless_complete_answer_stops_public
+    - refill_tool_history_without_tools_declaration_refills_public
     - refill_anthropic_native_toolless_complete_answer_stops_public
     - refill_gemini_native_toolless_complete_answer_stops_public
     - refill_tool_call_stops_public
