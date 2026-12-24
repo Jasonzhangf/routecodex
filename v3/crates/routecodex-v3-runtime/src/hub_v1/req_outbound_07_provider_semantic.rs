@@ -11,6 +11,7 @@ use super::{
     V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubReqTarget06Resolved, V3HubTransportIntent,
     V3ProviderCompatError, V3ProviderCompatProfileId,
 };
+#[cfg(test)]
 use crate::operation_runner::provider_request::RequestStage;
 use crate::projection_drop_log::{V3ProjectionDropContext, V3ProjectionDropRecord};
 use crate::selected_provider_model_binding::{
@@ -30,6 +31,7 @@ pub struct V3HubReqOutbound07ProviderSemantic {
     pub(crate) namespace_registry: NamespaceToolIdentityRegistry,
 }
 
+#[cfg(test)]
 pub fn build_v3_hub_req_outbound_07_from_v3_hub_req_target_06(
     input: V3HubReqTarget06Resolved,
     provider_protocol: V3HubProviderWireProtocol,
@@ -92,6 +94,7 @@ impl V3HubReqOutbound07ProviderSemantic {
             .entry_protocol
     }
 
+    #[cfg(test)]
     pub(crate) fn provider_semantic_payload(&self) -> &Value {
         &self.standard_provider_payload.0
     }

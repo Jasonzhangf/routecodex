@@ -283,6 +283,7 @@ impl DeliveryEvidenceRecord {
         })
     }
 
+    #[cfg(test)]
     pub fn mark_read(
         &self,
         cursor: &str,
@@ -1375,6 +1376,7 @@ pub enum ForwardError {
     SameSession,
 }
 
+#[cfg(test)]
 pub fn forward_intent(
     intent_id: String,
     source: SessionTarget,

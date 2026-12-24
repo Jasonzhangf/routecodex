@@ -11,9 +11,6 @@ pub(crate) fn err01_execution_count_for_test() -> usize {
     ERR01_EXECUTIONS.with(std::cell::Cell::get)
 }
 mod err02_classified;
-mod err03_target_local_action;
-#[cfg(test)]
-mod err04_target_exhaustion;
 
 pub(super) use capture_client_json::{
     capture_v3_operation_runner_client_json, CaptureClientJsonOperator,
@@ -21,8 +18,6 @@ pub(super) use capture_client_json::{
 pub(crate) use err01_source_raised::run_v3_err01_source_raised_operator;
 pub use err01_source_raised::V3Err01SourceInput;
 pub(crate) use err02_classified::run_v3_err02_classified_operator;
-#[cfg(test)]
-mod err05_execution_decision;
 mod err06_client_projected;
 
 pub(crate) use err06_client_projected::execute_v3_operation_runner_error_err06_client_projected;

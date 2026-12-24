@@ -13,7 +13,6 @@ pub use crate::direct_response_compat_plan::{
     V3DirectResponseCompatPlan,
 };
 
-pub(crate) use crate::tool_markup::RawObject as V3DirectRawObject;
 pub(crate) use crate::tool_markup::{
     normalize_v3_direct_dsml_response, rewrite_v3_direct_dsml_attempt, V3DirectDsmlContext,
 };

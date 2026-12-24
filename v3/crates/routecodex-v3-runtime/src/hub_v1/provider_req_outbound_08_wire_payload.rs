@@ -1,4 +1,5 @@
 use super::ProviderReqCompat06ProviderCompat;
+#[cfg(test)]
 use crate::operation_runner::provider_request::RequestStage;
 use provider_compat_core::{
     namespace_tools::NamespaceToolIdentityRegistry, CustomToolFunctionBinding,
@@ -8,6 +9,7 @@ use routecodex_v3_provider_responses::{
     V3ResponsesStreamIntent,
 };
 use serde_json::Value;
+#[cfg(test)]
 use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]
@@ -26,6 +28,7 @@ pub struct V3ProviderReqOutbound08WirePayload {
     pub(super) wire: V3Provider12ResponsesWirePayload,
 }
 
+#[cfg(test)]
 pub fn build_v3_provider_req_outbound_08_wire_from_compat_06(
     input: ProviderReqCompat06ProviderCompat,
     request_id: impl Into<String>,
@@ -48,6 +51,7 @@ pub fn build_v3_provider_req_outbound_08_wire_from_compat_06(
     Ok(output)
 }
 
+#[cfg(test)]
 pub(crate) fn encode_relay_provider_wire(
     input: ProviderReqCompat06ProviderCompat,
     request_id: String,

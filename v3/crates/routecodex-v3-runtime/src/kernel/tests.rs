@@ -1042,7 +1042,7 @@ fn relay_ok_source_sdk_rejection_cannot_reach_prior_http_terminal() {
             terminal_disposition: None,
             error_operator_fault: Some(fault),
             failed_attempt_evidence: None,
-            error_shape: crate::hub_v1::V3RelayErrorShape::Unused,
+            error_shape: crate::hub_v1::V3RelayErrorShape::CodeStyle,
         },
         Some(witness.clone()),
     );

@@ -158,6 +158,8 @@ jobs:
         run: |
           npm run verify:v3-architecture-docs
           npm run verify:v3-module-boundaries
+          npm run verify:v3-production-loc-budget
+          npm run test:v3-production-loc-budget-red-fixtures
           npm run verify:v3-runtime-module-dag
           npm run verify:v3-chip-netlist
           npm run test:v3-chip-netlist-red-fixtures

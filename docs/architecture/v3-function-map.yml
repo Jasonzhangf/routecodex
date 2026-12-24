@@ -723,9 +723,6 @@ features:
   - v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs
   - v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err01_source_raised.rs
   - v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err02_classified.rs
-  - v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err03_target_local_action.rs
-  - v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err04_target_exhaustion.rs
-  - v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err05_execution_decision.rs
   - v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err06_client_projected.rs
   - v3/crates/routecodex-v3-server/src/lib.rs
   - v3/crates/routecodex-v3-server/src/frame_builders.rs

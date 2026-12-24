@@ -11,6 +11,7 @@ pub enum V3AttemptRecoveryAction {
     RefreshOAuth,
 }
 
+#[cfg(test)]
 use routecodex_v3_debug::V3Debug01NodeEventRegistered;
 use serde::Serialize;
 
@@ -1234,6 +1235,7 @@ pub fn is_v3_sse_recoverable_disconnect_source(source: &V3Error01SourceRaised) -
     )
 }
 
+#[cfg(test)]
 pub fn project_v3_post_commit_sse_source(
     source: V3Error01SourceRaised,
     status: u16,
@@ -1272,6 +1274,7 @@ pub fn project_v3_post_commit_sse_source(
     }
 }
 
+#[cfg(test)]
 pub fn project_v3_pending_endpoint_error(
     event: V3Debug01NodeEventRegistered,
 ) -> V3Error06ClientProjected {

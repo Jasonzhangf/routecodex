@@ -42,6 +42,8 @@
     "verify:v3-resource-relation-edge-lock": "node scripts/architecture/verify-v3-resource-relation-edge-lock.mjs",
     "test:v3-resource-relation-edge-lock-red-fixtures": "node scripts/tests/v3-resource-relation-edge-lock-red-fixtures.mjs",
     "verify:v3-module-boundaries": "node scripts/architecture/verify-v3-module-boundaries.mjs",
+    "verify:v3-production-loc-budget": "node scripts/architecture/verify-v3-production-loc-budget.mjs",
+    "test:v3-production-loc-budget-red-fixtures": "node scripts/tests/v3-production-loc-budget-red-fixtures.mjs",
     "verify:v3-runtime-module-dag": "node scripts/architecture/verify-v3-runtime-module-dag.mjs",
     "test:v3-runtime-module-dag-red-fixtures": "node scripts/tests/v3-runtime-module-dag-red-fixtures.mjs",
     "test:v3-user-config-contract": "CARGO_NET_OFFLINE=true node scripts/run-v3-cargo-test.mjs -p routecodex-v3-config --test user_config_contract -- --nocapture",

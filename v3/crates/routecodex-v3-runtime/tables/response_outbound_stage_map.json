@@ -11,10 +11,10 @@
   "rules": [
     {
       "protocol": "openai_chat",
-      "source": "$",
+      "source": "id",
       "target": "id",
-      "op": "operator",
-      "operator": "openai_chat.id_from_canonical"
+      "op": "copy_or_const",
+      "value": "chatcmpl_relay"
     },
     {
       "protocol": "openai_chat",
@@ -33,15 +33,15 @@
       "protocol": "openai_chat",
       "source": "$",
       "target": "choices",
-      "op": "operator",
-      "operator": "openai_chat.choices_from_canonical_output"
+      "op": "context",
+      "key": "choices"
     },
     {
       "protocol": "openai_chat",
-      "source": "usage",
+      "source": "$",
       "target": "usage",
-      "op": "operator",
-      "operator": "openai_chat.usage_from_canonical"
+      "op": "context_if_present",
+      "key": "usage"
     },
     {
       "protocol": "gemini",
@@ -107,22 +107,22 @@
       "protocol": "gemini",
       "source": "$",
       "target": "candidates",
-      "op": "operator",
-      "operator": "gemini.candidates"
+      "op": "context",
+      "key": "candidates"
     },
     {
       "protocol": "gemini",
-      "source": "usage",
+      "source": "$",
       "target": "usageMetadata",
-      "op": "operator",
-      "operator": "gemini.usage_metadata"
+      "op": "context_if_present",
+      "key": "usage_metadata"
     },
     {
       "protocol": "gemini",
-      "source": "id",
+      "source": "$",
       "target": "responseId",
-      "op": "operator",
-      "operator": "gemini.response_id"
+      "op": "context_if_present",
+      "key": "response_id"
     },
     {
       "protocol": "responses",
@@ -134,8 +134,8 @@
       "protocol": "responses",
       "source": "$",
       "target": "output",
-      "op": "operator",
-      "operator": "responses.output_done_items"
+      "op": "context_if_present",
+      "key": "output_done_items"
     },
     {
       "protocol": "anthropic",
@@ -233,29 +233,29 @@
       "protocol": "anthropic",
       "source": "$",
       "target": "id",
-      "op": "operator",
-      "operator": "anthropic.message_id"
+      "op": "context",
+      "key": "message_id"
     },
     {
       "protocol": "anthropic",
       "source": "$",
       "target": "stop_reason",
-      "op": "operator",
-      "operator": "anthropic.stop_reason"
+      "op": "context",
+      "key": "stop_reason"
     },
     {
       "protocol": "anthropic",
       "source": "$",
       "target": "content",
-      "op": "operator",
-      "operator": "anthropic.content"
+      "op": "context",
+      "key": "content"
     },
     {
       "protocol": "anthropic",
       "source": "$",
       "target": "usage",
-      "op": "operator",
-      "operator": "anthropic.usage"
+      "op": "context_if_present",
+      "key": "usage"
     }
   ]
 }
