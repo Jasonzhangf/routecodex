@@ -357,10 +357,9 @@ async fn anthropic_messages_dotted_tools_roundtrip_on_xingchiapi_responses_first
     let _ = upstream_task.await;
 }
 
-// The 94da4bf4 failure came from two public-entry tests mutating the
-// process-global HOME at the same time and closing in the wrong order: the
-// outer guard restored a path the inner guard had already deleted. The guard
-// must therefore restore in last-in-first-out order.
+// Two fixtures may nest: the inner guard sets HOME after the outer guard, so
+// restoration must be last-in-first-out or the outer guard restores a path the
+// inner guard already deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_home_guards_restore_in_last_in_first_out_order() {
     let (_lock_home, _lock_guard) = TEST_LOCK.lock().await;
@@ -391,6 +390,67 @@ async fn test_home_guards_restore_in_last_in_first_out_order() {
         original_home,
         "the outer guard must restore the original HOME"
     );
+}
+
+// The HOME lease must outlive its own cleanup even when the guard crosses a task
+// boundary. `TestHomeGuard::drop` restores HOME and removes the owned directory;
+// the leased mutex lives in the guard's fields, so it is released only after
+// `Drop::drop` returned and cleanup finished.
+//
+// This test needs two different guarantees, so it holds two different leases.
+//
+// The outer lease is the shared `TEST_LOCK`. `HOME` is process-global, and the
+// other tests in this binary install their own fixture HOME under that shared
+// lease, so without it a peer test can overwrite `HOME` between this test's
+// cleanup and this test's next observation.
+//
+// The inner lease is a private instance. The release assertion below needs a
+// mutex that nobody else can acquire: on the shared instance a peer may take
+// the mutex the instant this test releases it, which makes "the lease is no
+// longer held" undecidable there. The private instance removes that contention,
+// so `lease_is_held` after cleanup is a happens-before fact, not a timing guess.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_home_lease_keeps_cleanup_inside_the_lock() {
+    let (_outer_home, _outer_lock) = TEST_LOCK.lock().await;
+    let lease = std::sync::Arc::new(test_home::ServerTestLock::new());
+    let (restored_home, guard, _token) = lease.lock_observed().await;
+    assert!(
+        lease.lease_is_held(),
+        "the fixture lease must be held for the whole guarded window"
+    );
+    let fixture = guard.path().to_path_buf();
+    assert!(fixture.is_dir(), "fixture home must exist before cleanup");
+    let worker_lease = std::sync::Arc::clone(&lease);
+    let removed_path = tokio::spawn(async move {
+        assert!(
+            worker_lease.lease_is_held(),
+            "the leased guard must still hold the mutex before cleanup"
+        );
+        let path = guard.path().to_path_buf();
+        drop(guard);
+        path
+    })
+    .await
+    .unwrap();
+    assert!(
+        !removed_path.exists(),
+        "cleanup must remove the owned fixture home before the lease is released"
+    );
+    assert!(
+        !lease.lease_is_held(),
+        "the lease must be released only together with the completed cleanup"
+    );
+    assert_eq!(
+        std::env::var_os("HOME"),
+        restored_home,
+        "HOME must be restored before another lease owner can run"
+    );
+    let (observed_next, next_guard, _next_token) = lease.lock_observed().await;
+    assert_eq!(
+        observed_next, restored_home,
+        "the next lease owner must observe the restored HOME, never a removed fixture path"
+    );
+    drop(next_guard);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
