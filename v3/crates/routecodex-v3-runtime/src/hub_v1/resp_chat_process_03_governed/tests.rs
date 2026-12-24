@@ -1596,6 +1596,97 @@ fn refill_collect_and_merge_preserve_order_and_last_round_authority() {
 }
 
 #[test]
+fn refill_usage_accumulation_keeps_latest_prompt_and_cache_while_summing_output() {
+    // OpenAI/Responses 2-round refill: prompt & cached tokens are snapshots of
+    // the latest round, while output tokens accumulate across rounds and total
+    // equals latest prompt + summed output.
+    let mut openai_two_round = None;
+    accumulate_v3_chat_process_refill_usage(
+        &mut openai_two_round,
+        Some(V3RuntimeUsageSummary {
+            input_tokens: Some(123_512),
+            output_tokens: Some(600),
+            total_tokens: Some(124_112),
+            cached_tokens: Some(512),
+            cache_read_input_tokens: None,
+            cache_creation_input_tokens: None,
+        }),
+    );
+    accumulate_v3_chat_process_refill_usage(
+        &mut openai_two_round,
+        Some(V3RuntimeUsageSummary {
+            input_tokens: Some(124_057),
+            output_tokens: Some(715),
+            total_tokens: Some(124_772),
+            cached_tokens: Some(122_880),
+            cache_read_input_tokens: None,
+            cache_creation_input_tokens: None,
+        }),
+    );
+    let summary = openai_two_round.expect("openai two-round summary");
+    assert_eq!(summary.input_tokens, Some(124_057));
+    assert_eq!(summary.cached_tokens, Some(122_880));
+    assert_eq!(summary.output_tokens, Some(1_315));
+    assert_eq!(summary.total_tokens, Some(125_372));
+
+    // 3-round refill keeps latest prompt/cache and sums output across all rounds.
+    let mut three_round = None;
+    for (input, output, total, cached) in
+        [(100, 10, 110, 80), (115, 20, 135, 90), (140, 25, 165, 110)]
+    {
+        accumulate_v3_chat_process_refill_usage(
+            &mut three_round,
+            Some(V3RuntimeUsageSummary {
+                input_tokens: Some(input),
+                output_tokens: Some(output),
+                total_tokens: Some(total),
+                cached_tokens: Some(cached),
+                cache_read_input_tokens: None,
+                cache_creation_input_tokens: None,
+            }),
+        );
+    }
+    let summary = three_round.expect("three-round summary");
+    assert_eq!(summary.input_tokens, Some(140));
+    assert_eq!(summary.output_tokens, Some(55));
+    assert_eq!(summary.total_tokens, Some(195));
+    assert_eq!(summary.cached_tokens, Some(110));
+
+    // Anthropic cache-split 2-round refill: uncached input, cache_read, and
+    // cache_creation reflect the latest round snapshot; output sums across
+    // rounds; total reflects latest round prompt + summed output.
+    let mut anthropic_two_round = None;
+    accumulate_v3_chat_process_refill_usage(
+        &mut anthropic_two_round,
+        Some(V3RuntimeUsageSummary {
+            input_tokens: Some(108_786),
+            output_tokens: Some(194),
+            total_tokens: Some(108_980),
+            cached_tokens: None,
+            cache_read_input_tokens: Some(0),
+            cache_creation_input_tokens: Some(1_000),
+        }),
+    );
+    accumulate_v3_chat_process_refill_usage(
+        &mut anthropic_two_round,
+        Some(V3RuntimeUsageSummary {
+            input_tokens: Some(3_823),
+            output_tokens: Some(364),
+            total_tokens: Some(4_187),
+            cached_tokens: None,
+            cache_read_input_tokens: Some(97_792),
+            cache_creation_input_tokens: Some(0),
+        }),
+    );
+    let summary = anthropic_two_round.expect("anthropic two-round summary");
+    assert_eq!(summary.input_tokens, Some(3_823));
+    assert_eq!(summary.cache_read_input_tokens, Some(97_792));
+    assert_eq!(summary.cache_creation_input_tokens, Some(0));
+    assert_eq!(summary.output_tokens, Some(558));
+    assert_eq!(summary.total_tokens, Some(4_381));
+}
+
+#[test]
 fn refill_usage_accumulation_never_fabricates_zero() {
     let summary = |input: Option<u64>, output: Option<u64>| V3RuntimeUsageSummary {
         input_tokens: input,
@@ -1612,13 +1703,15 @@ fn refill_usage_accumulation_never_fabricates_zero() {
         "the helper never invents total_tokens from input/output"
     );
 
-    accumulate_v3_chat_process_refill_usage(&mut accumulated, Some(summary(Some(3), Some(4))));
-    assert_eq!(accumulated.as_ref().unwrap().input_tokens, Some(6));
+    accumulate_v3_chat_process_refill_usage(&mut accumulated, Some(summary(Some(5), Some(4))));
+    assert_eq!(accumulated.as_ref().unwrap().input_tokens, Some(5));
     assert_eq!(accumulated.as_ref().unwrap().output_tokens, Some(8));
+    assert_eq!(accumulated.as_ref().unwrap().total_tokens, None);
 
-    // A round missing one field makes that field unknown for the whole chain.
+    // A round missing output keeps the latest prompt snapshot while leaving
+    // cumulative output/total unknown for the whole chain.
     accumulate_v3_chat_process_refill_usage(&mut accumulated, Some(summary(Some(1), None)));
-    assert_eq!(accumulated.as_ref().unwrap().input_tokens, Some(7));
+    assert_eq!(accumulated.as_ref().unwrap().input_tokens, Some(1));
     assert_eq!(accumulated.as_ref().unwrap().output_tokens, None);
     assert_eq!(accumulated.as_ref().unwrap().total_tokens, None);
 
@@ -1638,7 +1731,8 @@ fn refill_usage_accumulation_round_usage_missing_stays_unknown() {
         ..V3RuntimeUsageSummary::default()
     };
     // A completed round with no usage at all marks the chain as observed: the
-    // next round's numbers must not be adopted as the whole chain's totals.
+    // latest round's prompt snapshot stays known, while cumulative output and
+    // total remain unknown because an earlier round lacked usage.
     let mut accumulated = None;
     accumulate_v3_chat_process_refill_usage(&mut accumulated, None);
     assert!(
@@ -1646,20 +1740,17 @@ fn refill_usage_accumulation_round_usage_missing_stays_unknown() {
         "an observed round with no usage must still mark the chain as started"
     );
     accumulate_v3_chat_process_refill_usage(&mut accumulated, Some(summary(Some(10), Some(1))));
-    assert_eq!(
-        accumulated.as_ref().unwrap().input_tokens,
-        None,
-        "round-one usage must not be adopted when an earlier round lacked usage"
-    );
+    assert_eq!(accumulated.as_ref().unwrap().input_tokens, Some(10));
     assert_eq!(accumulated.as_ref().unwrap().output_tokens, None);
     assert_eq!(accumulated.as_ref().unwrap().total_tokens, None);
 
-    // None -> Some order: a completed round missing usage first keeps every
-    // field unknown even after a later round reports numbers.
+    // None -> Some order: latest prompt snapshot is preserved, cumulative
+    // output remains unknown.
     let mut ordered = None;
     accumulate_v3_chat_process_refill_usage(&mut ordered, None);
     accumulate_v3_chat_process_refill_usage(&mut ordered, Some(summary(Some(10), Some(2))));
-    assert_eq!(ordered.as_ref().unwrap().input_tokens, None);
+    assert_eq!(ordered.as_ref().unwrap().input_tokens, Some(10));
+    assert_eq!(ordered.as_ref().unwrap().output_tokens, None);
 
     // Some -> None order: usage observed first, then a round with none clears
     // every field for the chain.
@@ -1668,6 +1759,7 @@ fn refill_usage_accumulation_round_usage_missing_stays_unknown() {
     accumulate_v3_chat_process_refill_usage(&mut reversed, None);
     assert_eq!(reversed.as_ref().unwrap().input_tokens, None);
     assert_eq!(reversed.as_ref().unwrap().output_tokens, None);
+    assert_eq!(reversed.as_ref().unwrap().total_tokens, None);
 }
 
 #[test]

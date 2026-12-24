@@ -691,14 +691,15 @@ fn v3_chat_process_refill_history_item(item: Value) -> Value {
     }
 }
 
-/// Fold prior-round business items and the summed usage into this execution's
-/// governed payload, before it is projected to the client protocol.
+/// Fold prior-round business items and usage into this execution's governed
+/// payload, before it is projected to the client protocol.
 ///
 /// Only a refill round calls this: the continuation decision already proved
 /// this execution produced no real tool call, so prior rounds carry message
 /// business content only. The last execution stays authoritative for its own
 /// item order, status and terminal fields; prior items only extend the front of
-/// `output`.
+/// `output`. Usage keeps the latest round's prompt/cache snapshot while summing
+/// `output_tokens` across rounds and recomputing `total_tokens`.
 pub(crate) fn apply_v3_chat_process_refill_accumulation(
     finalized_response: &mut Value,
     accumulated_items: &[Value],
@@ -790,15 +791,92 @@ fn rebase_v3_chat_process_refill_candidate_output_indices(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefillUsageFieldKind {
+    InputTokens,
+    CachedTokens,
+    CacheReadInputTokens,
+    CacheCreationInputTokens,
+    OutputTokens,
+    TotalTokens,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefillUsageFoldMode {
+    LatestRoundSnapshot,
+    SumAcrossRounds,
+    RecomputeFromLatestPromptAndSummedOutput,
+}
+
+// @table:decisions object=RefillUsageFoldPolicy module=chat-process-resp
+const REFILL_USAGE_FOLD_POLICY: &[(RefillUsageFieldKind, RefillUsageFoldMode)] = &[
+    (
+        RefillUsageFieldKind::InputTokens,
+        RefillUsageFoldMode::LatestRoundSnapshot,
+    ),
+    (
+        RefillUsageFieldKind::CachedTokens,
+        RefillUsageFoldMode::LatestRoundSnapshot,
+    ),
+    (
+        RefillUsageFieldKind::CacheReadInputTokens,
+        RefillUsageFoldMode::LatestRoundSnapshot,
+    ),
+    (
+        RefillUsageFieldKind::CacheCreationInputTokens,
+        RefillUsageFoldMode::LatestRoundSnapshot,
+    ),
+    (
+        RefillUsageFieldKind::OutputTokens,
+        RefillUsageFoldMode::SumAcrossRounds,
+    ),
+    (
+        RefillUsageFieldKind::TotalTokens,
+        RefillUsageFoldMode::RecomputeFromLatestPromptAndSummedOutput,
+    ),
+];
+
+fn refill_usage_field_value(
+    summary: &V3RuntimeUsageSummary,
+    field: RefillUsageFieldKind,
+) -> Option<u64> {
+    match field {
+        RefillUsageFieldKind::InputTokens => summary.input_tokens,
+        RefillUsageFieldKind::CachedTokens => summary.cached_tokens,
+        RefillUsageFieldKind::CacheReadInputTokens => summary.cache_read_input_tokens,
+        RefillUsageFieldKind::CacheCreationInputTokens => summary.cache_creation_input_tokens,
+        RefillUsageFieldKind::OutputTokens => summary.output_tokens,
+        RefillUsageFieldKind::TotalTokens => summary.total_tokens,
+    }
+}
+
+fn refill_usage_field_mut(
+    summary: &mut V3RuntimeUsageSummary,
+    field: RefillUsageFieldKind,
+) -> &mut Option<u64> {
+    match field {
+        RefillUsageFieldKind::InputTokens => &mut summary.input_tokens,
+        RefillUsageFieldKind::CachedTokens => &mut summary.cached_tokens,
+        RefillUsageFieldKind::CacheReadInputTokens => &mut summary.cache_read_input_tokens,
+        RefillUsageFieldKind::CacheCreationInputTokens => &mut summary.cache_creation_input_tokens,
+        RefillUsageFieldKind::OutputTokens => &mut summary.output_tokens,
+        RefillUsageFieldKind::TotalTokens => &mut summary.total_tokens,
+    }
+}
+
 /// Accumulate one completed refill round's usage into the running summary.
 ///
-/// Missing stays missing: a field absent in any merged round becomes `None`
-/// and is never fabricated as 0.
+/// Prompt and cache fields (`input_tokens`, `cached_tokens`,
+/// `cache_read_input_tokens`, `cache_creation_input_tokens`) represent the
+/// latest round's context snapshot rather than sums across rounds, so refill
+/// rounds never double-count the conversation prompt or distort cache hit rate.
+/// `output_tokens` sums across all completed rounds, and `total_tokens` is
+/// recomputed from the latest round's prompt portion plus summed output.
 ///
-/// `None` therefore never means "the chain has no usage": it only means no
-/// completed round has been merged yet. A round that completed with no usage
-/// evidence at all still marks the chain as observed, so a later round's
-/// numbers cannot be read as the whole chain's totals.
+/// Missing stays missing: if any round lacks usage evidence entirely, the
+/// final round being `None` marks every field unknown; if an earlier round
+/// lacked usage, latest prompt/cache snapshots remain from the latest round
+/// while cumulative `output_tokens` and `total_tokens` remain `None`.
 pub(crate) fn accumulate_v3_chat_process_refill_usage(
     accumulated: &mut Option<V3RuntimeUsageSummary>,
     round: Option<V3RuntimeUsageSummary>,
@@ -815,24 +893,27 @@ pub(crate) fn accumulate_v3_chat_process_refill_usage(
         *accumulated = Some(round);
         return;
     };
-    for (current, value) in [
-        (&mut accumulated.input_tokens, round.input_tokens),
-        (&mut accumulated.output_tokens, round.output_tokens),
-        (&mut accumulated.total_tokens, round.total_tokens),
-        (&mut accumulated.cached_tokens, round.cached_tokens),
-        (
-            &mut accumulated.cache_read_input_tokens,
-            round.cache_read_input_tokens,
-        ),
-        (
-            &mut accumulated.cache_creation_input_tokens,
-            round.cache_creation_input_tokens,
-        ),
-    ] {
-        *current = match (*current, value) {
-            (Some(current), Some(value)) => Some(current.saturating_add(value)),
-            _ => None,
+    for &(field, mode) in REFILL_USAGE_FOLD_POLICY {
+        let round_value = refill_usage_field_value(&round, field);
+        let next_value = match mode {
+            RefillUsageFoldMode::LatestRoundSnapshot => round_value,
+            RefillUsageFoldMode::SumAcrossRounds => {
+                match (*refill_usage_field_mut(accumulated, field), round_value) {
+                    (Some(current), Some(value)) => Some(current.saturating_add(value)),
+                    _ => None,
+                }
+            }
+            RefillUsageFoldMode::RecomputeFromLatestPromptAndSummedOutput => round
+                .total_tokens
+                .zip(round.output_tokens)
+                .zip(accumulated.output_tokens)
+                .map(|((round_total, round_out), sum_out)| {
+                    round_total
+                        .saturating_sub(round_out)
+                        .saturating_add(sum_out)
+                }),
         };
+        *refill_usage_field_mut(accumulated, field) = next_value;
     }
 }
 

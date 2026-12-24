@@ -495,6 +495,20 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
                     observability.attempts = accumulated_attempts;
                 }
             }
+            if let (Some(stream_observation), Some(usage)) = (
+                output.stream_observation.as_ref(),
+                accumulated_usage.as_ref(),
+            ) {
+                let snapshot = crate::hub_v1::V3RuntimeStreamObservationSnapshot {
+                    usage: Some(usage.clone()),
+                    ..Default::default()
+                };
+                if let Err(error) = stream_observation.merge_snapshot(&snapshot) {
+                    // Usage observation sync is diagnostic; preserve the completed
+                    // business result and its original error/handoff disposition.
+                    eprintln!("V3 refill usage observation failed: {error}");
+                }
+            }
             if timing_complete {
                 if let Some(timing) = accumulated_timing {
                     if let Some(observability) = output.observability.as_mut() {

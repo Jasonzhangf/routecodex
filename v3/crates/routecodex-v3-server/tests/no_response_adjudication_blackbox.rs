@@ -737,6 +737,87 @@ async fn refill_direct_relay_content_parity_public() {
     std::env::remove_var(KEY_ENV);
 }
 
+/// Stable public ID: bounded refill keeps the latest round's prompt and cached
+/// tokens instead of summing both rounds, while summing output tokens and
+/// recomputing total tokens across both Chat Process (Relay) and Direct.
+#[tokio::test]
+async fn refill_usage_keeps_latest_prompt_tokens_public() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    let make_round = |stream: bool, id: &str, text: &str, input: u64, output: u64, cached: u64| {
+        let mut response = text_response(text);
+        response["id"] = json!(id);
+        response["usage"] = json!({
+            "input_tokens": input,
+            "output_tokens": output,
+            "total_tokens": input + output,
+            "input_tokens_details": {"cached_tokens": cached}
+        });
+        if stream {
+            response_sse(&response)
+        } else {
+            response.to_string()
+        }
+    };
+    for process in ["chat", "direct"] {
+        for stream in [false, true] {
+            let (consumed, attempts) = refill_public_chain(
+                process,
+                stream,
+                source_summary_wire(stream, "USAGE_UNEXPECTED_THIRD"),
+                vec![
+                    make_round(stream, "resp_usage_r1", "USAGE_R1", 120_000, 600, 512),
+                    make_round(stream, "resp_usage_r2", "USAGE_R2", 120_800, 700, 118_000),
+                ],
+                Vec::new(),
+                None,
+            )
+            .await;
+            assert_eq!(
+                attempts, 2,
+                "{process}/{stream}: default limit must stop after one refill: {consumed:?}"
+            );
+            assert!(
+                consumed.transport_error.is_none(),
+                "{process}/{stream}: refill chain must deliver normally: {consumed:?}"
+            );
+            let usage = if stream {
+                let payloads = events(&consumed.body);
+                let terminal = payloads
+                    .iter()
+                    .find(|event| event["type"] == "response.completed")
+                    .expect("stream must emit response.completed");
+                terminal["response"]["usage"].clone()
+            } else {
+                let value: Value =
+                    serde_json::from_str(&consumed.body).expect("JSON response must parse");
+                value["usage"].clone()
+            };
+            assert_eq!(
+                usage["input_tokens"],
+                json!(120_800),
+                "{process}/{stream}: input_tokens must reflect latest round: {usage}"
+            );
+            assert_eq!(
+                usage["input_tokens_details"]["cached_tokens"],
+                json!(118_000),
+                "{process}/{stream}: cached_tokens must reflect latest round: {usage}"
+            );
+            assert_eq!(
+                usage["output_tokens"],
+                json!(1_300),
+                "{process}/{stream}: output_tokens must sum across rounds: {usage}"
+            );
+            assert_eq!(
+                usage["total_tokens"],
+                json!(122_100),
+                "{process}/{stream}: total_tokens must be latest prompt + summed output: {usage}"
+            );
+        }
+    }
+    std::env::remove_var(KEY_ENV);
+}
+
 #[tokio::test]
 async fn native_direct_json_consumes_the_shared_response_frame() {
     let _guard = TEST_LOCK.lock().await;

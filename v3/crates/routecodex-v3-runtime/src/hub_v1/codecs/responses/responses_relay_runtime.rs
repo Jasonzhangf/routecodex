@@ -359,6 +359,18 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
                 observability.attempts = accumulated_attempts;
             }
         }
+        if let (Some(stream_observation), Some(usage)) = (
+            output.stream_observation.as_ref(),
+            carrier.accumulated_usage.as_ref(),
+        ) {
+            let snapshot = crate::hub_v1::V3RuntimeStreamObservationSnapshot {
+                usage: Some(usage.clone()),
+                ..Default::default()
+            };
+            if let Err(error) = stream_observation.merge_snapshot(&snapshot) {
+                eprintln!("V3 relay refill usage observation failed: {error}");
+            }
+        }
         accumulated_trace.append(&mut output.node_trace);
         output.node_trace = accumulated_trace;
         if !accumulated_failures.is_empty() {
