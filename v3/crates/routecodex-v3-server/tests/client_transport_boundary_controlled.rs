@@ -43,6 +43,7 @@ static TEST_LOCK: fa22072_test_home::ServerTestLock = fa22072_test_home::ServerT
 
 const KEEPALIVE_MS: u64 = 300;
 const KEEPALIVE_FRAME: &[u8] = b": keepalive\n\n";
+const CAPTURE_READINESS_TIMEOUT: Duration = Duration::from_secs(5);
 const PLAIN_PROVIDER_ERROR: &str = "Provider gateway unavailable\nRetain the full UTF-8 body: 错误";
 
 struct ProviderState {
@@ -225,6 +226,25 @@ async fn start_controlled_entry_with_timeout_and_budget(
     }
 }
 
+/// Await the buffered provider attempt.
+///
+/// The committed client head is observable once the keepalive deadline fires, so
+/// it can arrive before the controlled provider has entered its handler. The
+/// capture is therefore awaited instead of sampled: the provider writes it as its
+/// first action, and the test releases the provider only after this returns, so
+/// the head-commit ordering the case asserts is unchanged.
+async fn await_provider_capture(
+    captures: &mut mpsc::UnboundedReceiver<Value>,
+    case: &str,
+) -> Value {
+    tokio::time::timeout(CAPTURE_READINESS_TIMEOUT, captures.recv())
+        .await
+        .unwrap_or_else(|_| {
+            panic!("the provider must hold the buffered attempt within {CAPTURE_READINESS_TIMEOUT:?} for {case}")
+        })
+        .unwrap_or_else(|| panic!("the provider capture channel must stay open for {case}"))
+}
+
 async fn stop_controlled_entry(entry: ControlledEntry) {
     entry.handle.shutdown().await;
     let _ = entry.upstream_shutdown.send(());
@@ -259,10 +279,7 @@ async fn chat_sse_head_commit_keeps_the_client_transport_live_while_the_provider
             .starts_with("text/event-stream"),
         "a streaming client must observe the committed SSE head"
     );
-    let capture = entry
-        .captures
-        .try_recv()
-        .expect("the provider must already hold the buffered attempt");
+    let capture = await_provider_capture(&mut entry.captures, "provider stall").await;
     assert_eq!(capture["stream"], json!(true));
 
     let mut body = response.bytes_stream();
@@ -329,10 +346,7 @@ async fn chat_json_client_still_waits_for_the_runtime_outcome() {
         !request.is_finished(),
         "a non-SSE client must keep waiting for the runtime outcome"
     );
-    let _capture = entry
-        .captures
-        .try_recv()
-        .expect("the provider must already hold the buffered attempt");
+    let _capture = await_provider_capture(&mut entry.captures, "non-SSE client wait").await;
 
     entry.release_provider();
     let response = tokio::time::timeout(Duration::from_secs(5), request)
@@ -389,10 +403,7 @@ async fn assert_chat_sse_provider_terminal(prompt: &str, expected: Value) {
         .unwrap()
         .unwrap();
     assert_eq!(first.as_ref(), KEEPALIVE_FRAME);
-    let _capture = entry
-        .captures
-        .try_recv()
-        .expect("the provider must already hold the buffered attempt");
+    let _capture = await_provider_capture(&mut entry.captures, "qualified provider terminal").await;
 
     entry.release_provider();
     let mut received = Vec::new();
@@ -455,10 +466,8 @@ async fn chat_sse_head_commit_carries_a_json_success_for_an_sse_client() {
             .starts_with("text/event-stream"),
         "a streaming client must observe the committed SSE head"
     );
-    let _capture = entry
-        .captures
-        .try_recv()
-        .expect("the provider must already hold the buffered attempt");
+    let _capture =
+        await_provider_capture(&mut entry.captures, "json success for an SSE client").await;
 
     let mut body = response.bytes_stream();
     let first = tokio::time::timeout(Duration::from_secs(2), body.next())
