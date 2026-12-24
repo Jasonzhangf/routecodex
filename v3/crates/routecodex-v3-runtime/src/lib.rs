@@ -28,6 +28,7 @@ mod protocol_content_layout;
 mod protocol_contract;
 mod provider_error_policy_matching;
 mod provider_failure_global_probe;
+mod provider_failure_mapping;
 mod provider_failure_observation;
 mod provider_failure_runtime_policy;
 mod provider_http_witness;

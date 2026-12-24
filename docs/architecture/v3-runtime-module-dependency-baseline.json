@@ -116,6 +116,8 @@
     "shared_parts->provider_failure_runtime_policy": 1,
     "hub_v1->protocol_content_layout": 1,
     "image_history->protocol_content_layout": 1,
-    "protocol_content_layout->protocol_contract": 1
+    "protocol_content_layout->protocol_contract": 1,
+    "hooks->provider_failure_mapping": 1,
+    "shared_parts->provider_failure_mapping": 2
   }
 }

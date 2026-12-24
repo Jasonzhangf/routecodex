@@ -213,35 +213,7 @@ pub(crate) fn enforce_v3_provider_json_attempt_admission(
     ))
 }
 
-/// Format a provider HTTP >= 400 status with any upstream JSON/text error detail.
-pub(crate) fn format_v3_provider_http_error_message(status: u16, body: &[u8]) -> String {
-    let detail = serde_json::from_slice::<serde_json::Value>(body)
-        .ok()
-        .and_then(|value| {
-            value
-                .pointer("/error/message")
-                .and_then(serde_json::Value::as_str)
-                .or_else(|| {
-                    value
-                        .pointer("/message")
-                        .and_then(serde_json::Value::as_str)
-                })
-                .or_else(|| value.pointer("/error").and_then(serde_json::Value::as_str))
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(ToString::to_string)
-        })
-        .or_else(|| {
-            let text = String::from_utf8_lossy(body);
-            let trimmed = text.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
-        })
-        .map(|text| text.chars().take(512).collect::<String>());
-    match detail {
-        Some(detail) => format!("provider returned HTTP {status}: {detail}"),
-        None => format!("provider returned HTTP {status}"),
-    }
-}
+pub(crate) use crate::provider_failure_mapping::format_v3_provider_http_error_message;
 
 pub(super) async fn project_provider_raw_to_client_payload_inner(
     raw: V3ProviderResp14Raw,

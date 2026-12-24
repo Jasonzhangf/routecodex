@@ -483,7 +483,8 @@ pub(crate) fn provider_body_source(error: V3ProviderError) -> V3DirectSourceErro
     let message = error.to_string();
     // The external link code must carry the same error identity as the Error01
     // source code, so both come from the one provider-failure mapping table.
-    let external_code = crate::hooks::source_code_for_external_provider_error(&error);
+    let external_code =
+        crate::provider_failure_mapping::source_code_for_external_provider_error(&error);
     match error {
         V3ProviderError::ClientDisconnect { provider_id, .. } => direct_plain_error(
             V3ErrorSourceKind::ClientDisconnect,

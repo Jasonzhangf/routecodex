@@ -12,7 +12,7 @@ const failures = [];
 const files = {
   owner: 'v3/crates/routecodex-v3-runtime/src/selected_provider_model_binding.rs',
   direct: 'v3/crates/routecodex-v3-runtime/src/hooks.rs',
-  providerFailureChip: 'v3/crates/routecodex-v3-runtime/src/hooks/provider_failure_chip.rs',
+  providerFailureChip: 'v3/crates/routecodex-v3-runtime/src/provider_failure_mapping/provider_failure_chip.rs',
   relay: 'v3/crates/routecodex-v3-runtime/src/hub_v1/req_outbound_07_provider_semantic.rs',
   compat: 'v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_compat_06_provider_compat.rs',
   providerWire: 'v3/crates/routecodex-v3-provider-responses/src/wire.rs',
