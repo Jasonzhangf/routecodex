@@ -11,7 +11,7 @@
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, logic, mux};
-use routecodex_v3_fsm::select;
+use routecodex_v3_fsm::{contains_str, select};
 
 use crate::{ResponsesTurnKind, ResponsesTurnRole, RouteToolCallClassification, TurnPartKind};
 
@@ -63,52 +63,38 @@ const ACTIVE_TURN_RESPONSES_ROLE_NAME_ROWS: &[(&str, ResponsesTurnRole)] = &[
 ];
 
 // @table:decisions object=ActiveTurnToolCategory module=route-classifier
-const ACTIVE_TURN_TOOL_CATEGORY_ROWS: &[(&str, &str)] = &[
-    ("thinking", "accepted"),
-    ("coding", "accepted"),
-    ("search", "accepted"),
-    ("websearch", "accepted"),
-    ("other", "accepted"),
-];
+const ACTIVE_TURN_TOOL_CATEGORY_ROWS: &[&str] =
+    &["thinking", "coding", "search", "websearch", "other"];
 
 // @table:decisions object=ActiveTurnImageObjectKey module=route-classifier
-const ACTIVE_TURN_IMAGE_OBJECT_KEY_ROWS: &[(&str, &str)] = &[
-    ("image_url", "key"),
-    ("inline_data", "key"),
-    ("file_data", "key"),
-    ("inlineData", "key"),
-    ("fileData", "key"),
+const ACTIVE_TURN_IMAGE_OBJECT_KEY_ROWS: &[&str] = &[
+    "image_url",
+    "inline_data",
+    "file_data",
+    "inlineData",
+    "fileData",
 ];
 
 // @table:decisions object=ActiveTurnImageCarrierType module=route-classifier
-const ACTIVE_TURN_IMAGE_CARRIER_TYPE_ROWS: &[(&str, &str)] = &[
-    ("function_call_output", "carrier"),
-    ("tool_call_output", "carrier"),
-    ("custom_tool_call_output", "carrier"),
-    ("tool_result", "carrier"),
-    ("tool_output", "carrier"),
+const ACTIVE_TURN_IMAGE_CARRIER_TYPE_ROWS: &[&str] = &[
+    "function_call_output",
+    "tool_call_output",
+    "custom_tool_call_output",
+    "tool_result",
+    "tool_output",
 ];
 
 // @table:decisions object=ActiveTurnTextLikeType module=route-classifier
-const ACTIVE_TURN_TEXT_LIKE_TYPE_ROWS: &[(&str, &str)] = &[
-    ("text", "text"),
-    ("input_text", "text"),
-    ("output_text", "text"),
-];
+const ACTIVE_TURN_TEXT_LIKE_TYPE_ROWS: &[&str] = &["text", "input_text", "output_text"];
 
 // @table:decisions object=ActiveTurnUserEntryType module=route-classifier
-const ACTIVE_TURN_USER_ENTRY_TYPE_ROWS: &[(&str, &str)] = &[
-    ("input_text", "user"),
-    ("output_text", "user"),
-    ("text", "user"),
-    ("image", "user"),
-];
+const ACTIVE_TURN_USER_ENTRY_TYPE_ROWS: &[&str] = &["input_text", "output_text", "text", "image"];
 
 // @table:decisions object=ActiveTurnNonUserOutputType module=route-classifier
-const ACTIVE_TURN_NON_USER_OUTPUT_TYPE_ROWS: &[(&str, &str)] = &[
-    ("function_call_output", "non_user"),
-    ("tool_call_output", "non_user"),
-    ("custom_tool_call_output", "non_user"),
+const ACTIVE_TURN_NON_USER_OUTPUT_TYPE_ROWS: &[&str] = &[
+    "function_call_output",
+    "tool_call_output",
+    "custom_tool_call_output",
 ];
 
 // @table:decisions object=ActiveTurnToolCallTypeName module=route-classifier
@@ -122,12 +108,12 @@ pub struct V3ActiveTurnColdPolicy {
     pub responses_kind_name_rows: &'static [(&'static str, ResponsesTurnKind)],
     pub responses_kind_role_rows: &'static [(ResponsesTurnKind, ResponsesTurnRole)],
     pub responses_role_name_rows: &'static [(&'static str, ResponsesTurnRole)],
-    pub tool_category_rows: &'static [(&'static str, &'static str)],
-    pub image_object_key_rows: &'static [(&'static str, &'static str)],
-    pub image_carrier_type_rows: &'static [(&'static str, &'static str)],
-    pub text_like_type_rows: &'static [(&'static str, &'static str)],
-    pub user_entry_type_rows: &'static [(&'static str, &'static str)],
-    pub non_user_output_type_rows: &'static [(&'static str, &'static str)],
+    pub tool_category_rows: &'static [&'static str],
+    pub image_object_key_rows: &'static [&'static str],
+    pub image_carrier_type_rows: &'static [&'static str],
+    pub text_like_type_rows: &'static [&'static str],
+    pub user_entry_type_rows: &'static [&'static str],
+    pub non_user_output_type_rows: &'static [&'static str],
     pub tool_call_type_name_rows: &'static [(&'static str, &'static str)],
 }
 
@@ -256,7 +242,7 @@ pub fn classify_turn_tool_category(
     cold: &V3ActiveTurnColdPolicy,
     category: &str,
 ) -> Option<RouteToolCallClassification> {
-    let accepted = select(cold.tool_category_rows, |row| cmp::eq(row.0, category)).is_some();
+    let accepted = contains_str(cold.tool_category_rows, category);
     mux::gate_opt(
         accepted,
         RouteToolCallClassification {
@@ -267,28 +253,24 @@ pub fn classify_turn_tool_category(
     )
 }
 
-fn type_member(rows: &'static [(&'static str, &'static str)], value: &str) -> bool {
-    select(rows, |row| cmp::eq(row.0, value)).is_some()
-}
-
 pub fn is_image_object_key(cold: &V3ActiveTurnColdPolicy, key: &str) -> bool {
-    type_member(cold.image_object_key_rows, key)
+    contains_str(cold.image_object_key_rows, key)
 }
 
 pub fn is_image_carrier_type(cold: &V3ActiveTurnColdPolicy, type_value: &str) -> bool {
-    type_member(cold.image_carrier_type_rows, type_value)
+    contains_str(cold.image_carrier_type_rows, type_value)
 }
 
 pub fn is_text_like_type(cold: &V3ActiveTurnColdPolicy, type_value: &str) -> bool {
-    type_member(cold.text_like_type_rows, type_value)
+    contains_str(cold.text_like_type_rows, type_value)
 }
 
 pub fn is_user_entry_type(cold: &V3ActiveTurnColdPolicy, type_value: &str) -> bool {
-    type_member(cold.user_entry_type_rows, type_value)
+    contains_str(cold.user_entry_type_rows, type_value)
 }
 
 pub fn is_non_user_output_type(cold: &V3ActiveTurnColdPolicy, type_value: &str) -> bool {
-    type_member(cold.non_user_output_type_rows, type_value)
+    contains_str(cold.non_user_output_type_rows, type_value)
 }
 
 /// Resolve a tool-call type spelling to its canonical call name.
