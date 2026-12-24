@@ -1,4 +1,5 @@
 use super::ProviderReqCompat06ProviderCompat;
+#[cfg(test)]
 use crate::operation_runner::provider_request::RequestStage;
 use provider_compat_core::{
     namespace_tools::NamespaceToolIdentityRegistry, CustomToolFunctionBinding,
@@ -8,6 +9,7 @@ use routecodex_v3_provider_responses::{
     V3ResponsesStreamIntent,
 };
 use serde_json::Value;
+#[cfg(test)]
 use std::sync::Arc;
 
 #[derive(Debug, thiserror::Error)]

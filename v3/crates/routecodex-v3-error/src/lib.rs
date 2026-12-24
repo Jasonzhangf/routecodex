@@ -11,6 +11,7 @@ pub enum V3AttemptRecoveryAction {
     RefreshOAuth,
 }
 
+#[cfg(test)]
 use routecodex_v3_debug::V3Debug01NodeEventRegistered;
 use serde::Serialize;
 

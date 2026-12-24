@@ -759,6 +759,7 @@ pub(crate) fn v3_front_epoch_ms() -> u64 {
 }
 
 enum V3StableFrontConnectionCommand {
+    #[cfg(test)]
     SendClientFrame(Vec<u8>),
     DetachRuntime,
     Close(oneshot::Sender<()>),
@@ -781,6 +782,7 @@ impl V3StableFrontConnection {
             let mut stream = stream;
             while let Some(command) = command_rx.recv().await {
                 match command {
+                    #[cfg(test)]
                     V3StableFrontConnectionCommand::SendClientFrame(frame) => {
                         if stream.write_all(&frame).await.is_err() {
                             break;
@@ -818,6 +820,7 @@ impl V3StableFrontConnection {
             .clone()
     }
 
+    #[cfg(test)]
     fn rebind_lease(&self, lease: V3FrontRequestLease) -> Result<(), String> {
         let mut current = self.lease.lock().expect("stable front lease lock");
         if current.key.request_id != lease.key.request_id

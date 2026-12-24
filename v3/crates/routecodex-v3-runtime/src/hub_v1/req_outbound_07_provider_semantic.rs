@@ -11,6 +11,7 @@ use super::{
     V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubReqTarget06Resolved, V3HubTransportIntent,
     V3ProviderCompatError, V3ProviderCompatProfileId,
 };
+#[cfg(test)]
 use crate::operation_runner::provider_request::RequestStage;
 use crate::projection_drop_log::{V3ProjectionDropContext, V3ProjectionDropRecord};
 use crate::selected_provider_model_binding::{

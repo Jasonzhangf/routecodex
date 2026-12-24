@@ -3,6 +3,7 @@ use super::{
     V3HubOpaquePayload, V3HubProviderWireProtocol, V3HubReqOutbound07ProviderSemantic,
     V3ProviderCompatError, V3ProviderCompatProfileId,
 };
+#[cfg(test)]
 use crate::operation_runner::provider_request::RequestStage;
 use crate::projection_drop_log::V3ProjectionDropRecord;
 use provider_compat_core::opencode_zen_tcm::{
