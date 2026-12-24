@@ -1,11 +1,11 @@
 ---
 name: verify-routecodex
-description: "RouteCodex 隔离实证验证：启动独立配置与受控上游，通过公开 CLI 和 HTTP 入口驱动配置校验、服务健康与 Chat 转发，保留清理后仍存活的行为证据。"
+description: "RouteCodex 隔离实证验证：启动独立多协议配置与双候选受控上游，通过公开 CLI 与 HTTP/SSE 入口驱动配置校验、服务健康、4 协议转发、Provider 错误切换与空响应 502 恢复、工具标记收割及托管热重启，保留清理后仍存活的行为证据。"
 ---
 
 # RouteCodex 隔离实证验证
 
-本 Skill 是 AppSDK 要求的项目级实证验证环境。它只驱动本次启动的隔离实例，不连接或修改生产 `~/.rcc/config.toml`、4444/7777 listener 或其他用户的 RouteCodex 进程。
+本 Skill 是 AppSDK 要求的项目级唯一公开入口实证验证环境（`.appsdk/project.json` 的 `blackbox_test_command` 与 `verification_skill`）。它只驱动本次启动的隔离实例，不连接或修改生产 `~/.rcc/config.toml`、`4444`/`7777`/`8777` listener 或其他用户的进程。
 
 ## Launch
 
@@ -17,15 +17,10 @@ description: "RouteCodex 隔离实证验证：启动独立配置与受控上游�
 
 行为：
 
-- 在隔离 `HOME` 和状态目录中调用真实 `rccv3 init` 生成配置。
-- 选择两个当前空闲的 loopback 端口：一个给 RouteCodex 公开入口，一个给受控 OpenAI Chat 上游。
-- 用测试端口启动 `rccv3 server start --config <isolated-config>`。
-- 将运行元数据写入 `.appsdk-control/verification/routecodex/runs/<run-id>/run.json`，并更新 `runs/latest`。
-- 将启动日志写入 `.appsdk-control/verification/routecodex/evidence/<run-id>/launch/`。
-
-Ready 条件是 `GET http://127.0.0.1:<server-port>/health` 返回 HTTP 200 且 JSON `status = "ok"`、`port` 与启动端口一致。若 10 秒内未 ready，脚本会停止本次启动的隔离 server 并终止本次 mock 上游。
-
-需要指定二进制时设置 `VERIFY_RCCV3_BIN`；默认按 `v3/target/release/rccv3`、`v3/target/debug/rccv3`、`PATH` 中 `rccv3` 的顺序查找。`VERIFY_RUN_ID` 可复用已有隔离 run；`APPSDK_VERIFY_CONTROL_ROOT` 可改证据和运行目录根。
+- 确定性解析候选 `rccv3` 二进制：优先 `VERIFY_RCCV3_BIN` → `v3/dist/bin/rccv3`（`install-cli.mjs` 落盘候选产物）→ `v3/target/release/rccv3` → `v3/target/debug/rccv3` → `PATH` 中 `rccv3`，并将二进制路径与 `--version` 写入 `run.json` 和 `launch/binary-identity.txt`。
+- 分配三个互不冲突的空闲 loopback 端口：公开业务端口 `PORT`、隔离管理端口 `ADMIN_PORT`（通过 `ROUTECODEX_V3_ADMIN_BIND` 注入，避免与生产 `8777` 冲突）和受控上游端口 `MOCK_PORT`。
+- 在隔离 `HOME` 中验证真实 `rccv3 init` 与 `rccv3 config check`，并写入开启 4 协议（`openai_chat`、`responses`、`anthropic`、`gemini`）及两级候选池（`p1/m1` → `p2/m1`）的 V3 配置，启动 `rccv3 server start --config <isolated-config>`。
+- 将运行元数据写入 `.appsdk-control/verification/routecodex/runs/<run-id>/run.json`，启动证据写入 `.appsdk-control/verification/routecodex/evidence/<run-id>/launch/`。
 
 ## Doctor
 
@@ -33,34 +28,29 @@ Ready 条件是 `GET http://127.0.0.1:<server-port>/health` 返回 HTTP 200 且 
 .agents/skills/verify-routecodex/scripts/verify-routecodex.sh doctor
 ```
 
-Doctor 只读检查：
-
-- `rccv3` 二进制可执行，隔离配置存在。
-- 受控 mock 上游进程存活，证据目录可写。
-- `rccv3 config check -c <isolated-config>` 通过。
-- `/health` 可达且返回的 `status`、`port` 与本次 run 匹配。
-
-Doctor 失败时不得继续 Drive；先 `cleanup` 当前 run，再重新 `launch`。
+只读核对候选二进制、隔离配置、受控上游 PID、证据目录可写性、`rccv3 config check` 以及 `/health` 返回的 `status = "ok"`、`port` 和 `server_id = "verify_isolated"`。Doctor 失败时不得继续 Drive。
 
 ## Drive
 
-功能配方在 [features/README.md](features/README.md)，本入口只列稳定命令：
+功能配方在 [features/README.md](features/README.md)，稳定命令如下：
 
 ```bash
 .agents/skills/verify-routecodex/scripts/verify-routecodex.sh drive config-validation
 .agents/skills/verify-routecodex/scripts/verify-routecodex.sh drive server-health
 .agents/skills/verify-routecodex/scripts/verify-routecodex.sh drive chat-forwarding
+.agents/skills/verify-routecodex/scripts/verify-routecodex.sh drive protocol-matrix
+.agents/skills/verify-routecodex/scripts/verify-routecodex.sh drive error-failover
+.agents/skills/verify-routecodex/scripts/verify-routecodex.sh drive tool-harvest
+.agents/skills/verify-routecodex/scripts/verify-routecodex.sh drive managed-restart
 ```
 
-`drive all` 依次执行三个 Feature。驱动前必须 Doctor 通过；驱动失败后必须重新 Doctor，禁止带病继续。
+`drive all` 依次完整执行以上 7 个核心公开入口实证 Feature。
 
 ## Evidence
 
 - 证据根（清理后必须存活）：`.appsdk-control/verification/routecodex/evidence/<run-id>/`
 - 运行 scratch（Cleanup 删除）：`.appsdk-control/verification/routecodex/runs/<run-id>/`
-- 每个 Feature 保存命令 stdout/stderr、退出码、HTTP 状态、响应体和结果断言摘要。
-- `chat-forwarding` 同时保存受控上游实际收到的请求日志 `mock-requests.jsonl`，证明请求经过公开入口到达外部 Provider 边界并返回客户端响应。
-- `cleanup` 保存隔离进程停止记录、端口关闭检查、`run.json` 副本，并断言证据目录与文件仍然存在。
+- 每个 Feature 持久化命令退出码、HTTP 状态、JSON/SSE 响应体、断言摘要及受控上游真实捕获的 `mock-requests.jsonl`。
 
 ## Cleanup
 
@@ -68,25 +58,8 @@ Doctor 失败时不得继续 Drive；先 `cleanup` 当前 run，再重新 `launc
 .agents/skills/verify-routecodex/scripts/verify-routecodex.sh cleanup
 ```
 
-Cleanup 只操作本次 `run.json` 记录的隔离配置、状态目录和精确 PID：
-
-1. 用隔离 `HOME` 和状态目录执行 `rccv3 server stop --config <isolated-config>`。
-2. 若隔离 listener 端口仍由记录的 `SERVER_PID` 占用，向该精确 PID 发送终止信号。
-3. 向记录的 `MOCK_PID` 发送终止信号。
-4. 断言两个端口关闭、mock PID 不存在。
-5. 删除 `.appsdk-control/verification/routecodex/runs/<run-id>/`，但不删除证据目录。
-6. 断言证据目录与 `cleanup/run.json` 仍然存在。
-
-禁止使用 `pkill`、`killall` 或按进程名批量终止。
+Cleanup 只操作本次 `run.json` 记录的隔离配置、精确 `SERVER_PID` 与 `MOCK_PID`，断言 `PORT`、`ADMIN_PORT`、`MOCK_PORT` 全部关闭后删除 `runs/<run-id>/`，并确认 `evidence/<run-id>/` 与 `cleanup/run.json` 完整存活。禁止使用 `pkill` 或 `killall`。
 
 ## Helpers
 
-唯一辅助脚本：可执行的 `.agents/skills/verify-routecodex/scripts/verify-routecodex.sh`。
-
-- `launch`：创建隔离实例并写 `runs/latest`。
-- `doctor`：只读健康检查。
-- `drive <feature|all>`：按 [features/README.md](features/README.md) 驱动公开入口并写证据。
-- `cleanup`：按记录 PID 清理并确认证据存活。
-- `all`：完整执行 Launch → Doctor → Drive all → Cleanup 自证闭环。
-
-脚本输出和退出码是判定依据；不要只根据 `cleanup` 输出或端口未报错推断 Drive 成功。
+唯一可执行辅助入口：`.agents/skills/verify-routecodex/scripts/verify-routecodex.sh`（支持 `launch`、`doctor`、`drive <feature|all>`、`cleanup`、`all`；亦可通过 `npm run verify:empirical` 一键执行完整闭环）。

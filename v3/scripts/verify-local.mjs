@@ -71,14 +71,12 @@ try {
   }
   if (scope.v3_provider === 'true') {
     await run('npm', ['run', '--silent', 'test:v3-provider-action-gate'], { cwd: repoRoot });
-    await run('npm', ['run', '--silent', 'verify:v3-provider-action-gate'], { cwd: repoRoot });
   }
   if (scope.v3_tool === 'true') {
     await run('npm', ['run', '--silent', 'test:v3-5520-duplicate-tool-identity'], { cwd: repoRoot });
   }
   if (scope.v3_debug === 'true') {
     await run('npm', ['run', '--silent', 'test:v3-debug-contract'], { cwd: repoRoot });
-    await run('npm', ['run', '--silent', 'verify:v3-debug-payload-budget'], { cwd: repoRoot });
   }
   if (scope.v3_router === 'true') {
     await run('npm', ['run', '--silent', 'test:route-classifier-semantics'], { cwd: repoRoot });

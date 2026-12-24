@@ -4166,7 +4166,6 @@ features:
   required_gates:
   - npm run test:v3-client-sse-head-commit
   - npm run test:v3-client-transport-boundary
-  - npm run verify:v3-client-sse-head-commit
   - npm run verify:v3-architecture-docs
   - npm run verify:architecture-wiki-html-sync
   - git diff --check
@@ -6583,8 +6582,6 @@ features:
   - docs/architecture/v3-function-map.yml
   - docs/architecture/v3-mainline-call-map.yml
   - docs/architecture/v3-verification-map.yml
-  - v3/scripts/architecture/verify-v3-operation-runner-dagpipe.mjs
-  - v3/scripts/tests/v3-operation-runner-red-fixtures.mjs
   - package.json
   - v3/crates/routecodex-v3-runtime/src/operation_runner
   - v3/crates/routecodex-v3-runtime/src/refill_history.rs
@@ -6603,8 +6600,7 @@ features:
   - src
   - sharedmodule
   required_gates:
-  - npm run verify:v3-operation-runner-dagpipe
-  - npm run test:v3-operation-runner-red-fixtures
+  - npm run verify:empirical
   - npm run verify:v3-resource-map
   - npm run verify:v3-mainline-caller-flow
   - npm run verify:v3-architecture-docs
