@@ -366,7 +366,6 @@ use provider_req_compat_06_output_cap::project_provider_declared_output_cap;
 
 #[path = "operators/provider_compat/provider_req_compat_06_image_placeholder.rs"]
 mod image_placeholder;
-pub(crate) use image_placeholder::project_image_part;
 
 #[path = "operators/provider_compat/provider_req_compat_06_reasoning_effort.rs"]
 mod provider_req_compat_06_reasoning_effort;

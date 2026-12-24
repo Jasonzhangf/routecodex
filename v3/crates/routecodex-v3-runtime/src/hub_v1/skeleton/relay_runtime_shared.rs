@@ -28,7 +28,7 @@ use routecodex_v3_error::{
     V3_TRANSIENT_TRANSPORT_HANG_CODE,
 };
 use routecodex_v3_provider_responses::{
-    V3ProviderError, V3ProviderHttpFailure, V3ProviderResp14Raw, V3ProviderResponseHeader,
+    V3ProviderError, V3ProviderHttpFailure, V3ProviderResponseHeader,
     V3Transport13ResponsesHttpRequest,
 };
 use routecodex_v3_sse::{

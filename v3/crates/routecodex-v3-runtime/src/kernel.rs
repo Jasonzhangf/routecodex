@@ -32,8 +32,8 @@ use routecodex_v3_provider_responses::{
 };
 use routecodex_v3_sse::{
     build_v3_sse_transport_in_01_raw_chunk,
-    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, SseField, SseIncrementalDecoder,
-    SseTransportIn03ValidatedFrameStream, SseTransportLimits,
+    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, SseIncrementalDecoder,
+    SseTransportLimits,
 };
 use routecodex_v3_target::{V3ActiveKeyEpisode, V3TargetCandidate};
 use serde_json::{json, Value};
@@ -43,9 +43,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 pub mod direct_request_key_hooks;
 #[path = "kernel/direct_runtime_helpers_stream.rs"]
 pub(crate) mod direct_runtime_helpers_stream;
-pub(crate) use crate::direct_thinking_compat::{
-    rewrite_v3_direct_thinking_attempt, wrap_v3_direct_responses_thinking_tag_consumer_stream,
-};
+pub(crate) use crate::direct_thinking_compat::wrap_v3_direct_responses_thinking_tag_consumer_stream;
 #[cfg(test)]
 pub(crate) use crate::runtime_timing::V3RuntimeTimingSummary;
 #[cfg(test)]

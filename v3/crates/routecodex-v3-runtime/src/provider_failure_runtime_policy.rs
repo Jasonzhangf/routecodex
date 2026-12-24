@@ -3028,7 +3028,7 @@ fn resolve_v3_relay_opaque_target_with_history_images_with_projection(
         crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
     >,
 > {
-    let facts = crate::router_request_facts::build_v3_router_request_facts_for_resolve_target(
+    let facts = crate::nodes::build_v3_router_request_facts_for_resolve_target(
         body,
         entry_kind,
         endpoint_path,
