@@ -205,6 +205,9 @@ port = 8777
 # WebUI observability persistence guard: one persisted row must stay bounded.
 [observability]
   max_record_bytes = 104857600
+# Bounded Chat Process refill budget. The budget only applies to requests whose
+# client declared tools; a tool-free client that already received a complete
+# nonempty answer is delivered after the first round without a continuation.
 [chat_process.refill]
 max_consecutive_refills = 1
 

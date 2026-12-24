@@ -12,15 +12,56 @@ use std::collections::BTreeMap;
 
 use super::{V3ChatProcessRefillDisposition, V3HubRelayResponseError};
 
+/// Whether the original client request declared any tools.
+pub(crate) fn v3_chat_process_request_has_client_tools(request_payload: &Value) -> bool {
+    request_payload
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| !tools.is_empty())
+        || request_payload
+            .get("functions")
+            .and_then(Value::as_array)
+            .is_some_and(|functions| !functions.is_empty())
+        || request_payload
+            .get("input")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("tools")
+                        .and_then(Value::as_array)
+                        .is_some_and(|tools| !tools.is_empty())
+                })
+            })
+}
+
+/// Whether the finalized canonical response already contains a complete
+/// nonempty deliverable business answer.
+pub(crate) fn v3_chat_process_response_has_complete_nonempty_answer(
+    finalized_response: &Value,
+) -> bool {
+    finalized_response
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        == Some("completed")
+        && crate::hub_v1::v3_provider_json_attempt_has_deliverable_business_content(
+            crate::hub_v1::V3HubProviderWireProtocol::Responses,
+            finalized_response,
+        )
+}
+
 /// The single shared refill policy for Direct-registered hooks and Relay.
 /// Contract: no governed tool call AND no source-explicit non-empty summary AND
-/// a remaining consecutive-refill budget ask for one more execution. A real
-/// error never reaches this decision (it is handled by the Error chain first).
+/// not (toolless client request with complete nonempty answer) AND a remaining
+/// consecutive-refill budget ask for one more execution. A real error never
+/// reaches this decision (it is handled by the Error chain first).
 /// 0 disables refill; N allows at most N new executions beyond the original.
 pub(crate) fn decide_v3_chat_process_refill(
     has_tool_calls: bool,
     has_source_summary: bool,
     response_completed: bool,
+    has_client_tools: bool,
+    has_complete_nonempty_answer: bool,
     refill_used: u32,
     max_consecutive_refills: u32,
 ) -> V3ChatProcessRefillDisposition {
@@ -29,6 +70,8 @@ pub(crate) fn decide_v3_chat_process_refill(
         has_source_summary,
         response_completed,
         deliver_immediately: false,
+        has_client_tools,
+        has_complete_nonempty_answer,
         refill_used,
         max_consecutive_refills,
         has_finalized_response: true,

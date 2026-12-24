@@ -219,6 +219,29 @@ async fn issuee63d2f2_review_orphan_without_tools_recovers_or_exhausts() {
 const REFILL_INSTRUCTION: &str =
     "继续执行尚未完成的任务；需要工具时直接调用工具；如果任务已完成，请给出完成总结。";
 
+/// The bounded refill policy only asks for a continuation when the client
+/// declared tools. Every public refill fixture that expects an automatic
+/// continuation therefore sends this declaration; the tool-free narrowing is
+/// covered separately by `refill_toolless_complete_answer_stops_public`.
+fn refill_tool_declaration() -> Value {
+    json!([{"type":"function","name":"lookup","parameters":{"type":"object","properties":{}}}])
+}
+
+/// Chat-entry twin of `refill_tool_declaration`.
+fn refill_chat_tool_declaration() -> Value {
+    json!([{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{}}}}])
+}
+
+/// Native Anthropic entry twin of `refill_tool_declaration`.
+fn refill_anthropic_tool_declaration() -> Value {
+    json!([{"name":"lookup","input_schema":{"type":"object","properties":{}}}])
+}
+
+/// Native Gemini entry twin of `refill_tool_declaration`.
+fn refill_gemini_tool_declaration() -> Value {
+    json!([{"functionDeclarations":[{"name":"lookup","parameters":{"type":"object","properties":{}}}]}])
+}
+
 /// One complete governed refill round. SSE ends at the terminal seal.
 fn refill_round_wire(stream: bool, text: &str) -> String {
     let response = text_response(text);
@@ -453,6 +476,7 @@ async fn refill_public_chain(
             .json(&json!({
                 "model":model,
                 "input":"controlled refill regression",
+                "tools":refill_tool_declaration(),
                 "stream":stream
             }))
             .send()
@@ -964,6 +988,7 @@ async fn refill_chat_relay_entry_bounded_refill_public() {
             .json(&json!({
                 "model": "test.test",
                 "messages": [{"role": "user", "content": "unfinished chat task"}],
+                "tools": refill_chat_tool_declaration(),
                 "stream": false
             }))
             .send()
@@ -1051,6 +1076,7 @@ async fn refill_gemini_relay_entry_bounded_refill_public() {
             .post(endpoint.replace("/v1/responses", "/v1beta/models/test.test:generateContent"))
             .json(&json!({
                 "contents": [{"role": "user", "parts": [{"text": "unfinished gemini task"}]}],
+                "tools": refill_gemini_tool_declaration(),
             }))
             .send()
             .await,
@@ -1141,6 +1167,7 @@ async fn refill_gemini_native_provider_entry_bounded_refill_public() {
                 .post(endpoint.replace("/v1/responses", "/v1beta/models/test.test:generateContent"))
                 .json(&json!({
                     "contents": [{"role": "user", "parts": [{"text": "unfinished gemini native task"}]}],
+                    "tools": refill_gemini_tool_declaration(),
                 }))
                 .send()
                 .await,
@@ -1238,6 +1265,7 @@ async fn refill_anthropic_relay_entry_bounded_refill_public() {
                 "model": "test.test",
                 "max_tokens": 128,
                 "messages": [{"role": "user", "content": "unfinished anthropic task"}],
+                "tools": refill_anthropic_tool_declaration(),
                 "stream": false
             }))
             .send()
@@ -1682,6 +1710,7 @@ async fn assert_refill_switch(process: &str) {
                 .json(&json!({
                     "model": "router-test",
                     "input": "controlled refill switch",
+                    "tools": refill_tool_declaration(),
                     "stream": stream
                 }))
                 .send()
@@ -1786,7 +1815,7 @@ async fn refill_chat_json_failed_provider_stays_excluded_public() {
     let consumed = consume_response(client()
         .post(endpoint.replace("/v1/responses","/v1/chat/completions"))
         .json(&json!({
-            "model":"router-test","messages":[{"role":"user","content":"continue after recovery"}],"stream":false
+            "model":"router-test","messages":[{"role":"user","content":"continue after recovery"}],"tools":refill_chat_tool_declaration(),"stream":false
         })).send().await).await;
     let attempts: Vec<_> = std::iter::from_fn(|| captures.try_recv().ok()).collect();
     stop_entry(handle, shutdown).await;
@@ -1847,7 +1876,7 @@ async fn refill_gemini_json_assistant_associations_public() {
     .await;
     let consumed = consume_response(client()
         .post(endpoint.replace("/v1/responses", "/v1beta/models/test.test:generateContent"))
-        .json(&json!({"contents":[{"role":"user","parts":[{"text":"preserve both assistants"}]}]}))
+        .json(&json!({"contents":[{"role":"user","parts":[{"text":"preserve both assistants"}]}],"tools":refill_gemini_tool_declaration()}))
         .send().await).await;
     let attempts: Vec<_> = std::iter::from_fn(|| captures.try_recv().ok()).collect();
     stop_entry(handle, shutdown).await;
@@ -1968,25 +1997,25 @@ async fn assert_refill_client_history(
         RefillClient::ResponsesSse => (
             endpoint,
             json!({
-                "model":model,"input":"controlled multi-round refill","stream":true
+                "model":model,"input":"controlled multi-round refill","tools":refill_tool_declaration(),"stream":true
             }),
         ),
         RefillClient::ChatJson => (
             endpoint.replace("/v1/responses", "/v1/chat/completions"),
             json!({
-                "model":model,"messages":[{"role":"user","content":"controlled multi-round refill"}],"stream":false
+                "model":model,"messages":[{"role":"user","content":"controlled multi-round refill"}],"tools":refill_chat_tool_declaration(),"stream":false
             }),
         ),
         RefillClient::AnthropicJson => (
             endpoint.replace("/v1/responses", "/v1/messages"),
-            json!({"model":model,"max_tokens":128,"messages":[{"role":"user","content":"controlled multi-round refill"}],"stream":false}),
+            json!({"model":model,"max_tokens":128,"messages":[{"role":"user","content":"controlled multi-round refill"}],"tools":refill_anthropic_tool_declaration(),"stream":false}),
         ),
         RefillClient::GeminiJson => (
             endpoint.replace(
                 "/v1/responses",
                 &format!("/v1beta/models/{model}:generateContent"),
             ),
-            json!({"contents":[{"role":"user","parts":[{"text":"controlled multi-round refill"}]}]}),
+            json!({"contents":[{"role":"user","parts":[{"text":"controlled multi-round refill"}]}],"tools":refill_gemini_tool_declaration()}),
         ),
     };
     let consumed = consume_response(client().post(endpoint).json(&input).send().await).await;
@@ -2144,6 +2173,7 @@ async fn refill_continuation_captures_provider_reasoning_public() {
                 .json(&json!({
                     "model": "test.gpt-5.6-sol",
                     "input": "controlled refill reasoning capture",
+                    "tools": refill_tool_declaration(),
                     "stream": false
                 }))
                 .send()
@@ -2279,6 +2309,7 @@ async fn refill_continuation_messages_shape_keeps_reasoning_association_public()
                 "messages": [
                     {"role": "user", "content": "continue the chat-shaped refill"}
                 ],
+                "tools": refill_chat_tool_declaration(),
                 "stream": false
             }))
             .send()
@@ -2396,6 +2427,7 @@ async fn refill_responses_dual_history_continuation_stays_acceptable_public() {
             .json(&json!({
                 "model": "test.test",
                 "instructions": "answer exactly once",
+                "tools": refill_tool_declaration(),
                 // Dual equivalent history: `input` additionally carries a
                 // provider-origin reasoning item whose id and opaque cipher are
                 // only preserved by the inbound merge, not by the raw twin.
@@ -2521,6 +2553,7 @@ async fn refill_responses_dual_twin_extension_survives_public() {
                         }
                     }
                 ],
+                "tools": refill_tool_declaration(),
                 "stream": false
             }))
             .send()
@@ -2603,6 +2636,7 @@ async fn refill_responses_dual_tool_result_history_survives_public() {
                         }]
                     }
                 ],
+                "tools": refill_tool_declaration(),
                 "stream": false
             }))
             .send()
@@ -2675,6 +2709,7 @@ async fn refill_responses_native_search_history_keeps_ordinary_anthropic_tool_er
             .post(&endpoint)
             .json(&json!({
                 "model":"test.test",
+                "tools":refill_tool_declaration(),
                 "input":[
                     {"type":"web_search_call","id":"ws_refill","status":"completed","action":{"type":"search","query":"value"}},
                     {"type":"message","role":"assistant","content":[{"type":"output_text","text":"I will read the value."}]},
@@ -3042,6 +3077,7 @@ async fn refill_continuation_preserves_provider_refusal_public() {
                 .json(&json!({
                     "model": "test.gpt-5.6-sol",
                     "input": "controlled refill refusal preservation",
+                    "tools": refill_tool_declaration(),
                     "stream": false
                 }))
                 .send()
@@ -13484,7 +13520,7 @@ async fn refill_default_one_second_request_red() {
             process,
             stream,
             &wire,
-            json!({"model":"test.test","input":"refill trigger","stream":stream}),
+            json!({"model":"test.test","input":"refill trigger","tools":refill_tool_declaration(),"stream":stream}),
         )
         .await;
         assert_eq!(
@@ -13498,6 +13534,53 @@ async fn refill_default_one_second_request_red() {
         assert!(
             consumed.body.contains("FIRST_BUSINESS"),
             "{process}/{stream}: first business text must reach the client: {consumed:?}"
+        );
+        assert_no_error_payload(&consumed.body);
+    }
+    std::env::remove_var(KEY_ENV);
+}
+
+/// Green guard: a client that declared no tools and already received a
+/// complete nonempty answer is not asked for a continuation. The first answer
+/// is the whole deliverable, so exactly one provider request must occur.
+#[tokio::test]
+async fn refill_toolless_complete_answer_stops_public() {
+    let _guard = TEST_LOCK.lock().await;
+    std::env::set_var(KEY_ENV, "controlled-secret");
+    for (process, stream) in [
+        ("chat", false),
+        ("chat", true),
+        ("direct", false),
+        ("direct", true),
+    ] {
+        let response = text_response("TOOLLESS_FIRST_BUSINESS");
+        let wire = if stream {
+            response_sse(&response)
+        } else {
+            response.to_string()
+        };
+        let (consumed, attempts) = refill_public_attempt(
+            process,
+            stream,
+            &wire,
+            json!({"model":"test.test","input":"toolless answered task","stream":stream}),
+        )
+        .await;
+        assert_eq!(
+            attempts, 1,
+            "{process}/{stream}: a toolless complete answer must not refill: {consumed:?}"
+        );
+        assert!(
+            consumed.transport_error.is_none(),
+            "{process}/{stream}: toolless answer must deliver normally: {consumed:?}"
+        );
+        assert!(
+            consumed.body.contains("TOOLLESS_FIRST_BUSINESS"),
+            "{process}/{stream}: the first answer must reach the client: {consumed:?}"
+        );
+        assert!(
+            !consumed.body.contains(REFILL_INSTRUCTION),
+            "{process}/{stream}: no continuation instruction may reach the client: {consumed:?}"
         );
         assert_no_error_payload(&consumed.body);
     }
@@ -13874,7 +13957,7 @@ async fn refill_concurrent_cancel_public() {
         client()
             .post(&endpoint)
             .json(&json!({
-                "model":"test.test","input":"survivor-request-marker","stream":false
+                "model":"test.test","input":"survivor-request-marker","tools":refill_tool_declaration(),"stream":false
             }))
             .send(),
     );
@@ -13882,7 +13965,7 @@ async fn refill_concurrent_cancel_public() {
         client()
             .post(&endpoint)
             .json(&json!({
-                "model":"test.test","input":"cancelled-request-marker","stream":false
+                "model":"test.test","input":"cancelled-request-marker","tools":refill_tool_declaration(),"stream":false
             }))
             .send(),
     );
@@ -13974,7 +14057,7 @@ async fn refill_concurrent_cancel_public() {
         let consumed = consume_response(
             client()
                 .post(&endpoint)
-                .json(&json!({"model":"test.test","input":marker,"stream":false}))
+                .json(&json!({"model":"test.test","input":marker,"tools":refill_tool_declaration(),"stream":false}))
                 .send()
                 .await,
         )
