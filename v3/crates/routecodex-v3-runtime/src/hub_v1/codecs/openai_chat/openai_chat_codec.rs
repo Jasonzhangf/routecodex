@@ -1,7 +1,7 @@
 use super::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
 use crate::protocol_tables::{
     map_value as table_map_value,
-    stage_tables::{run_stage, V3Stage, V3StageOperator},
+    stage_tables::{run_stage_with_context, V3Stage, V3StageOperator},
     V3TableDirection, V3TableKind,
 };
 use serde_json::{json, Map, Value};
@@ -118,7 +118,14 @@ pub(crate) fn project_v3_openai_chat_client_response_with_source_terminal(
     canonical
         .as_object()
         .ok_or_else(|| "canonical response must be an object".to_string())?;
-    run_stage(
+    let mut stage_context = Map::new();
+    if let Some(usage) = canonical
+        .get("usage")
+        .and_then(project_v3_chat_usage_from_canonical)
+    {
+        stage_context.insert("usage".to_string(), usage);
+    }
+    run_stage_with_context(
         V3Stage::ResponseOutbound,
         "openai_chat",
         canonical,
@@ -126,6 +133,7 @@ pub(crate) fn project_v3_openai_chat_client_response_with_source_terminal(
             source_terminal_reason,
             source_terminal_completed,
         },
+        Some(&stage_context),
     )
 }
 
@@ -139,17 +147,11 @@ impl V3StageOperator for OpenAiChatResponseOutboundOperators<'_> {
         &self,
         operator: &str,
         root: &Value,
-        source: Option<&Value>,
+        _source: Option<&Value>,
         output: &mut Map<String, Value>,
         _scratch: &mut BTreeMap<String, Value>,
     ) -> Result<(), String> {
         match operator {
-            "openai_chat.usage_from_canonical" => {
-                if let Some(normalized) = source.and_then(project_v3_chat_usage_from_canonical) {
-                    output.insert("usage".to_string(), normalized);
-                }
-                Ok(())
-            }
             "openai_chat.choices_from_canonical_output" => {
                 let object = root
                     .as_object()

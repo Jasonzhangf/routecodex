@@ -1,5 +1,5 @@
 use super::*;
-use crate::protocol_tables::stage_tables::{run_stage, V3Stage, V3StageOperator};
+use crate::protocol_tables::stage_tables::{run_stage_with_context, V3Stage, V3StageOperator};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -153,13 +153,21 @@ pub(crate) fn build_v3_responses_provider_response_from_openai_chat_payload(
     // Relay projector uses this same resolver.
     let tool_call_projection =
         V3OpenAiChatToolCallProjection::from_request(provider_semantic_body)?;
-    run_stage(
+    let mut stage_context = Map::new();
+    if let Some(usage) = payload
+        .get("usage")
+        .and_then(project_v3_responses_usage_from_canonical)
+    {
+        stage_context.insert("usage".to_string(), usage);
+    }
+    run_stage_with_context(
         V3Stage::ResponseInbound,
         "openai_chat",
         payload,
         &OpenAiChatResponseInboundOperators {
             tool_call_projection,
         },
+        Some(&stage_context),
     )
     .map_err(V3ResponsesRelayRuntimeError::ProviderResponseEventCodec)
 }
@@ -178,12 +186,6 @@ impl V3StageOperator for OpenAiChatResponseInboundOperators {
         _scratch: &mut BTreeMap<String, Value>,
     ) -> Result<(), String> {
         match operator {
-            "responses.usage_from_openai_chat" => {
-                if let Some(usage) = source.and_then(project_v3_responses_usage_from_canonical) {
-                    output.insert("usage".to_string(), usage);
-                }
-                Ok(())
-            }
             "responses.output_from_openai_chat_choices" => {
                 let choices = source.and_then(Value::as_array).ok_or_else(|| {
                     "OpenAI Chat provider response must contain choices before Responses projection"

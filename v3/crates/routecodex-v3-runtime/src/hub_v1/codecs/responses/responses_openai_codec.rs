@@ -1,6 +1,6 @@
 use super::V3HubEntryProtocol;
 use crate::protocol_tables::responses_item_extension_field_pairs;
-use crate::protocol_tables::stage_tables::{run_stage, V3Stage, V3StageOperator};
+use crate::protocol_tables::stage_tables::{run_stage_with_context, V3Stage, V3StageOperator};
 use provider_compat_core::namespace_tools::resolve_responses_tool_declarations;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
@@ -447,42 +447,6 @@ impl V3StageOperator for ResponsesRequestInboundOperators {
                     output.insert("tools".to_string(), value.clone());
                 }
             }
-            "responses.top_logprobs" => {
-                if let Some(value) = root.get("top_logprobs") {
-                    output.insert("logprobs".to_string(), Value::Bool(true));
-                    output.insert("top_logprobs".to_string(), value.clone());
-                }
-            }
-            "responses.request_extension" => {
-                let mut responses_request_extension = Map::new();
-                if let Some(metadata) = root.get("metadata") {
-                    if !metadata.is_object() {
-                        return Err(
-                            "Responses metadata/client_metadata must be an object".to_string()
-                        );
-                    }
-                    responses_request_extension.insert("metadata".to_string(), metadata.clone());
-                }
-                if let Some(client_metadata) = root.get("client_metadata") {
-                    if !client_metadata.is_object() {
-                        return Err(
-                            "Responses metadata/client_metadata must be an object".to_string()
-                        );
-                    }
-                    responses_request_extension
-                        .insert("client_metadata".to_string(), client_metadata.clone());
-                }
-                responses_request_extension.extend(routecodex_v3_config::table_fsm::matching_map(
-                    RESPONSES_REQUEST_EXTENSION_FIELDS,
-                    |&(key, _)| root.get(key).map(|value| (key.to_string(), value.clone())),
-                ));
-                if !responses_request_extension.is_empty() {
-                    output.insert(
-                        "routecodex_chat_extension".to_string(),
-                        json!({"responses_request": Value::Object(responses_request_extension)}),
-                    );
-                }
-            }
             "responses.reasoning" => {
                 project_responses_reasoning_to_chat_fields(root, output)?;
             }
@@ -500,8 +464,45 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
     payload: &Value,
     entry_protocol: V3HubEntryProtocol,
 ) -> Result<Value, String> {
+    let root = payload.as_object().ok_or_else(|| {
+        "Responses request payload must be an object before OpenAI Chat encoding".to_string()
+    })?;
+    let mut stage_context = Map::new();
+    if let Some(top_logprobs) = root.get("top_logprobs") {
+        stage_context.insert("top_logprobs".to_string(), top_logprobs.clone());
+        stage_context.insert("logprobs".to_string(), Value::Bool(true));
+    }
+    let mut responses_request_extension = Map::new();
+    if let Some(metadata) = root.get("metadata") {
+        if !metadata.is_object() {
+            return Err("Responses metadata/client_metadata must be an object".to_string());
+        }
+        responses_request_extension.insert("metadata".to_string(), metadata.clone());
+    }
+    if let Some(client_metadata) = root.get("client_metadata") {
+        if !client_metadata.is_object() {
+            return Err("Responses metadata/client_metadata must be an object".to_string());
+        }
+        responses_request_extension.insert("client_metadata".to_string(), client_metadata.clone());
+    }
+    responses_request_extension.extend(routecodex_v3_config::table_fsm::matching_map(
+        RESPONSES_REQUEST_EXTENSION_FIELDS,
+        |&(key, _)| root.get(key).map(|value| (key.to_string(), value.clone())),
+    ));
+    if !responses_request_extension.is_empty() {
+        stage_context.insert(
+            "request_extension".to_string(),
+            json!({"responses_request": Value::Object(responses_request_extension)}),
+        );
+    }
     let operators = ResponsesRequestInboundOperators { entry_protocol };
-    run_stage(V3Stage::RequestInbound, "responses", payload, &operators)
+    run_stage_with_context(
+        V3Stage::RequestInbound,
+        "responses",
+        payload,
+        &operators,
+        Some(&stage_context),
+    )
 }
 
 // @table:decisions object=ResponsesReasoningAllowedFields module=responses-openai-codec

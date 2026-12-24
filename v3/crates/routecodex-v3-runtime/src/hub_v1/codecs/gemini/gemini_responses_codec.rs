@@ -32,14 +32,11 @@ impl crate::protocol_tables::stage_tables::V3StageOperator for GeminiResponseInb
     fn apply(
         &self,
         operator: &str,
-        root: &Value,
+        _root: &Value,
         _source: Option<&Value>,
         output: &mut serde_json::Map<String, Value>,
         scratch: &mut std::collections::BTreeMap<String, Value>,
     ) -> Result<(), String> {
-        let root = root
-            .as_object()
-            .ok_or("Gemini response requires an object")?;
         match operator {
             "gemini.response_output" => {
                 let candidates = self.terminal.candidates;
@@ -121,23 +118,6 @@ impl crate::protocol_tables::stage_tables::V3StageOperator for GeminiResponseInb
                 output.insert("output".into(), Value::Array(output_items));
                 scratch.insert("gemini_candidate_outcomes".into(), Value::Array(outcomes));
             }
-            "gemini.response_candidate_outcomes" => {
-                if let Some(value) = scratch.remove("gemini_candidate_outcomes") {
-                    output.insert("gemini_candidate_outcomes".into(), value);
-                }
-            }
-            "gemini.usage" => {
-                if let Some(usage) = root.get("usageMetadata") {
-                    let mut canonical_usage = usage.clone();
-                    for (target, value) in routecodex_v3_config::table_fsm::matching_map(
-                        GEMINI_USAGE_FIELDS,
-                        |&(source, target, _)| usage.get(source).map(|value| (target, value)),
-                    ) {
-                        canonical_usage[target] = value.clone();
-                    }
-                    output.insert("usage".into(), canonical_usage);
-                }
-            }
             other => return Err(format!("unknown Gemini response inbound operator: {other}")),
         }
         Ok(())
@@ -166,6 +146,16 @@ pub(crate) fn project_gemini_response(payload: &Value, request_id: &str) -> Resu
         None => {
             stage_context.insert("status".into(), json!("completed"));
         }
+    }
+    if let Some(usage) = payload.get("usageMetadata") {
+        let mut canonical_usage = (*usage).clone();
+        for (target, value) in routecodex_v3_config::table_fsm::matching_map(
+            GEMINI_USAGE_FIELDS,
+            |&(source, target, _)| usage.get(source).map(|value| (target, value)),
+        ) {
+            canonical_usage[target] = (*value).clone();
+        }
+        stage_context.insert("usage".into(), canonical_usage);
     }
     crate::protocol_tables::stage_tables::run_stage_with_context(
         crate::protocol_tables::stage_tables::V3Stage::ResponseInbound,
@@ -282,41 +272,6 @@ impl crate::protocol_tables::stage_tables::V3StageOperator for GeminiResponseOut
                 }
                 output.insert("candidates".into(), Value::Array(candidates));
             }
-            "gemini.usage_metadata" => {
-                if let Some(usage) = root.get("usage") {
-                    if let Some(fields) = usage.as_object() {
-                        let mut projected = fields.clone();
-                        for (native, canonical, alias, value) in
-                            routecodex_v3_config::table_fsm::matching_map(
-                                GEMINI_USAGE_FIELDS,
-                                |&(native, canonical, alias)| {
-                                    alias
-                                        .and_then(|key| fields.get(key))
-                                        .or_else(|| fields.get(canonical))
-                                        .map(|value| (native, canonical, alias, value))
-                                },
-                            )
-                        {
-                            projected.insert(native.into(), value.clone());
-                            projected.remove(canonical);
-                            if let Some(alias) = alias {
-                                projected.remove(alias);
-                            }
-                        }
-                        if let Some(value) = usage.pointer("/input_tokens_details/cached_tokens") {
-                            projected.insert("cachedContentTokenCount".into(), value.clone());
-                        }
-                        if let Some(value) =
-                            usage.pointer("/output_tokens_details/reasoning_tokens")
-                        {
-                            projected.insert("thoughtsTokenCount".into(), value.clone());
-                        }
-                        output.insert("usageMetadata".into(), Value::Object(projected));
-                    } else {
-                        output.insert("usageMetadata".into(), usage.clone());
-                    }
-                }
-            }
             other => {
                 return Err(format!(
                     "unknown Gemini response outbound operator: {other}"
@@ -325,6 +280,35 @@ impl crate::protocol_tables::stage_tables::V3StageOperator for GeminiResponseOut
         }
         Ok(())
     }
+}
+
+fn project_gemini_usage_metadata(usage: &Value) -> Value {
+    let Some(fields) = usage.as_object() else {
+        return usage.clone();
+    };
+    let mut projected = fields.clone();
+    for (native, canonical, alias, value) in routecodex_v3_config::table_fsm::matching_map(
+        GEMINI_USAGE_FIELDS,
+        |&(native, canonical, alias)| {
+            alias
+                .and_then(|key| fields.get(key))
+                .or_else(|| fields.get(canonical))
+                .map(|value| (native, canonical, alias, value))
+        },
+    ) {
+        projected.insert(native.into(), value.clone());
+        projected.remove(canonical);
+        if let Some(alias) = alias {
+            projected.remove(alias);
+        }
+    }
+    if let Some(value) = usage.pointer("/input_tokens_details/cached_tokens") {
+        projected.insert("cachedContentTokenCount".into(), value.clone());
+    }
+    if let Some(value) = usage.pointer("/output_tokens_details/reasoning_tokens") {
+        projected.insert("thoughtsTokenCount".into(), value.clone());
+    }
+    Value::Object(projected)
 }
 
 pub(crate) fn project_responses_to_gemini_client(
@@ -339,6 +323,12 @@ pub(crate) fn project_responses_to_gemini_client(
         if let Some(id) = payload.get("id") {
             stage_context.insert("response_id".into(), id.clone());
         }
+    }
+    if let Some(usage) = payload.get("usage") {
+        stage_context.insert(
+            "usage_metadata".into(),
+            project_gemini_usage_metadata(usage),
+        );
     }
     crate::protocol_tables::stage_tables::run_stage_with_context(
         crate::protocol_tables::stage_tables::V3Stage::ResponseOutbound,
