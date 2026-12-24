@@ -323,26 +323,14 @@ fn compile_v2_auth(
                 "v2 provider {provider_id} auth {alias} secretFile and secretKey must be declared together"
             )));
         }
+        let mut v3_entry = V3ProviderAuthEntryAuthoringConfig {
+            alias: alias.clone(),
+            enabled: entry.enabled,
+            ..Default::default()
+        };
         if let Some(env) = entry.env {
-            v3_entries.push(V3ProviderAuthEntryAuthoringConfig {
-                alias,
-                enabled: entry.enabled,
-                priority: None,
-                weight: None,
-                env: Some(env),
-                token_file: None,
-                api_key: None,
-                secret_file: None,
-                secret_key: None,
-                oauth_source: None,
-                refresh_endpoint: None,
-                client_id: None,
-                refresh_before_seconds: None,
-                oauth_store: None,
-            });
-            continue;
-        }
-        if let Some(secret_file) = entry.secret_file {
+            v3_entry.env = Some(env);
+        } else if let Some(secret_file) = entry.secret_file {
             let secret_key = entry.secret_key.ok_or_else(|| {
                 validation(format!(
                     "v2 provider {provider_id} auth {alias} secretFile requires secretKey"
@@ -360,75 +348,30 @@ fn compile_v2_auth(
                     "v2 provider {provider_id} auth {alias} secretKey is empty"
                 )));
             }
-            v3_entries.push(V3ProviderAuthEntryAuthoringConfig {
-                alias,
-                enabled: entry.enabled,
-                priority: None,
-                weight: None,
-                env: None,
-                token_file: None,
-                api_key: None,
-                secret_file: Some(secret_file.to_string()),
-                secret_key: Some(secret_key.to_string()),
-                oauth_source: None,
-                refresh_endpoint: None,
-                client_id: None,
-                refresh_before_seconds: None,
-                oauth_store: None,
-            });
-            continue;
-        }
-        if let Some(token_file) = entry.token_file {
+            v3_entry.secret_file = Some(secret_file.to_string());
+            v3_entry.secret_key = Some(secret_key.to_string());
+        } else if let Some(token_file) = entry.token_file {
             let token_file = token_file.trim();
             if token_file.is_empty() {
                 return Err(validation(format!(
                     "v2 provider {provider_id} auth {alias} tokenFile is empty"
                 )));
             }
-            v3_entries.push(V3ProviderAuthEntryAuthoringConfig {
-                alias,
-                enabled: entry.enabled,
-                priority: None,
-                weight: None,
-                env: None,
-                token_file: Some(token_file.to_string()),
-                api_key: None,
-                secret_file: None,
-                secret_key: None,
-                oauth_source: None,
-                refresh_endpoint: None,
-                client_id: None,
-                refresh_before_seconds: None,
-                oauth_store: None,
-            });
-            continue;
+            v3_entry.token_file = Some(token_file.to_string());
+        } else {
+            let api_key = entry.api_key.ok_or_else(|| {
+                validation(format!(
+                    "v2 provider {provider_id} auth {alias} missing apiKey, env, or tokenFile"
+                ))
+            })?;
+            if api_key.trim().is_empty() {
+                return Err(validation(format!(
+                    "v2 provider {provider_id} auth {alias} apiKey is empty"
+                )));
+            }
+            v3_entry.api_key = Some(api_key);
         }
-        let api_key = entry.api_key.ok_or_else(|| {
-            validation(format!(
-                "v2 provider {provider_id} auth {alias} missing apiKey, env, or tokenFile"
-            ))
-        })?;
-        if api_key.trim().is_empty() {
-            return Err(validation(format!(
-                "v2 provider {provider_id} auth {alias} apiKey is empty"
-            )));
-        }
-        v3_entries.push(V3ProviderAuthEntryAuthoringConfig {
-            alias,
-            enabled: entry.enabled,
-            priority: None,
-            weight: None,
-            env: None,
-            token_file: None,
-            api_key: Some(api_key),
-            secret_file: None,
-            secret_key: None,
-            oauth_source: None,
-            refresh_endpoint: None,
-            client_id: None,
-            refresh_before_seconds: None,
-            oauth_store: None,
-        });
+        v3_entries.push(v3_entry);
     }
     Ok(V3ProviderAuthAuthoringConfig {
         auth_type: V3ProviderAuthType::ApiKey,
