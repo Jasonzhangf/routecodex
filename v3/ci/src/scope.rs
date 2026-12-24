@@ -357,6 +357,10 @@ const REQUIREMENT_GATES: &[(&[&str], &[Binding])] = &[
         &[
             "routecodex-port-local-provider-health",
             "routecodex-precool-observation-and-healthy-alternative",
+            // Narrowing limitation on the clause above: a transport or empty
+            // response failure charges provider health only with a usable
+            // successor and real upstream interruption evidence.
+            "routecodex-upstream-origin-gated-provider-health",
         ],
         &[(
             "v3.provider_key_health_model_granularity",
