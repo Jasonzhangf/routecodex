@@ -39,6 +39,7 @@ pub enum V3HubProviderWireProtocol {
 }
 
 impl V3HubProviderWireProtocol {
+    #[cfg(test)]
     pub(crate) fn protocol_name(self) -> &'static str {
         match self {
             Self::Responses => "responses",
