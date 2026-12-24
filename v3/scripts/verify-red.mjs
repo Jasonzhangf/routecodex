@@ -32,6 +32,7 @@ const entries = [
   ...[
     'scripts/tests/v3-chip-netlist-red-fixtures.mjs',
     'scripts/tests/v3-mainline-caller-flow-red-fixtures.mjs',
+    'scripts/tests/v3-production-loc-budget-red-fixtures.mjs',
     'scripts/tests/v3-resource-relation-edge-lock-red-fixtures.mjs',
     'scripts/tests/v3-runtime-module-dag-red-fixtures.mjs',
     'scripts/tests/v3-source-gate-red-fixtures.mjs',
