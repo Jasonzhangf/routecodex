@@ -99,19 +99,23 @@ impl RevisionStore {
         };
         let decoded: serde_json::Value = serde_json::from_str(&raw)
             .map_err(|error| V3ConfigMgmtError::Revision(error.to_string()))?;
-        let revisions = match decoded
+        // 结构错误必须显式失败：缺 `revisions` 键或该键不是数组时若退化为空账本，
+        // 下一次 append 会从 seq 1 覆写该文件并静默丢账。只有文件不存在才是空账本。
+        let revisions = decoded
             .get("revisions")
             .and_then(serde_json::Value::as_array)
-        {
-            Some(items) => items
-                .iter()
-                .map(|item| {
-                    serde_json::from_value::<ConfigRevision>(item.clone())
-                        .map_err(|error| V3ConfigMgmtError::Revision(error.to_string()))
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-            None => Vec::new(),
-        };
+            .ok_or_else(|| {
+                V3ConfigMgmtError::Revision(format!(
+                    "revision ledger {} has no revisions array",
+                    self.path.display()
+                ))
+            })?
+            .iter()
+            .map(|item| {
+                serde_json::from_value::<ConfigRevision>(item.clone())
+                    .map_err(|error| V3ConfigMgmtError::Revision(error.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(revisions)
     }
 
