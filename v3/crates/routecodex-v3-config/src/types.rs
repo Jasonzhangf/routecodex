@@ -65,7 +65,7 @@ pub struct V3HubV1AuthoringConfig {
     pub hooks: Vec<V3HubHookAuthoringConfig>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct V3EntryProtocolBindingAuthoringConfig {
     pub entry_protocol: String,
@@ -109,7 +109,7 @@ pub struct V3HubResourceAuthoringConfig {
     pub scope: V3HubResourceScope,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct V3HubHookAuthoringConfig {
     pub hook_id: String,
@@ -270,7 +270,7 @@ pub struct V3ErrorAuthoringConfig {
     pub provider_error_default_path: Option<Vec<V3ProviderDispositionStepAuthoringConfig>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct V3AdminWebuiAuthoringConfig {
     #[serde(default)]
@@ -299,7 +299,7 @@ impl Default for V3AdminWebuiAuthoringConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct V3ErrorPolicyAuthoringConfig {
     pub action: String,
@@ -363,7 +363,7 @@ pub struct V3ProviderSemanticErrorPolicyAuthoringConfig {
     pub action: Option<V3ProviderErrorActionAuthoringConfig>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct V3ProviderErrorPolicyScopeAuthoringConfig {
     #[serde(default)]
@@ -416,7 +416,7 @@ pub struct V3ProviderErrorSseMatcherAuthoringConfig {
     pub content_contains_any: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct V3ProviderErrorActionAuthoringConfig {
     pub kind: V3ProviderErrorActionClass,
@@ -789,7 +789,7 @@ pub struct V3ForwarderAuthoringConfig {
     pub features: BTreeMap<String, bool>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct V3ForwarderTargetAuthoringConfig {
     #[serde(default)]
@@ -1174,19 +1174,9 @@ fn entry_protocol_endpoint_pattern_matches(pattern: &str, endpoint_path: &str) -
             })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3EntryProtocolBindingManifest {
-    pub entry_protocol: String,
-    pub endpoint_patterns: Vec<String>,
-    pub execution_mode: V3EntryProtocolExecutionMode,
-    pub protocol_profile_owner: String,
-    pub implemented: bool,
-    pub forbidden_reentry_behavior: String,
-    pub runtime_owner_symbol: Option<String>,
-    pub runtime_owner_path: Option<String>,
-    pub pending_owner_symbol: Option<String>,
-    pub pending_owner_path: Option<String>,
-}
+/// Manifest projection shares the authoring shape; the compiler validates and
+/// normalizes it in place instead of mirroring every field.
+pub type V3EntryProtocolBindingManifest = V3EntryProtocolBindingAuthoringConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3HubResourceManifest {
@@ -1197,18 +1187,7 @@ pub struct V3HubResourceManifest {
     pub may_enter_client_body: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3HubHookManifest {
-    pub hook_id: String,
-    pub node: V3HubFixedNode,
-    pub phase: V3HubHookPhase,
-    pub requirement: V3HubHookRequirement,
-    pub enabled: bool,
-    pub priority: i32,
-    pub order: u32,
-    pub allowed_resources: Vec<String>,
-    pub forbidden_resources: Vec<String>,
-}
+pub type V3HubHookManifest = V3HubHookAuthoringConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3ServerManifest {
@@ -1310,17 +1289,7 @@ pub struct V3ForwarderManifest {
     pub features: BTreeMap<String, bool>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3ForwarderTargetManifest {
-    pub kind: V3RouteTargetKind,
-    pub id: Option<String>,
-    pub provider: Option<String>,
-    pub model: Option<String>,
-    pub key: Option<String>,
-    pub interface: Option<String>,
-    pub priority: Option<i32>,
-    pub weight: Option<u32>,
-}
+pub type V3ForwarderTargetManifest = V3ForwarderTargetAuthoringConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3DebugManifest {
@@ -1347,19 +1316,9 @@ pub struct V3ErrorManifest {
     pub provider_error_default_path: Vec<V3ProviderDispositionStepManifest>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3AdminWebuiManifest {
-    pub enabled: bool,
-    pub bind: String,
-    pub port: u16,
-}
+pub type V3AdminWebuiManifest = V3AdminWebuiAuthoringConfig;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3ErrorPolicyManifest {
-    pub action: String,
-    pub cooldown_ms: Option<u64>,
-    pub max_attempts: Option<u32>,
-}
+pub type V3ErrorPolicyManifest = V3ErrorPolicyAuthoringConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3ProviderErrorActionPolicyManifest {
@@ -1391,13 +1350,7 @@ pub enum V3ProviderDispositionStepManifest {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct V3ProviderErrorPolicyScopeManifest {
-    pub provider_id: Option<String>,
-    pub provider_type: Option<String>,
-    pub model_id: Option<String>,
-    pub routing_group: Option<String>,
-}
+pub type V3ProviderErrorPolicyScopeManifest = V3ProviderErrorPolicyScopeAuthoringConfig;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct V3ProviderErrorMatcherManifest {
@@ -1414,15 +1367,7 @@ pub struct V3ProviderErrorMatcherManifest {
     pub content_contains_any: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3ProviderErrorActionManifest {
-    pub kind: V3ProviderErrorActionClass,
-    pub reason_code: String,
-    pub retry_mode: V3ProviderErrorRetryMode,
-    pub cooldown_ms: Option<u64>,
-    pub disable_scope: V3ProviderErrorActionScope,
-    pub provider_global_failure: bool,
-}
+pub type V3ProviderErrorActionManifest = V3ProviderErrorActionAuthoringConfig;
 
 fn default_true() -> bool {
     true
