@@ -24,7 +24,6 @@ fn provider_internal_transport_request_lane_carries_598_into_provider_policy() {
     );
     assert!(failure.terminal_projection.is_none());
     assert!(failure.attempt_source.is_some());
-    assert!(failure.matched_policy.is_none());
     assert!(failure.terminal_disposition.is_none());
 }
 
@@ -49,6 +48,5 @@ fn provider_internal_transport_response_lane_carries_599_into_provider_policy() 
     );
     assert!(failure.terminal_projection.is_none());
     assert!(failure.attempt_source.is_some());
-    assert!(failure.matched_policy.is_none());
     assert!(failure.terminal_disposition.is_none());
 }

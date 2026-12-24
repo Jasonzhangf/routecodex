@@ -30,7 +30,6 @@ fn make_responses_relay_failure(
         terminal_disposition: None,
         error_operator_fault: None,
         failed_attempt_evidence: None,
-        matched_policy: None,
         response_processing_code: None,
     }
 }
@@ -266,7 +265,6 @@ pub(crate) fn terminalize_v3_responses_relay_provider_failure(
     last_external_http: Option<routecodex_v3_error::V3ExternalHttpWitness>,
 ) -> V3ResponsesRelayProviderFailure {
     let observability = failure.observability.clone();
-    let matched_policy = failure.matched_policy.clone();
     let (relay_failure, response_processing_code) =
         super::responses_relay_runtime_inner::responses_failure_to_relay_failure(failure);
     let terminal = crate::hub_v1::relay_runtime_shared::terminalize_provider_failure(
@@ -278,7 +276,6 @@ pub(crate) fn terminalize_v3_responses_relay_provider_failure(
         observability,
         Vec::new(),
     );
-    out.matched_policy = matched_policy;
     out.response_processing_code = response_processing_code;
     out
 }
@@ -673,7 +670,6 @@ mod tests {
                 ),
                 error_operator_fault: Some(fault),
                 failed_attempt_evidence: None,
-                matched_policy: None,
                 response_processing_code: None,
             },
             vec!["V3ProviderRespInbound01Raw"],
@@ -750,7 +746,6 @@ mod tests {
                 terminal_disposition: Some(existing.clone()),
                 error_operator_fault: Some(fault),
                 failed_attempt_evidence: None,
-                matched_policy: None,
                 response_processing_code: None,
             },
             Some(prior.clone()),
@@ -1118,7 +1113,6 @@ mod tests {
                 terminal_disposition: None,
                 error_operator_fault: Some(fault),
                 failed_attempt_evidence: None,
-                matched_policy: None,
                 response_processing_code: None,
             },
             vec!["ProviderReqCompat06ProviderCompat"],
