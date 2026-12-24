@@ -463,16 +463,6 @@ pub(crate) struct V3RelayProviderTargetResolutionFailure {
     pub(crate) source: routecodex_v3_error::V3Error01SourceRaised,
 }
 
-#[cfg(test)]
-enum V3RelayProviderSuccessorObservation {
-    #[allow(dead_code)]
-    Eligible {
-        candidate: V3TargetCandidate,
-        default_pool: bool,
-    },
-    Resolution(V3RelayProviderTargetResolution),
-}
-
 struct RequestFactScopeOwned {
     excluded_provider_ids: BTreeSet<String>,
     undispatched_skipped_identities: BTreeSet<routecodex_v3_target::V3ActiveKeyIdentity>,
@@ -1590,66 +1580,6 @@ pub(crate) fn observe_v3_failure_successor_candidates(
             exhausted_attempted_candidates: _exhausted.attempted_candidates,
         },
     }
-}
-
-#[cfg(test)]
-async fn reselect_from_captured_target_plan(
-    context: &V3RelayProviderFailurePolicyContext<'_>,
-    selected: &V3Target10ConcreteProviderSelected,
-    now_ms: u64,
-    active_keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
-) -> V3RelayProviderSuccessorObservation {
-    let expanded = match context.captured_target_09 {
-        Some(expanded) => expanded.clone(),
-        None => {
-            let target = V3TargetInterpreter::default();
-            let classified = target.classify_kind(selected.route.clone());
-            match target.expand_candidates(
-                context.manifest,
-                classified,
-                context.deterministic_sample,
-            ) {
-                Ok(expanded) => expanded,
-                Err(error) => {
-                    return V3RelayProviderSuccessorObservation::Resolution(
-                        match target_resolution_source(
-                            "V3Target09CandidateSetExpanded",
-                            "captured_target_plan_expansion_failed",
-                            error,
-                        ) {
-                            Ok(failure) => V3RelayProviderTargetResolution::Failed(failure),
-                            Err(fault) => V3RelayProviderTargetResolution::OperatorFault(fault),
-                        },
-                    );
-                }
-            }
-        }
-    };
-    if let Some(control) = context.recovery_control {
-        control.record_dispatched_provider_failure(&selected.candidate.provider_id);
-    }
-    let observed = observe_v3_failure_successor_candidates(
-        &expanded,
-        &context
-            .provider_health
-            .session_bound_availability(&context.failure_session_scope),
-        context.provider_health,
-        context.recovery_control,
-        &context.failure_session_scope,
-        active_keys,
-        now_ms,
-        context.deterministic_sample,
-    );
-    if let Some((candidate, default_pool)) = observed.eligible_active_candidate {
-        return V3RelayProviderSuccessorObservation::Eligible {
-            candidate,
-            default_pool,
-        };
-    }
-    V3RelayProviderSuccessorObservation::Resolution(match observed.retry_alternative {
-        Some(selected) => V3RelayProviderTargetResolution::Selected(selected),
-        None => V3RelayProviderTargetResolution::Exhausted,
-    })
 }
 
 fn v3_relay_provider_policy_ordinary_error(

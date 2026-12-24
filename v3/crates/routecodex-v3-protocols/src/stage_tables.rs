@@ -42,7 +42,6 @@ pub enum V3StageOp {
     Copy,
     CopyIfAbsent,
     Preserve,
-    Rename,
     RenameIfAbsent,
     Const(Value),
     CopyOrConst(Value),
@@ -202,7 +201,6 @@ fn parse_rule(
         "copy" => V3StageOp::Copy,
         "copy_if_absent" => V3StageOp::CopyIfAbsent,
         "preserve" => V3StageOp::Preserve,
-        "rename" => V3StageOp::Rename,
         "rename_if_absent" => V3StageOp::RenameIfAbsent,
         "const" => V3StageOp::Const(rule.get("value").cloned().ok_or_else(|| {
             format!("stage table '{table_id}' rules[{index}] const missing 'value'")
@@ -372,12 +370,6 @@ pub fn run_stage_with_context(
             V3StageOp::Preserve => {
                 output = root_object.clone();
             }
-            V3StageOp::Rename => {
-                if let Some(value) = source {
-                    set_path_value(&mut output, &rule.target, value.clone())?;
-                    remove_path_value(&mut output, &rule.source);
-                }
-            }
             V3StageOp::RenameIfAbsent => {
                 if let Some(value) = source {
                     if !map_contains_path(&output, &rule.target) {
@@ -480,12 +472,6 @@ pub fn run_process_stage_static(
             V3StageOp::Copy => {
                 if let Some(value) = resolve_map_path_value(root, &rule.source) {
                     set_path_value(root, &rule.target, value)?;
-                }
-            }
-            V3StageOp::Rename => {
-                if let Some(value) = resolve_map_path_value(root, &rule.source) {
-                    set_path_value(root, &rule.target, value)?;
-                    remove_path_value(root, &rule.source);
                 }
             }
             V3StageOp::RenameIfAbsent => {
