@@ -6,7 +6,7 @@
     "method": "POST",
     "path": "/v1/messages",
     "headers": {"content-type": "application/json"},
-    "body": {"model": "mock.gemini-model", "max_tokens": 64, "messages": [{"role": "user", "content": "hello"}], "stream": false}
+    "body": {"model": "mock.gemini-model", "tools": [{"name": "lookup", "input_schema": {"type": "object", "properties": {}}}], "max_tokens": 64, "messages": [{"role": "user", "content": "hello"}], "stream": false}
   },
   "expected_provider": {
     "paths": ["/v1beta/models/gemini-model:generateContent"],

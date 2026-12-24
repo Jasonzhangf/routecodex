@@ -9,10 +9,7 @@ use crate::diff::{Diff, Entry, Result};
 
 const ARCHITECTURE_SCRIPTS: &[&str] = &[
     "architecture-wiki-lib",
-    "audit-custom-payload-carrier-owner-queryability",
-    "audit-function-map-canonical-builder-spread",
     "audit-resource-global-coverage",
-    "custom-payload-carrier-owner-queryability-lib",
     "generate-mainline-chain-manifests",
     "mainline-call-map-lib",
     "render-architecture-wiki-html",
@@ -20,27 +17,17 @@ const ARCHITECTURE_SCRIPTS: &[&str] = &[
     "render-mainline-manifests",
     "render-mainline-mermaid",
     "v3-mainline-caller-flow-lib",
-    "v3-provider-compat-module-boundary-lib",
     "v3-req04-tool-governance-review-lib",
     "verify-architecture-fallback-denylist",
     "verify-architecture-mainline-call-map",
     "verify-architecture-mainline-manifest-sync",
     "verify-architecture-wiki-html-sync",
-    "verify-direct-semantic-classification-design",
-    "verify-error-pipeline-contract",
     "verify-function-map-compile-gate",
-    "verify-internal-error-numbering",
     "verify-internal-policy-hardcode",
     "verify-mainline-call-map-binding-state",
     "verify-no-fallback-diff",
     "verify-repository-filesystem-governance",
-    "verify-runtime-lifecycle-pid-rebase",
-    "verify-runtime-responses-provider-compat",
-    "verify-server-function-map-boundary",
-    "verify-sse-architecture-boundary",
-    "verify-v3-provider-compat-module-boundary",
     "verify-v3-resource-map",
-    "verify-v3-simplified-user-config",
     "wiki-html-lib",
 ];
 
@@ -123,7 +110,7 @@ static V3_MARKER: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\bV3\b|(?:^|[\s"'`/:])v3(?:[-_/.:]|[\s"'`]|$)"#).unwrap());
 
 static WORKFLOW_BUILD: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"needs\.scope\.outputs\.v3_build\b|npm run (?:build:min|install:v3|fix:cli-shim)\b|v3/scripts/(?:tests/v3-protocol-live-mock-matrix|run-v3-cargo-test)\.mjs|test:v3-cargo-test-stack-env-regression\b").unwrap()
+    Regex::new(r"needs\.scope\.outputs\.v3_build\b|npm run (?:build:min|install:v3|fix:cli-shim|verify:empirical)\b|v3/scripts/(?:tests/v3-protocol-live-mock-matrix|run-v3-cargo-test)\.mjs|test:v3-cargo-test-stack-env-regression\b").unwrap()
 });
 
 static GATES: LazyLock<Vec<(&str, Regex, Regex)>> = LazyLock::new(|| {
@@ -148,15 +135,14 @@ fn architecture_script(path: &str) -> Result<Option<&'static [&'static str]>> {
         "tests/scripts/v3-cli-distribution.spec.mjs",
         "tests/scripts/install-v3-cli-target-cleanup.spec.mjs",
         ".agents/skills/rcc-dev-skills/references/96-v3-selected-provider-model-binding-sop.md",
-        "v3/scripts/architecture/run-declarative-gates.mjs",
-        "v3/scripts/architecture/declarative-gates.json",
     ];
     let name = path
         .strip_prefix("scripts/architecture/")
         .and_then(|s| s.strip_suffix(".mjs"));
     let rules = [
         (
-            find_rule(INSTALL_SCRIPTS, |p| *p == path)?.is_some(),
+            find_rule(INSTALL_SCRIPTS, |p| *p == path)?.is_some()
+                || path.starts_with(".agents/skills/verify-routecodex/"),
             Some(INSTALL),
         ),
         (

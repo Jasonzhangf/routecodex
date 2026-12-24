@@ -6,7 +6,7 @@
     "method": "POST",
     "path": "/v1/chat/completions",
     "headers": {"content-type": "application/json"},
-    "body": {"model": "mock.gemini-model", "messages": [{"role": "user", "content": "hello"}], "max_tokens": 64, "stream": false}
+    "body": {"model": "mock.gemini-model", "tools": [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object", "properties": {}}}}], "messages": [{"role": "user", "content": "hello"}], "max_tokens": 64, "stream": false}
   },
   "expected_provider": {
     "paths": ["/v1beta/models/gemini-model:generateContent"],

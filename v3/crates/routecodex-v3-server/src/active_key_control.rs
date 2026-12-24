@@ -604,6 +604,118 @@ mod tests_active_key_exec;
 mod tests {
     use super::*;
 
+    /// BUG-0026: one active-key namespace lock is one file in the canonical
+    /// config parent, so two cases that share a parent share the lock inode.
+    ///
+    /// Sub-case 1 pins the isolation invariant: two cases built from the same
+    /// label own two private parents, so their lock files differ in `(dev, ino)`
+    /// and holding one never blocks the other.
+    /// Sub-case 2 pins one collision mechanism that can produce the reported
+    /// symptom: two configs in one parent share one lock inode, so a second
+    /// independently opened descriptor is refused with `WouldBlock` while the
+    /// first holds it.
+    /// Both sub-cases run in one thread, so `flock` makes the outcome certain
+    /// instead of racy.
+    ///
+    /// The lock holder observed below is the test thread that calls `try_lock`
+    /// in this function. It is a synthetic same-inode holder, not the holder of
+    /// the original failing runs: those logs no longer exist and that holder was
+    /// never obtained. This test therefore shows the mechanism is reachable, not
+    /// that it caused the historical failures.
+    #[cfg(unix)]
+    #[test]
+    fn active_key_bug0026_namespace_lock_inode_and_holder() {
+        use std::fs::{File, OpenOptions};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::MetadataExt;
+
+        fn setup(dir: &Path, basename: &str, server_id: &str) -> (V3ActiveKeyControlPaths, File) {
+            std::fs::create_dir_all(dir).unwrap();
+            let config = dir.join(basename);
+            std::fs::write(&config, "").unwrap();
+            let paths = record_path(&config, server_id).unwrap();
+            paths
+                .with_write(|transaction| transaction.publish(b"initial", || {}))
+                .unwrap();
+            let lock = dir.join(".active-key-control.lock");
+            assert!(lock.is_file(), "the namespace lock is a parent-level file");
+            let descriptor = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&lock)
+                .unwrap();
+            (paths, descriptor)
+        }
+        fn identity(file: &File) -> (u64, u64) {
+            let metadata = file.metadata().unwrap();
+            (metadata.dev(), metadata.ino())
+        }
+
+        let label = "active-key-bug0026-lock-identity";
+        let dir_a = crate::test_instance_dir(label);
+        let dir_b = crate::test_instance_dir(label);
+        let (_, private_a) = setup(&dir_a, "config.toml", "private-a");
+        let (paths_b, private_b) = setup(&dir_b, "config.toml", "private-b");
+        let paths_b_write = record_path(&dir_b.join("config.toml"), "private-b-write").unwrap();
+        let inode_a = identity(&private_a);
+        let inode_b = identity(&private_b);
+        private_a.try_lock().unwrap();
+        let unblocked_read = paths_b.read();
+        let unblocked_write =
+            paths_b_write.with_write(|transaction| transaction.publish(b"private-b", || {}));
+        assert_ne!(
+            inode_a, inode_b,
+            "same-label cases must own private namespace locks"
+        );
+        assert_eq!(unblocked_read.unwrap(), b"initial".to_vec());
+        unblocked_write.unwrap();
+        drop((private_a, private_b));
+        for directory in [&dir_a, &dir_b] {
+            std::fs::remove_dir_all(directory).unwrap();
+        }
+
+        let shared = tempfile::tempdir().unwrap();
+        let (paths_a, test_holder) = setup(shared.path(), "config-a.toml", "shared-a");
+        let (paths_c, contender) = setup(shared.path(), "config-b.toml", "shared-b");
+        assert_ne!(paths_a.record, paths_c.record);
+        let (dev, ino) = identity(&test_holder);
+        let (contender_dev, contender_ino) = identity(&contender);
+        assert_eq!(
+            (dev, ino),
+            (contender_dev, contender_ino),
+            "one canonical parent owns exactly one namespace lock inode"
+        );
+        // The holder is this test thread, so the diagnostic below can never be
+        // read as the holder of the original failing runs.
+        test_holder.try_lock().unwrap();
+        let refused = contender.try_lock().unwrap_err();
+        let error = io::Error::from(refused);
+        // `TryLockError::WouldBlock` is mapped to a bare `ErrorKind`, so the
+        // raw errno has to come from the syscall itself.
+        let raw = unsafe { libc::flock(contender.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        let raw_error = io::Error::last_os_error();
+        assert_eq!(raw, -1);
+        let test_holder_thread = std::thread::current();
+        eprintln!(
+            "bug0026 lock={} dev={dev} ino={ino} test_holder_thread={:?} \
+             test_holder_thread_id={:?} test_holder_fd_ino={ino} contender_fd_ino={contender_ino} \
+             flock_errno={:?} kind={:?} try_lock_kind={:?}",
+            shared.path().join(".active-key-control.lock").display(),
+            test_holder_thread.name(),
+            test_holder_thread.id(),
+            raw_error.raw_os_error(),
+            raw_error.kind(),
+            error.kind(),
+        );
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(
+            raw_error.raw_os_error(),
+            Some(libc::EWOULDBLOCK),
+            "a second descriptor of one lock inode is refused with EWOULDBLOCK"
+        );
+        drop((test_holder, contender));
+    }
+
     // Included in the canonical Server library filter tests::active_key_.
     #[tokio::test]
     async fn active_key_storage_expiry_and_cancel_leave_no_waiter() {

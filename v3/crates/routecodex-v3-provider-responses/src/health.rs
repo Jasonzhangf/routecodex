@@ -39,9 +39,7 @@ use persistence::{
     start_provider_health_persistence, V3ProviderHealthPersistenceWriter,
 };
 use pipeline_runtime::ontology::CompositeChip;
-use routecodex_v3_config::{
-    table_fsm, V3Config05ManifestPublished, V3ProviderDispositionStepManifest,
-};
+use routecodex_v3_config::{table_fsm, V3Config05ManifestPublished};
 use routecodex_v3_error::policy_table::session::{
     session_evidence_action, SessionEvidenceAction, SessionEvidenceKind, SessionSuccessFacts,
 };
@@ -2485,7 +2483,7 @@ impl V3ProviderHealthStore {
 fn default_failure_policy_from_manifest(
     manifest: &V3Config05ManifestPublished,
 ) -> V3ProviderFailurePolicy {
-    use V3ProviderDispositionStepManifest::Cooldown;
+    use routecodex_v3_config::V3ProviderDispositionStepAuthoringConfig::Cooldown;
     let health_policy = routecodex_v3_config::internal::v3_internal_health_policy();
     let (cooldown_ms, until_restart) =
         match table_fsm::ordered(&manifest.error.provider_error_default_path, |step| {

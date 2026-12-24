@@ -11,7 +11,7 @@
     "method": "POST",
     "path": "/v1/responses",
     "headers": {"content-type": "application/json"},
-    "body": {"model": "mock.responses-model", "input": "return filtered text", "stream": false}
+    "body": {"model": "mock.responses-model", "tools": [{"type": "function", "name": "lookup", "parameters": {"type": "object", "properties": {}}}], "input": "return filtered text", "stream": false}
   },
   "expected_provider": {
     "paths": ["/v1/responses"],

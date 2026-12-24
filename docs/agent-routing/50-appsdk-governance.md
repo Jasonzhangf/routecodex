@@ -9,7 +9,7 @@
 - `skeleton`: `v3/crates/routecodex-v3-runtime`
 - `operators`: `v3/crates`
 - `config`: `v3/crates/routecodex-v3-config`
-- `blackbox_test_command`: `npm --prefix v3 run test:v3-managed-server-lifecycle`
+- `blackbox_test_command`: `npm run verify:empirical`
 - `verification_skill`: `.agents/skills/verify-routecodex`
 
 不要在 `v3/` 或 `v4/` 下创建第二份根项目配置来覆盖本文件；这些目录若存在自己的局部 `AGENTS.md` 或 `.appsdk`，只在进入该子域时按其局部合同执行。
@@ -19,8 +19,8 @@
 `appsdk verify .` 只证明最小声明、目录、需求和验证 Skill 结构存在，不证明代理真实入口行为。完成判断分为：
 
 1. **治理结构**：`appsdk verify .` 与 P0 Agent guard 通过。
-2. **静态架构**：受影响 map、DAG、节点 owner 与调用边一致；`verify:v3-module-boundaries` 校验声明归属，`verify:v3-runtime-module-dag` 校验 runtime 内部顶层模块依赖不越过基线。
-3. **公开入口**：`npm --prefix v3 run test:v3-managed-server-lifecycle` 或当前 feature 对应的公开入口测试通过。
+2. **静态架构**：受影响 map、DAG、节点 owner 与调用边一致；`verify:v3-module-boundaries` 校验声明归属，`verify:v3-runtime-module-dag` 校验 runtime 内部顶层模块依赖不越过基线，`verify:v3-chip-netlist` 校验芯片注册与零手写分支纯度；不维护锁死 Rust 内部函数名或源码字符串的伪门禁。
+3. **公开入口**：`npm run verify:empirical`（驱动隔离多协议配置、JSON/SSE 4 协议转发、Provider 错误解耦切换、空响应 502 恢复、工具标记收割与托管 `server restart`）及当前 feature 对应的公开入口黑盒测试通过。
 4. **隔离实证**：`.agents/skills/verify-routecodex/` 的 Launch → Doctor → Drive → Evidence → Cleanup 闭环通过，证据在清理后仍存活。
 5. **运行交付**：只有 runtime 变更才需要构建、安装、正式 `rccv3 restart`、health 与同入口 replay。
 

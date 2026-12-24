@@ -6,7 +6,7 @@
     "method": "POST",
     "path": "/v1/chat/completions",
     "headers": {"content-type": "application/json"},
-    "body": {"model": "mock.anthropic-model", "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "hello"}], "max_tokens": 64, "stream": false}
+    "body": {"model": "mock.anthropic-model", "tools": [{"type": "function", "function": {"name": "lookup", "parameters": {"type": "object", "properties": {}}}}], "messages": [{"role": "system", "content": "be brief"}, {"role": "user", "content": "hello"}], "max_tokens": 64, "stream": false}
   },
   "expected_provider": {
     "paths": ["/v1/messages"],

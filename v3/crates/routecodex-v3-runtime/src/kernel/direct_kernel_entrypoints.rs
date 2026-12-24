@@ -284,6 +284,11 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
             _ => (V3ResponsesDirectRefillFacts::default(), None, false),
         };
 
+        let has_client_tools = crate::hub_v1::v3_chat_process_request_has_client_tools(&payload);
+        let has_complete_nonempty_answer = facts.response_completed
+            && finalized_response
+                .as_ref()
+                .is_some_and(crate::hub_v1::v3_chat_process_response_has_complete_nonempty_answer);
         let refill_plan = crate::operation_runner::evaluate_refill_round(
             refill_state,
             &crate::operation_runner::V3RefillOpContext {
@@ -291,6 +296,8 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
                 has_source_summary: facts.has_source_summary,
                 response_completed: facts.response_completed,
                 deliver_immediately,
+                has_client_tools,
+                has_complete_nonempty_answer,
                 refill_used: control.refill_used(),
                 max_consecutive_refills: max_refills,
                 has_finalized_response: finalized_response.is_some(),

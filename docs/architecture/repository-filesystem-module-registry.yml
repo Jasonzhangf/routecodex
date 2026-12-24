@@ -62,8 +62,6 @@ modules:
   required_gates:
   - npm run verify:v3-contract-map-owner
   - npm run verify:v3-resource-map
-  - npm run verify:v3-direct-sse-accept-skeleton
-  - npm run verify:sse-architecture-boundary
   - npm run verify:v3-architecture-ci
   - npm run verify:v3-mainline-manifest-sync
 - module_id: v3.virtual_router_target_interpreter
@@ -115,8 +113,6 @@ modules:
   - v3/crates/routecodex-v3-cli/tests/user_config_cli.rs
   - v3/crates/routecodex-v3-lifecycle/src/lib.rs
   - scripts/tests/v3-config-mgmt*
-  - scripts/architecture/verify-v3-simplified-user-config.mjs
-  - scripts/tests/v3-simplified-user-config-red-fixtures.mjs
   forbidden_paths:
   - src
   - sharedmodule/llmswitch-core/rust-core

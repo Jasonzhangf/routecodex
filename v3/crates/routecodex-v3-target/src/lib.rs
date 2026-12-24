@@ -828,59 +828,35 @@ impl V3TargetInterpreter {
                 }
                 V3CooldownRevivalDecision::Rejected(verdict) => {
                     let reason = match verdict {
-                        V3CandidateEligibilityVerdict::ProtocolCapabilityIncompatible => format!(
-                            "{}:{}:{}:{}:protocol_capability_incompatible",
-                            candidate.provider_id,
-                            candidate.interface_id,
-                            candidate.auth_alias,
-                            candidate.model_id
-                        ),
-                        V3CandidateEligibilityVerdict::ProviderExcludedForRequest => format!(
-                            "{}:{}:{}:{}:provider_excluded_for_request",
-                            candidate.provider_id,
-                            candidate.interface_id,
-                            candidate.auth_alias,
-                            candidate.model_id
-                        ),
+                        V3CandidateEligibilityVerdict::ProtocolCapabilityIncompatible => {
+                            candidate_unavailable_reason(
+                                candidate,
+                                "protocol_capability_incompatible",
+                            )
+                        }
+                        V3CandidateEligibilityVerdict::ProviderExcludedForRequest => {
+                            candidate_unavailable_reason(candidate, "provider_excluded_for_request")
+                        }
                         V3CandidateEligibilityVerdict::ExcludedAttemptOrKey
-                        | V3CandidateEligibilityVerdict::ActivePoolUnselectable => format!(
-                            "{}:{}:{}:{}:active_key_excluded",
-                            candidate.provider_id,
-                            candidate.interface_id,
-                            candidate.auth_alias,
-                            candidate.model_id
-                        ),
-                        V3CandidateEligibilityVerdict::SessionBlockedUntilCompact => format!(
-                            "{}:{}:{}:{}:session_blocked_until_compact",
-                            candidate.provider_id,
-                            candidate.interface_id,
-                            candidate.auth_alias,
-                            candidate.model_id
-                        ),
-                        V3CandidateEligibilityVerdict::TurnLimitExceeded => format!(
-                            "{}:{}:{}:{}:turn_limit_exceeded",
-                            candidate.provider_id,
-                            candidate.interface_id,
-                            candidate.auth_alias,
-                            candidate.model_id
-                        ),
-                        V3CandidateEligibilityVerdict::AvailabilityInactive => format!(
-                            "{}:{}:{}:{}:availability_inactive",
-                            candidate.provider_id,
-                            candidate.interface_id,
-                            candidate.auth_alias,
-                            candidate.model_id
-                        ),
+                        | V3CandidateEligibilityVerdict::ActivePoolUnselectable => {
+                            candidate_unavailable_reason(candidate, "active_key_excluded")
+                        }
+                        V3CandidateEligibilityVerdict::SessionBlockedUntilCompact => {
+                            candidate_unavailable_reason(candidate, "session_blocked_until_compact")
+                        }
+                        V3CandidateEligibilityVerdict::TurnLimitExceeded => {
+                            candidate_unavailable_reason(candidate, "turn_limit_exceeded")
+                        }
+                        V3CandidateEligibilityVerdict::AvailabilityInactive => {
+                            candidate_unavailable_reason(candidate, "availability_inactive")
+                        }
                         V3CandidateEligibilityVerdict::ConcurrencySaturated => {
                             if select_chip::concurrency_saturation_triggers_slot_wait(
                                 facts.health_available,
                             ) {
-                                format!(
-                                    "{}:{}:{}:{}:provider_concurrency_saturated",
-                                    candidate.provider_id,
-                                    candidate.interface_id,
-                                    candidate.auth_alias,
-                                    candidate.model_id
+                                candidate_unavailable_reason(
+                                    candidate,
+                                    "provider_concurrency_saturated",
                                 )
                             } else {
                                 format_candidate_scheduling_unavailable(
@@ -890,13 +866,9 @@ impl V3TargetInterpreter {
                                 )
                             }
                         }
-                        V3CandidateEligibilityVerdict::AccountRotationNotCurrent => format!(
-                            "{}:{}:{}:{}:account_rotation_not_current",
-                            candidate.provider_id,
-                            candidate.interface_id,
-                            candidate.auth_alias,
-                            candidate.model_id
-                        ),
+                        V3CandidateEligibilityVerdict::AccountRotationNotCurrent => {
+                            candidate_unavailable_reason(candidate, "account_rotation_not_current")
+                        }
                         V3CandidateEligibilityVerdict::HealthBlocked
                         | V3CandidateEligibilityVerdict::ProviderDisabled
                         | V3CandidateEligibilityVerdict::Eligible => {
@@ -1703,13 +1675,7 @@ impl V3TargetInterpreter {
         let normalize = |candidates: &mut Vec<String>| {
             for unavailable in candidates {
                 if let Some(candidate) = expanded.candidates.iter().find(|candidate| {
-                    format!(
-                        "{}:{}:{}:{}:health_cooldown",
-                        candidate.provider_id,
-                        candidate.interface_id,
-                        candidate.auth_alias,
-                        candidate.model_id
-                    ) == *unavailable
+                    candidate_unavailable_reason(candidate, "health_cooldown") == *unavailable
                 }) {
                     let projection = availability.availability_for_interface(
                         &candidate.provider_id,
@@ -2287,14 +2253,22 @@ fn scaled_context_input_tokens(candidate: &V3TargetCandidate, request_input_toke
         .min(u128::from(u64::MAX)) as u64
 }
 
+fn candidate_key(candidate: &V3TargetCandidate) -> String {
+    format!(
+        "{}:{}:{}:{}",
+        candidate.provider_id, candidate.interface_id, candidate.auth_alias, candidate.model_id
+    )
+}
+
+fn candidate_unavailable_reason(candidate: &V3TargetCandidate, reason: &str) -> String {
+    format!("{}:{reason}", candidate_key(candidate))
+}
+
 fn format_candidate_availability_unavailable(
     candidate: &V3TargetCandidate,
     projection: &routecodex_v3_provider_responses::V3ProviderAvailabilityProjection,
 ) -> String {
-    let key = format!(
-        "{}:{}:{}:{}",
-        candidate.provider_id, candidate.interface_id, candidate.auth_alias, candidate.model_id
-    );
+    let key = candidate_key(candidate);
     if projection.blocked_scopes.is_empty() {
         return key;
     }
@@ -2310,10 +2284,7 @@ fn format_candidate_scheduling_unavailable(
     projection: &routecodex_v3_provider_responses::V3ProviderSchedulingProjection,
     block: V3HealthBlockKind,
 ) -> String {
-    let key = format!(
-        "{}:{}:{}:{}",
-        candidate.provider_id, candidate.interface_id, candidate.auth_alias, candidate.model_id
-    );
+    let key = candidate_key(candidate);
     // The public automatic-cooldown reason is stable even when the health
     // reader retains multiple internal cooldown scopes.
     if projection.blocked_scopes.is_empty()

@@ -6,7 +6,7 @@
     "method": "POST",
     "path": "/v1beta/models/mock.chat-model:generateContent",
     "headers": {"content-type": "application/json"},
-    "body": {"contents": [{"role": "user", "parts": [{"text": "hello"}]}], "generationConfig": {"maxOutputTokens": 64}}
+    "body": {"tools": [{"functionDeclarations": [{"name": "lookup", "parameters": {"type": "object", "properties": {}}}]}], "contents": [{"role": "user", "parts": [{"text": "hello"}]}], "generationConfig": {"maxOutputTokens": 64}}
   },
   "expected_provider": {
     "paths": ["/v1/chat/completions"],
