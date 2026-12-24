@@ -609,10 +609,7 @@ mod tests {
     async fn active_key_storage_expiry_and_cancel_leave_no_waiter() {
         use std::time::Duration;
 
-        let directory = std::env::temp_dir().join(format!(
-            "active-key-storage-contention-{}",
-            std::process::id()
-        ));
+        let directory = crate::test_instance_dir("active-key-storage-contention");
         std::fs::create_dir(&directory).unwrap();
         let config = directory.join("config.toml");
         std::fs::write(&config, "").unwrap();
@@ -738,10 +735,7 @@ mod tests {
             assert!(config.with_file_name(".active-key-control.lock").is_file());
             return;
         }
-        let directory = std::env::temp_dir().join(format!(
-            "active-control-write-failure-{}",
-            std::process::id()
-        ));
+        let directory = crate::test_instance_dir("active-control-write-failure");
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("config.toml"), "").unwrap();
         let result = std::process::Command::new(std::env::current_exe().unwrap())
@@ -804,14 +798,7 @@ mod tests {
         // A pid-only directory can be shared with an unrelated leftover from a
         // previous run or another test in the same process; a unique suffix
         // keeps this record namespace private.
-        let dir = std::env::temp_dir().join(format!(
-            "active-key-control-record-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
+        let dir = crate::test_instance_dir("active-key-control-record");
         std::fs::create_dir_all(&dir).unwrap();
         let config = dir.join("config.toml");
         std::fs::write(&config, "").unwrap();

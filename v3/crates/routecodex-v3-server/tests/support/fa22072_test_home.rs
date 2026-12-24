@@ -32,7 +32,11 @@ impl TestHomeGuard {
             .join(port.to_string())
     }
 
-    fn new() -> Self {
+    pub fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+
+    pub fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
             "fa22072-boundary-{}-{}",
             std::process::id(),

@@ -357,6 +357,42 @@ async fn anthropic_messages_dotted_tools_roundtrip_on_xingchiapi_responses_first
     let _ = upstream_task.await;
 }
 
+// The 94da4bf4 failure came from two public-entry tests mutating the
+// process-global HOME at the same time and closing in the wrong order: the
+// outer guard restored a path the inner guard had already deleted. The guard
+// must therefore restore in last-in-first-out order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_home_guards_restore_in_last_in_first_out_order() {
+    let (_lock_home, _lock_guard) = TEST_LOCK.lock().await;
+    let original_home = std::env::var_os("HOME");
+    let outer = test_home::TestHomeGuard::new();
+    let outer_path = outer.path().to_path_buf();
+    assert!(outer_path.is_dir());
+    assert_eq!(
+        std::env::var_os("HOME"),
+        Some(outer_path.clone().into_os_string())
+    );
+    let inner = test_home::TestHomeGuard::new();
+    let inner_path = inner.path().to_path_buf();
+    assert_ne!(inner_path, outer_path, "each guard must own a private HOME");
+    assert_eq!(
+        std::env::var_os("HOME"),
+        Some(inner_path.clone().into_os_string())
+    );
+    drop(inner);
+    assert_eq!(
+        std::env::var_os("HOME"),
+        Some(outer_path.clone().into_os_string()),
+        "dropping the inner guard must restore the outer guard HOME"
+    );
+    drop(outer);
+    assert_eq!(
+        std::env::var_os("HOME"),
+        original_home,
+        "the outer guard must restore the original HOME"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn anthropic_messages_dotted_tools_roundtrip_on_openai_chat_first_attempt() {
     let (_home_guard, _lock) = TEST_LOCK.lock().await;

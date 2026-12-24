@@ -16,5 +16,6 @@ routecodex-v3-config = { path = "../routecodex-v3-config" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+libc = "0.2"
 thiserror = "1"
 toml = "0.8"

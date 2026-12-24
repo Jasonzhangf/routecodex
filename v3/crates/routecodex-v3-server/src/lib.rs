@@ -2851,5 +2851,32 @@ pub(crate) fn persist_v3_responses_relay_failure_sources(
         output.diagnostic_cause.as_ref(),
     );
 }
+/// Process-unique temporary path for a test instance.
+///
+/// A pid-only name is shared by every test in the process and by a repeated or
+/// concurrent run of the same test, so one case could delete or lock another
+/// case's directory. The name carries the case, the pid (for traceability), a
+/// monotonic per-process sequence and a nanosecond timestamp, so each instance
+/// owns a private path while staying readable in failure output.
+#[cfg(test)]
+pub(crate) fn test_instance_path(name: &str, suffix: &str) -> std::path::PathBuf {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    std::env::temp_dir().join(format!(
+        "{name}-{}-{seq}-{nanos}{suffix}",
+        std::process::id()
+    ))
+}
+
+/// Process-unique temporary directory for a test instance.
+#[cfg(test)]
+pub(crate) fn test_instance_dir(label: &str) -> std::path::PathBuf {
+    test_instance_path(label, "")
+}
+
 #[cfg(test)]
 mod tests;

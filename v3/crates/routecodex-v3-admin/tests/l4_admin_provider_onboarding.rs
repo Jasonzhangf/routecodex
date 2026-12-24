@@ -1606,3 +1606,86 @@ async fn health_test_reports_a_missing_credential_explicitly() {
         "no upstream call happened, so there is no upstream status: {payload}"
     );
 }
+
+#[tokio::test]
+async fn bind_post_replace_revision_failure_is_500_not_422() {
+    let (base, _state, home) = bind_test_server().await;
+    let token = admin_token(&home);
+    let config_path = home.join("config.toml");
+    let before = std::fs::read_to_string(&config_path).expect("config before");
+
+    // 预置坏 revision JSON：append 失败发生在配置原子替换之后。
+    let revisions = home.join("state").join("config-revisions.json");
+    std::fs::create_dir_all(revisions.parent().unwrap()).expect("state dir");
+    std::fs::write(&revisions, "NOT_VALID_JSON{{{").expect("corrupt revisions");
+
+    let response = http_client()
+        .post(format!("{base}/api/providers/routes/bind"))
+        .header("x-routecodex-admin-token", &token)
+        .json(&json!({
+            "provider_id": "p1",
+            "server_id": "routecodex_v3_4444",
+            "pool": "default",
+            "weight": 42,
+            "reason": "post replace revision failure"
+        }))
+        .send()
+        .await
+        .expect("bind response");
+
+    assert_eq!(
+        response.status().as_u16(),
+        500,
+        "partial commit is a server-side failure, not a client error"
+    );
+    let text = response.text().await.expect("error body");
+    assert!(
+        text.contains("was replaced but the revision entry failed"),
+        "explicit partial-commit diagnostic: {text}"
+    );
+    assert!(
+        text.contains("revision store"),
+        "original append cause retained: {text}"
+    );
+    assert_ne!(
+        std::fs::read_to_string(&config_path).expect("config after"),
+        before,
+        "config was replaced before the revision failed"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&revisions).expect("revisions untouched"),
+        "NOT_VALID_JSON{{{",
+        "revision ledger still unrecorded"
+    );
+}
+
+#[tokio::test]
+async fn bind_client_side_rejection_stays_422() {
+    let (base, _state, home) = bind_test_server().await;
+    let token = admin_token(&home);
+    let config_path = home.join("config.toml");
+    let before = std::fs::read_to_string(&config_path).expect("config before");
+
+    let response = http_client()
+        .post(format!("{base}/api/providers/routes/bind"))
+        .header("x-routecodex-admin-token", &token)
+        .json(&json!({
+            "provider_id": "p1",
+            "server_id": "routecodex_v3_4444",
+            "model": "undeclared-model"
+        }))
+        .send()
+        .await
+        .expect("bind response");
+
+    assert_eq!(
+        response.status().as_u16(),
+        422,
+        "request-level rejection keeps its existing client-error status"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&config_path).expect("config after"),
+        before,
+        "a rejected candidate must not touch the config"
+    );
+}

@@ -205,9 +205,244 @@ pub(crate) fn exited_handoff_requires_reconciliation(
     .unwrap_or(false)
 }
 
+// ---------------------------------------------------------------------------
+// Auth handle mode selection (declarative tables, zero branches)
+// ---------------------------------------------------------------------------
+
+/// Existence vector of the auth handle fields declared by one manifest entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AuthHandlePresence {
+    pub oauth: bool,
+    pub env: bool,
+    pub token_file: bool,
+    pub secret_file: bool,
+    pub secret_key: bool,
+    pub api_key: bool,
+}
+
+impl AuthHandlePresence {
+    pub(crate) fn legacy_facts(&self) -> [bool; 5] {
+        [
+            self.env,
+            self.token_file,
+            self.secret_file,
+            self.secret_key,
+            self.api_key,
+        ]
+    }
+
+    pub(crate) fn has_legacy_handle(&self) -> bool {
+        self.legacy_facts().iter().any(|present| *present)
+    }
+}
+
+/// Auth mode selected for one handle entry. `OAuth` is the control-plane
+/// declaration; the remaining variants are the four legacy shapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AuthHandleMode {
+    OAuth,
+    Env,
+    TokenFile,
+    SecretFileKey,
+    ApiKey,
+}
+
+/// Explicit rejection of an handle entry that matches no declared mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AuthHandleRejection {
+    Empty,
+    OAuthMixed,
+    InvalidShape,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthHandleFamily {
+    OAuth,
+    OAuthMixed,
+    LegacyShape,
+    Empty,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthHandleLegacyShape {
+    Env,
+    TokenFile,
+    SecretFileKey,
+    ApiKey,
+}
+
+// @table:decisions object=AuthHandleFamily module=lifecycle
+// facts: [oauth_declared, any_legacy_handle]
+const AUTH_HANDLE_FAMILY_ROWS: &[V3L0FlagPlaRow<AuthHandleFamily>] = &[
+    (&[Some(true), Some(true)], AuthHandleFamily::OAuthMixed),
+    (&[Some(true), Some(false)], AuthHandleFamily::OAuth),
+    (&[Some(false), Some(true)], AuthHandleFamily::LegacyShape),
+    (&[Some(false), Some(false)], AuthHandleFamily::Empty),
+];
+
+// @table:decisions object=AuthHandleLegacyShape module=lifecycle
+// facts: [env, token_file, secret_file, secret_key, api_key]
+const AUTH_HANDLE_LEGACY_SHAPE_ROWS: &[V3L0FlagPlaRow<AuthHandleLegacyShape>] = &[
+    (
+        &[
+            Some(true),
+            Some(false),
+            Some(false),
+            Some(false),
+            Some(false),
+        ],
+        AuthHandleLegacyShape::Env,
+    ),
+    (
+        &[
+            Some(false),
+            Some(true),
+            Some(false),
+            Some(false),
+            Some(false),
+        ],
+        AuthHandleLegacyShape::TokenFile,
+    ),
+    (
+        &[
+            Some(false),
+            Some(false),
+            Some(true),
+            Some(true),
+            Some(false),
+        ],
+        AuthHandleLegacyShape::SecretFileKey,
+    ),
+    (
+        &[
+            Some(false),
+            Some(false),
+            Some(false),
+            Some(false),
+            Some(true),
+        ],
+        AuthHandleLegacyShape::ApiKey,
+    ),
+];
+
+// @table:decisions object=AuthHandleMode module=lifecycle
+// columns: [family, legacy_shape, mode]
+const AUTH_HANDLE_MODE_ROWS: &[(
+    AuthHandleFamily,
+    Option<AuthHandleLegacyShape>,
+    Result<AuthHandleMode, AuthHandleRejection>,
+)] = &[
+    (AuthHandleFamily::OAuth, None, Ok(AuthHandleMode::OAuth)),
+    (
+        AuthHandleFamily::OAuthMixed,
+        None,
+        Err(AuthHandleRejection::OAuthMixed),
+    ),
+    (
+        AuthHandleFamily::Empty,
+        None,
+        Err(AuthHandleRejection::Empty),
+    ),
+    (
+        AuthHandleFamily::LegacyShape,
+        Some(AuthHandleLegacyShape::Env),
+        Ok(AuthHandleMode::Env),
+    ),
+    (
+        AuthHandleFamily::LegacyShape,
+        Some(AuthHandleLegacyShape::TokenFile),
+        Ok(AuthHandleMode::TokenFile),
+    ),
+    (
+        AuthHandleFamily::LegacyShape,
+        Some(AuthHandleLegacyShape::SecretFileKey),
+        Ok(AuthHandleMode::SecretFileKey),
+    ),
+    (
+        AuthHandleFamily::LegacyShape,
+        Some(AuthHandleLegacyShape::ApiKey),
+        Ok(AuthHandleMode::ApiKey),
+    ),
+];
+
+/// Resolve an handle existence vector to its declared auth mode.
+/// Every unmatched combination is an explicit `InvalidShape` rejection.
+pub(crate) fn auth_handle_mode(
+    presence: AuthHandlePresence,
+) -> Result<AuthHandleMode, AuthHandleRejection> {
+    let family = eval_slice_flag_pla(
+        AUTH_HANDLE_FAMILY_ROWS,
+        &[presence.oauth, presence.has_legacy_handle()],
+        "auth handle family PLA incomplete or ambiguous",
+    )
+    .map_err(|_| AuthHandleRejection::InvalidShape)?;
+    let shape = eval_slice_flag_pla(
+        AUTH_HANDLE_LEGACY_SHAPE_ROWS,
+        &presence.legacy_facts(),
+        "auth handle legacy shape PLA incomplete or ambiguous",
+    )
+    .ok();
+    // 非 legacy 的族把形状列留空（通配）：OAuth/OAuthMixed/Empty 不参与形状匹配。
+    select(AUTH_HANDLE_MODE_ROWS, |(row_family, row_shape, _)| {
+        *row_family == family && row_shape.is_none_or(|required| Some(required) == shape)
+    })
+    .map(|(_, _, mode)| *mode)
+    .unwrap_or(Err(AuthHandleRejection::InvalidShape))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auth_handle_mode_follows_declared_presence_table() {
+        let mode = |oauth, env, token_file, secret_file, secret_key, api_key| {
+            auth_handle_mode(AuthHandlePresence {
+                oauth,
+                env,
+                token_file,
+                secret_file,
+                secret_key,
+                api_key,
+            })
+        };
+        assert_eq!(
+            mode(true, false, false, false, false, false),
+            Ok(AuthHandleMode::OAuth)
+        );
+        assert_eq!(
+            mode(false, true, false, false, false, false),
+            Ok(AuthHandleMode::Env)
+        );
+        assert_eq!(
+            mode(false, false, true, false, false, false),
+            Ok(AuthHandleMode::TokenFile)
+        );
+        assert_eq!(
+            mode(false, false, false, true, true, false),
+            Ok(AuthHandleMode::SecretFileKey)
+        );
+        assert_eq!(
+            mode(false, false, false, false, false, true),
+            Ok(AuthHandleMode::ApiKey)
+        );
+        assert_eq!(
+            mode(false, false, false, false, false, false),
+            Err(AuthHandleRejection::Empty)
+        );
+        assert_eq!(
+            mode(true, false, false, false, false, true),
+            Err(AuthHandleRejection::OAuthMixed)
+        );
+        assert_eq!(
+            mode(false, false, false, true, false, false),
+            Err(AuthHandleRejection::InvalidShape)
+        );
+        assert_eq!(
+            mode(false, true, false, false, false, true),
+            Err(AuthHandleRejection::InvalidShape)
+        );
+    }
 
     #[test]
     fn resources_declare_owner_acquire_release_and_recovery() {
