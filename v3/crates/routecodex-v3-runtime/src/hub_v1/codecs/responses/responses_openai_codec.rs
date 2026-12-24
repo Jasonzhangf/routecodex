@@ -1,12 +1,39 @@
 use super::V3HubEntryProtocol;
 use crate::protocol_tables::responses_item_extension_field_pairs;
+use crate::protocol_tables::stage_tables::{run_stage, V3Stage, V3StageOperator};
 use provider_compat_core::namespace_tools::resolve_responses_tool_declarations;
 use serde_json::{json, Map, Value};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 #[path = "responses_openai_codec/chat_extension_merge.rs"]
 mod chat_extension_merge;
 #[path = "responses_openai_codec/tool_output.rs"]
 mod tool_output;
+// @table:decisions object=ResponsesToolOutputItemFields module=runtime-responses-openai-codec
+const RESPONSES_TOOL_OUTPUT_ITEM_FIELDS: &[(&str, bool)] = &[
+    ("type", true),
+    ("id", true),
+    ("status", true),
+    ("call_id", true),
+    ("tool_call_id", true),
+    ("tool_use_id", true),
+    ("output", true),
+    ("content", true),
+    ("routecodex_chat_extension", true),
+];
+// @table:decisions object=ResponsesToolOutputIdentityFields module=runtime-responses-openai-codec
+const RESPONSES_TOOL_OUTPUT_IDENTITY_FIELDS: &[(&str, bool)] =
+    &[("name", true), ("namespace", true)];
+// @table:decisions object=ResponsesToolResultAcceptedStatuses module=runtime-responses-openai-codec
+const RESPONSES_TOOL_RESULT_ACCEPTED_STATUSES: &[(&str, bool)] =
+    &[("completed", true), ("incomplete", true)];
+// @table:decisions object=ResponsesToolSchemaPropertyFields module=runtime-responses-openai-codec
+const RESPONSES_TOOL_SCHEMA_PROPERTY_FIELDS: &[(&str, bool)] = &[
+    ("type", true),
+    ("description", true),
+    ("items", true),
+    ("enum", true),
+];
+
 const ANTHROPIC_REASONING_EXTENSION: &str = "anthropic_reasoning";
 const ANTHROPIC_REASONING_BLOCKS_EXTENSION: &str = "anthropic_reasoning_blocks";
 pub(super) const RESPONSES_REASONING_ITEMS_EXTENSION: &str = "responses_reasoning_items";
@@ -14,17 +41,122 @@ pub(super) const RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION: &str = "responses_nativ
 pub(super) use tool_output::{
     canonical_content as responses_tool_output_content, image_url as responses_image_url,
 };
+
+// @table:decisions object=ResponsesRequestExtensionFields module=responses-openai-codec
+const RESPONSES_REQUEST_EXTENSION_FIELDS: &[(&str, bool)] =
+    &[("prompt_cache_key", true), ("store", true), ("text", true)];
+
+// @table:decisions object=ResponsesReasoningTextFields module=responses-openai-codec
+const RESPONSES_REASONING_TEXT_FIELDS: &[(&str, bool)] = &[
+    ("text", true),
+    ("content", true),
+    ("summary", true),
+    ("reasoning_content", true),
+    ("thinking", true),
+];
+
+// @table:decisions object=ResponsesImageSourceKeyFields module=responses-openai-codec
+const RESPONSES_IMAGE_SOURCE_KEY_FIELDS: &[(&str, bool)] = &[
+    ("image_url", true),
+    ("url", true),
+    ("file_url", true),
+    ("data", true),
+];
+
+// @table:decisions object=ResponsesImageMediaTypeFields module=responses-openai-codec
+const RESPONSES_IMAGE_MEDIA_TYPE_FIELDS: &[(&str, bool)] =
+    &[("media_type", true), ("mime_type", true)];
+
+// @table:decisions object=ResponsesInputItemKind module=responses-openai-codec
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResponsesInputItemKind {
+    AdditionalTools,
+    Message,
+    OutputText,
+    Reasoning,
+    AssistantToolCall,
+    ToolResult,
+    ToolSearchCall,
+    ToolSearchOutput,
+    AgentMessage,
+    Compaction,
+    Unsupported,
+}
+
+// @table:decisions object=ResponsesInputItemKinds module=runtime-codecs
+const RESPONSES_INPUT_ITEM_KINDS: &[(&str, ResponsesInputItemKind)] = &[
+    ("additional_tools", ResponsesInputItemKind::AdditionalTools),
+    ("message", ResponsesInputItemKind::Message),
+    ("output_text", ResponsesInputItemKind::OutputText),
+    ("reasoning", ResponsesInputItemKind::Reasoning),
+    ("function_call", ResponsesInputItemKind::AssistantToolCall),
+    ("tool_call", ResponsesInputItemKind::AssistantToolCall),
+    (
+        "custom_tool_call",
+        ResponsesInputItemKind::AssistantToolCall,
+    ),
+    ("function_call_output", ResponsesInputItemKind::ToolResult),
+    ("tool_call_output", ResponsesInputItemKind::ToolResult),
+    (
+        "custom_tool_call_output",
+        ResponsesInputItemKind::ToolResult,
+    ),
+    ("tool_result", ResponsesInputItemKind::ToolResult),
+    ("tool_message", ResponsesInputItemKind::ToolResult),
+    ("tool_search_call", ResponsesInputItemKind::ToolSearchCall),
+    (
+        "tool_search_output",
+        ResponsesInputItemKind::ToolSearchOutput,
+    ),
+    ("agent_message", ResponsesInputItemKind::AgentMessage),
+    ("compaction", ResponsesInputItemKind::Compaction),
+];
+
+fn classify_responses_input_item_kind(item_type: &str) -> ResponsesInputItemKind {
+    routecodex_v3_config::table_fsm::select(RESPONSES_INPUT_ITEM_KINDS, |(candidate, _)| {
+        candidate == &item_type
+    })
+    .map(|(_, kind)| *kind)
+    .unwrap_or(ResponsesInputItemKind::Unsupported)
+}
+
+// @table:decisions object=ResponsesManagedToolDeclarationType module=responses-openai-codec
+const RESPONSES_MANAGED_TOOL_DECLARATION_TYPES: &[(&str, bool)] =
+    &[("namespace", true), ("function", true), ("custom", true)];
+
+// @table:decisions object=ResponsesOpaquePartType module=responses-openai-codec
+const RESPONSES_OPAQUE_PART_TYPES: &[(&str, bool)] = &[("encrypted_content", true)];
+
+fn in_managed_declaration_types(kind: Option<&str>) -> bool {
+    kind.is_some_and(|kind| {
+        routecodex_v3_config::table_fsm::select(
+            RESPONSES_MANAGED_TOOL_DECLARATION_TYPES,
+            |(candidate, _)| *candidate == kind,
+        )
+        .map(|(_, keep)| *keep)
+        .unwrap_or(false)
+    })
+}
+
+fn is_opaque_part_type(part_type: Option<&str>) -> bool {
+    part_type.is_some_and(|part_type| {
+        routecodex_v3_config::table_fsm::select(RESPONSES_OPAQUE_PART_TYPES, |(candidate, _)| {
+            *candidate == part_type
+        })
+        .map(|(_, keep)| *keep)
+        .unwrap_or(false)
+    })
+}
 pub(crate) fn build_v3_chat_canonical_request_from_responses_payload(
     payload: &Value,
 ) -> Result<Value, String> {
     build_v3_chat_canonical_request_from_responses_semantic(payload, V3HubEntryProtocol::Responses)
 }
 
-pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
+fn build_responses_chat_messages_and_tools(
     payload: &Value,
-    entry_protocol: V3HubEntryProtocol,
-) -> Result<Value, String> {
-    let native_responses = entry_protocol == V3HubEntryProtocol::Responses;
+    native_responses: bool,
+) -> Result<(Vec<Value>, Vec<Value>), String> {
     let root = payload.as_object().ok_or_else(|| {
         "Responses request payload must be an object before OpenAI Chat encoding".to_string()
     })?;
@@ -90,8 +222,8 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
             turn_assistant_tail_index = None;
             continue;
         }
-        match item_type {
-            "additional_tools" => {
+        match classify_responses_input_item_kind(item_type) {
+            ResponsesInputItemKind::AdditionalTools => {
                 let embedded = item.get("tools").and_then(Value::as_array).ok_or_else(|| {
                     "Responses additional_tools.tools must be an array before OpenAI Chat encoding"
                         .to_string()
@@ -101,15 +233,12 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                     // stay here, such as the native discovery declaration and
                     // hosted tools. Identity declarations are already merged
                     // into one effective declaration per client identity.
-                    if !matches!(
-                        tool.get("type").and_then(Value::as_str),
-                        Some("namespace" | "function" | "custom")
-                    ) {
+                    if !in_managed_declaration_types(tool.get("type").and_then(Value::as_str)) {
                         tools.push(tool.clone());
                     }
                 }
             }
-            "message" => {
+            ResponsesInputItemKind::Message => {
                 let is_assistant_message = item
                     .get("role")
                     .and_then(Value::as_str)
@@ -133,7 +262,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                     turn_assistant_tail_index = None;
                 }
             }
-            "output_text" => {
+            ResponsesInputItemKind::OutputText => {
                 let mut message = build_v3_openai_chat_assistant_output_text_message(item);
                 if native_responses && pending_tool_message_index.is_some() {
                     attach_native_responses_input_order(&mut message, input_index);
@@ -147,7 +276,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                 )?;
                 turn_assistant_tail_index = Some(messages.len() - 1);
             }
-            "reasoning" => {
+            ResponsesInputItemKind::Reasoning => {
                 if let Some(mut message) = build_v3_openai_chat_assistant_reasoning_message(item) {
                     if native_responses && pending_tool_message_index.is_some() {
                         attach_native_responses_input_order(&mut message, input_index);
@@ -162,7 +291,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                     turn_assistant_tail_index = Some(messages.len() - 1);
                 }
             }
-            "function_call" | "tool_call" | "custom_tool_call" => {
+            ResponsesInputItemKind::AssistantToolCall => {
                 let mut message = build_v3_openai_chat_assistant_tool_call_message(item)?;
                 if native_responses {
                     message["tool_calls"][0]["routecodex_chat_extension"]
@@ -177,11 +306,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                 )?;
                 turn_assistant_tail_index = None;
             }
-            "function_call_output"
-            | "tool_call_output"
-            | "custom_tool_call_output"
-            | "tool_result"
-            | "tool_message" => {
+            ResponsesInputItemKind::ToolResult => {
                 let mut message = build_v3_openai_chat_tool_result_message(item, native_responses)?;
                 if native_responses {
                     message["routecodex_chat_extension"]["responses_tool_input_order"] =
@@ -196,7 +321,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                 )?;
                 turn_assistant_tail_index = None;
             }
-            "tool_search_call" => {
+            ResponsesInputItemKind::ToolSearchCall => {
                 let assistant = build_v3_openai_chat_tool_search_call_message(
                     item,
                     read_v3_non_empty_str(item.get("call_id")).ok_or_else(|| {
@@ -213,7 +338,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                 )?;
                 turn_assistant_tail_index = None;
             }
-            "tool_search_output" => {
+            ResponsesInputItemKind::ToolSearchOutput => {
                 let call_id = read_v3_non_empty_str(item.get("call_id")).ok_or_else(|| {
                     "Responses tool_search_output is missing call_id before Chat canonicalization"
                         .to_string()
@@ -232,7 +357,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                     tool_result,
                 )?;
             }
-            "agent_message" => {
+            ResponsesInputItemKind::AgentMessage => {
                 // Chat has no native agent item. Keep its complete business
                 // association for Responses projection, alongside visible Chat
                 // content. Only this decoded native item creates the carrier.
@@ -243,10 +368,7 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                         parts
                             .iter()
                             .filter(|part| {
-                                !matches!(
-                                    part.get("type").and_then(Value::as_str),
-                                    Some("encrypted_content")
-                                )
+                                !is_opaque_part_type(part.get("type").and_then(Value::as_str))
                             })
                             .cloned()
                             .collect::<Vec<Value>>()
@@ -274,16 +396,16 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
                 )?;
                 turn_assistant_tail_index = None;
             }
-            "compaction" => {
+            ResponsesInputItemKind::Compaction => {
                 // Client session-compaction marker. Its encrypted_content is Fernet
                 // ciphertext of prior context and must be discarded here, never
                 // encoded into provider messages: retaining it would pollute the
                 // conversation history rendered to the provider. Mirrors the
                 // encrypted-reasoning discard rule applied at response ingress.
             }
-            other => {
+            ResponsesInputItemKind::Unsupported => {
                 return Err(format!(
-                    "unsupported Responses input item type for OpenAI Chat provider encoding: {other}"
+                    "unsupported Responses input item type for OpenAI Chat provider encoding: {item_type}"
                 ));
             }
         }
@@ -292,93 +414,120 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
     if messages.is_empty() {
         return Err("OpenAI Chat provider encoding produced no messages".to_string());
     }
-    let mut request = root.clone();
-    for mapped in [
-        "input",
-        // The continuation owner consumes this known protocol locator. It is
-        // not an opaque business extension in canonical Chat.
-        "previous_response_id",
-        "instructions",
-        "metadata",
-        "client_metadata",
-        "prompt_cache_key",
-        "store",
-        "text",
-        "max_output_tokens",
-        "reasoning",
-    ] {
-        request.remove(mapped);
-    }
-    if let Some(model) = root.get("model") {
-        request.insert("model".to_string(), model.clone());
-    }
-    request.insert("messages".to_string(), Value::Array(messages));
-    if !tools.is_empty() {
-        request.insert("tools".to_string(), Value::Array(tools));
-    } else if let Some(value) = root.get("tools").filter(|value| !value.is_null()) {
-        request.insert("tools".to_string(), value.clone());
-    }
-    request.extend(routecodex_v3_config::table_fsm::matching_map(
-        &[
-            "tool_choice",
-            "parallel_tool_calls",
-            "user",
-            "temperature",
-            "top_p",
-            "top_k",
-            "logit_bias",
-            "seed",
-            "stream",
-            "response_format",
-            "max_tokens",
-            "stop",
-            "service_tier",
-            "prompt_cache_retention",
-            "background",
-            "conversation",
-            "max_tool_calls",
-            "prompt",
-            "truncation",
-            "web_search_options",
-            "thinking",
-        ],
-        |&key| root.get(key).map(|value| (key.to_string(), value.clone())),
-    ));
-    let mut responses_request_extension = Map::new();
-    if let Some(metadata) = root.get("metadata") {
-        if !metadata.is_object() {
-            return Err("Responses metadata/client_metadata must be an object".to_string());
-        }
-        responses_request_extension.insert("metadata".to_string(), metadata.clone());
-    }
-    if let Some(client_metadata) = root.get("client_metadata") {
-        if !client_metadata.is_object() {
-            return Err("Responses metadata/client_metadata must be an object".to_string());
-        }
-        responses_request_extension.insert("client_metadata".to_string(), client_metadata.clone());
-    }
-    responses_request_extension.extend(routecodex_v3_config::table_fsm::matching_map(
-        &["prompt_cache_key", "store", "text"],
-        |&key| root.get(key).map(|value| (key.to_string(), value.clone())),
-    ));
-    if !responses_request_extension.is_empty() {
-        request.insert(
-            "routecodex_chat_extension".to_string(),
-            json!({"responses_request": Value::Object(responses_request_extension)}),
-        );
-    }
-    if let Some(value) = root.get("max_output_tokens") {
-        request
-            .entry("max_completion_tokens".to_string())
-            .or_insert_with(|| value.clone());
-    }
-    if let Some(value) = root.get("top_logprobs") {
-        request.insert("logprobs".to_string(), Value::Bool(true));
-        request.insert("top_logprobs".to_string(), value.clone());
-    }
-    project_responses_reasoning_to_chat_fields(root, &mut request)?;
-    Ok(Value::Object(request))
+    Ok((messages, tools))
 }
+
+struct ResponsesRequestInboundOperators {
+    entry_protocol: V3HubEntryProtocol,
+}
+
+impl V3StageOperator for ResponsesRequestInboundOperators {
+    fn apply(
+        &self,
+        operator: &str,
+        root: &Value,
+        _source: Option<&Value>,
+        output: &mut Map<String, Value>,
+        _scratch: &mut BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        let payload = root;
+        let root = payload.as_object().ok_or_else(|| {
+            "Responses request payload must be an object before OpenAI Chat encoding".to_string()
+        })?;
+        match operator {
+            "responses.input_items" => {
+                let (messages, tools) = build_responses_chat_messages_and_tools(
+                    payload,
+                    self.entry_protocol == V3HubEntryProtocol::Responses,
+                )?;
+                output.insert("messages".to_string(), Value::Array(messages));
+                if !tools.is_empty() {
+                    output.insert("tools".to_string(), Value::Array(tools));
+                } else if let Some(value) = root.get("tools").filter(|value| !value.is_null()) {
+                    output.insert("tools".to_string(), value.clone());
+                }
+            }
+            "responses.top_logprobs" => {
+                if let Some(value) = root.get("top_logprobs") {
+                    output.insert("logprobs".to_string(), Value::Bool(true));
+                    output.insert("top_logprobs".to_string(), value.clone());
+                }
+            }
+            "responses.request_extension" => {
+                let mut responses_request_extension = Map::new();
+                if let Some(metadata) = root.get("metadata") {
+                    if !metadata.is_object() {
+                        return Err(
+                            "Responses metadata/client_metadata must be an object".to_string()
+                        );
+                    }
+                    responses_request_extension.insert("metadata".to_string(), metadata.clone());
+                }
+                if let Some(client_metadata) = root.get("client_metadata") {
+                    if !client_metadata.is_object() {
+                        return Err(
+                            "Responses metadata/client_metadata must be an object".to_string()
+                        );
+                    }
+                    responses_request_extension
+                        .insert("client_metadata".to_string(), client_metadata.clone());
+                }
+                responses_request_extension.extend(routecodex_v3_config::table_fsm::matching_map(
+                    RESPONSES_REQUEST_EXTENSION_FIELDS,
+                    |&(key, _)| root.get(key).map(|value| (key.to_string(), value.clone())),
+                ));
+                if !responses_request_extension.is_empty() {
+                    output.insert(
+                        "routecodex_chat_extension".to_string(),
+                        json!({"responses_request": Value::Object(responses_request_extension)}),
+                    );
+                }
+            }
+            "responses.reasoning" => {
+                project_responses_reasoning_to_chat_fields(root, output)?;
+            }
+            other => {
+                return Err(format!(
+                    "unknown Responses request inbound operator: {other}"
+                ))
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
+    payload: &Value,
+    entry_protocol: V3HubEntryProtocol,
+) -> Result<Value, String> {
+    let operators = ResponsesRequestInboundOperators { entry_protocol };
+    run_stage(V3Stage::RequestInbound, "responses", payload, &operators)
+}
+
+// @table:decisions object=ResponsesReasoningAllowedFields module=responses-openai-codec
+const RESPONSES_REASONING_ALLOWED_FIELDS: &[(&str, bool)] = &[
+    ("effort", true),
+    ("summary", true),
+    ("generate_summary", true),
+    ("context", true),
+    ("mode", true),
+];
+// @table:decisions object=ResponsesReasoningEffortValues module=responses-openai-codec
+const RESPONSES_REASONING_EFFORT_VALUES: &[(&str, bool)] = &[
+    ("none", true),
+    ("minimal", true),
+    ("low", true),
+    ("medium", true),
+    ("high", true),
+    ("xhigh", true),
+    ("max", true),
+];
+// @table:decisions object=ResponsesReasoningSummaryValues module=responses-openai-codec
+const RESPONSES_REASONING_SUMMARY_VALUES: &[(&str, bool)] =
+    &[("auto", true), ("concise", true), ("detailed", true)];
+// @table:decisions object=ResponsesReasoningContextValues module=responses-openai-codec
+const RESPONSES_REASONING_CONTEXT_VALUES: &[(&str, bool)] =
+    &[("auto", true), ("current_turn", true), ("all_turns", true)];
 
 fn project_responses_reasoning_to_chat_fields(
     root: &Map<String, Value>,
@@ -396,10 +545,12 @@ fn project_responses_reasoning_to_chat_fields(
         .as_object()
         .ok_or_else(|| "Responses reasoning must be an object".to_string())?;
     for key in reasoning.keys() {
-        if !matches!(
-            key.as_str(),
-            "effort" | "summary" | "generate_summary" | "context" | "mode"
-        ) {
+        if routecodex_v3_config::table_fsm::select(
+            RESPONSES_REASONING_ALLOWED_FIELDS,
+            |&(field, _)| field == key.as_str(),
+        )
+        .is_none()
+        {
             return Err(format!("Unsupported Responses reasoning field: {key}"));
         }
     }
@@ -409,10 +560,12 @@ fn project_responses_reasoning_to_chat_fields(
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "Responses reasoning.effort must be a non-empty string".to_string())?;
         let normalized = effort.trim().to_ascii_lowercase();
-        let effort = if matches!(
-            normalized.as_str(),
-            "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max"
-        ) {
+        let effort = if routecodex_v3_config::table_fsm::select(
+            RESPONSES_REASONING_EFFORT_VALUES,
+            |&(value, _)| value == normalized.as_str(),
+        )
+        .is_some()
+        {
             normalized
         } else {
             effort.to_string()
@@ -429,25 +582,31 @@ fn project_responses_reasoning_to_chat_fields(
         (None, None) => None,
     };
     if let Some(summary) = summary.filter(|value| !value.is_null()) {
-        if !summary
-            .as_str()
-            .is_some_and(|value| matches!(value, "auto" | "concise" | "detailed"))
-        {
+        if !summary.as_str().is_some_and(|value| {
+            routecodex_v3_config::table_fsm::select(
+                RESPONSES_REASONING_SUMMARY_VALUES,
+                |&(allowed, _)| allowed == value,
+            )
+            .is_some()
+        }) {
             return Err("Responses reasoning summary policy has an invalid value".to_string());
         }
         request.insert("reasoning_summary_policy".to_string(), summary.clone());
     }
     if let Some(context) = reasoning.get("context").filter(|value| !value.is_null()) {
-        if !context
-            .as_str()
-            .is_some_and(|value| matches!(value, "auto" | "current_turn" | "all_turns"))
-        {
+        if !context.as_str().is_some_and(|value| {
+            routecodex_v3_config::table_fsm::select(
+                RESPONSES_REASONING_CONTEXT_VALUES,
+                |&(allowed, _)| allowed == value,
+            )
+            .is_some()
+        }) {
             return Err("Responses reasoning.context has an invalid value".to_string());
         }
         request.insert("reasoning_context_policy".to_string(), context.clone());
     }
     if let Some(mode) = reasoning.get("mode").filter(|value| !value.is_null()) {
-        if !mode.as_str().is_some_and(|value| !value.trim().is_empty()) {
+        if mode.as_str().is_none_or(|value| value.trim().is_empty()) {
             return Err("Responses reasoning.mode must be a non-empty string".to_string());
         }
         request.insert("reasoning_mode".to_string(), mode.clone());
@@ -1160,18 +1319,14 @@ fn build_v3_openai_chat_tool_result_message(
     let extra_fields: Map<String, Value> = item
         .iter()
         .filter(|(key, _)| {
-            !matches!(
+            !(routecodex_v3_config::table_fsm::contains_key(
+                RESPONSES_TOOL_OUTPUT_ITEM_FIELDS,
                 key.as_str(),
-                "type"
-                    | "id"
-                    | "status"
-                    | "call_id"
-                    | "tool_call_id"
-                    | "tool_use_id"
-                    | "output"
-                    | "content"
-                    | "routecodex_chat_extension"
-            ) && !(call_id.is_none() && matches!(key.as_str(), "name" | "namespace"))
+            ) || (call_id.is_none()
+                && routecodex_v3_config::table_fsm::contains_key(
+                    RESPONSES_TOOL_OUTPUT_IDENTITY_FIELDS,
+                    key.as_str(),
+                )))
         })
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
@@ -1219,7 +1374,14 @@ fn copy_v3_responses_tool_result_status(
 ) -> Result<(), String> {
     match item.get("status") {
         None => Ok(()),
-        Some(_) if !matches!(item["status"].as_str(), Some("completed" | "incomplete")) => {
+        Some(_)
+            if !item["status"].as_str().is_some_and(|status| {
+                routecodex_v3_config::table_fsm::contains_key(
+                    RESPONSES_TOOL_RESULT_ACCEPTED_STATUSES,
+                    status,
+                )
+            }) =>
+        {
             Err(TOOL_RESULT_STATUS_ERROR.to_string())
         }
         Some(status) => {
@@ -1357,6 +1519,21 @@ fn copy_v3_responses_item_extension_fields(
     Ok(())
 }
 
+// @table:decisions object=ResponsesOpenAiChatTextContentPartTypes module=responses-codec
+const RESPONSES_OPENAI_CHAT_TEXT_PART_TYPES: &[(&str, bool)] =
+    &[("input_text", true), ("output_text", true), ("text", true)];
+// @table:decisions object=ResponsesOpenAiChatReasoningContentPartTypes module=responses-codec
+const RESPONSES_OPENAI_CHAT_REASONING_PART_TYPES: &[(&str, bool)] = &[
+    ("reasoning_text", true),
+    ("thinking", true),
+    ("reasoning", true),
+];
+// @table:decisions object=ResponsesOpenAiChatImageContentPartTypes module=responses-codec
+const RESPONSES_OPENAI_CHAT_IMAGE_PART_TYPES: &[(&str, bool)] =
+    &[("input_image", true), ("image_url", true)];
+// @table:decisions object=ResponsesOpenAiChatRefusalContentPartTypes module=responses-codec
+const RESPONSES_OPENAI_CHAT_REFUSAL_PART_TYPES: &[(&str, bool)] = &[("refusal", true)];
+
 fn build_v3_openai_chat_content_from_responses_content(
     content: Option<&Value>,
 ) -> Result<(Value, Vec<String>), String> {
@@ -1376,46 +1553,52 @@ fn build_v3_openai_chat_content_from_responses_content(
             "Responses message content part must be an object before OpenAI Chat encoding"
                 .to_string()
         })?;
-        match object.get("type").and_then(Value::as_str) {
-            Some("input_text" | "output_text" | "text") => {
-                let mut converted = object.clone();
-                converted.insert("type".to_string(), Value::String("text".to_string()));
-                if let Some(text) = converted.get_mut("text") {
-                    if !text.is_string() {
-                        *text = Value::String(text.to_string());
-                    }
+        let Some(part_type) = object.get("type").and_then(Value::as_str) else {
+            return Err(
+                "Responses message content part is missing type before OpenAI Chat encoding"
+                    .to_string(),
+            );
+        };
+        if routecodex_v3_config::table_fsm::contains_key(
+            RESPONSES_OPENAI_CHAT_TEXT_PART_TYPES,
+            part_type,
+        ) {
+            let mut converted = object.clone();
+            converted.insert("type".to_string(), Value::String("text".to_string()));
+            if let Some(text) = converted.get_mut("text") {
+                if !text.is_string() {
+                    *text = Value::String(text.to_string());
                 }
-                converted_parts.push(Value::Object(converted));
             }
-            Some("reasoning_text" | "thinking" | "reasoning") => {
-                reasoning_segments.extend(collect_v3_openai_chat_reasoning_segments(Some(part)));
-            }
-            Some("input_image" | "image_url") => {
-                converted_parts.push(convert_v3_responses_image_part_to_openai_chat_part(object));
-            }
-            Some("refusal") => {
-                // A provider refusal is legal business content: preserve it
-                // faithfully in the continuation history rather than treating
-                // the whole assistant message as unsupported.
-                let mut converted = object.clone();
-                if let Some(text) = converted.get_mut("refusal") {
-                    if !text.is_string() {
-                        *text = Value::String(text.to_string());
-                    }
+            converted_parts.push(Value::Object(converted));
+        } else if routecodex_v3_config::table_fsm::contains_key(
+            RESPONSES_OPENAI_CHAT_REASONING_PART_TYPES,
+            part_type,
+        ) {
+            reasoning_segments.extend(collect_v3_openai_chat_reasoning_segments(Some(part)));
+        } else if routecodex_v3_config::table_fsm::contains_key(
+            RESPONSES_OPENAI_CHAT_IMAGE_PART_TYPES,
+            part_type,
+        ) {
+            converted_parts.push(convert_v3_responses_image_part_to_openai_chat_part(object));
+        } else if routecodex_v3_config::table_fsm::contains_key(
+            RESPONSES_OPENAI_CHAT_REFUSAL_PART_TYPES,
+            part_type,
+        ) {
+            // A provider refusal is legal business content: preserve it
+            // faithfully in the continuation history rather than treating
+            // the whole assistant message as unsupported.
+            let mut converted = object.clone();
+            if let Some(text) = converted.get_mut("refusal") {
+                if !text.is_string() {
+                    *text = Value::String(text.to_string());
                 }
-                converted_parts.push(Value::Object(converted));
             }
-            Some(other) => {
-                return Err(format!(
-                    "unsupported Responses message content part for OpenAI Chat provider encoding: {other}"
-                ));
-            }
-            None => {
-                return Err(
-                    "Responses message content part is missing type before OpenAI Chat encoding"
-                        .to_string(),
-                );
-            }
+            converted_parts.push(Value::Object(converted));
+        } else {
+            return Err(format!(
+                "unsupported Responses message content part for OpenAI Chat provider encoding: {part_type}"
+            ));
         }
     }
     Ok((Value::Array(converted_parts), reasoning_segments))
@@ -1435,14 +1618,8 @@ fn collect_v3_openai_chat_reasoning_segments(value: Option<&Value>) -> Vec<Strin
             // Codex 回传的 reasoning item 常带显式 `content: null` 占位（明文在
             // `summary`），JSON null 等价于缺失，必须按 key 顺序取第一个非 null 值。
             let picked = routecodex_v3_config::table_fsm::matching_map(
-                &[
-                    "text",
-                    "content",
-                    "summary",
-                    "reasoning_content",
-                    "thinking",
-                ],
-                |&key| row.get(key).filter(|value| !value.is_null()),
+                RESPONSES_REASONING_TEXT_FIELDS,
+                |&(key, _)| row.get(key).filter(|value| !value.is_null()),
             )
             .next();
             picked
@@ -1473,10 +1650,10 @@ fn read_v3_trimmed_owned(text: &str) -> Option<String> {
 fn convert_v3_responses_image_part_to_openai_chat_part(part: &Map<String, Value>) -> Value {
     let image_url = responses_image_url(part);
     let source_key = image_url.as_ref().and_then(|_| {
-        routecodex_v3_config::table_fsm::ordered(&["image_url", "url", "file_url", "data"], |key| {
+        routecodex_v3_config::table_fsm::ordered(RESPONSES_IMAGE_SOURCE_KEY_FIELDS, |(key, _)| {
             part.contains_key(*key)
         })
-        .copied()
+        .map(|&(key, _)| key)
     });
     let mut converted = part.clone();
     converted.insert("type".to_string(), Value::String("image_url".to_string()));
@@ -1490,11 +1667,10 @@ fn convert_v3_responses_image_part_to_openai_chat_part(part: &Map<String, Value>
                 .and_then(Value::as_str)
                 .is_some_and(|data| !data.starts_with("data:image/"))
         {
-            if let Some(&media_type_key) =
-                routecodex_v3_config::table_fsm::ordered(&["media_type", "mime_type"], |key| {
-                    part.contains_key(*key)
-                })
-            {
+            if let Some(&(media_type_key, _)) = routecodex_v3_config::table_fsm::ordered(
+                RESPONSES_IMAGE_MEDIA_TYPE_FIELDS,
+                |(key, _)| part.contains_key(*key),
+            ) {
                 converted.remove(media_type_key);
             }
         }
@@ -1527,6 +1703,55 @@ fn read_v3_non_empty_str(value: Option<&Value>) -> Option<&str> {
         .filter(|value| !value.is_empty())
 }
 
+struct CodexToolSchemaDescriptor {
+    name: &'static str,
+    description: &'static str,
+    legacy_description: Option<&'static str>,
+    properties: &'static [&'static str],
+    required: &'static [&'static str],
+    integer_fields: &'static [&'static str],
+}
+
+// @table:decisions object=CodexToolSchemaDescriptor module=responses-codec
+const CODEX_TOOL_SCHEMA_DESCRIPTORS: &[CodexToolSchemaDescriptor] = &[
+    CodexToolSchemaDescriptor {
+        name: "exec_command",
+        description: "Runs a command in a PTY, returning output or a session ID.",
+        legacy_description: Some(
+            "Runs a command in a PTY, returning output or a session ID for ongoing interaction.",
+        ),
+        properties: &[
+            "cmd",
+            "justification",
+            "login",
+            "max_output_tokens",
+            "prefix_rule",
+            "sandbox_permissions",
+            "shell",
+            "tty",
+            "workdir",
+            "yield_time_ms",
+        ],
+        required: &["cmd"],
+        integer_fields: &["yield_time_ms", "max_output_tokens"],
+    },
+    CodexToolSchemaDescriptor {
+        name: "write_stdin",
+        description:
+            "Writes characters to an existing unified exec session and returns recent output.",
+        legacy_description: None,
+        properties: &["chars", "max_output_tokens", "session_id", "yield_time_ms"],
+        required: &["session_id"],
+        integer_fields: &["session_id", "yield_time_ms", "max_output_tokens"],
+    },
+];
+
+fn codex_tool_schema_descriptor(name: Option<&str>) -> Option<&'static CodexToolSchemaDescriptor> {
+    routecodex_v3_config::table_fsm::select(CODEX_TOOL_SCHEMA_DESCRIPTORS, |row| {
+        Some(row.name) == name
+    })
+}
+
 fn normalize_v3_codex_integer_tool_schema(tool: &mut Value) {
     let Some(tool_object) = tool.as_object_mut() else {
         return;
@@ -1541,38 +1766,13 @@ fn normalize_v3_codex_integer_tool_schema(tool: &mut Value) {
     let Some(tool_name) = tool_name else {
         return;
     };
-    let is_registered_codex_schema = match tool_name {
-        "exec_command" => is_registered_codex_tool_schema(
-            tool_object,
-            &[
-                "cmd",
-                "justification",
-                "login",
-                "max_output_tokens",
-                "prefix_rule",
-                "sandbox_permissions",
-                "shell",
-                "tty",
-                "workdir",
-                "yield_time_ms",
-            ],
-            &["cmd"],
-        ),
-        "write_stdin" => is_registered_codex_tool_schema(
-            tool_object,
-            &["chars", "max_output_tokens", "session_id", "yield_time_ms"],
-            &["session_id"],
-        ),
-        _ => false,
+    let Some(descriptor) = codex_tool_schema_descriptor(Some(tool_name)) else {
+        return;
     };
-    if !is_registered_codex_schema {
+    if !is_registered_codex_tool_schema(tool_object, descriptor.properties, descriptor.required) {
         return;
     }
-    let integer_fields: &[&str] = match tool_name {
-        "exec_command" => &["yield_time_ms", "max_output_tokens"],
-        "write_stdin" => &["session_id", "yield_time_ms", "max_output_tokens"],
-        _ => return,
-    };
+    let integer_fields = descriptor.integer_fields;
     let parameters = if tool_object.contains_key("parameters") {
         tool_object.get_mut("parameters")
     } else {
@@ -1603,31 +1803,34 @@ fn normalize_v3_codex_integer_tool_schema(tool: &mut Value) {
     }
 }
 
+// @table:decisions object=CodexToolSchemaFields module=responses-openai-codec
+const CODEX_TOOL_SCHEMA_FIELDS: &[(&str, bool)] = &[
+    ("description", true),
+    ("name", true),
+    ("parameters", true),
+    ("strict", true),
+    ("type", true),
+];
+
 pub(crate) fn is_registered_codex_tool_schema(
     tool: &Map<String, Value>,
     property_names: &[&str],
     required_names: &[&str],
 ) -> bool {
     let tool_name = tool.get("name").and_then(Value::as_str);
-    let expected_description = match tool_name {
-        Some("exec_command") => Some("Runs a command in a PTY, returning output or a session ID."),
-        Some("write_stdin") => {
-            Some("Writes characters to an existing unified exec session and returns recent output.")
-        }
-        _ => None,
-    };
+    let descriptor = codex_tool_schema_descriptor(tool_name);
     let description = tool.get("description").and_then(Value::as_str);
-    let registered_description = description == expected_description
-        || (tool_name == Some("exec_command")
-            && description
-                == Some(
-                    "Runs a command in a PTY, returning output or a session ID for ongoing interaction.",
-                ));
+    let registered_description = descriptor.is_some_and(|descriptor| {
+        description == Some(descriptor.description)
+            || descriptor
+                .legacy_description
+                .is_some_and(|legacy| description == Some(legacy))
+    });
     if !tool.keys().all(|key| {
-        matches!(
-            key.as_str(),
-            "description" | "name" | "parameters" | "strict" | "type"
-        )
+        routecodex_v3_config::table_fsm::select(CODEX_TOOL_SCHEMA_FIELDS, |&(field, _)| {
+            field == key.as_str()
+        })
+        .is_some()
     }) || !registered_description
     {
         return false;
@@ -1669,10 +1872,12 @@ pub(crate) fn is_registered_codex_tool_schema(
         let Some(property) = property.as_object() else {
             return false;
         };
-        if !property
-            .keys()
-            .all(|key| matches!(key.as_str(), "type" | "description" | "items" | "enum"))
-        {
+        if !property.keys().all(|key| {
+            routecodex_v3_config::table_fsm::contains_key(
+                RESPONSES_TOOL_SCHEMA_PROPERTY_FIELDS,
+                key.as_str(),
+            )
+        }) {
             return false;
         }
         if property.get("items").is_some()
@@ -1729,3 +1934,60 @@ mod responses_openai_codec_tests;
 
 #[cfg(test)]
 mod responses_openai_codec_extra_tests;
+
+#[cfg(test)]
+mod classification_tests {
+    use super::*;
+
+    #[test]
+    fn known_input_item_types_classify_to_their_kind() {
+        let cases = [
+            ("additional_tools", ResponsesInputItemKind::AdditionalTools),
+            ("message", ResponsesInputItemKind::Message),
+            ("output_text", ResponsesInputItemKind::OutputText),
+            ("reasoning", ResponsesInputItemKind::Reasoning),
+            ("function_call", ResponsesInputItemKind::AssistantToolCall),
+            ("tool_call", ResponsesInputItemKind::AssistantToolCall),
+            (
+                "custom_tool_call",
+                ResponsesInputItemKind::AssistantToolCall,
+            ),
+            ("function_call_output", ResponsesInputItemKind::ToolResult),
+            ("tool_call_output", ResponsesInputItemKind::ToolResult),
+            (
+                "custom_tool_call_output",
+                ResponsesInputItemKind::ToolResult,
+            ),
+            ("tool_result", ResponsesInputItemKind::ToolResult),
+            ("tool_message", ResponsesInputItemKind::ToolResult),
+            ("tool_search_call", ResponsesInputItemKind::ToolSearchCall),
+            (
+                "tool_search_output",
+                ResponsesInputItemKind::ToolSearchOutput,
+            ),
+            ("agent_message", ResponsesInputItemKind::AgentMessage),
+            ("compaction", ResponsesInputItemKind::Compaction),
+        ];
+        for (item_type, expected) in cases {
+            assert_eq!(
+                classify_responses_input_item_kind(item_type),
+                expected,
+                "item type {item_type}"
+            );
+        }
+        assert_eq!(
+            classify_responses_input_item_kind("unknown_item"),
+            ResponsesInputItemKind::Unsupported
+        );
+    }
+
+    #[test]
+    fn managed_declaration_and_opaque_part_sets_are_closed() {
+        for kind in ["namespace", "function", "custom"] {
+            assert!(in_managed_declaration_types(Some(kind)));
+        }
+        assert!(!in_managed_declaration_types(Some("web_search")));
+        assert!(is_opaque_part_type(Some("encrypted_content")));
+        assert!(!is_opaque_part_type(Some("text")));
+    }
+}

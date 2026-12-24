@@ -159,6 +159,7 @@ pub(crate) fn apply_direct_provider_response_compat_value(
                 V3HubProviderWireProtocol::OpenAiChat => V3HubEntryProtocol::OpenAiChat,
                 V3HubProviderWireProtocol::Anthropic => V3HubEntryProtocol::Anthropic,
                 V3HubProviderWireProtocol::Gemini => V3HubEntryProtocol::Gemini,
+                V3HubProviderWireProtocol::OpenAiImages => V3HubEntryProtocol::OpenAiImages,
             },
             provider_protocol,
             V3HubExecutionMode::Direct,

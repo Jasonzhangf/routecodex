@@ -2121,11 +2121,11 @@ features:
   - v3-protocol-anthropic-03
   - v3-protocol-anthropic-04
   entry_symbols:
-  - characterize_v3_anthropic_client_input_to_hub_semantic
-  - collect_v3_anthropic_request_shape_branch_semantics
-  - characterize_v3_anthropic_hub_semantic_to_provider_wire
-  - characterize_v3_anthropic_provider_raw_to_hub_response_semantic
-  - characterize_v3_anthropic_hub_response_semantic_to_client_projection
+  - validate_v3_anthropic_client_input_payload
+  - encode_v3_anthropic_request_as_responses_semantic
+  - encode_v3_responses_semantic_as_anthropic_request
+  - validate_v3_anthropic_provider_response_payload
+  - project_v3_anthropic_message_as_responses_response
   allowed_paths:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/projection_context.rs
@@ -2183,10 +2183,10 @@ features:
   - v3-protocol-openai-chat-03
   - v3-protocol-openai-chat-04
   entry_symbols:
-  - characterize_v3_openai_chat_client_input_to_hub_semantic
-  - characterize_v3_openai_chat_hub_semantic_to_provider_wire
-  - characterize_v3_openai_chat_provider_raw_to_hub_response_semantic
-  - characterize_v3_openai_chat_hub_response_semantic_to_client_projection
+  - validate_v3_openai_chat_client_input_payload
+  - validate_v3_openai_chat_provider_response_payload
+  - validate_v3_openai_chat_provider_response_payload
+  - validate_v3_openai_chat_provider_response_payload
   allowed_paths:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec_tests.rs
@@ -2237,14 +2237,14 @@ features:
   - v3-protocol-gemini-03
   - v3-protocol-gemini-04
   entry_symbols:
-  - characterize_v3_gemini_client_input_to_hub_semantic
-  - collect_v3_gemini_request_shape_branch_semantics
-  - collect_v3_gemini_request_tool_config_semantics
-  - collect_v3_gemini_request_thinking_config_semantics
-  - collect_v3_gemini_request_generation_config_scalar_semantics
-  - characterize_v3_gemini_hub_semantic_to_provider_wire
-  - characterize_v3_gemini_provider_raw_to_hub_response_semantic
-  - characterize_v3_gemini_hub_response_semantic_to_client_projection
+  - validate_v3_gemini_client_input_payload
+  - build_v3_chat_canonical_request_from_gemini_payload
+  - build_v3_chat_canonical_request_from_gemini_payload
+  - build_v3_chat_canonical_request_from_gemini_payload
+  - build_v3_chat_canonical_request_from_gemini_payload
+  - validate_v3_gemini_provider_response_payload
+  - validate_v3_gemini_provider_response_payload
+  - project_v3_gemini_relay_runtime_failure
   allowed_paths:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
   - v3/crates/routecodex-v3-runtime/tests/hub_gemini_codec_characterization.rs
@@ -3572,7 +3572,7 @@ features:
   - execute_responses_direct_server_outcome
   - execute_responses_relay_websocket_output
   - send_responses_relay_websocket_output
-  - send_responses_websocket_committed_sse_stream
+  - send_responses_websocket_sse_stream
   allowed_paths:
   - v3/crates/routecodex-v3-server/Cargo.toml
   - v3/crates/routecodex-v3-server/src/lib.rs
@@ -3748,9 +3748,9 @@ features:
   - v3-protocol-boundary-compat-01
   - v3-protocol-boundary-compat-02
   entry_symbols:
-  - characterize_v3_openai_chat_client_input_to_hub_semantic
-  - characterize_v3_openai_chat_provider_raw_to_hub_response_semantic
-  - characterize_v3_gemini_client_input_to_hub_semantic
+  - validate_v3_openai_chat_client_input_payload
+  - validate_v3_openai_chat_provider_response_payload
+  - validate_v3_gemini_client_input_payload
   - govern_protocol_tool_identity_at_req04
   - govern_v3_hub_relay_response
   - build_provider_req_compat_06_from_v3_hub_req_outbound_07

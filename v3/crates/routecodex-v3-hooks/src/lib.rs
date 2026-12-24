@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 mod control;
+mod intent_delivery_chip;
 pub use control::*;
 mod appserver;
 pub use appserver::*;
@@ -46,15 +47,23 @@ pub enum HooksUnavailableReason {
     Crashed,
 }
 
+// @table:decisions object=HooksUnavailableReasonName module=hooks
+const HOOKS_UNAVAILABLE_REASON_NAMES: &[(HooksUnavailableReason, &str)] = &[
+    (HooksUnavailableReason::Disabled, "disabled"),
+    (HooksUnavailableReason::Missing, "missing"),
+    (HooksUnavailableReason::Timeout, "timeout"),
+    (
+        HooksUnavailableReason::InvalidReadiness,
+        "invalid_readiness",
+    ),
+    (HooksUnavailableReason::Crashed, "crashed"),
+];
+
 impl HooksUnavailableReason {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Disabled => "disabled",
-            Self::Missing => "missing",
-            Self::Timeout => "timeout",
-            Self::InvalidReadiness => "invalid_readiness",
-            Self::Crashed => "crashed",
-        }
+        routecodex_v3_fsm::select(HOOKS_UNAVAILABLE_REASON_NAMES, |row| row.0 == self)
+            .map(|row| row.1)
+            .expect("hooks unavailable reason table must cover every reason")
     }
 }
 
@@ -126,12 +135,17 @@ pub enum Namespace {
     CodexApp,
 }
 
+// @table:decisions object=HooksNamespaceName module=hooks
+const HOOKS_NAMESPACE_NAMES: &[(Namespace, &str)] = &[
+    (Namespace::CodexTui, "codex_tui"),
+    (Namespace::CodexApp, "codex_app"),
+];
+
 impl Namespace {
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::CodexTui => "codex_tui",
-            Self::CodexApp => "codex_app",
-        }
+        routecodex_v3_fsm::select(HOOKS_NAMESPACE_NAMES, |row| row.0 == self)
+            .map(|row| row.1)
+            .expect("hooks namespace table must cover every namespace")
     }
 }
 
@@ -190,60 +204,81 @@ enum DeliveryStateOp {
     MarkRead,
 }
 
-const DELIVERY_STATE_FSM: routecodex_v3_fsm::TableFsmSpec<
-    DeliveryState,
-    DeliveryStateOp,
-    (),
-    DeliveryState,
-> = routecodex_v3_fsm::TableFsmSpec {
-    is_terminal: |s| s == DeliveryState::Read,
-    terminal_reason: "delivery evidence already reached Read",
-    rules: &[
-        routecodex_v3_fsm::TableFsmOpRule {
-            op: DeliveryStateOp::AdvanceToReply,
-            guard: |s, _| {
-                if s == DeliveryState::Executed {
-                    Ok(())
-                } else {
-                    Err("requires Executed state".into())
-                }
-            },
-            plan: |_, _| DeliveryState::Replied,
-        },
-        routecodex_v3_fsm::TableFsmOpRule {
-            op: DeliveryStateOp::MarkRead,
-            guard: |s, _| {
-                if s == DeliveryState::Replied {
-                    Ok(())
-                } else {
-                    Err("requires Replied state".into())
-                }
-            },
-            plan: |_, _| DeliveryState::Read,
-        },
-    ],
-    apply: |_, &next| next,
-};
+#[derive(Debug, Clone, Copy)]
+struct DeliveryStateTransition {
+    from: DeliveryState,
+    op: DeliveryStateOp,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    guard: &'static str,
+    to: DeliveryState,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    emit: &'static str,
+}
+
+// @table:transitions object=DeliveryEvidence module=hooks initial=Accepted,Executed terminal=Read,Accepted,Delivered
+const DELIVERY_STATE_TRANSITIONS: &[DeliveryStateTransition] = &[
+    DeliveryStateTransition {
+        from: DeliveryState::Executed,
+        op: DeliveryStateOp::AdvanceToReply,
+        guard: "executed",
+        to: DeliveryState::Replied,
+        emit: "delivery.replied",
+    },
+    DeliveryStateTransition {
+        from: DeliveryState::Replied,
+        op: DeliveryStateOp::MarkRead,
+        guard: "replied",
+        to: DeliveryState::Read,
+        emit: "delivery.read",
+    },
+];
+
+fn delivery_state_deny_reason(state: DeliveryState, op: DeliveryStateOp) -> String {
+    if state == DeliveryState::Read {
+        return "delivery evidence already reached Read".to_string();
+    }
+    match op {
+        DeliveryStateOp::AdvanceToReply => "requires Executed state".to_string(),
+        DeliveryStateOp::MarkRead => "requires Replied state".to_string(),
+    }
+}
+
+fn evaluate_delivery_state_transition(
+    state: DeliveryState,
+    op: DeliveryStateOp,
+) -> Result<DeliveryState, String> {
+    routecodex_v3_fsm::decide_one(
+        DELIVERY_STATE_TRANSITIONS,
+        |row| row.from == state && row.op == op,
+        |row| *row,
+    )
+    .map(|row| row.to)
+    .map_err(|_| delivery_state_deny_reason(state, op))
+}
+
+// @table:decisions object=DeliveryStateRank module=hooks
+const DELIVERY_STATE_RANKS: &[(DeliveryState, u8)] = &[
+    (DeliveryState::Accepted, 0),
+    (DeliveryState::Delivered, 1),
+    (DeliveryState::Executed, 2),
+    (DeliveryState::Replied, 3),
+    (DeliveryState::Read, 4),
+];
 
 impl DeliveryEvidenceRecord {
     fn rank(&self) -> u8 {
-        match self.state {
-            DeliveryState::Accepted => 0,
-            DeliveryState::Delivered => 1,
-            DeliveryState::Executed => 2,
-            DeliveryState::Replied => 3,
-            DeliveryState::Read => 4,
-        }
+        routecodex_v3_fsm::select(DELIVERY_STATE_RANKS, |row| row.0 == self.state)
+            .map(|row| row.1)
+            .expect("delivery state rank table must cover every state")
     }
 
     pub fn advance_to_reply(&self) -> Result<Self, DeliveryEvidenceError> {
-        let plan = DELIVERY_STATE_FSM
-            .evaluate(self.state, DeliveryStateOp::AdvanceToReply, &())
+        let next = evaluate_delivery_state_transition(self.state, DeliveryStateOp::AdvanceToReply)
             .map_err(|_| {
                 DeliveryEvidenceError::MissingReplyEvidence(self.intent_id.clone(), self.state)
             })?;
         Ok(Self {
-            state: DELIVERY_STATE_FSM.apply(self.state, &plan),
+            state: next,
             ..self.clone()
         })
     }
@@ -253,13 +288,12 @@ impl DeliveryEvidenceRecord {
         cursor: &str,
         read_item_id: &str,
     ) -> Result<Self, DeliveryEvidenceError> {
-        let plan = DELIVERY_STATE_FSM
-            .evaluate(self.state, DeliveryStateOp::MarkRead, &())
+        let next = evaluate_delivery_state_transition(self.state, DeliveryStateOp::MarkRead)
             .map_err(|_| {
                 DeliveryEvidenceError::MissingReadEvidence(self.intent_id.clone(), self.state)
             })?;
         Ok(Self {
-            state: DELIVERY_STATE_FSM.apply(self.state, &plan),
+            state: next,
             cursor: Some(cursor.to_string()),
             read_item_id: Some(read_item_id.to_string()),
             ..self.clone()
@@ -574,75 +608,179 @@ pub enum PersistedIntentPhase {
     Failed,
 }
 
-const PERSISTED_INTENT_PHASE_FSM: routecodex_v3_fsm::TableFsmSpec<
-    PersistedIntentPhase,
-    PersistedIntentPhase,
-    (),
-    PersistedIntentPhase,
-> = routecodex_v3_fsm::TableFsmSpec {
-    is_terminal: |_| false,
-    terminal_reason: "",
-    rules: &[
-        routecodex_v3_fsm::TableFsmOpRule {
-            op: PersistedIntentPhase::Pending,
-            guard: |_, _| Ok(()),
-            plan: |_, _| PersistedIntentPhase::Pending,
-        },
-        routecodex_v3_fsm::TableFsmOpRule {
-            op: PersistedIntentPhase::Deferred,
-            guard: |p, _| {
-                if matches!(
-                    p,
-                    PersistedIntentPhase::Pending | PersistedIntentPhase::Deferred
-                ) {
-                    Ok(())
-                } else {
-                    Err("cannot defer an already settled intent".into())
-                }
-            },
-            plan: |_, _| PersistedIntentPhase::Deferred,
-        },
-        routecodex_v3_fsm::TableFsmOpRule {
-            op: PersistedIntentPhase::Sent,
-            guard: |p, _| {
-                if matches!(
-                    p,
-                    PersistedIntentPhase::Pending
-                        | PersistedIntentPhase::Deferred
-                        | PersistedIntentPhase::UnknownDelivery
-                        | PersistedIntentPhase::Sent
-                ) {
-                    Ok(())
-                } else {
-                    Err("cannot mark failed intent as Sent".into())
-                }
-            },
-            plan: |_, _| PersistedIntentPhase::Sent,
-        },
-        routecodex_v3_fsm::TableFsmOpRule {
-            op: PersistedIntentPhase::UnknownDelivery,
-            guard: |p, _| {
-                if matches!(
-                    p,
-                    PersistedIntentPhase::Pending
-                        | PersistedIntentPhase::Deferred
-                        | PersistedIntentPhase::UnknownDelivery
-                ) {
-                    Ok(())
-                } else {
-                    Err("cannot downgrade settled intent to UnknownDelivery".into())
-                }
-            },
-            plan: |_, _| PersistedIntentPhase::UnknownDelivery,
-        },
-        routecodex_v3_fsm::TableFsmOpRule {
-            op: PersistedIntentPhase::Failed,
-            guard: |_, _| Ok(()),
-            plan: |_, _| PersistedIntentPhase::Failed,
-        },
-    ],
-    apply: |_, &next| next,
-};
+#[derive(Debug, Clone, Copy)]
+struct PersistedIntentPhaseTransition {
+    from: PersistedIntentPhase,
+    op: PersistedIntentPhase,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    guard: &'static str,
+    to: PersistedIntentPhase,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    emit: &'static str,
+}
+
+// @table:transitions object=PersistedIntent module=hooks initial=Pending
+const PERSISTED_INTENT_PHASE_TRANSITIONS: &[PersistedIntentPhaseTransition] = &[
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Pending,
+        op: PersistedIntentPhase::Pending,
+        guard: "always",
+        to: PersistedIntentPhase::Pending,
+        emit: "intent.pending",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Deferred,
+        op: PersistedIntentPhase::Pending,
+        guard: "always",
+        to: PersistedIntentPhase::Pending,
+        emit: "intent.pending",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Sent,
+        op: PersistedIntentPhase::Pending,
+        guard: "always",
+        to: PersistedIntentPhase::Pending,
+        emit: "intent.pending",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::UnknownDelivery,
+        op: PersistedIntentPhase::Pending,
+        guard: "always",
+        to: PersistedIntentPhase::Pending,
+        emit: "intent.pending",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Failed,
+        op: PersistedIntentPhase::Pending,
+        guard: "always",
+        to: PersistedIntentPhase::Pending,
+        emit: "intent.pending",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Pending,
+        op: PersistedIntentPhase::Deferred,
+        guard: "unsettled",
+        to: PersistedIntentPhase::Deferred,
+        emit: "intent.deferred",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Deferred,
+        op: PersistedIntentPhase::Deferred,
+        guard: "unsettled",
+        to: PersistedIntentPhase::Deferred,
+        emit: "intent.deferred",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Pending,
+        op: PersistedIntentPhase::Sent,
+        guard: "not_failed",
+        to: PersistedIntentPhase::Sent,
+        emit: "intent.sent",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Deferred,
+        op: PersistedIntentPhase::Sent,
+        guard: "not_failed",
+        to: PersistedIntentPhase::Sent,
+        emit: "intent.sent",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::UnknownDelivery,
+        op: PersistedIntentPhase::Sent,
+        guard: "not_failed",
+        to: PersistedIntentPhase::Sent,
+        emit: "intent.sent",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Sent,
+        op: PersistedIntentPhase::Sent,
+        guard: "not_failed",
+        to: PersistedIntentPhase::Sent,
+        emit: "intent.sent",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Pending,
+        op: PersistedIntentPhase::UnknownDelivery,
+        guard: "unsettled_or_unknown",
+        to: PersistedIntentPhase::UnknownDelivery,
+        emit: "intent.unknown_delivery",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Deferred,
+        op: PersistedIntentPhase::UnknownDelivery,
+        guard: "unsettled_or_unknown",
+        to: PersistedIntentPhase::UnknownDelivery,
+        emit: "intent.unknown_delivery",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::UnknownDelivery,
+        op: PersistedIntentPhase::UnknownDelivery,
+        guard: "unsettled_or_unknown",
+        to: PersistedIntentPhase::UnknownDelivery,
+        emit: "intent.unknown_delivery",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Pending,
+        op: PersistedIntentPhase::Failed,
+        guard: "always",
+        to: PersistedIntentPhase::Failed,
+        emit: "intent.failed",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Deferred,
+        op: PersistedIntentPhase::Failed,
+        guard: "always",
+        to: PersistedIntentPhase::Failed,
+        emit: "intent.failed",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Sent,
+        op: PersistedIntentPhase::Failed,
+        guard: "always",
+        to: PersistedIntentPhase::Failed,
+        emit: "intent.failed",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::UnknownDelivery,
+        op: PersistedIntentPhase::Failed,
+        guard: "always",
+        to: PersistedIntentPhase::Failed,
+        emit: "intent.failed",
+    },
+    PersistedIntentPhaseTransition {
+        from: PersistedIntentPhase::Failed,
+        op: PersistedIntentPhase::Failed,
+        guard: "always",
+        to: PersistedIntentPhase::Failed,
+        emit: "intent.failed",
+    },
+];
+
+fn persisted_intent_phase_deny_reason(op: PersistedIntentPhase) -> String {
+    match op {
+        PersistedIntentPhase::Deferred => "cannot defer an already settled intent".to_string(),
+        PersistedIntentPhase::Sent => "cannot mark failed intent as Sent".to_string(),
+        PersistedIntentPhase::UnknownDelivery => {
+            "cannot downgrade settled intent to UnknownDelivery".to_string()
+        }
+        PersistedIntentPhase::Pending | PersistedIntentPhase::Failed => {
+            "persisted intent phase transition is not declared".to_string()
+        }
+    }
+}
+
+fn evaluate_persisted_intent_phase_transition(
+    state: PersistedIntentPhase,
+    op: PersistedIntentPhase,
+) -> Result<PersistedIntentPhase, String> {
+    routecodex_v3_fsm::decide_one(
+        PERSISTED_INTENT_PHASE_TRANSITIONS,
+        |row| row.from == state && row.op == op,
+        |row| *row,
+    )
+    .map(|row| row.to)
+    .map_err(|_| persisted_intent_phase_deny_reason(op))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -975,7 +1113,7 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
         let existing_snapshot = self.intents.get(&intent.intent_id).cloned();
         let admission = v3_hooks_intent_delivery_chain()
             .run(
-                &(),
+                &V3HooksIntentDeliveryColdPolicy::default(),
                 V3HooksIntentDeliveryState::DedupCheck {
                     intent: intent.clone(),
                     existing: existing_snapshot,
@@ -1024,7 +1162,7 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
             })?;
         let gate_plan = v3_hooks_intent_delivery_chain()
             .run(
-                &(),
+                &V3HooksIntentDeliveryColdPolicy::default(),
                 V3HooksIntentDeliveryState::ReadinessGate {
                     intent: intent.clone(),
                     status,
@@ -1053,7 +1191,7 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
         let attempt_res = self.transport.send_message_with_baseline(&intent);
         let settle_plan = v3_hooks_intent_delivery_chain()
             .run(
-                &(),
+                &V3HooksIntentDeliveryColdPolicy::default(),
                 V3HooksIntentDeliveryState::SettleTransport {
                     intent_id: intent.intent_id.clone(),
                     attempt_result: attempt_res,
@@ -1117,8 +1255,8 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
         outcome: DispatchOutcome,
     ) {
         if let Some(record) = self.intents.get_mut(intent_id) {
-            if let Ok(next) = PERSISTED_INTENT_PHASE_FSM.evaluate(record.phase, phase, &()) {
-                record.phase = PERSISTED_INTENT_PHASE_FSM.apply(record.phase, &next);
+            if let Ok(next) = evaluate_persisted_intent_phase_transition(record.phase, phase) {
+                record.phase = next;
             }
             record.outcome = Some(outcome);
             record.error = None;
@@ -1128,9 +1266,9 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
     fn record_sent_attempt(&mut self, intent_id: &str, attempt: SendAttemptEvidence) {
         if let Some(record) = self.intents.get_mut(intent_id) {
             if let Ok(next) =
-                PERSISTED_INTENT_PHASE_FSM.evaluate(record.phase, PersistedIntentPhase::Sent, &())
+                evaluate_persisted_intent_phase_transition(record.phase, PersistedIntentPhase::Sent)
             {
-                record.phase = PERSISTED_INTENT_PHASE_FSM.apply(record.phase, &next);
+                record.phase = next;
             }
             record.baseline = attempt.baseline;
             record.evidence = vec![attempt.delivery.clone()];
@@ -1184,183 +1322,10 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
     }
 }
 
-pub enum V3HooksIntentDeliveryState {
-    DedupCheck {
-        intent: MessageIntent,
-        existing: Option<PersistedIntentRecord>,
-    },
-    ReadinessGate {
-        intent: MessageIntent,
-        status: SessionStatus,
-        attempt_result: Option<Result<SendAttemptEvidence, AppServerError>>,
-    },
-    SettleTransport {
-        intent_id: String,
-        attempt_result: Result<SendAttemptEvidence, AppServerError>,
-    },
-}
-
-pub enum V3HooksIntentDeliveryPlan {
-    RejectConflict(String),
-    ReplayOutcome(DispatchOutcome),
-    RejectPriorIncomplete(String),
-    AdmitPending,
-    DeferIdleOnly {
-        outcome: DispatchOutcome,
-    },
-    ProceedToSend,
-    CommitSent {
-        attempt: SendAttemptEvidence,
-        outcome: DispatchOutcome,
-    },
-    CommitUnknownDelivery {
-        outcome: DispatchOutcome,
-    },
-    FailSession(AppServerError),
-}
-
-type V3HooksIntentDeliveryChain = pipeline_runtime::ontology::StaticChain<
-    (),
+pub use intent_delivery_chip::{
+    v3_hooks_intent_delivery_chain, V3HooksIntentDeliveryColdPolicy, V3HooksIntentDeliveryPlan,
     V3HooksIntentDeliveryState,
-    V3HooksIntentDeliveryPlan,
-    3,
->;
-
-fn chip_hooks_dedup_or_admit(
-    _: &(),
-    state: V3HooksIntentDeliveryState,
-) -> Result<std::ops::ControlFlow<V3HooksIntentDeliveryPlan, V3HooksIntentDeliveryState>, String> {
-    use std::ops::ControlFlow::{Break, Continue};
-    let V3HooksIntentDeliveryState::DedupCheck { intent, existing } = state else {
-        return Ok(Continue(state));
-    };
-    if let Some(existing) = existing {
-        if existing.intent != intent {
-            return Ok(Break(V3HooksIntentDeliveryPlan::RejectConflict(
-                intent.intent_id,
-            )));
-        }
-        if let Some(outcome) = existing.outcome {
-            return Ok(Break(V3HooksIntentDeliveryPlan::ReplayOutcome(outcome)));
-        }
-        let error = existing
-            .error
-            .unwrap_or_else(|| "previous intent attempt was not completed".to_string());
-        return Ok(Break(V3HooksIntentDeliveryPlan::RejectPriorIncomplete(
-            error,
-        )));
-    }
-    Ok(Break(V3HooksIntentDeliveryPlan::AdmitPending))
-}
-
-fn chip_hooks_gate_session_readiness(
-    _: &(),
-    state: V3HooksIntentDeliveryState,
-) -> Result<std::ops::ControlFlow<V3HooksIntentDeliveryPlan, V3HooksIntentDeliveryState>, String> {
-    use std::ops::ControlFlow::{Break, Continue};
-    let V3HooksIntentDeliveryState::ReadinessGate {
-        intent,
-        status,
-        attempt_result,
-    } = state
-    else {
-        return Ok(Continue(state));
-    };
-    if status.input_active
-        || (matches!(status.state, SessionState::Working | SessionState::Stopping)
-            && intent.send_mode == SendMode::IdleOnly)
-    {
-        return Ok(Break(V3HooksIntentDeliveryPlan::DeferIdleOnly {
-            outcome: DispatchOutcome::Deferred {
-                target: intent.target,
-                reason: "target working or input-active with idle_only mode".to_string(),
-            },
-        }));
-    }
-    if status.state == SessionState::Unknown {
-        return Ok(Break(V3HooksIntentDeliveryPlan::FailSession(
-            AppServerError::UnknownSession(intent.target.session_id),
-        )));
-    }
-    if status.state == SessionState::Disconnected {
-        return Ok(Break(V3HooksIntentDeliveryPlan::FailSession(
-            AppServerError::Disconnected(intent.target.session_id),
-        )));
-    }
-    match attempt_result {
-        Some(attempt_result) => Ok(Continue(V3HooksIntentDeliveryState::SettleTransport {
-            intent_id: intent.intent_id,
-            attempt_result,
-        })),
-        None => Ok(Break(V3HooksIntentDeliveryPlan::ProceedToSend)),
-    }
-}
-
-fn chip_hooks_settle_send_attempt(
-    _: &(),
-    state: V3HooksIntentDeliveryState,
-) -> Result<std::ops::ControlFlow<V3HooksIntentDeliveryPlan, V3HooksIntentDeliveryState>, String> {
-    use std::ops::ControlFlow::Break;
-    let V3HooksIntentDeliveryState::SettleTransport {
-        intent_id,
-        attempt_result,
-    } = state
-    else {
-        return Err("V3_HOOKS_DELIVERY_INVALID_SETTLE_STEP".into());
-    };
-    match attempt_result {
-        Ok(attempt) => {
-            let outcome = DispatchOutcome::Sent(attempt.delivery.clone());
-            Ok(Break(V3HooksIntentDeliveryPlan::CommitSent {
-                attempt,
-                outcome,
-            }))
-        }
-        Err(error @ AppServerError::TransportTimeout(_)) => {
-            let outcome = DispatchOutcome::UnknownDelivery {
-                intent_id,
-                reason: error.to_string(),
-            };
-            Ok(Break(V3HooksIntentDeliveryPlan::CommitUnknownDelivery {
-                outcome,
-            }))
-        }
-        Err(error) => Ok(Break(V3HooksIntentDeliveryPlan::FailSession(error))),
-    }
-}
-
-#[appsdk_chip_compiler::compile_chips]
-pub fn v3_hooks_intent_delivery_chain() -> V3HooksIntentDeliveryChain {
-    use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
-    StaticChain::bind_chips(
-        "routecodex.v3.hooks.intent_delivery",
-        "hooks-intent-delivery-input",
-        "hooks-intent-delivery-plan",
-        [
-            Chip::new(
-                "dedup_or_admit_intent",
-                "hooks-intent-delivery-input",
-                "hooks-intent-admitted",
-                Effect::Pure,
-                chip_hooks_dedup_or_admit,
-            ),
-            Chip::new(
-                "gate_target_session_readiness",
-                "hooks-intent-admitted",
-                "hooks-session-ready",
-                Effect::Pure,
-                chip_hooks_gate_session_readiness,
-            ),
-            Chip::new(
-                "settle_send_attempt_outcome",
-                "hooks-session-ready",
-                "hooks-intent-delivery-plan",
-                Effect::Pure,
-                chip_hooks_settle_send_attempt,
-            ),
-        ],
-    )
-}
+};
 
 fn upsert_delivery_evidence(record: &mut PersistedIntentRecord, evidence: DeliveryEvidenceRecord) {
     if let Some(existing) = record

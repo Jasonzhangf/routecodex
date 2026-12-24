@@ -18,11 +18,63 @@ pub(crate) fn runtime_source(
         error.to_string(),
     )
 }
+// @table:decisions object=DirectThinkingTerminalEventTypes module=runtime-thinking-compat
+const DIRECT_THINKING_TERMINAL_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.completed", true),
+    ("response.incomplete", true),
+    ("response.failed", true),
+];
+// @table:decisions object=DirectThinkingProgressEventTypes module=runtime-thinking-compat
+const DIRECT_THINKING_PROGRESS_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.created", true),
+    ("response.in_progress", true),
+    ("response.queued", true),
+];
+// @table:decisions object=DirectThinkingPlainPartFields module=runtime-thinking-compat
+const DIRECT_THINKING_PLAIN_PART_FIELDS: &[(&str, bool)] = &[
+    ("type", true),
+    ("text", true),
+    ("annotations", true),
+    ("logprobs", true),
+];
+// @table:decisions object=DirectThinkingCarrierEventTypes module=runtime-thinking-compat
+const DIRECT_THINKING_CARRIER_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.output_item.added", true),
+    ("response.output_item.done", true),
+    ("response.content_part.added", true),
+    ("response.content_part.done", true),
+    ("response.output_text.delta", true),
+    ("response.output_text.done", true),
+];
+// @table:decisions object=DirectThinkingCarrierEventFields module=runtime-thinking-compat
+const DIRECT_THINKING_CARRIER_EVENT_FIELDS: &[(&str, bool)] = &[
+    ("type", true),
+    ("sequence_number", true),
+    ("response_id", true),
+    ("output_index", true),
+    ("item_id", true),
+    ("content_index", true),
+    ("item", true),
+    ("part", true),
+    ("delta", true),
+    ("text", true),
+    ("logprobs", true),
+];
+// @table:decisions object=DirectThinkingCarrierItemFields module=runtime-thinking-compat
+const DIRECT_THINKING_CARRIER_ITEM_FIELDS: &[(&str, bool)] = &[
+    ("id", true),
+    ("type", true),
+    ("role", true),
+    ("status", true),
+    ("content", true),
+];
+
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ThinkingTagConsumerPhase {
-    Buffering,
-    Emitted,
-    Done,
+    ThinkingBuffering,
+    ThinkingEmitted,
+    ThinkingDone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,34 +83,67 @@ enum ThinkingTagConsumerOp {
     Finish,
 }
 
-const THINKING_TAG_CONSUMER_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
-    ThinkingTagConsumerPhase,
-    ThinkingTagConsumerOp,
-    (),
-    ThinkingTagConsumerPhase,
-> = routecodex_v3_config::table_fsm::TableFsmSpec {
-    is_terminal: |p| p == ThinkingTagConsumerPhase::Done,
-    terminal_reason: "thinking-tag consumer already finished",
-    rules: &[
-        routecodex_v3_config::table_fsm::TableFsmOpRule {
-            op: ThinkingTagConsumerOp::EmitBuffered,
-            guard: |p, _| {
-                if p == ThinkingTagConsumerPhase::Buffering {
-                    Ok(())
-                } else {
-                    Err("buffered frames already emitted".into())
-                }
-            },
-            plan: |_, _| ThinkingTagConsumerPhase::Emitted,
-        },
-        routecodex_v3_config::table_fsm::TableFsmOpRule {
-            op: ThinkingTagConsumerOp::Finish,
-            guard: |_, _| Ok(()),
-            plan: |_, _| ThinkingTagConsumerPhase::Done,
-        },
-    ],
-    apply: |_, &next| next,
-};
+#[derive(Debug, Clone, Copy)]
+struct ThinkingTagConsumerTransition {
+    from: ThinkingTagConsumerPhase,
+    op: ThinkingTagConsumerOp,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    guard: &'static str,
+    to: ThinkingTagConsumerPhase,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    emit: &'static str,
+}
+
+// @table:transitions object=ThinkingTagConsumer module=runtime initial=ThinkingBuffering terminal=ThinkingDone
+const THINKING_TAG_CONSUMER_TRANSITIONS: &[ThinkingTagConsumerTransition] = &[
+    ThinkingTagConsumerTransition {
+        from: ThinkingTagConsumerPhase::ThinkingBuffering,
+        op: ThinkingTagConsumerOp::EmitBuffered,
+        guard: "buffering",
+        to: ThinkingTagConsumerPhase::ThinkingEmitted,
+        emit: "thinking_tag.emitted",
+    },
+    ThinkingTagConsumerTransition {
+        from: ThinkingTagConsumerPhase::ThinkingBuffering,
+        op: ThinkingTagConsumerOp::Finish,
+        guard: "always",
+        to: ThinkingTagConsumerPhase::ThinkingDone,
+        emit: "thinking_tag.finished",
+    },
+    ThinkingTagConsumerTransition {
+        from: ThinkingTagConsumerPhase::ThinkingEmitted,
+        op: ThinkingTagConsumerOp::Finish,
+        guard: "always",
+        to: ThinkingTagConsumerPhase::ThinkingDone,
+        emit: "thinking_tag.finished",
+    },
+];
+
+fn thinking_tag_consumer_deny_reason(
+    phase: ThinkingTagConsumerPhase,
+    op: ThinkingTagConsumerOp,
+) -> String {
+    if phase == ThinkingTagConsumerPhase::ThinkingDone {
+        return "thinking-tag consumer already finished".to_string();
+    }
+    match op {
+        ThinkingTagConsumerOp::EmitBuffered => "buffered frames already emitted".to_string(),
+        ThinkingTagConsumerOp::Finish => "thinking-tag consumer already finished".to_string(),
+    }
+}
+
+fn evaluate_thinking_tag_consumer_transition(
+    phase: ThinkingTagConsumerPhase,
+    op: ThinkingTagConsumerOp,
+) -> Result<ThinkingTagConsumerPhase, String> {
+    routecodex_v3_config::table_fsm::decide_one(
+        THINKING_TAG_CONSUMER_TRANSITIONS,
+        |row| row.from == phase && row.op == op,
+        |row| *row,
+    )
+    .map(|row| row.to)
+    .map_err(|_| thinking_tag_consumer_deny_reason(phase, op))
+}
 
 pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
     source: V3ProviderAttemptSseStream,
@@ -72,8 +157,8 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
 
     impl V3DirectResponsesThinkingTagConsumerState {
         fn advance(&mut self, op: ThinkingTagConsumerOp) {
-            if let Ok(next) = THINKING_TAG_CONSUMER_FSM.evaluate(self.phase, op, &()) {
-                self.phase = THINKING_TAG_CONSUMER_FSM.apply(self.phase, &next);
+            if let Ok(next) = evaluate_thinking_tag_consumer_transition(self.phase, op) {
+                self.phase = next;
             }
         }
     }
@@ -83,15 +168,15 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
             source,
             detector: SseIncrementalDecoder::new(SseTransportLimits::default()),
             buffered_frames: Vec::new(),
-            phase: ThinkingTagConsumerPhase::Buffering,
+            phase: ThinkingTagConsumerPhase::ThinkingBuffering,
         },
         |mut state| async move {
             loop {
-                if state.phase == ThinkingTagConsumerPhase::Done {
+                if state.phase == ThinkingTagConsumerPhase::ThinkingDone {
                     return None;
                 }
                 match state.source.next().await {
-                    Some(Ok(chunk)) if state.phase == ThinkingTagConsumerPhase::Emitted => {
+                    Some(Ok(chunk)) if state.phase == ThinkingTagConsumerPhase::ThinkingEmitted => {
                         return Some((Ok(chunk), state))
                     }
                     Some(Ok(chunk)) => {
@@ -116,11 +201,9 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
                             v3_direct_sse_frame_semantic(frame)
                                 .map(|semantic| semantic.protocol.event_type)
                                 .is_some_and(|kind| {
-                                    matches!(
+                                    routecodex_v3_config::table_fsm::contains_key(
+                                        DIRECT_THINKING_TERMINAL_EVENT_TYPES,
                                         kind.as_str(),
-                                        "response.completed"
-                                            | "response.incomplete"
-                                            | "response.failed"
                                     )
                                 })
                         });
@@ -188,10 +271,15 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
 ) -> Option<(Vec<Vec<u8>>, usize)> {
     let terminal_position = frames.iter().position(|frame| {
         direct_thinking_event_value(frame.as_ref()).is_some_and(|value| {
-            matches!(
-                value.get("type").and_then(Value::as_str),
-                Some("response.completed" | "response.incomplete" | "response.failed")
-            )
+            value
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|event_type| {
+                    routecodex_v3_config::table_fsm::contains_key(
+                        DIRECT_THINKING_TERMINAL_EVENT_TYPES,
+                        event_type,
+                    )
+                })
         })
     })?;
     let terminal = direct_thinking_event_value(frames[terminal_position].as_ref())?;
@@ -328,10 +416,12 @@ pub(crate) fn rewrite_v3_direct_thinking_attempt(
             rewritten.push(frame.to_vec());
             continue;
         };
-        if matches!(
-            value["type"].as_str(),
-            Some("response.created" | "response.in_progress" | "response.queued")
-        ) && value["response"]["output"].is_array()
+        if value["type"].as_str().is_some_and(|event_type| {
+            routecodex_v3_config::table_fsm::contains_key(
+                DIRECT_THINKING_PROGRESS_EVENT_TYPES,
+                event_type,
+            )
+        }) && value["response"]["output"].is_array()
         {
             let mut snapshot = value.clone();
             let has_tools = original_output
@@ -497,41 +587,29 @@ fn direct_thinking_event_data(frame: &[u8]) -> Option<String> {
 fn thinking_carrier_can_rewrite(event: &Value) -> bool {
     let plain_part = |part: &Value| {
         part.as_object().is_some_and(|fields| {
-            fields
-                .keys()
-                .all(|key| matches!(key.as_str(), "type" | "text" | "annotations" | "logprobs"))
+            fields.keys().all(|key| {
+                routecodex_v3_config::table_fsm::contains_key(
+                    DIRECT_THINKING_PLAIN_PART_FIELDS,
+                    key.as_str(),
+                )
+            })
         }) && ["annotations", "logprobs"].iter().all(|key| {
             part.get(*key)
                 .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty))
         })
     };
-    let known = matches!(
-        event["type"].as_str(),
-        Some(
-            "response.output_item.added"
-                | "response.output_item.done"
-                | "response.content_part.added"
-                | "response.content_part.done"
-                | "response.output_text.delta"
-                | "response.output_text.done"
+    let known = event["type"].as_str().is_some_and(|event_type| {
+        routecodex_v3_config::table_fsm::contains_key(
+            DIRECT_THINKING_CARRIER_EVENT_TYPES,
+            event_type,
         )
-    );
+    });
     known
         && event.as_object().is_some_and(|fields| {
             fields.keys().all(|key| {
-                matches!(
+                routecodex_v3_config::table_fsm::contains_key(
+                    DIRECT_THINKING_CARRIER_EVENT_FIELDS,
                     key.as_str(),
-                    "type"
-                        | "sequence_number"
-                        | "response_id"
-                        | "output_index"
-                        | "item_id"
-                        | "content_index"
-                        | "item"
-                        | "part"
-                        | "delta"
-                        | "text"
-                        | "logprobs"
                 )
             })
         })
@@ -541,7 +619,10 @@ fn thinking_carrier_can_rewrite(event: &Value) -> bool {
         && event.get("item").is_none_or(|item| {
             item.as_object().is_some_and(|fields| {
                 fields.keys().all(|key| {
-                    matches!(key.as_str(), "id" | "type" | "role" | "status" | "content")
+                    routecodex_v3_config::table_fsm::contains_key(
+                        DIRECT_THINKING_CARRIER_ITEM_FIELDS,
+                        key.as_str(),
+                    )
                 })
             }) && item.get("content").is_none_or(|content| {
                 content
@@ -762,9 +843,9 @@ fn rewrite_v3_direct_thinking_tag_sse_frames(
         .iter()
         .filter_map(v3_direct_sse_frame_semantic)
         .any(|semantic| {
-            matches!(
+            routecodex_v3_config::table_fsm::contains_key(
+                DIRECT_THINKING_TERMINAL_EVENT_TYPES,
                 semantic.protocol.event_type.as_str(),
-                "response.completed" | "response.incomplete" | "response.failed"
             )
         })
     {

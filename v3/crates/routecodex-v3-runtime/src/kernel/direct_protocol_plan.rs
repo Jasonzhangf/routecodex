@@ -17,6 +17,30 @@ use super::{
 /// Plan immediately under the request's original execution control.
 use crate::nodes::*;
 use futures_util::StreamExt;
+
+// @table:decisions object=DirectEntryProtocolPrefixTable module=runtime-kernel
+const DIRECT_ENTRY_PROTOCOL_PREFIXES: &[(&str, &str)] = &[("/v1/messages", "anthropic")];
+
+fn direct_entry_protocol_for_endpoint(endpoint: &str) -> &'static str {
+    routecodex_v3_config::table_fsm::select(DIRECT_ENTRY_PROTOCOL_PREFIXES, |(prefix, _)| {
+        endpoint.starts_with(*prefix)
+    })
+    .map(|(_, protocol)| *protocol)
+    .unwrap_or("responses")
+}
+
+// @table:decisions object=ProtocolCandidateSkipSourceTable module=runtime-kernel
+const PROTOCOL_CANDIDATE_SKIP_SOURCES: &[(&str, bool)] = &[
+    ("protocol_mismatch_relay_not_allowed", true),
+    ("responses_process_chat_relay_not_allowed", true),
+];
+
+fn protocol_candidate_source_is_skippable(code: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(PROTOCOL_CANDIDATE_SKIP_SOURCES, |(candidate, _)| {
+        *candidate == code
+    })
+    .is_some_and(|(_, skippable)| *skippable)
+}
 pub async fn plan_v3_responses_protocol_execution_with_recovery(
     manifest: &V3Config05ManifestPublished,
     raw: V3Server03HttpRequestRaw,
@@ -135,11 +159,7 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
                     .endpoint
                     .trim_end_matches('/')
                     .ends_with("/responses/compact");
-            let entry_protocol = if standardized.endpoint.starts_with("/v1/messages") {
-                "anthropic"
-            } else {
-                "responses"
-            };
+            let entry_protocol = direct_entry_protocol_for_endpoint(&standardized.endpoint);
             let has_history_images = entry_protocol == "responses"
                 && crate::image_history::has_unprojected_history_images(
                     &standardized.body,
@@ -348,8 +368,7 @@ pub(crate) fn protocol_candidate_keys_for_decision_mode(
                 candidate_keys.insert(candidate_key(candidate));
             }
             Ok(_) => {}
-            Err(source) if source.code == "protocol_mismatch_relay_not_allowed" => {}
-            Err(source) if source.code == "responses_process_chat_relay_not_allowed" => {}
+            Err(source) if protocol_candidate_source_is_skippable(&source.code) => {}
             Err(source) => {
                 return Err(crate::nodes::raise_v3_execution_11_protocol_decision_failure(source));
             }
@@ -623,6 +642,7 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
         core_state,
         manifest,
         V3Server03HttpRequestRaw {
+            raw_http_body: None,
             server_id: fixture.server_id.clone(),
             port: dry_port,
             // Dry Run still traverses the typed transport handoff. Its

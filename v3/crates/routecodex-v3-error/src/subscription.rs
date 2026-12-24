@@ -201,14 +201,13 @@ pub(crate) fn is_irrecoverable_provider_failure_code(code: &str) -> bool {
 }
 
 pub fn v3_irrecoverable_provider_http_body_code(body: &serde_json::Value) -> Option<&str> {
-    type CodePath = (&'static str, fn(&str) -> bool);
+    type CodePath = (&'static str, bool);
     // @table:decisions object=ProviderBodyCodePriority module=error
-    const PATHS: &[CodePath] = &[
-        ("/error/code", is_irrecoverable_provider_failure_code),
-        ("/error/type", is_irrecoverable_provider_failure_code),
-    ];
-    matching_map(PATHS, |(path, accepts)| {
-        body.pointer(path)?.as_str().filter(|value| accepts(value))
+    const PATHS: &[CodePath] = &[("/error/code", true), ("/error/type", true)];
+    matching_map(PATHS, |(path, accepts_irrecoverable)| {
+        body.pointer(path)?
+            .as_str()
+            .filter(|value| *accepts_irrecoverable && is_irrecoverable_provider_failure_code(value))
     })
     .next()
 }

@@ -20,6 +20,10 @@ pub struct DsmlToolIdentity {
     leaf: String,
 }
 
+// @table:decisions object=HarvestableNativeToolCallTypes module=protocols-tool-markup-harvest
+const HARVESTABLE_NATIVE_TOOL_CALL_TYPES: &[(&str, bool)] =
+    &[("function_call", true), ("custom_tool_call", true)];
+
 pub fn declared_parameter_objects(source: &Value) -> Option<&Map<String, Value>> {
     source
         .get("parameters")
@@ -174,10 +178,9 @@ pub fn normalize(
 fn complete_native_call(item: &Value) -> bool {
     // A native model call remains business content even when its name or
     // arguments are invalid. Only serialized text needs harvesting here.
-    matches!(
-        item["type"].as_str(),
-        Some("function_call" | "custom_tool_call")
-    )
+    item["type"].as_str().is_some_and(|item_type| {
+        routecodex_v3_config::table_fsm::contains_key(HARVESTABLE_NATIVE_TOOL_CALL_TYPES, item_type)
+    })
 }
 
 fn only_removable_labels_remain(output: &[Value]) -> bool {
@@ -461,15 +464,16 @@ pub fn normalize_v3_direct_dsml_response(
 /// The event-level extension keys the synthesized replacement events keep.
 /// A replaced carrier event that carries any other data field cannot have it
 /// associated with the projected result, so its item keeps provider text.
-pub const KNOWN_EVENT_FIELDS: &[&str] = &[
-    "type",
-    "output_index",
-    "content_index",
-    "item_id",
-    "delta",
-    "text",
-    "item",
-    "part",
-    "sequence_number",
-    "logprobs",
+// @table:decisions object=ToolMarkupKnownEventFields module=tool-markup
+pub const KNOWN_EVENT_FIELDS: &[(&str, bool)] = &[
+    ("type", true),
+    ("output_index", true),
+    ("content_index", true),
+    ("item_id", true),
+    ("delta", true),
+    ("text", true),
+    ("item", true),
+    ("part", true),
+    ("sequence_number", true),
+    ("logprobs", true),
 ];

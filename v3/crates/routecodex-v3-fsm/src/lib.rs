@@ -9,6 +9,7 @@
 use serde::{Deserialize, Serialize};
 use std::fmt::Debug;
 
+pub mod l0_chips;
 mod table;
 pub use table::{authorize, execute, find_rule, transition, Step, TransitionRule};
 /// Const registries cannot use a closure in a const fn. Apply the same
@@ -93,6 +94,39 @@ pub fn decide_one<'a, R, P>(
 /// Optional projections that decline both missing and conflicting keys.
 pub fn select<R>(rows: &[R], accepts: impl FnMut(&R) -> bool) -> Option<&R> {
     find_rule(rows, accepts).ok().flatten()
+}
+
+/// Membership query for declaration tables keyed by a string first column.
+pub fn contains_key<T>(table: &[(&str, T)], value: &str) -> bool {
+    select(table, |&(row, _)| row == value).is_some()
+}
+
+/// Optional-key form of [`contains_key`] for absent wire fields.
+pub fn contains_key_opt<T>(table: &[(&str, T)], value: Option<&str>) -> bool {
+    value.is_some_and(|value| contains_key(table, value))
+}
+
+/// Membership query for `(&str, bool)` tables where the boolean column enables the row.
+pub fn enabled_key(table: &[(&str, bool)], value: &str) -> bool {
+    select(table, |&(row, enabled)| row == value && enabled).is_some()
+}
+
+/// Lookup a string key in a two-column declaration table and copy its value.
+pub fn lookup_value<T: Copy>(table: &[(&str, T)], value: &str) -> Option<T> {
+    select(table, |&(row, _)| row == value).map(|&(_, mapped)| mapped)
+}
+
+/// Lookup a string key and return `default` when the key is absent.
+pub fn lookup_value_or<T: Copy>(table: &[(&str, T)], value: &str, default: T) -> T {
+    lookup_value(table, value).unwrap_or(default)
+}
+
+/// Reverse lookup: find the string key whose copied value equals `target`.
+pub fn lookup_key<'a, T: PartialEq + Copy>(
+    table: &'a [(&'a str, T)],
+    target: T,
+) -> Option<&'a str> {
+    select(table, |(_, value)| *value == target).map(|(key, _)| *key)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,4 +290,23 @@ fn highest_preserves_the_first_row_on_an_exact_tie() {
     let rows = [('a', 1), ('b', 2), ('c', 2)];
     assert_eq!(highest(&rows, |row| row.1), Some(&rows[1]));
     assert_eq!(highest(&rows[..0], |row| row.1), None);
+}
+
+#[cfg(test)]
+#[test]
+fn shared_decision_queries_preserve_membership_enabled_and_lookup_semantics() {
+    let flags = [("enabled", true), ("disabled", false)];
+    assert!(contains_key(&flags, "enabled"));
+    assert!(contains_key(&flags, "disabled"));
+    assert!(!contains_key(&flags, "missing"));
+    assert!(enabled_key(&flags, "enabled"));
+    assert!(!enabled_key(&flags, "disabled"));
+    assert!(!enabled_key(&flags, "missing"));
+
+    let aliases = [("openai", "openai_chat"), ("responses", "responses")];
+    assert_eq!(lookup_value(&aliases, "openai"), Some("openai_chat"));
+    assert_eq!(lookup_value(&aliases, "missing"), None);
+    assert_eq!(lookup_value_or(&aliases, "missing", "fallback"), "fallback");
+    assert_eq!(lookup_key(&aliases, "openai_chat"), Some("openai"));
+    assert_eq!(lookup_key(&aliases, "missing"), None);
 }

@@ -1,5 +1,6 @@
 use super::artifacts::resolve_v3_obs_sample_dir;
 use super::dto::{QueryRow, SourceRow};
+use routecodex_v3_config::table_fsm::select;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
@@ -64,6 +65,25 @@ pub(crate) fn projected_error06_status_code(row: &QueryRow) -> Option<String> {
         .map(|code| code.to_string())
 }
 
+// @table:decisions object=ErrorCategoryStatusCode module=observability
+const ERROR_CATEGORY_STATUS_TABLE: &[(&str, &str)] = &[
+    ("malformed_json", "400"),
+    ("content_type_required", "400"),
+    ("content_type_unsupported", "400"),
+    ("provider_transport_error", "network"),
+    ("provider_runtime_error", "network"),
+    ("provider_response_header_timeout", "network"),
+    ("provider_websocket_protocol_error", "network"),
+    ("provider_websocket_event_error", "network"),
+    ("internal_request_lane", "598"),
+    ("v3_debug_failure", "598"),
+    ("debug_sink", "598"),
+    ("internal_response_lane", "599"),
+    ("provider_response_sse_event_invalid", "599"),
+    ("provider_response_body_error", "599"),
+    ("provider_stream_handoff_runtime_failed", "599"),
+];
+
 pub(crate) fn error_category_status_code(category: Option<&str>) -> Option<String> {
     let category = category?.trim();
     if let Some(code) = category.strip_prefix("provider_http_") {
@@ -74,27 +94,12 @@ pub(crate) fn error_category_status_code(category: Option<&str>) -> Option<Strin
             return Some(code.to_string());
         }
     }
-    match category {
-        "malformed_json" | "content_type_required" | "content_type_unsupported" => {
-            Some("400".to_string())
-        }
-        // A provider failure that received no upstream HTTP response has no
-        // numeric HTTP status. Render it as a distinct `network` label instead of
-        // falling through to the 599 internal-response-lane default.
-        // `provider_runtime_error` is the pre-typed-code relay category; it stays
-        // listed so rows persisted before the typed category still render.
-        "provider_transport_error"
-        | "provider_runtime_error"
-        | "provider_response_header_timeout"
-        | "provider_websocket_protocol_error"
-        | "provider_websocket_event_error" => Some("network".to_string()),
-        "internal_request_lane" | "v3_debug_failure" | "debug_sink" => Some("598".to_string()),
-        "internal_response_lane"
-        | "provider_response_sse_event_invalid"
-        | "provider_response_body_error"
-        | "provider_stream_handoff_runtime_failed" => Some("599".to_string()),
-        _ => None,
-    }
+    // A provider failure that received no upstream HTTP response has no
+    // numeric HTTP status. Render it as a distinct `network` label instead of
+    // falling through to the 599 internal-response-lane default.
+    // `provider_runtime_error` is the pre-typed-code relay category; it stays
+    // listed so rows persisted before the typed category still render.
+    select(ERROR_CATEGORY_STATUS_TABLE, |row| row.0 == category).map(|row| row.1.to_string())
 }
 
 pub(crate) fn is_provider_attempt_failure(row: &SourceRow) -> bool {
@@ -224,17 +229,15 @@ pub(crate) fn row_error_origin(row: &QueryRow) -> &'static str {
 /// success, active, or cancelled row has no origin: its serialized
 /// `error_origin` is `null` and no `error_origin` filter selects it.
 pub(crate) fn row_error_origin_opt(row: &QueryRow) -> Option<&'static str> {
-    match row.result.as_deref() {
-        Some("error") | Some("failed-attempt") => Some(row_error_origin(row)),
-        _ => None,
+    if super::is_observability_error_result(row.result.as_deref()) {
+        Some(row_error_origin(row))
+    } else {
+        None
     }
 }
 
 pub(crate) fn row_status_code(row: &QueryRow) -> String {
-    let is_error = matches!(
-        row.result.as_deref(),
-        Some("error") | Some("failed-attempt")
-    );
+    let is_error = super::is_observability_error_result(row.result.as_deref());
     if is_error {
         if let Some(code) = projected_error06_status_code(row) {
             return code;

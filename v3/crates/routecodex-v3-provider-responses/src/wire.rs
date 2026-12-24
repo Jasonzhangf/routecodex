@@ -257,18 +257,6 @@ fn build_v3_provider_12_responses_wire_payload_for_endpoint(
     )
 }
 
-/// Package a standard request after provider compat without rebuilding source identities.
-pub fn build_v3_provider_12_responses_wire_payload_with_registry(
-    request_id: impl Into<String>,
-    target: V3ResponsesProviderTarget,
-    body: Value,
-    registry: NamespaceToolIdentityRegistry,
-) -> Result<V3Provider12ResponsesWirePayload, V3ProviderError> {
-    build_v3_provider_12_responses_wire_payload_with_registry_and_image_gate(
-        request_id, target, body, registry, true,
-    )
-}
-
 /// Package a standard request after provider compat with explicit current-turn
 /// inline data-image validation gating so multi-candidate failover validates once.
 pub fn build_v3_provider_12_responses_wire_payload_with_registry_and_image_gate(
@@ -286,24 +274,6 @@ pub fn build_v3_provider_12_responses_wire_payload_with_registry_and_image_gate(
         Some(registry),
         RequestCipherOwner::Provider12,
         validate_current_turn_data_images,
-    )
-}
-
-pub fn build_v3_provider_12_responses_wire_payload_with_registry_for_endpoint(
-    request_id: impl Into<String>,
-    target: V3ResponsesProviderTarget,
-    body: Value,
-    registry: NamespaceToolIdentityRegistry,
-    endpoint: V3ResponsesRequestEndpoint,
-) -> Result<V3Provider12ResponsesWirePayload, V3ProviderError> {
-    build_responses_wire_payload_with_registry(
-        request_id,
-        target,
-        body,
-        endpoint,
-        Some(registry),
-        RequestCipherOwner::Provider12,
-        true,
     )
 }
 
@@ -707,30 +677,32 @@ fn strip_v3_response_encrypted_fields(
     }
 }
 
+// @table:decisions object=ResponsesToolBusinessItems module=response-projection
+const RESPONSES_TOOL_BUSINESS_ITEMS: &[(&str, bool)] = &[
+    ("function_call", true),
+    ("function_call_output", true),
+    ("custom_tool_call", true),
+    ("custom_tool_call_output", true),
+    ("local_shell_call", true),
+    ("local_shell_call_output", true),
+    ("web_search_call", true),
+    ("file_search_call", true),
+    ("code_interpreter_call", true),
+    ("computer_call", true),
+    ("computer_call_output", true),
+    ("mcp_call", true),
+    ("mcp_list_tools", true),
+    ("mcp_approval_request", true),
+    ("mcp_approval_response", true),
+    ("tool_search_call", true),
+    ("tool_search_output", true),
+    ("apply_patch_call", true),
+    ("apply_patch_call_output", true),
+    ("image_generation_call", true),
+];
+
 fn is_v3_responses_tool_business_item(item_type: &str) -> bool {
-    matches!(
-        item_type,
-        "function_call"
-            | "function_call_output"
-            | "custom_tool_call"
-            | "custom_tool_call_output"
-            | "local_shell_call"
-            | "local_shell_call_output"
-            | "web_search_call"
-            | "file_search_call"
-            | "code_interpreter_call"
-            | "computer_call"
-            | "computer_call_output"
-            | "mcp_call"
-            | "mcp_list_tools"
-            | "mcp_approval_request"
-            | "mcp_approval_response"
-            | "tool_search_call"
-            | "tool_search_output"
-            | "apply_patch_call"
-            | "apply_patch_call_output"
-            | "image_generation_call"
-    )
+    routecodex_v3_config::table_fsm::contains_key(RESPONSES_TOOL_BUSINESS_ITEMS, item_type)
 }
 
 /// DeepSeek 官方 Responses（provider 声明 profile `responses:deepseek-official`）
@@ -995,6 +967,15 @@ fn normalize_v3_deepseek_console_go_tool_output_pairing(body: &mut Value) {
 /// `reasoning_text must be passed back`）。在 output->call 交界插入继承最近一条
 /// reasoning 明文（无前文时用确定性占位符）的 reasoning 条目；规则只依赖相邻
 /// item 类型，纯函数、确定性，同一请求重复构建 wire 字节不变。
+// @table:decisions object=DeepSeekReasoningContinuationOutputItems module=response-projection
+const DEEPSEEK_REASONING_CONTINUATION_OUTPUT_ITEMS: &[(&str, bool)] = &[
+    ("function_call_output", true),
+    ("custom_tool_call_output", true),
+];
+// @table:decisions object=DeepSeekReasoningContinuationCallItems module=response-projection
+const DEEPSEEK_REASONING_CONTINUATION_CALL_ITEMS: &[(&str, bool)] =
+    &[("function_call", true), ("custom_tool_call", true)];
+
 fn insert_v3_deepseek_interleaved_tool_segment_reasoning(body: &mut Value) {
     let Some(input) = body.get_mut("input").and_then(Value::as_array_mut) else {
         return;
@@ -1018,15 +999,25 @@ fn insert_v3_deepseek_interleaved_tool_segment_reasoning(body: &mut Value) {
         // 交错工具段（output -> call 交界）必须补 reasoning：thinking mode
         // 的 provider 要求后继 tool-call 段回传 reasoning；无前文明文时使用
         // 确定性占位符保持 wire 字节稳定。
-        let is_output = matches!(
-            input[index].get("type").and_then(Value::as_str),
-            Some("function_call_output" | "custom_tool_call_output")
-        );
+        let is_output = input[index]
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| {
+                routecodex_v3_config::table_fsm::contains_key(
+                    DEEPSEEK_REASONING_CONTINUATION_OUTPUT_ITEMS,
+                    kind,
+                )
+            });
         let next_is_call = input
             .get(index + 1)
             .and_then(|item| item.get("type"))
             .and_then(Value::as_str)
-            .is_some_and(|kind| matches!(kind, "function_call" | "custom_tool_call"));
+            .is_some_and(|kind| {
+                routecodex_v3_config::table_fsm::contains_key(
+                    DEEPSEEK_REASONING_CONTINUATION_CALL_ITEMS,
+                    kind,
+                )
+            });
         if is_output && next_is_call {
             let text = last_reasoning_text
                 .clone()
@@ -1487,18 +1478,45 @@ fn chunked_zero_heap_data_image_decoder_validates_multi_chunk_payloads_and_rejec
     ));
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImageMagicKind {
+    Png,
+    Jpeg,
+    Gif,
+    Webp,
+}
+
+fn image_bytes_match_magic(kind: ImageMagicKind, bytes: &[u8]) -> bool {
+    match kind {
+        ImageMagicKind::Png => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        ImageMagicKind::Jpeg => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+        ImageMagicKind::Gif => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
+        ImageMagicKind::Webp => {
+            bytes.len() >= 12 && bytes.starts_with(b"RIFF") && bytes[8..12] == *b"WEBP"
+        }
+    }
+}
+
+// @table:decisions object=ImageMagicPredicate module=provider-wire
+const IMAGE_MAGIC_RULES: &[(&str, ImageMagicKind)] = &[
+    ("image/png", ImageMagicKind::Png),
+    ("image/jpeg", ImageMagicKind::Jpeg),
+    ("image/jpg", ImageMagicKind::Jpeg),
+    ("image/gif", ImageMagicKind::Gif),
+    ("image/webp", ImageMagicKind::Webp),
+];
+
 fn validate_image_magic(
     request_id: &str,
     media_type: &str,
     bytes: &[u8],
 ) -> Result<(), V3ProviderError> {
-    let valid = match media_type {
-        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg" | "image/jpg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
-        "image/gif" => bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"),
-        "image/webp" => bytes.len() >= 12 && bytes.starts_with(b"RIFF") && bytes[8..12] == *b"WEBP",
-        _ => !bytes.is_empty(),
-    };
+    let valid =
+        routecodex_v3_config::table_fsm::select(IMAGE_MAGIC_RULES, |row| row.0 == media_type)
+            .map_or_else(
+                || !bytes.is_empty(),
+                |row| image_bytes_match_magic(row.1, bytes),
+            );
     if valid {
         Ok(())
     } else {

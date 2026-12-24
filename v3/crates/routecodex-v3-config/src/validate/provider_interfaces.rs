@@ -17,13 +17,13 @@ pub(super) fn normalize_v3_provider_compatibility_profile(
 pub(super) fn resolve_v3_native_provider_default_compatibility_profile(
     provider_id: &str,
 ) -> Option<String> {
+    // @table:decisions object=ProviderInterfaceProfileDefault module=config
     const DEFAULT_PROFILES: &[(&str, &str)] = &[
         ("opencode-go", "responses:deepseek-console-go"),
         ("cc-sol", "responses:thinking-tags"),
     ];
     let provider_id = provider_id.trim();
-    crate::table_fsm::select(DEFAULT_PROFILES, |row| row.0 == provider_id)
-        .map(|row| row.1.to_owned())
+    crate::table_fsm::lookup_value(DEFAULT_PROFILES, provider_id).map(str::to_owned)
 }
 
 fn compile_provider_responses(

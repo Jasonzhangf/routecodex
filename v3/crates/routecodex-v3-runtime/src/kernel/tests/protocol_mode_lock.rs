@@ -50,6 +50,7 @@ async fn direct_incomplete_http_error_remains_private_evidence() {
     let scope = "direct_incomplete_http_error";
     let manifest = scoped_test_manifest(provider_compat_single_manifest(), scope);
     let raw = V3Server03HttpRequestRaw {
+        raw_http_body: None,
         request_purpose: V3RequestPurpose::Conversation,
         port: Some(7777),
         pipeline_id: Some(format!("test-pipeline:test-session:{scope}")),
@@ -175,6 +176,7 @@ async fn direct_generic_provider_http_400_exhausts_provider_family() {
     let routing_group = "direct_provider_compat_sibling";
     let manifest = scoped_test_manifest(provider_compat_sibling_manifest(), routing_group);
     let raw = V3Server03HttpRequestRaw {
+        raw_http_body: None,
         request_purpose: V3RequestPurpose::Conversation,
         port: Some(7777),
         pipeline_id: Some("test-pipeline:test-session:direct-provider-compat".to_string()),
@@ -303,6 +305,7 @@ targets = [{ kind = "forwarder", id = "responses", priority = 1 }]
         routing_group,
     );
     let raw = V3Server03HttpRequestRaw {
+        raw_http_body: None,
         request_purpose: V3RequestPurpose::Conversation,
         port: Some(7777),
         pipeline_id: Some("test-pipeline:test-session:direct-build-recovery".to_string()),
@@ -366,6 +369,7 @@ async fn direct_generic_provider_http_400_exhaustion_records_exact_identity_with
     }
     manifest.servers.get_mut("test").unwrap().execution.as_mut().unwrap().attempt_store.residence_timeout_ms = 5_000;
     let raw = V3Server03HttpRequestRaw {
+        raw_http_body: None,
         request_purpose: V3RequestPurpose::Conversation,
         port: Some(7777),
         pipeline_id: Some("test-pipeline:test-session:direct-provider-compat-terminal".to_string()),
@@ -442,6 +446,7 @@ async fn direct_transport_failure_without_response_records_exact_identity_observ
     manifest.servers.get_mut("test").unwrap().execution.as_mut().unwrap()
         .attempt_store.residence_timeout_ms = 5_000;
     let raw = V3Server03HttpRequestRaw {
+        raw_http_body: None,
         request_purpose: V3RequestPurpose::Conversation,
         port: Some(7777),
         pipeline_id: Some("test-pipeline:test-session:direct-transport-last-candidate".to_string()),
@@ -506,6 +511,7 @@ async fn direct_reselect_can_handoff_to_relay_target_after_provider_failure() {
     let manifest = scoped_test_manifest(mixed_protocol_reselection_manifest(), routing_group);
     let health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
     let raw = V3Server03HttpRequestRaw {
+        raw_http_body: None,
         request_purpose: V3RequestPurpose::Conversation,
         port: Some(7777),
         pipeline_id: Some("test-pipeline:test-session:cross_protocol_reselection".to_string()),
@@ -678,6 +684,7 @@ targets = [{ kind = "provider_model", provider = "primary", model = "primary-mod
     let plan = plan_v3_responses_protocol_execution_with_provider_health(
         &manifest,
         V3Server03HttpRequestRaw {
+            raw_http_body: None,
             request_purpose: V3RequestPurpose::NativeCompaction,
             port: None,
             pipeline_id: None,
@@ -702,6 +709,7 @@ fn responses_preplan_checks_continuation_before_routing_the_normalized_body() {
     let failure = plan_v3_responses_protocol_execution_with_provider_health(
         &manifest,
         V3Server03HttpRequestRaw {
+            raw_http_body: None,
             request_purpose: V3RequestPurpose::Conversation,
             port: None,
             pipeline_id: None,
@@ -737,6 +745,7 @@ fn relay_only_same_protocol_responses_is_planned_as_hub_relay() {
         .expect("execution policy")
         .allowed_modes = vec!["relay".to_string()];
     let raw = V3Server03HttpRequestRaw {
+        raw_http_body: None,
         request_purpose: V3RequestPurpose::Conversation,
         port: None,
         pipeline_id: None,
@@ -769,6 +778,7 @@ fn same_protocol_without_direct_or_relay_fails_explicitly() {
     let plan = plan_v3_responses_protocol_execution_with_provider_health(
         &manifest,
         V3Server03HttpRequestRaw {
+            raw_http_body: None,
             request_purpose: V3RequestPurpose::Conversation,
             port: None,
             pipeline_id: None,
@@ -801,6 +811,7 @@ fn protocol_mismatch_is_decided_before_same_protocol_process_policy() {
     let plan = plan_v3_responses_protocol_execution_with_provider_health(
         &manifest,
         V3Server03HttpRequestRaw {
+            raw_http_body: None,
             request_purpose: V3RequestPurpose::Conversation,
             port: None,
             pipeline_id: None,

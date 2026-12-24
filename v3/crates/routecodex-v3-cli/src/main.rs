@@ -826,7 +826,7 @@ async fn run_watch(
     let lifecycle = V3ManagedLifecycle::new(config.to_path_buf())?;
     let initial_status = lifecycle.status(executable).await?;
     let mut log_path = resolve_watch_log_path(&lifecycle, &initial_status.instance_id);
-    let mut last_state = initial_status.state.clone();
+    let mut last_state = initial_status.state;
     let mut last_instance_id = initial_status.instance_id.clone();
 
     println!(
@@ -888,7 +888,7 @@ async fn run_watch(
                     }
                 }
                 tick_count += 1;
-                if tick_count % 7 == 0 {
+                if tick_count.is_multiple_of(7) {
                     if let Ok(status) = lifecycle.status(executable).await {
                         if status.state != last_state || status.instance_id != last_instance_id {
                             if status.instance_id != last_instance_id {
@@ -901,7 +901,7 @@ async fn run_watch(
                                 status.instance_id
                             );
                             flush_stdout_best_effort();
-                            last_state = status.state.clone();
+                            last_state = status.state;
                             last_instance_id = status.instance_id.clone();
                             if no_wait
                                 && matches!(

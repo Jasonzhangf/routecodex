@@ -1,3 +1,4 @@
+use crate::hub_v1::protocol_content_layout;
 use routecodex_v3_route_classifier::is_v3_inline_image_reference;
 use serde_json::{json, Value};
 
@@ -5,43 +6,51 @@ use super::V3HubProviderWireProtocol;
 pub(crate) use crate::protocol_contract::project_image_part;
 use crate::protocol_contract::IMAGE_PLACEHOLDER;
 
+// @table:decisions object=ImagePlaceholderToolOutputTypes module=provider-compat-images
+const IMAGE_PLACEHOLDER_TOOL_OUTPUT_TYPES: &[(&str, bool)] = &[
+    ("function_call_output", true),
+    ("custom_tool_call_output", true),
+];
+
 /// Only visit protocol content fields in the selected attempt's wire body.
 pub(super) fn project_default_text_attempt_images(
     payload: &mut Value,
     protocol: V3HubProviderWireProtocol,
 ) {
-    let (messages, content) = match protocol {
-        V3HubProviderWireProtocol::Responses => ("input", "content"),
-        V3HubProviderWireProtocol::OpenAiChat | V3HubProviderWireProtocol::Anthropic => {
-            ("messages", "content")
-        }
-        V3HubProviderWireProtocol::Gemini => ("contents", "parts"),
-    };
-    let Some(messages) = payload.get_mut(messages).and_then(Value::as_array_mut) else {
+    let layout = protocol_content_layout(protocol);
+    let Some(messages) = payload
+        .get_mut(layout.messages_field)
+        .and_then(Value::as_array_mut)
+    else {
         return;
     };
     for message in messages {
-        let text_type = match protocol {
-            V3HubProviderWireProtocol::Responses if message["role"] == "assistant" => "output_text",
-            V3HubProviderWireProtocol::Responses => "input_text",
-            _ => "text",
+        let text_type = if message["role"] == "assistant" {
+            layout.assistant_text_type
+        } else {
+            layout.default_text_type
         };
-        if matches!(
-            message["type"].as_str(),
-            Some("function_call_output" | "custom_tool_call_output")
-        ) && protocol == V3HubProviderWireProtocol::Responses
+        if message["type"].as_str().is_some_and(|message_type| {
+            routecodex_v3_config::table_fsm::contains_key(
+                IMAGE_PLACEHOLDER_TOOL_OUTPUT_TYPES,
+                message_type,
+            )
+        }) && protocol == V3HubProviderWireProtocol::Responses
         {
             if let Some(output) = message.get_mut("output") {
                 project_tool_output(output, text_type);
             }
         }
         if protocol == V3HubProviderWireProtocol::OpenAiChat && message["role"] == "tool" {
-            if let Some(output) = message.get_mut(content) {
+            if let Some(output) = message.get_mut(layout.parts_field) {
                 project_tool_output(output, text_type);
             }
             continue;
         }
-        if let Some(parts) = message.get_mut(content).and_then(Value::as_array_mut) {
+        if let Some(parts) = message
+            .get_mut(layout.parts_field)
+            .and_then(Value::as_array_mut)
+        {
             if protocol == V3HubProviderWireProtocol::Gemini {
                 project_gemini_parts(parts);
                 continue;

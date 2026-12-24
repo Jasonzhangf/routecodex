@@ -60,6 +60,13 @@ enum V3RelayAttemptCollectFailure {
     Observation(String),
 }
 
+// @table:decisions object=RelayTransportErrorCodes module=runtime-relay-core
+const RELAY_TRANSPORT_ERROR_CODES: &[(&str, bool)] = &[
+    ("provider_transport_error", true),
+    ("provider_response_header_timeout", true),
+    ("provider_request_budget_exhausted", true),
+];
+
 fn frame_projected_sse_attempt(
     protocol: V3HubProviderWireProtocol,
     committed: V3CommittedClientSseBuilder,
@@ -448,7 +455,7 @@ fn sse_chunk_has_non_keepalive_frame(
         ) {
             continue;
         }
-        let data = crate::hub_v1::collect_v3_provider_sse_json_data(frame.frame().fields());
+        let data = crate::hub_v1::collect_v3_provider_sse_json_data_cow(frame.frame().fields());
         let trimmed = data.trim();
         if trimmed.is_empty() || crate::hub_v1::is_v3_provider_sse_transport_keepalive_data(trimmed)
         {
@@ -2161,9 +2168,11 @@ where
     let govern_image_history = request_execution_control.image_history.clone();
     let (initial_plan, request_outcome) =
         match crate::operation_runner::plan_execution::await_v3_plan_execution_with_control_deadline(
-            request_execution_control
-                .attempt_budget()
-                .residence_deadline(),
+            Some(
+                request_execution_control
+                    .attempt_budget()
+                    .residence_deadline(),
+            ),
             Some(&request_execution_control),
             plan_and_govern_relay_request(
                 req02,
@@ -2340,9 +2349,9 @@ where
                     $stream_obs,
                 ));
             }
-            consecutive_errors = consecutive_errors.saturating_add(1);
-            crate::operation_runner::plan_execution::sleep_consecutive_error_backoff(
-                consecutive_errors,
+            crate::operation_runner::plan_execution::apply_consecutive_error_backoff(
+                active_attempt_dispatched,
+                &mut consecutive_errors,
                 request_execution_control
                     .attempt_budget()
                     .residence_deadline(),
@@ -3564,6 +3573,7 @@ where
                     V3HubEntryProtocol::Responses => V3HubProviderWireProtocol::Responses,
                     V3HubEntryProtocol::Anthropic => V3HubProviderWireProtocol::Anthropic,
                     V3HubEntryProtocol::Gemini => V3HubProviderWireProtocol::Gemini,
+                    V3HubEntryProtocol::OpenAiImages => V3HubProviderWireProtocol::OpenAiImages,
                 };
                 let framed = match stream_failure {
                     Some(failure) => Err(failure),
@@ -3951,16 +3961,13 @@ fn attach_stream_provider_status_if_applicable(
     provider_status: u16,
 ) {
     let is_transport_code = |code: Option<&str>| {
-        matches!(
-            code,
-            Some(
-                "provider_transport_error"
-                    | "provider_response_header_timeout"
-                    | "provider_request_budget_exhausted"
-            )
-        ) || code == Some(routecodex_v3_error::V3_TRANSIENT_TRANSPORT_HANG_CODE)
+        code.is_some_and(|code| {
+            routecodex_v3_config::table_fsm::contains_key(RELAY_TRANSPORT_ERROR_CODES, code)
+        }) || code == Some(routecodex_v3_error::V3_TRANSIENT_TRANSPORT_HANG_CODE)
     };
-    let error_type = (failure.error_type_fn)(&failure.client_response);
+    let error_type = failure
+        .error_shape
+        .extract_error_type(&failure.client_response);
     let source_code = failure.attempt_source.as_ref().map(|s| s.code.as_str());
     let external_code = failure
         .attempt_source

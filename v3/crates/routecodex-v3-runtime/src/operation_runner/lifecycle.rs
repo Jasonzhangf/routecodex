@@ -69,7 +69,6 @@ pub enum V3AttemptScopedResource {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum V3AttemptCleanupReason {
     RetryLaunch,
-    RefillRequested,
     ClientCommit,
     TerminalClientError,
     Cancel,
@@ -97,6 +96,34 @@ pub struct V3RequestFinalizeReceipt {
     pub request_id: String,
     pub reason: V3RequestFinalizeReason,
     pub released: Vec<V3RequestScopedResource>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum V3RefillChainState {
+    #[default]
+    InitialRound,
+    RefillRound {
+        used: u32,
+    },
+    Delivered,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3RefillTransitionPlan {
+    ContinueRefill { next_used: u32 },
+    DeliverFinal,
+}
+
+impl V3RefillTransitionPlan {
+    pub const fn into_chain_state(self) -> V3RefillChainState {
+        match self {
+            Self::ContinueRefill { next_used } => {
+                V3RefillChainState::RefillRound { used: next_used }
+            }
+            Self::DeliverFinal => V3RefillChainState::Delivered,
+        }
+    }
 }
 
 /// Typed owner of the request- and attempt-scoped control slots used by the

@@ -4,6 +4,10 @@
 
 use super::*;
 
+// @table:decisions object=WebSocketTerminalResponseEvents module=provider-responses
+const WEBSOCKET_TERMINAL_RESPONSE_EVENTS: &[(&str, bool)] =
+    &[("response.completed", true), ("response.incomplete", true)];
+
 pub(super) async fn acquire_connection_slot(
     sessions: &Arc<Mutex<BTreeMap<String, SharedResponsesWebSocket>>>,
     request: &mut V3Transport13ResponsesRequest,
@@ -253,45 +257,97 @@ enum WebSocketSseOp {
     FinishError,
 }
 
-const WEBSOCKET_SSE_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
-    WebSocketSsePhase,
-    WebSocketSseOp,
-    (),
-    WebSocketSsePhase,
-> = routecodex_v3_config::table_fsm::TableFsmSpec {
-    is_terminal: |p| p == WebSocketSsePhase::Finished,
-    terminal_reason: "websocket SSE stream already finished",
-    rules: &[
-        routecodex_v3_config::table_fsm::TableFsmOpRule {
-            op: WebSocketSseOp::QueueDone,
-            guard: |p, _| {
-                if p == WebSocketSsePhase::Streaming {
-                    Ok(())
-                } else {
-                    Err("can only queue [DONE] from Streaming".into())
-                }
-            },
-            plan: |_, _| WebSocketSsePhase::DonePending,
-        },
-        routecodex_v3_config::table_fsm::TableFsmOpRule {
-            op: WebSocketSseOp::EmitDone,
-            guard: |p, _| {
-                if p == WebSocketSsePhase::DonePending {
-                    Ok(())
-                } else {
-                    Err("can only emit [DONE] from DonePending".into())
-                }
-            },
-            plan: |_, _| WebSocketSsePhase::Finished,
-        },
-        routecodex_v3_config::table_fsm::TableFsmOpRule {
-            op: WebSocketSseOp::FinishError,
-            guard: |_, _| Ok(()),
-            plan: |_, _| WebSocketSsePhase::Finished,
-        },
-    ],
-    apply: |_, &next| next,
-};
+#[allow(clippy::enum_variant_names)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WebSocketSseTablePhase {
+    WsSseStreaming,
+    WsSseDonePending,
+    WsSseFinished,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct WebSocketSseTransition {
+    from: WebSocketSseTablePhase,
+    op: WebSocketSseOp,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    guard: &'static str,
+    to: WebSocketSseTablePhase,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    emit: &'static str,
+}
+
+// @table:transitions object=WebSocketSseStream module=provider-responses initial=WsSseStreaming terminal=WsSseFinished
+const WEBSOCKET_SSE_TRANSITIONS: &[WebSocketSseTransition] = &[
+    WebSocketSseTransition {
+        from: WebSocketSseTablePhase::WsSseStreaming,
+        op: WebSocketSseOp::QueueDone,
+        guard: "streaming",
+        to: WebSocketSseTablePhase::WsSseDonePending,
+        emit: "websocket.sse.done_pending",
+    },
+    WebSocketSseTransition {
+        from: WebSocketSseTablePhase::WsSseStreaming,
+        op: WebSocketSseOp::FinishError,
+        guard: "always",
+        to: WebSocketSseTablePhase::WsSseFinished,
+        emit: "websocket.sse.finished",
+    },
+    WebSocketSseTransition {
+        from: WebSocketSseTablePhase::WsSseDonePending,
+        op: WebSocketSseOp::EmitDone,
+        guard: "done_pending",
+        to: WebSocketSseTablePhase::WsSseFinished,
+        emit: "websocket.sse.finished",
+    },
+    WebSocketSseTransition {
+        from: WebSocketSseTablePhase::WsSseDonePending,
+        op: WebSocketSseOp::FinishError,
+        guard: "always",
+        to: WebSocketSseTablePhase::WsSseFinished,
+        emit: "websocket.sse.finished",
+    },
+];
+
+fn websocket_sse_table_phase(phase: WebSocketSsePhase) -> WebSocketSseTablePhase {
+    match phase {
+        WebSocketSsePhase::Streaming => WebSocketSseTablePhase::WsSseStreaming,
+        WebSocketSsePhase::DonePending => WebSocketSseTablePhase::WsSseDonePending,
+        WebSocketSsePhase::Finished => WebSocketSseTablePhase::WsSseFinished,
+    }
+}
+
+fn websocket_sse_phase_from_table(phase: WebSocketSseTablePhase) -> WebSocketSsePhase {
+    match phase {
+        WebSocketSseTablePhase::WsSseStreaming => WebSocketSsePhase::Streaming,
+        WebSocketSseTablePhase::WsSseDonePending => WebSocketSsePhase::DonePending,
+        WebSocketSseTablePhase::WsSseFinished => WebSocketSsePhase::Finished,
+    }
+}
+
+fn websocket_sse_deny_reason(phase: WebSocketSsePhase, op: WebSocketSseOp) -> String {
+    if phase == WebSocketSsePhase::Finished {
+        return "websocket SSE stream already finished".to_string();
+    }
+    match op {
+        WebSocketSseOp::QueueDone => "can only queue [DONE] from Streaming".to_string(),
+        WebSocketSseOp::EmitDone => "can only emit [DONE] from DonePending".to_string(),
+        WebSocketSseOp::FinishError => "websocket SSE stream already finished".to_string(),
+    }
+}
+
+fn evaluate_websocket_sse_transition(
+    phase: WebSocketSsePhase,
+    op: WebSocketSseOp,
+) -> Result<WebSocketSsePhase, String> {
+    let table_phase = websocket_sse_table_phase(phase);
+    routecodex_v3_config::table_fsm::decide_one(
+        WEBSOCKET_SSE_TRANSITIONS,
+        |row| row.from == table_phase && row.op == op,
+        |row| *row,
+    )
+    .map(|row| websocket_sse_phase_from_table(row.to))
+    .map_err(|_| websocket_sse_deny_reason(phase, op))
+}
 
 struct WebSocketSseState {
     connection: OwnedMutexGuard<Option<ResponsesWebSocket>>,
@@ -304,8 +360,8 @@ struct WebSocketSseState {
 
 impl WebSocketSseState {
     fn advance(&mut self, op: WebSocketSseOp) {
-        if let Ok(next) = WEBSOCKET_SSE_FSM.evaluate(self.phase, op, &()) {
-            self.phase = WEBSOCKET_SSE_FSM.apply(self.phase, &next);
+        if let Ok(next) = evaluate_websocket_sse_transition(self.phase, op) {
+            self.phase = next;
         }
     }
 
@@ -456,7 +512,10 @@ pub(super) fn websocket_sse_stream(
                 Ok(frame) => frame,
                 Err(error) => return state.finish_with_error(true, error),
             };
-            if matches!(event_type, "response.completed" | "response.incomplete") {
+            if routecodex_v3_config::table_fsm::contains_key(
+                WEBSOCKET_TERMINAL_RESPONSE_EVENTS,
+                event_type,
+            ) {
                 state.advance(WebSocketSseOp::QueueDone);
             }
             return Some((Ok(frame.into()), state));

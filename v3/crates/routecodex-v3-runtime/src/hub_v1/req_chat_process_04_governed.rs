@@ -1,5 +1,6 @@
 use super::resp_chat_process_03_governed::{refill_reasoning_positions, V3RefillPlainReasoning};
 use super::V3HubReqInbound02Normalized;
+use crate::protocol_tables::stage_tables::{run_process_stage_static, stage_tables, V3Stage};
 use crate::refill_history::{V3RefillHistory, V3RefillScope};
 use routecodex_v3_target::V3TargetCandidate;
 use serde_json::Value;
@@ -117,7 +118,13 @@ impl V3HubReqChatProcess04Governed {
 }
 
 pub fn build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02(
-    input: V3HubReqInbound02Normalized,
+    mut input: V3HubReqInbound02Normalized,
 ) -> V3HubReqChatProcess04Governed {
+    let protocol = input.previous.entry_protocol.protocol_name();
+    if stage_tables().is_ok_and(|tables| tables.has_rules(V3Stage::RequestProcess, protocol)) {
+        let payload = std::sync::Arc::make_mut(&mut input.previous.payload.0);
+        run_process_stage_static(V3Stage::RequestProcess, protocol, payload)
+            .expect("request process stage table must execute on canonical request");
+    }
     V3HubReqChatProcess04Governed { previous: input }
 }

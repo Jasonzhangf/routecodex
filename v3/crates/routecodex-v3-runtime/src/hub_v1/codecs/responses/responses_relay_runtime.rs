@@ -56,6 +56,14 @@ pub struct V3ResponsesRelayProviderHealthHandle {
     active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
 }
 
+// @table:decisions object=ResponsesProgressToolCallTypes module=runtime-responses-relay
+const RESPONSES_PROGRESS_TOOL_CALL_TYPES: &[(&str, bool)] = &[
+    ("function_call", true),
+    ("custom_tool_call", true),
+    ("tool_call", true),
+    ("tool_search_call", true),
+];
+
 impl V3ResponsesRelayProviderHealthHandle {
     pub fn with_active_keys(
         mut self,
@@ -862,7 +870,7 @@ pub(crate) fn build_v3_server_resp_outbound_06_sse_transport_frames_from_resp05_
                 ));
                 frames.len() - 1
             } else {
-                let terminal_response = project_v3_responses_client_completed_response(&response);
+                let terminal_response = project_v3_responses_client_completed_response(&response)?;
                 let terminal_event = match status {
                     Some("incomplete") => "response.incomplete",
                     Some("in_progress") => "response.in_progress",
@@ -1215,10 +1223,9 @@ fn append_v3_responses_client_function_call_progress_frames(
     item: &Value,
 ) -> Result<(), String> {
     let item_type = item.get("type").and_then(Value::as_str);
-    if !matches!(
-        item_type,
-        Some("function_call" | "custom_tool_call" | "tool_call" | "tool_search_call")
-    ) {
+    if !item_type.is_some_and(|item_type| {
+        routecodex_v3_config::table_fsm::contains_key(RESPONSES_PROGRESS_TOOL_CALL_TYPES, item_type)
+    }) {
         return Ok(());
     }
     let mut added_item = item.clone();
@@ -1325,14 +1332,47 @@ fn build_v3_responses_client_progress_response(response: &Value, response_id: &s
 /// SSE 事件级 completed/done 内嵌 response 的 item 表示投影：与
 /// `output_item.done` 事件保持一致（output_text -> message 包裹），
 /// 避免同一 SSE 流内同一 output 条目出现两种 client 语义。
-pub(super) fn project_v3_responses_client_completed_response(response: &Value) -> Value {
-    let mut projected = response.clone();
-    if let Some(output) = projected.get_mut("output").and_then(Value::as_array_mut) {
-        for item in output.iter_mut() {
-            *item = project_v3_responses_client_event_output_item_done_item(item);
+struct ResponsesResponseOutboundOperators;
+
+impl crate::protocol_tables::stage_tables::V3StageOperator for ResponsesResponseOutboundOperators {
+    fn apply(
+        &self,
+        operator: &str,
+        root: &Value,
+        _source: Option<&Value>,
+        output: &mut serde_json::Map<String, Value>,
+        _scratch: &mut std::collections::BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        match operator {
+            "responses.output_done_items" => {
+                if let Some(items) = root.get("output").and_then(Value::as_array) {
+                    let projected = items
+                        .iter()
+                        .map(project_v3_responses_client_event_output_item_done_item)
+                        .collect::<Vec<_>>();
+                    output.insert("output".to_string(), Value::Array(projected));
+                }
+                Ok(())
+            }
+            other => Err(format!(
+                "unknown Responses response outbound operator: {other}"
+            )),
         }
     }
-    projected
+}
+
+pub(super) fn project_v3_responses_client_completed_response(
+    response: &Value,
+) -> Result<Value, String> {
+    response
+        .as_object()
+        .ok_or("Responses client response must be an object")?;
+    crate::protocol_tables::stage_tables::run_stage(
+        crate::protocol_tables::stage_tables::V3Stage::ResponseOutbound,
+        "responses",
+        response,
+        &ResponsesResponseOutboundOperators,
+    )
 }
 
 #[cfg(test)]

@@ -2,12 +2,17 @@ use crate::client_transport_observation::{
     V3ClientResponseObservation, V3ClientTransportObservation,
 };
 use crate::restart_closeout::V3FrontTransportCloseoutState;
+use crate::restart_handoff_chip::{
+    v3_server_handoff_closeout_circuit, V3FrontCloseoutFacts, V3FrontCloseoutOp,
+    DEFAULT_FRONT_CLOSEOUT_COLD_POLICY,
+};
 use crate::session_admission::V3ServerRequestActivityPermit;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, Response};
 use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
+use pipeline_runtime::ontology::CompositeChip;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -65,10 +70,6 @@ impl V3FrontDeadlineBudget {
         self.absolute_deadline <= now || self.idle_deadline <= now
     }
 
-    pub fn observe_activity(&mut self, now: Instant, idle: Duration) {
-        self.idle_deadline = (now + idle).min(self.absolute_deadline);
-    }
-
     pub fn restore_remaining(
         now: Instant,
         absolute_remaining: Duration,
@@ -113,13 +114,27 @@ impl V3FrontFrameSequence {
 }
 
 fn observe_next(next: &mut u64, sequence: u64) -> V3FrontFrameDecision {
-    match sequence.cmp(next) {
-        std::cmp::Ordering::Equal => {
-            *next = next.saturating_add(1);
-            V3FrontFrameDecision::New
-        }
-        std::cmp::Ordering::Less => V3FrontFrameDecision::Duplicate,
-        std::cmp::Ordering::Greater => V3FrontFrameDecision::OutOfOrder,
+    use crate::restart_handoff_chip::{
+        v3_server_handoff_sequence_circuit, V3SequenceDecision, V3SequenceFacts,
+        DEFAULT_SEQUENCE_COLD_POLICY,
+    };
+
+    let output = v3_server_handoff_sequence_circuit()
+        .run(
+            &DEFAULT_SEQUENCE_COLD_POLICY,
+            V3SequenceFacts {
+                next: *next,
+                sequence,
+            },
+        )
+        .expect("Front frame sequence decision table must resolve");
+    if output.advance {
+        *next = next.saturating_add(1);
+    }
+    match output.decision {
+        V3SequenceDecision::New => V3FrontFrameDecision::New,
+        V3SequenceDecision::Duplicate => V3FrontFrameDecision::Duplicate,
+        V3SequenceDecision::OutOfOrder => V3FrontFrameDecision::OutOfOrder,
     }
 }
 
@@ -139,52 +154,15 @@ pub enum V3FrontCloseoutState {
     Closed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum V3FrontCloseoutOp {
-    SendFrame,
-    SendTerminal,
-    Close,
+fn evaluate_front_closeout(
+    state: V3FrontCloseoutState,
+    op: V3FrontCloseoutOp,
+) -> Result<V3FrontCloseoutState, String> {
+    v3_server_handoff_closeout_circuit().run(
+        &DEFAULT_FRONT_CLOSEOUT_COLD_POLICY,
+        V3FrontCloseoutFacts { state, op },
+    )
 }
-
-const FRONT_CLOSEOUT_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
-    V3FrontCloseoutState,
-    V3FrontCloseoutOp,
-    (),
-    V3FrontCloseoutState,
-> = routecodex_v3_config::table_fsm::TableFsmSpec {
-    is_terminal: |_| false,
-    terminal_reason: "",
-    rules: &[
-        routecodex_v3_config::table_fsm::TableFsmOpRule {
-            op: V3FrontCloseoutOp::SendFrame,
-            guard: |s, _| {
-                if s == V3FrontCloseoutState::Open {
-                    Ok(())
-                } else {
-                    Err("stable front request is already closed out".into())
-                }
-            },
-            plan: |s, _| s,
-        },
-        routecodex_v3_config::table_fsm::TableFsmOpRule {
-            op: V3FrontCloseoutOp::SendTerminal,
-            guard: |s, _| {
-                if s == V3FrontCloseoutState::Open {
-                    Ok(())
-                } else {
-                    Err("stable front terminal closeout already committed".into())
-                }
-            },
-            plan: |_, _| V3FrontCloseoutState::TerminalSent,
-        },
-        routecodex_v3_config::table_fsm::TableFsmOpRule {
-            op: V3FrontCloseoutOp::Close,
-            guard: |_, _| Ok(()),
-            plan: |_, _| V3FrontCloseoutState::Closed,
-        },
-    ],
-    apply: |_, &next| next,
-};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct V3RuntimeHandoffCheckpoint {
@@ -867,7 +845,7 @@ impl V3StableFrontConnection {
             if lease.deadline.is_expired(Instant::now()) {
                 return Err("stable front request deadline expired".to_string());
             }
-            FRONT_CLOSEOUT_FSM.evaluate(lease.closeout_state, V3FrontCloseoutOp::SendFrame, &())?;
+            evaluate_front_closeout(lease.closeout_state, V3FrontCloseoutOp::SendFrame)?;
             lease.frame_sequence.observe_client(sequence)
         };
         if frame_decision != V3FrontFrameDecision::New {
@@ -889,15 +867,11 @@ impl V3StableFrontConnection {
             if lease.deadline.is_expired(Instant::now()) {
                 return Err("stable front request deadline expired".to_string());
             }
-            let next_closeout = FRONT_CLOSEOUT_FSM.evaluate(
-                lease.closeout_state,
-                V3FrontCloseoutOp::SendTerminal,
-                &(),
-            )?;
+            let next_closeout =
+                evaluate_front_closeout(lease.closeout_state, V3FrontCloseoutOp::SendTerminal)?;
             let frame_decision = lease.frame_sequence.observe_client(sequence);
             if frame_decision == V3FrontFrameDecision::New {
-                lease.closeout_state =
-                    FRONT_CLOSEOUT_FSM.apply(lease.closeout_state, &next_closeout);
+                lease.closeout_state = next_closeout;
             }
             frame_decision
         };
@@ -918,9 +892,9 @@ impl V3StableFrontConnection {
         {
             let mut lease = self.lease.lock().expect("stable front lease lock");
             if let Ok(next) =
-                FRONT_CLOSEOUT_FSM.evaluate(lease.closeout_state, V3FrontCloseoutOp::Close, &())
+                evaluate_front_closeout(lease.closeout_state, V3FrontCloseoutOp::Close)
             {
-                lease.closeout_state = FRONT_CLOSEOUT_FSM.apply(lease.closeout_state, &next);
+                lease.closeout_state = next;
             }
         }
         let (ack_tx, ack_rx) = oneshot::channel();

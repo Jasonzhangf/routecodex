@@ -62,10 +62,10 @@ fn validate_strict_anthropic_wire(body: &Value) -> Result<(), String> {
     if body.get("model").and_then(Value::as_str) != Some("anthropic-wire") {
         return Err(format!("unexpected anthropic model: {body}"));
     }
-    if !body
+    if body
         .get("messages")
         .and_then(Value::as_array)
-        .is_some_and(|messages| !messages.is_empty())
+        .is_none_or(|messages| messages.is_empty())
     {
         return Err(format!(
             "anthropic wire requires non-empty messages: {body}"
@@ -809,7 +809,7 @@ async fn check_hard_json_failure(
                     "{label}: synthetic error HTTP status is disallowed for internal failure: status={status} stream_err={stream_err:?} body={body}"
                 ));
             }
-            if !stream_err.as_ref().is_some_and(|err| !err.is_timeout()) {
+            if stream_err.as_ref().is_none_or(|err| err.is_timeout()) {
                 return Err(format!(
                     "{label}: expected non-timeout transport abort after headers, got clean EOF or timeout: status={status} stream_err={stream_err:?} body={body}"
                 ));
@@ -875,7 +875,7 @@ async fn check_hard_sse_failure(
                     "{label}: expected 200 SSE handshake before abort (never synthetic error status), got status={status} stream_err={stream_err:?} body={body}"
                 ));
             }
-            if !stream_err.as_ref().is_some_and(|err| !err.is_timeout()) {
+            if stream_err.as_ref().is_none_or(|err| err.is_timeout()) {
                 return Err(format!(
                     "{label}: SSE stream returned headers (status={status}) and ended with clean EOF instead of transport abort: body={body}"
                 ));
@@ -3285,6 +3285,7 @@ targets = [
     );
     assert_eq!(state.primary_hits.load(Ordering::SeqCst), 4);
     assert_eq!(state.backup_hits.load(Ordering::SeqCst), 1);
+    let listen_port_text = listen_port.to_string();
     let sse_drops = std::fs::read_to_string(&drop_log).unwrap();
     let scoped_drop_kinds: Vec<_> = sse_drops
         .lines()
@@ -3293,7 +3294,7 @@ targets = [
         .filter(|record| {
             record["target_protocol"] == "responses"
                 && record["provider_id"] == "anthropic_primary"
-                && record["entry_port"] == listen_port.to_string()
+                && record["entry_port"].as_str() == Some(listen_port_text.as_str())
                 && record["request_id"]
                     .as_str()
                     .is_some_and(|id| !id.is_empty())

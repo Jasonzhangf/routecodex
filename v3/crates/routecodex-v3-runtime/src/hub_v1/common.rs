@@ -40,31 +40,48 @@ pub enum V3HubRequestSemanticProtocol {
     Chat,
 }
 
-#[derive(Clone, Copy)]
-struct ResponseCipherRule {
-    fact: V3HubProviderWireProtocol,
-    op: fn(&mut Value),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResponseCipherPolicy {
+    Responses,
+    Anthropic,
+    ChatReasoning,
+    Passthrough,
 }
 
+type ResponseCipherRule = (V3HubProviderWireProtocol, ResponseCipherPolicy);
+
 // @table:decisions object=ResponseCipher module=response-projection
-const RESPONSE_CIPHER_RULES: [ResponseCipherRule; 4] = [
-    ResponseCipherRule {
-        fact: V3HubProviderWireProtocol::Responses,
-        op: |payload| apply_v3_response_cipher_policy(payload, false),
-    },
-    ResponseCipherRule {
-        fact: V3HubProviderWireProtocol::Anthropic,
-        op: |payload| apply_v3_response_cipher_policy(payload, true),
-    },
-    ResponseCipherRule {
-        fact: V3HubProviderWireProtocol::OpenAiChat,
-        op: apply_v3_chat_reasoning_cipher_policy,
-    },
-    ResponseCipherRule {
-        fact: V3HubProviderWireProtocol::Gemini,
-        op: apply_v3_chat_reasoning_cipher_policy,
-    },
+const RESPONSE_CIPHER_RULES: [ResponseCipherRule; 5] = [
+    (
+        V3HubProviderWireProtocol::Responses,
+        ResponseCipherPolicy::Responses,
+    ),
+    (
+        V3HubProviderWireProtocol::Anthropic,
+        ResponseCipherPolicy::Anthropic,
+    ),
+    (
+        V3HubProviderWireProtocol::OpenAiChat,
+        ResponseCipherPolicy::ChatReasoning,
+    ),
+    (
+        V3HubProviderWireProtocol::Gemini,
+        ResponseCipherPolicy::ChatReasoning,
+    ),
+    (
+        V3HubProviderWireProtocol::OpenAiImages,
+        ResponseCipherPolicy::Passthrough,
+    ),
 ];
+
+fn apply_response_cipher_policy(payload: &mut Value, policy: ResponseCipherPolicy) {
+    match policy {
+        ResponseCipherPolicy::Responses => apply_v3_response_cipher_policy(payload, false),
+        ResponseCipherPolicy::Anthropic => apply_v3_response_cipher_policy(payload, true),
+        ResponseCipherPolicy::ChatReasoning => apply_v3_chat_reasoning_cipher_policy(payload),
+        ResponseCipherPolicy::Passthrough => {}
+    }
+}
 
 impl V3HubProviderWireProtocol {
     /// The original wire protocol selects the response policy for both Direct
@@ -74,16 +91,15 @@ impl V3HubProviderWireProtocol {
     }
 
     fn project_response_cipher_with(self, payload: &mut Value, rules: &[ResponseCipherRule]) {
-        let rule = routecodex_v3_config::table_fsm::select(rules, |row| row.fact == self)
+        let rule = routecodex_v3_config::table_fsm::select(rules, |row| row.0 == self)
             .expect("every provider wire protocol has a response cipher rule");
-        (rule.op)(payload);
+        apply_response_cipher_policy(payload, rule.1);
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3HubTargetResolution {
     Routed,
-    Pinned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,7 +158,7 @@ fn changing_only_the_cipher_row_changes_the_selected_projection() {
         assert_eq!(
             RESPONSE_CIPHER_RULES
                 .iter()
-                .filter(|row| row.fact == protocol)
+                .filter(|row| row.0 == protocol)
                 .count(),
             1,
             "{protocol:?} should have exactly one rule"
@@ -152,14 +168,10 @@ fn changing_only_the_cipher_row_changes_the_selected_projection() {
         "output":[{"type":"reasoning","encrypted_content":"opaque","summary":[{"text":"plain"}]}]
     });
     let mut changed = RESPONSE_CIPHER_RULES;
-    let strip = routecodex_v3_config::table_fsm::select(&changed, |row| row.fact == Responses)
+    let strip = routecodex_v3_config::table_fsm::select(&changed, |row| row.0 == Responses)
         .unwrap()
-        .op;
-    changed
-        .iter_mut()
-        .find(|row| row.fact == Gemini)
-        .unwrap()
-        .op = strip;
+        .1;
+    changed.iter_mut().find(|row| row.0 == Gemini).unwrap().1 = strip;
 
     let mut original = input.clone();
     Gemini.project_response_cipher(&mut original);

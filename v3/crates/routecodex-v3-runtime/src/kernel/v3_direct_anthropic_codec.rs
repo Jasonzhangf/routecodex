@@ -396,6 +396,7 @@ targets = [{ kind = "forwarder", id = "anthropic", priority = 1 }]
 
     fn raw_request() -> V3Server03HttpRequestRaw {
         V3Server03HttpRequestRaw {
+            raw_http_body: None,
             server_id: "test".to_string(),
             port: Some(7777),
             pipeline_id: Some("test-pipeline".to_string()),

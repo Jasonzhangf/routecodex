@@ -275,8 +275,7 @@ fn provider_request_failure(
     super::relay_runtime_shared::provider_request_failure_with_body(
         source_stage,
         json!({"type":"error","error":{"type":error_type,"message":error.to_string()}}),
-        extract_error_type_style,
-        extract_message_type_style,
+        V3RelayErrorShape::TypeStyle,
     )
 }
 
@@ -284,12 +283,12 @@ fn provider_runtime_failure(error: V3ProviderError, provider_id: &str) -> V3Rela
     let is_internal_transport = matches!(&error, V3ProviderError::InternalTransport { .. });
     let is_malformed_sse = matches!(&error, V3ProviderError::MalformedSse { .. });
     let mut failure = super::relay_runtime_shared::provider_runtime_failure(error, provider_id);
-    let mut error_type = (failure.error_type_fn)(&failure.client_response)
+    let mut error_type = failure.error_shape.extract_error_type(&failure.client_response)
         .unwrap_or_else(|| "provider_error".to_string());
     if is_malformed_sse {
         error_type = "provider_error".to_string();
     }
-    let mut message = (failure.error_message_fn)(&failure.client_response);
+    let mut message = failure.error_shape.extract_error_message(&failure.client_response);
     if is_internal_transport {
         if let Some(source) = failure.attempt_source.take() {
             match crate::provider_failure_runtime_policy::project_v3_relay_error_source(
@@ -315,8 +314,7 @@ fn provider_runtime_failure(error: V3ProviderError, provider_id: &str) -> V3Rela
     }
     failure.client_response =
         json!({"type": "error", "error": {"type": error_type, "message": message}});
-    failure.error_type_fn = extract_error_type_style;
-    failure.error_message_fn = extract_message_type_style;
+    failure.error_shape = V3RelayErrorShape::TypeStyle;
     failure
 }
 
@@ -732,8 +730,7 @@ mod tests {
                     terminal_disposition: terminal_disposition.clone(),
                     error_operator_fault: Some(fault),
                     failed_attempt_evidence: None,
-                    error_type_fn: |_| None,
-                    error_message_fn: |_| "unused".to_string(),
+                    error_shape: V3RelayErrorShape::Unused,
                 },
                 vec!["V3ProviderRespInbound01Raw"],
                 attempts.clone(),
@@ -850,8 +847,7 @@ mod tests {
                 ),
                 error_operator_fault: Some(fault),
                 failed_attempt_evidence: None,
-                error_type_fn: extract_error_type_style,
-                error_message_fn: extract_message_type_style,
+                error_shape: V3RelayErrorShape::TypeStyle,
             },
             vec!["ProviderRespCompat02ProviderCompat"],
             Vec::new(),

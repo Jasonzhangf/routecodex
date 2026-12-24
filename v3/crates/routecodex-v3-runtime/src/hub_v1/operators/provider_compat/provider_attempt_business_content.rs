@@ -6,12 +6,27 @@ use super::V3HubProviderWireProtocol;
 use futures_util::StreamExt;
 use routecodex_v3_config::table_fsm::{decide_one, DecisionError};
 
+// @table:decisions object=GeminiKnownBusinessPartFields module=provider-compat-business-content
+const GEMINI_KNOWN_BUSINESS_PART_FIELDS: &[(&str, bool)] = &[
+    ("text", true),
+    ("functionCall", true),
+    ("inlineData", true),
+    ("executableCode", true),
+    ("codeExecutionResult", true),
+    ("thought", true),
+    ("thoughtSignature", true),
+    ("type", true),
+];
+// @table:decisions object=ResponsesCompactItemFailureStatuses module=provider-compat-business-content
+const RESPONSES_COMPACT_ITEM_FAILURE_STATUSES: &[(&str, bool)] = &[
+    ("failed", true),
+    ("incomplete", true),
+    ("in_progress", true),
+    ("cancelled", true),
+];
+
 // @table:decisions object=ProviderDeliverableTerminalReason module=provider-compat
-const PROVIDER_DELIVERABLE_TERMINAL_REASON_TABLE: &[(
-    V3HubProviderWireProtocol,
-    &'static str,
-    bool,
-)] = &[
+const PROVIDER_DELIVERABLE_TERMINAL_REASON_TABLE: &[(V3HubProviderWireProtocol, &str, bool)] = &[
     (V3HubProviderWireProtocol::Responses, "content_filter", true),
     (
         V3HubProviderWireProtocol::Responses,
@@ -126,26 +141,208 @@ pub(super) fn observe_v3_provider_sse(
 ///
 /// Each protocol supplies business facts. Missing output containers and
 /// envelope-only objects do not establish a business result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderAttemptAdapterKind {
+    Responses,
+    OpenAiChat,
+    Gemini,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderEventAdapterKind {
+    Responses,
+    Anthropic,
+    OpenAiChat,
+    Gemini,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderEmptySummaryKind {
+    Responses,
+    Anthropic,
+    OpenAiChat,
+    Gemini,
+}
+
+type ProviderBusinessContentHandlerRow = (
+    V3HubProviderWireProtocol,
+    ProviderAttemptAdapterKind,
+    ProviderEventAdapterKind,
+    ProviderEmptySummaryKind,
+);
+
+fn v3_responses_event_has_deliverable_business_content(event: &Value) -> bool {
+    match event.get("type").and_then(Value::as_str) {
+        Some("response.output_text.delta" | "response.refusal.delta") => {
+            has_visible_text(event.get("delta"))
+        }
+        Some("response.output_text.done") => has_visible_text(event.get("text")),
+        Some("response.output_item.added" | "response.output_item.done") => event
+            .get("item")
+            .is_some_and(v3_responses_output_item_has_deliverable_content),
+        Some("response.content_part.added" | "response.content_part.done") => {
+            event.get("part").is_some_and(business_part_has_content)
+        }
+        Some("response.completed" | "response.incomplete" | "response.done") => event
+            .get("response")
+            .is_some_and(v3_responses_attempt_has_deliverable_business_content),
+        _ => false,
+    }
+}
+
+fn v3_anthropic_event_has_deliverable_business_content(event: &Value) -> bool {
+    match event.get("type").and_then(Value::as_str) {
+        Some("message_start") => event
+            .get("message")
+            .is_some_and(v3_anthropic_message_has_deliverable_business_content),
+        Some("content_block_start") => event
+            .get("content_block")
+            .is_some_and(v3_anthropic_content_block_has_deliverable_content),
+        Some("content_block_delta") => event.get("delta").is_some_and(|delta| {
+            has_visible_text(delta.get("text"))
+                || has_non_empty_string(delta.get("partial_json"))
+                || delta.get("citation").is_some()
+        }),
+        Some("message_delta") => event
+            .get("delta")
+            .is_some_and(anthropic_deliverable_terminal),
+        _ => false,
+    }
+}
+
+fn v3_openai_chat_event_has_deliverable_business_content(event: &Value) -> bool {
+    event
+        .get("choices")
+        .and_then(Value::as_array)
+        .is_some_and(|choices| {
+            choices.iter().any(|choice| {
+                is_deliverable_provider_terminal_reason(
+                    V3HubProviderWireProtocol::OpenAiChat,
+                    choice.get("finish_reason").and_then(Value::as_str),
+                ) || choice
+                    .get("delta")
+                    .is_some_and(v3_openai_chat_message_has_deliverable_content)
+            })
+        })
+}
+
+// @table:decisions object=ProviderBusinessContentHandler module=provider-compat
+const PROVIDER_BUSINESS_CONTENT_HANDLERS: &[ProviderBusinessContentHandlerRow] = &[
+    // The Anthropic materializer already projects the complete message to a
+    // canonical Responses response, so it shares the Responses attempt adapter.
+    (
+        V3HubProviderWireProtocol::Responses,
+        ProviderAttemptAdapterKind::Responses,
+        ProviderEventAdapterKind::Responses,
+        ProviderEmptySummaryKind::Responses,
+    ),
+    (
+        V3HubProviderWireProtocol::Anthropic,
+        ProviderAttemptAdapterKind::Responses,
+        ProviderEventAdapterKind::Anthropic,
+        ProviderEmptySummaryKind::Anthropic,
+    ),
+    (
+        V3HubProviderWireProtocol::OpenAiChat,
+        ProviderAttemptAdapterKind::OpenAiChat,
+        ProviderEventAdapterKind::OpenAiChat,
+        ProviderEmptySummaryKind::OpenAiChat,
+    ),
+    // Gemini is a real provider protocol on the Relay/Direct JSON and Direct
+    // SSE boundaries, so it is judged from the Gemini codec facts rather than
+    // a blanket "always deliverable".
+    (
+        V3HubProviderWireProtocol::Gemini,
+        ProviderAttemptAdapterKind::Gemini,
+        ProviderEventAdapterKind::Gemini,
+        ProviderEmptySummaryKind::Gemini,
+    ),
+];
+
+fn provider_business_content_handler(
+    protocol: V3HubProviderWireProtocol,
+) -> ProviderBusinessContentHandlerRow {
+    *routecodex_v3_config::table_fsm::select(PROVIDER_BUSINESS_CONTENT_HANDLERS, |row| {
+        row.0 == protocol
+    })
+    .expect("provider business content handler table must cover every provider wire protocol")
+}
+
+fn provider_attempt_adapter_accepts(kind: ProviderAttemptAdapterKind, response: &Value) -> bool {
+    match kind {
+        ProviderAttemptAdapterKind::Responses => {
+            v3_responses_attempt_has_deliverable_business_content(response)
+        }
+        ProviderAttemptAdapterKind::OpenAiChat => {
+            v3_openai_chat_attempt_has_deliverable_business_content(response)
+        }
+        ProviderAttemptAdapterKind::Gemini => {
+            v3_gemini_attempt_has_deliverable_business_content(response)
+        }
+    }
+}
+
+fn provider_event_adapter_accepts(kind: ProviderEventAdapterKind, event: &Value) -> bool {
+    match kind {
+        ProviderEventAdapterKind::Responses => {
+            v3_responses_event_has_deliverable_business_content(event)
+        }
+        ProviderEventAdapterKind::Anthropic => {
+            v3_anthropic_event_has_deliverable_business_content(event)
+        }
+        ProviderEventAdapterKind::OpenAiChat => {
+            v3_openai_chat_event_has_deliverable_business_content(event)
+        }
+        ProviderEventAdapterKind::Gemini => {
+            v3_gemini_attempt_has_deliverable_business_content(event)
+        }
+    }
+}
+
+fn summarize_empty_provider_payload(kind: ProviderEmptySummaryKind, response: &Value) -> String {
+    match kind {
+        ProviderEmptySummaryKind::Responses => summarize_empty_responses_payload(response),
+        ProviderEmptySummaryKind::Anthropic => summarize_empty_anthropic_payload(response),
+        ProviderEmptySummaryKind::OpenAiChat => summarize_empty_openai_chat_payload(response),
+        ProviderEmptySummaryKind::Gemini => summarize_empty_gemini_payload(response),
+    }
+}
+
+/// The projected shape of an Anthropic `stop_reason=max_tokens` message. The
+/// projection consumes the native `stop_reason`, so a zero-content output-cap
+/// truncation reaches the admission boundary as a canonical Responses body with
+/// `incomplete_details.reason=max_output_tokens` and an empty `output`. Only
+/// `V3AnthropicTerminalKind::MaxTokens` produces that reason, i.e. the provider
+/// itself declared the cap, so the truncation stays deliverable even when no
+/// token was emitted before the cap. A Responses-origin `max_output_tokens`
+/// attempt keeps the payload requirement, because there the reason alone is not
+/// proof that the model produced anything.
+fn v3_anthropic_projected_output_cap_truncation(response: &Value) -> bool {
+    response.get("stop_reason").is_none()
+        && v3_responses_incomplete_reason(response) == Some("max_output_tokens")
+}
+
+/// Admission that keeps the source protocol's terminal witness when a native
+/// provider attempt has already been projected into the canonical Responses
+/// shape. The projection consumes the Anthropic `stop_reason`, so judging the
+/// projected body as a Responses attempt would lose the fact that the provider
+/// declared an output cap.
+pub(crate) fn v3_provider_attempt_has_deliverable_business_content_for_source(
+    source_protocol: V3HubProviderWireProtocol,
+    semantic_protocol: V3HubProviderWireProtocol,
+    response: &Value,
+) -> bool {
+    v3_provider_attempt_has_deliverable_business_content(semantic_protocol, response)
+        || (source_protocol == V3HubProviderWireProtocol::Anthropic
+            && semantic_protocol == V3HubProviderWireProtocol::Responses
+            && v3_anthropic_projected_output_cap_truncation(response))
+}
+
 pub(crate) fn v3_provider_attempt_has_deliverable_business_content(
     protocol: V3HubProviderWireProtocol,
     response: &Value,
 ) -> bool {
-    match protocol {
-        // The Anthropic materializer already projects the complete message to a
-        // canonical Responses response, so it shares the Responses adapter.
-        V3HubProviderWireProtocol::Responses | V3HubProviderWireProtocol::Anthropic => {
-            v3_responses_attempt_has_deliverable_business_content(response)
-        }
-        V3HubProviderWireProtocol::OpenAiChat => {
-            v3_openai_chat_attempt_has_deliverable_business_content(response)
-        }
-        // Gemini is a real provider protocol on the Relay/Direct JSON and Direct
-        // SSE boundaries, so it is judged from the Gemini codec facts rather than
-        // a blanket "always deliverable".
-        V3HubProviderWireProtocol::Gemini => {
-            v3_gemini_attempt_has_deliverable_business_content(response)
-        }
-    }
+    provider_attempt_adapter_accepts(provider_business_content_handler(protocol).1, response)
 }
 
 /// Gemini business content lives in `candidates[].content.parts[]`. This mirrors
@@ -202,16 +399,9 @@ fn v3_gemini_part_has_deliverable_content(part: &Value) -> bool {
             .is_some_and(|result| !result.is_empty())
         || part.as_object().is_some_and(|row| {
             row.iter().any(|(key, value)| {
-                !matches!(
+                !routecodex_v3_config::table_fsm::contains_key(
+                    GEMINI_KNOWN_BUSINESS_PART_FIELDS,
                     key.as_str(),
-                    "text"
-                        | "functionCall"
-                        | "inlineData"
-                        | "executableCode"
-                        | "codeExecutionResult"
-                        | "thought"
-                        | "thoughtSignature"
-                        | "type"
                 ) && opaque_gemini_value_has_content(value)
             })
         })
@@ -256,82 +446,85 @@ pub(crate) fn summarize_empty_provider_attempt(
     protocol: V3HubProviderWireProtocol,
     response: &Value,
 ) -> String {
-    match protocol {
-        V3HubProviderWireProtocol::OpenAiChat => {
-            let choices = response.get("choices").and_then(Value::as_array);
-            let choice_count = choices.map(|c| c.len()).unwrap_or(0);
-            let mut finish_reasons = Vec::new();
-            let mut content_chars = 0usize;
-            let mut reasoning_chars = 0usize;
-            let mut tool_calls = 0usize;
-            if let Some(choices) = choices {
-                for choice in choices {
-                    if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
-                        finish_reasons.push(reason);
-                    }
-                    if let Some(msg) = choice.get("message") {
-                        if let Some(text) = msg.get("content").and_then(Value::as_str) {
-                            content_chars += text.chars().count();
-                        }
-                        for key in ["reasoning_content", "reasoning", "reasoning_text"] {
-                            if let Some(text) = msg.get(key).and_then(Value::as_str) {
-                                reasoning_chars += text.chars().count();
-                            }
-                        }
-                        if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
-                            tool_calls += calls.len();
-                        }
+    summarize_empty_provider_payload(provider_business_content_handler(protocol).3, response)
+}
+
+fn summarize_empty_openai_chat_payload(response: &Value) -> String {
+    let choices = response.get("choices").and_then(Value::as_array);
+    let choice_count = choices.map(|c| c.len()).unwrap_or(0);
+    let mut finish_reasons = Vec::new();
+    let mut content_chars = 0usize;
+    let mut reasoning_chars = 0usize;
+    let mut tool_calls = 0usize;
+    if let Some(choices) = choices {
+        for choice in choices {
+            if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+                finish_reasons.push(reason);
+            }
+            if let Some(msg) = choice.get("message") {
+                if let Some(text) = msg.get("content").and_then(Value::as_str) {
+                    content_chars += text.chars().count();
+                }
+                for key in ["reasoning_content", "reasoning", "reasoning_text"] {
+                    if let Some(text) = msg.get(key).and_then(Value::as_str) {
+                        reasoning_chars += text.chars().count();
                     }
                 }
-            }
-            let reasons = if finish_reasons.is_empty() {
-                "none".to_string()
-            } else {
-                finish_reasons.join(",")
-            };
-            format!(
-                " (choices={choice_count} finish_reason={reasons} content_chars={content_chars} reasoning_chars={reasoning_chars} tool_calls={tool_calls})"
-            )
-        }
-        V3HubProviderWireProtocol::Responses => summarize_empty_responses_payload(response),
-        V3HubProviderWireProtocol::Anthropic => {
-            if response.get("content").is_some() && response.get("output").is_none() {
-                let stop_reason = response
-                    .get("stop_reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("none");
-                let blocks = response.get("content").and_then(Value::as_array);
-                let block_count = blocks.map(|b| b.len()).unwrap_or(0);
-                let mut block_types = Vec::new();
-                let mut thinking_chars = 0usize;
-                if let Some(blocks) = blocks {
-                    for block in blocks {
-                        let block_type = block
-                            .get("type")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown");
-                        block_types.push(block_type);
-                        if block_type == "thinking" {
-                            if let Some(text) = block.get("thinking").and_then(Value::as_str) {
-                                thinking_chars += text.chars().count();
-                            }
-                        }
-                    }
+                if let Some(calls) = msg.get("tool_calls").and_then(Value::as_array) {
+                    tool_calls += calls.len();
                 }
-                let types = if block_types.is_empty() {
-                    "none".to_string()
-                } else {
-                    block_types.join(",")
-                };
-                format!(
-                    " (stop_reason={stop_reason} content_blocks={block_count} block_types={types} thinking_chars={thinking_chars})"
-                )
-            } else {
-                summarize_empty_responses_payload(response)
             }
         }
-        _ => String::new(),
     }
+    let reasons = if finish_reasons.is_empty() {
+        "none".to_string()
+    } else {
+        finish_reasons.join(",")
+    };
+    format!(
+        " (choices={choice_count} finish_reason={reasons} content_chars={content_chars} reasoning_chars={reasoning_chars} tool_calls={tool_calls})"
+    )
+}
+
+fn summarize_empty_anthropic_payload(response: &Value) -> String {
+    if response.get("content").is_some() && response.get("output").is_none() {
+        let stop_reason = response
+            .get("stop_reason")
+            .and_then(Value::as_str)
+            .unwrap_or("none");
+        let blocks = response.get("content").and_then(Value::as_array);
+        let block_count = blocks.map(|b| b.len()).unwrap_or(0);
+        let mut block_types = Vec::new();
+        let mut thinking_chars = 0usize;
+        if let Some(blocks) = blocks {
+            for block in blocks {
+                let block_type = block
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                block_types.push(block_type);
+                if block_type == "thinking" {
+                    if let Some(text) = block.get("thinking").and_then(Value::as_str) {
+                        thinking_chars += text.chars().count();
+                    }
+                }
+            }
+        }
+        let types = if block_types.is_empty() {
+            "none".to_string()
+        } else {
+            block_types.join(",")
+        };
+        format!(
+            " (stop_reason={stop_reason} content_blocks={block_count} block_types={types} thinking_chars={thinking_chars})"
+        )
+    } else {
+        summarize_empty_responses_payload(response)
+    }
+}
+
+fn summarize_empty_gemini_payload(_response: &Value) -> String {
+    String::new()
 }
 
 fn summarize_empty_responses_payload(response: &Value) -> String {
@@ -387,13 +580,43 @@ pub(crate) fn v3_provider_json_attempt_has_deliverable_business_content(
     protocol: V3HubProviderWireProtocol,
     response: &Value,
 ) -> bool {
-    if protocol == V3HubProviderWireProtocol::Anthropic
-        && response.get("content").is_some()
-        && response.get("output").is_none()
-    {
-        return v3_anthropic_message_has_deliverable_business_content(response);
+    if protocol == V3HubProviderWireProtocol::OpenAiImages {
+        return response
+            .get("data")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty());
+    }
+    if protocol == V3HubProviderWireProtocol::Anthropic {
+        if response.get("content").is_some() && response.get("output").is_none() {
+            return v3_anthropic_message_has_deliverable_business_content(response);
+        }
+        // The Relay materializer projects the Anthropic message into the
+        // canonical Responses shape before admission, which consumes the native
+        // `stop_reason`. Judging that projected body with the Anthropic adapter
+        // would look for `content`, find none, and reselect a real
+        // provider-declared output-cap truncation as an empty attempt.
+        if v3_anthropic_projected_output_cap_truncation(response) {
+            return true;
+        }
     }
     v3_provider_attempt_has_deliverable_business_content(protocol, response)
+}
+
+/// Source-aware variant of the JSON admission judge. The Relay materializer
+/// projects a native Anthropic message into the canonical Responses shape before
+/// this boundary, which replaces `semantic_protocol` with `Responses` and
+/// consumes the native `stop_reason`. A boundary that still knows the source wire
+/// protocol keeps a provider-declared output-cap truncation deliverable instead
+/// of reselecting it as an empty attempt.
+pub(crate) fn v3_provider_json_attempt_has_deliverable_business_content_for_source(
+    source_protocol: V3HubProviderWireProtocol,
+    semantic_protocol: V3HubProviderWireProtocol,
+    response: &Value,
+) -> bool {
+    v3_provider_json_attempt_has_deliverable_business_content(semantic_protocol, response)
+        || (source_protocol == V3HubProviderWireProtocol::Anthropic
+            && semantic_protocol == V3HubProviderWireProtocol::Responses
+            && v3_anthropic_projected_output_cap_truncation(response))
 }
 
 /// Business facts from a single validated provider event. The attempt owner
@@ -402,57 +625,7 @@ pub(crate) fn v3_provider_event_has_deliverable_business_content(
     protocol: V3HubProviderWireProtocol,
     event: &Value,
 ) -> bool {
-    match protocol {
-        V3HubProviderWireProtocol::Responses => match event.get("type").and_then(Value::as_str) {
-            Some("response.output_text.delta" | "response.refusal.delta") => {
-                has_visible_text(event.get("delta"))
-            }
-            Some("response.output_text.done") => has_visible_text(event.get("text")),
-            Some("response.output_item.added" | "response.output_item.done") => event
-                .get("item")
-                .is_some_and(v3_responses_output_item_has_deliverable_content),
-            Some("response.content_part.added" | "response.content_part.done") => {
-                event.get("part").is_some_and(business_part_has_content)
-            }
-            Some("response.completed" | "response.incomplete" | "response.done") => event
-                .get("response")
-                .is_some_and(v3_responses_attempt_has_deliverable_business_content),
-            _ => false,
-        },
-        V3HubProviderWireProtocol::Anthropic => match event.get("type").and_then(Value::as_str) {
-            Some("message_start") => event
-                .get("message")
-                .is_some_and(v3_anthropic_message_has_deliverable_business_content),
-            Some("content_block_start") => event
-                .get("content_block")
-                .is_some_and(v3_anthropic_content_block_has_deliverable_content),
-            Some("content_block_delta") => event.get("delta").is_some_and(|delta| {
-                has_visible_text(delta.get("text"))
-                    || has_non_empty_string(delta.get("partial_json"))
-                    || delta.get("citation").is_some()
-            }),
-            Some("message_delta") => event
-                .get("delta")
-                .is_some_and(anthropic_deliverable_terminal),
-            _ => false,
-        },
-        V3HubProviderWireProtocol::OpenAiChat => event
-            .get("choices")
-            .and_then(Value::as_array)
-            .is_some_and(|choices| {
-                choices.iter().any(|choice| {
-                    is_deliverable_provider_terminal_reason(
-                        V3HubProviderWireProtocol::OpenAiChat,
-                        choice.get("finish_reason").and_then(Value::as_str),
-                    ) || choice
-                        .get("delta")
-                        .is_some_and(v3_openai_chat_message_has_deliverable_content)
-                })
-            }),
-        V3HubProviderWireProtocol::Gemini => {
-            v3_gemini_attempt_has_deliverable_business_content(event)
-        }
-    }
+provider_event_adapter_accepts(provider_business_content_handler(protocol).2, event)
 }
 
 fn anthropic_deliverable_terminal(message: &Value) -> bool {
@@ -505,6 +678,11 @@ pub(crate) fn v3_text_has_visible_content(text: &str) -> bool {
 #[derive(Default)]
 pub(crate) struct V3ProviderAttemptBusinessContent {
     visible_text: bool,
+    /// Reasoning is preserved but cannot authorize a normal terminal alone. It
+    /// is still provider payload, so an explicit output-cap truncation may
+    /// deliver it; the attempt owner records it from events as well, because a
+    /// reasoning delta never rewrites the materialized terminal `response`.
+    reasoning_payload: bool,
     independent_result: bool,
 }
 
@@ -525,16 +703,33 @@ impl V3ProviderAttemptBusinessContent {
         }
         match part.get("type").and_then(Value::as_str) {
             Some("text" | "output_text") => self.text(part.get("text")),
-            Some("reasoning_text" | "summary_text") => {}
+            Some("reasoning_text" | "summary_text") => self.reasoning_part(part),
             _ if part.is_string() => self.text(Some(part)),
             _ => self.independent_result |= business_part_has_content(part),
         }
     }
 
+    fn reasoning_part(&mut self, part: &Value) {
+        self.reasoning_payload |= has_visible_text(part.get("text"))
+            || has_visible_text(part.get("summary_text"))
+            || has_visible_text(part.get("reasoning_text"));
+    }
+
+    fn reasoning_item(&mut self, item: &Value) {
+        for key in ["summary", "content"] {
+            if let Some(parts) = item.get(key).and_then(Value::as_array) {
+                for part in parts {
+                    self.reasoning_part(part);
+                }
+            }
+        }
+        self.reasoning_payload |= has_visible_text(item.get("text"));
+    }
+
     fn item(&mut self, item: &Value) {
         let business = v3_responses_output_item_has_deliverable_content(item);
         match item.get("type").and_then(Value::as_str) {
-            Some("reasoning") => {}
+            Some("reasoning") => self.reasoning_item(item),
             Some("message") => {
                 self.text(item.get("text"));
                 if let Some(parts) = item.get("content").and_then(Value::as_array) {
@@ -549,16 +744,31 @@ impl V3ProviderAttemptBusinessContent {
     }
 
     fn response(&mut self, response: &Value) {
-        self.independent_result |= is_deliverable_provider_terminal_reason(
+        // An output-cap truncation terminal means "the model produced partial
+        // output and then hit the cap", so it only authorizes delivery when this
+        // attempt really carried provider payload. A zero-content truncation is
+        // still an empty attempt: it classifies as `provider_response_empty` and
+        // reselects instead of committing an empty client body. Payload already
+        // observed on earlier events counts, because a text or reasoning delta
+        // never rewrites the materialized terminal `response`.
+        let carried_payload =
+            self.has_provider_payload() || attempt_carries_provider_payload(response);
+        self.response_payload(response);
+        let responses_terminal_reason = v3_responses_incomplete_reason(response);
+        self.independent_result |= (is_deliverable_provider_terminal_reason(
             V3HubProviderWireProtocol::Responses,
-            v3_responses_incomplete_reason(response),
-        ) || is_deliverable_provider_terminal_reason(
-            V3HubProviderWireProtocol::Anthropic,
-            response.get("stop_reason").and_then(Value::as_str),
-        ) || response
-            .pointer("/stop_details/type")
-            .and_then(Value::as_str)
-            == Some("refusal")
+            responses_terminal_reason,
+        ) && (!responses_terminal_requires_payload(
+            responses_terminal_reason,
+        ) || carried_payload))
+            || is_deliverable_provider_terminal_reason(
+                V3HubProviderWireProtocol::Anthropic,
+                response.get("stop_reason").and_then(Value::as_str),
+            )
+            || response
+                .pointer("/stop_details/type")
+                .and_then(Value::as_str)
+                == Some("refusal")
             || response
                 .get("gemini_candidate_outcomes")
                 .and_then(Value::as_array)
@@ -569,6 +779,11 @@ impl V3ProviderAttemptBusinessContent {
                     )
                 })
                 });
+    }
+
+    /// Payload carried by the response body itself, without any terminal-reason
+    /// contribution.
+    fn response_payload(&mut self, response: &Value) {
         self.text(response.get("output_text"));
         if let Some(output) = response.get("output").and_then(Value::as_array) {
             for item in output {
@@ -596,6 +811,12 @@ impl V3ProviderAttemptBusinessContent {
             }
             Some("response.output_text.delta") => self.text(event.get("delta")),
             Some("response.output_text.done") => self.text(event.get("text")),
+            Some(
+                "response.reasoning_text.delta"
+                | "response.reasoning_text.done"
+                | "response.reasoning_summary_text.delta"
+                | "response.reasoning_summary_text.done",
+            ) => self.reasoning_part(event),
             Some("response.content_part.added" | "response.content_part.done") => {
                 if let Some(part) = event.get("part") {
                     self.part(part);
@@ -612,6 +833,13 @@ impl V3ProviderAttemptBusinessContent {
     pub(crate) fn has_deliverable_business_content(&self) -> bool {
         self.independent_result || self.visible_text
     }
+
+    /// Payload this attempt already carried, regardless of terminal reason.
+    /// Reasoning counts here but never in `has_deliverable_business_content`,
+    /// so it can only ride an explicit output-cap truncation terminal.
+    fn has_provider_payload(&self) -> bool {
+        self.independent_result || self.visible_text || self.reasoning_payload
+    }
 }
 
 fn v3_responses_attempt_has_deliverable_business_content(response: &Value) -> bool {
@@ -624,10 +852,12 @@ pub(crate) fn v3_responses_compact_summary_completed(response: &Value) -> bool {
     let usable = |item: &Value| {
         item["type"] != "refusal"
             && item["refusal"].is_null()
-            && !matches!(
-                item["status"].as_str(),
-                Some("failed" | "incomplete" | "in_progress" | "cancelled")
-            )
+            && !item["status"].as_str().is_some_and(|status| {
+                routecodex_v3_config::table_fsm::contains_key(
+                    RESPONSES_COMPACT_ITEM_FAILURE_STATUSES,
+                    status,
+                )
+            })
     };
     if response["status"] != "completed"
         || !response["incomplete_details"].is_null()
@@ -676,18 +906,20 @@ pub(super) fn v3_responses_output_item_has_deliverable_content(item: &Value) -> 
         None => item.as_object().is_some_and(|object| {
             object.iter().any(|(field, value)| {
                 // Membership only: repeated exclusions still exclude the field.
+                // @table:decisions object=BusinessContentNonPayloadField module=provider-compat
+                const BUSINESS_CONTENT_NON_PAYLOAD_FIELDS: &[(&str, bool)] = &[
+                    ("id", true),
+                    ("model", true),
+                    ("object", true),
+                    ("role", true),
+                    ("status", true),
+                    ("output_index", true),
+                    ("metadata", true),
+                    ("usage", true),
+                ];
                 routecodex_v3_config::table_fsm::ordered(
-                    &[
-                        "id",
-                        "model",
-                        "object",
-                        "role",
-                        "status",
-                        "output_index",
-                        "metadata",
-                        "usage",
-                    ],
-                    |&key| key == field,
+                    BUSINESS_CONTENT_NON_PAYLOAD_FIELDS,
+                    |&(key, _)| key == field,
                 )
                 .is_none()
                     && match value {
@@ -730,6 +962,23 @@ fn v3_responses_incomplete_reason(response: &Value) -> Option<&str> {
     response
         .pointer("/incomplete_details/reason")
         .and_then(Value::as_str)
+}
+
+/// Whether the materialized terminal `response` body itself carries provider
+/// payload (business output or preserved reasoning). Event-only accumulation is
+/// handled by `V3ProviderAttemptBusinessContent`, because text and reasoning
+/// deltas never rewrite this body.
+fn attempt_carries_provider_payload(response: &Value) -> bool {
+    let mut facts = V3ProviderAttemptBusinessContent::default();
+    facts.response_payload(response);
+    facts.has_provider_payload()
+}
+
+/// The Responses output-cap terminal only authorizes delivery when the attempt
+/// carried provider payload; every other deliverable terminal keeps its own
+/// unconditional semantics.
+fn responses_terminal_requires_payload(reason: Option<&str>) -> bool {
+    reason == Some("max_output_tokens")
 }
 
 fn v3_openai_chat_attempt_has_deliverable_business_content(response: &Value) -> bool {

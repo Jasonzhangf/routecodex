@@ -28,6 +28,9 @@ exclude = ["vendor/hyper"]
 [patch.crates-io]
 hyper = { path = "vendor/hyper" }
 
+[patch."https://github.com/Jasonzhangf/routecodex.git"]
+appsdk-table-engine = { path = "crates/routecodex-v3-fsm" }
+
 [workspace.package]
 edition = "2021"
 license = "MIT"
@@ -54,10 +57,9 @@ unnecessary_fold = "allow"
 dead_code = "warn"
 
 [workspace.dependencies]
-appsdk-chip-compiler = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "420ed345925886d3db3c3016a2935824fc226fb3" }
+appsdk-chip-compiler = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "b2ef3b323718b2ed142a004e2fdfe24ab4473bc3" }
 async-trait = "0.1"
-pipeline_runtime = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "420ed345925886d3db3c3016a2935824fc226fb3" }
-wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate", "memory64", "auto-dispatch"] }
+pipeline_runtime = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "b2ef3b323718b2ed142a004e2fdfe24ab4473bc3" }
 axum = "0.7"
 chrono = "0.4"
 chrono-tz = "0.10"

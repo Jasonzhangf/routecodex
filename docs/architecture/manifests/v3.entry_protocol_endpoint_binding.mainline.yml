@@ -74,3 +74,11 @@ entry_protocol_bindings:
     runtime_owner_symbol: execute_v3_gemini_direct_server_outcome
     runtime_owner_path: v3/crates/routecodex-v3-server/src/executors.rs
     forbidden_fallback_behavior: "Gemini endpoint must use its declared Direct or Relay runtime owner and must not fall through to another protocol's runtime or pending runtime."
+  - entry_protocol: openai_images
+    endpoint_patterns: [/v1/images/generations, /v1/images/edits]
+    execution_mode: direct
+    implementation_status: implemented
+    owner_feature_id: v3.entry_protocol_endpoint_binding
+    runtime_owner_symbol: execute_v3_openai_images_direct_server_outcome
+    runtime_owner_path: v3/crates/routecodex-v3-server/src/executors.rs
+    forbidden_fallback_behavior: "OpenAI Images endpoint must enter its Direct runtime owner and must not enter Chat Process, Relay, or pending runtime."

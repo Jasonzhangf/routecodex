@@ -1,8 +1,7 @@
 use crate::sse_trees::sse_table_engine::{
     collect_extensions_from_map, insert_extensions, insert_opt_str, insert_opt_u64,
-    insert_opt_usize, json_str, json_u64, json_usize, lookup_key_by_val, lookup_sse_event_row,
-    lookup_str_table, step_upstream_sse_phase, SseEventTableRow, V3SseExtension,
-    V3SseTransportObject,
+    insert_opt_usize, json_str, json_u64, json_usize, lookup_sse_event_row,
+    step_upstream_sse_phase, SseEventTableRow, V3SseExtension, V3SseTransportObject,
 };
 use crate::sse_trees::sse_terminal_fsm::{
     classify_responses_sse_terminal_event, V3UpstreamSseProtocol, V3UpstreamSseStreamOp,
@@ -14,6 +13,17 @@ use thiserror::Error;
 pub type V3ResponsesSseTransportObject = V3SseTransportObject;
 pub type V3ResponsesSseExtension = V3SseExtension;
 
+// @table:decisions object=ResponsesDocumentExtensionFields module=protocols-responses-sse
+const RESPONSES_DOCUMENT_EXTENSION_FIELDS: &[(&str, bool)] = &[
+    ("id", true),
+    ("status", true),
+    ("model", true),
+    ("instructions", true),
+    ("usage", true),
+    ("error", true),
+];
+
+// @table:decisions object=ResponsesOutputItemKind module=responses-sse
 const RESPONSES_OUTPUT_ITEM_KIND_TABLE: &[(&str, V3ResponsesSseOutputItemKind)] = &[
     ("output_text", V3ResponsesSseOutputItemKind::OutputText),
     ("refusal", V3ResponsesSseOutputItemKind::Refusal),
@@ -57,6 +67,7 @@ const RESPONSES_OUTPUT_ITEM_KIND_TABLE: &[(&str, V3ResponsesSseOutputItemKind)] 
     ),
 ];
 
+// @table:decisions object=ResponsesContentKind module=responses-sse
 const RESPONSES_CONTENT_KIND_TABLE: &[(&str, V3ResponsesSseContentKind)] = &[
     (
         "response.output_text.delta",
@@ -118,6 +129,7 @@ enum ResponsesReducerAction {
     ReasoningSummaryTextDone,
 }
 
+// @table:decisions object=ResponsesReducerEvent module=responses-sse
 const RESPONSES_REDUCER_EVENT_TABLE: &[SseEventTableRow<ResponsesReducerAction>] = &[
     SseEventTableRow {
         event_type: "response.created",
@@ -561,9 +573,9 @@ impl V3ResponsesJsonDocument {
             .ok_or(V3ResponsesSseTreeError::EventNotObject)?;
         let mut response = parse_response_container(value)?;
         response.extensions.retain(|extension| {
-            matches!(
+            routecodex_v3_config::table_fsm::contains_key(
+                RESPONSES_DOCUMENT_EXTENSION_FIELDS,
                 extension.name.as_str(),
-                "id" | "status" | "model" | "instructions" | "usage" | "error"
             )
         });
         let output_present = object.contains_key("output");
@@ -791,11 +803,10 @@ impl V3ResponsesSseReducerState {
 
 impl V3ResponsesSseOutputItemKind {
     fn parse(value: &str) -> Result<Self, V3ResponsesSseTreeError> {
-        lookup_str_table(RESPONSES_OUTPUT_ITEM_KIND_TABLE, value).ok_or_else(|| {
-            V3ResponsesSseTreeError::UnsupportedItemType {
+        routecodex_v3_config::table_fsm::lookup_value(RESPONSES_OUTPUT_ITEM_KIND_TABLE, value)
+            .ok_or_else(|| V3ResponsesSseTreeError::UnsupportedItemType {
                 item_type: value.to_owned(),
-            }
-        })
+            })
     }
 }
 
@@ -1102,10 +1113,37 @@ pub enum V3ResponsesSseTreeError {
 impl fmt::Display for V3ResponsesSseOutputItemKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(
-            lookup_key_by_val(RESPONSES_OUTPUT_ITEM_KIND_TABLE, *self).unwrap_or("unknown"),
+            routecodex_v3_config::table_fsm::lookup_key(RESPONSES_OUTPUT_ITEM_KIND_TABLE, *self)
+                .unwrap_or("unknown"),
         )
     }
 }
+
+// @table:decisions object=ResponsesSseOutputItemPayloadField module=responses-sse
+const RESPONSES_OUTPUT_ITEM_PAYLOAD_FIELDS: &[(V3ResponsesSseOutputItemKind, &[&str])] = &[
+    (V3ResponsesSseOutputItemKind::OutputText, &["text"]),
+    (V3ResponsesSseOutputItemKind::Refusal, &["refusal"]),
+    (V3ResponsesSseOutputItemKind::Message, &["content"]),
+    (
+        V3ResponsesSseOutputItemKind::Reasoning,
+        &["summary", "content"],
+    ),
+    (
+        V3ResponsesSseOutputItemKind::FunctionCall,
+        &["call_id", "name", "arguments"],
+    ),
+    (
+        V3ResponsesSseOutputItemKind::CustomToolCall,
+        &["call_id", "name", "input"],
+    ),
+];
+
+// @table:decisions object=ResponsesSseOutputItemRewriteField module=responses-sse
+const RESPONSES_OUTPUT_ITEM_REWRITE_FIELDS: &[(V3ResponsesSseOutputItemKind, &str)] = &[
+    (V3ResponsesSseOutputItemKind::OutputText, "text"),
+    (V3ResponsesSseOutputItemKind::FunctionCall, "arguments"),
+    (V3ResponsesSseOutputItemKind::CustomToolCall, "input"),
+];
 
 pub fn classify_v3_responses_sse_output_item(
     item: &Value,
@@ -1150,15 +1188,12 @@ pub fn classify_v3_responses_sse_output_item(
             &["type", "id", "output_index", "status"],
         )),
     };
-    let payload_fields: &[&str] = match kind {
-        V3ResponsesSseOutputItemKind::OutputText => &["text"],
-        V3ResponsesSseOutputItemKind::Refusal => &["refusal"],
-        V3ResponsesSseOutputItemKind::Message => &["content"],
-        V3ResponsesSseOutputItemKind::Reasoning => &["summary", "content"],
-        V3ResponsesSseOutputItemKind::FunctionCall => &["call_id", "name", "arguments"],
-        V3ResponsesSseOutputItemKind::CustomToolCall => &["call_id", "name", "input"],
-        _ => &[],
-    };
+    let payload_fields: &[&str] =
+        routecodex_v3_config::table_fsm::select(RESPONSES_OUTPUT_ITEM_PAYLOAD_FIELDS, |row| {
+            row.0 == kind
+        })
+        .map(|row| row.1)
+        .unwrap_or(&[]);
     let mut consumed_fields = vec!["type", "id", "output_index", "status"];
     consumed_fields.extend_from_slice(payload_fields);
     let extensions = collect_extensions_from_map(object, &consumed_fields);
@@ -1185,7 +1220,10 @@ pub fn classify_v3_responses_sse_event(
         .map(classify_v3_responses_sse_output_item)
         .transpose()?;
     let item = item_object.as_ref().map(|item| item.kind());
-    let content = lookup_str_table(RESPONSES_CONTENT_KIND_TABLE, &metadata.event_type);
+    let content = routecodex_v3_config::table_fsm::lookup_value(
+        RESPONSES_CONTENT_KIND_TABLE,
+        &metadata.event_type,
+    );
     let (content_field, content_value) = ["delta", "text", "refusal"]
         .iter()
         .find_map(|field| {
@@ -1234,22 +1272,18 @@ fn apply_typed_content_rewrite(
     kind: V3ResponsesSseOutputItemKind,
     rewritten: &str,
 ) {
+    if let Some(field) =
+        routecodex_v3_config::table_fsm::select(RESPONSES_OUTPUT_ITEM_REWRITE_FIELDS, |row| {
+            row.0 == kind
+        })
+        .map(|row| row.1)
+    {
+        if let Some(object) = item.as_object_mut() {
+            object.insert(field.to_owned(), Value::String(rewritten.to_owned()));
+        }
+        return;
+    }
     match kind {
-        V3ResponsesSseOutputItemKind::OutputText => {
-            if let Some(object) = item.as_object_mut() {
-                object.insert("text".to_owned(), Value::String(rewritten.to_owned()));
-            }
-        }
-        V3ResponsesSseOutputItemKind::FunctionCall => {
-            if let Some(object) = item.as_object_mut() {
-                object.insert("arguments".to_owned(), Value::String(rewritten.to_owned()));
-            }
-        }
-        V3ResponsesSseOutputItemKind::CustomToolCall => {
-            if let Some(object) = item.as_object_mut() {
-                object.insert("input".to_owned(), Value::String(rewritten.to_owned()));
-            }
-        }
         V3ResponsesSseOutputItemKind::Message => {
             if let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) {
                 for part in content {

@@ -4,6 +4,16 @@
 // carries Chat semantics. Only fields with an exact Gemini equivalent are
 // consumed here; target-unsupported semantics fail before provider wire build.
 
+// @table:decisions object=GeminiGenerationObjectMergeKeys module=outbound-format
+const GEMINI_GENERATION_OBJECT_MERGE_KEYS: &[(&str, bool)] = &[("thinkingConfig", true)];
+
+fn gemini_generation_merges_object(key: &str) -> bool {
+    routecodex_v3_config::table_fsm::select(GEMINI_GENERATION_OBJECT_MERGE_KEYS, |&(row, _)| {
+        row == key
+    })
+    .is_some()
+}
+
 fn project_gemini_compatible_fields(
     source: &mut Value,
     drops: &mut Vec<V3ProjectionDropRecord>,
@@ -118,10 +128,10 @@ fn project_gemini_chat_request_with_governed_tools(source: &mut Value) -> Result
         .into_iter()
         .flatten()
         .filter(|tool| {
-            !matches!(
-                tool.get("type").and_then(Value::as_str),
-                Some("namespace" | "function" | "custom")
-            )
+            !tool
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| super::is_gemini_excluded_tool_declaration_type(kind))
         })
         .cloned()
         .collect();
@@ -255,9 +265,9 @@ fn project_gemini_native_messages(
             .and_then(Value::as_u64)
             .map(|index| index as usize)
             .unwrap_or(message_index);
-        let native_role = if role == "assistant" { "model" } else { "user" };
+        let native_role = super::gemini_native_role(&role);
 
-        if role == "tool" {
+        if super::is_tool_result_role(&role) {
             let (part_index, function_response) = project_gemini_native_function_response(
                 &message_row,
                 content_index,
@@ -360,7 +370,7 @@ fn project_gemini_native_messages(
                 )
             })
             .unwrap_or((true, Map::new()));
-        if matches!(role.as_str(), "system" | "developer") {
+        if super::is_system_instruction_role(role.as_str()) {
             system_parts.extend(parts.into_iter().map(|(_, part)| part));
         } else if !parts.is_empty() {
             let content = add_gemini_native_content(
@@ -587,7 +597,7 @@ fn project_gemini_generic_messages(
             }
             parts.push(project_gemini_generic_tool_call(call)?);
         }
-        if role == "tool" {
+        if super::is_tool_result_role(&role) {
             let id = message.get("tool_call_id").and_then(Value::as_str);
             let name = id
                 .and_then(|id| call_names.get(id).map(String::as_str))
@@ -600,11 +610,11 @@ fn project_gemini_generic_messages(
             }
             parts = vec![json!({"functionResponse":native})];
         }
-        if matches!(role, "system" | "developer") {
+        if super::is_system_instruction_role(role) {
             system_parts.extend(parts);
         } else if !parts.is_empty() {
             contents
-                .push(json!({"role":if role == "assistant" {"model"} else {"user"},"parts":parts}));
+                .push(json!({"role":super::gemini_native_role(role),"parts":parts}));
         }
     }
     Ok(())
@@ -645,7 +655,7 @@ fn restore_gemini_native_request(
     })?;
     if let Some(fields) = record.get("fields").and_then(Value::as_object) {
         for (key, value) in fields {
-            if matches!(key.as_str(), "tools" | "toolConfig" | "generationConfig") {
+            if super::is_gemini_native_excluded_field(key.as_str()) {
                 continue;
             }
             let target = row.entry(key.clone()).or_insert_with(|| value.clone());
@@ -782,8 +792,7 @@ fn restore_gemini_native_request(
             .ok_or("Gemini generationConfig must remain an object")?;
         generation_config.extend(mapped);
         for (key, value) in generation {
-            match key.as_str() {
-                "thinkingConfig" => {
+            if gemini_generation_merges_object(key.as_str()) {
                     let residual = value.as_object().ok_or(
                         "MalformedOutboundField target_protocol=gemini path=$.generationConfig.thinkingConfig",
                     )?;
@@ -799,12 +808,10 @@ fn restore_gemini_native_request(
                             .entry(residual_key.clone())
                             .or_insert_with(|| residual_value.clone());
                     }
-                }
-                _ => {
-                    generation_config
-                        .entry(key.clone())
-                        .or_insert_with(|| value.clone());
-                }
+            } else {
+                generation_config
+                    .entry(key.clone())
+                    .or_insert_with(|| value.clone());
             }
         }
         if !thinking.is_empty() {
@@ -951,6 +958,44 @@ fn insert_at_path(target: &mut Value, path: &[&str], value: Value) {
     }
 }
 
+fn normalize_gemini_thinking_config_syntax(
+    source: &mut Value,
+    drops: &mut Vec<V3ProjectionDropRecord>,
+) -> Result<(), String> {
+    let malformed = |path: &str| {
+        Err(format!(
+            "MalformedOutboundField target_protocol=gemini path={path}"
+        ))
+    };
+    let invalid_level = source
+        .pointer("/generationConfig/thinkingConfig/thinkingLevel")
+        .map(|level| {
+            validate_gemini_thinking_level_value(
+                level,
+                "$.generationConfig.thinkingConfig.thinkingLevel",
+                drops,
+            )
+        })
+        .transpose()?
+        .unwrap_or(true);
+    if !invalid_level {
+        remove_gemini_thinking_config_field(source, "thinkingLevel");
+    }
+    if let Some(budget) = source.pointer("/generationConfig/thinkingConfig/thinkingBudget") {
+        if budget.as_u64().is_none() {
+            return malformed("$.generationConfig.thinkingConfig.thinkingBudget");
+        }
+    }
+    if let Some(include_thoughts) =
+        source.pointer("/generationConfig/thinkingConfig/includeThoughts")
+    {
+        if include_thoughts.as_bool().is_none() {
+            return malformed("$.generationConfig.thinkingConfig.includeThoughts");
+        }
+    }
+    Ok(())
+}
+
 fn validate_gemini_preprojection_thinking_fields(
     source: &mut Value,
     drops: &mut Vec<V3ProjectionDropRecord>,
@@ -972,7 +1017,7 @@ fn validate_gemini_preprojection_thinking_fields(
             .ok_or_else(|| {
                 "MalformedOutboundField target_protocol=gemini path=$.reasoning_effort".to_string()
             })?;
-        if !matches!(trimmed, "minimal" | "low" | "medium" | "high") {
+        if !super::is_gemini_reasoning_effort_level(trimmed) {
             drops.push(V3ProjectionDropRecord::new(
                 "gemini",
                 "$.reasoning_effort",
@@ -996,38 +1041,7 @@ fn validate_gemini_preprojection_thinking_fields(
             );
         }
     }
-    let mut drop_invalid_thinking_level = false;
-    if let Some(level) = source.pointer("/generationConfig/thinkingConfig/thinkingLevel") {
-        if !validate_gemini_thinking_level_value(
-            level,
-            "$.generationConfig.thinkingConfig.thinkingLevel",
-            drops,
-        )? {
-            drop_invalid_thinking_level = true;
-        }
-    }
-    if drop_invalid_thinking_level {
-        remove_gemini_thinking_config_field(source, "thinkingLevel");
-    }
-    if let Some(budget) = source.pointer("/generationConfig/thinkingConfig/thinkingBudget") {
-        if budget.as_u64().is_none() {
-            return Err(
-                "MalformedOutboundField target_protocol=gemini path=$.generationConfig.thinkingConfig.thinkingBudget"
-                    .to_string(),
-            );
-        }
-    }
-    if let Some(include_thoughts) =
-        source.pointer("/generationConfig/thinkingConfig/includeThoughts")
-    {
-        if include_thoughts.as_bool().is_none() {
-            return Err(
-                "MalformedOutboundField target_protocol=gemini path=$.generationConfig.thinkingConfig.includeThoughts"
-                    .to_string(),
-            );
-        }
-    }
-    Ok(())
+    normalize_gemini_thinking_config_syntax(source, drops)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1042,93 +1056,54 @@ fn validate_gemini_thinking_config_for_selected_target(
     had_native_thinking_budget: bool,
     had_native_include_thoughts: bool,
 ) -> Result<(), String> {
-    let mut drop_invalid_thinking_level = false;
-    if let Some(level) = source.pointer("/generationConfig/thinkingConfig/thinkingLevel") {
-        if !validate_gemini_thinking_level_value(
-            level,
-            "$.generationConfig.thinkingConfig.thinkingLevel",
-            drops,
-        )? {
-            drop_invalid_thinking_level = true;
-        }
-    }
-    if drop_invalid_thinking_level {
-        remove_gemini_thinking_config_field(source, "thinkingLevel");
-    }
-    if let Some(budget) = source.pointer("/generationConfig/thinkingConfig/thinkingBudget") {
-        if budget.as_u64().is_none() {
-            return Err(
-                "MalformedOutboundField target_protocol=gemini path=$.generationConfig.thinkingConfig.thinkingBudget"
-                    .to_string(),
-            );
-        }
-    }
-    if let Some(include_thoughts) =
-        source.pointer("/generationConfig/thinkingConfig/includeThoughts")
-    {
-        if include_thoughts.as_bool().is_none() {
-            return Err(
-                "MalformedOutboundField target_protocol=gemini path=$.generationConfig.thinkingConfig.includeThoughts"
-                    .to_string(),
-            );
-        }
-    }
+    normalize_gemini_thinking_config_syntax(source, drops)?;
     if gemini_selected_target_supports_reasoning(model_capabilities) {
         return Ok(());
     }
     let mut requested = Vec::new();
-    let has_thinking_level = source
-        .pointer("/generationConfig/thinkingConfig/thinkingLevel")
-        .is_some();
-    let has_thinking_budget = source
-        .pointer("/generationConfig/thinkingConfig/thinkingBudget")
-        .is_some();
-    let has_include_thoughts = source
-        .pointer("/generationConfig/thinkingConfig/includeThoughts")
-        .is_some();
+    let thinking = |path: &str| source.pointer(path).is_some();
+    let has_level = thinking("/generationConfig/thinkingConfig/thinkingLevel");
+    let has_budget = thinking("/generationConfig/thinkingConfig/thinkingBudget");
+    let has_include = thinking("/generationConfig/thinkingConfig/includeThoughts");
     if let Some(value) = source
         .pointer("/reasoning_effort")
-        .or(root_effort.filter(|_| has_thinking_level))
+        .or(root_effort.filter(|_| has_level))
     {
         requested.push(("$.reasoning_effort", value.clone()));
     }
     if let Some(value) = source
         .pointer("/reasoning_budget_tokens")
-        .or(root_budget.filter(|_| has_thinking_budget))
+        .or(root_budget.filter(|_| has_budget))
     {
         requested.push(("$.reasoning_budget_tokens", value.clone()));
     }
     if let Some(value) = source
         .pointer("/reasoning_include_thoughts")
-        .or(root_include.filter(|_| has_include_thoughts))
+        .or(root_include.filter(|_| has_include))
     {
         requested.push(("$.reasoning_include_thoughts", value.clone()));
     }
-    if had_native_thinking_level || root_effort.is_none() {
-        if let Some(value) = source.pointer("/generationConfig/thinkingConfig/thinkingLevel") {
-            requested.push((
-                "$.generationConfig.thinkingConfig.thinkingLevel",
-                value.clone(),
-            ));
+    for (enabled, path) in [
+        (
+            had_native_thinking_level || root_effort.is_none(),
+            "/generationConfig/thinkingConfig/thinkingLevel",
+        ),
+        (
+            had_native_thinking_budget || root_budget.is_none(),
+            "/generationConfig/thinkingConfig/thinkingBudget",
+        ),
+        (
+            had_native_include_thoughts || root_include.is_none(),
+            "/generationConfig/thinkingConfig/includeThoughts",
+        ),
+    ] {
+        if enabled {
+            if let Some(value) = source.pointer(path) {
+                requested.push((path, value.clone()));
+            }
         }
     }
-    if had_native_thinking_budget || root_budget.is_none() {
-        if let Some(value) = source.pointer("/generationConfig/thinkingConfig/thinkingBudget") {
-            requested.push((
-                "$.generationConfig.thinkingConfig.thinkingBudget",
-                value.clone(),
-            ));
-        }
-    }
-    if had_native_include_thoughts || root_include.is_none() {
-        if let Some(value) = source.pointer("/generationConfig/thinkingConfig/includeThoughts") {
-            requested.push((
-                "$.generationConfig.thinkingConfig.includeThoughts",
-                value.clone(),
-            ));
-        }
-    }
-    if requested.is_empty() || gemini_selected_target_supports_reasoning(model_capabilities) {
+    if requested.is_empty() {
         return Ok(());
     }
     Err(format!(
@@ -1171,8 +1146,8 @@ fn validate_gemini_thinking_level_value(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| format!("MalformedOutboundField target_protocol=gemini path={path}"))?;
-    match trimmed.to_ascii_lowercase().as_str() {
-        "minimal" | "low" | "medium" | "high" => Ok(true),
+    match super::is_gemini_reasoning_effort_level(trimmed.to_ascii_lowercase().as_str()) {
+        true => Ok(true),
         _ => {
             drops.push(V3ProjectionDropRecord::new(
                 "gemini",
@@ -1190,7 +1165,7 @@ fn gemini_selected_target_supports_reasoning(model_capabilities: &[String]) -> b
     model_capabilities
         .iter()
         .map(|capability| capability.trim())
-        .any(|capability| capability == "reasoning" || capability == "thinking")
+        .any(|capability| super::supports_gemini_reasoning(capability))
 }
 
 fn consume_gemini_routecodex_chat_extension(
@@ -1252,18 +1227,17 @@ fn project_gemini_reasoning_effort(
         .ok_or_else(|| {
             "MalformedOutboundField target_protocol=gemini path=$.reasoning_effort".to_string()
         })?;
-    let level = match value {
-        "minimal" | "low" | "medium" | "high" => value.to_ascii_uppercase(),
-        _ => {
-            drops.push(V3ProjectionDropRecord::new(
-                "gemini",
-                "$.reasoning_effort",
-                "unmapped_target_protocol_field_unrepresentable",
-                effort,
-                "project_gemini_reasoning_effort",
-            ));
-            return Ok(());
-        }
+    let level = if super::is_gemini_reasoning_effort_level(value) {
+        value.to_ascii_uppercase()
+    } else {
+        drops.push(V3ProjectionDropRecord::new(
+            "gemini",
+            "$.reasoning_effort",
+            "unmapped_target_protocol_field_unrepresentable",
+            effort,
+            "project_gemini_reasoning_effort",
+        ));
+        return Ok(());
     };
     let Some(generation_config) = row
         .entry("generationConfig".to_string())
@@ -1382,15 +1356,7 @@ fn validate_gemini_tool_choice_object_shape(
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) {
     for (key, value) in object {
-        if !matches!(
-            key.as_str(),
-            "type"
-                | "mode"
-                | "allowed_function_names"
-                | "allowedFunctionNames"
-                | "name"
-                | "function"
-        ) {
+        if !super::is_gemini_tool_choice_field(key.as_str()) {
             drops.push(V3ProjectionDropRecord::new(
                 "gemini",
                 format!("$.tool_choice.{key}"),

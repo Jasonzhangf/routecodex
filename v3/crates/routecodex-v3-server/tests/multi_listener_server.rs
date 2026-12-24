@@ -458,6 +458,9 @@ async fn estimated_turn_filter_respects_chat_compact_purpose_and_gemini_default_
     std::env::set_var("V3_SNAPALL_MATRIX_KEY", "estimated-turn-fixture");
     let (upstream, mut captures, shutdown) = start_controlled_snapall_upstream().await;
     let mut manifest = snapall_all_protocols_manifest(free_port(), free_port(), &upstream);
+    for server in manifest.servers.values_mut() {
+        server.direct_model_backup_to_default = false;
+    }
     set_snapall_entry_protocol_modes(&mut manifest, V3EntryProtocolExecutionMode::Direct);
     for (provider, model) in [("chat_ok", "chat-wire"), ("gemini_ok", "gemini-wire")] {
         manifest
@@ -468,6 +471,12 @@ async fn estimated_turn_filter_respects_chat_compact_purpose_and_gemini_default_
             .get_mut(model)
             .unwrap()
             .exclude_at_estimated_turns = std::num::NonZeroU64::new(99);
+    }
+    // The pinned `provider.model` identity is the unit under test: with the #856
+    // default backup tier still enabled the `default` pool's `responses_ok`
+    // target silently re-admits a request whose pinned identity was filtered.
+    for server in manifest.servers.values_mut() {
+        server.direct_model_backup_to_default = false;
     }
     let (limited_url, mut limited, limited_shutdown) =
         start_controlled_terminal_upstream_with_body(
@@ -725,6 +734,9 @@ async fn responses_session_turn_limit_skips_every_key_until_compact() {
             "exclude_at_estimated_turns = 99",
             relay,
         );
+        for server in manifest.servers.values_mut() {
+            server.direct_model_backup_to_default = false;
+        }
         let auth = &mut manifest.providers.get_mut("test").unwrap().auth;
         let mut sibling = auth.entries[0].clone();
         sibling.alias = "sibling".into();
@@ -737,6 +749,12 @@ async fn responses_session_turn_limit_skips_every_key_until_compact() {
             .as_mut()
             .unwrap()
             .enabled = true;
+        // The explicit `test.test` pin is the unit under test: the #856 default
+        // backup tier would silently re-admit the `default` pool's sibling key
+        // and fallback provider after the pinned identity is exhausted.
+        for server in manifest.servers.values_mut() {
+            server.direct_model_backup_to_default = false;
+        }
         let mut compact_provider = manifest.providers["fallback"].clone();
         compact_provider.id = "compact_fixture".into();
         compact_provider.base_url = compact_url.clone();
@@ -1499,7 +1517,16 @@ async fn assert_estimated_turn_filter_through_responses(relay: bool, active: boo
         "exclude_at_estimated_turns = 99",
         relay,
     );
+    for server in manifest.servers.values_mut() {
+        server.direct_model_backup_to_default = false;
+    }
     manifest.debug.snapshots = false;
+    // An explicit `provider.model` pin must stay the only candidate: the
+    // pinned identity is the unit under test, so the #856 default backup tier
+    // would silently rescue the pin through the unrelated `default` pool.
+    for server in manifest.servers.values_mut() {
+        server.direct_model_backup_to_default = false;
+    }
     if active {
         enable_turn_limit_active_keys(&mut manifest);
     }
@@ -2787,13 +2814,14 @@ async fn assert_snapall_protocol_json_and_sse(
 const HUB_V1_TEST_DECLARATION: &str = r#"
 [pipelines.hub_v1]
 skeleton = "hub_v1"
-entry_protocols = ["responses", "anthropic", "gemini", "openai_chat"]
+entry_protocols = ["responses", "anthropic", "gemini", "openai_chat", "openai_images"]
 hook_set_id = "hub_v1.default"
 entry_protocol_bindings = [
   { entry_protocol = "responses", endpoint_patterns = ["/v1/responses", "/v1/responses/compact"], execution_mode = "direct", protocol_profile_owner = "v3.entry_protocol_registry_contract", implemented = true, forbidden_reentry_behavior = "Responses endpoint must not fall through to relay or pending runtime.", runtime_owner_symbol = "execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug", runtime_owner_path = "v3/crates/routecodex-v3-runtime/src/kernel.rs" },
   { entry_protocol = "anthropic", endpoint_patterns = ["/v1/messages"], execution_mode = "relay", protocol_profile_owner = "v3.entry_protocol_registry_contract", implemented = true, forbidden_reentry_behavior = "Anthropic Messages endpoint must not fall through to Responses Direct or pending runtime.", runtime_owner_symbol = "execute_v3_anthropic_relay_runtime_with_default_transport", runtime_owner_path = "v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs" },
   { entry_protocol = "openai_chat", endpoint_patterns = ["/v1/chat/completions"], execution_mode = "direct", protocol_profile_owner = "v3.entry_protocol_registry_contract", implemented = true, forbidden_reentry_behavior = "OpenAI Chat endpoint must not fall through to Responses Direct or pending runtime.", runtime_owner_symbol = "execute_v3_openai_chat_direct_server_outcome", runtime_owner_path = "v3/crates/routecodex-v3-server/src/executors.rs" },
   { entry_protocol = "gemini", endpoint_patterns = ["/v1beta/models/:model/generateContent"], execution_mode = "relay", protocol_profile_owner = "v3.gemini_relay_runtime_integration", implemented = true, forbidden_reentry_behavior = "Gemini endpoint must not fall through to pending or direct runtime.", runtime_owner_symbol = "execute_v3_gemini_relay_runtime_with_default_transport", runtime_owner_path = "v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_relay_runtime.rs" },
+  { entry_protocol = "openai_images", endpoint_patterns = ["/v1/images/generations", "/v1/images/edits"], execution_mode = "direct", protocol_profile_owner = "v3.entry_protocol_registry_contract", implemented = true, forbidden_reentry_behavior = "OpenAI Images endpoint must enter its Direct runtime owner and must not enter Chat Process, Relay, or pending runtime.", runtime_owner_symbol = "execute_v3_openai_images_direct_server_outcome", runtime_owner_path = "v3/crates/routecodex-v3-server/src/executors.rs" },
 ]
 resources = { metadata_center = { kind = "control", scope = "request" }, error_chain = { kind = "error", scope = "request" }, debug_artifact = { kind = "debug", scope = "debug" }, snapshot_buffer = { kind = "snapshot", scope = "debug" }, provider_health = { kind = "provider_health", scope = "provider" } }
 hooks = [
@@ -5950,25 +5978,23 @@ async fn p6_models_endpoint_projects_manifest_catalog_with_alias_capabilities() 
             .all(|model| model["id"] != "offroute-test"),
         "models endpoint must stay scoped to the current listener route group like V2, not every enabled manifest provider model"
     );
-    let direct = response["data"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|model| model["id"] == "test.offroute")
-        .expect(
-            "every enabled provider model must be addressable as provider.model for direct routing",
-        );
-    assert_eq!(direct["direct_route"], true);
-    assert_eq!(direct["provider_id"], "test");
-    assert_eq!(direct["canonical_model_id"], "offroute");
     assert!(
         response["data"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|model| model["id"] == "test.test"),
-        "routed models must also appear under their provider.model direct id"
+            .all(|model| model["id"] != "test.offroute"),
+        "unrouted provider model must not appear in direct catalog"
     );
+    let direct = response["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|model| model["id"] == "test.test")
+        .expect("routed models must also appear under their provider.model direct id");
+    assert_eq!(direct["direct_route"], true);
+    assert_eq!(direct["provider_id"], "test");
+    assert_eq!(direct["canonical_model_id"], "test");
     for id in [
         "gpt-5.6-sol",
         "gpt-5.6-terra",
@@ -7958,7 +7984,7 @@ async fn assert_anthropic_roundtrip_at_public_entries(
     let tool_output = ["lookup", "result", "42"]
         .into_iter()
         .take(limit as usize)
-        .last()
+        .next_back()
         .unwrap();
     assert_eq!(tool_output, "42");
 
@@ -11174,19 +11200,16 @@ async fn responses_provider_concurrency_wait_timeout_returns_502() {
         .header("thread-id", "concurrency-timeout-third")
         .json(&json!({"model":"client-test","input":"held","stream":true}))
         .send();
-    match timeout(Duration::from_secs(2), third)
+    if let Ok(response) = timeout(Duration::from_secs(2), third)
         .await
         .expect("third request must time out after acquire_timeout_ms")
     {
-        Ok(response) => {
-            let status = response.status();
-            let body_res = response.text().await;
-            assert!(
-                status == StatusCode::BAD_GATEWAY || body_res.is_err(),
-                "expected 502 or transport termination after concurrency wait timeout, got status={status} body={body_res:?}"
-            );
-        }
-        Err(_) => {}
+        let status = response.status();
+        let body_res = response.text().await;
+        assert!(
+            status == StatusCode::BAD_GATEWAY || body_res.is_err(),
+            "expected 502 or transport termination after concurrency wait timeout, got status={status} body={body_res:?}"
+        );
     }
     assert!(
         first_captures.try_recv().is_err() && second_captures.try_recv().is_err(),
@@ -11428,7 +11451,12 @@ async fn local_provider_overload_backoff_escalates_recovers_and_resets_on_succes
     assert!(body2.contains("response.completed"), "{body2}");
 
     let ts = timestamps.lock().unwrap().clone();
-    assert_eq!(ts.len(), 5, "expected 5 upstream attempts, got {}", ts.len());
+    assert_eq!(
+        ts.len(),
+        5,
+        "expected 5 upstream attempts, got {}",
+        ts.len()
+    );
     let gap_1_2 = ts[1].duration_since(ts[0]);
     let gap_2_3 = ts[2].duration_since(ts[1]);
     let gap_4_5 = ts[4].duration_since(ts[3]);
@@ -21814,7 +21842,12 @@ targets = [{{ kind = "provider_model", provider = "cap_chat", model = "cap-model
         .send()
         .await
         .unwrap();
-    assert_eq!(res1.status(), StatusCode::OK, "{}", res1.text().await.unwrap());
+    assert_eq!(
+        res1.status(),
+        StatusCode::OK,
+        "{}",
+        res1.text().await.unwrap()
+    );
 
     // 2. Relay /v1/responses with max_output_tokens=64 -> preserved as 64
     let res2 = client
@@ -21828,7 +21861,12 @@ targets = [{{ kind = "provider_model", provider = "cap_chat", model = "cap-model
         .send()
         .await
         .unwrap();
-    assert_eq!(res2.status(), StatusCode::OK, "{}", res2.text().await.unwrap());
+    assert_eq!(
+        res2.status(),
+        StatusCode::OK,
+        "{}",
+        res2.text().await.unwrap()
+    );
 
     // 3. Direct /v1/chat/completions with max_tokens=128000 -> clamped to 32768
     let res3 = client
@@ -21842,7 +21880,12 @@ targets = [{{ kind = "provider_model", provider = "cap_chat", model = "cap-model
         .send()
         .await
         .unwrap();
-    assert_eq!(res3.status(), StatusCode::OK, "{}", res3.text().await.unwrap());
+    assert_eq!(
+        res3.status(),
+        StatusCode::OK,
+        "{}",
+        res3.text().await.unwrap()
+    );
 
     let bodies = recorded_bodies.lock().await;
     assert_eq!(bodies.len(), 3);
@@ -21853,12 +21896,27 @@ targets = [{{ kind = "provider_model", provider = "cap_chat", model = "cap-model
             .or_else(|| body.get("max_output_tokens"))
             .and_then(Value::as_u64)
     };
-    assert_eq!(wire_cap(&bodies[0]), Some(32_768), "req1 body: {}", bodies[0]);
+    assert_eq!(
+        wire_cap(&bodies[0]),
+        Some(32_768),
+        "req1 body: {}",
+        bodies[0]
+    );
     for k in ["max_completion_tokens", "max_tokens", "max_output_tokens"] {
-        assert_ne!(bodies[0].get(k).and_then(Value::as_u64), Some(128_000), "req1 leaked 128000 in {k}: {}", bodies[0]);
+        assert_ne!(
+            bodies[0].get(k).and_then(Value::as_u64),
+            Some(128_000),
+            "req1 leaked 128000 in {k}: {}",
+            bodies[0]
+        );
     }
     assert_eq!(wire_cap(&bodies[1]), Some(64), "req2 body: {}", bodies[1]);
-    assert_eq!(bodies[2].get("max_tokens").and_then(Value::as_u64), Some(32_768), "req3 body: {}", bodies[2]);
+    assert_eq!(
+        bodies[2].get("max_tokens").and_then(Value::as_u64),
+        Some(32_768),
+        "req3 body: {}",
+        bodies[2]
+    );
 
     handle.shutdown().await;
     let _ = shutdown_tx.send(());

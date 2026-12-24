@@ -13,6 +13,19 @@ pub(crate) struct V3ModelClientNoResponse {
     pub(crate) diagnostic_cause: Option<routecodex_v3_error::V3Error01SourceRaised>,
 }
 
+// @table:decisions object=WsHopByHopHeaders module=server-ws-frames
+const WS_HOP_BY_HOP_HEADERS: &[(&str, bool)] = &[
+    ("connection", true),
+    ("keep-alive", true),
+    ("proxy-authenticate", true),
+    ("proxy-authorization", true),
+    ("te", true),
+    ("trailer", true),
+    ("transfer-encoding", true),
+    ("upgrade", true),
+    ("content-length", true),
+];
+
 pub(crate) fn model_no_response_output(streaming: bool) -> Response<Body> {
     let mut response = Response::new(Body::empty());
     response.extensions_mut().insert(V3ModelClientNoResponse {
@@ -304,18 +317,7 @@ fn encode_provider_sse_error_event(event_name: Option<&str>, body: &[u8]) -> Opt
 }
 
 fn is_hop_by_hop_header(name: &HeaderName) -> bool {
-    matches!(
-        name.as_str(),
-        "connection"
-            | "keep-alive"
-            | "proxy-authenticate"
-            | "proxy-authorization"
-            | "te"
-            | "trailer"
-            | "transfer-encoding"
-            | "upgrade"
-            | "content-length"
-    )
+    routecodex_v3_config::table_fsm::contains_key(WS_HOP_BY_HOP_HEADERS, name.as_str())
 }
 
 /// Break the model client's transport for a terminal outcome that has no client payload.
@@ -356,7 +358,15 @@ fn model_transport_break_response(
         }
         return v3_sse_transport_disconnect_response(state, connection);
     }
-    let connection = connection.expect("accepted Front connection identity");
+    let Some(connection) = connection else {
+        // A model-entry outcome can reach this boundary before the Front
+        // connection identity is attached to the request, e.g. a cancelled JSON
+        // request whose runtime attempt already settled. There is no client
+        // socket to abort, so the break contributes no payload — exactly the
+        // same client-visible outcome as the aborted case below, with no
+        // fabricated provider status and no panic.
+        return Response::new(Body::empty());
+    };
     assert!(
         state
             .front_transport_broker

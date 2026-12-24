@@ -200,6 +200,10 @@ pub(crate) fn build_v3_provider_transport_request_from_parts(
             super::build_v3_gemini_transport_09(&request_id, target, transport_intent, body)
                 .map_err(|error| error.to_string())
         }
+        V3HubProviderWireProtocol::OpenAiImages => Err(
+            "openai_images uses its dedicated Direct transport builder and cannot enter Relay transport"
+                .to_string(),
+        ),
     }
 }
 
@@ -213,11 +217,23 @@ fn is_v3_deepseek_reasoning_target(canonical_model_id: &str) -> bool {
     canonical_model_id.to_ascii_lowercase().contains("deepseek")
 }
 
+// @table:decisions object=DeepseekV4CompatProfiles module=provider-compat-shared
+const DEEPSEEK_V4_COMPAT_PROFILES: &[(&str, bool)] = &[
+    ("chat:deepseek-max", true),
+    ("responses:deepseek-console-go", true),
+];
+
 fn is_v3_deepseek_v4_compat_target(target: &V3ResponsesProviderTarget) -> bool {
-    matches!(
-        target.compatibility_profile.as_deref(),
-        Some("chat:deepseek-max" | "responses:deepseek-console-go")
-    ) || target.canonical_model_id == "deepseek-v4-flash"
+    target
+        .compatibility_profile
+        .as_deref()
+        .is_some_and(|profile| {
+            routecodex_v3_config::table_fsm::select(DEEPSEEK_V4_COMPAT_PROFILES, |&(row, _)| {
+                row == profile
+            })
+            .is_some()
+        })
+        || target.canonical_model_id == "deepseek-v4-flash"
         || target.wire_model == "deepseek-v4-flash"
 }
 

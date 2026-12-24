@@ -316,12 +316,19 @@ async fn partial_mode(stream: bool, recover: bool, mode: Mode) {
     )
     .await;
     let port = free_port();
-    let manifest = marker_recovery_manifest(
+    let mut manifest = marker_recovery_manifest(
         port,
         free_port(),
         &format!("http://127.0.0.1:{primary}/v1"),
         &format!("http://127.0.0.1:{fallback}/v1"),
     );
+    // The exhaustion leg pins `test.test` and requires that incomplete attempt
+    // to terminate the transport instead of recovering. The #856 default backup
+    // tier would otherwise append the `default` pool's `fallback.test` after the
+    // pin and silently convert the exhaustion into a recovery.
+    for server in manifest.servers.values_mut() {
+        server.direct_model_backup_to_default = false;
+    }
     let handle = spawn_v3_server_aggregate(manifest).await.unwrap();
     let response = reqwest::Client::builder().timeout(Duration::from_secs(20)).build().unwrap().post(format!("http://127.0.0.1:{port}/v1/responses"))
         .json(&json!({"model":if recover { "client-test" } else { "test.test" },"stream":stream,"tools":tools(),"input":"SERIALIZED_FIXTURE"})).send().await;

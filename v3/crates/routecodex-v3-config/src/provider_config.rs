@@ -42,6 +42,28 @@ pub enum V3ReasoningEffort {
     Xhigh,
 }
 
+// @table:decisions object=ProviderProtocols module=config-provider
+const PROVIDER_PROTOCOLS: &[(&str, bool)] = &[
+    ("responses", true),
+    ("anthropic", true),
+    ("gemini", true),
+    ("openai_chat", true),
+    ("openai_images", true),
+];
+// @table:decisions object=ProviderTypeAliases module=config-provider
+const PROVIDER_TYPE_ALIASES: &[(&str, &str)] = &[
+    ("openai", "openai_chat"),
+    ("openai-standard", "openai_chat"),
+    ("openai_chat", "openai_chat"),
+    ("responses", "responses"),
+    ("anthropic", "anthropic"),
+    ("gemini", "gemini"),
+    ("openai_images", "openai_images"),
+];
+// @table:decisions object=ReasoningEffortSupportedProtocols module=config-provider
+const REASONING_EFFORT_SUPPORTED_PROTOCOLS: &[(&str, bool)] =
+    &[("openai_chat", true), ("responses", true)];
+
 pub(crate) fn validate_provider_protocol(
     id: &str,
     protocol: &str,
@@ -50,15 +72,14 @@ pub(crate) fn validate_provider_protocol(
     if protocol.trim().is_empty() {
         return Err(validation(format!("provider {id} type is empty")));
     }
-    if !matches!(
-        protocol,
-        "responses" | "anthropic" | "gemini" | "openai_chat"
-    ) {
+    if !crate::table_fsm::contains_key(PROVIDER_PROTOCOLS, protocol) {
         return Err(validation(format!(
             "provider {id} declares unknown protocol {protocol}"
         )));
     }
-    if reasoning_effort.is_some() && !matches!(protocol, "openai_chat" | "responses") {
+    if reasoning_effort.is_some()
+        && !crate::table_fsm::contains_key(REASONING_EFFORT_SUPPORTED_PROTOCOLS, protocol)
+    {
         return Err(validation(format!(
             "provider {id} reasoning_effort is unsupported for protocol {protocol}"
         )));
@@ -105,18 +126,14 @@ pub(crate) fn compile_provider_directory(
         let provider_type = if has_interfaces && provider.provider_type.trim().is_empty() {
             String::new()
         } else {
-            match provider.provider_type.as_str() {
-                "openai" | "openai-standard" | "openai_chat" => "openai_chat",
-                "responses" => "responses",
-                "anthropic" => "anthropic",
-                "gemini" => "gemini",
-                value => {
-                    return Err(validation(format!(
-                        "v2 provider {provider_id} declares unknown type {value}"
-                    )))
-                }
-            }
-            .to_string()
+            let declared = provider.provider_type.as_str();
+            crate::table_fsm::lookup_value(PROVIDER_TYPE_ALIASES, declared)
+                .map(str::to_string)
+                .ok_or_else(|| {
+                    validation(format!(
+                        "v2 provider {provider_id} declares unknown type {declared}"
+                    ))
+                })?
         };
         let v2_responses = provider.responses.as_ref();
         let compatibility_profile = provider
@@ -457,14 +474,20 @@ fn compile_v2_provider_models(
         .collect()
 }
 
+// @table:decisions object=ProviderCapabilityAliases module=config-provider
+const PROVIDER_CAPABILITY_ALIASES: &[(&str, &str)] = &[
+    ("thinking", "reasoning"),
+    ("web_search_direct", "web_search"),
+];
+
 fn normalize_v2_capabilities(capabilities: Vec<String>) -> Vec<String> {
     let mut result = BTreeSet::new();
     for capability in capabilities {
-        let mapped = match capability.as_str() {
-            "thinking" => "reasoning",
-            "web_search_direct" => "web_search",
-            value => value,
-        };
+        let mapped = crate::table_fsm::lookup_value_or(
+            PROVIDER_CAPABILITY_ALIASES,
+            capability.as_str(),
+            capability.as_str(),
+        );
         result.insert(mapped.to_string());
     }
     result.into_iter().collect()

@@ -210,16 +210,26 @@ fn v3_custom_tool_thinking_wrapper_at_resp03(
     Some((fields, native_input))
 }
 
-const TOOL_THINKING_RESPONSE_FIELDS: &[&str] = &["reason", "goal_alignment_confidence", "model_id"];
+// @table:decisions object=ToolThinkingResponseFields module=resp-chat-process
+const TOOL_THINKING_RESPONSE_FIELDS: &[(&str, bool)] = &[
+    ("reason", true),
+    ("goal_alignment_confidence", true),
+    ("model_id", true),
+];
 
 pub(super) fn tool_thinking_response_fields(
     wrapper: &Map<String, Value>,
 ) -> impl Iterator<Item = (String, Value)> + '_ {
-    routecodex_v3_config::table_fsm::matching_map(TOOL_THINKING_RESPONSE_FIELDS, |&key| {
-        wrapper
-            .get(key)
-            .map(|value| (key.to_owned(), value.clone()))
-    })
+    routecodex_v3_config::table_fsm::matching_map(
+        TOOL_THINKING_RESPONSE_FIELDS,
+        |&(key, enabled)| {
+            enabled.then(|| {
+                wrapper
+                    .get(key)
+                    .map(|value| (key.to_owned(), value.clone()))
+            })?
+        },
+    )
 }
 
 /// The complete registered custom wrapper boundary. Unknown business fields
@@ -230,9 +240,10 @@ pub(super) fn recognized_v3_custom_tool_wrapper_input_at_resp03(
 ) -> Option<&str> {
     if wrapper.keys().any(|key| {
         key != "input"
-            && routecodex_v3_config::table_fsm::select(TOOL_THINKING_RESPONSE_FIELDS, |&field| {
-                field == key
-            })
+            && routecodex_v3_config::table_fsm::select(
+                TOOL_THINKING_RESPONSE_FIELDS,
+                |&(field, enabled)| enabled && field == key,
+            )
             .is_none()
     }) {
         return None;
@@ -251,7 +262,7 @@ fn strip_v3_tool_thinking_fields_from_object_at_resp03(
             if let Some((_fields, native_input)) = v3_custom_tool_thinking_wrapper_at_resp03(object)
             {
                 object.insert("input".to_string(), Value::String(native_input));
-                for &field in TOOL_THINKING_RESPONSE_FIELDS {
+                for &(field, _) in TOOL_THINKING_RESPONSE_FIELDS {
                     object.remove(field);
                 }
             }
@@ -314,6 +325,28 @@ fn strip_v3_tool_thinking_fields_from_parameter_value_at_resp03(value: &mut Valu
     }
 }
 
+// @table:decisions object=Resp03ToolThinkingPayloadKeys module=runtime-resp03-governed
+const RESP03_TOOL_THINKING_PAYLOAD_KEYS: &[(&str, bool)] = &[
+    ("arguments", true),
+    ("input", true),
+    ("parameters", true),
+    ("args", true),
+    ("function", true),
+];
+// @table:decisions object=Resp03ToolCallItemTypes module=runtime-resp03-governed
+const RESP03_TOOL_CALL_ITEM_TYPES: &[(&str, bool)] = &[
+    ("function_call", true),
+    ("custom_tool_call", true),
+    ("tool_call", true),
+];
+// @table:decisions object=Resp03ToolCallObjectTypes module=runtime-resp03-governed
+const RESP03_TOOL_CALL_OBJECT_TYPES: &[(&str, bool)] = &[
+    ("tool_use", true),
+    ("tool_call", true),
+    ("function_call", true),
+    ("custom_tool_call", true),
+];
+
 fn strip_v3_tool_thinking_fields_from_json_at_resp03(value: &mut Value) {
     match value {
         Value::Object(object) => {
@@ -326,9 +359,9 @@ fn strip_v3_tool_thinking_fields_from_json_at_resp03(value: &mut Value) {
                 strip_v3_tool_thinking_fields_from_json_at_resp03(function);
             }
             for (key, child) in object.iter_mut() {
-                if matches!(
+                if routecodex_v3_config::table_fsm::contains_key(
+                    RESP03_TOOL_THINKING_PAYLOAD_KEYS,
                     key.as_str(),
-                    "arguments" | "input" | "parameters" | "args" | "function"
                 ) {
                     continue;
                 }
@@ -352,8 +385,23 @@ pub struct V3HubRespChatProcess03Governed {
 }
 
 pub fn build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(
-    input: V3HubRespInbound02Normalized,
+    mut input: V3HubRespInbound02Normalized,
 ) -> V3HubRespChatProcess03Governed {
+    let protocol = input.semantic_protocol().protocol_name();
+    if crate::protocol_tables::stage_tables::stage_tables().is_ok_and(|tables| {
+        tables.has_rules(
+            crate::protocol_tables::stage_tables::V3Stage::ResponseProcess,
+            protocol,
+        )
+    }) {
+        let payload = std::sync::Arc::make_mut(input.provider_payload_mut());
+        crate::protocol_tables::stage_tables::run_process_stage_static(
+            crate::protocol_tables::stage_tables::V3Stage::ResponseProcess,
+            protocol,
+            payload,
+        )
+        .expect("response process stage table must execute on canonical response");
+    }
     V3HubRespChatProcess03Governed {
         previous: input,
         terminality: V3HubResponseTerminality::Terminal,
@@ -680,27 +728,9 @@ pub enum V3HubRelayResponseError {
     UnharvestableToolMarkup,
 }
 
-type V3NormalizeHookFn = fn(
-    V3ProviderRespInbound01Raw,
-    Option<&Value>,
-    Option<&str>,
-) -> Result<V3HubRespInbound02Normalized, V3HubRelayResponseError>;
-type V3CompleteChatSseHookFn =
-    fn(
-        &[bytes::Bytes],
-        Option<usize>,
-        &V3HubRelaySerializedToolContext,
-    ) -> Result<Option<(Vec<Vec<u8>>, usize)>, super::V3RelayCompleteResponseError>;
-
 #[derive(Debug, Clone, Copy)]
 pub struct V3HubRelayResponseHookRegistry {
-    normalize: V3NormalizeHookFn,
-    govern: fn(
-        V3HubRespInbound02Normalized,
-        &V3HubRelayResponseHookProfile,
-    ) -> Result<V3HubRespChatProcess03Outcome, V3HubRelayResponseError>,
     typed_sse_catalog: V3RelaySseHookCatalog,
-    complete_chat_sse: V3CompleteChatSseHookFn,
 }
 
 impl V3HubRelayResponseHookRegistry {
@@ -717,7 +747,7 @@ impl V3HubRelayResponseHookRegistry {
         chat_request: Option<&Value>,
         request_id: Option<&str>,
     ) -> Result<V3HubRespInbound02Normalized, V3HubRelayResponseError> {
-        (self.normalize)(input, chat_request, request_id)
+        normalize_v3_hub_relay_response(input, chat_request, request_id)
     }
 
     pub fn govern(
@@ -725,7 +755,7 @@ impl V3HubRelayResponseHookRegistry {
         input: V3HubRespInbound02Normalized,
         profile: &V3HubRelayResponseHookProfile,
     ) -> Result<V3HubRespChatProcess03Outcome, V3HubRelayResponseError> {
-        (self.govern)(input, profile)
+        govern_v3_hub_relay_response(input, profile)
     }
 
     pub(crate) fn typed_sse_catalog(&self) -> V3RelaySseHookCatalog {
@@ -740,18 +770,18 @@ impl V3HubRelayResponseHookRegistry {
         let source_terminal = builder.last_marked_terminal_frame_index();
         let context = V3HubRelaySerializedToolContext::from_registry(namespace_registry);
         builder.rewrite_complete_attempt(|frames| {
-            (self.complete_chat_sse)(frames, source_terminal, &context)
+            super::resp_chat_process_complete_chat_sse::govern_complete_chat_sse_with_context(
+                frames,
+                source_terminal,
+                &context,
+            )
         })
     }
 }
 
 pub fn compile_v3_hub_relay_response_hooks() -> V3HubRelayResponseHookRegistry {
     V3HubRelayResponseHookRegistry {
-        normalize: normalize_v3_hub_relay_response,
-        govern: govern_v3_hub_relay_response,
         typed_sse_catalog: V3RelaySseHookCatalog::new(),
-        complete_chat_sse:
-            super::resp_chat_process_complete_chat_sse::govern_complete_chat_sse_with_context,
     }
 }
 
@@ -869,10 +899,17 @@ fn govern_v3_hub_relay_response(
     }
     // Only the complete post-governance result authorizes client delivery.
     if profile.complete_provider_attempt {
-        let has_business_content = super::v3_provider_attempt_has_deliverable_business_content(
-            input.semantic_protocol(),
-            input.provider_payload(),
-        ) || input.has_native_anthropic_search_result();
+        // `semantic_protocol` is the shape of the canonical payload, which a
+        // native Anthropic attempt reaches after projection. The projection
+        // consumes the native `stop_reason`, so the source protocol's terminal
+        // witness must stay visible here: a provider-declared output-cap
+        // truncation is deliverable even when it emitted no tokens.
+        let has_business_content =
+            super::v3_provider_attempt_has_deliverable_business_content_for_source(
+                input.provider_raw().source_provider_protocol,
+                input.semantic_protocol(),
+                input.provider_payload(),
+            ) || input.has_native_anthropic_search_result();
         if !has_business_content {
             return Err(V3HubRelayResponseError::GovernedAttemptEmpty);
         }
@@ -1003,6 +1040,7 @@ struct V3Resp03ProtocolGovernance {
     tool_calls: Vec<V3HubResponseToolCall>,
 }
 
+// @table:decisions object=V3Resp03FinishReasonPaths module=runtime-hub
 const V3_RESP03_FINISH_REASON_PATHS: &[&[&str]] = &[
     &["finish_reason"],
     &["finishReason"],
@@ -1016,6 +1054,7 @@ const V3_RESP03_FINISH_REASON_PATHS: &[&[&str]] = &[
     &["candidates", "0", "finishReason"],
 ];
 
+// @table:decisions object=V3Resp03ReasonAliases module=runtime-hub
 const V3_RESP03_REASON_ALIASES: &[(&str, V3Resp03FinishReasonBranch)] = &[
     ("tool_calls", V3Resp03FinishReasonBranch::ToolCall),
     ("tool_call", V3Resp03FinishReasonBranch::ToolCall),
@@ -1026,6 +1065,7 @@ const V3_RESP03_REASON_ALIASES: &[(&str, V3Resp03FinishReasonBranch)] = &[
     ("STOP", V3Resp03FinishReasonBranch::Stop),
 ];
 
+// @table:decisions object=V3ResponsesStatusTerminalityTable module=runtime-hub
 const V3_RESPONSES_STATUS_TERMINALITY_TABLE: &[(&str, V3HubResponseTerminality)] = &[
     ("completed", V3HubResponseTerminality::Terminal),
     ("incomplete", V3HubResponseTerminality::Terminal),
@@ -1034,46 +1074,77 @@ const V3_RESPONSES_STATUS_TERMINALITY_TABLE: &[(&str, V3HubResponseTerminality)]
     ("queued", V3HubResponseTerminality::NonTerminal),
 ];
 
+type Resp03FinishReasonRuleRow = (
+    &'static str,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    V3Resp03FinishReasonBranch,
+);
+
+struct Resp03FinishReasonFacts {
+    tool_calls: bool,
+    tool_reason: bool,
+    terminal: bool,
+    stop_reason: bool,
+    reasons_empty: bool,
+    completed: bool,
+}
+
+fn resp03_finish_reason_rule_matches(
+    row: &Resp03FinishReasonRuleRow,
+    facts: &Resp03FinishReasonFacts,
+) -> bool {
+    let (_, tool_calls, tool_reason, terminal, stop_reason, reasons_empty, completed, _) = *row;
+    let flag_matches = |expected: Option<bool>, actual: bool| expected.is_none_or(|v| v == actual);
+    flag_matches(tool_calls, facts.tool_calls)
+        && flag_matches(tool_reason, facts.tool_reason)
+        && flag_matches(terminal, facts.terminal)
+        && flag_matches(stop_reason, facts.stop_reason)
+        && flag_matches(reasons_empty, facts.reasons_empty)
+        && flag_matches(completed, facts.completed)
+}
+
 fn inspect_v3_resp03_finish_reason(
     input: &V3HubRespInbound02Normalized,
     governance: &V3Resp03ProtocolGovernance,
 ) -> V3Resp03FinishReasonBranch {
     use routecodex_v3_config::table_fsm::{find_rule, ordered};
     use V3Resp03FinishReasonBranch::{Other, Stop, ToolCall};
-    struct Facts {
-        tool_calls: bool,
-        terminal: bool,
-        completed: bool,
-        reasons: Vec<Option<V3Resp03FinishReasonBranch>>,
-    }
-    type Rule = (&'static str, fn(&Facts) -> bool, V3Resp03FinishReasonBranch);
     // @table:decisions object=Resp03FinishReason module=chat-process-resp
     #[rustfmt::skip]
-    const RULES: &[Rule] = &[
-        ("structured_tool", |f| f.tool_calls, ToolCall),
-        ("tool_reason", |f| f.reasons.contains(&Some(ToolCall)), ToolCall),
-        ("terminal_stop", |f| f.terminal && f.reasons.contains(&Some(Stop)), Stop),
-        ("completed_without_reason", |f| f.terminal && f.reasons.is_empty() && f.completed, Stop),
-        ("other", |_| true, Other),
+    const RULES: &[Resp03FinishReasonRuleRow] = &[
+        ("structured_tool", Some(true), None, None, None, None, None, ToolCall),
+        ("tool_reason", None, Some(true), None, None, None, None, ToolCall),
+        ("terminal_stop", None, None, Some(true), Some(true), None, None, Stop),
+        ("completed_without_reason", None, None, Some(true), None, Some(true), Some(true), Stop),
+        ("other", None, None, None, None, None, None, Other),
     ];
     let payload = input.provider_payload().as_ref();
     // Keep unknown reasons present. Only a genuinely absent reason permits status inference.
-    let facts = Facts {
-        tool_calls: !governance.tool_calls.is_empty(),
-        terminal: governance.status_terminality == V3HubResponseTerminality::Terminal,
-        completed: payload.get("status").and_then(Value::as_str) == Some("completed"),
-        reasons: response_v3_resp03_finish_reasons(payload)
+    let reasons: Vec<Option<V3Resp03FinishReasonBranch>> =
+        response_v3_resp03_finish_reasons(payload)
             .iter()
             .map(|reason| {
                 find_rule(V3_RESP03_REASON_ALIASES, |&(alias, _)| alias == reason)
                     .expect("response finish reason aliases must be unique")
                     .map(|row| row.1)
             })
-            .collect(),
+            .collect();
+    let facts = Resp03FinishReasonFacts {
+        tool_calls: !governance.tool_calls.is_empty(),
+        tool_reason: reasons.contains(&Some(ToolCall)),
+        terminal: governance.status_terminality == V3HubResponseTerminality::Terminal,
+        stop_reason: reasons.contains(&Some(Stop)),
+        reasons_empty: reasons.is_empty(),
+        completed: payload.get("status").and_then(Value::as_str) == Some("completed"),
     };
-    ordered(RULES, |row| (row.1)(&facts))
+    ordered(RULES, |row| resp03_finish_reason_rule_matches(row, &facts))
         .expect("response finish reason requires a terminal row")
-        .2
+        .7
 }
 
 fn response_v3_resp03_finish_reasons(payload: &Value) -> Vec<String> {
@@ -1095,27 +1166,141 @@ fn v3_resp03_string_path(value: &Value, path: &[&str]) -> Option<String> {
     current.as_str().map(str::to_owned)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Resp03GovernanceKind {
+    Responses,
+    OpenAiChat,
+    Gemini,
+    Anthropic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Resp03ThinkHarvestKind {
+    Responses,
+    OpenAiChat,
+    Gemini,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Resp03ControlStripKind {
+    Responses,
+    OpenAiChat,
+}
+
+struct Resp03ProtocolHandler {
+    protocol: V3HubProviderWireProtocol,
+    governance: Resp03GovernanceKind,
+    think_harvest: Option<Resp03ThinkHarvestKind>,
+    control_strip: Option<Resp03ControlStripKind>,
+}
+
+fn resp03_responses_governance(
+    input: &V3HubRespInbound02Normalized,
+) -> Result<V3Resp03ProtocolGovernance, V3HubRelayResponseError> {
+    build_v3_responses_resp03_protocol_governance(input.provider_payload().as_ref())
+}
+
+fn resp03_openai_chat_governance(
+    input: &V3HubRespInbound02Normalized,
+) -> Result<V3Resp03ProtocolGovernance, V3HubRelayResponseError> {
+    build_v3_openai_chat_resp03_protocol_governance(input.provider_payload().as_ref())
+}
+
+fn resp03_gemini_governance(
+    input: &V3HubRespInbound02Normalized,
+) -> Result<V3Resp03ProtocolGovernance, V3HubRelayResponseError> {
+    build_v3_gemini_resp03_protocol_governance(
+        input.provider_payload().as_ref(),
+        input.provider_raw().transport_intent,
+    )
+}
+
+fn resp03_anthropic_governance(
+    _input: &V3HubRespInbound02Normalized,
+) -> Result<V3Resp03ProtocolGovernance, V3HubRelayResponseError> {
+    Err(V3HubRelayResponseError::ProviderProtocolResponseMalformed {
+        protocol: "anthropic",
+        reason: "Anthropic provider wire is not a Relay Chat Process response protocol",
+    })
+}
+
+// @table:protocols object=Resp03ProtocolHandler module=chat-process-resp
+const RESP03_PROTOCOL_HANDLERS: &[Resp03ProtocolHandler] = &[
+    Resp03ProtocolHandler {
+        protocol: V3HubProviderWireProtocol::Responses,
+        governance: Resp03GovernanceKind::Responses,
+        think_harvest: Some(Resp03ThinkHarvestKind::Responses),
+        control_strip: Some(Resp03ControlStripKind::Responses),
+    },
+    Resp03ProtocolHandler {
+        protocol: V3HubProviderWireProtocol::OpenAiChat,
+        governance: Resp03GovernanceKind::OpenAiChat,
+        think_harvest: Some(Resp03ThinkHarvestKind::OpenAiChat),
+        control_strip: Some(Resp03ControlStripKind::OpenAiChat),
+    },
+    Resp03ProtocolHandler {
+        protocol: V3HubProviderWireProtocol::Gemini,
+        governance: Resp03GovernanceKind::Gemini,
+        think_harvest: Some(Resp03ThinkHarvestKind::Gemini),
+        control_strip: None,
+    },
+    Resp03ProtocolHandler {
+        protocol: V3HubProviderWireProtocol::Anthropic,
+        governance: Resp03GovernanceKind::Anthropic,
+        think_harvest: None,
+        control_strip: None,
+    },
+];
+
+fn resp03_protocol_handler(protocol: V3HubProviderWireProtocol) -> &'static Resp03ProtocolHandler {
+    routecodex_v3_config::table_fsm::select(RESP03_PROTOCOL_HANDLERS, |handler| {
+        handler.protocol == protocol
+    })
+    .expect("resp03 protocol handler table must cover every provider wire protocol")
+}
+
+fn resp03_run_governance(
+    kind: Resp03GovernanceKind,
+    input: &V3HubRespInbound02Normalized,
+) -> Result<V3Resp03ProtocolGovernance, V3HubRelayResponseError> {
+    match kind {
+        Resp03GovernanceKind::Responses => resp03_responses_governance(input),
+        Resp03GovernanceKind::OpenAiChat => resp03_openai_chat_governance(input),
+        Resp03GovernanceKind::Gemini => resp03_gemini_governance(input),
+        Resp03GovernanceKind::Anthropic => resp03_anthropic_governance(input),
+    }
+}
+
+fn resp03_run_think_harvest(kind: Resp03ThinkHarvestKind, value: &mut Value) -> bool {
+    match kind {
+        Resp03ThinkHarvestKind::Responses => harvest_v3_responses_think_blocks(value),
+        Resp03ThinkHarvestKind::OpenAiChat => harvest_v3_openai_chat_think_blocks(value),
+        Resp03ThinkHarvestKind::Gemini => harvest_v3_gemini_think_blocks(value),
+    }
+}
+
+fn resp03_run_control_strip(
+    kind: Resp03ControlStripKind,
+    value: &mut Value,
+    declarations: &ToolMarkupDeclarations,
+) -> Result<bool, V3HubRelayResponseError> {
+    match kind {
+        Resp03ControlStripKind::Responses => {
+            strip_v3_responses_control_markers(value, declarations)
+        }
+        Resp03ControlStripKind::OpenAiChat => {
+            strip_v3_openai_chat_control_markers(value, declarations)
+        }
+    }
+}
+
 fn build_v3_resp03_protocol_governance(
     input: &V3HubRespInbound02Normalized,
 ) -> Result<V3Resp03ProtocolGovernance, V3HubRelayResponseError> {
-    match input.semantic_protocol() {
-        V3HubProviderWireProtocol::Responses => {
-            build_v3_responses_resp03_protocol_governance(input.provider_payload().as_ref())
-        }
-        V3HubProviderWireProtocol::OpenAiChat => {
-            build_v3_openai_chat_resp03_protocol_governance(input.provider_payload().as_ref())
-        }
-        V3HubProviderWireProtocol::Gemini => build_v3_gemini_resp03_protocol_governance(
-            input.provider_payload().as_ref(),
-            input.provider_raw().transport_intent,
-        ),
-        V3HubProviderWireProtocol::Anthropic => {
-            Err(V3HubRelayResponseError::ProviderProtocolResponseMalformed {
-                protocol: "anthropic",
-                reason: "Anthropic provider wire is not a Relay Chat Process response protocol",
-            })
-        }
-    }
+    resp03_run_governance(
+        resp03_protocol_handler(input.semantic_protocol()).governance,
+        input,
+    )
 }
 
 fn build_v3_responses_resp03_protocol_governance(
@@ -1158,7 +1343,7 @@ fn collect_v3_resp03_responses_tool_calls(
             continue;
         };
         let kind = item.get("type").and_then(Value::as_str).unwrap_or_default();
-        if !matches!(kind, "function_call" | "custom_tool_call" | "tool_call") {
+        if !routecodex_v3_config::table_fsm::contains_key(RESP03_TOOL_CALL_ITEM_TYPES, kind) {
             continue;
         }
         let call_id = item
@@ -1339,12 +1524,9 @@ fn harvest_v3_think_blocks_at_resp03(
         return input;
     }
     let mut next = input.provider_payload().as_ref().clone();
-    let changed = match input.semantic_protocol() {
-        V3HubProviderWireProtocol::Responses => harvest_v3_responses_think_blocks(&mut next),
-        V3HubProviderWireProtocol::OpenAiChat => harvest_v3_openai_chat_think_blocks(&mut next),
-        V3HubProviderWireProtocol::Gemini => harvest_v3_gemini_think_blocks(&mut next),
-        V3HubProviderWireProtocol::Anthropic => false,
-    };
+    let changed = resp03_protocol_handler(input.semantic_protocol())
+        .think_harvest
+        .is_some_and(|kind| resp03_run_think_harvest(kind, &mut next));
     if changed {
         *input.provider_payload_mut() = Arc::new(next);
     }
@@ -1363,14 +1545,9 @@ fn govern_v3_relay_control_markers_at_resp03(
     }
     let declarations = ToolMarkupDeclarations::default();
     let mut next = input.provider_payload().as_ref().clone();
-    let changed = match input.semantic_protocol() {
-        V3HubProviderWireProtocol::Responses => {
-            strip_v3_responses_control_markers(&mut next, &declarations)?
-        }
-        V3HubProviderWireProtocol::OpenAiChat => {
-            strip_v3_openai_chat_control_markers(&mut next, &declarations)?
-        }
-        V3HubProviderWireProtocol::Gemini | V3HubProviderWireProtocol::Anthropic => false,
+    let changed = match resp03_protocol_handler(input.semantic_protocol()).control_strip {
+        Some(kind) => resp03_run_control_strip(kind, &mut next, &declarations)?,
+        None => false,
     };
     if changed {
         *input.provider_payload_mut() = Arc::new(next);
@@ -1419,6 +1596,78 @@ fn strip_v3_relay_control_marker_string(
     Ok(true)
 }
 
+// @table:decisions object=RelayControlTextPartKind module=chat-process-resp
+#[rustfmt::skip]
+const RELAY_CONTROL_TEXT_PART_KINDS: &[(&str, bool)] = &[
+    ("text", true),
+    ("output_text", true),
+    ("input_text", true),
+    ("refusal", true),
+];
+
+fn is_relay_control_text_part_kind(kind: Option<&str>) -> bool {
+    kind.is_none_or(|kind| {
+        routecodex_v3_config::table_fsm::select(RELAY_CONTROL_TEXT_PART_KINDS, |row| row.0 == kind)
+            .is_some()
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResponsesControlItemUpdateKind {
+    Message,
+    Text,
+}
+
+fn strip_responses_message_control_markers(
+    object: &mut serde_json::Map<String, Value>,
+    declarations: &ToolMarkupDeclarations,
+) -> Result<bool, V3HubRelayResponseError> {
+    let mut changed = false;
+    if let Some(text) = object.get_mut("text") {
+        changed |= strip_v3_relay_control_marker_string(text, declarations)?;
+    }
+    if let Some(content) = object.get_mut("content") {
+        changed |= strip_v3_relay_control_marker_content(content, declarations)?;
+    }
+    Ok(changed)
+}
+
+fn strip_responses_text_control_markers(
+    object: &mut serde_json::Map<String, Value>,
+    declarations: &ToolMarkupDeclarations,
+) -> Result<bool, V3HubRelayResponseError> {
+    let mut changed = false;
+    if let Some(text) = object.get_mut("text") {
+        changed |= strip_v3_relay_control_marker_string(text, declarations)?;
+    }
+    if let Some(refusal) = object.get_mut("refusal") {
+        changed |= strip_v3_relay_control_marker_string(refusal, declarations)?;
+    }
+    Ok(changed)
+}
+
+fn apply_responses_control_item_update(
+    kind: ResponsesControlItemUpdateKind,
+    object: &mut serde_json::Map<String, Value>,
+    declarations: &ToolMarkupDeclarations,
+) -> Result<bool, V3HubRelayResponseError> {
+    match kind {
+        ResponsesControlItemUpdateKind::Message => {
+            strip_responses_message_control_markers(object, declarations)
+        }
+        ResponsesControlItemUpdateKind::Text => {
+            strip_responses_text_control_markers(object, declarations)
+        }
+    }
+}
+
+// @table:decisions object=ResponsesControlItemKind module=chat-process-resp
+const RESPONSES_CONTROL_ITEM_UPDATES: &[(&str, ResponsesControlItemUpdateKind)] = &[
+    ("message", ResponsesControlItemUpdateKind::Message),
+    ("output_text", ResponsesControlItemUpdateKind::Text),
+    ("refusal", ResponsesControlItemUpdateKind::Text),
+];
+
 fn strip_v3_relay_control_marker_content(
     value: &mut Value,
     declarations: &ToolMarkupDeclarations,
@@ -1433,16 +1682,9 @@ fn strip_v3_relay_control_marker_content(
                         changed |= strip_v3_relay_control_marker_string(part, declarations)?;
                     }
                     Value::Object(object) => {
-                        let text_part =
-                            object
-                                .get("type")
-                                .and_then(Value::as_str)
-                                .is_none_or(|kind| {
-                                    matches!(
-                                        kind,
-                                        "text" | "output_text" | "input_text" | "refusal"
-                                    )
-                                });
+                        let text_part = is_relay_control_text_part_kind(
+                            object.get("type").and_then(Value::as_str),
+                        );
                         if !text_part {
                             continue;
                         }
@@ -1502,25 +1744,15 @@ fn strip_v3_responses_control_markers(
             Value::String(_) => {
                 changed |= strip_v3_relay_control_marker_string(item, declarations)?;
             }
-            Value::Object(object) => match object.get("type").and_then(Value::as_str) {
-                Some("message") => {
-                    if let Some(text) = object.get_mut("text") {
-                        changed |= strip_v3_relay_control_marker_string(text, declarations)?;
-                    }
-                    if let Some(content) = object.get_mut("content") {
-                        changed |= strip_v3_relay_control_marker_content(content, declarations)?;
-                    }
+            Value::Object(object) => {
+                if let Some(update) =
+                    routecodex_v3_config::table_fsm::select(RESPONSES_CONTROL_ITEM_UPDATES, |row| {
+                        Some(row.0) == object.get("type").and_then(Value::as_str)
+                    })
+                {
+                    changed |= apply_responses_control_item_update(update.1, object, declarations)?;
                 }
-                Some("output_text" | "refusal") => {
-                    if let Some(text) = object.get_mut("text") {
-                        changed |= strip_v3_relay_control_marker_string(text, declarations)?;
-                    }
-                    if let Some(refusal) = object.get_mut("refusal") {
-                        changed |= strip_v3_relay_control_marker_string(refusal, declarations)?;
-                    }
-                }
-                _ => {}
-            },
+            }
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_) => {}
         }
     }
@@ -1674,27 +1906,59 @@ fn harvest_v3_responses_think_blocks(payload: &mut Value) -> bool {
     changed
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ResponsesTextSlotKind {
+    Direct,
+    MessageParts,
+}
+
+// @table:decisions object=ResponsesTextSlotItem module=chat-process-resp
+#[rustfmt::skip]
+const RESPONSES_TEXT_SLOT_ITEMS: &[(&str, ResponsesTextSlotKind)] = &[
+    ("output_text", ResponsesTextSlotKind::Direct),
+    ("message", ResponsesTextSlotKind::MessageParts),
+];
+
+// @table:decisions object=ResponsesTextSlotPart module=chat-process-resp
+#[rustfmt::skip]
+const RESPONSES_TEXT_SLOT_PARTS: &[(&str, bool)] = &[
+    ("output_text", true),
+    ("text", true),
+];
+
+fn responses_text_slot_kind(item_type: Option<&str>) -> Option<ResponsesTextSlotKind> {
+    routecodex_v3_config::table_fsm::select(RESPONSES_TEXT_SLOT_ITEMS, |row| {
+        Some(row.0) == item_type
+    })
+    .map(|row| row.1)
+}
+
+fn is_responses_text_slot_part(part_type: Option<&str>) -> bool {
+    routecodex_v3_config::table_fsm::select(RESPONSES_TEXT_SLOT_PARTS, |row| {
+        Some(row.0) == part_type
+    })
+    .is_some_and(|row| row.1)
+}
+
 fn for_each_responses_text_slot(item: &Value, mut f: impl FnMut(&Map<String, Value>)) {
     let Some(row) = item.as_object() else {
         return;
     };
-    match row.get("type").and_then(Value::as_str) {
-        Some("output_text") => f(row),
-        Some("message") => {
-            if let Some(content) = row.get("content").and_then(Value::as_array) {
-                for part in content {
-                    if let Some(part_row) = part.as_object() {
-                        if matches!(
-                            part_row.get("type").and_then(Value::as_str),
-                            Some("output_text" | "text")
-                        ) {
-                            f(part_row);
-                        }
-                    }
+    let Some(kind) = responses_text_slot_kind(row.get("type").and_then(Value::as_str)) else {
+        return;
+    };
+    if kind == ResponsesTextSlotKind::Direct {
+        f(row);
+        return;
+    }
+    if let Some(content) = row.get("content").and_then(Value::as_array) {
+        for part in content {
+            if let Some(part_row) = part.as_object() {
+                if is_responses_text_slot_part(part_row.get("type").and_then(Value::as_str)) {
+                    f(part_row);
                 }
             }
         }
-        _ => {}
     }
 }
 
@@ -1702,23 +1966,21 @@ fn for_each_responses_text_slot_mut(item: &mut Value, mut f: impl FnMut(&mut Map
     let Some(row) = item.as_object_mut() else {
         return;
     };
-    match row.get("type").and_then(Value::as_str) {
-        Some("output_text") => f(row),
-        Some("message") => {
-            if let Some(content) = row.get_mut("content").and_then(Value::as_array_mut) {
-                for part in content {
-                    if let Some(part_row) = part.as_object_mut() {
-                        if matches!(
-                            part_row.get("type").and_then(Value::as_str),
-                            Some("output_text" | "text")
-                        ) {
-                            f(part_row);
-                        }
-                    }
+    let Some(kind) = responses_text_slot_kind(row.get("type").and_then(Value::as_str)) else {
+        return;
+    };
+    if kind == ResponsesTextSlotKind::Direct {
+        f(row);
+        return;
+    }
+    if let Some(content) = row.get_mut("content").and_then(Value::as_array_mut) {
+        for part in content {
+            if let Some(part_row) = part.as_object_mut() {
+                if is_responses_text_slot_part(part_row.get("type").and_then(Value::as_str)) {
+                    f(part_row);
                 }
             }
         }
-        _ => {}
     }
 }
 
@@ -1744,30 +2006,26 @@ fn is_v3_resp03_empty_visible_text_item(item: &Value) -> bool {
     let Some(row) = item.as_object() else {
         return false;
     };
-    match row.get("type").and_then(Value::as_str) {
-        Some("output_text") => row
+    let Some(kind) = responses_text_slot_kind(row.get("type").and_then(Value::as_str)) else {
+        return false;
+    };
+    if kind == ResponsesTextSlotKind::Direct {
+        return row
             .get("text")
             .and_then(Value::as_str)
-            .is_some_and(|text| text.trim().is_empty()),
-        Some("message") => row
-            .get("content")
-            .and_then(Value::as_array)
-            .is_some_and(|parts| {
-                parts.iter().all(|part| {
-                    part.as_object()
-                        .filter(|p| {
-                            matches!(
-                                p.get("type").and_then(Value::as_str),
-                                Some("output_text" | "text")
-                            )
-                        })
-                        .and_then(|p| p.get("text"))
-                        .and_then(Value::as_str)
-                        .is_some_and(|text| text.trim().is_empty())
-                })
-            }),
-        _ => false,
+            .is_some_and(|text| text.trim().is_empty());
     }
+    row.get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|parts| {
+            parts.iter().all(|part| {
+                part.as_object()
+                    .filter(|p| is_responses_text_slot_part(p.get("type").and_then(Value::as_str)))
+                    .and_then(|p| p.get("text"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.trim().is_empty())
+            })
+        })
 }
 
 fn append_v3_resp03_output_text_segments(output_text: &mut String, item: &Value) {
@@ -1904,12 +2162,12 @@ pub(crate) fn strip_v3_tool_thinking_request_artifacts_at_resp03(payload: &mut V
         // field names while dropping their descriptions.  Req04 rejects
         // native collisions before injection, so field names are the stable
         // request-local identity at Resp03; description matching is not.
-        let removed: Vec<_> =
-            routecodex_v3_config::table_fsm::matching(TOOL_THINKING_RESPONSE_FIELDS, |name| {
-                properties.contains_key(*name)
-            })
-            .copied()
-            .collect();
+        let removed: Vec<_> = routecodex_v3_config::table_fsm::matching(
+            TOOL_THINKING_RESPONSE_FIELDS,
+            |(name, _)| properties.contains_key(*name),
+        )
+        .map(|(name, _)| *name)
+        .collect();
         for name in &removed {
             properties.remove(*name);
         }
@@ -1967,6 +2225,7 @@ enum ResponsesToolThinkingStreamAction {
     StripOutputItemDone,
 }
 
+// @table:decisions object=ResponsesToolThinkingEventTable module=runtime-hub
 const RESPONSES_TOOL_THINKING_EVENT_TABLE: &[(&str, ResponsesToolThinkingStreamAction)] = &[
     (
         "response.created",
@@ -2086,9 +2345,10 @@ pub(crate) fn map_v3_tool_thinking_stream_event_at_resp03(
         .get("type")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let Some(action) =
-        super::sse_table_engine::lookup_str_table(RESPONSES_TOOL_THINKING_EVENT_TABLE, event_type)
-    else {
+    let Some(action) = routecodex_v3_config::table_fsm::lookup_value(
+        RESPONSES_TOOL_THINKING_EVENT_TABLE,
+        event_type,
+    ) else {
         return;
     };
     let output_index = payload
@@ -2203,10 +2463,9 @@ fn strip_v3_openai_chat_tool_thinking_chunk_at_resp03(
 
 fn v3_is_tool_call_object_at_resp03(object: &serde_json::Map<String, Value>) -> bool {
     let object_type = object.get("type").and_then(Value::as_str);
-    if matches!(
-        object_type,
-        Some("tool_use" | "tool_call" | "function_call" | "custom_tool_call")
-    ) {
+    if object_type.is_some_and(|object_type| {
+        routecodex_v3_config::table_fsm::contains_key(RESP03_TOOL_CALL_OBJECT_TYPES, object_type)
+    }) {
         return true;
     }
     if object_type == Some("function") {
@@ -2338,9 +2597,9 @@ fn project_v3_apply_patch_freeform_output_item_at_resp03(row: &mut Map<String, V
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned();
-    if !matches!(
+    if !routecodex_v3_config::table_fsm::contains_key(
+        RESP03_TOOL_CALL_ITEM_TYPES,
         item_type.as_str(),
-        "function_call" | "custom_tool_call" | "tool_call"
     ) {
         return false;
     }

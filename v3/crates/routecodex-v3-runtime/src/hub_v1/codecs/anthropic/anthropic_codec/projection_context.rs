@@ -127,7 +127,7 @@ impl V3AnthropicResponsesProjectionContext {
 fn valid_responses_reasoning_summary_policy(value: &Value) -> Result<&str, V3AnthropicCodecError> {
     value
         .as_str()
-        .filter(|policy| matches!(*policy, "auto" | "concise" | "detailed"))
+        .filter(|policy| super::in_anthropic_set(super::ANTHROPIC_SUMMARY_POLICIES, policy))
         .ok_or(V3AnthropicCodecError::MalformedField {
             field: "reasoning_summary_policy",
         })

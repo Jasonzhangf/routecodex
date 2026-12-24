@@ -11,10 +11,7 @@ use super::request_outbound_mcp_names::provider_function_name;
 use crate::projection_drop_log::V3ProjectionDropRecord;
 
 fn is_unmapped_openai_search_type(kind: Option<&str>) -> bool {
-    matches!(
-        kind,
-        Some("web_search" | "web_search_preview" | "web_search_preview_2025_03_11")
-    )
+    super::is_unmapped_openai_search_kind(kind)
 }
 
 fn is_hosted_web_search_choice(choice: &Value) -> bool {
@@ -26,13 +23,11 @@ fn is_hosted_web_search_choice(choice: &Value) -> bool {
 }
 
 fn choice_requires_tool(choice: &Value) -> bool {
-    matches!(
-        choice
-            .get("type")
-            .and_then(Value::as_str)
-            .or_else(|| choice.as_str()),
-        Some("required")
-    )
+    let kind = choice
+        .get("type")
+        .and_then(Value::as_str)
+        .or_else(|| choice.as_str());
+    super::is_required_tool_choice_kind(kind)
 }
 
 pub(super) fn omit_incompatible_native_search_declarations(
@@ -171,13 +166,7 @@ pub(super) fn collect_tool_search_output_tools(payload: &Value) -> Result<Vec<Va
     Ok(discovered)
 }
 
-pub(super) fn promote_tool_search_output_tools_to_provider_tools(
-    payload: &mut Value,
-) -> Result<(), String> {
-    let discovered = collect_tool_search_output_tools(payload)?;
-    if discovered.is_empty() {
-        return Ok(());
-    }
+fn promote_source_tools_to_provider_tools(payload: &mut Value) -> Result<(), String> {
     let registry =
         provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry::from_request(
             payload,
@@ -203,6 +192,16 @@ pub(super) fn promote_tool_search_output_tools_to_provider_tools(
     Ok(())
 }
 
+pub(super) fn promote_tool_search_output_tools_to_provider_tools(
+    payload: &mut Value,
+) -> Result<(), String> {
+    let discovered = collect_tool_search_output_tools(payload)?;
+    if discovered.is_empty() {
+        return Ok(());
+    }
+    promote_source_tools_to_provider_tools(payload)
+}
+
 /// Merge the current request's `input[].additional_tools.tools` into the
 /// provider-visible `tools` declaration set. The original `additional_tools`
 /// input surface is preserved; this only makes the same client capability
@@ -225,29 +224,7 @@ pub(super) fn promote_additional_tools_to_provider_tools(
     if additional.is_empty() {
         return Ok(());
     }
-    let registry =
-        provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry::from_request(
-            payload,
-            "openai-responses",
-        )?;
-    let source_tools = registry.source_tools(
-        payload
-            .get("tools")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default(),
-    );
-    let top_level = payload.as_object_mut().ok_or_else(|| {
-        "MalformedOutboundField target_protocol=provider path=$: expected object".to_string()
-    })?;
-    let tools = top_level
-        .entry("tools".to_string())
-        .or_insert_with(|| Value::Array(Vec::new()));
-    let tools = tools.as_array_mut().ok_or_else(|| {
-        "MalformedOutboundField target_protocol=provider path=$.tools: expected array".to_string()
-    })?;
-    *tools = source_tools;
-    Ok(())
+    promote_source_tools_to_provider_tools(payload)
 }
 
 pub(super) fn project_openai_responses_custom_tools_to_function_schema(
@@ -497,11 +474,18 @@ pub(super) fn normalize_openai_chat_provider_tool_with_drops(
         return Ok(Some(tool.clone()));
     };
     let path = format!("$.tools[{index}]");
-    match row.get("type").and_then(Value::as_str) {
-        Some("function") => normalize_openai_chat_function_tool(row, &path).map(Some),
-        Some("tool_search") => normalize_openai_chat_tool_search(row, &path, drops),
-        Some("custom") => normalize_openai_chat_custom_tool(row, &path, drops).map(Some),
-        _ => Ok(Some(tool.clone())),
+    let kind = row.get("type").and_then(Value::as_str);
+    match super::classify_chat_provider_tool_kind(kind) {
+        super::ChatProviderToolKindClass::Function => {
+            normalize_openai_chat_function_tool(row, &path).map(Some)
+        }
+        super::ChatProviderToolKindClass::ToolSearch => {
+            normalize_openai_chat_tool_search(row, &path, drops)
+        }
+        super::ChatProviderToolKindClass::Custom => {
+            normalize_openai_chat_custom_tool(row, &path, drops).map(Some)
+        }
+        super::ChatProviderToolKindClass::Unmapped => Ok(Some(tool.clone())),
     }
 }
 
@@ -519,7 +503,7 @@ fn normalize_openai_chat_custom_tool(
     // Responses/扩展形状，chat wire 无法表达，按协议收窄丢弃；其他未映射字段
     // 同样仅记录诊断并省略。
     for (key, value) in row {
-        if !matches!(key.as_str(), "type" | "name" | "description" | "format") {
+        if !super::is_retained_custom_tool_field(key.as_str()) {
             drops.push(V3ProjectionDropRecord::new(
                 "openai_chat",
                 format!("{path}.{key}"),
@@ -585,10 +569,7 @@ fn normalize_openai_chat_tool_search(
         }
     }
     for (key, value) in row {
-        if !matches!(
-            key.as_str(),
-            "type" | "execution" | "description" | "parameters"
-        ) {
+        if !super::is_retained_tool_search_field(key.as_str()) {
             drops.push(V3ProjectionDropRecord::new(
                 "openai_chat",
                 format!("{path}.{key}"),
@@ -601,19 +582,22 @@ fn normalize_openai_chat_tool_search(
     let mut function_row = Map::new();
     function_row.insert("type".to_string(), Value::String("function".to_string()));
     function_row.insert("name".to_string(), Value::String("tool_search".to_string()));
+    // @table:decisions object=HostedToolSearchField module=outbound-format
+    const HOSTED_TOOL_SEARCH_FIELDS: &[(&str, bool)] =
+        &[("description", true), ("parameters", true)];
     function_row.extend(routecodex_v3_config::table_fsm::matching_map(
-        &["description", "parameters"],
-        |&key| row.get(key).map(|value| (key.to_owned(), value.clone())),
+        HOSTED_TOOL_SEARCH_FIELDS,
+        |&(key, _)| row.get(key).map(|value| (key.to_owned(), value.clone())),
     ));
     normalize_openai_chat_function_tool(&function_row, path).map(Some)
 }
 
 fn is_explicit_hosted_tool_search_choice(choice: &Value) -> bool {
-    choice
+    let kind = choice
         .as_object()
         .and_then(|map| map.get("type"))
-        .and_then(Value::as_str)
-        == Some("tool_search")
+        .and_then(Value::as_str);
+    super::is_hosted_tool_search_kind(kind)
 }
 
 fn is_named_tool_search_choice(choice: &Value) -> bool {
@@ -654,8 +638,8 @@ fn normalize_openai_chat_function_tool(
     }
     let mut function = Map::new();
     for (key, value) in routecodex_v3_config::table_fsm::matching_map(
-        &["name", "description", "parameters", "strict"],
-        |&key| row.get(key).map(|value| (key, value)),
+        super::function_tool_retained_fields(),
+        |&(key, _)| row.get(key).map(|value| (key, value)),
     ) {
         function.insert(
             key.to_string(),

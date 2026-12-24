@@ -16,6 +16,7 @@ use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Json, Response};
 use futures_util::{stream, StreamExt};
+use routecodex_v3_config::table_fsm;
 use serde_json::json;
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -23,6 +24,29 @@ use std::time::Duration;
 
 /// Poll cadence of the SSE live tail over the same JSONL store.
 const V3_OBS_STREAM_POLL_MS: u64 = 1000;
+
+struct ObsSseEventRule {
+    event: &'static str,
+    op: &'static str,
+}
+
+// @table:events module=admin_observability
+const OBS_SSE_EVENT_RULES: &[ObsSseEventRule] = &[
+    ObsSseEventRule {
+        event: "row",
+        op: "EmitObservedRow",
+    },
+    ObsSseEventRule {
+        event: "heartbeat",
+        op: "EmitIdleHeartbeat",
+    },
+];
+
+fn obs_sse_event_name(op: &str) -> &'static str {
+    table_fsm::select(OBS_SSE_EVENT_RULES, |rule| rule.op == op)
+        .map(|rule| rule.event)
+        .unwrap_or("heartbeat")
+}
 
 struct V3ObsStreamState {
     state: AppState,
@@ -103,7 +127,7 @@ pub(super) async fn stream(State(state): State<AppState>, raw_query: RawQuery) -
     let events = stream::once(async move {
         Ok::<Event, Infallible>(
             Event::default()
-                .event("heartbeat")
+                .event(obs_sse_event_name("EmitIdleHeartbeat"))
                 .data(json!({ "seq": initial_seq }).to_string()),
         )
     })
@@ -116,7 +140,7 @@ pub(super) async fn stream(State(state): State<AppState>, raw_query: RawQuery) -
                     stream_state.cursor = Some(seq);
                     let event = Event::default()
                         .id(seq.to_string())
-                        .event("row")
+                        .event(obs_sse_event_name("EmitObservedRow"))
                         .data(json!({ "seq": seq, "row": row }).to_string());
                     return Some((Ok::<Event, Infallible>(event), stream_state));
                 }
@@ -146,7 +170,7 @@ pub(super) async fn stream(State(state): State<AppState>, raw_query: RawQuery) -
                             let seq = stream_state.cursor.unwrap_or(0);
                             return Some((
                                 Ok(Event::default()
-                                    .event("heartbeat")
+                                    .event(obs_sse_event_name("EmitIdleHeartbeat"))
                                     .data(json!({ "seq": seq }).to_string())),
                                 stream_state,
                             ));
@@ -160,7 +184,7 @@ pub(super) async fn stream(State(state): State<AppState>, raw_query: RawQuery) -
                         let seq = stream_state.cursor.unwrap_or(0);
                         return Some((
                             Ok(Event::default()
-                                .event("heartbeat")
+                                .event(obs_sse_event_name("EmitIdleHeartbeat"))
                                 .data(json!({ "seq": seq, "error": body }).to_string())),
                             stream_state,
                         ));
@@ -168,7 +192,7 @@ pub(super) async fn stream(State(state): State<AppState>, raw_query: RawQuery) -
                     Err(error) => {
                         let seq = stream_state.cursor.unwrap_or(0);
                         return Some((
-                            Ok(Event::default().event("heartbeat").data(
+                            Ok(Event::default().event(obs_sse_event_name("EmitIdleHeartbeat")).data(
                                 json!({
                                     "seq": seq,
                                     "error": format!("observability stream read task failed: {error}")

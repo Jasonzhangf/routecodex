@@ -12,6 +12,7 @@ const failures = [];
 const files = {
   owner: 'v3/crates/routecodex-v3-runtime/src/selected_provider_model_binding.rs',
   direct: 'v3/crates/routecodex-v3-runtime/src/hooks.rs',
+  providerFailureChip: 'v3/crates/routecodex-v3-runtime/src/hooks/provider_failure_chip.rs',
   relay: 'v3/crates/routecodex-v3-runtime/src/hub_v1/req_outbound_07_provider_semantic.rs',
   compat: 'v3/crates/routecodex-v3-runtime/src/hub_v1/provider_req_compat_06_provider_compat.rs',
   providerWire: 'v3/crates/routecodex-v3-provider-responses/src/wire.rs',
@@ -87,7 +88,7 @@ const directWireBuilder = /\bproject_v3_direct_responses_wire_before_transport\(
 const projectArc = /project:\s*\|body,[^|]+\|[\s\S]*?project_responses_direct_standard_request\(\s*body,/u;
 const compatArc = /compat:\s*\|body,[^|]+\|[\s\S]*?adjust_direct_provider_request\(\s*body,/u;
 const wireArc = /encode:\s*\|body,[^|]+\|[\s\S]*?encode_responses_direct_provider_wire\(\s*policy\.request_id\.clone\(\),\s*&policy\.target\.candidate,\s*policy\.request_purpose\s*==\s*crate::nodes::V3RequestPurpose::NativeCompaction,\s*body,\s*namespace,\s*binding,?\s*\)/u;
-if (!directOutbound.includes('(self.request_hooks)().run(')
+if (!directOutbound.includes('responses_direct_outbound_hooks().run(')
     || !projectArc.test(directHooks)
     || !compatArc.test(directHooks)
     || !wireArc.test(directHooks)
@@ -100,7 +101,7 @@ if (!directOutbound.includes('(self.request_hooks)().run(')
     || !directWireBuilder.test(directWire)) {
   failures.push(`${files.direct}: Direct must bind selected model before Provider12 wire build`);
 }
-requireText(text.direct, files.direct, 'provider_model_binding_mismatch');
+requireText(text.providerFailureChip, files.providerFailureChip, 'provider_model_binding_mismatch');
 requireText(text.direct, files.direct, 'V3ErrorSourceKind::RuntimeFailure');
 
 const relayBuilderStart = text.relay.indexOf('fn project_v3_operation_runner_standard_provider_request');

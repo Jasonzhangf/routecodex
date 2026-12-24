@@ -808,7 +808,7 @@ fn compact_native_hub_v1_authoring_derives_closed_internal_defaults() {
         hub_v1.hooks.len(),
         V3HubFixedNode::ALL.len() * V3HubHookPhase::ALL.len()
     );
-    assert_eq!(hub_v1.entry_protocol_bindings.len(), 4);
+    assert_eq!(hub_v1.entry_protocol_bindings.len(), 5);
     let responses = hub_v1
         .entry_protocol_bindings
         .iter()
@@ -1475,10 +1475,16 @@ fn compiles_hub_v1_declarations_without_request_branch_decisions() {
     assert_eq!(hub.skeleton, "hub_v1");
     assert_eq!(
         hub.entry_protocols,
-        vec!["responses", "anthropic", "gemini", "openai_chat"]
+        vec![
+            "responses",
+            "anthropic",
+            "gemini",
+            "openai_chat",
+            "openai_images"
+        ]
     );
     let bindings = &hub.entry_protocol_bindings;
-    assert_eq!(bindings.len(), 4);
+    assert_eq!(bindings.len(), 5);
     let responses = bindings
         .iter()
         .find(|binding| binding.entry_protocol == "responses")
@@ -2001,13 +2007,14 @@ fn rejects_invalid_provider_request_cleanup_selectors() {
 const HUB_V1_DECLARATION: &str = r#"
 [pipelines.hub_v1]
 skeleton = "hub_v1"
-entry_protocols = ["responses", "anthropic", "gemini", "openai_chat"]
+entry_protocols = ["responses", "anthropic", "gemini", "openai_chat", "openai_images"]
 hook_set_id = "hub_v1.default"
 entry_protocol_bindings = [
   { entry_protocol = "responses", endpoint_patterns = ["/v1/responses", "/v1/responses/compact"], execution_mode = "direct", protocol_profile_owner = "v3.entry_protocol_registry_contract", implemented = true, forbidden_reentry_behavior = "Responses endpoint must not fall through to relay or pending runtime.", runtime_owner_symbol = "execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug", runtime_owner_path = "v3/crates/routecodex-v3-runtime/src/kernel.rs" },
   { entry_protocol = "anthropic", endpoint_patterns = ["/v1/messages"], execution_mode = "relay", protocol_profile_owner = "v3.entry_protocol_registry_contract", implemented = true, forbidden_reentry_behavior = "Anthropic Messages endpoint must not fall through to Responses Direct or pending runtime.", runtime_owner_symbol = "execute_v3_anthropic_relay_runtime_with_default_transport", runtime_owner_path = "v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_relay_runtime.rs" },
   { entry_protocol = "openai_chat", endpoint_patterns = ["/v1/chat/completions"], execution_mode = "direct", protocol_profile_owner = "v3.entry_protocol_registry_contract", implemented = true, forbidden_reentry_behavior = "OpenAI Chat endpoint must not fall through to Responses Direct or pending runtime.", runtime_owner_symbol = "execute_v3_openai_chat_direct_server_outcome", runtime_owner_path = "v3/crates/routecodex-v3-server/src/executors.rs" },
   { entry_protocol = "gemini", endpoint_patterns = ["/v1beta/models/:model/generateContent"], execution_mode = "relay", protocol_profile_owner = "v3.gemini_relay_runtime_integration", implemented = true, forbidden_reentry_behavior = "Gemini endpoint must not fall through to pending or direct runtime.", runtime_owner_symbol = "execute_v3_gemini_relay_runtime_with_default_transport", runtime_owner_path = "v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_relay_runtime.rs" },
+  { entry_protocol = "openai_images", endpoint_patterns = ["/v1/images/generations", "/v1/images/edits"], execution_mode = "direct", protocol_profile_owner = "v3.entry_protocol_registry_contract", implemented = true, forbidden_reentry_behavior = "OpenAI Images endpoint must enter its Direct runtime owner and must not enter Chat Process, Relay, or pending runtime.", runtime_owner_symbol = "execute_v3_openai_images_direct_server_outcome", runtime_owner_path = "v3/crates/routecodex-v3-server/src/executors.rs" },
 ]
 resources = { metadata_center = { kind = "control", scope = "request" }, error_chain = { kind = "error", scope = "request" }, debug_artifact = { kind = "debug", scope = "debug" }, snapshot_buffer = { kind = "snapshot", scope = "debug" }, provider_health = { kind = "provider_health", scope = "provider" } }
 hooks = [

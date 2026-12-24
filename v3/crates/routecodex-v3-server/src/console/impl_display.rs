@@ -2,6 +2,23 @@ use crate::*;
 use routecodex_v3_runtime::hub_v1::usage_normalization::split_v3_canonical_usage_cache;
 use serde_json::Value;
 
+// @table:decisions object=ConsoleForceColorValues module=server-console
+const CONSOLE_FORCE_COLOR_VALUES: &[(&str, bool)] = &[
+    ("1", true),
+    ("true", true),
+    ("yes", true),
+    ("on", true),
+    ("0", false),
+    ("false", false),
+    ("no", false),
+    ("off", false),
+];
+
+fn console_force_color_value(value: &str) -> Option<bool> {
+    routecodex_v3_config::table_fsm::select(CONSOLE_FORCE_COLOR_VALUES, |&(row, _)| row == value)
+        .map(|&(_, enabled)| enabled)
+}
+
 pub(crate) fn format_v3_console_usage_summary(usage: Option<&V3RuntimeUsageSummary>) -> String {
     let Some(usage) = usage else {
         return "usage=unreported".to_string();
@@ -77,17 +94,30 @@ pub(crate) fn read_v3_console_response_status(value: &Value) -> Option<String> {
         .or_else(|| read_v3_console_string_path(value, &["message", "status"]))
 }
 
+// @table:decisions object=ConsoleFinishReasonPath module=console
+const CONSOLE_FINISH_REASON_PATHS: &[(&str, &[&str])] = &[
+    ("finish_reason", &["finish_reason"]),
+    ("finishReason", &["finishReason"]),
+    ("stop_reason", &["stop_reason"]),
+    ("stopReason", &["stopReason"]),
+    ("response.finish_reason", &["response", "finish_reason"]),
+    ("response.finishReason", &["response", "finishReason"]),
+    ("response.stop_reason", &["response", "stop_reason"]),
+    ("response.stopReason", &["response", "stopReason"]),
+    (
+        "choices.0.finish_reason",
+        &["choices", "0", "finish_reason"],
+    ),
+    (
+        "candidates.0.finishReason",
+        &["candidates", "0", "finishReason"],
+    ),
+];
+
 pub(crate) fn read_v3_console_finish_reason(value: &Value) -> Option<String> {
-    read_v3_console_string_path(value, &["finish_reason"])
-        .or_else(|| read_v3_console_string_path(value, &["finishReason"]))
-        .or_else(|| read_v3_console_string_path(value, &["stop_reason"]))
-        .or_else(|| read_v3_console_string_path(value, &["stopReason"]))
-        .or_else(|| read_v3_console_string_path(value, &["response", "finish_reason"]))
-        .or_else(|| read_v3_console_string_path(value, &["response", "finishReason"]))
-        .or_else(|| read_v3_console_string_path(value, &["response", "stop_reason"]))
-        .or_else(|| read_v3_console_string_path(value, &["response", "stopReason"]))
-        .or_else(|| read_v3_console_string_path(value, &["choices", "0", "finish_reason"]))
-        .or_else(|| read_v3_console_string_path(value, &["candidates", "0", "finishReason"]))
+    CONSOLE_FINISH_REASON_PATHS
+        .iter()
+        .find_map(|(_, path)| read_v3_console_string_path(value, path))
 }
 
 pub(crate) fn infer_v3_console_finish_reason_from_response_status(
@@ -521,11 +551,8 @@ pub(crate) fn is_v3_console_color_enabled() -> bool {
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    if matches!(routecodex_force.as_str(), "1" | "true" | "yes" | "on") {
-        return true;
-    }
-    if matches!(routecodex_force.as_str(), "0" | "false" | "no" | "off") {
-        return false;
+    if let Some(enabled) = console_force_color_value(routecodex_force.as_str()) {
+        return enabled;
     }
     let force_color = std::env::var("FORCE_COLOR").unwrap_or_default();
     if force_color.trim() == "0" {

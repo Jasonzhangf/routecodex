@@ -56,12 +56,7 @@ pub(crate) fn append_status_detail(base: Option<&str>, update: String) -> String
 }
 
 pub(crate) fn is_control_client_disconnect(error: &std::io::Error) -> bool {
-    matches!(
-        error.kind(),
-        std::io::ErrorKind::BrokenPipe
-            | std::io::ErrorKind::UnexpectedEof
-            | std::io::ErrorKind::ConnectionReset
-    )
+    control_client_disconnect_kind(error.kind())
 }
 
 /// Backoff between retries of a transient control-socket accept failure.
@@ -77,25 +72,51 @@ const CONTROL_ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(50);
 /// EINTR, EMFILE/ENFILE, ECONNABORTED, EPROTO, or ENETDOWN must not escalate
 /// into a managed-runtime failure. Anything else (for example the listener fd
 /// is gone or is no longer a socket) stays fatal.
+// @table:decisions object=ControlAcceptTransientErrorKind module=lifecycle
+const CONTROL_ACCEPT_TRANSIENT_ERROR_KINDS: &[(std::io::ErrorKind, bool)] = &[
+    (std::io::ErrorKind::Interrupted, true),
+    (std::io::ErrorKind::ConnectionAborted, true),
+];
+
+#[cfg(unix)]
+// @table:decisions object=ControlAcceptTransientErrno module=lifecycle
+const CONTROL_ACCEPT_TRANSIENT_ERRNOS: &[(i32, bool)] = &[
+    (libc::EMFILE, true),
+    (libc::ENFILE, true),
+    (libc::EPROTO, true),
+    (libc::ENETDOWN, true),
+];
+
 pub(crate) fn control_accept_error_is_transient(error: &V3LifecycleError) -> bool {
     let V3LifecycleError::Io(error) = error else {
         return false;
     };
-    if matches!(
-        error.kind(),
-        std::io::ErrorKind::Interrupted | std::io::ErrorKind::ConnectionAborted
-    ) {
+    if routecodex_v3_fsm::select(CONTROL_ACCEPT_TRANSIENT_ERROR_KINDS, |row| {
+        row.0 == error.kind()
+    })
+    .is_some_and(|row| row.1)
+    {
         return true;
     }
     #[cfg(unix)]
-    if matches!(
-        error.raw_os_error(),
-        Some(libc::EMFILE) | Some(libc::ENFILE) | Some(libc::EPROTO) | Some(libc::ENETDOWN)
-    ) {
+    if routecodex_v3_fsm::select(CONTROL_ACCEPT_TRANSIENT_ERRNOS, |row| {
+        Some(row.0) == error.raw_os_error()
+    })
+    .is_some_and(|row| row.1)
+    {
         return true;
     }
     false
 }
+
+// @table:decisions object=ControlOperationDispatch module=lifecycle
+// Columns: operation, stops managed runtime, restarts runtime, releases listener ports.
+const CONTROL_OPERATION_DISPATCH: &[(ControlOperation, bool, bool, bool)] = &[
+    (ControlOperation::Status, false, false, false),
+    (ControlOperation::Stop, true, false, false),
+    (ControlOperation::Restart, false, true, false),
+    (ControlOperation::ReleasePorts, false, false, true),
+];
 
 /// Outcome of one control-socket accept failure.
 enum ControlAcceptFailure {
@@ -311,7 +332,7 @@ pub(crate) fn observe_status_if_changed<F>(
 ) where
     F: FnMut(V3ManagedLifecycleObservation),
 {
-    let current = (status.state.clone(), status.detail.clone());
+    let current = (status.state, status.detail.clone());
     if last_observed_status.as_ref() == Some(&current) {
         return;
     }
@@ -701,53 +722,34 @@ pub(crate) async fn run_managed_control_loop(
             &start_nonce,
         )
     };
+    macro_rules! shutdown_managed_handle {
+        ($handle:expr, $shutdown:expr) => {{
+            let Some(handle) = $handle.take() else {
+                return fail_managed_runtime_with_hooks_cleanup(
+                    instance_dir,
+                    &declaration.instance_id,
+                    None,
+                    hooks_sidecar,
+                    V3LifecycleError::Validation(
+                        "managed runtime handle was already consumed".to_string(),
+                    ),
+                )
+                .await;
+            };
+            return $shutdown(handle, hooks_sidecar).await;
+        }};
+    }
     loop {
         #[cfg(unix)]
         let accepted = match tokio::select! {
             _ = &mut orphan_watchdog => {
-                let Some(handle) = handle.take() else {
-                    return fail_managed_runtime_with_hooks_cleanup(
-                        instance_dir,
-                        &declaration.instance_id,
-                        None,
-                        hooks_sidecar,
-                        V3LifecycleError::Validation(
-                            "managed runtime handle was already consumed".to_string(),
-                        ),
-                    )
-                    .await;
-                };
-                return shutdown(handle, hooks_sidecar).await;
+                shutdown_managed_handle!(handle, shutdown);
             }
             _ = signals.interrupt.recv() => {
-                let Some(handle) = handle.take() else {
-                    return fail_managed_runtime_with_hooks_cleanup(
-                        instance_dir,
-                        &declaration.instance_id,
-                        None,
-                        hooks_sidecar,
-                        V3LifecycleError::Validation(
-                            "managed runtime handle was already consumed".to_string(),
-                        ),
-                    )
-                    .await;
-                };
-                return shutdown(handle, hooks_sidecar).await;
+                shutdown_managed_handle!(handle, shutdown);
             }
             _ = signals.terminate.recv() => {
-                let Some(handle) = handle.take() else {
-                    return fail_managed_runtime_with_hooks_cleanup(
-                        instance_dir,
-                        &declaration.instance_id,
-                        None,
-                        hooks_sidecar,
-                        V3LifecycleError::Validation(
-                            "managed runtime handle was already consumed".to_string(),
-                        ),
-                    )
-                    .await;
-                };
-                return shutdown(handle, hooks_sidecar).await;
+                shutdown_managed_handle!(handle, shutdown);
             }
             accepted = next_control_frame(&listener, &mut frames) => accepted,
         } {
@@ -779,19 +781,7 @@ pub(crate) async fn run_managed_control_loop(
                     )
                     .await;
                 }
-                let Some(handle) = handle.take() else {
-                    return fail_managed_runtime_with_hooks_cleanup(
-                        instance_dir,
-                        &declaration.instance_id,
-                        None,
-                        hooks_sidecar,
-                        V3LifecycleError::Validation(
-                            "managed runtime handle was already consumed".to_string(),
-                        ),
-                    )
-                    .await;
-                };
-                return shutdown(handle, hooks_sidecar).await;
+                shutdown_managed_handle!(handle, shutdown);
             }
             accepted = next_control_frame(&listener, &mut frames) => accepted,
         } {
@@ -846,7 +836,13 @@ pub(crate) async fn run_managed_control_loop(
         let valid_identity = request.schema_version == SCHEMA_VERSION
             && request.instance_id == declaration.instance_id
             && request.start_nonce == start_nonce;
-        let restart_plan = if valid_identity {
+        let dispatch = routecodex_v3_fsm::select(CONTROL_OPERATION_DISPATCH, |(row_op, ..)| {
+            row_op == &request.operation
+        });
+        let should_stop = valid_identity && dispatch.is_some_and(|row| row.1);
+        let should_restart = valid_identity && dispatch.is_some_and(|row| row.2);
+        let should_release = valid_identity && dispatch.is_some_and(|row| row.3);
+        let restart_plan = if should_restart {
             match control_restart_plan(instance_dir, &request, declaration) {
                 Ok(plan) => plan,
                 Err(message) => {
@@ -868,7 +864,7 @@ pub(crate) async fn run_managed_control_loop(
         } else {
             None
         };
-        let release_ports = if valid_identity {
+        let release_ports = if should_release {
             let retained_ports = handle
                 .iter()
                 .flat_map(V3ServerAggregateHandle::retained_active_key_cleanup_ports);
@@ -894,8 +890,6 @@ pub(crate) async fn run_managed_control_loop(
             None
         };
         let valid = valid_identity;
-        let should_stop = valid && request.operation == ControlOperation::Stop;
-        let should_restart = valid && request.operation == ControlOperation::Restart;
         if should_restart {
             let result = match (handle.as_ref(), restart_plan) {
                 (Some(handle), Some(plan)) => {
@@ -961,11 +955,7 @@ pub(crate) async fn run_managed_control_loop(
             let cleanup_complete =
                 report.control_cleanup_failures.is_empty() && custody_error.is_none();
             let final_listener = aggregate_handle.listener_release_is_complete();
-            let state = if final_listener {
-                V3ManagedRunState::Stopping
-            } else {
-                V3ManagedRunState::Running
-            };
+            let state = release_listener_settlement_state(final_listener);
             let mut message = if final_listener {
                 format!("released final listener ports {released}; managed foreground exiting")
             } else {
@@ -994,7 +984,7 @@ pub(crate) async fn run_managed_control_loop(
                 write_status(
                     instance_dir,
                     &declaration.instance_id,
-                    state.clone(),
+                    state,
                     Some(append_status_detail(previous.as_deref(), message.clone())),
                 )
             })();
@@ -1030,18 +1020,16 @@ pub(crate) async fn run_managed_control_loop(
             }
             continue;
         }
-        let state = if should_stop {
-            V3ManagedRunState::Stopping
-        } else if should_restart {
-            V3ManagedRunState::Starting
-        } else {
+        let state = if !valid {
             V3ManagedRunState::Running
+        } else {
+            control_operation_response_state(request.operation)
         };
         let response = ControlResponse {
             schema_version: SCHEMA_VERSION,
             instance_id: declaration.instance_id.clone(),
             accepted: valid,
-            state: state.clone(),
+            state,
             message: if valid {
                 "identity verified".to_string()
             } else {
@@ -1053,19 +1041,7 @@ pub(crate) async fn run_managed_control_loop(
             continue;
         }
         if should_stop {
-            let Some(handle) = handle.take() else {
-                return fail_managed_runtime_with_hooks_cleanup(
-                    instance_dir,
-                    &declaration.instance_id,
-                    None,
-                    hooks_sidecar,
-                    V3LifecycleError::Validation(
-                        "managed runtime handle was already consumed".to_string(),
-                    ),
-                )
-                .await;
-            };
-            return shutdown(handle, hooks_sidecar).await;
+            shutdown_managed_handle!(handle, shutdown);
         }
     }
 }
@@ -1225,7 +1201,7 @@ pub(crate) async fn send_control_without_timeout(
 }
 
 pub(crate) fn is_business_listener_declaration(listener: &V3ManagedListenerDeclaration) -> bool {
-    listener.server_id != "admin_webui"
+    is_business_listener_scope(&listener.server_id)
 }
 
 pub(crate) fn business_listener_declarations(

@@ -1,19 +1,22 @@
 pub mod health_chip;
+mod health_plan;
+mod health_types;
 mod manual;
 mod persistence;
 mod probe_schedule;
 mod rate_limit;
 
 pub use health_chip::{
-    apply_cooldown_transition, decide_provider_correlation_action, derive_probe_cooldown_state,
-    enabled_cooldown_operations, evaluate_cooldown_transition,
-    v3_health_record_and_schedule_probe_chain_descriptor,
+    apply_cooldown_transition, classify_failure_action, decide_provider_correlation_action,
+    derive_probe_cooldown_state, enabled_cooldown_operations, evaluate_cooldown_transition,
+    schedule_episode_and_probe, v3_health_record_and_schedule_probe_chain_descriptor,
     v3_health_record_and_schedule_probe_circuit, V3CooldownEnabledOp, V3CooldownEntryKind,
     V3CooldownLifecycleState, V3CooldownOp, V3CooldownOpContext, V3CooldownTransitionPlan,
     V3EpisodePlan, V3HealthColdTable, V3HealthFoldedPort, V3HealthHotEvent, V3HealthRecordHotInput,
     V3HealthRuleResolvedPort, V3HealthScheduleDecision, V3HealthStreakKind, V3MatchedPolicyHot,
     V3ProviderCorrelationAction, MAX_PROBE_INTERVAL_MS,
 };
+pub use health_plan::{V3HealthStreakCounter, V3StreakMutationPlan};
 pub use manual::V3_COOLDOWN_MANUAL_MAX_MS;
 
 use crate::global_cooldown::{
@@ -1352,6 +1355,10 @@ impl V3ProviderHealthStore {
                     max_probe_interval_ms,
                     now_ms,
                     cooldown_stage: 0,
+                    prior_policy_streak: 0,
+                    prior_http_403_streak: 0,
+                    prior_auth_quota_streak: 0,
+                    prior_failure_streak: 0,
                 },
             )
             .expect("health.record_and_schedule_probe pure circuit");
@@ -1555,143 +1562,110 @@ impl V3ProviderHealthStore {
                     || probe.active_probe.is_some()
             });
 
-        // Probe rule classification first via pure circuit to check updates_history
-        // and determine which streak counter applies.
-        let circuit = v3_health_record_and_schedule_probe_circuit();
-        let pre_decision = circuit
-            .run(
-                &cold,
-                V3HealthRecordHotInput {
-                    event: V3HealthHotEvent::FailureAction {
-                        recovery: action.recovery,
-                        scope: action.scope,
-                        http_status,
-                        matched_policy: matched_hot,
-                        default_cooldown_ms: internal_policy.recoverable_cooldown_ms,
-                        rate_limit_triggered: None,
-                    },
-                    current_streak_for_mode: 0,
-                    observed_attempts: 0,
-                    observed_failures: 0,
-                    probe_failure_count: 0,
-                    probe_cooldown_active,
-                    existing_not_before_ms: None,
-                    max_probe_interval_ms: configured_max_probe_interval_ms,
-                    now_ms,
-                    cooldown_stage: 0,
-                },
-            )
-            .expect("health.record_and_schedule_probe pure classification");
-        if !pre_decision.updates_history {
-            return Ok(Some((key_health_projection(&state, &key, now_ms), None)));
-        }
-
+        // Adjudicate the failure action once through the pure circuit: the fold
+        // selects the prior counter from the snapshot and the schedule stage
+        // returns the complete typed plan. The host shell only applies that plan;
+        // it never re-derives the streak kind, episode binding, or correlation set.
         let history = state.adaptive_history.entry(key.clone()).or_default();
-        let prior_streak = match pre_decision.streak_kind {
-            V3HealthStreakKind::PolicySlot(_) => matched_policy
-                .and_then(|m| history.policy_streaks.get(m.policy_id).copied())
-                .unwrap_or(0),
-            V3HealthStreakKind::Http403 => history.http_403_streak,
-            V3HealthStreakKind::ImmediateAuth => history.auth_quota_streak,
-            V3HealthStreakKind::GenericRecoverable => history.failure_streak,
-            V3HealthStreakKind::RateLimit | V3HealthStreakKind::None => 0,
-        };
+        let prior_policy_streak = matched_policy
+            .and_then(|m| history.policy_streaks.get(m.policy_id).copied())
+            .unwrap_or(0);
+        let prior_http_403_streak = history.http_403_streak;
+        let prior_auth_quota_streak = history.auth_quota_streak;
+        let prior_failure_streak = history.failure_streak;
         let prior_attempts = history.attempts;
         let prior_failures = history.failures;
         let last_success_at_ms = history.last_success_at_ms;
         let current_cooldown_stage = history.cooldown_stage;
-        record_health_delta(history, pre_decision.score_delta_milli);
+        let existing_not_before = history
+            .rate_limit_episode
+            .as_ref()
+            .and_then(|episode| episode.not_before_ms);
+
+        let mut folded = classify_failure_action(
+            &cold,
+            V3HealthRecordHotInput {
+                event: V3HealthHotEvent::FailureAction {
+                    recovery: action.recovery,
+                    scope: action.scope,
+                    http_status,
+                    matched_policy: matched_hot,
+                    default_cooldown_ms: internal_policy.recoverable_cooldown_ms,
+                    rate_limit_triggered: None,
+                },
+                current_streak_for_mode: 0,
+                observed_attempts: prior_attempts,
+                observed_failures: prior_failures,
+                probe_failure_count: 0,
+                probe_cooldown_active,
+                existing_not_before_ms: existing_not_before,
+                max_probe_interval_ms: configured_max_probe_interval_ms,
+                now_ms,
+                cooldown_stage: current_cooldown_stage,
+                prior_policy_streak,
+                prior_http_403_streak,
+                prior_auth_quota_streak,
+                prior_failure_streak,
+            },
+        )
+        .expect("health.record_and_schedule_probe pure classification");
+        if !folded.updates_history {
+            return Ok(Some((key_health_projection(&state, &key, now_ms), None)));
+        }
+
+        record_health_delta(history, folded.score_delta_milli);
         history.success_streak = 0;
 
-        match pre_decision.streak_kind {
-            V3HealthStreakKind::PolicySlot(_) => {
+        let episode = history
+            .rate_limit_episode
+            .get_or_insert_with(Default::default);
+        let rate_limit = folded.streak_kind.is_rate_limit().then(|| {
+            episode.failure_streak_is_http_403 = false;
+            episode.failure_streak_is_auth_quota = false;
+            episode.failure_count = history.failure_streak;
+            episode.observe_http_429(now_ms, last_success_at_ms, probe_cooldown_active)
+        });
+        folded.rate_limit_triggered = rate_limit;
+
+        let decision = schedule_episode_and_probe(&cold, folded)
+            .expect("health.record_and_schedule_probe pure schedule");
+
+        // Apply the pure streak mutation plan. The plan names the counter and
+        // next value; the host performs no kind-based second judgment.
+        match decision.streak_mutation {
+            V3StreakMutationPlan::Leave => {}
+            V3StreakMutationPlan::PolicySlot { next } => {
                 let policy_id = matched_policy.expect("policy rule matched").policy_id;
-                let next = prior_streak.saturating_add(1);
                 history.policy_streaks.retain(|id, _| id == policy_id);
                 history.policy_streaks.insert(policy_id.to_string(), next);
             }
-            V3HealthStreakKind::Http403 => {
+            V3StreakMutationPlan::Counted { counter, next } => {
                 history.policy_streaks.clear();
-                history.failure_streak = 0;
-                history.auth_quota_streak = 0;
-                history.http_403_streak = prior_streak.saturating_add(1);
+                history.http_403_streak =
+                    u32::from(counter == V3HealthStreakCounter::Http403) * next;
+                history.auth_quota_streak =
+                    u32::from(counter == V3HealthStreakCounter::ImmediateAuth) * next;
+                history.failure_streak =
+                    u32::from(counter == V3HealthStreakCounter::GenericRecoverable) * next;
                 history.failure_fingerprint = action.failure_fingerprint.clone();
             }
-            V3HealthStreakKind::ImmediateAuth => {
-                history.policy_streaks.clear();
-                history.failure_streak = 0;
-                history.http_403_streak = 0;
-                history.auth_quota_streak = prior_streak.saturating_add(1);
-                history.failure_fingerprint = action.failure_fingerprint.clone();
-            }
-            V3HealthStreakKind::GenericRecoverable => {
-                history.policy_streaks.clear();
-                history.http_403_streak = 0;
-                history.auth_quota_streak = 0;
-                history.failure_streak = prior_streak.saturating_add(1);
-                history.failure_fingerprint = action.failure_fingerprint.clone();
-            }
-            V3HealthStreakKind::RateLimit => {
+            V3StreakMutationPlan::RateLimit => {
                 history.http_403_streak = 0;
                 history.auth_quota_streak = 0;
                 if history.failure_streak == 0 {
                     history.failure_fingerprint = None;
                 }
             }
-            V3HealthStreakKind::None => {}
         }
-        let saved_failure_streak = history.failure_streak;
         history.attempts = prior_attempts.saturating_add(1);
         history.failures = prior_failures.saturating_add(1);
         history.score_generation = history.score_generation.saturating_add(1);
 
-        let episode = history
-            .rate_limit_episode
-            .get_or_insert_with(Default::default);
-        let existing_not_before = episode.not_before_ms;
-        let rate_limit = (pre_decision.streak_kind == V3HealthStreakKind::RateLimit).then(|| {
-            episode.failure_streak_is_http_403 = false;
-            episode.failure_streak_is_auth_quota = false;
-            episode.failure_count = saved_failure_streak;
-            episode.observe_http_429(now_ms, last_success_at_ms, probe_cooldown_active)
-        });
-
-        let decision = circuit
-            .run(
-                &cold,
-                V3HealthRecordHotInput {
-                    event: V3HealthHotEvent::FailureAction {
-                        recovery: action.recovery,
-                        scope: action.scope,
-                        http_status,
-                        matched_policy: matched_hot,
-                        default_cooldown_ms: internal_policy.recoverable_cooldown_ms,
-                        rate_limit_triggered: rate_limit,
-                    },
-                    current_streak_for_mode: prior_streak,
-                    observed_attempts: prior_attempts,
-                    observed_failures: prior_failures,
-                    probe_failure_count: 0,
-                    probe_cooldown_active,
-                    existing_not_before_ms: existing_not_before,
-                    max_probe_interval_ms: configured_max_probe_interval_ms,
-                    now_ms,
-                    cooldown_stage: current_cooldown_stage,
-                },
-            )
-            .expect("health.record_and_schedule_probe pure schedule");
-
-        if matches!(
-            decision.streak_kind,
-            V3HealthStreakKind::Http403
-                | V3HealthStreakKind::ImmediateAuth
-                | V3HealthStreakKind::GenericRecoverable
-        ) {
-            episode.failure_count = decision.next_active_streak;
-            episode.failure_streak_is_http_403 =
-                decision.streak_kind == V3HealthStreakKind::Http403;
+        if let Some(binding) = decision.episode_binding {
+            episode.failure_count = binding.next;
+            episode.failure_streak_is_http_403 = binding.counter == V3HealthStreakCounter::Http403;
             episode.failure_streak_is_auth_quota =
-                decision.streak_kind == V3HealthStreakKind::ImmediateAuth;
+                binding.counter == V3HealthStreakCounter::ImmediateAuth;
         }
         episode.last_failure_at_ms = Some(now_ms);
 
@@ -1722,20 +1696,14 @@ impl V3ProviderHealthStore {
                 false,
                 advisory_probe,
             );
-            let requires_trial =
-                business_trial || matches!(decision.streak_kind, V3HealthStreakKind::PolicySlot(_));
+            let requires_trial = business_trial || decision.policy_slot_kind;
             if let Some(probe) = state.provider_cooldown_probes.get_mut(&key) {
                 probe.requires_business_trial = requires_trial;
                 if !requires_trial {
                     probe.next_probe_at_ms = Some(blocked_until_ms);
                 }
             }
-            if matches!(
-                decision.streak_kind,
-                V3HealthStreakKind::Http403
-                    | V3HealthStreakKind::ImmediateAuth
-                    | V3HealthStreakKind::GenericRecoverable
-            ) {
+            if decision.correlation_eligible {
                 let signature = provider_correlation_signature(action);
                 let corr_key = V3ProviderCorrelationKey {
                     provider_id: provider_id.to_string(),
@@ -1806,9 +1774,9 @@ impl V3ProviderHealthStore {
                 }
             }
         }
-        let active_policy_streak =
-            matches!(decision.streak_kind, V3HealthStreakKind::PolicySlot(_))
-                .then_some(decision.next_active_streak);
+        let active_policy_streak = decision
+            .policy_slot_kind
+            .then_some(decision.next_active_streak);
         let projection = key_health_projection(&state, &key, now_ms);
         persist_cooldown_state(state);
         self.publish_availability_change();
@@ -2238,26 +2206,22 @@ impl V3ProviderHealthStore {
         // An advisory probe never blocks selection: its pending state is a
         // scheduling detail, not an availability decision. Only a real business
         // cooldown may exclude the identity.
-        let cooldown_probe_pending = key_blocks_availability(
-            &state,
-            &provider_cooldown_probe_key_for_interface(
-                provider_id,
-                interface_id,
-                auth_alias,
-                model_id,
-            ),
-            now_ms,
+        let probe_key = provider_cooldown_probe_key_for_interface(
+            provider_id,
+            interface_id,
+            auth_alias,
+            model_id,
         );
+        let cooldown_probe_pending = key_blocks_availability(&state, &probe_key, now_ms);
         if cooldown_probe_pending {
+            let scope_label = cooldown_probe_block_scope(&state, &probe_key, None);
             projection.available = false;
             if !projection
                 .blocked_scopes
                 .iter()
-                .any(|scope| scope == "provider_cooldown_probe_pending")
+                .any(|scope| scope == scope_label)
             {
-                projection
-                    .blocked_scopes
-                    .push("provider_cooldown_probe_pending".to_string());
+                projection.blocked_scopes.push(scope_label.to_string());
             }
         }
         projection
@@ -2595,6 +2559,32 @@ impl V3ProviderAvailabilityReader for V3ProviderHealthStore {
     }
 }
 
+fn cooldown_probe_block_scope(
+    state: &V3ProviderHealthState,
+    exact_probe_key: &V3ProviderCooldownProbeKey,
+    key_without_model: Option<&V3ProviderCooldownProbeKey>,
+) -> &'static str {
+    let has_in_flight_probe = state
+        .provider_cooldown_probes
+        .get(exact_probe_key)
+        .is_some_and(|probe| probe.active_probe.is_some())
+        || key_without_model.is_some_and(|key| {
+            state
+                .provider_cooldown_probes
+                .get(key)
+                .is_some_and(|probe| probe.active_probe.is_some())
+        });
+    if has_in_flight_probe {
+        "provider_cooldown_probe_in_flight"
+    } else if state.provider_cooldown_probes.contains_key(exact_probe_key)
+        || key_without_model.is_some_and(|key| state.provider_cooldown_probes.contains_key(key))
+    {
+        "provider_cooldown_probe_pending"
+    } else {
+        "provider_key_health_cooldown"
+    }
+}
+
 fn global_availability_projection(
     state: &V3ProviderHealthState,
     provider_id: &str,
@@ -2620,17 +2610,10 @@ fn global_availability_projection(
     if key_blocks_availability(state, &exact_probe_key, now_ms)
         || key_blocks_availability(state, &key_without_model, now_ms)
     {
-        if state
-            .provider_cooldown_probes
-            .contains_key(&exact_probe_key)
-            || state
-                .provider_cooldown_probes
-                .contains_key(&key_without_model)
-        {
-            blocked_scopes.push("provider_cooldown_probe_pending".to_string());
-        } else {
-            blocked_scopes.push("provider_key_health_cooldown".to_string());
-        }
+        blocked_scopes.push(
+            cooldown_probe_block_scope(state, &exact_probe_key, Some(&key_without_model))
+                .to_string(),
+        );
     }
     if state.auth_key_cooldowns.iter().any(|(key, cooldown)| {
         key.provider_id == provider_id

@@ -3,6 +3,9 @@
 // projection into V3Config02AuthoringParsed; Config03-05 remain the unique
 // validation, registry, and Manifest compiler chain.
 
+pub use super::user_project_chip::{
+    v3_config_user_project_circuit, V3UserConfigProjectColdContext,
+};
 use crate::{
     compile_v3_config_05_manifest, ontology::describe_chip_inspection,
     provider_directory::V3Config02AuthoringResolved, store::build_v3_config_loaded_snapshot,
@@ -10,8 +13,7 @@ use crate::{
     V3Config05ManifestPublished, V3ConfigError, V3ConfigLoadedSnapshot,
     V3RoutePoolTargetAuthoringConfig, V3RouteTargetKind, V3SelectionPolicy,
 };
-use appsdk_chip_compiler::compile_chips;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::ontology::CompositeChip;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -29,23 +31,129 @@ const STANDARD_ROUTE_POOLS: &[&str] = &[
     "web_search",
     "search",
     "tools",
+    "image",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UserRouteDefaultSource {
+enum UserRouteDefaultProjectorKind {
     ExplicitDefault,
     SynthesizeMainThenSub,
     SynthesizeMainOnly,
     SynthesizeSubOnly,
+    SynthesizeImageOnly,
     MissingDefault,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 struct UserRouteDefaultSourceRule {
     require_default: bool,
     require_main: Option<bool>,
     require_sub: Option<bool>,
-    source: UserRouteDefaultSource,
+    require_image: Option<bool>,
+    project: UserRouteDefaultProjectorKind,
+}
+
+fn project_explicit_default_route_pool(
+    _server_id: &str,
+    routes: &BTreeMap<String, V3UserRoutePool>,
+) -> Result<V3UserRoutePool, V3ConfigError> {
+    Ok(routes["default"].clone())
+}
+
+fn project_missing_default_route_pool(
+    server_id: &str,
+    _routes: &BTreeMap<String, V3UserRoutePool>,
+) -> Result<V3UserRoutePool, V3ConfigError> {
+    Err(validation(format!(
+        "user config server {server_id:?} must declare default route pool or main/sub route pools"
+    )))
+}
+
+fn project_synthesize_main_only_pool(
+    server_id: &str,
+    routes: &BTreeMap<String, V3UserRoutePool>,
+) -> Result<V3UserRoutePool, V3ConfigError> {
+    let main = routes["main"].clone();
+    if main.tiers.is_empty() {
+        return Err(validation(format!(
+            "user config pool {server_id}.default must contain at least one tier"
+        )));
+    }
+    Ok(main)
+}
+
+fn project_synthesize_sub_only_pool(
+    server_id: &str,
+    routes: &BTreeMap<String, V3UserRoutePool>,
+) -> Result<V3UserRoutePool, V3ConfigError> {
+    let sub = routes["sub"].clone();
+    if sub.tiers.is_empty() {
+        return Err(validation(format!(
+            "user config pool {server_id}.default must contain at least one tier"
+        )));
+    }
+    Ok(sub)
+}
+
+fn project_synthesize_image_only_pool(
+    server_id: &str,
+    routes: &BTreeMap<String, V3UserRoutePool>,
+) -> Result<V3UserRoutePool, V3ConfigError> {
+    let image = routes["image"].clone();
+    if image.tiers.is_empty() {
+        return Err(validation(format!(
+            "user config pool {server_id}.default must contain at least one tier"
+        )));
+    }
+    Ok(image)
+}
+
+fn project_synthesize_main_then_sub_pool(
+    server_id: &str,
+    routes: &BTreeMap<String, V3UserRoutePool>,
+) -> Result<V3UserRoutePool, V3ConfigError> {
+    let main = &routes["main"];
+    let sub = &routes["sub"];
+    if main.active_keys.is_some() || sub.active_keys.is_some() {
+        return Err(validation(format!(
+            "user config server {server_id:?} declares active_keys on main/sub without an explicit default route pool; declare routes.default explicitly"
+        )));
+    }
+    let mut seen = BTreeSet::<(String, String, Option<String>)>::new();
+    let mut tiers = Vec::with_capacity(main.tiers.len() + sub.tiers.len());
+    for tier in main.tiers.iter().chain(sub.tiers.iter()) {
+        let mut kept = Vec::with_capacity(tier.len());
+        for member in tier {
+            let overlaps_wildcard = if member.interface.is_none() {
+                seen.iter()
+                    .any(|(p, m, _)| p == &member.provider && m == &member.model)
+            } else {
+                seen.contains(&(member.provider.clone(), member.model.clone(), None))
+            };
+            if !overlaps_wildcard
+                && seen.insert((
+                    member.provider.clone(),
+                    member.model.clone(),
+                    member.interface.clone(),
+                ))
+            {
+                kept.push(member.clone());
+            }
+        }
+        if !kept.is_empty() {
+            tiers.push(kept);
+        }
+    }
+    if tiers.is_empty() {
+        return Err(validation(format!(
+            "user config pool {server_id}.default must contain at least one tier"
+        )));
+    }
+    Ok(V3UserRoutePool {
+        selection: main.selection.clone(),
+        active_keys: None,
+        tiers,
+    })
 }
 
 // @table:decisions object=UserRouteDefaultSource module=user-config
@@ -54,52 +162,72 @@ const USER_ROUTE_DEFAULT_SOURCE_RULES: &[UserRouteDefaultSourceRule] = &[
         require_default: true,
         require_main: None,
         require_sub: None,
-        source: UserRouteDefaultSource::ExplicitDefault,
+        require_image: None,
+        project: UserRouteDefaultProjectorKind::ExplicitDefault,
     },
     UserRouteDefaultSourceRule {
         require_default: false,
         require_main: Some(true),
         require_sub: Some(true),
-        source: UserRouteDefaultSource::SynthesizeMainThenSub,
+        require_image: None,
+        project: UserRouteDefaultProjectorKind::SynthesizeMainThenSub,
     },
     UserRouteDefaultSourceRule {
         require_default: false,
         require_main: Some(true),
         require_sub: Some(false),
-        source: UserRouteDefaultSource::SynthesizeMainOnly,
+        require_image: None,
+        project: UserRouteDefaultProjectorKind::SynthesizeMainOnly,
     },
     UserRouteDefaultSourceRule {
         require_default: false,
         require_main: Some(false),
         require_sub: Some(true),
-        source: UserRouteDefaultSource::SynthesizeSubOnly,
+        require_image: None,
+        project: UserRouteDefaultProjectorKind::SynthesizeSubOnly,
     },
     UserRouteDefaultSourceRule {
         require_default: false,
         require_main: Some(false),
         require_sub: Some(false),
-        source: UserRouteDefaultSource::MissingDefault,
+        require_image: Some(true),
+        project: UserRouteDefaultProjectorKind::SynthesizeImageOnly,
+    },
+    UserRouteDefaultSourceRule {
+        require_default: false,
+        require_main: Some(false),
+        require_sub: Some(false),
+        require_image: Some(false),
+        project: UserRouteDefaultProjectorKind::MissingDefault,
     },
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UserPoolFallbackAlias {
-    Main,
-    Sub,
-    None,
+fn project_user_route_default_pool(
+    kind: UserRouteDefaultProjectorKind,
+    server_id: &str,
+    routes: &BTreeMap<String, V3UserRoutePool>,
+) -> Result<V3UserRoutePool, V3ConfigError> {
+    match kind {
+        UserRouteDefaultProjectorKind::ExplicitDefault => {
+            project_explicit_default_route_pool(server_id, routes)
+        }
+        UserRouteDefaultProjectorKind::SynthesizeMainThenSub => {
+            project_synthesize_main_then_sub_pool(server_id, routes)
+        }
+        UserRouteDefaultProjectorKind::SynthesizeMainOnly => {
+            project_synthesize_main_only_pool(server_id, routes)
+        }
+        UserRouteDefaultProjectorKind::SynthesizeSubOnly => {
+            project_synthesize_sub_only_pool(server_id, routes)
+        }
+        UserRouteDefaultProjectorKind::SynthesizeImageOnly => {
+            project_synthesize_image_only_pool(server_id, routes)
+        }
+        UserRouteDefaultProjectorKind::MissingDefault => {
+            project_missing_default_route_pool(server_id, routes)
+        }
+    }
 }
-
-// @table:decisions object=UserRoutePoolProjection module=user-config
-const USER_ROUTE_POOL_PROJECTION_TABLE: &[(&str, UserPoolFallbackAlias)] = &[
-    ("thinking", UserPoolFallbackAlias::Main),
-    ("coding", UserPoolFallbackAlias::Main),
-    ("tools", UserPoolFallbackAlias::Sub),
-    ("search", UserPoolFallbackAlias::Sub),
-    ("web_search", UserPoolFallbackAlias::Sub),
-    ("compact", UserPoolFallbackAlias::None),
-    ("multimodal", UserPoolFallbackAlias::None),
-    ("longcontext", UserPoolFallbackAlias::None),
-];
 
 fn synthesize_default_user_route_pool(
     server_id: &str,
@@ -108,101 +236,19 @@ fn synthesize_default_user_route_pool(
     let has_default = routes.contains_key("default");
     let has_main = routes.contains_key("main");
     let has_sub = routes.contains_key("sub");
-    let source = crate::table_fsm::decide_one(
+    let has_image = routes.contains_key("image");
+    let rule = crate::table_fsm::decide_one(
         USER_ROUTE_DEFAULT_SOURCE_RULES,
         |row| {
             row.require_default == has_default
                 && row.require_main.is_none_or(|flag| flag == has_main)
                 && row.require_sub.is_none_or(|flag| flag == has_sub)
+                && row.require_image.is_none_or(|flag| flag == has_image)
         },
-        |row| row.source,
+        |row| row,
     )
     .map_err(|_| validation("user route default source decision table missing or ambiguous"))?;
-
-    match source {
-        UserRouteDefaultSource::ExplicitDefault => Ok(routes["default"].clone()),
-        UserRouteDefaultSource::MissingDefault => Err(validation(format!(
-            "user config server {server_id:?} must declare default route pool or main/sub route pools"
-        ))),
-        UserRouteDefaultSource::SynthesizeMainOnly => {
-            let main = routes["main"].clone();
-            if main.tiers.is_empty() {
-                return Err(validation(format!(
-                    "user config pool {server_id}.default must contain at least one tier"
-                )));
-            }
-            Ok(main)
-        }
-        UserRouteDefaultSource::SynthesizeSubOnly => {
-            let sub = routes["sub"].clone();
-            if sub.tiers.is_empty() {
-                return Err(validation(format!(
-                    "user config pool {server_id}.default must contain at least one tier"
-                )));
-            }
-            Ok(sub)
-        }
-        UserRouteDefaultSource::SynthesizeMainThenSub => {
-            let main = &routes["main"];
-            let sub = &routes["sub"];
-            if main.active_keys.is_some() || sub.active_keys.is_some() {
-                return Err(validation(format!(
-                    "user config server {server_id:?} declares active_keys on main/sub without an explicit default route pool; declare routes.default explicitly"
-                )));
-            }
-            let mut seen = BTreeSet::<(String, String, Option<String>)>::new();
-            let mut tiers = Vec::with_capacity(main.tiers.len() + sub.tiers.len());
-            for tier in main.tiers.iter().chain(sub.tiers.iter()) {
-                let mut kept = Vec::with_capacity(tier.len());
-                for member in tier {
-                    let overlaps_wildcard = if member.interface.is_none() {
-                        seen.iter()
-                            .any(|(p, m, _)| p == &member.provider && m == &member.model)
-                    } else {
-                        seen.contains(&(member.provider.clone(), member.model.clone(), None))
-                    };
-                    if !overlaps_wildcard
-                        && seen.insert((
-                            member.provider.clone(),
-                            member.model.clone(),
-                            member.interface.clone(),
-                        ))
-                    {
-                        kept.push(member.clone());
-                    }
-                }
-                if !kept.is_empty() {
-                    tiers.push(kept);
-                }
-            }
-            if tiers.is_empty() {
-                return Err(validation(format!(
-                    "user config pool {server_id}.default must contain at least one tier"
-                )));
-            }
-            Ok(V3UserRoutePool {
-                selection: main.selection.clone(),
-                active_keys: None,
-                tiers,
-            })
-        }
-    }
-}
-
-fn resolve_projected_user_route_pool<'a>(
-    routes: &'a BTreeMap<String, V3UserRoutePool>,
-    pool_id: &str,
-) -> Option<&'a V3UserRoutePool> {
-    if let Some(explicit) = routes.get(pool_id) {
-        return Some(explicit);
-    }
-    let (_, alias) =
-        crate::table_fsm::select(USER_ROUTE_POOL_PROJECTION_TABLE, |(id, _)| *id == pool_id)?;
-    match alias {
-        UserPoolFallbackAlias::Main => routes.get("main"),
-        UserPoolFallbackAlias::Sub => routes.get("sub"),
-        UserPoolFallbackAlias::None => None,
-    }
+    project_user_route_default_pool(rule.project, server_id, routes)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -443,99 +489,6 @@ pub fn generate_v3_user_config_02_routing(
     Ok(serialized)
 }
 
-#[derive(Debug, Clone)]
-pub struct V3UserConfigProjectColdContext {
-    pub internal_authoring: V3Config02AuthoringParsed,
-    pub provider_catalogue: BTreeMap<String, BTreeSet<String>>,
-    pub config_dir: Option<PathBuf>,
-}
-
-struct RawUserRoutingParsedPort(Result<V3UserConfig02RoutingSelectionParsed, V3ConfigError>);
-struct ValidatedUserRoutingPort(Result<V3UserConfig02RoutingSelectionParsed, V3ConfigError>);
-
-fn chip_parse_user_routing_toml(
-    _cold: &V3UserConfigProjectColdContext,
-    source: V3UserConfig01FileSource,
-) -> Result<RawUserRoutingParsedPort, String> {
-    Ok(RawUserRoutingParsedPort(
-        toml::from_str(&source.raw_toml).map_err(V3ConfigError::from),
-    ))
-}
-
-fn chip_validate_user_routing_pools(
-    _cold: &V3UserConfigProjectColdContext,
-    RawUserRoutingParsedPort(parsed): RawUserRoutingParsedPort,
-) -> Result<ValidatedUserRoutingPort, String> {
-    Ok(ValidatedUserRoutingPort(
-        parsed.and_then(validate_v3_user_config_02_routing),
-    ))
-}
-
-fn chip_project_user_authoring_config(
-    cold: &V3UserConfigProjectColdContext,
-    ValidatedUserRoutingPort(validated): ValidatedUserRoutingPort,
-) -> Result<Result<V3Config02AuthoringParsed, V3ConfigError>, String> {
-    let projected = validated.and_then(|user| {
-        let mut authoring = project_validated_user_config_03_authoring(
-            user,
-            cold.internal_authoring.clone(),
-            &cold.provider_catalogue,
-        )?;
-        if let Some(config_dir) = cold.config_dir.as_deref() {
-            if let Some(log_file) = authoring.debug.log_file.as_deref() {
-                let log_path = Path::new(log_file);
-                if log_path.is_relative() {
-                    authoring.debug.log_file =
-                        Some(config_dir.join(log_path).display().to_string());
-                }
-            }
-            authoring.debug.projection_drop_log_file = resolve_v3_projection_drop_log_file(
-                authoring.debug.projection_drop_log_file.as_deref(),
-                authoring.debug.log_file.as_deref(),
-                config_dir,
-            );
-        }
-        Ok(authoring)
-    });
-    Ok(projected)
-}
-
-#[compile_chips(typed)]
-pub fn v3_config_user_project_circuit() -> impl CompositeChip<
-    V3UserConfigProjectColdContext,
-    V3UserConfig01FileSource,
-    Result<V3Config02AuthoringParsed, V3ConfigError>,
-> {
-    StaticChain::bind_chips(
-        "routecodex.v3.config.user_project",
-        "user-config-01-file-source",
-        "config-02-authoring-projected",
-        [
-            Chip::new(
-                "parse_user_routing_toml",
-                "user-config-01-file-source",
-                "user-config-02-raw-parsed",
-                Effect::Pure,
-                chip_parse_user_routing_toml,
-            ),
-            Chip::new(
-                "validate_user_routing_pools",
-                "user-config-02-raw-parsed",
-                "user-config-02-validated",
-                Effect::Pure,
-                chip_validate_user_routing_pools,
-            ),
-            Chip::new(
-                "project_user_authoring_config",
-                "user-config-02-validated",
-                "config-02-authoring-projected",
-                Effect::Pure,
-                chip_project_user_authoring_config,
-            ),
-        ],
-    )
-}
-
 pub fn v3_config_user_project_chain_descriptor() -> serde_json::Value {
     describe_chip_inspection(&v3_config_user_project_circuit().inspect())
 }
@@ -546,7 +499,7 @@ pub fn parse_v3_user_config_02_routing(
     validate_v3_user_config_02_routing(toml::from_str(raw)?)
 }
 
-fn validate_v3_user_config_02_routing(
+pub(super) fn validate_v3_user_config_02_routing(
     mut parsed: V3UserConfig02RoutingSelectionParsed,
 ) -> Result<V3UserConfig02RoutingSelectionParsed, V3ConfigError> {
     if parsed.version != 3 {
@@ -584,7 +537,7 @@ pub fn project_v3_user_config_03_authoring(
     project_validated_user_config_03_authoring(user, internal, provider_catalogue)
 }
 
-fn project_validated_user_config_03_authoring(
+pub(super) fn project_validated_user_config_03_authoring(
     user: V3UserConfig02RoutingSelectionParsed,
     mut internal: V3Config02AuthoringParsed,
     provider_catalogue: &BTreeMap<String, BTreeSet<String>>,
@@ -638,7 +591,7 @@ fn project_validated_user_config_03_authoring(
                 pool.active_keys = default_user_pool.active_keys.clone();
                 pool.targets = default_targets.clone();
             } else {
-                let user_pool = resolve_projected_user_route_pool(&server.routes, pool_id);
+                let user_pool = server.routes.get(pool_id);
                 pool.selection = user_pool
                     .map(|pool| pool.selection.clone())
                     .unwrap_or_default();
@@ -753,6 +706,44 @@ fn collect_user_provider_models(
     referenced
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UserPoolActiveKeysDecision {
+    Accept,
+    RequireActiveKeys,
+    RequireActiveQueueStrategy,
+}
+
+fn reject_pool_requires_active_keys(server_id: &str, pool_id: &str) -> Result<(), V3ConfigError> {
+    Err(validation(format!(
+        "user config pool {server_id}.{pool_id} active_queue requires active_keys"
+    )))
+}
+
+fn reject_pool_active_keys_requires_queue_strategy(
+    server_id: &str,
+    pool_id: &str,
+) -> Result<(), V3ConfigError> {
+    Err(validation(format!(
+        "user config pool {server_id}.{pool_id} active_keys supports active_queue, round_robin, or sticky selection only"
+    )))
+}
+
+// Row key: (selection strategy, pool declares `active_keys`).
+// @table:decisions object=UserPoolActiveKeysRule module=user-config
+#[rustfmt::skip]
+const USER_POOL_ACTIVE_KEYS_RULES: &[(&crate::V3SelectionStrategy, bool, UserPoolActiveKeysDecision)] = &[
+    (&crate::V3SelectionStrategy::ActiveQueue, false, UserPoolActiveKeysDecision::RequireActiveKeys),
+    (&crate::V3SelectionStrategy::ActiveQueue, true,  UserPoolActiveKeysDecision::Accept),
+    (&crate::V3SelectionStrategy::Priority,    false, UserPoolActiveKeysDecision::Accept),
+    (&crate::V3SelectionStrategy::Priority,    true,  UserPoolActiveKeysDecision::RequireActiveQueueStrategy),
+    (&crate::V3SelectionStrategy::Weighted,    false, UserPoolActiveKeysDecision::Accept),
+    (&crate::V3SelectionStrategy::Weighted,    true,  UserPoolActiveKeysDecision::RequireActiveQueueStrategy),
+    (&crate::V3SelectionStrategy::RoundRobin,  false, UserPoolActiveKeysDecision::Accept),
+    (&crate::V3SelectionStrategy::RoundRobin,  true,  UserPoolActiveKeysDecision::Accept),
+    (&crate::V3SelectionStrategy::Sticky,      false, UserPoolActiveKeysDecision::Accept),
+    (&crate::V3SelectionStrategy::Sticky,      true,  UserPoolActiveKeysDecision::Accept),
+];
+
 fn validate_pool(
     server_id: &str,
     pool_id: &str,
@@ -769,21 +760,23 @@ fn validate_pool(
         )));
     }
 
-    match (&pool.selection.strategy, pool.active_keys.as_ref()) {
-        (crate::V3SelectionStrategy::ActiveQueue, None) => {
-            return Err(validation(format!(
-                "user config pool {server_id}.{pool_id} active_queue requires active_keys"
-            )))
+    let has_active_keys = pool.active_keys.is_some();
+    let active_keys_decision = crate::table_fsm::decide_one(
+        USER_POOL_ACTIVE_KEYS_RULES,
+        |(strategy, declared, _)| {
+            **strategy == pool.selection.strategy && *declared == has_active_keys
+        },
+        |(_, _, decision)| *decision,
+    )
+    .map_err(|_| validation("user pool active keys decision table missing or ambiguous"))?;
+    match active_keys_decision {
+        UserPoolActiveKeysDecision::Accept => {}
+        UserPoolActiveKeysDecision::RequireActiveKeys => {
+            reject_pool_requires_active_keys(server_id, pool_id)?;
         }
-        (
-            crate::V3SelectionStrategy::Priority | crate::V3SelectionStrategy::Weighted,
-            Some(_),
-        ) => {
-            return Err(validation(format!(
-                "user config pool {server_id}.{pool_id} active_keys supports active_queue, round_robin, or sticky selection only"
-            )))
+        UserPoolActiveKeysDecision::RequireActiveQueueStrategy => {
+            reject_pool_active_keys_requires_queue_strategy(server_id, pool_id)?;
         }
-        _ => {}
     }
 
     let mut pool_members = BTreeSet::new();
@@ -892,7 +885,16 @@ fn parse_provider_model_ref(value: &str) -> Result<(&str, &str), &'static str> {
 
 /// 解析 stage-3 投影丢弃日志路径：显式配置的相对路径相对 config 目录；未配置时
 /// 默认落在已解析 debug log 同目录，没有 debug log 时落在 config 目录。
-fn resolve_v3_projection_drop_log_file(
+pub(super) fn normalize_user_log_file(config_dir: &Path, log_file: String) -> String {
+    let log_path = Path::new(&log_file);
+    if log_path.is_relative() {
+        config_dir.join(log_path).display().to_string()
+    } else {
+        log_file
+    }
+}
+
+pub(super) fn resolve_v3_projection_drop_log_file(
     configured: Option<&str>,
     resolved_log_file: Option<&str>,
     config_dir: &Path,

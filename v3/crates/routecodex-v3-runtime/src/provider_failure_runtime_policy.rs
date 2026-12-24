@@ -118,13 +118,13 @@ pub(crate) fn raise_v3_source_via_err01(
     let message = message.into();
     let original_source = match &source_input {
         V3Err01SourceInput::Plain => build_v3_error_01_source_raised(
-            source_kind.clone(),
+            source_kind,
             source_stage,
             code.clone(),
             message.clone(),
         ),
         V3Err01SourceInput::Internal(internal_code) => build_v3_error_01_source_raised_internal(
-            source_kind.clone(),
+            source_kind,
             source_stage,
             code.clone(),
             message.clone(),
@@ -134,7 +134,7 @@ pub(crate) fn raise_v3_source_via_err01(
             routecodex_v3_error::build_v3_relay_client_frame_store_source(cause.clone())
         }
         V3Err01SourceInput::External(external_error) => build_v3_error_01_source_raised_external(
-            source_kind.clone(),
+            source_kind,
             source_stage,
             code.clone(),
             message.clone(),
@@ -2506,14 +2506,19 @@ pub(crate) fn settle_v3_provider_failure_outer(
                 message,
             })?,
     };
-    if matches!(
-        health_record.state.as_str(),
-        "cooldown" | "recovery_trial_failed"
-    ) && input
-        .selected
-        .account_rotation
-        .as_ref()
-        .is_some_and(|rot| rot.active_size() > 1)
+    // @table:decisions object=ProviderHealthRotationQueueStates module=provider-failure-policy
+    const PROVIDER_HEALTH_ROTATION_QUEUE_STATES: &[(&str, bool)] =
+        &[("cooldown", true), ("recovery_trial_failed", true)];
+    if routecodex_v3_config::table_fsm::select(
+        PROVIDER_HEALTH_ROTATION_QUEUE_STATES,
+        |&(row, _)| row == health_record.state.as_str(),
+    )
+    .is_some()
+        && input
+            .selected
+            .account_rotation
+            .as_ref()
+            .is_some_and(|rot| rot.active_size() > 1)
     {
         if let Some(keys) = input.active_keys {
             keys.evict_provider_account_to_tail(&c.provider_id, &c.auth_alias);
@@ -2636,7 +2641,7 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         message: &message,
         matched_policy,
         health_error_code_override: (is_real_http_failure && (400..=599).contains(&status))
-            .then(|| error_type.as_deref())
+            .then_some(error_type.as_deref())
             .flatten(),
         attempt_source: initial_source,
         normalize_active_key_dispatched: (active_keys.is_some()
@@ -2727,6 +2732,7 @@ fn relay_failure_event_label(
 ) -> &'static str {
     use routecodex_v3_error::V3Error05ExecutionAction as Action;
     // Relay diagnostics only. No row grants a retry or a health mutation.
+    // @table:decisions object=RelayFailureDiagnosticLabel module=failure-policy
     const LABELS: &[(Action, Option<bool>, Option<&str>)] = &[
         (Action::Reselect, None, Some("switch_provider")),
         (

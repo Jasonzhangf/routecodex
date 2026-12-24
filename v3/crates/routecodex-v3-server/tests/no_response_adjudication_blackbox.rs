@@ -9296,7 +9296,7 @@ async fn anthropic_refusal_details_survive_json_and_sse_public_entries() {
                                 && details.get("type").and_then(Value::as_str) != Some("refusal")
                                 && matches!(
                                     stop_reason,
-                                    "end_turn" | "max_tokens" | "stop_sequence" | "pause_turn"
+                                    "end_turn" | "stop_sequence" | "pause_turn"
                                 );
                             if empty_attempt {
                                 assert_incomplete_transport(

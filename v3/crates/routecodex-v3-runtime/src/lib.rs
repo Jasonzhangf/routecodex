@@ -31,6 +31,7 @@ mod provider_failure_global_probe;
 mod provider_failure_runtime_policy;
 mod provider_target;
 mod protocol_contract;
+mod protocol_content_layout;
 mod router_request_facts;
 mod refill_history;
 pub mod route_policy;
@@ -77,10 +78,12 @@ pub use kernel::{
     execute_v3_responses_direct_runtime_kernel,
     execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug,
     execute_v3_responses_direct_runtime_kernel_with_shared_state_default_transport_debug_and_initial_target,
+    extract_multipart_boundary, extract_multipart_text_field,
     plan_v3_responses_protocol_execution_with_provider_health,
     plan_v3_responses_protocol_execution_with_recovery, project_v3_protocol_execution_plan_failure,
     V3AnthropicDirectCodec, V3ChatDirectCodec, V3DirectProtocolCodec,
-    V3DirectResponseProjectionFuture, V3GeminiDirectCodec, V3ResponsesDirectRuntimeOutput,
+    V3DirectResponseProjectionFuture, V3GeminiDirectCodec, V3ImagesDirect11Policy,
+    V3ImagesDirectCodec, V3Req04StandardizedImages, V3ResponsesDirectRuntimeOutput,
     V3ResponsesDirectRuntimeSharedState, V3ResponsesProtocolExecutionPlan,
     V3ResponsesProtocolExecutionPlanFailure, V3ResponsesProtocolRelayHandoff,
 };
@@ -96,7 +99,7 @@ pub use route_policy::*;
 pub use routecodex_v3_provider_responses::{
     evaluate_cooldown_transition, V3CooldownEntryKind, V3CooldownLifecycleState, V3CooldownOp,
     V3CooldownOpContext, V3ProviderHealthListenerScope, V3ProviderIdentityRef, V3ProviderKeyRef,
-    V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES,
+    V3ProviderRawHttpBody, V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES,
 };
 pub mod routing_topology;
 pub use routing_topology::{

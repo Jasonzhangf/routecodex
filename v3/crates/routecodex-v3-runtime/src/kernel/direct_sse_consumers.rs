@@ -19,6 +19,13 @@ use routecodex_v3_sse::{SseTransportError, SseTransportErrorExport};
 #[derive(Debug, Clone)]
 pub(crate) struct V3ProviderSseSemanticObject(serde_json::Value);
 
+// @table:decisions object=AnthropicToolBlockSseEventTypes module=runtime-sse-consumers
+const ANTHROPIC_TOOL_BLOCK_SSE_EVENT_TYPES: &[(&str, bool)] = &[
+    ("content_block_start", true),
+    ("content_block_delta", true),
+    ("content_block_stop", true),
+];
+
 impl V3ProviderSseSemanticObject {
     fn new(value: serde_json::Value) -> Self {
         Self(value)
@@ -59,7 +66,7 @@ pub(crate) struct V3DirectSseContentConsumer {
     pub(crate) request_id: Option<String>,
     pub(crate) namespace_tool_identities:
         provider_compat_core::namespace_identity::NamespaceToolAliases,
-    pub(crate) responses_item_ids_by_call_id: std::collections::HashMap<String, String>,
+    pub(crate) responses_item_ids_by_call_id: std::collections::HashMap<(String, String), String>,
     pub(crate) responses_item_ids_by_output_index: std::collections::HashMap<u64, String>,
 }
 
@@ -195,7 +202,8 @@ impl V3DirectSseContentConsumer {
     /// Reconcile streaming Responses `item.id` / `item_id` values so terminal
     /// `response.completed` / `response.incomplete` / `response.done` outputs
     /// (and mid-stream argument deltas) keep the first-seen `item.id` for each
-    /// `call_id` when upstream providers regenerate random `item_*` IDs.
+    /// `(item type, call_id)` when upstream providers regenerate random
+    /// `item_*` IDs.
     fn reconcile_responses_sse_item_ids(&mut self, event: &mut serde_json::Value) {
         let Some(event_type) = event
             .get("type")
@@ -266,7 +274,13 @@ impl V3DirectSseContentConsumer {
         else {
             return;
         };
-        if let Some(prior_id) = self.responses_item_ids_by_call_id.get(&call_id) {
+        let item_type = item
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let key = (item_type, call_id);
+        if let Some(prior_id) = self.responses_item_ids_by_call_id.get(&key) {
             if current_id != *prior_id {
                 if let Some(id_slot) = item.get_mut("id") {
                     *id_slot = serde_json::Value::String(prior_id.clone());
@@ -279,7 +293,7 @@ impl V3DirectSseContentConsumer {
             }
         } else {
             self.responses_item_ids_by_call_id
-                .insert(call_id, current_id.clone());
+                .insert(key, current_id.clone());
             if let Some(idx) = output_index {
                 self.responses_item_ids_by_output_index
                     .entry(idx)
@@ -351,9 +365,9 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
             .get("type")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|event_type| {
-                matches!(
+                routecodex_v3_config::table_fsm::contains_key(
+                    ANTHROPIC_TOOL_BLOCK_SSE_EVENT_TYPES,
                     event_type,
-                    "content_block_start" | "content_block_delta" | "content_block_stop"
                 )
             });
         if self.tool_thinking_enabled && is_anthropic_tool_event {
@@ -459,9 +473,9 @@ fn project_direct_typed_protocol_data(
                 })?;
             Ok(project_v3_responses_sse_event_json(&semantic))
         }
-        V3HubProviderWireProtocol::Anthropic | V3HubProviderWireProtocol::Gemini => {
-            Ok(value.clone())
-        }
+        V3HubProviderWireProtocol::Anthropic
+        | V3HubProviderWireProtocol::Gemini
+        | V3HubProviderWireProtocol::OpenAiImages => Ok(value.clone()),
     }
 }
 

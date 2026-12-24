@@ -11,6 +11,14 @@ use crate::sse_object_pipeline::{
     process_sse_object_frame_shared, SseObjectConsumer, SseObjectError,
 };
 
+// @table:decisions object=StreamTransducerTerminalEventTypes module=runtime-stream-transducer
+const STREAM_TRANSDUCER_TERMINAL_EVENT_TYPES: &[(&str, bool)] = &[
+    ("response.completed", true),
+    ("response.incomplete", true),
+    ("response.done", true),
+    ("message_delta", true),
+];
+
 pub(crate) struct SseStreamTransducer {
     decoder: SseIncrementalDecoder,
     same_wire: bool,
@@ -95,6 +103,9 @@ impl SseStreamTransducer {
     /// Parse usage only from a completed terminal frame on the same-wire path.
     pub(crate) fn sniff_terminal_usage(frame: &[u8]) -> Option<serde_json::Value> {
         let text = std::str::from_utf8(frame).ok()?;
+        if !frame_may_contain_terminal_event(text) {
+            return None;
+        }
         for segment in routecodex_v3_sse::split_sse_text_segments(text) {
             let data = segment
                 .lines()
@@ -111,12 +122,9 @@ impl SseStreamTransducer {
             let event = serde_json::from_str::<serde_json::Value>(&data).ok()?;
             let event_type = event.get("type").and_then(serde_json::Value::as_str);
             let terminal = event_type.is_some_and(|event_type| {
-                matches!(
+                routecodex_v3_config::table_fsm::contains_key(
+                    STREAM_TRANSDUCER_TERMINAL_EVENT_TYPES,
                     event_type,
-                    "response.completed"
-                        | "response.incomplete"
-                        | "response.done"
-                        | "message_delta"
                 )
             }) || event
                 .get("choices")
@@ -164,8 +172,8 @@ impl SseStreamTransducer {
         if provider_protocol == V3HubProviderWireProtocol::Responses {
             return super::is_v3_provider_sse_transport_keepalive_frame(fields);
         }
-        let data = super::collect_v3_provider_sse_json_data(fields);
-        super::is_v3_provider_sse_transport_keepalive_data(&data)
+        let data = super::collect_v3_provider_sse_json_data_cow(fields);
+        super::is_v3_provider_sse_transport_keepalive_data(data.as_ref())
     }
 
     /// Hooks run before choosing raw provenance. Pass keeps the shared Bytes;
@@ -190,6 +198,22 @@ impl SseStreamTransducer {
         self.terminal_seen |= terminal;
         Self::project_frame(frame, consumer)
     }
+}
+
+fn frame_may_contain_terminal_event(text: &str) -> bool {
+    [
+        "response.completed",
+        "response.incomplete",
+        "response.done",
+        "message_delta",
+        "choices",
+        "finish_reason",
+        "finishReason",
+        "candidates",
+        "[DONE]",
+    ]
+    .iter()
+    .any(|marker| text.contains(marker))
 }
 
 #[cfg(test)]

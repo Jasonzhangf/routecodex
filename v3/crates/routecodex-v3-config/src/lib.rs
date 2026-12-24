@@ -14,12 +14,17 @@ pub use lifecycle_fsm::{
 mod memory_raw_capture;
 mod operation_runner_manifest;
 mod provider_config;
+mod publish_manifest_chip;
+pub use publish_manifest_chip::{
+    v3_config_publish_manifest_circuit, V3ConfigPublishManifestColdPolicy,
+};
 mod provider_directory;
 mod provider_priority_schedule;
 mod runtime_config;
 mod store;
 mod types;
 mod user_config;
+mod user_project_chip;
 pub use memory_raw_capture::{V3MemoryRawCaptureAuthoringConfig, V3MemoryRawCaptureManifest};
 pub use operation_runner_manifest::{
     compile_operation_runner_manifest_from_yaml, V3OperationRunnerManifestBundle,
@@ -36,9 +41,11 @@ pub use provider_priority_schedule::{
     V3ProviderPriorityScheduleEntryAuthoringConfig,
 };
 pub use runtime_config::{V3RuntimeAuthoringConfig, V3RuntimeManifest};
+pub use user_project_chip::{v3_config_user_project_circuit, V3UserConfigProjectColdContext};
 mod validate;
 #[cfg(test)]
 mod validate_auth_tests;
+mod validate_concurrency_chip;
 #[cfg(test)]
 mod validate_debug_tests;
 mod validate_relations;
@@ -60,9 +67,8 @@ pub use types::*;
 pub use user_config::{
     generate_v3_user_config_02_routing, parse_v3_user_config_02_routing,
     project_v3_user_config_03_authoring, v3_config_user_project_chain_descriptor,
-    v3_config_user_project_circuit, V3UserConfig01FileSource, V3UserConfig02RoutingSelectionParsed,
-    V3UserConfigProjectColdContext, V3UserConfigStore, V3UserRouteMember, V3UserRoutePool,
-    V3UserServerAuthoringConfig,
+    V3UserConfig01FileSource, V3UserConfig02RoutingSelectionParsed, V3UserConfigStore,
+    V3UserRouteMember, V3UserRoutePool, V3UserServerAuthoringConfig,
 };
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -112,78 +118,6 @@ pub(crate) fn publish_v3_config_05_manifest_from_v3_config_04(
     validate::publish_manifest(registry)
 }
 
-fn chip_parse_config_02_authoring(
-    _: &(),
-    source: V3Config01FileSource,
-) -> Result<Result<V3Config02AuthoringParsed, V3ConfigError>, String> {
-    Ok(parse_v3_config_02_authoring(&source.raw_toml))
-}
-
-fn chip_validate_config_03_schema(
-    _: &(),
-    parsed: Result<V3Config02AuthoringParsed, V3ConfigError>,
-) -> Result<Result<V3Config03SchemaValidated, V3ConfigError>, String> {
-    Ok(parsed.and_then(validate_v3_config_03_schema_from_v3_config_02))
-}
-
-fn chip_build_config_04_resource_registry(
-    _: &(),
-    validated: Result<V3Config03SchemaValidated, V3ConfigError>,
-) -> Result<Result<V3Config04ResourceRegistryBuilt, V3ConfigError>, String> {
-    Ok(validated.and_then(build_v3_config_04_resource_registry_from_v3_config_03))
-}
-
-fn chip_publish_config_05_manifest(
-    _: &(),
-    registry: Result<V3Config04ResourceRegistryBuilt, V3ConfigError>,
-) -> Result<Result<V3Config05ManifestPublished, V3ConfigError>, String> {
-    Ok(registry.and_then(publish_v3_config_05_manifest_from_v3_config_04))
-}
-
-#[appsdk_chip_compiler::compile_chips(typed)]
-pub fn v3_config_publish_manifest_circuit() -> impl pipeline_runtime::ontology::CompositeChip<
-    (),
-    V3Config01FileSource,
-    Result<V3Config05ManifestPublished, V3ConfigError>,
-> {
-    use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
-    StaticChain::bind_chips(
-        "routecodex.v3.config.publish_manifest",
-        "config-01-file-source",
-        "config-05-manifest-published",
-        [
-            Chip::new(
-                "parse_config_02_authoring",
-                "config-01-file-source",
-                "config-02-authoring-parsed",
-                Effect::Pure,
-                chip_parse_config_02_authoring,
-            ),
-            Chip::new(
-                "validate_config_03_schema",
-                "config-02-authoring-parsed",
-                "config-03-schema-validated",
-                Effect::Pure,
-                chip_validate_config_03_schema,
-            ),
-            Chip::new(
-                "build_config_04_resource_registry",
-                "config-03-schema-validated",
-                "config-04-resource-registry",
-                Effect::Pure,
-                chip_build_config_04_resource_registry,
-            ),
-            Chip::new(
-                "publish_config_05_manifest",
-                "config-04-resource-registry",
-                "config-05-manifest-published",
-                Effect::Pure,
-                chip_publish_config_05_manifest,
-            ),
-        ],
-    )
-}
-
 pub fn v3_config_publish_manifest_chain_descriptor() -> serde_json::Value {
     use pipeline_runtime::ontology::CompositeChip;
     ontology::describe_chip_inspection(&v3_config_publish_manifest_circuit().inspect())
@@ -201,7 +135,7 @@ pub fn compile_v3_config_05_manifest_from_source(
 ) -> Result<V3Config05ManifestPublished, V3ConfigError> {
     use pipeline_runtime::ontology::CompositeChip;
     v3_config_publish_manifest_circuit()
-        .run(&(), source)
+        .run(&V3ConfigPublishManifestColdPolicy::canonical(), source)
         .map_err(validation)?
 }
 
@@ -367,6 +301,89 @@ pub fn collect_v3_route_group_catalog_model_refs(
         }
     }
     out
+}
+
+/// 路由组内被引用的 `(provider_id, model_id)` 直连目标集合（含 forwarder 展开）。
+/// 与 [`collect_v3_route_group_catalog_model_refs`] 的关键差异：后者按 `visible_id`
+/// 建索引，别名会让同名的不同 provider 模型互相覆盖（例如两个 provider 都承载
+/// `shared` 时只有先出现的那个 provider 留在表里），因此不能用来判定
+/// "某个 `provider.model` 是否被本路由组引用"。`/v1/models` 的直连面必须用本函数，
+/// 否则被路由引用、但别名与另一个 provider 模型相同的直连 id 会从目录里消失。
+pub fn collect_v3_route_group_direct_provider_models(
+    manifest: &V3Config05ManifestPublished,
+    routing_group: &str,
+) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
+    let Some(group) = manifest.route_groups.get(routing_group) else {
+        return out;
+    };
+    let mut visiting_forwarders = BTreeSet::new();
+    for pool in group.pools.values() {
+        for target in &pool.targets {
+            collect_v3_direct_provider_models_from_target(
+                manifest,
+                target,
+                &mut visiting_forwarders,
+                &mut out,
+            );
+        }
+    }
+    out
+}
+
+fn collect_v3_direct_provider_models_from_target(
+    manifest: &V3Config05ManifestPublished,
+    target: &V3RoutePoolTargetManifest,
+    visiting_forwarders: &mut BTreeSet<String>,
+    out: &mut BTreeSet<(String, String)>,
+) {
+    match target.kind {
+        V3RouteTargetKind::ProviderModel => {
+            let (Some(provider_id), Some(model_id)) =
+                (target.provider.as_ref(), target.model.as_ref())
+            else {
+                return;
+            };
+            let Some(provider) = manifest.providers.get(provider_id) else {
+                return;
+            };
+            if !provider.enabled || !provider.models.contains_key(model_id) {
+                return;
+            }
+            out.insert((provider_id.clone(), model_id.clone()));
+        }
+        V3RouteTargetKind::Forwarder => {
+            let Some(forwarder_id) = target.id.as_ref() else {
+                return;
+            };
+            if !visiting_forwarders.insert(forwarder_id.clone()) {
+                return;
+            }
+            if let Some(forwarder) = manifest.forwarders.get(forwarder_id) {
+                if forwarder.enabled {
+                    for child in &forwarder.targets {
+                        let route_target = V3RoutePoolTargetManifest {
+                            kind: child.kind.clone(),
+                            id: child.id.clone(),
+                            provider: child.provider.clone(),
+                            model: child.model.clone(),
+                            key: child.key.clone(),
+                            interface: child.interface.clone(),
+                            priority: child.priority,
+                            weight: child.weight,
+                        };
+                        collect_v3_direct_provider_models_from_target(
+                            manifest,
+                            &route_target,
+                            visiting_forwarders,
+                            out,
+                        );
+                    }
+                }
+            }
+            visiting_forwarders.remove(forwarder_id);
+        }
+    }
 }
 
 /// 路由组内"独立单 provider 承载"的模型判定：某个 visible_id 在路由组所有

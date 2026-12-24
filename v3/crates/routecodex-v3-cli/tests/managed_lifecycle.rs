@@ -674,15 +674,25 @@ fn wait_for_hooksd_marker(instance_dir: &Path, marker: &Path, label: &str) {
     }
 }
 
+fn managed_test_temp_dir(state_root: &Path) -> PathBuf {
+    // Private per-test temp root derived from this test's state root so managed
+    // control sockets never collide across tests. Keep the leaf name short so
+    // `sockaddr_un.sun_path` stays within the macOS 104-byte limit.
+    state_root
+        .parent()
+        .map(|parent| parent.join("t"))
+        .unwrap_or_else(|| state_root.join("t"))
+}
+
 fn managed_test_command(binary: &str, state_root: &Path) -> Command {
     let mut command = Command::new(binary);
-    let temp_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../build-control/temp");
+    let temp_dir = managed_test_temp_dir(state_root);
     fs::create_dir_all(&temp_dir).unwrap();
     command
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-        .env("TMPDIR", "build-control/temp")
-        .env("TMP", "build-control/temp")
-        .env("TEMP", "build-control/temp")
+        .env("TMPDIR", &temp_dir)
+        .env("TMP", &temp_dir)
+        .env("TEMP", &temp_dir)
         .env(
             "ROUTECODEX_V3_PROVIDER_COOLDOWN_STATE",
             state_root.join("provider-cooldowns.json"),
@@ -1225,7 +1235,7 @@ fn inactive_recovery_requests_do_not_block_sigint_exit() {
     fs::write(&config, source.replacen(marker, &availability, 1)).unwrap();
     let mut server = OwnedServer(
         managed_test_command(env!("CARGO_BIN_EXE_rccv3"), &state_root)
-            .args(["start", "--config"])
+            .args(["start", "--foreground", "--config"])
             .arg(&config)
             .env("HOME", &home)
             .env("ROUTECODEX_V3_STATE_DIR", &state_root)
@@ -1340,7 +1350,7 @@ fn temporary_config_foreground_start_exits_after_config_removal() {
     let binary = env!("CARGO_BIN_EXE_rccv3");
 
     let mut start = managed_test_command(binary, &state_root)
-        .args(["start", "--config"])
+        .args(["start", "--foreground", "--config"])
         .arg(&temp_config)
         .env("ROUTECODEX_V3_STATE_DIR", &state_root)
         .env(
@@ -1657,6 +1667,10 @@ fn http_get_json(port: u16, path: &str) -> Value {
             .await
             .unwrap()
     })
+}
+
+fn pid_live(pid: u32) -> bool {
+    unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
 }
 
 fn wait_port(port: u16, open: bool) {
@@ -3835,6 +3849,7 @@ fn f8c64a9_restart_slow_observability_retains_responsive_owner() {
         command
     };
     let mut child = command("start")
+        .arg("--foreground")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -3911,6 +3926,7 @@ fn f8c64a9_shutdown_slow_writer_remains_pending_until_exit() {
     };
     let original_config = fs::read_to_string(&config).unwrap();
     let mut previous = command("start")
+        .arg("--foreground")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -3940,6 +3956,7 @@ fn f8c64a9_shutdown_slow_writer_remains_pending_until_exit() {
     assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
     fs::write(&config, format!("{original_config}\n# second owner\n")).unwrap();
     let mut child = command("start")
+        .arg("--foreground")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -4166,10 +4183,14 @@ fn issue36df127_start_replaces_unresponsive_aggregate_with_attached_admin() {
     let config = write_config(&root, ports);
     let binary = env!("CARGO_BIN_EXE_rccv3");
     let admin_bind = format!("127.0.0.1:{admin_port}");
-    let command = || {
+    // A replacement that dies during startup must leave its real reason on disk:
+    // `Stdio::null()` turns any startup failure into an opaque readiness timeout.
+    let original_stderr = root.path().join("original.stderr.log");
+    let replacement_stderr = root.path().join("replacement.stderr.log");
+    let command = |stderr: &Path| {
         let mut command = managed_test_command(binary, &state_root);
         command
-            .args(["start", "--snapall", "--config"])
+            .args(["start", "--foreground", "--snapall", "--config"])
             .arg(&config)
             .env("HOME", &home)
             .env("ROUTECODEX_V3_STATE_DIR", &state_root)
@@ -4178,10 +4199,10 @@ fn issue36df127_start_replaces_unresponsive_aggregate_with_attached_admin() {
             .env("ROUTECODEX_V3_KILL_TIMEOUT_MS", "300")
             .env("V3_MANAGED_TEST_KEY", SECRET)
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(Stdio::from(fs::File::create(stderr).unwrap()));
         command
     };
-    let mut original = command().spawn().unwrap();
+    let mut original = command(&original_stderr).spawn().unwrap();
     let mut replacement = None;
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         for port in ports.into_iter().chain([admin_port]) {
@@ -4189,36 +4210,86 @@ fn issue36df127_start_replaces_unresponsive_aggregate_with_attached_admin() {
         }
         let instance_dir = single_instance_dir(&state_root);
         wait_status_file_state(&instance_dir, "running");
+        let original_cache: Value =
+            serde_json::from_slice(&fs::read(instance_dir.join("pid.cache")).unwrap()).unwrap();
+        let original_pid = u64::from(original.id());
+        let original_nonce = original_cache["start_nonce"].as_str().unwrap().to_string();
+        // `start --foreground` replaces the CLI process in place (execve, see
+        // `foreground::exec_foreground_start`), so the pid the foreground CLI
+        // publishes for the running owner is the pid the test spawned. Pin that
+        // here so the readiness predicate below cannot drift back to a
+        // different (spawn-a-child) ownership model.
+        assert_eq!(
+            original_cache["pid"].as_u64(),
+            Some(original_pid),
+            "foreground start must publish its own pid, cache={original_cache}"
+        );
         assert_eq!(
             unsafe { libc::kill(original.id() as libc::pid_t, libc::SIGSTOP) },
             0
         );
-        replacement = Some(command().spawn().unwrap());
+        replacement = Some(command(&replacement_stderr).spawn().unwrap());
+        let parent_pid = u64::from(replacement.as_ref().unwrap().id());
         assert!(wait_for_child_exit(&mut original, Duration::from_secs(15)));
-        let replacement = replacement.as_mut().unwrap();
         let deadline = Instant::now() + Duration::from_secs(15);
-        loop {
-            assert!(
-                replacement.try_wait().unwrap().is_none(),
-                "replacement exited before ready"
-            );
-            let current = fs::read(instance_dir.join("pid.cache"))
+        let managed_pid = loop {
+            // Readiness is a *new generation* owning the listeners, not a
+            // different pid: the stopped owner must be gone, the published
+            // generation must differ from the owner the test just stopped, that
+            // process must be live, the instance must report `running`, and the
+            // replacement must hold all business listeners.
+            let cache = fs::read(instance_dir.join("pid.cache"))
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-            if current.as_ref().and_then(|value| value["pid"].as_u64())
-                == Some(u64::from(replacement.id()))
-                && ports
-                    .iter()
-                    .all(|port| TcpStream::connect(("127.0.0.1", *port)).is_ok())
-            {
-                break;
+            let running = fs::read(instance_dir.join("status.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .is_some_and(|status| status["state"] == "running");
+            let published = cache.as_ref().and_then(|value| value["pid"].as_u64());
+            if let Some(pid) = published {
+                let published_generation = cache
+                    .as_ref()
+                    .and_then(|value| value["start_nonce"].as_str());
+                if pid == parent_pid
+                    && pid != original_pid
+                    && published_generation != Some(original_nonce.as_str())
+                    && pid_live(u32::try_from(pid).unwrap())
+                    && running
+                    && ports
+                        .iter()
+                        .all(|port| TcpStream::connect(("127.0.0.1", *port)).is_ok())
+                {
+                    break pid;
+                }
             }
-            assert!(Instant::now() < deadline, "replacement never became ready");
+            assert!(
+                Instant::now() < deadline,
+                "replacement never became ready: replacement_pid={parent_pid} \
+                 original_owner_pid={original_pid} original_start_nonce={original_nonce} \
+                 pid_cache={} status={} original_stderr={:?} replacement_stderr={:?}\
+                 instance_files={:?} instance_dir={}",
+                fs::read_to_string(instance_dir.join("pid.cache")).unwrap_or_default(),
+                fs::read_to_string(instance_dir.join("status.json")).unwrap_or_default(),
+                fs::read_to_string(&original_stderr).unwrap_or_default(),
+                fs::read_to_string(&replacement_stderr).unwrap_or_default(),
+                fs::read_dir(&instance_dir)
+                    .map(|entries| entries
+                        .flatten()
+                        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>())
+                    .unwrap_or_default(),
+                instance_dir.display(),
+            );
             sleep(Duration::from_millis(50));
-        }
+        };
+        assert!(
+            !pid_live(u32::try_from(original_pid).unwrap()),
+            "replaced owner {original_pid} must be gone"
+        );
         for port in ports {
             assert_eq!(http_get_json(port, "/health")["status"], "ok");
         }
+        managed_pid
     }));
     let _ = original.kill();
     let _ = original.wait();

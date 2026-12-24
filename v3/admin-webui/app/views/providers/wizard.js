@@ -3,7 +3,7 @@ import { api, badge, el, fmtMs, showStatus } from "../../core.js";
 import { confirmDialog, createDirtyGuard, createField, createForm, validators } from "../../form.js";
 import { PROBE_STAGES, createProbeTerminal, probeStageLabel } from "../../probe.js";
 import { describeApiError } from "../provider-models.js";
-import { PROVIDER_TYPES, WIZARD_STEPS, actionButton, apiRaw, handlers, state } from "./context.js";
+import { PROVIDER_TYPES, WIZARD_STEPS, actionButton, apiRaw, handlers, inferProviderType, state } from "./context.js";
 import { resultRow } from "./patrol.js";
 
 // ---------------------------------------------------------------------------
@@ -31,16 +31,6 @@ function parseHeaderLines(text) {
     headers[trimmed.slice(0, index).trim()] = trimmed.slice(index + 1).trim();
   }
   return { headers, invalid };
-}
-
-/** Suggest a provider protocol from the endpoint/model text. The user confirms it; the
- *  backend compile chain remains the authority. */
-function inferProviderType(baseUrl, model) {
-  const text = `${baseUrl} ${model}`.toLowerCase();
-  if (text.includes("anthropic") || text.includes("claude")) return "anthropic";
-  if (text.includes("generativelanguage") || text.includes("gemini")) return "gemini";
-  if (text.includes("/responses")) return "responses";
-  return "openai_chat";
 }
 
 function candidateFromValues(values) {

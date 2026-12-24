@@ -17,14 +17,19 @@ pub const PARAM: &str = "<｜｜DSML｜｜ parameter";
 pub const END_PARAM: &str = "</｜｜DSML｜｜ parameter>";
 pub const BARE_DSML: &str = "<｜｜DSML｜｜>";
 pub const ASCII_TOOL_CALLS: &str = "<|DSML|tool_calls>";
+// @table:decisions object=JsonBooleanLiteralTexts module=protocols-tool-markup-parser
+const JSON_BOOLEAN_LITERAL_TEXTS: &[(&str, bool)] = &[("true", true), ("false", true)];
+
 const ORPHAN_TOOL_CLOSE: &str = "</｜DSML｜tool_calls>";
-pub const ANALYSIS_CLOSINGS: &[&str] = &[
-    "<|end_of_analysis|>",
-    "<|end▁of▁analysis|>",
+// @table:decisions object=ToolMarkupAnalysisClosings module=tool-markup
+pub const ANALYSIS_CLOSINGS: &[(&str, bool)] = &[
+    ("<|end_of_analysis|>", true),
+    ("<|end▁of▁analysis|>", true),
     // Exact observed 2026-10-19 fullwidth-bar variant.
-    "<｜end▁of▁analysis｜>",
+    ("<｜end▁of▁analysis｜>", true),
 ];
-pub const CLOSING_FRAGMENTS: &[&str] = &[" calls>", "｜｜DSML｜｜ calls>"];
+// @table:decisions object=ToolMarkupClosingFragments module=tool-markup
+pub const CLOSING_FRAGMENTS: &[(&str, bool)] = &[(" calls>", true), ("｜｜DSML｜｜ calls>", true)];
 pub const TOOL_CALL_OPEN: &str = "<tool_call>";
 pub const TOOL_CALL_CLOSE: &str = "</tool_call>";
 pub const ARG_KEY_OPEN: &str = "<arg_key>";
@@ -153,16 +158,21 @@ pub enum ToolMarkupParamKind {
     Other,
 }
 
+// @table:decisions object=ToolMarkupParamKindDeclared module=tool-markup
+const TOOL_MARKUP_PARAM_KINDS: &[(&str, ToolMarkupParamKind)] = &[
+    ("string", ToolMarkupParamKind::String),
+    ("integer", ToolMarkupParamKind::Number),
+    ("number", ToolMarkupParamKind::Number),
+    ("boolean", ToolMarkupParamKind::Boolean),
+    ("array", ToolMarkupParamKind::Array),
+    ("object", ToolMarkupParamKind::Object),
+];
+
 impl ToolMarkupParamKind {
     pub fn declared(value: &str) -> Self {
-        match value {
-            "string" => Self::String,
-            "integer" | "number" => Self::Number,
-            "boolean" => Self::Boolean,
-            "array" => Self::Array,
-            "object" => Self::Object,
-            _ => Self::Other,
-        }
+        table_fsm::select(TOOL_MARKUP_PARAM_KINDS, |row| row.0 == value)
+            .map(|row| row.1)
+            .unwrap_or(Self::Other)
     }
 }
 
@@ -232,14 +242,18 @@ fn line_content(line: &str) -> &str {
 
 /// Exact demonstrated standalone protocol labels. The bool is tool-intent.
 fn removable_label(content: &str) -> Option<bool> {
-    const LABELS: &[(&[&str], bool)] = &[
-        (&[OPEN, ASCII_TOOL_CALLS], true),
-        (&[CLOSE, ORPHAN_TOOL_CLOSE, BARE_DSML], false),
+    // @table:decisions object=ToolMarkupRemovableLabel module=tool-markup
+    const LABELS: &[(&[(&str, bool)], bool)] = &[
+        (&[(OPEN, true), (ASCII_TOOL_CALLS, true)], true),
+        (
+            &[(CLOSE, true), (ORPHAN_TOOL_CLOSE, true), (BARE_DSML, true)],
+            false,
+        ),
         (ANALYSIS_CLOSINGS, false),
         (CLOSING_FRAGMENTS, false),
     ];
     table_fsm::select(LABELS, |(names, _)| {
-        table_fsm::select(names, |name| *name == content).is_some()
+        table_fsm::select(names, |(name, enabled)| *enabled && *name == content).is_some()
     })
     .map(|(_, intent)| *intent)
 }
@@ -293,17 +307,21 @@ fn render_function_arguments(arguments: &[(String, String)]) -> String {
 fn render_alternate_value(text: &str, kind: Option<ToolMarkupParamKind>) -> String {
     let valid_json = serde_json::from_str::<IgnoredAny>(text).is_ok();
     let number = matches!(text.as_bytes().first().copied(), Some(b'-' | b'0'..=b'9')) && valid_json;
-    let string = || serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned());
-    match kind {
-        Some(ToolMarkupParamKind::String) => string(),
-        Some(ToolMarkupParamKind::Number) if number => text.to_owned(),
-        Some(ToolMarkupParamKind::Boolean) if matches!(text, "true" | "false") => text.to_owned(),
-        Some(ToolMarkupParamKind::Array) if text.starts_with('[') && valid_json => text.to_owned(),
-        Some(ToolMarkupParamKind::Object) if text.starts_with('{') && valid_json => text.to_owned(),
-        Some(ToolMarkupParamKind::Other) | None if valid_json && !text.starts_with('"') => {
-            text.to_owned()
+    let boolean = routecodex_v3_config::table_fsm::contains_key(JSON_BOOLEAN_LITERAL_TEXTS, text);
+    let facts = super::alternate_value_chip::AlternateValueFacts {
+        kind,
+        valid_json,
+        number,
+        boolean,
+        starts_array: text.starts_with('['),
+        starts_object: text.starts_with('{'),
+        starts_quote: text.starts_with('"'),
+    };
+    match super::alternate_value_chip::render_alternate_value(facts) {
+        super::alternate_value_chip::AlternateValueRender::Raw => text.to_owned(),
+        super::alternate_value_chip::AlternateValueRender::Quote => {
+            serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
         }
-        _ => string(),
     }
 }
 
@@ -592,11 +610,19 @@ fn declared_function_tool_call_start(
         .is_some_and(|identity| identity.kind == ToolMarkupKind::Function)
 }
 
+// @table:decisions object=ToolMarkupQwenBoundary module=tool-markup
+const QWEN_OTHER_BOUNDARY_MARKERS: &[(&str, &str)] = &[
+    (QWEN_CALL_BEGIN, QWEN_CALL_BEGIN),
+    (QWEN_ARG_BEGIN, QWEN_ARG_BEGIN),
+    (QWEN_SECTION_BEGIN, QWEN_SECTION_BEGIN),
+    (QWEN_SECTION_END, QWEN_SECTION_END),
+];
+
 fn starts_with_qwen_other_boundary(text: &str) -> bool {
-    text.starts_with(QWEN_CALL_BEGIN)
-        || text.starts_with(QWEN_ARG_BEGIN)
-        || text.starts_with(QWEN_SECTION_BEGIN)
-        || text.starts_with(QWEN_SECTION_END)
+    table_fsm::select(QWEN_OTHER_BOUNDARY_MARKERS, |marker| {
+        text.starts_with(marker.0)
+    })
+    .is_some()
 }
 
 fn find_qwen_call_end(text: &str, start: usize) -> Option<usize> {

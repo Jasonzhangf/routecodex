@@ -1327,6 +1327,40 @@ targets = [{ kind = "provider_model", provider = "enabled", model = "m", key = "
         vec!["provider_cooldown_probe_pending".to_string()]
     );
 
+    store
+        .add_cooldown_entry_for_interface(
+            V3ProviderIdentityRef::new("enabled", Some("k-trial"), Some("m-trial")),
+            "default",
+            "probe",
+            10,
+            100,
+        )
+        .unwrap();
+    let in_flight_permit = acquire_business_trial(
+        &store,
+        "enabled",
+        "default",
+        Some("k-trial"),
+        Some("m-trial"),
+        120,
+    )
+    .expect("expired probe entry must yield an owned trial");
+    let in_flight_sched = store
+        .scheduling_projection("enabled", "k-trial", "m-trial", 1, 1, 120)
+        .unwrap();
+    let in_flight_avail = store.availability("enabled", Some("k-trial"), Some("m-trial"), 120);
+    assert!(!in_flight_sched.available);
+    assert_eq!(in_flight_sched.available, in_flight_avail.available);
+    assert_eq!(
+        in_flight_sched.blocked_scopes,
+        in_flight_avail.blocked_scopes
+    );
+    assert_eq!(
+        in_flight_sched.blocked_scopes,
+        vec!["provider_cooldown_probe_in_flight".to_string()]
+    );
+    drop(in_flight_permit);
+
     // 3. auth_key_cooldowns
     store
         .add_cooldown_entry_for_interface(

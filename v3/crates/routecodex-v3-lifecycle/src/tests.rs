@@ -529,7 +529,7 @@ async fn bare_no_delivery_requires_verified_stopped_baseline() {
         Some(V3ManagedRunState::Failed),
         Some(V3ManagedRunState::Stopped),
     ] {
-        if let Some(state) = state.clone() {
+        if let Some(state) = state {
             write_status(
                 &dir,
                 &declaration.instance_id,
@@ -1496,6 +1496,7 @@ fn forced_signal_dispatch_reports_actual_outcomes() {
 #[test]
 fn forced_exit_requires_positive_zombie_row() {
     assert!(positive_zombie_row(42, b" 42 Z  \n"));
+    assert!(positive_zombie_row(42, b" 42 Z+  \n"));
     for row in [
         b"".as_slice(),
         b"41 Z",
@@ -1558,6 +1559,120 @@ impl Drop for ExitObservationChild {
             eprintln!("owned exit-observation child cleanup failed: {error}");
         }
     }
+}
+
+/// Kernel-level zombie observation, deliberately read straight from the OS so
+/// the *premise* of the test below does not depend on the product predicate it
+/// is asserting.
+///
+/// Linux keeps `/proc/<pid>/stat` for a zombie (state `Z`) until the parent
+/// reaps it, so a "native row disappeared" premise never holds there. macOS
+/// drops the `PROC_PIDTBSDINFO` row for the same state (size `0`); a macOS that
+/// instead keeps the row reports `SZOMB`.
+#[cfg(unix)]
+fn kernel_reports_unreaped_zombie(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            return false;
+        };
+        let Some((_, fields)) = stat.rsplit_once(") ") else {
+            return false;
+        };
+        fields.split_whitespace().next() == Some("Z")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+        let size = unsafe {
+            libc::proc_pidinfo(
+                pid as libc::c_int,
+                libc::PROC_PIDTBSDINFO,
+                0,
+                (&mut info as *mut libc::proc_bsdinfo).cast(),
+                std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int,
+            )
+        };
+        size == 0
+            || (size == std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int
+                && info.pbi_status == libc::SZOMB)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+/// A managed generation that has been terminated but whose parent has not
+/// reaped it yet must read as *exited*.
+///
+/// `kill(pid, 0)` still succeeds for such a zombie because the pid stays in the
+/// process table, so the liveness decision has to look one level deeper. The
+/// zombie window is detected from the kernel process state itself (`Z` in
+/// `/proc/<pid>/stat` on Linux, a vanished `PROC_PIDTBSDINFO` row on macOS),
+/// not from a native-row probe: a Linux zombie keeps its `/proc` row, so the
+/// start-token probe keeps succeeding through the whole window.
+#[cfg(unix)]
+#[test]
+fn terminated_but_unreaped_generation_reads_as_exited() {
+    let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    let pid = child.id();
+    let cache = V3ManagedPidCache {
+        retained_control: None,
+        schema_version: SCHEMA_VERSION,
+        instance_id: "v3-unreaped-liveness".into(),
+        pid,
+        start_nonce: "unreaped-window".into(),
+        started_at_epoch_ms: epoch_ms(),
+        process_start_token: process_start_token(pid).unwrap(),
+    };
+    assert!(
+        cache.process_start_token.is_some(),
+        "a running generation must carry a start token"
+    );
+    assert!(
+        !managed_generation_has_exited(&cache).unwrap(),
+        "a running generation is not exited"
+    );
+
+    // A stopped generation still owns a native row, so it is live, not exited.
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGSTOP) }, 0);
+    assert!(
+        !managed_generation_has_exited(&cache).unwrap(),
+        "a stopped generation is not exited"
+    );
+
+    // SIGKILL without reaping: the pid survives in the table so `kill(0)`
+    // keeps succeeding, while the kernel reports the process as terminated.
+    // That is the zombie window the takeover liveness check must classify as
+    // exited.
+    assert_eq!(unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) }, 0);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let signalled = unsafe { libc::kill(pid as libc::pid_t, 0) } == 0;
+        let zombie = kernel_reports_unreaped_zombie(pid);
+        if signalled && zombie {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "child {pid} never reached the unreaped-zombie window: \
+             signalled={signalled} zombie={zombie}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        managed_generation_has_exited(&cache).unwrap(),
+        "a terminated but not yet reaped generation is exited, not live"
+    );
+
+    // Once the parent reaps it the pid is gone; the answer must stay "exited".
+    child.wait().unwrap();
+    assert!(
+        managed_generation_has_exited(&cache).unwrap(),
+        "a reaped generation is exited"
+    );
 }
 
 #[cfg(unix)]
@@ -1763,7 +1878,7 @@ fn assert_expired_restart_budget_preserves_terminal_state(state: V3ManagedRunSta
     write_status(
         &instance_dir,
         &published.instance_id,
-        state.clone(),
+        state,
         Some("terminal state before expired restart".to_string()),
     )
     .unwrap();
@@ -2024,36 +2139,198 @@ fn restart_recovery_table_covers_unreachable_and_rejected_control_outcomes() {
         resolve_restart_recovery_action(RestartControlExchangeKind::Unreachable, false, false),
         RestartRecoveryAction::FailControlError
     );
+    // `RejectedRetainOwner` is the only rejection kind the production path can
+    // produce: an owner that answered `accepted: false` keeps custody.
     assert_eq!(
-        resolve_restart_recovery_action(RestartControlExchangeKind::Rejected, true, false),
+        resolve_restart_recovery_action(
+            RestartControlExchangeKind::RejectedRetainOwner,
+            false,
+            false
+        ),
+        RestartRecoveryAction::FailControlError
+    );
+    // `RejectedRecoverable` stays reachable from the unreachable-owner branch,
+    // which is entered only when the owner did not answer at all. Recovery
+    // there is authorized by the pid/start-token proof, never by the message.
+    assert_eq!(
+        resolve_restart_recovery_action(
+            RestartControlExchangeKind::RejectedRecoverable,
+            true,
+            false
+        ),
         RestartRecoveryAction::RelaunchRecoveredOwner
     );
     assert_eq!(
-        resolve_restart_recovery_action(RestartControlExchangeKind::Rejected, false, false),
+        resolve_restart_recovery_action(
+            RestartControlExchangeKind::RejectedRecoverable,
+            false,
+            false
+        ),
         RestartRecoveryAction::FailControlError
     );
 }
 
+/// End-to-end guard for the recovery branch that genuinely relaunches: the
+/// owner did **not** answer the restart control at all. Its recorded control
+/// socket is dead (`connect` fails, so the exchange is `NotRunning`) while the
+/// recorded pid is still a live, start-token-verified managed generation. Only
+/// that proof — never a rejection message — may authorize killing the owner,
+/// dropping the dead socket and launching a replacement.
+///
+/// This test shares its input generation and its rejection text with
+/// `rejected_restart_control_keeps_live_owner_and_reports_identity_mismatch`;
+/// the two are the mutually exclusive outcomes of one scenario (answered vs.
+/// unreachable) and must never assert opposite behaviour for the same input.
 #[tokio::test]
 #[cfg(unix)]
-async fn rejected_restart_control_recovers_live_owner_instead_of_identity_mismatch() {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+async fn rejected_restart_control_recovers_unreachable_live_owner_instead_of_identity_mismatch() {
+    let _guard = TEST_ENV_LOCK.lock_async().await;
+    std::env::set_var("V3_LIFECYCLE_TEST_KEY", "controlled-secret");
+
     let root = TempDir::new().unwrap();
-    let dir = root.path().join("instance");
-    ensure_private_dir(&dir).unwrap();
-    let config = root.path().join("config.toml");
-    let decl = managed_test_declaration("v3-rejected-live", &config, "d1", "/tmp/rccv3", 45556);
+    let port_listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = port_listener.local_addr().unwrap().port();
+    drop(port_listener);
+    let (config, _harness, state) = fixture_with_port(&root, port);
+    let executable = write_finite_restart_child_fixture(root.path());
+    let lifecycle = V3ManagedLifecycle::with_state_root(&config, &state);
+    let (decl, _) = lifecycle.declaration(&executable).unwrap();
+    let instance_dir = state.join("instances").join(&decl.instance_id);
+    ensure_private_dir(&instance_dir).unwrap();
+
+    // A live managed generation whose control endpoint never answers.
     let output = std::process::Command::new("/bin/sh")
         .args(["-c", "/bin/sleep 30 </dev/null >/dev/null 2>&1 & echo $!"])
         .output()
         .unwrap();
     assert!(output.status.success());
-    let child_pid: u32 = String::from_utf8_lossy(&output.stdout)
+    let owner_pid: u32 = String::from_utf8_lossy(&output.stdout)
         .trim()
         .parse()
         .unwrap();
-    let token = process_start_token(child_pid).unwrap();
-    let socket_path = root.path().join("rejected.sock");
+    let token = process_start_token(owner_pid).unwrap();
+    let socket_path = managed_control_socket_path(&decl.instance_id);
+    // Bind and drop: the socket file survives, but every later `connect` is
+    // refused, which is exactly the `NotRunning` classification under test.
+    drop(std::os::unix::net::UnixListener::bind(&socket_path).unwrap());
+
+    write_json_atomic(&instance_dir.join("instance.json"), &decl).unwrap();
+    write_json_atomic(
+        &instance_dir.join("pid.cache"),
+        &V3ManagedPidCache {
+            schema_version: SCHEMA_VERSION,
+            instance_id: decl.instance_id.clone(),
+            pid: owner_pid,
+            start_nonce: "n1".into(),
+            retained_control: None,
+            started_at_epoch_ms: 100,
+            process_start_token: token,
+        },
+    )
+    .unwrap();
+    write_json_atomic(
+        &instance_dir.join("control.json"),
+        &V3ManagedControlRecord {
+            schema_version: SCHEMA_VERSION,
+            instance_id: decl.instance_id.clone(),
+            socket_path: socket_path.display().to_string(),
+            start_nonce: "n1".into(),
+        },
+    )
+    .unwrap();
+    write_status(
+        &instance_dir,
+        &decl.instance_id,
+        V3ManagedRunState::Running,
+        None,
+    )
+    .unwrap();
+    assert!(
+        pid_is_alive(owner_pid),
+        "the fixture owner must be live before the restart"
+    );
+
+    let started_marker = root.path().join("restart-child-started");
+    let mut phases: Vec<&'static str> = Vec::new();
+    let result = lifecycle
+        .restart_with_observer(&executable, Duration::from_secs(10), |observation| {
+            if let V3ManagedLifecycleObservation::RestartPhase { phase, .. } = observation {
+                phases.push(phase);
+            }
+        })
+        .await;
+
+    // The relaunch is what the replacement actually did: it started and then
+    // exited before readiness, so the observable outcome is the launch failure
+    // rather than the rejection error the answered-owner case reports.
+    match &result {
+        Err(V3LifecycleError::Validation(message)) => assert!(
+            message.contains("exited before readiness"),
+            "the unreachable owner must be replaced, got {message}"
+        ),
+        other => {
+            panic!("an unreachable live owner must be recovered and relaunched, got {other:?}")
+        }
+    }
+    assert!(
+        phases.contains(&"launching recovered owner"),
+        "the recovery branch must reach the relaunch phase, observed {phases:?}"
+    );
+    assert!(
+        started_marker.exists(),
+        "the replacement process must actually be spawned"
+    );
+    assert!(
+        !pid_is_alive(owner_pid),
+        "recovery must terminate the unreachable owner generation"
+    );
+    assert!(
+        !socket_path.exists(),
+        "recovery must clear the dead control socket"
+    );
+}
+
+/// Regression guard (introduced by the reverted `5b4f0ffd0` restart table): a
+/// reachable, live owner that explicitly answers `accepted: false` keeps custody
+/// of its process. The restart must reject the prepared transfer, report the
+/// control error as `IdentityMismatch`, and leave the live owner untouched —
+/// no SIGTERM/SIGKILL, no control-socket removal, no relaunched replacement.
+#[tokio::test]
+#[cfg(unix)]
+async fn rejected_restart_control_keeps_live_owner_and_reports_identity_mismatch() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let _guard = TEST_ENV_LOCK.lock_async().await;
+    std::env::set_var("V3_LIFECYCLE_TEST_KEY", "controlled-secret");
+
+    let root = TempDir::new().unwrap();
+    let port_listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = port_listener.local_addr().unwrap().port();
+    drop(port_listener);
+    let (config, executable, state) = fixture_with_port(&root, port);
+    let lifecycle = V3ManagedLifecycle::with_state_root(&config, &state);
+    let (decl, _) = lifecycle.declaration(&executable).unwrap();
+    let instance_dir = state.join("instances").join(&decl.instance_id);
+    ensure_private_dir(&instance_dir).unwrap();
+
+    // A real, live managed owner process with an authenticated start token.
+    let output = std::process::Command::new("/bin/sh")
+        .args(["-c", "/bin/sleep 30 </dev/null >/dev/null 2>&1 & echo $!"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let owner_pid: u32 = String::from_utf8_lossy(&output.stdout)
+        .trim()
+        .parse()
+        .unwrap();
+    let token = process_start_token(owner_pid).unwrap();
+
+    // Per-case private control socket, derived from this case's instance id so
+    // the assertion that it survives cannot be confused with the shared
+    // process-wide control socket. The leaf must stay short: `sockaddr_un`'s
+    // `sun_path` is 104 bytes on macOS and the temp root alone already exceeds
+    // it.
+    let socket_path = Path::new("/tmp").join(format!("rccv3-rejected-{}.sock", decl.instance_id));
     let listener = tokio::net::UnixListener::bind(&socket_path).unwrap();
     let instance_id = decl.instance_id.clone();
     let server = tokio::spawn(async move {
@@ -2061,7 +2338,8 @@ async fn rejected_restart_control_recovers_live_owner_instead_of_identity_mismat
         let (read_half, mut write_half) = stream.into_split();
         let mut reader = BufReader::new(read_half);
         let mut line = String::new();
-        let _ = reader.read_line(&mut line).await.unwrap();
+        let received = reader.read_line(&mut line).await.unwrap();
+        assert!(received > 0, "restart control request must reach the owner");
         let response = ControlResponse {
             schema_version: SCHEMA_VERSION,
             instance_id,
@@ -2073,13 +2351,14 @@ async fn rejected_restart_control_recovers_live_owner_instead_of_identity_mismat
         bytes.push(b'\n');
         write_half.write_all(&bytes).await.unwrap();
     });
-    write_json_atomic(&dir.join("instance.json"), &decl).unwrap();
+
+    write_json_atomic(&instance_dir.join("instance.json"), &decl).unwrap();
     write_json_atomic(
-        &dir.join("pid.cache"),
+        &instance_dir.join("pid.cache"),
         &V3ManagedPidCache {
             schema_version: SCHEMA_VERSION,
             instance_id: decl.instance_id.clone(),
-            pid: child_pid,
+            pid: owner_pid,
             start_nonce: "n1".into(),
             retained_control: None,
             started_at_epoch_ms: 100,
@@ -2088,7 +2367,7 @@ async fn rejected_restart_control_recovers_live_owner_instead_of_identity_mismat
     )
     .unwrap();
     write_json_atomic(
-        &dir.join("control.json"),
+        &instance_dir.join("control.json"),
         &V3ManagedControlRecord {
             schema_version: SCHEMA_VERSION,
             instance_id: decl.instance_id.clone(),
@@ -2097,26 +2376,55 @@ async fn rejected_restart_control_recovers_live_owner_instead_of_identity_mismat
         },
     )
     .unwrap();
-
-    let response = send_control(&dir, &decl, ControlOperation::Restart)
-        .await
-        .unwrap();
-    server.await.unwrap();
-    assert!(!response.accepted);
-    let recovered = recover_unreachable_live_control_owner(
-        &dir,
-        &decl,
-        tokio::time::Instant::now() + Duration::from_secs(10),
+    write_status(
+        &instance_dir,
+        &decl.instance_id,
+        V3ManagedRunState::Running,
+        None,
     )
-    .await
     .unwrap();
-    assert!(recovered);
-    assert_eq!(
-        resolve_restart_recovery_action(RestartControlExchangeKind::Rejected, recovered, false),
-        RestartRecoveryAction::RelaunchRecoveredOwner
+    let pid_before = fs::read(instance_dir.join("pid.cache")).unwrap();
+    let status_before = fs::read(instance_dir.join("status.json")).unwrap();
+
+    let result = lifecycle
+        .restart(&executable, Duration::from_secs(10))
+        .await;
+    server.await.unwrap();
+
+    match result {
+        Err(V3LifecycleError::IdentityMismatch(message)) => assert_eq!(
+            message, "simulated owner reject",
+            "the control error must carry the owner's own rejection message"
+        ),
+        other => panic!(
+            "a live owner that rejects the restart must surface IdentityMismatch, got {other:?}"
+        ),
+    }
+    assert!(
+        pid_is_alive(owner_pid),
+        "an explicit rejection must not signal the live owner"
     );
-    assert!(!socket_path.exists());
-    assert!(!pid_is_alive(child_pid));
+    assert!(
+        socket_path.exists(),
+        "an explicit rejection must not remove the live owner's control socket"
+    );
+    assert_eq!(
+        fs::read(instance_dir.join("pid.cache")).unwrap(),
+        pid_before,
+        "an explicit rejection must not adopt or replace the live owner's pid cache"
+    );
+    assert_eq!(
+        fs::read(instance_dir.join("status.json")).unwrap(),
+        status_before,
+        "an explicit rejection must not publish replacement startup status"
+    );
+    assert!(
+        !instance_dir.join(RESTART_PLAN_FILE).exists(),
+        "the rejected exchange must not retain a restart plan for a replacement"
+    );
+
+    let _ = signal_explicit_pid(owner_pid, V3LifecycleSignal::Kill);
+    let _ = fs::remove_file(&socket_path);
 }
 
 #[test]

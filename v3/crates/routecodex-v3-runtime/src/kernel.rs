@@ -2,7 +2,7 @@ use crate::direct_response_hooks::V3DirectResponseCompatBlock;
 use crate::shared_parts::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
 use crate::hooks::{build_v3_provider_error_source, V3HookRegistry};
 use crate::hub_v1::{
-    record_v3_provider_sse_json_frame_for_protocol, V3HubProviderWireProtocol,
+    record_v3_provider_sse_json_event_for_protocol, V3HubProviderWireProtocol,
     V3RuntimeObservability, V3RuntimeProviderFailureEventSink, V3RuntimeProviderFailureObservation,
     V3RuntimeRouteSelectionEventSink, V3RuntimeStreamObservation,
 };
@@ -91,11 +91,16 @@ use direct_execution_control::resolve_v3_direct_request_execution_control;
 use direct_runtime_timing::finish_v3_direct_runtime_timing;
 pub(crate) use direct_sse_consumers::V3DirectSseTypedHookCatalog;
 mod v3_direct_gemini_codec;
+mod v3_direct_images_codec;
 pub(crate) mod v3_direct_protocol_codec;
 pub use crate::operation_runner::provider_request::{
     V3DirectProviderRequest, V3DirectProviderRequestError,
 };
 pub use v3_direct_gemini_codec::V3GeminiDirectCodec;
+pub use v3_direct_images_codec::{
+    extract_multipart_boundary, extract_multipart_text_field, V3ImagesDirect11Policy,
+    V3ImagesDirectCodec, V3Req04StandardizedImages,
+};
 pub use v3_direct_protocol_codec::{
     V3ChatDirectCodec, V3DirectProtocolCodec, V3DirectResponseProjectionFuture,
     V3ResponsesDirectCodec, V3ResponsesDirectControl,

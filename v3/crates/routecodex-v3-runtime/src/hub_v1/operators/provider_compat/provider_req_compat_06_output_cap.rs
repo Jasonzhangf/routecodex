@@ -5,9 +5,9 @@ use serde_json::{Map, Value};
 // @table:decisions object=ProviderOutputCapProtocolSpec module=provider-compat
 const PROVIDER_OUTPUT_CAP_PROTOCOL_TABLE: &[(
     V3HubProviderWireProtocol,
-    Option<&'static str>,
-    &'static str,
-    &'static [&'static str],
+    Option<&str>,
+    &str,
+    &[&str],
 )] = &[
     (
         V3HubProviderWireProtocol::Responses,
@@ -85,35 +85,42 @@ enum V3OutputCapAction {
 
 type V3OutputCapRuleRow = (
     &'static str,
-    fn(&V3OutputCapFacts) -> bool,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
     V3OutputCapAction,
 );
 
 // @table:decisions object=ProviderOutputCapAction module=provider-compat
+#[rustfmt::skip]
 const PROVIDER_OUTPUT_CAP_ACTION_TABLE: &[V3OutputCapRuleRow] = &[
     (
         "inject_cap_when_provider_declares_and_client_omitted",
-        |f| f.provider_declares_cap && !f.has_client_limit,
-        V3OutputCapAction::InjectDeclared,
+Some(true), Some(false), None, V3OutputCapAction::InjectDeclared,
     ),
     (
         "clamp_to_cap_when_client_exceeds_cap",
-        |f| f.has_client_limit && f.client_exceeds_ceiling,
-        V3OutputCapAction::ClampToDeclared,
+        None, Some(true), Some(true), V3OutputCapAction::ClampToDeclared,
     ),
     (
         "keep_client_when_within_cap",
-        |f| f.has_client_limit && !f.client_exceeds_ceiling,
-        V3OutputCapAction::KeepClient,
+        None, Some(true), Some(false), V3OutputCapAction::KeepClient,
     ),
     (
         // The hub never invents an output limit the client did not ask for:
         // with no declared provider cap there is nothing to inject.
         "keep_when_provider_undeclared_and_client_omitted",
-        |f| !f.provider_declares_cap && !f.has_client_limit,
-        V3OutputCapAction::KeepClient,
+Some(false), Some(false), None, V3OutputCapAction::KeepClient,
     ),
 ];
+
+fn output_cap_rule_matches(row: &V3OutputCapRuleRow, facts: &V3OutputCapFacts) -> bool {
+    let (_, provider_declares_cap, has_client_limit, client_exceeds_ceiling, _) = *row;
+    let flag_matches = |expected: Option<bool>, actual: bool| expected.is_none_or(|v| v == actual);
+    flag_matches(provider_declares_cap, facts.provider_declares_cap)
+        && flag_matches(has_client_limit, facts.has_client_limit)
+        && flag_matches(client_exceeds_ceiling, facts.client_exceeds_ceiling)
+}
 
 fn lookup_output_cap_protocol_spec(
     provider_protocol: V3HubProviderWireProtocol,
@@ -129,8 +136,8 @@ fn lookup_output_cap_protocol_spec(
 fn decide_v3_output_cap_action(facts: &V3OutputCapFacts) -> V3OutputCapAction {
     decide_one(
         PROVIDER_OUTPUT_CAP_ACTION_TABLE,
-        |&(_, matches, _)| matches(facts),
-        |&(_, _, action)| action,
+        |row| output_cap_rule_matches(row, facts),
+        |&(_, _, _, _, action)| action,
     )
     .expect("ProviderOutputCapAction table must match exactly one row")
 }

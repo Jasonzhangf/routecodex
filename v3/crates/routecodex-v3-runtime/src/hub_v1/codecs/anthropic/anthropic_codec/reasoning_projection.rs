@@ -1,5 +1,9 @@
 use super::*;
 
+// @table:decisions object=AnthropicReasoningExtensionBlockFields module=anthropic-codec
+const ANTHROPIC_REASONING_EXTENSION_BLOCK_FIELDS: &[(&str, bool)] =
+    &[("signature", true), ("data", true)];
+
 pub(super) fn chat_message_reasoning_as_anthropic_content(
     object: &Map<String, Value>,
 ) -> Result<Vec<Value>, V3AnthropicCodecError> {
@@ -81,7 +85,9 @@ fn project_chat_reasoning_block_record(value: &Value) -> Result<Vec<Value>, V3An
         .map(|value| {
             value
                 .as_str()
-                .filter(|value| matches!(*value, "thinking" | "redacted_thinking"))
+                .filter(|value| {
+                    super::in_anthropic_set(super::ANTHROPIC_REASONING_BLOCK_TYPES, value)
+                })
                 .ok_or(V3AnthropicCodecError::MalformedField {
                     field: "anthropic_reasoning_blocks.type",
                 })
@@ -262,7 +268,10 @@ fn restore_anthropic_reasoning_extension(
     let same_block_type =
         extension.get("type").and_then(Value::as_str) == block.get("type").and_then(Value::as_str);
     for (key, value) in extension {
-        if key == "type" || (matches!(key.as_str(), "signature" | "data") && !same_block_type) {
+        if key == "type"
+            || (super::in_anthropic_set(ANTHROPIC_REASONING_EXTENSION_BLOCK_FIELDS, key.as_str())
+                && !same_block_type)
+        {
             continue;
         }
         block.entry(key.clone()).or_insert_with(|| value.clone());

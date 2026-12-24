@@ -33,15 +33,16 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES: &[&str] = &[
-    "user-agent",
-    "originator",
-    "x-client-request-id",
-    "session-id",
-    "thread-id",
-    "x-codex-window-id",
-    "x-codex-parent-thread-id",
-    "x-openai-subagent",
+// @table:protocols direction=req_out protocol=responses module=provider-responses
+pub const V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES: &[(&str, &str)] = &[
+    ("user-agent", "user-agent"),
+    ("originator", "originator"),
+    ("x-client-request-id", "x-client-request-id"),
+    ("session-id", "session-id"),
+    ("thread-id", "thread-id"),
+    ("x-codex-window-id", "x-codex-window-id"),
+    ("x-codex-parent-thread-id", "x-codex-parent-thread-id"),
+    ("x-openai-subagent", "x-openai-subagent"),
 ];
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -70,17 +71,21 @@ const OPENAI_BETA_HEADER: &str = "openai-beta";
 const RESPONSES_WEBSOCKETS_V2_BETA_HEADER_VALUE: &str = "responses_websockets=2026-02-06";
 const CLAUDE_CODE_USER_AGENT: &str = "claude-cli/2.1.220 (external, sdk-cli)";
 const CLAUDE_CODE_ANTHROPIC_BETA: &str = "claude-code-20250219,interleaved-thinking-2025-05-14,thinking-token-count-2026-05-13,context-management-2025-06-27,prompt-caching-scope-2026-01-05,mid-conversation-system-2026-04-07,effort-2025-11-24,fallback-credit-2026-06-01";
-const ANTHROPIC_PROVIDER_HEADER_NAMES: &[&str] = &[
-    "user-agent",
-    "anthropic-version",
-    "anthropic-beta",
-    "anthropic-dangerous-direct-browser-access",
-    "x-app",
-    "x-stainless-lang",
-    "x-stainless-package-version",
-    "x-stainless-runtime",
-    "x-stainless-retry-count",
-    "x-stainless-timeout",
+// @table:protocols direction=req_out protocol=anthropic module=provider-responses
+const ANTHROPIC_PROVIDER_HEADER_NAMES: &[(&str, &str)] = &[
+    ("user-agent", "user-agent"),
+    ("anthropic-version", "anthropic-version"),
+    ("anthropic-beta", "anthropic-beta"),
+    (
+        "anthropic-dangerous-direct-browser-access",
+        "anthropic-dangerous-direct-browser-access",
+    ),
+    ("x-app", "x-app"),
+    ("x-stainless-lang", "x-stainless-lang"),
+    ("x-stainless-package-version", "x-stainless-package-version"),
+    ("x-stainless-runtime", "x-stainless-runtime"),
+    ("x-stainless-retry-count", "x-stainless-retry-count"),
+    ("x-stainless-timeout", "x-stainless-timeout"),
 ];
 const V3_PROVIDER_HTTP_READ_TIMEOUT_SECS: u64 = 900;
 const V3_PROVIDER_HTTP_POOL_IDLE_TIMEOUT_SECS: u64 = 15;
@@ -132,7 +137,32 @@ pub fn build_v3_anthropic_provider_request_header(
 
 pub fn is_v3_anthropic_provider_request_header_name(name: impl AsRef<str>) -> bool {
     let name = normalize_provider_header_name(name.as_ref().to_string());
-    table_fsm::select(ANTHROPIC_PROVIDER_HEADER_NAMES, |allowed| *allowed == name).is_some()
+    table_fsm::select(ANTHROPIC_PROVIDER_HEADER_NAMES, |(allowed, _)| {
+        *allowed == name
+    })
+    .is_some()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V3ProviderRawHttpBody {
+    pub content_type: String,
+    pub bytes: Bytes,
+}
+
+// @table:decisions object=OpenAiImagesEndpoint module=provider-responses
+const OPENAI_IMAGES_ENDPOINT_PATHS: &[(&str, &str)] = &[
+    ("/v1/images/generations", "images/generations"),
+    ("/v1/images/edits", "images/edits"),
+];
+
+pub fn build_openai_images_endpoint_url(base_url: &str, entry_endpoint: &str) -> Option<String> {
+    let suffix = table_fsm::lookup_value(OPENAI_IMAGES_ENDPOINT_PATHS, entry_endpoint.trim())?;
+    let trimmed = base_url.trim_end_matches('/');
+    if trimmed.ends_with("/v1") {
+        Some(format!("{trimmed}/{suffix}"))
+    } else {
+        Some(format!("{trimmed}/v1/{suffix}"))
+    }
 }
 
 pub struct V3Transport13ResponsesRequest {
@@ -145,6 +175,7 @@ pub struct V3Transport13ResponsesRequest {
     auth_carrier: V3ProviderHttpAuthCarrier,
     client_identity_headers_forwarded: bool,
     resolved_auth: Option<V3ResolvedProviderAuth>,
+    raw_body: Option<V3ProviderRawHttpBody>,
 }
 
 pub type V3Transport13ResponsesHttpRequest = V3Transport13ResponsesRequest;
@@ -233,6 +264,13 @@ impl V3Transport13ResponsesRequest {
         self
     }
 
+    /// Forward an exact raw HTTP body (for example multipart/form-data) instead
+    /// of serializing `body` as JSON.
+    pub fn with_raw_body(mut self, raw_body: V3ProviderRawHttpBody) -> Self {
+        self.raw_body = Some(raw_body);
+        self
+    }
+
     fn auth_context(&self) -> (&V3ProviderAuthHandle, Option<V3ProviderCancellation>) {
         match &self.kind {
             V3Transport13ResponsesRequestKind::Http {
@@ -313,7 +351,7 @@ impl V3Transport13ResponsesRequest {
         } = &mut self.kind
         {
             for (name, value) in headers {
-                if table_fsm::select(V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES, |allowed| {
+                if table_fsm::select(V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES, |(allowed, _)| {
                     allowed.eq_ignore_ascii_case(name)
                 })
                 .is_some()
@@ -592,6 +630,7 @@ pub(crate) fn v3_transport_13_request(
         auth_carrier: V3ProviderHttpAuthCarrier::ExistingBearer,
         client_identity_headers_forwarded: false,
         resolved_auth: None,
+        raw_body: None,
     }
 }
 
@@ -1146,6 +1185,7 @@ impl ResponsesTransport for ProviderResponsesTransport {
                     auth_carrier,
                     stream_intent,
                     body,
+                    request.raw_body,
                     provider_headers,
                     timeout,
                     sse_first_frame_timeout_ms,
@@ -1336,6 +1376,7 @@ impl ProviderResponsesTransport {
         auth_carrier: V3ProviderHttpAuthCarrier,
         stream_intent: V3ResponsesStreamIntent,
         body: Value,
+        raw_body: Option<V3ProviderRawHttpBody>,
         provider_headers: Vec<V3ProviderRequestHeader>,
         deadline: Option<Instant>,
         sse_first_frame_timeout_ms: Option<u64>,
@@ -1412,7 +1453,13 @@ impl ProviderResponsesTransport {
                 request = request.header(header.name(), header.value());
             }
         }
-        let request = request.json(&body).build().map_err(|error| {
+        let request = match raw_body {
+            Some(raw_body) => request
+                .header(reqwest::header::CONTENT_TYPE, raw_body.content_type)
+                .body(raw_body.bytes),
+            None => request.json(&body),
+        };
+        let request = request.build().map_err(|error| {
             let reason = crate::shared::format_v3_provider_transport_error(&error);
             if send_guard.is_some() {
                 V3ProviderError::InternalTransport {
@@ -1453,6 +1500,7 @@ impl ProviderResponsesTransport {
         auth_carrier: V3ProviderHttpAuthCarrier,
         stream_intent: V3ResponsesStreamIntent,
         body: Value,
+        raw_body: Option<V3ProviderRawHttpBody>,
         provider_headers: Vec<V3ProviderRequestHeader>,
         timeout: Option<Duration>,
         sse_first_frame_timeout_ms: Option<u64>,
@@ -1473,6 +1521,7 @@ impl ProviderResponsesTransport {
                 auth_carrier,
                 stream_intent,
                 body,
+                raw_body,
                 provider_headers,
                 deadline,
                 sse_first_frame_timeout_ms,

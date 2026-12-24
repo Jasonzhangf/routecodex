@@ -46,13 +46,14 @@ pub(crate) fn capture_snapshot_stage(manifest: &V3Config05ManifestPublished, sta
         })
 }
 
+#[allow(clippy::enum_variant_names)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum AttemptRecoveryBudgetState {
     #[default]
-    Fresh,
-    CompatUsed,
-    OAuthUsed,
-    Exhausted,
+    RecoveryBudgetFresh,
+    RecoveryBudgetCompatUsed,
+    RecoveryBudgetOAuthUsed,
+    RecoveryBudgetExhausted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,44 +62,78 @@ enum AttemptRecoveryBudgetOp {
     UseOAuthReplay,
 }
 
-const ATTEMPT_RECOVERY_BUDGET_FSM: routecodex_v3_config::table_fsm::TableFsmSpec<
-    AttemptRecoveryBudgetState,
-    AttemptRecoveryBudgetOp,
-    (),
-    AttemptRecoveryBudgetState,
-> = routecodex_v3_config::table_fsm::TableFsmSpec {
-    is_terminal: |s| s == AttemptRecoveryBudgetState::Exhausted,
-    terminal_reason: "attempt recovery replay budget exhausted",
-    rules: &[
-        routecodex_v3_config::table_fsm::TableFsmOpRule {
-            op: AttemptRecoveryBudgetOp::UseCompatReplay,
-            guard: |s, _| match s {
-                AttemptRecoveryBudgetState::Fresh | AttemptRecoveryBudgetState::OAuthUsed => Ok(()),
-                _ => Err("compat replay already used in this episode".into()),
-            },
-            plan: |s, _| match s {
-                AttemptRecoveryBudgetState::Fresh => AttemptRecoveryBudgetState::CompatUsed,
-                AttemptRecoveryBudgetState::OAuthUsed => AttemptRecoveryBudgetState::Exhausted,
-                other => other,
-            },
-        },
-        routecodex_v3_config::table_fsm::TableFsmOpRule {
-            op: AttemptRecoveryBudgetOp::UseOAuthReplay,
-            guard: |s, _| match s {
-                AttemptRecoveryBudgetState::Fresh | AttemptRecoveryBudgetState::CompatUsed => {
-                    Ok(())
-                }
-                _ => Err("oauth replay already used in this episode".into()),
-            },
-            plan: |s, _| match s {
-                AttemptRecoveryBudgetState::Fresh => AttemptRecoveryBudgetState::OAuthUsed,
-                AttemptRecoveryBudgetState::CompatUsed => AttemptRecoveryBudgetState::Exhausted,
-                other => other,
-            },
-        },
-    ],
-    apply: |_, &next| next,
-};
+#[derive(Debug, Clone, Copy)]
+struct AttemptRecoveryBudgetTransition {
+    from: AttemptRecoveryBudgetState,
+    op: AttemptRecoveryBudgetOp,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    guard: &'static str,
+    to: AttemptRecoveryBudgetState,
+    #[allow(dead_code)] // declarative transition metadata for table extraction
+    emit: &'static str,
+}
+
+// @table:transitions object=AttemptRecoveryBudget module=runtime initial=RecoveryBudgetFresh terminal=RecoveryBudgetExhausted
+const ATTEMPT_RECOVERY_BUDGET_TRANSITIONS: &[AttemptRecoveryBudgetTransition] = &[
+    AttemptRecoveryBudgetTransition {
+        from: AttemptRecoveryBudgetState::RecoveryBudgetFresh,
+        op: AttemptRecoveryBudgetOp::UseCompatReplay,
+        guard: "fresh_or_oauth_used",
+        to: AttemptRecoveryBudgetState::RecoveryBudgetCompatUsed,
+        emit: "attempt_recovery.compat_used",
+    },
+    AttemptRecoveryBudgetTransition {
+        from: AttemptRecoveryBudgetState::RecoveryBudgetOAuthUsed,
+        op: AttemptRecoveryBudgetOp::UseCompatReplay,
+        guard: "fresh_or_oauth_used",
+        to: AttemptRecoveryBudgetState::RecoveryBudgetExhausted,
+        emit: "attempt_recovery.exhausted",
+    },
+    AttemptRecoveryBudgetTransition {
+        from: AttemptRecoveryBudgetState::RecoveryBudgetFresh,
+        op: AttemptRecoveryBudgetOp::UseOAuthReplay,
+        guard: "fresh_or_compat_used",
+        to: AttemptRecoveryBudgetState::RecoveryBudgetOAuthUsed,
+        emit: "attempt_recovery.oauth_used",
+    },
+    AttemptRecoveryBudgetTransition {
+        from: AttemptRecoveryBudgetState::RecoveryBudgetCompatUsed,
+        op: AttemptRecoveryBudgetOp::UseOAuthReplay,
+        guard: "fresh_or_compat_used",
+        to: AttemptRecoveryBudgetState::RecoveryBudgetExhausted,
+        emit: "attempt_recovery.exhausted",
+    },
+];
+
+fn attempt_recovery_budget_deny_reason(
+    state: AttemptRecoveryBudgetState,
+    op: AttemptRecoveryBudgetOp,
+) -> String {
+    if state == AttemptRecoveryBudgetState::RecoveryBudgetExhausted {
+        return "attempt recovery replay budget exhausted".to_string();
+    }
+    match op {
+        AttemptRecoveryBudgetOp::UseCompatReplay => {
+            "compat replay already used in this episode".to_string()
+        }
+        AttemptRecoveryBudgetOp::UseOAuthReplay => {
+            "oauth replay already used in this episode".to_string()
+        }
+    }
+}
+
+fn evaluate_attempt_recovery_budget_transition(
+    state: AttemptRecoveryBudgetState,
+    op: AttemptRecoveryBudgetOp,
+) -> Result<AttemptRecoveryBudgetState, String> {
+    routecodex_v3_config::table_fsm::decide_one(
+        ATTEMPT_RECOVERY_BUDGET_TRANSITIONS,
+        |row| row.from == state && row.op == op,
+        |row| *row,
+    )
+    .map(|row| row.to)
+    .map_err(|_| attempt_recovery_budget_deny_reason(state, op))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AttemptRecoveryStatusClass {
@@ -202,11 +237,26 @@ const ATTEMPT_RECOVERY_ACTION_RULES: &[AttemptRecoveryActionRule] = &[
 pub(crate) struct Episode {
     budget: AttemptRecoveryBudgetState,
 }
+// @table:decisions object=AttemptRecoveryStatusClass module=attempt-recovery
+#[rustfmt::skip]
+const ATTEMPT_RECOVERY_STATUS_CLASS_TABLE: &[(u16, AttemptRecoveryStatusClass)] = &[
+    (400, AttemptRecoveryStatusClass::UnsupportedParameterCandidate),
+    (422, AttemptRecoveryStatusClass::UnsupportedParameterCandidate),
+    (401, AttemptRecoveryStatusClass::Unauthorized),
+];
+
+fn attempt_recovery_status_class(status: u16) -> AttemptRecoveryStatusClass {
+    routecodex_v3_config::table_fsm::select(ATTEMPT_RECOVERY_STATUS_CLASS_TABLE, |row| {
+        row.0 == status
+    })
+    .map_or(AttemptRecoveryStatusClass::Other, |row| row.1)
+}
+
 impl Episode {
     fn try_consume(&mut self, op: AttemptRecoveryBudgetOp) -> bool {
-        match ATTEMPT_RECOVERY_BUDGET_FSM.evaluate(self.budget, op, &()) {
+        match evaluate_attempt_recovery_budget_transition(self.budget, op) {
             Ok(next) => {
-                self.budget = ATTEMPT_RECOVERY_BUDGET_FSM.apply(self.budget, &next);
+                self.budget = next;
                 true
             }
             Err(_) => false,
@@ -222,11 +272,7 @@ impl Episode {
         payload: &Value,
         oauth: bool,
     ) -> Result<V3AttemptRecoveryAction, routecodex_v3_config::table_fsm::DecisionError> {
-        let status_class = match status {
-            400 | 422 => AttemptRecoveryStatusClass::UnsupportedParameterCandidate,
-            401 => AttemptRecoveryStatusClass::Unauthorized,
-            _ => AttemptRecoveryStatusClass::Other,
-        };
+        let status_class = attempt_recovery_status_class(status);
         let unsupported_path = (complete
             && status_class == AttemptRecoveryStatusClass::UnsupportedParameterCandidate)
             .then(|| {

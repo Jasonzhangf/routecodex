@@ -316,8 +316,10 @@ fn resp03_gpt_target_keeps_encrypted_content_but_non_gpt_strips_it() {
             .push((0, history));
         let clean = json!({"input": client["output"]});
         let mut wire = clean.clone();
-        let restore = crate::hooks::register_responses_direct_hooks().restore_direct_refill_history;
-        restore(&mut wire, &control, &identity, scope).unwrap();
+        let hooks = crate::hooks::register_responses_direct_hooks();
+        hooks
+            .restore_direct_refill_history(&mut wire, &control, &identity, scope)
+            .unwrap();
         let mut expected = clean.clone();
         if keep {
             expected["input"][0]["encrypted_content"] = json!("rsn_DS_CIPHERTEXT");
@@ -328,7 +330,9 @@ fn resp03_gpt_target_keeps_encrypted_content_but_non_gpt_strips_it() {
             ..identity
         };
         let mut switched = clean.clone();
-        restore(&mut switched, &control, &other, scope).unwrap();
+        hooks
+            .restore_direct_refill_history(&mut switched, &control, &other, scope)
+            .unwrap();
         assert_eq!(switched, clean);
     }
 }

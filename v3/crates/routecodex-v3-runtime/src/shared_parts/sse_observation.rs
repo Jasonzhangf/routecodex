@@ -1,6 +1,6 @@
 use super::attempt_stream::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
 use crate::hub_v1::{
-    classify_v3_provider_sse_json_data, collect_v3_provider_sse_json_data,
+    classify_v3_provider_sse_json_data, collect_v3_provider_sse_json_data_cow,
     is_v3_provider_sse_keepalive_text, normalize_v3_provider_sse_json_data_for_event_name,
     parse_v3_provider_sse_json_data, V3ProviderResponsesJsonFrameOutcome,
     V3RuntimeStreamObservation,
@@ -28,6 +28,10 @@ use super::stream_idle_budget::{
     direct_external_error, direct_internal_error, direct_plain_error, V3DirectSourceError,
     V3DirectSourceResult,
 };
+
+// @table:decisions object=CcSolThinkingTagProfiles module=runtime-sse-observation
+const CC_SOL_THINKING_TAG_PROFILES: &[(&str, bool)] =
+    &[("responses:thinking-tags", true), ("responses:cc", true)];
 
 pub(crate) fn build_v3_provider_sse_json_error(
     provider_id: &str,
@@ -339,7 +343,7 @@ pub(crate) fn apply_cc_sol_thinking_tags_to_sse_chunk(chunk: &[u8]) -> Vec<u8> {
 }
 
 pub(crate) fn is_cc_sol_thinking_tags_profile(profile: &str) -> bool {
-    matches!(profile.trim(), "responses:thinking-tags" | "responses:cc")
+    routecodex_v3_config::table_fsm::contains_key(CC_SOL_THINKING_TAG_PROFILES, profile.trim())
 }
 
 pub(crate) fn apply_deepseek_console_go_sse_chunk(frame: &[u8]) -> Vec<u8> {
@@ -438,13 +442,13 @@ pub(crate) fn observe_sse_usage_frame(
     fields: &[SseField],
     usage_observation: &V3RuntimeStreamObservation,
 ) -> V3DirectSourceResult<()> {
-    let data = collect_v3_provider_sse_json_data(fields);
+    let data = collect_v3_provider_sse_json_data_cow(fields);
     // keepalive 文本帧不是 JSON 载荷：usage 观测直接放行，不把它打成
     // provider SSE event invalid（分类边界已在 classify 内统一忽略）。
-    if is_v3_provider_sse_keepalive_text(&data) {
+    if is_v3_provider_sse_keepalive_text(data.as_ref()) {
         return Ok(());
     }
-    let Some(event) = parse_v3_provider_sse_json_data(&data).map_err(|error| {
+    let Some(event) = parse_v3_provider_sse_json_data(data.as_ref()).map_err(|error| {
         direct_external_error(
             V3ErrorSourceKind::ProviderFailure,
             "V3ProviderResp14Raw",

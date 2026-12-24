@@ -198,7 +198,7 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
                 super::responses_sse_tree::V3ResponsesJsonDocument::from_json(&payload)
                     .map(|tree| tree.to_normalized_value())
                     .unwrap_or(payload);
-            Ok(project_v3_responses_client_completed_response(&normalized))
+            Ok(project_v3_responses_client_completed_response(&normalized)?)
         },
         move |mut payload| {
             crate::memory_capture::apply_v3_memory_raw_capture_json_payload_with_config(

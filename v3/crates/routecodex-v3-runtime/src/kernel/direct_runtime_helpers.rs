@@ -73,7 +73,7 @@ pub(crate) fn build_v3_direct_source_raised_external(
     let code = code.into();
     let message = message.into();
     crate::operation_runner::run_v3_err01_source_raised_operator(
-        source_kind.clone(),
+        source_kind,
         source_stage,
         &code,
         &message,
@@ -814,6 +814,9 @@ pub(crate) enum V3DirectPolicyStepOutcome {
     Return(V3ResponsesDirectRuntimeOutput),
 }
 
+type V3DirectReleaseAfterError<'a> =
+    dyn Fn(&mut Vec<&'static str>) -> Result<(), V3Error01SourceRaised> + 'a;
+
 pub(crate) struct V3DirectPolicyApplyOptions<'a> {
     pub(crate) failed_attempt_evidence:
         Option<std::sync::Arc<crate::hub_v1::V3RuntimeProviderFailedAttemptEvidence>>,
@@ -823,8 +826,7 @@ pub(crate) struct V3DirectPolicyApplyOptions<'a> {
         &'a str,
         &'static str,
     )>,
-    pub(crate) release_after_error:
-        Option<&'a dyn Fn(&mut Vec<&'static str>) -> Result<(), V3Error01SourceRaised>>,
+    pub(crate) release_after_error: Option<&'a V3DirectReleaseAfterError<'a>>,
 }
 
 #[allow(clippy::too_many_arguments)]

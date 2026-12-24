@@ -12,6 +12,9 @@ use super::V3OutboundTargetProtocol;
 #[cfg(test)]
 mod signature_target_projection_tests;
 
+// @table:decisions object=ResponsesImagePartTypes module=outbound-format
+const RESPONSES_IMAGE_PART_TYPES: &[(&str, bool)] = &[("image_url", true), ("input_image", true)];
+
 pub(super) fn normalize_responses_content_part_for_role(
     part: &Value,
     role: &str,
@@ -317,10 +320,14 @@ pub(super) fn chat_tool_result_to_responses_input_item(
             } else if let Some(content) = row.get("content").filter(|content| {
                 content.as_array().is_some_and(|parts| {
                     parts.iter().any(|part| {
-                        matches!(
-                            part.get("type").and_then(Value::as_str),
-                            Some("image_url" | "input_image")
-                        )
+                        part.get("type")
+                            .and_then(Value::as_str)
+                            .is_some_and(|part_type| {
+                                routecodex_v3_config::table_fsm::contains_key(
+                                    RESPONSES_IMAGE_PART_TYPES,
+                                    part_type,
+                                )
+                            })
                     })
                 })
             }) {

@@ -3,6 +3,7 @@ use crate::webui_observability::{
     V3ObsErrorProjection, V3ObsEventType,
 };
 use crate::*;
+use pipeline_runtime::ontology::CompositeChip;
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -71,7 +72,12 @@ pub(crate) fn emit_v3_provider_observability_console_lines(
         if !already_projected {
             record_v3_webui_provider_failure(context, observability, event);
         }
-        if event.health_state == "cooldown" {
+        let flags = crate::console_chip::failure_flags(
+            Some(event.action.as_str()),
+            event.next_provider_key.is_some(),
+            Some(event.health_state.as_str()),
+        );
+        if flags.cooldown {
             context
                 .state
                 .realtime_cooled_provider_keys
@@ -86,10 +92,11 @@ pub(crate) fn emit_v3_provider_observability_console_lines(
         }
     }
     if let Some(provider_key) = observability.provider_key.as_deref() {
-        let same_observation_is_still_cooldown = observability
-            .provider_failure_events
-            .iter()
-            .any(|event| event.provider_key == provider_key && event.health_state == "cooldown");
+        let same_observation_is_still_cooldown =
+            observability.provider_failure_events.iter().any(|event| {
+                event.provider_key == provider_key
+                    && crate::console_chip::is_cooldown(Some(event.health_state.as_str()))
+            });
         let recovered_next_probe_at_ms = if same_observation_is_still_cooldown {
             None
         } else {
@@ -207,7 +214,12 @@ pub(crate) fn build_v3_provider_failure_event_sink(
         record_v3_webui_provider_failure(&context, observability, event);
         // Typed WebUI projection: provider switched (mirrors the console
         // switch_provider discriminator; only when a next provider was chosen).
-        if event.action == "switch_provider" && event.next_provider_key.is_some() {
+        let flags = crate::console_chip::failure_flags(
+            Some(event.action.as_str()),
+            event.next_provider_key.is_some(),
+            Some(event.health_state.as_str()),
+        );
+        if flags.switch_selected {
             if let Err(error) = record_v3_webui_event_for_context(
                 &context,
                 V3ObsEventType::ProviderSwitched,
@@ -783,15 +795,27 @@ fn v3_webui_terminal_event_for_response(
     status: u16,
     observability: &V3RuntimeObservability,
 ) -> V3ObsEventType {
-    let is_error = status >= 400
-        || matches!(
-            observability.response_status.as_deref(),
-            Some("error" | "failed" | "incomplete")
-        );
-    if is_error {
-        V3ObsEventType::Failed
-    } else {
-        V3ObsEventType::Completed
+    use crate::console_chip::{
+        v3_server_console_classify_circuit, V3ConsoleClassifyFacts, V3ConsoleTerminalEvent,
+        DEFAULT_CONSOLE_CLASSIFY_COLD_POLICY,
+    };
+
+    let terminal = v3_server_console_classify_circuit()
+        .run(
+            &DEFAULT_CONSOLE_CLASSIFY_COLD_POLICY,
+            V3ConsoleClassifyFacts {
+                action: None,
+                next_present: false,
+                health_state: None,
+                status,
+                response_status: observability.response_status.clone(),
+            },
+        )
+        .expect("Console terminal event decision table must resolve")
+        .terminal_event;
+    match terminal {
+        V3ConsoleTerminalEvent::Failed => V3ObsEventType::Failed,
+        V3ConsoleTerminalEvent::Completed => V3ObsEventType::Completed,
     }
 }
 
@@ -929,13 +953,13 @@ pub(crate) fn enrich_v3_direct_observability_from_frame(
     frame: &V3Server16HttpFrame,
     entry_protocol: &str,
 ) {
-    observability.transport = match &frame.body {
-        V3Server16Body::Json(_) => "json",
-        V3Server16Body::Bytes(_) => "bytes",
-        V3Server16Body::Sse(_) => "sse",
-        V3Server16Body::CommittedSse(_) => "sse",
-    }
-    .to_string();
+    let body_tag = match &frame.body {
+        V3Server16Body::Json(_) => crate::console_chip::V3ConsoleBodyTag::Json,
+        V3Server16Body::Bytes(_) => crate::console_chip::V3ConsoleBodyTag::Bytes,
+        V3Server16Body::Sse(_) => crate::console_chip::V3ConsoleBodyTag::Sse,
+        V3Server16Body::CommittedSse(_) => crate::console_chip::V3ConsoleBodyTag::CommittedSse,
+    };
+    observability.transport = crate::console_chip::transport_label_for_body(body_tag).to_string();
     observability.provider_status = observability.provider_status.or(Some(frame.status));
     let V3Server16Body::Json(body) = &frame.body else {
         return;
@@ -970,25 +994,40 @@ pub(crate) fn should_emit_v3_request_complete_console_line(
     status: u16,
     observability: &V3RuntimeObservability,
 ) -> bool {
-    if status >= 400 {
-        return false;
-    }
-    !matches!(
-        observability.response_status.as_deref(),
-        Some("error" | "failed")
-    )
+    crate::console_chip::should_emit_complete_line(status, observability.response_status.as_deref())
 }
 
 pub(crate) fn format_v3_console_upstream_status_suffix(
     response_status: u16,
     provider_status: Option<u16>,
 ) -> String {
-    match provider_status {
-        Some(upstream_status) if upstream_status != response_status => {
-            format!(" upstreamStatus={upstream_status}")
-        }
-        _ => String::new(),
+    crate::console_chip::upstream_status_suffix(response_status, provider_status)
+}
+
+fn record_v3_client_disconnect_console_closeout(
+    context: &V3ConsoleEmissionContext,
+    observability: &V3RuntimeObservability,
+) {
+    // Typed WebUI projection: client disconnect => Cancelled.
+    if let Err(error) =
+        record_v3_webui_event_for_context(context, V3ObsEventType::Cancelled, observability)
+    {
+        emit_v3_webui_projection_failure(context, &error);
     }
+    let result = routecodex_v3_runtime::foundation::project_v3_server_boundary_error_via_sdk(
+        routecodex_v3_error::V3ErrorSourceKind::ClientDisconnect,
+        "V3ServerRespOutbound06ClientFrame",
+        "client_disconnect",
+        "client disconnected before provider SSE stream completed",
+        Some(499),
+        None,
+    );
+    emit_v3_post_commit_sse_error_sdk_result_console_line_for_context(
+        context,
+        observability,
+        499,
+        result,
+    );
 }
 
 pub(crate) struct V3SseConsoleFinalizer {
@@ -1061,28 +1100,7 @@ impl V3SseConsoleFinalizer {
                 error,
             );
         }
-        // Typed WebUI projection: client disconnect => Cancelled.
-        if let Err(error) = record_v3_webui_event_for_context(
-            &self.context,
-            V3ObsEventType::Cancelled,
-            &self.observability,
-        ) {
-            emit_v3_webui_projection_failure(&self.context, &error);
-        }
-        let result = routecodex_v3_runtime::foundation::project_v3_server_boundary_error_via_sdk(
-            routecodex_v3_error::V3ErrorSourceKind::ClientDisconnect,
-            "V3ServerRespOutbound06ClientFrame",
-            "client_disconnect",
-            "client disconnected before provider SSE stream completed",
-            Some(499),
-            None,
-        );
-        emit_v3_post_commit_sse_error_sdk_result_console_line_for_context(
-            &self.context,
-            &self.observability,
-            499,
-            result,
-        );
+        record_v3_client_disconnect_console_closeout(&self.context, &self.observability);
     }
 }
 
@@ -1222,28 +1240,7 @@ impl V3DirectSseConsoleFinalizer {
             }
             None => {}
         }
-        // Typed WebUI projection: client disconnect => Cancelled.
-        if let Err(error) = record_v3_webui_event_for_context(
-            &self.context,
-            V3ObsEventType::Cancelled,
-            &self.observability,
-        ) {
-            emit_v3_webui_projection_failure(&self.context, &error);
-        }
-        let result = routecodex_v3_runtime::foundation::project_v3_server_boundary_error_via_sdk(
-            routecodex_v3_error::V3ErrorSourceKind::ClientDisconnect,
-            "V3ServerRespOutbound06ClientFrame",
-            "client_disconnect",
-            "client disconnected before provider SSE stream completed",
-            Some(499),
-            None,
-        );
-        emit_v3_post_commit_sse_error_sdk_result_console_line_for_context(
-            &self.context,
-            &self.observability,
-            499,
-            result,
-        );
+        record_v3_client_disconnect_console_closeout(&self.context, &self.observability);
     }
 
     pub(crate) fn merge_stream_observation(&mut self) -> Result<(), String> {
@@ -1340,10 +1337,7 @@ impl V3DirectSseConsoleFinalizer {
 }
 
 fn is_v3_legal_business_incomplete_terminal(response_status: Option<&str>) -> bool {
-    matches!(
-        response_status.map(str::trim),
-        Some(status) if status.eq_ignore_ascii_case("incomplete")
-    )
+    crate::console_chip::is_legal_incomplete(response_status)
 }
 
 #[allow(dead_code)] // Anchored by verify-v3-provider-action-gate
@@ -1592,12 +1586,7 @@ pub(crate) fn format_v3_console_human_prefix(
 ) -> String {
     let model = format_v3_console_safe_label(model_scope);
     let route = format_v3_console_safe_label(route_scope);
-    let route_model = match (route.as_str(), model.as_str()) {
-        ("-", "-") => "-".to_string(),
-        ("-", model) => model.to_string(),
-        (route, "-") => route.to_string(),
-        (route, model) => format!("{route}:{model}"),
-    };
+    let route_model = crate::console_chip::combine_route_model(route.as_str(), model.as_str());
     let port_protocol = format!(
         "{}:{}",
         format_v3_console_safe_label(port_label),
@@ -1627,12 +1616,7 @@ pub(crate) fn format_v3_console_human_prefix_for_observability(
         format_v3_console_entry_protocol_label(entry_protocol)
     );
     let project = format_v3_console_project_name(project_path);
-    let route_target = match (route.as_str(), target.as_str()) {
-        ("-", "-") => "-".to_string(),
-        ("-", target) => target.to_string(),
-        (route, "-") => route.to_string(),
-        (route, target) => format!("{route}:{target}"),
-    };
+    let route_target = crate::console_chip::combine_route_model(route.as_str(), target.as_str());
     format!(
         "[{}][{}][{}]",
         fit_v3_console_display_width(&port_protocol, V3_CONSOLE_PREFIX_PORT_PROTOCOL_COLUMN_WIDTH),
@@ -1680,16 +1664,23 @@ pub(crate) fn v3_console_char_display_width(character: char) -> usize {
     console::char_display_width(character)
 }
 
+// @table:decisions object=ConsoleEntryProtocolLabel module=console
+const CONSOLE_ENTRY_PROTOCOL_LABELS: &[(&str, &str)] = &[
+    ("/v1/responses", "responses"),
+    ("/v1/messages", "anthropic"),
+    ("/v1/chat/completions", "openai_chat"),
+    ("/v1beta/models", "gemini"),
+    ("/v1beta/models:generateContent", "gemini"),
+    ("/v1beta/models:streamGenerateContent", "gemini"),
+];
+
 pub(crate) fn format_v3_console_entry_protocol_label(entry_protocol_or_endpoint: &str) -> String {
-    let entry = match entry_protocol_or_endpoint.trim() {
-        "/v1/responses" => "responses",
-        "/v1/messages" => "anthropic",
-        "/v1/chat/completions" => "openai_chat",
-        "/v1beta/models"
-        | "/v1beta/models:generateContent"
-        | "/v1beta/models:streamGenerateContent" => "gemini",
-        value => value,
-    };
+    let endpoint = entry_protocol_or_endpoint.trim();
+    let entry = routecodex_v3_config::table_fsm::select(CONSOLE_ENTRY_PROTOCOL_LABELS, |row| {
+        row.0 == endpoint
+    })
+    .map(|row| row.1)
+    .unwrap_or(endpoint);
     format_v3_console_safe_label(entry)
 }
 
@@ -1823,27 +1814,7 @@ pub(crate) fn format_v3_console_single_line_message(message: &str) -> String {
 pub(crate) fn parse_v3_console_provider_key(
     provider_key: Option<&str>,
 ) -> (Option<String>, Option<String>, Option<String>) {
-    let Some(provider_key) = provider_key
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    else {
-        return (None, None, None);
-    };
-    let parts = provider_key.split(':').collect::<Vec<_>>();
-    match parts.as_slice() {
-        [provider, alias, model, ..] => (
-            Some((*provider).to_string()),
-            Some((*alias).to_string()),
-            Some((*model).to_string()),
-        ),
-        [provider, model] => (
-            Some((*provider).to_string()),
-            None,
-            Some((*model).to_string()),
-        ),
-        [provider] => (Some((*provider).to_string()), None, None),
-        [] => (None, None, None),
-    }
+    crate::console_chip::parse_provider_key(provider_key)
 }
 
 #[cfg(test)]

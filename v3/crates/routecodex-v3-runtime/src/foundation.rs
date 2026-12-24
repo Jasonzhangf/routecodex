@@ -658,7 +658,7 @@ mod tests {
             ),
         ] {
             let source = routecodex_v3_error::build_v3_error_01_source_raised(
-                kind.clone(),
+                kind,
                 stage,
                 "boundary_projection_failure",
                 "controlled boundary failure",

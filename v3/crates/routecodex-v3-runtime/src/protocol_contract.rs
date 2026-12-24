@@ -8,6 +8,19 @@ pub enum V3HubEntryProtocol {
     Anthropic,
     Gemini,
     OpenAiChat,
+    OpenAiImages,
+}
+
+impl V3HubEntryProtocol {
+    pub(crate) fn protocol_name(self) -> &'static str {
+        match self {
+            Self::Responses => "responses",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::OpenAiChat => "openai_chat",
+            Self::OpenAiImages => "openai_images",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +35,19 @@ pub enum V3HubProviderWireProtocol {
     Anthropic,
     Gemini,
     OpenAiChat,
+    OpenAiImages,
+}
+
+impl V3HubProviderWireProtocol {
+    pub(crate) fn protocol_name(self) -> &'static str {
+        match self {
+            Self::Responses => "responses",
+            Self::Anthropic => "anthropic",
+            Self::Gemini => "gemini",
+            Self::OpenAiChat => "openai_chat",
+            Self::OpenAiImages => "openai_images",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +136,10 @@ impl V3ProviderCompatError {
     }
 }
 
+// @table:decisions object=ProviderCompatRequestStages module=provider-compat-error
+const PROVIDER_COMPAT_REQUEST_STAGES: &[(&str, bool)] =
+    &[("request", true), ("request_protocol", true)];
+
 pub(crate) fn classify_v3_provider_compat_error(
     stage: &'static str,
     profile: &V3ProviderCompatProfileId,
@@ -117,7 +147,7 @@ pub(crate) fn classify_v3_provider_compat_error(
 ) -> V3ProviderCompatError {
     if reason.starts_with("ProviderCompatPayloadBoundaryViolation") {
         V3ProviderCompatError::new_payload_boundary(stage, profile.as_str().to_string(), reason)
-    } else if matches!(stage, "request" | "request_protocol")
+    } else if routecodex_v3_config::table_fsm::contains_key(PROVIDER_COMPAT_REQUEST_STAGES, stage)
         && (reason.starts_with("ProviderCompatIncompatibleContent")
             || reason.contains("MalformedOutboundField")
             || reason.contains("codec malformed"))
@@ -152,31 +182,74 @@ pub(crate) fn provider_protocol_compat_id(protocol: V3HubProviderWireProtocol) -
         V3HubProviderWireProtocol::Anthropic => "anthropic-messages",
         V3HubProviderWireProtocol::Gemini => "gemini-chat",
         V3HubProviderWireProtocol::OpenAiChat => "openai-chat",
+        V3HubProviderWireProtocol::OpenAiImages => "openai-images",
     }
     .to_string()
 }
+
+// @table:decisions object=ResponsesProviderTypeAliases module=provider-compat
+const RESPONSES_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
+    ("responses", true),
+    ("openai_responses", true),
+    ("openai-responses", true),
+];
+// @table:decisions object=AnthropicProviderTypeAliases module=provider-compat
+const ANTHROPIC_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
+    ("anthropic", true),
+    ("anthropic_messages", true),
+    ("anthropic-messages", true),
+];
+// @table:decisions object=OpenAiChatProviderTypeAliases module=provider-compat
+const OPENAI_CHAT_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
+    ("openai_chat", true),
+    ("openai-chat", true),
+    ("openai_chat_completions", true),
+    ("openai-chat-completions", true),
+    ("chat_completions", true),
+    ("chat-completions", true),
+];
+// @table:decisions object=GeminiProviderTypeAliases module=provider-compat
+const GEMINI_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
+    ("gemini", true),
+    ("gemini_chat", true),
+    ("gemini-chat", true),
+];
+// @table:decisions object=OpenAiImagesProviderTypeAliases module=provider-compat
+const OPENAI_IMAGES_PROVIDER_TYPE_ALIASES: &[(&str, bool)] =
+    &[("openai_images", true), ("openai-images", true)];
 
 pub(crate) fn provider_wire_protocol_for_provider_type(
     provider_id: &str,
     provider_type: &str,
 ) -> Result<V3HubProviderWireProtocol, String> {
-    match provider_type.trim() {
-        "responses" | "openai_responses" | "openai-responses" => {
-            Ok(V3HubProviderWireProtocol::Responses)
-        }
-        "anthropic" | "anthropic_messages" | "anthropic-messages" => {
-            Ok(V3HubProviderWireProtocol::Anthropic)
-        }
-        "openai_chat"
-        | "openai-chat"
-        | "openai_chat_completions"
-        | "openai-chat-completions"
-        | "chat_completions"
-        | "chat-completions" => Ok(V3HubProviderWireProtocol::OpenAiChat),
-        "gemini" | "gemini_chat" | "gemini-chat" => Ok(V3HubProviderWireProtocol::Gemini),
-        other => Err(format!(
-            "selected unsupported provider wire protocol: provider={provider_id} type={other}"
-        )),
+    let provider_type = provider_type.trim();
+    if routecodex_v3_config::table_fsm::contains_key(RESPONSES_PROVIDER_TYPE_ALIASES, provider_type)
+    {
+        Ok(V3HubProviderWireProtocol::Responses)
+    } else if routecodex_v3_config::table_fsm::contains_key(
+        ANTHROPIC_PROVIDER_TYPE_ALIASES,
+        provider_type,
+    ) {
+        Ok(V3HubProviderWireProtocol::Anthropic)
+    } else if routecodex_v3_config::table_fsm::contains_key(
+        OPENAI_CHAT_PROVIDER_TYPE_ALIASES,
+        provider_type,
+    ) {
+        Ok(V3HubProviderWireProtocol::OpenAiChat)
+    } else if routecodex_v3_config::table_fsm::contains_key(
+        GEMINI_PROVIDER_TYPE_ALIASES,
+        provider_type,
+    ) {
+        Ok(V3HubProviderWireProtocol::Gemini)
+    } else if routecodex_v3_config::table_fsm::contains_key(
+        OPENAI_IMAGES_PROVIDER_TYPE_ALIASES,
+        provider_type,
+    ) {
+        Ok(V3HubProviderWireProtocol::OpenAiImages)
+    } else {
+        Err(format!(
+            "selected unsupported provider wire protocol: provider={provider_id} type={provider_type}"
+        ))
     }
 }
 

@@ -1,4 +1,6 @@
+pub mod alternate_value_chip;
 pub mod harvest;
+pub mod message_association_chip;
 pub mod parser;
 pub mod sse_rewrite;
 #[cfg(test)]

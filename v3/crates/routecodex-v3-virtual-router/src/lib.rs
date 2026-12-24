@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod route_chip;
+mod route_types;
 pub use route_chip::{
     apply_virtual_router_transition, enabled_virtual_router_operations,
     evaluate_virtual_router_transition, resolve_virtual_router_pool_path,
@@ -246,12 +247,14 @@ impl V3VirtualRouter {
         classified: V3Router05RequestClassified,
         has_unprojected_history_images: bool,
     ) -> Result<V3Router06RoutePoolResolved, V3VirtualRouterError> {
-        let is_compaction = classified.facts.route_classification.route_name == "compact"
-            || classified
-                .endpoint
-                .trim_end_matches('/')
-                .ends_with("/responses/compact");
-        let has_image = member(&classified.facts.capabilities, "vision");
+        let is_openai_images = classified.facts.entry_protocol == "openai_images";
+        let is_compaction = !is_openai_images
+            && (classified.facts.route_classification.route_name == "compact"
+                || classified
+                    .endpoint
+                    .trim_end_matches('/')
+                    .ends_with("/responses/compact"));
+        let has_image = !is_openai_images && member(&classified.facts.capabilities, "vision");
         let mut classified = classified;
         let direct_candidate = classified
             .facts
@@ -264,9 +267,18 @@ impl V3VirtualRouter {
                         provider_id,
                         model_id,
                         ..
-                    } => Some((provider_id, model_id)),
+                    } => {
+                        let is_image_provider = manifest
+                            .providers
+                            .get(&provider_id)
+                            .is_some_and(|provider| provider.provider_type == "openai_images");
+                        (is_image_provider == is_openai_images).then_some((provider_id, model_id))
+                    }
                 },
             );
+        if is_openai_images {
+            return resolve_openai_images_pool_plan(manifest, classified, direct_candidate);
+        }
         let router_ctx = V3VirtualRouterOpContext {
             is_compaction,
             has_image,
@@ -380,6 +392,38 @@ impl V3VirtualRouter {
             hit_count: 1,
         })
     }
+}
+
+fn resolve_openai_images_pool_plan(
+    manifest: &V3Config05ManifestPublished,
+    classified: V3Router05RequestClassified,
+    direct_candidate: Option<(String, String)>,
+) -> Result<V3Router06RoutePoolResolved, V3VirtualRouterError> {
+    if let Some((direct_provider_id, direct_model_id)) = direct_candidate {
+        let mut facts = classified.facts;
+        facts.client_model = Some(direct_model_id.clone());
+        return Ok(V3Router06RoutePoolResolved {
+            server_id: classified.server_id,
+            routing_group_id: classified.routing_group_id,
+            facts,
+            tiers: vec![V3Router06SelectionPlanTier {
+                pool_id: "direct".to_string(),
+                selection: V3SelectionStrategy::RoundRobin,
+                targets: vec![V3RoutePoolTargetManifest {
+                    kind: V3RouteTargetKind::ProviderModel,
+                    id: None,
+                    provider: Some(direct_provider_id.clone()),
+                    model: Some(direct_model_id.clone()),
+                    key: None,
+                    interface: None,
+                    priority: Some(1),
+                    weight: Some(1),
+                }],
+                direct_provider_model: Some((direct_provider_id, direct_model_id)),
+            }],
+        });
+    }
+    resolve_single_pool_plan(manifest, classified, "image")
 }
 
 fn resolve_compaction_pool_plan(
@@ -546,19 +590,28 @@ fn select_best_matching_pool<'a>(
     facts: &V3RouterRequestFacts,
     route_signal: &str,
 ) -> Result<Option<&'a V3RoutePoolManifest>, V3VirtualRouterError> {
-    precedence(pools, |(pool_id, pool)| {
-        let rule = pool.match_rule.as_ref()?;
-        (*pool_id != DEFAULT_ROUTE
-            && !pool.targets.is_empty()
-            && pool_matches(rule, facts, route_signal)
-            && pool_route_signal_matches(pool_id, rule, route_signal))
-        .then_some(rule.precedence)
-    })
-    .map(|selected| selected.map(|(_, pool)| pool))
-    .map_err(|ties| V3VirtualRouterError::AmbiguousPoolMatches {
-        group_id: group_id.to_string(),
-        pool_ids: ties.into_iter().map(|(id, _)| id.clone()).collect(),
-    })
+    let find_for_signal = |signal: &str| {
+        precedence(pools, |(pool_id, pool)| {
+            let rule = pool.match_rule.as_ref()?;
+            (*pool_id != DEFAULT_ROUTE
+                && !pool.targets.is_empty()
+                && pool_matches(rule, facts, signal)
+                && pool_route_signal_matches(pool_id, rule, signal))
+            .then_some(rule.precedence)
+        })
+        .map(|selected| selected.map(|(_, pool)| pool))
+        .map_err(|ties| V3VirtualRouterError::AmbiguousPoolMatches {
+            group_id: group_id.to_string(),
+            pool_ids: ties.into_iter().map(|(id, _)| id.clone()).collect(),
+        })
+    };
+    if let Some(pool) = find_for_signal(route_signal)? {
+        return Ok(Some(pool));
+    }
+    if let Some(simplified) = route_chip::simplified_pool_for_signal(route_signal) {
+        return find_for_signal(simplified);
+    }
+    Ok(None)
 }
 
 /// Materialize the config-resolved provider/model only after the FSM selects it.
@@ -795,6 +848,8 @@ fn protocol_from_endpoint(endpoint: &str) -> String {
         (Exact("/v1/messages"), 0, Named("anthropic")),
         (Exact("/v1beta/models"), 0, Named("gemini")),
         (Exact("/v1/chat/completions"), 0, Named("openai_chat")),
+        (Exact("/v1/images/generations"), 0, Named("openai_images")),
+        (Exact("/v1/images/edits"), 0, Named("openai_images")),
         (ModelAction("/generateContent"), 0, Named("gemini")),
         (ModelAction(":generateContent"), 0, Named("gemini")),
         (ModelAction(":streamGenerateContent"), 0, Named("gemini")),

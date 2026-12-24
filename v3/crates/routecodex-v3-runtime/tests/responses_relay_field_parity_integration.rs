@@ -4,12 +4,9 @@
 //! projection and malformed-argument preservation on the current Relay runtime.
 
 use routecodex_v3_runtime::{
-    characterize_v3_openai_chat_client_input_to_hub_semantic,
-    characterize_v3_openai_chat_hub_response_semantic_to_client_projection,
-    characterize_v3_openai_chat_hub_semantic_to_provider_wire,
-    characterize_v3_openai_chat_provider_raw_to_hub_response_semantic,
-    execute_v3_responses_relay_runtime, V3HubEntryProtocol, V3HubProviderWireProtocol,
-    V3HubTransportIntent,
+    execute_v3_responses_relay_runtime, validate_v3_openai_chat_client_input_payload,
+    validate_v3_openai_chat_provider_response_payload, V3HubEntryProtocol,
+    V3HubProviderWireProtocol, V3HubTransportIntent,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -521,16 +518,8 @@ fn responses_openai_chat_field_parity_request_matrix() {
         "stream": false,
         "metadata": {"trace": "request-matrix"}
     });
-    let hub = characterize_v3_openai_chat_client_input_to_hub_semantic(
-        request.clone(),
-        V3HubEntryProtocol::OpenAiChat,
-        V3HubTransportIntent::Json,
-    )
-    .expect("request must normalize into the Hub semantic");
-    assert_eq!(hub.payload(), &request);
-    let provider = characterize_v3_openai_chat_hub_semantic_to_provider_wire(hub)
-        .expect("request must project to the OpenAI Chat provider wire");
-    assert_eq!(provider.payload(), &request);
+    validate_v3_openai_chat_client_input_payload(&request, V3HubEntryProtocol::OpenAiChat)
+        .expect("request must validate as a Hub semantic payload");
 }
 
 #[test]
@@ -546,16 +535,12 @@ fn responses_openai_chat_field_parity_response_matrix() {
         }],
         "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}
     });
-    let hub = characterize_v3_openai_chat_provider_raw_to_hub_response_semantic(
-        response.clone(),
+    validate_v3_openai_chat_provider_response_payload(
+        &response,
         V3HubProviderWireProtocol::OpenAiChat,
         V3HubTransportIntent::Json,
     )
-    .expect("response must normalize from the OpenAI Chat provider wire");
-    assert_eq!(hub.payload(), &response);
-    let client = characterize_v3_openai_chat_hub_response_semantic_to_client_projection(hub)
-        .expect("response must project to the client semantic");
-    assert_eq!(client.payload(), &response);
+    .expect("response must validate as provider wire");
 }
 
 #[tokio::test]

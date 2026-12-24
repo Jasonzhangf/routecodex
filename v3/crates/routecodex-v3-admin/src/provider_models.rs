@@ -331,24 +331,36 @@ enum CapabilityUnderTest {
     Reasoning,
 }
 
+// @table:decisions object=CapabilityUnderTestAlias module=provider-models
+const CAPABILITY_UNDER_TEST_ALIASES: &[(&str, CapabilityUnderTest)] = &[
+    ("text", CapabilityUnderTest::Text),
+    ("tools", CapabilityUnderTest::Tools),
+    ("vision", CapabilityUnderTest::Vision),
+    ("thinking", CapabilityUnderTest::Reasoning),
+    ("reasoning", CapabilityUnderTest::Reasoning),
+];
+
+// @table:decisions object=CapabilityUnderTestLabel module=provider-models
+const CAPABILITY_UNDER_TEST_LABELS: &[(CapabilityUnderTest, &str)] = &[
+    (CapabilityUnderTest::Text, "text"),
+    (CapabilityUnderTest::Tools, "tools"),
+    (CapabilityUnderTest::Vision, "vision"),
+    (CapabilityUnderTest::Reasoning, "reasoning"),
+];
+
 impl CapabilityUnderTest {
     fn parse(capability: &str) -> Option<Self> {
-        match capability.trim().to_ascii_lowercase().as_str() {
-            "text" => Some(Self::Text),
-            "tools" => Some(Self::Tools),
-            "vision" => Some(Self::Vision),
-            "thinking" | "reasoning" => Some(Self::Reasoning),
-            _ => None,
-        }
+        let normalized = capability.trim().to_ascii_lowercase();
+        routecodex_v3_config::table_fsm::select(CAPABILITY_UNDER_TEST_ALIASES, |row| {
+            row.0 == normalized
+        })
+        .map(|row| row.1)
     }
 
     fn label(self) -> &'static str {
-        match self {
-            Self::Text => "text",
-            Self::Tools => "tools",
-            Self::Vision => "vision",
-            Self::Reasoning => "reasoning",
-        }
+        routecodex_v3_config::table_fsm::select(CAPABILITY_UNDER_TEST_LABELS, |row| row.0 == self)
+            .map(|row| row.1)
+            .expect("capability label table must cover every capability")
     }
 }
 
@@ -456,338 +468,617 @@ fn capability_image_data_url() -> String {
 }
 
 /// 每个 provider 协议 + 能力对应一条真实请求体；协议无法表达该能力时返回 None。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CapabilityRequestBodyKind {
+    OpenAiChatText,
+    OpenAiChatTools,
+    OpenAiChatVision,
+    OpenAiChatReasoning,
+    AnthropicText,
+    AnthropicTools,
+    AnthropicVision,
+    AnthropicReasoning,
+    GeminiText,
+    GeminiTools,
+    GeminiVision,
+    GeminiReasoning,
+    ResponsesText,
+    ResponsesTools,
+    ResponsesVision,
+    ResponsesReasoning,
+}
+
+fn openai_chat_text_body(model: &str) -> Value {
+    json!({
+        "model": model,
+        "messages": [{ "role": "user", "content": CAPABILITY_PROMPT }],
+        "max_tokens": 16,
+        "stream": false,
+    })
+}
+fn openai_chat_tools_body(model: &str) -> Value {
+    json!({
+        "model": model,
+        "messages": [{ "role": "user", "content": CAPABILITY_TOOL_PROMPT }],
+        "tools": [{
+            "type": "function",
+            "function": {
+                "name": "probe_ping",
+                "description": "routecodex capability probe",
+                "parameters": { "type": "object", "properties": {} },
+            },
+        }],
+        "tool_choice": { "type": "function", "function": { "name": "probe_ping" } },
+        "max_tokens": 64,
+        "stream": false,
+    })
+}
+fn openai_chat_vision_body(model: &str) -> Value {
+    json!({
+        "model": model,
+        "messages": [{
+            "role": "user",
+            "content": [
+                { "type": "text", "text": CAPABILITY_PROMPT },
+                { "type": "image_url", "image_url": { "url": capability_image_data_url() } },
+            ],
+        }],
+        "max_tokens": 16,
+        "stream": false,
+    })
+}
+fn openai_chat_reasoning_body(model: &str) -> Value {
+    json!({
+        "model": model,
+        "messages": [{ "role": "user", "content": CAPABILITY_PROMPT }],
+        "reasoning_effort": "low",
+        "max_tokens": 512,
+        "stream": false,
+    })
+}
+fn anthropic_text_body(model: &str) -> Value {
+    json!({
+        "model": model,
+        "max_tokens": 16,
+        "messages": [{ "role": "user", "content": CAPABILITY_PROMPT }],
+    })
+}
+fn anthropic_tools_body(model: &str) -> Value {
+    json!({
+        "model": model,
+        "max_tokens": 64,
+        "messages": [{ "role": "user", "content": CAPABILITY_TOOL_PROMPT }],
+        "tools": [{
+            "name": "probe_ping",
+            "description": "routecodex capability probe",
+            "input_schema": { "type": "object", "properties": {} },
+        }],
+        "tool_choice": { "type": "tool", "name": "probe_ping" },
+    })
+}
+fn anthropic_vision_body(model: &str) -> Value {
+    json!({
+        "model": model,
+        "max_tokens": 16,
+        "messages": [{
+            "role": "user",
+            "content": [
+                { "type": "text", "text": CAPABILITY_PROMPT },
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": CAPABILITY_IMAGE_PNG_BASE64,
+                    },
+                },
+            ],
+        }],
+    })
+}
+fn anthropic_reasoning_body(model: &str) -> Value {
+    json!({
+        "model": model,
+        "max_tokens": 1024,
+        "thinking": { "type": "enabled", "budget_tokens": 512 },
+        "messages": [{ "role": "user", "content": CAPABILITY_PROMPT }],
+    })
+}
+fn gemini_text_body(_model: &str) -> Value {
+    json!({
+        "contents": [{ "role": "user", "parts": [{ "text": CAPABILITY_PROMPT }] }],
+        "generationConfig": { "maxOutputTokens": 16 },
+    })
+}
+fn gemini_tools_body(_model: &str) -> Value {
+    json!({
+        "contents": [{ "role": "user", "parts": [{ "text": CAPABILITY_TOOL_PROMPT }] }],
+        "tools": [{
+            "functionDeclarations": [{
+                "name": "probe_ping",
+                "description": "routecodex capability probe",
+                "parameters": { "type": "OBJECT", "properties": {} },
+            }],
+        }],
+        "toolConfig": { "functionCallingConfig": { "mode": "ANY" } },
+        "generationConfig": { "maxOutputTokens": 64 },
+    })
+}
+fn gemini_vision_body(_model: &str) -> Value {
+    json!({
+        "contents": [{
+            "role": "user",
+            "parts": [
+                { "text": CAPABILITY_PROMPT },
+                { "inlineData": { "mimeType": "image/png", "data": CAPABILITY_IMAGE_PNG_BASE64 } },
+            ],
+        }],
+        "generationConfig": { "maxOutputTokens": 16 },
+    })
+}
+fn gemini_reasoning_body(_model: &str) -> Value {
+    json!({
+        "contents": [{ "role": "user", "parts": [{ "text": CAPABILITY_PROMPT }] }],
+        "generationConfig": { "maxOutputTokens": 512, "thinkingConfig": { "includeThoughts": true } },
+    })
+}
+fn responses_text_body(model: &str) -> Value {
+    json!({
+        "model": model,
+        "input": [{
+            "role": "user",
+            "content": [{ "type": "input_text", "text": CAPABILITY_PROMPT }],
+        }],
+        "max_output_tokens": 16,
+        "stream": false,
+    })
+}
+fn responses_tools_body(model: &str) -> Value {
+    json!({
+        "model": model,
+        "input": [{
+            "role": "user",
+            "content": [{ "type": "input_text", "text": CAPABILITY_TOOL_PROMPT }],
+        }],
+        "tools": [{
+            "type": "function",
+            "name": "probe_ping",
+            "description": "routecodex capability probe",
+            "parameters": { "type": "object", "properties": {} },
+        }],
+        "tool_choice": { "type": "function", "name": "probe_ping" },
+        "max_output_tokens": 64,
+        "stream": false,
+    })
+}
+fn responses_vision_body(model: &str) -> Value {
+    json!({
+        "model": model,
+        "input": [{
+            "role": "user",
+            "content": [
+                { "type": "input_text", "text": CAPABILITY_PROMPT },
+                { "type": "input_image", "image_url": capability_image_data_url() },
+            ],
+        }],
+        "max_output_tokens": 16,
+        "stream": false,
+    })
+}
+fn responses_reasoning_body(model: &str) -> Value {
+    json!({
+        "model": model,
+        "input": [{
+            "role": "user",
+            "content": [{ "type": "input_text", "text": CAPABILITY_PROMPT }],
+        }],
+        "reasoning": { "effort": "low" },
+        "max_output_tokens": 512,
+        "stream": false,
+    })
+}
+
+// @table:decisions object=CapabilityRequestBody module=provider-models
+const CAPABILITY_REQUEST_BODIES: &[(&str, CapabilityUnderTest, CapabilityRequestBodyKind)] = &[
+    (
+        "openai_chat",
+        CapabilityUnderTest::Text,
+        CapabilityRequestBodyKind::OpenAiChatText,
+    ),
+    (
+        "openai_chat",
+        CapabilityUnderTest::Tools,
+        CapabilityRequestBodyKind::OpenAiChatTools,
+    ),
+    (
+        "openai_chat",
+        CapabilityUnderTest::Vision,
+        CapabilityRequestBodyKind::OpenAiChatVision,
+    ),
+    (
+        "openai_chat",
+        CapabilityUnderTest::Reasoning,
+        CapabilityRequestBodyKind::OpenAiChatReasoning,
+    ),
+    (
+        "anthropic",
+        CapabilityUnderTest::Text,
+        CapabilityRequestBodyKind::AnthropicText,
+    ),
+    (
+        "anthropic",
+        CapabilityUnderTest::Tools,
+        CapabilityRequestBodyKind::AnthropicTools,
+    ),
+    (
+        "anthropic",
+        CapabilityUnderTest::Vision,
+        CapabilityRequestBodyKind::AnthropicVision,
+    ),
+    (
+        "anthropic",
+        CapabilityUnderTest::Reasoning,
+        CapabilityRequestBodyKind::AnthropicReasoning,
+    ),
+    (
+        "gemini",
+        CapabilityUnderTest::Text,
+        CapabilityRequestBodyKind::GeminiText,
+    ),
+    (
+        "gemini",
+        CapabilityUnderTest::Tools,
+        CapabilityRequestBodyKind::GeminiTools,
+    ),
+    (
+        "gemini",
+        CapabilityUnderTest::Vision,
+        CapabilityRequestBodyKind::GeminiVision,
+    ),
+    (
+        "gemini",
+        CapabilityUnderTest::Reasoning,
+        CapabilityRequestBodyKind::GeminiReasoning,
+    ),
+    (
+        "responses",
+        CapabilityUnderTest::Text,
+        CapabilityRequestBodyKind::ResponsesText,
+    ),
+    (
+        "responses",
+        CapabilityUnderTest::Tools,
+        CapabilityRequestBodyKind::ResponsesTools,
+    ),
+    (
+        "responses",
+        CapabilityUnderTest::Vision,
+        CapabilityRequestBodyKind::ResponsesVision,
+    ),
+    (
+        "responses",
+        CapabilityUnderTest::Reasoning,
+        CapabilityRequestBodyKind::ResponsesReasoning,
+    ),
+];
+
 fn capability_request_body(
     provider_type: &str,
     wire_model: &str,
     capability: CapabilityUnderTest,
 ) -> Option<Value> {
-    Some(match provider_type {
-        "openai_chat" => match capability {
-            CapabilityUnderTest::Text => json!({
-                "model": wire_model,
-                "messages": [{ "role": "user", "content": CAPABILITY_PROMPT }],
-                "max_tokens": 16,
-                "stream": false,
-            }),
-            CapabilityUnderTest::Tools => json!({
-                "model": wire_model,
-                "messages": [{ "role": "user", "content": CAPABILITY_TOOL_PROMPT }],
-                "tools": [{
-                    "type": "function",
-                    "function": {
-                        "name": "probe_ping",
-                        "description": "routecodex capability probe",
-                        "parameters": { "type": "object", "properties": {} },
-                    },
-                }],
-                "tool_choice": { "type": "function", "function": { "name": "probe_ping" } },
-                "max_tokens": 64,
-                "stream": false,
-            }),
-            CapabilityUnderTest::Vision => json!({
-                "model": wire_model,
-                "messages": [{
-                    "role": "user",
-                    "content": [
-                        { "type": "text", "text": CAPABILITY_PROMPT },
-                        { "type": "image_url", "image_url": { "url": capability_image_data_url() } },
-                    ],
-                }],
-                "max_tokens": 16,
-                "stream": false,
-            }),
-            CapabilityUnderTest::Reasoning => json!({
-                "model": wire_model,
-                "messages": [{ "role": "user", "content": CAPABILITY_PROMPT }],
-                "reasoning_effort": "low",
-                "max_tokens": 512,
-                "stream": false,
-            }),
-        },
-        "anthropic" => match capability {
-            CapabilityUnderTest::Text => json!({
-                "model": wire_model,
-                "max_tokens": 16,
-                "messages": [{ "role": "user", "content": CAPABILITY_PROMPT }],
-            }),
-            CapabilityUnderTest::Tools => json!({
-                "model": wire_model,
-                "max_tokens": 64,
-                "messages": [{ "role": "user", "content": CAPABILITY_TOOL_PROMPT }],
-                "tools": [{
-                    "name": "probe_ping",
-                    "description": "routecodex capability probe",
-                    "input_schema": { "type": "object", "properties": {} },
-                }],
-                "tool_choice": { "type": "tool", "name": "probe_ping" },
-            }),
-            CapabilityUnderTest::Vision => json!({
-                "model": wire_model,
-                "max_tokens": 16,
-                "messages": [{
-                    "role": "user",
-                    "content": [
-                        { "type": "text", "text": CAPABILITY_PROMPT },
-                        {
-                            "type": "image",
-                            "source": {
-                                "type": "base64",
-                                "media_type": "image/png",
-                                "data": CAPABILITY_IMAGE_PNG_BASE64,
-                            },
-                        },
-                    ],
-                }],
-            }),
-            CapabilityUnderTest::Reasoning => json!({
-                "model": wire_model,
-                "max_tokens": 1024,
-                "thinking": { "type": "enabled", "budget_tokens": 512 },
-                "messages": [{ "role": "user", "content": CAPABILITY_PROMPT }],
-            }),
-        },
-        "gemini" => match capability {
-            CapabilityUnderTest::Text => json!({
-                "contents": [{ "role": "user", "parts": [{ "text": CAPABILITY_PROMPT }] }],
-                "generationConfig": { "maxOutputTokens": 16 },
-            }),
-            CapabilityUnderTest::Tools => json!({
-                "contents": [{ "role": "user", "parts": [{ "text": CAPABILITY_TOOL_PROMPT }] }],
-                "tools": [{
-                    "functionDeclarations": [{
-                        "name": "probe_ping",
-                        "description": "routecodex capability probe",
-                        "parameters": { "type": "OBJECT", "properties": {} },
-                    }],
-                }],
-                "toolConfig": { "functionCallingConfig": { "mode": "ANY" } },
-                "generationConfig": { "maxOutputTokens": 64 },
-            }),
-            CapabilityUnderTest::Vision => json!({
-                "contents": [{
-                    "role": "user",
-                    "parts": [
-                        { "text": CAPABILITY_PROMPT },
-                        { "inlineData": { "mimeType": "image/png", "data": CAPABILITY_IMAGE_PNG_BASE64 } },
-                    ],
-                }],
-                "generationConfig": { "maxOutputTokens": 16 },
-            }),
-            CapabilityUnderTest::Reasoning => json!({
-                "contents": [{ "role": "user", "parts": [{ "text": CAPABILITY_PROMPT }] }],
-                "generationConfig": { "maxOutputTokens": 512, "thinkingConfig": { "includeThoughts": true } },
-            }),
-        },
-        "responses" => match capability {
-            CapabilityUnderTest::Text => json!({
-                "model": wire_model,
-                "input": [{
-                    "role": "user",
-                    "content": [{ "type": "input_text", "text": CAPABILITY_PROMPT }],
-                }],
-                "max_output_tokens": 16,
-                "stream": false,
-            }),
-            CapabilityUnderTest::Tools => json!({
-                "model": wire_model,
-                "input": [{
-                    "role": "user",
-                    "content": [{ "type": "input_text", "text": CAPABILITY_TOOL_PROMPT }],
-                }],
-                "tools": [{
-                    "type": "function",
-                    "name": "probe_ping",
-                    "description": "routecodex capability probe",
-                    "parameters": { "type": "object", "properties": {} },
-                }],
-                "tool_choice": { "type": "function", "name": "probe_ping" },
-                "max_output_tokens": 64,
-                "stream": false,
-            }),
-            CapabilityUnderTest::Vision => json!({
-                "model": wire_model,
-                "input": [{
-                    "role": "user",
-                    "content": [
-                        { "type": "input_text", "text": CAPABILITY_PROMPT },
-                        { "type": "input_image", "image_url": capability_image_data_url() },
-                    ],
-                }],
-                "max_output_tokens": 16,
-                "stream": false,
-            }),
-            CapabilityUnderTest::Reasoning => json!({
-                "model": wire_model,
-                "input": [{
-                    "role": "user",
-                    "content": [{ "type": "input_text", "text": CAPABILITY_PROMPT }],
-                }],
-                "reasoning": { "effort": "low" },
-                "max_output_tokens": 512,
-                "stream": false,
-            }),
-        },
-        _ => return None,
+    routecodex_v3_config::table_fsm::select(CAPABILITY_REQUEST_BODIES, |row| {
+        row.0 == provider_type && row.1 == capability
+    })
+    .map(|row| match row.2 {
+        CapabilityRequestBodyKind::OpenAiChatText => openai_chat_text_body(wire_model),
+        CapabilityRequestBodyKind::OpenAiChatTools => openai_chat_tools_body(wire_model),
+        CapabilityRequestBodyKind::OpenAiChatVision => openai_chat_vision_body(wire_model),
+        CapabilityRequestBodyKind::OpenAiChatReasoning => openai_chat_reasoning_body(wire_model),
+        CapabilityRequestBodyKind::AnthropicText => anthropic_text_body(wire_model),
+        CapabilityRequestBodyKind::AnthropicTools => anthropic_tools_body(wire_model),
+        CapabilityRequestBodyKind::AnthropicVision => anthropic_vision_body(wire_model),
+        CapabilityRequestBodyKind::AnthropicReasoning => anthropic_reasoning_body(wire_model),
+        CapabilityRequestBodyKind::GeminiText => gemini_text_body(wire_model),
+        CapabilityRequestBodyKind::GeminiTools => gemini_tools_body(wire_model),
+        CapabilityRequestBodyKind::GeminiVision => gemini_vision_body(wire_model),
+        CapabilityRequestBodyKind::GeminiReasoning => gemini_reasoning_body(wire_model),
+        CapabilityRequestBodyKind::ResponsesText => responses_text_body(wire_model),
+        CapabilityRequestBodyKind::ResponsesTools => responses_tools_body(wire_model),
+        CapabilityRequestBodyKind::ResponsesVision => responses_vision_body(wire_model),
+        CapabilityRequestBodyKind::ResponsesReasoning => responses_reasoning_body(wire_model),
     })
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CapabilitySatisfiedKind {
+    Completion,
+    ToolCall,
+    Reasoning,
+}
+
+// @table:decisions object=CapabilitySatisfiedCheck module=provider-models
+const CAPABILITY_SATISFIED_CHECKS: &[(CapabilityUnderTest, CapabilitySatisfiedKind)] = &[
+    (
+        CapabilityUnderTest::Text,
+        CapabilitySatisfiedKind::Completion,
+    ),
+    (
+        CapabilityUnderTest::Vision,
+        CapabilitySatisfiedKind::Completion,
+    ),
+    (
+        CapabilityUnderTest::Tools,
+        CapabilitySatisfiedKind::ToolCall,
+    ),
+    (
+        CapabilityUnderTest::Reasoning,
+        CapabilitySatisfiedKind::Reasoning,
+    ),
+];
+
+// @table:decisions object=CapabilityDetail module=provider-models
+const CAPABILITY_DETAILS: &[(CapabilityUnderTest, bool, &str)] = &[
+    (
+        CapabilityUnderTest::Text,
+        true,
+        "provider returned a completion for a minimal text request",
+    ),
+    (
+        CapabilityUnderTest::Text,
+        false,
+        "provider answered the text request without a completion",
+    ),
+    (
+        CapabilityUnderTest::Tools,
+        true,
+        "provider returned a tool call for the probe tool",
+    ),
+    (
+        CapabilityUnderTest::Tools,
+        false,
+        "provider answered the tool request without a tool call",
+    ),
+    (
+        CapabilityUnderTest::Vision,
+        true,
+        "provider accepted a minimal image part and returned a completion",
+    ),
+    (
+        CapabilityUnderTest::Vision,
+        false,
+        "provider answered the image request without a completion",
+    ),
+    (
+        CapabilityUnderTest::Reasoning,
+        true,
+        "provider returned reasoning output",
+    ),
+    (
+        CapabilityUnderTest::Reasoning,
+        false,
+        "provider answered the reasoning request without reasoning output",
+    ),
+];
 
 fn capability_satisfied(
     provider_type: &str,
     capability: CapabilityUnderTest,
     body: &Value,
 ) -> bool {
-    match capability {
-        CapabilityUnderTest::Text | CapabilityUnderTest::Vision => {
-            has_completion(provider_type, body)
-        }
-        CapabilityUnderTest::Tools => has_tool_call(provider_type, body),
-        CapabilityUnderTest::Reasoning => has_reasoning_output(provider_type, body),
-    }
+    routecodex_v3_config::table_fsm::select(CAPABILITY_SATISFIED_CHECKS, |row| row.0 == capability)
+        .is_some_and(|row| match row.1 {
+            CapabilitySatisfiedKind::Completion => has_completion(provider_type, body),
+            CapabilitySatisfiedKind::ToolCall => has_tool_call(provider_type, body),
+            CapabilitySatisfiedKind::Reasoning => has_reasoning_output(provider_type, body),
+        })
 }
 
 fn capability_detail(capability: CapabilityUnderTest, passed: bool) -> &'static str {
-    match (capability, passed) {
-        (CapabilityUnderTest::Text, true) => {
-            "provider returned a completion for a minimal text request"
-        }
-        (CapabilityUnderTest::Text, false) => {
-            "provider answered the text request without a completion"
-        }
-        (CapabilityUnderTest::Tools, true) => "provider returned a tool call for the probe tool",
-        (CapabilityUnderTest::Tools, false) => {
-            "provider answered the tool request without a tool call"
-        }
-        (CapabilityUnderTest::Vision, true) => {
-            "provider accepted a minimal image part and returned a completion"
-        }
-        (CapabilityUnderTest::Vision, false) => {
-            "provider answered the image request without a completion"
-        }
-        (CapabilityUnderTest::Reasoning, true) => "provider returned reasoning output",
-        (CapabilityUnderTest::Reasoning, false) => {
-            "provider answered the reasoning request without reasoning output"
-        }
-    }
+    routecodex_v3_config::table_fsm::select(CAPABILITY_DETAILS, |row| {
+        row.0 == capability && row.1 == passed
+    })
+    .map(|row| row.2)
+    .expect("capability detail table must cover every capability and result")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProviderProbeResponseShape {
+    OpenAiChat,
+    Anthropic,
+    Gemini,
+    Responses,
+}
+
+fn openai_chat_has_completion(body: &Value) -> bool {
+    body.get("choices")
+        .and_then(Value::as_array)
+        .is_some_and(|choices| !choices.is_empty())
+}
+fn anthropic_has_completion(body: &Value) -> bool {
+    body.get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|content| !content.is_empty())
+}
+fn gemini_has_completion(body: &Value) -> bool {
+    body.pointer("/candidates/0/content/parts")
+        .and_then(Value::as_array)
+        .is_some_and(|parts| !parts.is_empty())
+}
+fn responses_has_completion(body: &Value) -> bool {
+    body.get("output")
+        .and_then(Value::as_array)
+        .is_some_and(|output| !output.is_empty())
+}
+
+fn openai_chat_has_tool_call(body: &Value) -> bool {
+    body.get("choices")
+        .and_then(Value::as_array)
+        .is_some_and(|choices| {
+            choices.iter().any(|choice| {
+                let message = choice.get("message").unwrap_or(choice);
+                message
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .is_some_and(|calls| !calls.is_empty())
+            })
+        })
+}
+fn anthropic_has_tool_call(body: &Value) -> bool {
+    body.get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|content| {
+            content
+                .iter()
+                .any(|part| part.get("type").and_then(Value::as_str) == Some("tool_use"))
+        })
+}
+fn gemini_has_tool_call(body: &Value) -> bool {
+    body.get("candidates")
+        .and_then(Value::as_array)
+        .is_some_and(|candidates| {
+            candidates.iter().any(|candidate| {
+                candidate
+                    .pointer("/content/parts")
+                    .and_then(Value::as_array)
+                    .is_some_and(|parts| {
+                        parts.iter().any(|part| part.get("functionCall").is_some())
+                    })
+            })
+        })
+}
+fn responses_has_tool_call(body: &Value) -> bool {
+    body.get("output")
+        .and_then(Value::as_array)
+        .is_some_and(|output| {
+            output
+                .iter()
+                .any(|item| item.get("type").and_then(Value::as_str) == Some("function_call"))
+        })
+}
+
+fn openai_chat_has_reasoning(body: &Value) -> bool {
+    body.get("choices")
+        .and_then(Value::as_array)
+        .is_some_and(|choices| {
+            choices.iter().any(|choice| {
+                let message = choice.get("message").unwrap_or(choice);
+                ["reasoning_content", "reasoning"]
+                    .iter()
+                    .any(|key| message.get(*key).is_some_and(non_empty))
+            })
+        })
+}
+// @table:decisions object=AnthropicReasoningPartTypes module=admin-provider-models
+const ANTHROPIC_REASONING_PART_TYPES: &[(&str, bool)] =
+    &[("thinking", true), ("redacted_thinking", true)];
+
+fn anthropic_has_reasoning(body: &Value) -> bool {
+    body.get("content")
+        .and_then(Value::as_array)
+        .is_some_and(|content| {
+            content.iter().any(|part| {
+                part.get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|part_type| {
+                        routecodex_v3_config::table_fsm::contains_key(
+                            ANTHROPIC_REASONING_PART_TYPES,
+                            part_type,
+                        )
+                    })
+            })
+        })
+}
+fn gemini_has_reasoning(body: &Value) -> bool {
+    body.get("candidates")
+        .and_then(Value::as_array)
+        .is_some_and(|candidates| {
+            candidates.iter().any(|candidate| {
+                candidate
+                    .pointer("/content/parts")
+                    .and_then(Value::as_array)
+                    .is_some_and(|parts| {
+                        parts
+                            .iter()
+                            .any(|part| part.get("thought").and_then(Value::as_bool) == Some(true))
+                    })
+            })
+        })
+}
+fn responses_has_reasoning(body: &Value) -> bool {
+    body.get("output")
+        .and_then(Value::as_array)
+        .is_some_and(|output| {
+            output
+                .iter()
+                .any(|item| item.get("type").and_then(Value::as_str) == Some("reasoning"))
+        })
+}
+
+struct ProviderProbeResponseHandler {
+    provider_type: &'static str,
+    response_shape: ProviderProbeResponseShape,
+}
+
+// @table:decisions object=ProviderProbeResponseHandler module=provider-models
+const PROVIDER_PROBE_RESPONSE_HANDLERS: &[ProviderProbeResponseHandler] = &[
+    ProviderProbeResponseHandler {
+        provider_type: "openai_chat",
+        response_shape: ProviderProbeResponseShape::OpenAiChat,
+    },
+    ProviderProbeResponseHandler {
+        provider_type: "anthropic",
+        response_shape: ProviderProbeResponseShape::Anthropic,
+    },
+    ProviderProbeResponseHandler {
+        provider_type: "gemini",
+        response_shape: ProviderProbeResponseShape::Gemini,
+    },
+    ProviderProbeResponseHandler {
+        provider_type: "responses",
+        response_shape: ProviderProbeResponseShape::Responses,
+    },
+];
+
+fn provider_probe_response_handler(
+    provider_type: &str,
+) -> Option<&'static ProviderProbeResponseHandler> {
+    routecodex_v3_config::table_fsm::select(PROVIDER_PROBE_RESPONSE_HANDLERS, |row| {
+        row.provider_type == provider_type
+    })
 }
 
 fn has_completion(provider_type: &str, body: &Value) -> bool {
-    match provider_type {
-        "openai_chat" => body
-            .get("choices")
-            .and_then(Value::as_array)
-            .is_some_and(|choices| !choices.is_empty()),
-        "anthropic" => body
-            .get("content")
-            .and_then(Value::as_array)
-            .is_some_and(|content| !content.is_empty()),
-        "gemini" => body
-            .pointer("/candidates/0/content/parts")
-            .and_then(Value::as_array)
-            .is_some_and(|parts| !parts.is_empty()),
-        "responses" => body
-            .get("output")
-            .and_then(Value::as_array)
-            .is_some_and(|output| !output.is_empty()),
-        _ => false,
-    }
+    provider_probe_response_handler(provider_type).is_some_and(|handler| {
+        match handler.response_shape {
+            ProviderProbeResponseShape::OpenAiChat => openai_chat_has_completion(body),
+            ProviderProbeResponseShape::Anthropic => anthropic_has_completion(body),
+            ProviderProbeResponseShape::Gemini => gemini_has_completion(body),
+            ProviderProbeResponseShape::Responses => responses_has_completion(body),
+        }
+    })
 }
 
 fn has_tool_call(provider_type: &str, body: &Value) -> bool {
-    match provider_type {
-        "openai_chat" => body
-            .get("choices")
-            .and_then(Value::as_array)
-            .is_some_and(|choices| {
-                choices.iter().any(|choice| {
-                    let message = choice.get("message").unwrap_or(choice);
-                    message
-                        .get("tool_calls")
-                        .and_then(Value::as_array)
-                        .is_some_and(|calls| !calls.is_empty())
-                })
-            }),
-        "anthropic" => body
-            .get("content")
-            .and_then(Value::as_array)
-            .is_some_and(|content| {
-                content
-                    .iter()
-                    .any(|part| part.get("type").and_then(Value::as_str) == Some("tool_use"))
-            }),
-        "gemini" => body
-            .get("candidates")
-            .and_then(Value::as_array)
-            .is_some_and(|candidates| {
-                candidates.iter().any(|candidate| {
-                    candidate
-                        .pointer("/content/parts")
-                        .and_then(Value::as_array)
-                        .is_some_and(|parts| {
-                            parts.iter().any(|part| part.get("functionCall").is_some())
-                        })
-                })
-            }),
-        "responses" => body
-            .get("output")
-            .and_then(Value::as_array)
-            .is_some_and(|output| {
-                output
-                    .iter()
-                    .any(|item| item.get("type").and_then(Value::as_str) == Some("function_call"))
-            }),
-        _ => false,
-    }
+    provider_probe_response_handler(provider_type).is_some_and(|handler| {
+        match handler.response_shape {
+            ProviderProbeResponseShape::OpenAiChat => openai_chat_has_tool_call(body),
+            ProviderProbeResponseShape::Anthropic => anthropic_has_tool_call(body),
+            ProviderProbeResponseShape::Gemini => gemini_has_tool_call(body),
+            ProviderProbeResponseShape::Responses => responses_has_tool_call(body),
+        }
+    })
 }
 
 fn has_reasoning_output(provider_type: &str, body: &Value) -> bool {
-    match provider_type {
-        "openai_chat" => body
-            .get("choices")
-            .and_then(Value::as_array)
-            .is_some_and(|choices| {
-                choices.iter().any(|choice| {
-                    let message = choice.get("message").unwrap_or(choice);
-                    ["reasoning_content", "reasoning"]
-                        .iter()
-                        .any(|key| message.get(*key).is_some_and(non_empty))
-                })
-            }),
-        "anthropic" => body
-            .get("content")
-            .and_then(Value::as_array)
-            .is_some_and(|content| {
-                content.iter().any(|part| {
-                    matches!(
-                        part.get("type").and_then(Value::as_str),
-                        Some("thinking") | Some("redacted_thinking")
-                    )
-                })
-            }),
-        "gemini" => body
-            .get("candidates")
-            .and_then(Value::as_array)
-            .is_some_and(|candidates| {
-                candidates.iter().any(|candidate| {
-                    candidate
-                        .pointer("/content/parts")
-                        .and_then(Value::as_array)
-                        .is_some_and(|parts| {
-                            parts.iter().any(|part| {
-                                part.get("thought").and_then(Value::as_bool) == Some(true)
-                            })
-                        })
-                })
-            }),
-        "responses" => body
-            .get("output")
-            .and_then(Value::as_array)
-            .is_some_and(|output| {
-                output
-                    .iter()
-                    .any(|item| item.get("type").and_then(Value::as_str) == Some("reasoning"))
-            }),
-        _ => false,
-    }
+    provider_probe_response_handler(provider_type).is_some_and(|handler| {
+        match handler.response_shape {
+            ProviderProbeResponseShape::OpenAiChat => openai_chat_has_reasoning(body),
+            ProviderProbeResponseShape::Anthropic => anthropic_has_reasoning(body),
+            ProviderProbeResponseShape::Gemini => gemini_has_reasoning(body),
+            ProviderProbeResponseShape::Responses => responses_has_reasoning(body),
+        }
+    })
 }
 
 fn non_empty(value: &Value) -> bool {

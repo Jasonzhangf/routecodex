@@ -466,7 +466,7 @@ impl V3DirectProtocolCodec for V3ResponsesDirectCodec {
         raw: V3ProviderResp14Raw,
         context: V3DirectResponseCompatContext,
     ) -> V3DirectResponseProjectionFuture {
-        let registry = control.hook_registry.clone();
+        let registry = control.hook_registry;
         Box::pin(async move {
             registry
                 .run_response_projection_with_context(raw, context)

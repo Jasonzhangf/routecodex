@@ -298,17 +298,9 @@ pub struct V3RequestFactScope<'a> {
     pub blocked_compact_providers: &'a BTreeSet<String>,
 }
 
-pub fn classify_health_block_kind(
-    projection: &V3ProviderSchedulingProjection,
-    cooldown_until_ms: Option<u64>,
-) -> V3HealthBlockKind {
-    select_chip::resolve_health_block(
-        projection.available,
-        false,
-        &projection.blocked_scopes,
-        cooldown_until_ms,
-    )
-}
+// @table:decisions object=DefaultTierDroppedCapabilities module=target
+const DEFAULT_TIER_DROPPED_CAPABILITIES: &[(&str, bool)] =
+    &[("web_search", true), ("multimodal", true), ("vision", true)];
 
 pub struct V3TopologyTargetFactInput<'a> {
     pub manifest: &'a V3Config05ManifestPublished,
@@ -879,13 +871,25 @@ impl V3TargetInterpreter {
                             candidate.auth_alias,
                             candidate.model_id
                         ),
-                        V3CandidateEligibilityVerdict::ConcurrencySaturated => format!(
-                            "{}:{}:{}:{}:provider_concurrency_saturated",
-                            candidate.provider_id,
-                            candidate.interface_id,
-                            candidate.auth_alias,
-                            candidate.model_id
-                        ),
+                        V3CandidateEligibilityVerdict::ConcurrencySaturated => {
+                            if select_chip::concurrency_saturation_triggers_slot_wait(
+                                facts.health_available,
+                            ) {
+                                format!(
+                                    "{}:{}:{}:{}:provider_concurrency_saturated",
+                                    candidate.provider_id,
+                                    candidate.interface_id,
+                                    candidate.auth_alias,
+                                    candidate.model_id
+                                )
+                            } else {
+                                format_candidate_scheduling_unavailable(
+                                    candidate,
+                                    &projection,
+                                    facts.health_block_kind,
+                                )
+                            }
+                        }
                         V3CandidateEligibilityVerdict::AccountRotationNotCurrent => format!(
                             "{}:{}:{}:{}:account_rotation_not_current",
                             candidate.provider_id,
@@ -1058,7 +1062,10 @@ impl V3TargetInterpreter {
             // session placeholder for a selected text-only target.
             if entry.pool_id == "default" {
                 required_capabilities.retain(|capability| {
-                    !matches!(capability.as_str(), "web_search" | "multimodal" | "vision")
+                    !routecodex_v3_config::table_fsm::contains_key(
+                        DEFAULT_TIER_DROPPED_CAPABILITIES,
+                        capability.as_str(),
+                    )
                 });
             }
             let mut visited = BTreeSet::new();
@@ -1301,17 +1308,6 @@ impl V3TargetInterpreter {
             .and_then(|provider| provider.models.get(&candidate.model_id))
             .and_then(|model| model.exclude_at_estimated_turns)
             .is_none_or(|threshold| estimate < threshold.get())
-    }
-
-    pub fn ignores_single_candidate_automatic_cooldown(
-        candidate_count: usize,
-        blocked_scopes: &[String],
-    ) -> bool {
-        candidate_count == 1
-            && matches!(
-                select_chip::resolve_health_block(false, false, blocked_scopes, None),
-                V3HealthBlockKind::RevivableAutoCooldown { .. }
-            )
     }
 
     /// Whether `now_ms` falls inside the candidate's declared availability

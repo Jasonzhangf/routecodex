@@ -35,15 +35,25 @@ pub(crate) enum V3HubInboundHistoryField {
 /// The single decision that maps a request to the field inbound will read as
 /// the conversation history. Owned here so the canonicalizer and the refill
 /// continuation construction cannot diverge.
+// @table:decisions object=InboundOpaqueResponsesInputTypes module=runtime-inbound-normalized
+const INBOUND_OPAQUE_RESPONSES_INPUT_TYPES: &[(&str, bool)] = &[
+    ("agent_message", true),
+    ("web_search", true),
+    ("web_search_call", true),
+];
+// @table:decisions object=InboundCanonicalToolDeclarationTypes module=runtime-inbound-normalized
+const INBOUND_CANONICAL_TOOL_DECLARATION_TYPES: &[(&str, bool)] =
+    &[("namespace", true), ("function", true), ("custom", true)];
+
 pub(crate) fn v3_hub_inbound_history_field(
     entry_protocol: V3HubEntryProtocol,
     payload: &Value,
 ) -> V3HubInboundHistoryField {
     match entry_protocol {
         V3HubEntryProtocol::Gemini => V3HubInboundHistoryField::Contents,
-        V3HubEntryProtocol::Anthropic | V3HubEntryProtocol::OpenAiChat => {
-            V3HubInboundHistoryField::Messages
-        }
+        V3HubEntryProtocol::Anthropic
+        | V3HubEntryProtocol::OpenAiChat
+        | V3HubEntryProtocol::OpenAiImages => V3HubInboundHistoryField::Messages,
         V3HubEntryProtocol::Responses => {
             let has_input = payload.get("input").is_some();
             let has_messages = payload.get("messages").and_then(Value::as_array).is_some();
@@ -174,6 +184,28 @@ fn normalize_v3_hub_req_inbound_02_payload(
             previous: input,
             semantic_protocol: V3HubRequestSemanticProtocol::Chat,
             canonicalized_from_responses: true,
+            memory_raw_capture_guidance_injected: false,
+        });
+    }
+    if input.entry_protocol == V3HubEntryProtocol::OpenAiChat {
+        use crate::protocol_tables::stage_tables::{run_stage, stage_tables, V3Stage, V3StageOp};
+        let identity_table = stage_tables()
+            .and_then(|tables| tables.rules(V3Stage::RequestInbound, "openai_chat"))
+            .is_ok_and(|rules| {
+                !rules.is_empty() && rules.iter().all(|rule| rule.op == V3StageOp::Preserve)
+            });
+        if !identity_table {
+            let source_payload = std::mem::replace(&mut input.payload.0, Arc::new(Value::Null));
+            let source_payload =
+                Arc::try_unwrap(source_payload).unwrap_or_else(|arc| (*arc).clone());
+            let projected = run_stage(V3Stage::RequestInbound, "openai_chat", &source_payload, &())
+                .map_err(|error| format!("OpenAI Chat inbound stage projection failed: {error}"))?;
+            input.payload.0 = Arc::new(projected);
+        }
+        return Ok(V3HubReqInbound02Normalized {
+            previous: input,
+            semantic_protocol: V3HubRequestSemanticProtocol::Chat,
+            canonicalized_from_responses: false,
             memory_raw_capture_guidance_injected: false,
         });
     }
@@ -429,10 +461,14 @@ fn v3_caller_agent_projection_keys_present(payload: &Value) -> bool {
 }
 
 fn is_opaque_responses_input_item(item: &Value) -> bool {
-    matches!(
-        item.get("type").and_then(Value::as_str),
-        Some("agent_message" | "web_search" | "web_search_call")
-    )
+    item.get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|item_type| {
+            routecodex_v3_config::table_fsm::contains_key(
+                INBOUND_OPAQUE_RESPONSES_INPUT_TYPES,
+                item_type,
+            )
+        })
 }
 
 /// The complete business contribution inbound accepts for a Responses payload.
@@ -488,10 +524,16 @@ fn v3_hub_responses_effective_tool_declarations(
         .into_iter()
         .flatten()
     {
-        if matches!(
-            tool.get("type").and_then(Value::as_str),
-            Some("namespace" | "function" | "custom")
-        ) {
+        if tool
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|tool_type| {
+                routecodex_v3_config::table_fsm::contains_key(
+                    INBOUND_CANONICAL_TOOL_DECLARATION_TYPES,
+                    tool_type,
+                )
+            })
+        {
             continue;
         }
         if !hosted.iter().any(|seen| seen == tool) {

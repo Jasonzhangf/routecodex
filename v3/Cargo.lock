@@ -79,7 +79,7 @@ checksum = "7f202df86484c868dbad7eaa557ef785d5c66295e41b460ef922eca0723b842c"
 [[package]]
 name = "appsdk-chip-compiler"
 version = "0.1.0"
-source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=420ed345925886d3db3c3016a2935824fc226fb3#420ed345925886d3db3c3016a2935824fc226fb3"
+source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=b2ef3b323718b2ed142a004e2fdfe24ab4473bc3#b2ef3b323718b2ed142a004e2fdfe24ab4473bc3"
 dependencies = [
  "pipeline_runtime",
  "quote",
@@ -90,21 +90,12 @@ dependencies = [
 name = "appsdk-swift"
 version = "1.0.0"
 dependencies = [
- "appsdk-table-engine 0.1.0 (git+https://github.com/Jasonzhangf/routecodex.git?rev=ae45194cbfd7a55b6878e9078e9730a4e0630902)",
+ "appsdk-table-engine",
 ]
 
 [[package]]
 name = "appsdk-table-engine"
 version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "appsdk-table-engine"
-version = "0.1.0"
-source = "git+https://github.com/Jasonzhangf/routecodex.git?rev=ae45194cbfd7a55b6878e9078e9730a4e0630902#ae45194cbfd7a55b6878e9078e9730a4e0630902"
 dependencies = [
  "serde",
  "serde_json",
@@ -838,12 +829,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66"
 
 [[package]]
-name = "libm"
-version = "0.2.16"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -950,9 +935,9 @@ checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 [[package]]
 name = "pipeline_runtime"
 version = "0.4.0"
-source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=420ed345925886d3db3c3016a2935824fc226fb3#420ed345925886d3db3c3016a2935824fc226fb3"
+source = "git+https://github.com/Jasonzhangf/appsdk.git?rev=b2ef3b323718b2ed142a004e2fdfe24ab4473bc3#b2ef3b323718b2ed142a004e2fdfe24ab4473bc3"
 dependencies = [
- "appsdk-table-engine 0.1.0 (git+https://github.com/Jasonzhangf/routecodex.git?rev=ae45194cbfd7a55b6878e9078e9730a4e0630902)",
+ "appsdk-table-engine",
  "serde",
  "serde_json",
 ]
@@ -998,7 +983,9 @@ dependencies = [
 name = "provider-compat-core"
 version = "0.1.0"
 dependencies = [
- "appsdk-table-engine 0.1.0",
+ "appsdk-chip-compiler",
+ "appsdk-table-engine",
+ "pipeline_runtime",
  "regex",
  "serde",
  "serde_json",
@@ -1228,6 +1215,7 @@ dependencies = [
 name = "routecodex-v3-admin"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "axum",
  "chrono",
  "chrono-tz",
@@ -1251,7 +1239,7 @@ dependencies = [
 name = "routecodex-v3-agent-memory"
 version = "0.1.0"
 dependencies = [
- "appsdk-table-engine 0.1.0",
+ "appsdk-table-engine",
  "serde",
  "serde_json",
  "sha2",
@@ -1283,7 +1271,7 @@ name = "routecodex-v3-config"
 version = "0.1.0"
 dependencies = [
  "appsdk-chip-compiler",
- "appsdk-table-engine 0.1.0",
+ "appsdk-table-engine",
  "chrono",
  "chrono-tz",
  "pipeline_runtime",
@@ -1315,6 +1303,7 @@ dependencies = [
 name = "routecodex-v3-debug"
 version = "0.1.0"
 dependencies = [
+ "appsdk-table-engine",
  "bytes",
  "routecodex-v3-config",
  "serde",
@@ -1327,7 +1316,7 @@ dependencies = [
 name = "routecodex-v3-error"
 version = "0.1.0"
 dependencies = [
- "appsdk-table-engine 0.1.0",
+ "appsdk-table-engine",
  "routecodex-v3-debug",
  "serde",
  "serde_json",
@@ -1338,7 +1327,7 @@ name = "routecodex-v3-hooks"
 version = "0.1.0"
 dependencies = [
  "appsdk-chip-compiler",
- "appsdk-table-engine 0.1.0",
+ "appsdk-table-engine",
  "chrono",
  "libc",
  "pipeline_runtime",
@@ -1352,6 +1341,7 @@ name = "routecodex-v3-lifecycle"
 version = "0.1.0"
 dependencies = [
  "appsdk-chip-compiler",
+ "appsdk-table-engine",
  "libc",
  "pipeline_runtime",
  "routecodex-v3-config",
@@ -1372,7 +1362,7 @@ name = "routecodex-v3-oauth"
 version = "0.1.0"
 dependencies = [
  "appsdk-chip-compiler",
- "appsdk-table-engine 0.1.0",
+ "appsdk-table-engine",
  "axum",
  "base64",
  "libc",
@@ -1397,7 +1387,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 1.0.69",
- "wasmi",
 ]
 
 [[package]]
@@ -1430,7 +1419,9 @@ dependencies = [
 name = "routecodex-v3-route-classifier"
 version = "0.1.0"
 dependencies = [
- "appsdk-table-engine 0.1.0",
+ "appsdk-chip-compiler",
+ "appsdk-table-engine",
+ "pipeline_runtime",
  "serde_json",
  "shlex",
 ]
@@ -1502,7 +1493,7 @@ dependencies = [
 name = "routecodex-v3-sse"
 version = "0.1.0"
 dependencies = [
- "appsdk-table-engine 0.1.0",
+ "appsdk-table-engine",
  "bytes",
  "thiserror 1.0.69",
 ]
@@ -1760,26 +1751,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "spin"
-version = "0.9.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
-
-[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
-
-[[package]]
-name = "string-interner"
-version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23de088478b31c349c9ba67816fa55d9355232d63c3afea8bf513e31f0f1d2c0"
-dependencies = [
- "hashbrown 0.15.5",
- "serde",
-]
 
 [[package]]
 name = "strsim"
@@ -2273,7 +2248,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "990065f2fe63003fe337b932cfb5e3b80e0b4d0f5ff650e6985b1048f62c8319"
 dependencies = [
  "leb128fmt",
- "wasmparser 0.244.0",
+ "wasmparser",
 ]
 
 [[package]]
@@ -2285,7 +2260,7 @@ dependencies = [
  "anyhow",
  "indexmap",
  "wasm-encoder",
- "wasmparser 0.244.0",
+ "wasmparser",
 ]
 
 [[package]]
@@ -2299,56 +2274,6 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
-]
-
-[[package]]
-name = "wasmi"
-version = "2.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3f534336d3e3b8dbb46536709482591cfecfc1efa060424242c2a7b0ad1a5ce"
-dependencies = [
- "spin",
- "wasmi_collections",
- "wasmi_core",
- "wasmi_ir",
- "wasmparser 0.228.0",
-]
-
-[[package]]
-name = "wasmi_collections"
-version = "2.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b07dc3cdaeec8e0502b5fb00e92dbf1db10ee8c5324972b7045e68f896289f3"
-dependencies = [
- "string-interner",
-]
-
-[[package]]
-name = "wasmi_core"
-version = "2.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "330754f7444461731da70bfb6f675be079745f1489effa33050907dda71a0a4e"
-dependencies = [
- "libm",
-]
-
-[[package]]
-name = "wasmi_ir"
-version = "2.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1087dd09108e51ea829e584f80443c1c424b811898eda4a832c660294051a3b0"
-dependencies = [
- "wasmi_core",
-]
-
-[[package]]
-name = "wasmparser"
-version = "0.228.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4abf1132c1fdf747d56bbc1bb52152400c70f336870f968b85e89ea422198ae3"
-dependencies = [
- "bitflags",
- "indexmap",
 ]
 
 [[package]]
@@ -2691,7 +2616,7 @@ dependencies = [
  "serde_json",
  "wasm-encoder",
  "wasm-metadata",
- "wasmparser 0.244.0",
+ "wasmparser",
  "wit-parser",
 ]
 
@@ -2710,7 +2635,7 @@ dependencies = [
  "serde_derive",
  "serde_json",
  "unicode-xid",
- "wasmparser 0.244.0",
+ "wasmparser",
 ]
 
 [[package]]

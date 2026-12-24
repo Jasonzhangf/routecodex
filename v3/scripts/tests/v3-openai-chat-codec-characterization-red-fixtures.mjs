@@ -6,12 +6,14 @@ import { spawnSync } from 'node:child_process';
 
 const repoRoot = process.cwd();
 const verifier = resolve(repoRoot, 'v3/scripts/architecture/verify-v3-openai-chat-codec-characterization.mjs');
+const source = 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs';
+const tests = 'v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs';
 const fixtures = [
-  ['hook registration', 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs', 'use super::{', 'use super::{ compile_v3_hub_v1_static_registry,', /forbidden.*compile_v3_hub_v1_static_registry/],
-  ['protocol branch', 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs', 'V3HubEntryProtocol::OpenAiChat', 'V3HubEntryProtocol::Responses', /missing V3HubEntryProtocol::OpenAiChat|forbidden.*Responses/],
-  ['business-name guard revival', 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs', 'use super::{', 'fn reject_side_channel_fields() {}\nuse super::{', /forbidden.*reject_side_channel_fields/],
-  ['tool identity governance revival', 'v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs', 'fn validate_request(payload: &Value) -> Result<(), V3OpenAiChatCodecError> {', 'fn validate_message_tool_identity() {}\nfn validate_request(payload: &Value) -> Result<(), V3OpenAiChatCodecError> {', /forbidden.*validate_message_tool_identity/],
-  ['SSE coverage', 'v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs', 'V3HubTransportIntent::Sse', 'V3HubTransportIntent::Json', /missing V3HubTransportIntent::Sse/],
+  ['hook registration', source, 'use super::{', 'use super::{ compile_v3_hub_v1_static_registry,', /forbidden.*compile_v3_hub_v1_static_registry/],
+  ['protocol branch', source, 'V3HubEntryProtocol::OpenAiChat', 'V3HubEntryProtocol::Responses', /missing V3HubEntryProtocol::OpenAiChat|forbidden.*Responses/],
+  ['business-name guard revival', source, 'use crate::protocol_tables::{', 'fn reject_side_channel_fields() {}\nuse crate::protocol_tables::{', /forbidden.*reject_side_channel_fields/],
+  ['tool identity governance revival', source, 'pub fn validate_v3_openai_chat_client_input_payload(', 'fn validate_message_tool_identity() {}\npub fn validate_v3_openai_chat_client_input_payload(', /forbidden.*validate_message_tool_identity/],
+  ['request validation coverage removed', tests, 'openai_chat_request_validation_accepts_messages', 'openai_chat_request_validation_removed', /missing openai_chat_request_validation_accepts_messages/],
 ];
 const failures = [];
 for (const [name, relative, from, to, diagnostic] of fixtures) {

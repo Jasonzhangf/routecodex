@@ -12,6 +12,8 @@ pub use common::{
     V3HubTransportIntent, V3ProviderCompatProfileId,
 };
 pub use common::{V3HubExecutionMode, V3HubProviderWireProtocol};
+mod protocol_content_layout;
+pub(crate) use protocol_content_layout::protocol_content_layout;
 mod provider_compat_error;
 pub(crate) use provider_compat_error::classify_v3_provider_compat_error;
 pub(crate) use provider_compat_error::provider_request_payload_source;
@@ -41,17 +43,20 @@ use provider_compat_shared::{
 mod relay_runtime_shared;
 #[cfg(test)]
 pub(crate) use relay_runtime_shared::handle_provider_failure_with_response_code_and_active_keys;
+#[cfg(test)]
+pub(crate) use relay_runtime_shared::V3RelayErrorShape;
 pub(crate) use relay_runtime_shared::{
     bind_v3_selected_business_auth_kind, build_v3_relay_observability,
     build_v3_runtime_provider_failed_attempt_evidence_from_error,
     build_v3_runtime_provider_failed_attempt_evidence_from_response, error_output,
     external_http_witness_from_provider_error, external_http_witness_head,
-    extract_error_type_style, extract_message_type_style, provider_pool_exhausted_source,
+extract_error_type_style, extract_message_type_style, provider_pool_exhausted_source,
     provider_request_failure, provider_runtime_failure,
     push_sse_response_chain_trace, relay_external_kind_label, server_routing_group,
     terminalize_provider_failure, wrap_v3_relay_client_sse_usage_observation,
     V3RelayCommittedSseStream, V3RelayProjectedSseStream, V3RelayProviderFailure,
 };
+pub(crate) use crate::provider_target::{build_v3_direct_provider_target, provider_target};
 #[path = "hub_v1/skeleton/relay_runtime_core.rs"]
 mod relay_runtime_core;
 #[path = "hub_v1/relay_request_ingress.rs"]
@@ -63,12 +68,10 @@ pub(crate) use relay_runtime_core::{
 };
 #[path = "hub_v1/codecs/responses/responses_openai_codec.rs"]
 mod responses_openai_codec;
+pub use openai_chat_sse_tree::*;
 pub(crate) use responses_openai_codec::build_v3_chat_assistant_message_from_responses_output_item;
 pub(crate) use responses_openai_codec::build_v3_chat_assistant_reasoning_message_from_responses_output_item;
 pub(crate) use responses_openai_codec::build_v3_chat_canonical_request_from_responses_payload_for_req_inbound;
-#[path = "hub_v1/codecs/codec_table_engine.rs"]
-pub(crate) mod codec_table_engine;
-pub use openai_chat_sse_tree::*;
 pub use responses_sse_tree::*;
 pub use routecodex_v3_protocols::sse_trees::anthropic_sse_tree;
 pub use routecodex_v3_protocols::sse_trees::openai_chat_sse_tree;
@@ -80,10 +83,22 @@ mod stream_transducer;
 pub(crate) use stream_transducer::SseStreamTransducer;
 #[path = "hub_v1/operators/outbound_format/client_metadata_projection.rs"]
 mod client_metadata_projection;
+#[path = "hub_v1/operators/outbound_format/outbound_format_policy_chip.rs"]
+mod outbound_format_policy_chip;
 #[path = "hub_v1/operators/outbound_format/request_outbound_builtin_tool_projection.rs"]
 mod request_outbound_builtin_tool_projection;
 #[path = "hub_v1/operators/outbound_format/request_outbound_format.rs"]
 mod request_outbound_format;
+pub(crate) use outbound_format_policy_chip::{
+    classify_chat_provider_tool_kind, classify_responses_text_format, emit_standard_stream,
+    function_tool_retained_fields, gemini_native_role, is_assistant_role,
+    is_gemini_excluded_tool_declaration_type, is_gemini_native_excluded_field,
+    is_gemini_reasoning_effort_level, is_gemini_tool_choice_field, is_hosted_tool_search_kind,
+    is_non_assistant_role, is_required_tool_choice_kind, is_retained_custom_tool_field,
+    is_retained_tool_result_part_type, is_retained_tool_search_field, is_system_instruction_role,
+    is_tool_result_role, is_unmapped_openai_search_kind, outbound_target_name, role_wire_alias,
+    supports_gemini_reasoning, ChatProviderToolKindClass, ResponsesTextFormatClass,
+};
 #[path = "hub_v1/operators/outbound_format/request_outbound_mcp_names.rs"]
 mod request_outbound_mcp_names;
 #[path = "hub_v1/operators/outbound_format/request_outbound_metadata.rs"]
@@ -215,3 +230,7 @@ pub(crate) use request_outbound_mcp_names::restore_v3_responses_namespace_in_val
 #[cfg(test)]
 #[path = "hub_v1/skeleton/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "hub_v1/stage_table_node_tests.rs"]
+mod stage_table_node_tests;

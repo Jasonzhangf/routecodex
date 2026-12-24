@@ -1157,6 +1157,7 @@ pub const fn v3_http_boundary_error_spec(
 pub fn v3_server_websocket_error_spec(
     code: &'static str,
 ) -> (V3ErrorSourceKind, &'static str, u16) {
+    // @table:decisions object=ServerWebSocketError module=error
     const WS: &[(Option<&str>, V3ErrorSourceKind, u16)] = &[
         (
             Some("invalid_client_event"),

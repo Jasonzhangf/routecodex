@@ -323,15 +323,7 @@ where
     let preplanned = initial_selected_target_present
         || initial_expanded.is_some()
         || initial_protocol_decision.is_some();
-    let prepare_ingress_state = move |control: &C::Control,
-                                      standardized: &C::Standardized,
-                                      initial_control: Option<
-        crate::nodes::V3RequestExecutionControl,
-    >,
-                                      manifest_ref: &V3Config05ManifestPublished,
-                                      health_ref: &V3ProviderFailureRuntimeHealth,
-                                      check_continuation: bool|
-          -> Result<
+    type PrepareIngressStateResult = Result<
         (
             crate::nodes::V3RequestExecutionControl,
             V3ProviderFailureSessionScope,
@@ -342,7 +334,16 @@ where
             V3Error01SourceRaised,
             crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault,
         >,
-    > {
+    >;
+    let prepare_ingress_state = move |control: &C::Control,
+                                      standardized: &C::Standardized,
+                                      initial_control: Option<
+        crate::nodes::V3RequestExecutionControl,
+    >,
+                                      manifest_ref: &V3Config05ManifestPublished,
+                                      health_ref: &V3ProviderFailureRuntimeHealth,
+                                      check_continuation: bool|
+          -> PrepareIngressStateResult {
         let request_execution_control = crate::kernel::resolve_v3_direct_request_execution_control(
             initial_control,
             manifest_ref,
@@ -1170,9 +1171,9 @@ where
                             retry_selected = None;
                             continue;
                         }
-                        consecutive_errors = consecutive_errors.saturating_add(1);
-                        crate::operation_runner::plan_execution::sleep_consecutive_error_backoff(
-                            consecutive_errors,
+                        crate::operation_runner::plan_execution::apply_consecutive_error_backoff(
+                            $dispatched,
+                            &mut consecutive_errors,
                             attempt_budget.residence_deadline(),
                         )
                         .await;
@@ -1409,7 +1410,7 @@ where
         if C::ENTRY_PROTOCOL == "responses"
             && request_origin_kind == crate::operation_runner::V3RequestOriginKind::InternalFollowup
         {
-            if let Err(error) = (hook_registry.restore_direct_refill_history)(
+            if let Err(error) = hook_registry.restore_direct_refill_history(
                 transport_request.body_mut(),
                 &request_execution_control,
                 &selected.candidate.active_key_identity(),

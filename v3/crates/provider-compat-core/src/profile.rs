@@ -215,6 +215,7 @@ pub fn apply_request_compat(
     {
         return Ok(plan);
     }
+    // @table:decisions object=CompatSystemRoleMap module=provider-compat-core
     const ROLE_RULES: &[(SystemRolePolicy, &str, &str)] = &[
         (SystemRolePolicy::SystemToDeveloper, "system", "developer"),
         (SystemRolePolicy::DeveloperToSystem, "developer", "system"),

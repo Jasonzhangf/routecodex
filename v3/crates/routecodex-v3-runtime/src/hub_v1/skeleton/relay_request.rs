@@ -258,7 +258,7 @@ fn govern_normalized_relay_request(
 
 fn finish_relay_request_governance(
     normalized: V3HubReqInbound02Normalized,
-    side_output: Box<GovernChatRequestSideOutput>,
+    side_output: GovernChatRequestSideOutput,
 ) -> V3HubRelayRequestOutcome {
     let governed = build_v3_hub_req_chat_process_04_from_v3_hub_req_inbound_02(normalized);
     V3HubRelayRequestOutcome {
@@ -314,7 +314,7 @@ pub(crate) async fn plan_and_govern_relay_request(
     normalized.previous.payload.0 = Arc::new(payload);
     Ok((
         plan,
-        finish_relay_request_governance(normalized, side_output),
+        finish_relay_request_governance(normalized, *side_output),
     ))
 }
 
@@ -361,7 +361,7 @@ impl V3HubRelayRequestHooks {
     ) -> Result<V3HubRelayRequestOutcome, V3HubRelayRequestError> {
         let (normalized, side_output) =
             run_govern_chat_request(normalized, profile, events, image_history)?;
-        Ok(finish_relay_request_governance(normalized, side_output))
+        Ok(finish_relay_request_governance(normalized, *side_output))
     }
 }
 
@@ -381,7 +381,8 @@ fn govern_protocol_tool_identity_at_req04(
         // 由下方 canonical Chat 治理统一处理，不再对原始 `contents` 二次治理。
         V3HubEntryProtocol::Gemini
         | V3HubEntryProtocol::Responses
-        | V3HubEntryProtocol::Anthropic => Ok(false),
+        | V3HubEntryProtocol::Anthropic
+        | V3HubEntryProtocol::OpenAiImages => Ok(false),
     }
 }
 

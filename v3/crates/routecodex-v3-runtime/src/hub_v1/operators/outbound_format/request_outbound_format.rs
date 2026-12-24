@@ -1,5 +1,19 @@
+use super::ResponsesTextFormatClass;
 use super::V3HubEntryProtocol;
+use crate::protocol_tables::stage_tables::{run_stage, V3Stage, V3StageOperator};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+
+// @table:decisions object=ResponsesToolAssociationFields module=outbound-format
+const RESPONSES_TOOL_ASSOCIATION_FIELDS: &[(&str, bool)] = &[
+    ("tool_index", true),
+    ("declaration_index", true),
+    ("canonical_index", true),
+    ("tool_fields", true),
+    ("bindings", true),
+    ("fields", true),
+    ("parameters_json_schema_present", true),
+];
 
 /// Gemini's URL action carries transport intent. The other standard protocols
 /// represent that same intent in the provider request's `stream` field.
@@ -9,10 +23,7 @@ pub(crate) fn project_standard_request_transport_intent(
     target: super::V3HubProviderWireProtocol,
     intent: super::V3HubTransportIntent,
 ) {
-    if entry == V3HubEntryProtocol::Gemini
-        && target != super::V3HubProviderWireProtocol::Gemini
-        && intent == super::V3HubTransportIntent::Sse
-    {
+    if super::emit_standard_stream(entry, target, intent) {
         if let Some(row) = payload.as_object_mut() {
             row.insert("stream".into(), Value::Bool(true));
         }
@@ -120,33 +131,81 @@ fn build_v3_openai_responses_request_from_chat_canonical_with_drops_and_options(
     build_v3_openai_responses_request_from_projected_chat_canonical(projected_source, drops)
 }
 
+struct OpenAiChatRequestOutboundOperators;
+
+impl V3StageOperator for OpenAiChatRequestOutboundOperators {
+    fn apply(
+        &self,
+        operator: &str,
+        _root: &Value,
+        _source: Option<&Value>,
+        output: &mut Map<String, Value>,
+        _scratch: &mut BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        match operator {
+            "openai_chat.reasoning_effort_from_reasoning" => {
+                if let Some(effort) = project_openai_chat_reasoning_effort_from_reasoning(output) {
+                    output
+                        .entry("reasoning_effort".to_string())
+                        .or_insert(effort);
+                }
+                Ok(())
+            }
+            other => Err(format!(
+                "unknown openai_chat request outbound stage operator '{other}'"
+            )),
+        }
+    }
+}
+
+struct ResponsesRequestOutboundOperators;
+
+impl V3StageOperator for ResponsesRequestOutboundOperators {
+    fn apply(
+        &self,
+        operator: &str,
+        _root: &Value,
+        source: Option<&Value>,
+        output: &mut Map<String, Value>,
+        _scratch: &mut BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        match operator {
+            "responses.input_from_messages" => {
+                let messages = source.and_then(Value::as_array).ok_or_else(|| {
+                    "Responses provider wire requires Chat canonical messages".to_string()
+                })?;
+                output.insert(
+                    "input".to_string(),
+                    build_responses_input_from_chat_messages(messages)?,
+                );
+                Ok(())
+            }
+            other => Err(format!(
+                "unknown responses request outbound stage operator '{other}'"
+            )),
+        }
+    }
+}
+
 fn build_v3_openai_responses_request_from_projected_chat_canonical(
     projected_source: Value,
     drops: Vec<V3ProjectionDropRecord>,
 ) -> Result<(Value, Vec<V3ProjectionDropRecord>), String> {
-    let messages = projected_source
+    if projected_source
         .get("messages")
         .and_then(Value::as_array)
-        .ok_or_else(|| "Responses provider wire requires Chat canonical messages".to_string())?;
-    let mut responses_payload = Map::new();
-    if let Some(model) = projected_source.get("model") {
-        responses_payload.insert("model".to_string(), model.clone());
-    }
-    responses_payload.insert(
-        "input".to_string(),
-        build_responses_input_from_chat_messages(messages)?,
-    );
-    let walker = crate::operation_runner::field_walker::chat_to_provider_walker("responses")?;
-    for (key, value) in projected_source
-        .as_object()
-        .into_iter()
-        .flat_map(|source| source.iter())
-        .filter(|(key, _)| walker.accepts_chat_to_provider_field(key))
+        .is_none()
     {
-        responses_payload.insert(key.clone(), value.clone());
+        return Err("Responses provider wire requires Chat canonical messages".to_string());
     }
+    let responses_payload = run_stage(
+        V3Stage::RequestOutbound,
+        "responses",
+        &projected_source,
+        &ResponsesRequestOutboundOperators,
+    )?;
     Ok((
-        normalize_responses_payload_for_provider_standard(&Value::Object(responses_payload))?,
+        normalize_responses_payload_for_provider_standard(&responses_payload)?,
         drops,
     ))
 }
@@ -178,14 +237,10 @@ fn normalize_responses_input_content_parts(payload: &mut Value) {
         return;
     };
     for item in items {
-        let is_non_assistant_message =
-            item.get("role")
-                .and_then(Value::as_str)
-                .is_some_and(|role| {
-                    role.eq_ignore_ascii_case("user")
-                        || role.eq_ignore_ascii_case("system")
-                        || role.eq_ignore_ascii_case("developer")
-                });
+        let is_non_assistant_message = item
+            .get("role")
+            .and_then(Value::as_str)
+            .is_some_and(|role| super::is_non_assistant_role(&role.to_ascii_lowercase()));
         if !is_non_assistant_message {
             continue;
         }
@@ -222,7 +277,7 @@ fn responses_input_accepts_system_instruction_prefix(payload: &Value) -> bool {
                     || item
                         .get("role")
                         .and_then(Value::as_str)
-                        .is_some_and(|role| matches!(role, "user" | "system" | "developer"))
+                        .is_some_and(|role| super::is_non_assistant_role(role))
             })
         })
 }
@@ -256,10 +311,10 @@ fn lift_responses_instructions_into_input(payload: &mut Value, instructions: Str
 
 fn responses_input_item_is_system_message(item: &Value) -> bool {
     item.get("type").and_then(Value::as_str) == Some("message")
-        && matches!(
-            item.get("role").and_then(Value::as_str),
-            Some("system" | "developer")
-        )
+        && item
+            .get("role")
+            .and_then(Value::as_str)
+            .is_some_and(|role| super::is_system_instruction_role(role))
 }
 
 fn responses_system_message_contains(item: &Value, needle: &str) -> bool {
@@ -327,41 +382,44 @@ pub(crate) fn build_v3_anthropic_provider_request_source_from_chat_canonical_wit
     payload: &Value,
     entry_protocol: V3HubEntryProtocol,
 ) -> Result<(Value, Vec<V3ProjectionDropRecord>), String> {
-    match entry_protocol {
-        V3HubEntryProtocol::Responses => {
-            if payload.get("messages").and_then(Value::as_array).is_some() {
-                return project_outbound_payload_for_target_protocol_with_drops(
-                    payload,
-                    V3OutboundTargetProtocol::Anthropic,
-                );
-            }
-            Err("Responses entry to Anthropic provider wire requires governed Chat extension messages".to_string())
-        }
-        V3HubEntryProtocol::Anthropic | V3HubEntryProtocol::OpenAiChat => {
-            if payload.get("messages").and_then(Value::as_array).is_some() {
-                return project_outbound_payload_for_target_protocol_with_drops(
-                    payload,
-                    V3OutboundTargetProtocol::Anthropic,
-                );
-            }
-            Err("Anthropic provider wire requires governed Chat/Anthropic messages".to_string())
-        }
-        V3HubEntryProtocol::Gemini => {
-            // Gemini 请求已在 ReqInbound02 归一化为 canonical Chat `messages`；这里
-            // 复用与 Anthropic/OpenAiChat 相同的标准 Anthropic projection，不再需要
-            // Gemini→Anthropic 成对 converter。
-            if payload.get("messages").and_then(Value::as_array).is_some() {
-                return project_outbound_payload_for_target_protocol_with_drops(
-                    payload,
-                    V3OutboundTargetProtocol::Anthropic,
-                );
-            }
-            Err(
-                "Gemini entry to Anthropic provider wire requires canonicalized Chat messages"
-                    .to_string(),
-            )
-        }
+    if payload.get("messages").and_then(Value::as_array).is_none() {
+        return Err(anthropic_outbound_entry_error(entry_protocol).to_string());
     }
+    // Gemini 请求已在 ReqInbound02 归一化为 canonical Chat `messages`；这里
+    // 复用与 Anthropic/OpenAiChat 相同的标准 Anthropic projection，不再需要
+    // Gemini→Anthropic 成对 converter。
+    project_outbound_payload_for_target_protocol_with_drops(
+        payload,
+        V3OutboundTargetProtocol::Anthropic,
+    )
+}
+
+// @table:decisions object=AnthropicOutboundEntryError module=outbound-format
+const ANTHROPIC_OUTBOUND_ENTRY_ERRORS: &[(V3HubEntryProtocol, &str)] = &[
+    (
+        V3HubEntryProtocol::Responses,
+        "Responses entry to Anthropic provider wire requires governed Chat extension messages",
+    ),
+    (
+        V3HubEntryProtocol::Anthropic,
+        "Anthropic provider wire requires governed Chat/Anthropic messages",
+    ),
+    (
+        V3HubEntryProtocol::OpenAiChat,
+        "Anthropic provider wire requires governed Chat/Anthropic messages",
+    ),
+    (
+        V3HubEntryProtocol::Gemini,
+        "Gemini entry to Anthropic provider wire requires canonicalized Chat messages",
+    ),
+];
+
+fn anthropic_outbound_entry_error(entry_protocol: V3HubEntryProtocol) -> &'static str {
+    routecodex_v3_config::table_fsm::select(ANTHROPIC_OUTBOUND_ENTRY_ERRORS, |row| {
+        row.0 == entry_protocol
+    })
+    .map(|row| row.1)
+    .expect("Anthropic outbound entry error table must cover every entry protocol")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -372,14 +430,17 @@ pub(crate) enum V3OutboundTargetProtocol {
     Gemini,
 }
 
+type OutboundProjectionTransform =
+    fn(&mut Value, bool, &mut Vec<V3ProjectionDropRecord>) -> Result<(), String>;
+
+struct OutboundProtocolHandler {
+    protocol: V3OutboundTargetProtocol,
+    transform: OutboundProjectionTransform,
+}
+
 impl V3OutboundTargetProtocol {
     fn as_str(self) -> &'static str {
-        match self {
-            Self::OpenAiChat => "openai_chat",
-            Self::OpenAiResponses => "responses",
-            Self::Anthropic => "anthropic",
-            Self::Gemini => "gemini",
-        }
+        super::outbound_target_name(self)
     }
 }
 
@@ -556,6 +617,23 @@ fn project_outbound_payload_for_target_protocol_inner_with_drops(
         crate::operation_runner::field_walker::chat_to_provider_walker(target_protocol.as_str())?;
     let walked = walker.walk(projected);
     let projected = walked.restore_inverse();
+    let projected = if matches!(target_protocol, V3OutboundTargetProtocol::Gemini) {
+        let identity_table = crate::protocol_tables::stage_tables::stage_tables()
+            .and_then(|tables| tables.rules(V3Stage::RequestOutbound, "gemini"))
+            .is_ok_and(|rules| {
+                !rules.is_empty()
+                    && rules.iter().all(|rule| {
+                        rule.op == crate::protocol_tables::stage_tables::V3StageOp::Preserve
+                    })
+            });
+        if identity_table {
+            projected
+        } else {
+            run_stage(V3Stage::RequestOutbound, "gemini", &projected, &())?
+        }
+    } else {
+        projected
+    };
     Ok((projected, drops))
 }
 
@@ -629,32 +707,85 @@ fn apply_outbound_projection_transforms(
             });
         }
     }
-    match target_protocol {
-        V3OutboundTargetProtocol::OpenAiResponses => {
-            omit_incompatible_native_search_declarations(projected, "responses", drops);
-            project_responses_request_chat_extension_to_openai_responses(projected)?;
-            if !preserve_responses_custom_tools {
-                project_openai_responses_custom_tools_to_function_schema(projected)?;
-            }
-            validate_openai_metadata(projected, "responses")?;
-            project_openai_responses_reasoning_extensions_to_reasoning(projected)?;
-        }
-        V3OutboundTargetProtocol::OpenAiChat => {
-            omit_incompatible_native_search_declarations(projected, "openai_chat", drops);
-            project_responses_request_chat_extension_to_openai_chat(projected, drops)?;
-            project_openai_client_metadata_to_metadata(projected, "openai_chat", drops)?;
-            validate_openai_metadata(projected, "openai_chat")?;
-            project_openai_chat_reasoning_summary_policy(projected)?;
-            project_openai_chat_reasoning_context_policy(projected)?;
-        }
-        V3OutboundTargetProtocol::Anthropic => {
-            project_chat_store_to_anthropic_wire(projected, drops)?;
-        }
-        V3OutboundTargetProtocol::Gemini => {
-            consume_gemini_transport_intent(projected)?;
-        }
-    }
+    let handler = outbound_protocol_handler(target_protocol);
+    (handler.transform)(projected, preserve_responses_custom_tools, drops)?;
     Ok(())
+}
+
+fn apply_openai_responses_projection(
+    projected: &mut Value,
+    preserve_responses_custom_tools: bool,
+    drops: &mut Vec<V3ProjectionDropRecord>,
+) -> Result<(), String> {
+    omit_incompatible_native_search_declarations(projected, "responses", drops);
+    project_responses_request_chat_extension_to_openai_responses(projected)?;
+    if !preserve_responses_custom_tools {
+        project_openai_responses_custom_tools_to_function_schema(projected)?;
+    }
+    validate_openai_metadata(projected, "responses")?;
+    project_openai_responses_reasoning_extensions_to_reasoning(projected)?;
+    Ok(())
+}
+
+fn apply_openai_chat_projection(
+    projected: &mut Value,
+    _preserve_responses_custom_tools: bool,
+    drops: &mut Vec<V3ProjectionDropRecord>,
+) -> Result<(), String> {
+    omit_incompatible_native_search_declarations(projected, "openai_chat", drops);
+    project_responses_request_chat_extension_to_openai_chat(projected, drops)?;
+    project_openai_client_metadata_to_metadata(projected, "openai_chat", drops)?;
+    validate_openai_metadata(projected, "openai_chat")?;
+    project_openai_chat_reasoning_summary_policy(projected)?;
+    project_openai_chat_reasoning_context_policy(projected)?;
+    Ok(())
+}
+
+fn apply_anthropic_projection(
+    projected: &mut Value,
+    _preserve_responses_custom_tools: bool,
+    drops: &mut Vec<V3ProjectionDropRecord>,
+) -> Result<(), String> {
+    project_chat_store_to_anthropic_wire(projected, drops)?;
+    Ok(())
+}
+
+fn apply_gemini_projection(
+    projected: &mut Value,
+    _preserve_responses_custom_tools: bool,
+    _drops: &mut Vec<V3ProjectionDropRecord>,
+) -> Result<(), String> {
+    consume_gemini_transport_intent(projected)?;
+    Ok(())
+}
+
+// @table:protocols object=OutboundProtocolHandler module=outbound-format
+const OUTBOUND_PROTOCOL_HANDLERS: &[OutboundProtocolHandler] = &[
+    OutboundProtocolHandler {
+        protocol: V3OutboundTargetProtocol::OpenAiResponses,
+        transform: apply_openai_responses_projection,
+    },
+    OutboundProtocolHandler {
+        protocol: V3OutboundTargetProtocol::OpenAiChat,
+        transform: apply_openai_chat_projection,
+    },
+    OutboundProtocolHandler {
+        protocol: V3OutboundTargetProtocol::Anthropic,
+        transform: apply_anthropic_projection,
+    },
+    OutboundProtocolHandler {
+        protocol: V3OutboundTargetProtocol::Gemini,
+        transform: apply_gemini_projection,
+    },
+];
+
+fn outbound_protocol_handler(
+    protocol: V3OutboundTargetProtocol,
+) -> &'static OutboundProtocolHandler {
+    routecodex_v3_config::table_fsm::select(OUTBOUND_PROTOCOL_HANDLERS, |row| {
+        row.protocol == protocol
+    })
+    .expect("outbound protocol handler table must cover every target protocol")
 }
 
 fn consume_gemini_transport_intent(projected: &mut Value) -> Result<(), String> {
@@ -682,9 +813,16 @@ fn project_responses_request_chat_extension_to_openai_responses(
     let row = projected
         .as_object_mut()
         .ok_or_else(|| "OpenAI Responses projection requires an object".to_string())?;
+    // @table:decisions object=ResponsesRequestChatExtensionField module=outbound-format
+    const RESPONSES_REQUEST_CHAT_EXTENSION_FIELDS: &[(&str, bool)] = &[
+        ("metadata", true),
+        ("prompt_cache_key", true),
+        ("store", true),
+        ("text", true),
+    ];
     for (key, value) in routecodex_v3_config::table_fsm::matching_map(
-        &["metadata", "prompt_cache_key", "store", "text"],
-        |&key| extension.get(key).map(|value| (key, value)),
+        RESPONSES_REQUEST_CHAT_EXTENSION_FIELDS,
+        |&(key, _)| extension.get(key).map(|value| (key, value)),
     ) {
         insert_unless_matching(row, key, value.clone(), "responses")?;
     }
@@ -778,8 +916,8 @@ fn project_responses_text_format_to_openai_chat_response_format(
         "MalformedOutboundField target_protocol=openai_chat path=$.request.text.format.type"
             .to_string()
     })?;
-    match format_type {
-        "text" => {
+    match super::classify_responses_text_format(format_type) {
+        ResponsesTextFormatClass::Text => {
             if let Some(existing) = row.get("response_format") {
                 let existing_type = existing
                     .as_object()
@@ -792,11 +930,11 @@ fn project_responses_text_format_to_openai_chat_response_format(
                     );
                 }
             }
-            record_unmapped_responses_text_format_keys(format, &["type"], drops);
+            record_unmapped_responses_text_format_keys(format, RESPONSES_TEXT_FORMAT_KEYS, drops);
             Ok(())
         }
-        "json_object" => {
-            record_unmapped_responses_text_format_keys(format, &["type"], drops);
+        ResponsesTextFormatClass::JsonObject => {
+            record_unmapped_responses_text_format_keys(format, RESPONSES_TEXT_FORMAT_KEYS, drops);
             insert_unless_matching(
                 row,
                 "response_format",
@@ -804,10 +942,10 @@ fn project_responses_text_format_to_openai_chat_response_format(
                 "openai_chat",
             )
         }
-        "json_schema" => {
+        ResponsesTextFormatClass::JsonSchema => {
             record_unmapped_responses_text_format_keys(
                 format,
-                &["type", "name", "description", "schema", "strict"],
+                RESPONSES_TEXT_FORMAT_JSON_SCHEMA_KEYS,
                 drops,
             );
             let name = format
@@ -857,19 +995,32 @@ fn project_responses_text_format_to_openai_chat_response_format(
                 "openai_chat",
             )
         }
-        _ => Err(format!(
+        ResponsesTextFormatClass::Unsupported => Err(format!(
             "MalformedOutboundField target_protocol=openai_chat path=$.request.text.format.type unsupported={format_type}"
         )),
     }
 }
 
+// @table:decisions object=ResponsesTextFormatKey module=outbound-format
+const RESPONSES_TEXT_FORMAT_KEYS: &[(&str, bool)] = &[("type", true)];
+// @table:decisions object=ResponsesTextFormatJsonSchemaKey module=outbound-format
+const RESPONSES_TEXT_FORMAT_JSON_SCHEMA_KEYS: &[(&str, bool)] = &[
+    ("type", true),
+    ("name", true),
+    ("description", true),
+    ("schema", true),
+    ("strict", true),
+];
+
 fn record_unmapped_responses_text_format_keys(
     format: &Map<String, Value>,
-    allowed: &[&str],
+    allowed: &[(&str, bool)],
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) {
     for (key, value) in format {
-        if routecodex_v3_config::table_fsm::select(allowed, |&field| field == key).is_some() {
+        if routecodex_v3_config::table_fsm::select(allowed, |&(field, _)| field == key.as_str())
+            .is_some()
+        {
             continue;
         }
         drops.push(V3ProjectionDropRecord::new(
@@ -930,15 +1081,9 @@ fn take_responses_request_chat_extension(
                         .and_then(Value::as_object)
                         .is_some_and(|tool| tool.keys().all(|key| key == "functionDeclarations"));
                     let known_association_fields = association.keys().all(|key| {
-                        matches!(
+                        routecodex_v3_config::table_fsm::contains_key(
+                            RESPONSES_TOOL_ASSOCIATION_FIELDS,
                             key.as_str(),
-                            "tool_index"
-                                | "declaration_index"
-                                | "canonical_index"
-                                | "tool_fields"
-                                | "bindings"
-                                | "fields"
-                                | "parameters_json_schema_present"
                         )
                     });
 
@@ -1004,6 +1149,7 @@ fn project_openai_responses_reasoning_extensions_to_reasoning(
         return Ok(());
     };
     let mut fields = Vec::new();
+    // @table:decisions object=ResponsesReasoningField module=outbound-format
     const REASONING_FIELDS: &[(&str, &str, &[&str])] = &[
         ("reasoning_effort", "effort", &[]),
         (
@@ -1303,16 +1449,12 @@ fn normalize_openai_chat_messages_payload(
             V3OutboundTargetProtocol::OpenAiChat,
         )?;
     drops.append(&mut carrier_drops);
-    if let Some(row) = normalized.as_object_mut() {
-        if let Some(max_output_tokens) = row.remove("max_output_tokens") {
-            row.entry("max_completion_tokens".to_string())
-                .or_insert(max_output_tokens);
-        }
-        if let Some(reasoning_effort) = project_openai_chat_reasoning_effort_from_reasoning(row) {
-            row.entry("reasoning_effort".to_string())
-                .or_insert(reasoning_effort);
-        }
-    }
+    normalized = run_stage(
+        V3Stage::RequestOutbound,
+        "openai_chat",
+        &normalized,
+        &OpenAiChatRequestOutboundOperators,
+    )?;
     let instructions = normalized
         .as_object_mut()
         .and_then(|row| row.remove("instructions"))
@@ -1327,20 +1469,21 @@ fn normalize_openai_chat_messages_payload(
     };
     if let Some(instructions) = instructions {
         let already_visible = messages.iter().any(|message| {
-            matches!(
-                message.get("role").and_then(Value::as_str),
-                Some("system" | "developer")
-            ) && message
-                .get("content")
+            message
+                .get("role")
                 .and_then(Value::as_str)
-                .is_some_and(|content| content.contains(&instructions))
+                .is_some_and(|role| super::is_system_instruction_role(role))
+                && message
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .is_some_and(|content| content.contains(&instructions))
         });
         if !already_visible {
             if let Some(system_message) = messages.iter_mut().find(|message| {
-                matches!(
-                    message.get("role").and_then(Value::as_str),
-                    Some("system" | "developer")
-                )
+                message
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .is_some_and(|role| super::is_system_instruction_role(role))
             }) {
                 if let Some(system_row) = system_message.as_object_mut() {
                     match system_row.get_mut("content") {
@@ -1396,12 +1539,13 @@ fn normalize_openai_chat_messages_payload(
         // xmcc2) reject `developer` role with HTTP 400, accepting only
         // `system`. The `developer` role is an OpenAI extension; standard
         // Chat Completions providers expect `system` for instruction messages.
-        if message_row
+        let role_alias = message_row
             .get("role")
             .and_then(Value::as_str)
-            .is_some_and(|role| role.eq_ignore_ascii_case("developer"))
-        {
-            message_row.insert("role".to_string(), Value::String("system".to_string()));
+            .map(str::to_ascii_lowercase)
+            .and_then(|role| super::role_wire_alias(&role));
+        if let Some(alias) = role_alias {
+            message_row.insert("role".to_string(), Value::String(alias.to_string()));
         }
         let Some(content) = message_row.get_mut("content") else {
             continue;
@@ -1422,14 +1566,21 @@ fn normalize_openai_chat_messages_payload(
         .into_iter()
         .zip(synthesized_tool_text)
     {
-        if message.get("role").and_then(Value::as_str) == Some("tool") {
+        if message
+            .get("role")
+            .and_then(Value::as_str)
+            .is_some_and(|role| super::is_tool_result_role(role))
+        {
             if let Some(content) = message.get_mut("content") {
                 if let Some(parts) = content.as_array_mut() {
                     parts.retain(|part| {
-                        if matches!(
-                            part.get("type").and_then(Value::as_str),
-                            Some("image_url" | "file")
-                        ) {
+                        let retained =
+                            part.get("type")
+                                .and_then(Value::as_str)
+                                .is_some_and(|part_type| {
+                                    super::is_retained_tool_result_part_type(part_type)
+                                });
+                        if retained {
                             images.push(part.clone());
                             false
                         } else {

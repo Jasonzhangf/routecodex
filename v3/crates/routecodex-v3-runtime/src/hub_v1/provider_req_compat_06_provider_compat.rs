@@ -336,7 +336,9 @@ pub(crate) fn adjust_v3_provider_request(
                 reasoning.insert("effort".to_string(), serde_json::json!(effort));
             }
             // Config compile excludes effort policies on these protocols.
-            V3HubProviderWireProtocol::Anthropic | V3HubProviderWireProtocol::Gemini => {}
+            V3HubProviderWireProtocol::Anthropic
+            | V3HubProviderWireProtocol::Gemini
+            | V3HubProviderWireProtocol::OpenAiImages => {}
         }
     }
     Ok((result, custom_tool_function_binding, drops, restore_plan))
@@ -372,7 +374,7 @@ use provider_req_compat_06_reasoning_effort::project_reasoning_effort_for_select
 #[path = "operators/provider_compat/provider_req_compat_06_deepseek.rs"]
 mod provider_req_compat_06_deepseek;
 use provider_req_compat_06_deepseek::{
-    is_v3_deepseek_v4_compat_model, normalize_deepseek_tool_choice,
+    is_deepseek_compat_profile, is_v3_deepseek_v4_compat_model, normalize_deepseek_tool_choice,
 };
 
 #[path = "operators/provider_compat/provider_req_compat_06_glm.rs"]

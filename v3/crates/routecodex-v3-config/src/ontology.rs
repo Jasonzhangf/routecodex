@@ -1,3 +1,4 @@
+// @chip:circuit-pure
 //! Canonical code-state Ontology for RouteCodex V3 control-plane objects,
 //! authority stores, and write-time cardinality invariants (`pipeline_runtime 0.4.0`).
 
@@ -262,9 +263,10 @@ pub fn check_request_excluded_provider_count(post_count: usize) -> Result<(), &'
         "Provider",
         "downward",
     )?;
-    if bound.needs_count() {
-        bound.check_count(post_count)?;
-    }
+    bound
+        .needs_count()
+        .then(|| bound.check_count(post_count))
+        .transpose()?;
     Ok(())
 }
 
@@ -278,6 +280,23 @@ pub fn check_attempt_error_settlement_count(post_count: usize) -> Result<(), &'s
     .check_count(post_count)
 }
 
+/// Cold policy for `routecodex.v3.ontology.verify`: holds the declared object
+/// and relation tables the verify chip checks against.
+#[derive(Clone, Copy)]
+pub struct V3OntologyVerifyColdPolicy {
+    pub objects: &'static [ObjectRule],
+    pub relations: &'static [RelationRule],
+}
+
+impl V3OntologyVerifyColdPolicy {
+    pub const fn canonical() -> Self {
+        Self {
+            objects: OBJECTS,
+            relations: RELATIONS,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct OntologyVerifyInput;
 struct LoadedOntologyPort(&'static Ontology<'static>);
@@ -286,21 +305,24 @@ struct VerifiedOntologyRelationsPort {
     relations: usize,
 }
 
-fn chip_load_ontology(_: &(), _: OntologyVerifyInput) -> Result<LoadedOntologyPort, String> {
+fn chip_load_ontology(
+    _cold: &V3OntologyVerifyColdPolicy,
+    _: OntologyVerifyInput,
+) -> Result<LoadedOntologyPort, String> {
     let model = v3_ontology().map_err(str::to_owned)?;
     Ok(LoadedOntologyPort(model))
 }
 
 fn chip_verify_critical_relations(
-    _: &(),
+    cold: &V3OntologyVerifyColdPolicy,
     LoadedOntologyPort(model): LoadedOntologyPort,
 ) -> Result<VerifiedOntologyRelationsPort, String> {
-    gate::require(!OBJECTS.is_empty(), "ONTOLOGY_OBJECTS_EMPTY").map_err(str::to_owned)?;
-    gate::require(!RELATIONS.is_empty(), "ONTOLOGY_RELATIONS_EMPTY").map_err(str::to_owned)?;
-    for rule in OBJECTS {
+    gate::require(!cold.objects.is_empty(), "ONTOLOGY_OBJECTS_EMPTY").map_err(str::to_owned)?;
+    gate::require(!cold.relations.is_empty(), "ONTOLOGY_RELATIONS_EMPTY").map_err(str::to_owned)?;
+    for rule in cold.objects {
         model.object(rule.object).map_err(str::to_owned)?;
     }
-    for rel in RELATIONS {
+    for rel in cold.relations {
         model
             .relation(rel.from, rel.relation, rel.to)
             .map_err(str::to_owned)?
@@ -320,7 +342,7 @@ fn chip_verify_critical_relations(
 }
 
 fn chip_emit_ontology_summary(
-    _: &(),
+    _cold: &V3OntologyVerifyColdPolicy,
     verified: VerifiedOntologyRelationsPort,
 ) -> Result<Value, String> {
     Ok(json!({
@@ -332,7 +354,8 @@ fn chip_emit_ontology_summary(
 }
 
 #[compile_chips(typed)]
-pub fn v3_ontology_verify_circuit() -> impl CompositeChip<(), OntologyVerifyInput, Value> {
+pub fn v3_ontology_verify_circuit(
+) -> impl CompositeChip<V3OntologyVerifyColdPolicy, OntologyVerifyInput, Value> {
     StaticChain::bind_chips(
         "routecodex.v3.ontology.verify",
         "verify-request",
@@ -390,12 +413,18 @@ pub fn describe_chip_inspection(inspection: &Inspection) -> Value {
 }
 
 pub fn run_v3_ontology_verify() -> Result<Value, String> {
-    v3_ontology_verify_circuit().run(&(), OntologyVerifyInput)
+    v3_ontology_verify_circuit().run(
+        &V3OntologyVerifyColdPolicy::canonical(),
+        OntologyVerifyInput,
+    )
 }
 
 pub fn v3_ontology_inspect_snapshot() -> Result<Value, String> {
     let circuit = v3_ontology_verify_circuit();
-    let receipt = circuit.run(&(), OntologyVerifyInput)?;
+    let receipt = circuit.run(
+        &V3OntologyVerifyColdPolicy::canonical(),
+        OntologyVerifyInput,
+    )?;
     let verify_graph = describe_chip_inspection(&circuit.inspect());
     Ok(json!({
         "receipt": receipt,

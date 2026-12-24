@@ -866,15 +866,22 @@ impl V3CodexSamplePersistFailureLedger {
     }
 }
 
+// @table:decisions object=CodexSampleProviderSnapshotFiles module=debug
+const CODEX_SAMPLE_PROVIDER_SNAPSHOT_FILES: &[(&str, bool)] = &[
+    ("provider-request.json", true),
+    ("provider-response.json", true),
+];
+
 fn merge_provider_snapshot_attempts(
     path: &Path,
     file_name: &str,
     incoming: &Value,
 ) -> Result<Value, String> {
-    let is_provider_snapshot = matches!(
-        file_name,
-        "provider-request.json" | "provider-response.json"
-    );
+    let is_provider_snapshot = routecodex_v3_config::table_fsm::select(
+        CODEX_SAMPLE_PROVIDER_SNAPSHOT_FILES,
+        |&(row, _)| row == file_name,
+    )
+    .is_some();
     if !is_provider_snapshot || !incoming.is_object() || !path.is_file() {
         return Ok(incoming.clone());
     }
@@ -933,6 +940,8 @@ pub fn format_v3_codex_sample_endpoint_dir(entry_protocol: &str, endpoint: &str)
     match (entry_protocol, endpoint) {
         ("responses", "/v1/responses") => "openai-responses".to_string(),
         ("openai_chat", "/v1/chat/completions") => "openai-chat-completions".to_string(),
+        ("openai_images", "/v1/images/generations") => "openai-images-generations".to_string(),
+        ("openai_images", "/v1/images/edits") => "openai-images-edits".to_string(),
         ("anthropic", "/v1/messages") => "anthropic-messages".to_string(),
         ("gemini", _) => "gemini-generate-content".to_string(),
         _ => encode_v3_codex_sample_path_segment(

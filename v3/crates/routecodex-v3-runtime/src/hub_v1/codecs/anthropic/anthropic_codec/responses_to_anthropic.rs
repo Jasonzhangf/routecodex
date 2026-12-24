@@ -313,6 +313,36 @@ pub(super) fn responses_input_array_as_anthropic_messages(
     Ok(messages)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResponsesInputItemKind {
+    Reasoning,
+    ToolCall,
+    ToolOutput,
+    Message,
+}
+
+// @table:decisions object=ResponsesInputItemKindTable module=anthropic-codec
+const RESPONSES_INPUT_ITEM_KINDS: &[(&str, ResponsesInputItemKind)] = &[
+    ("reasoning", ResponsesInputItemKind::Reasoning),
+    ("function_call", ResponsesInputItemKind::ToolCall),
+    ("custom_tool_call", ResponsesInputItemKind::ToolCall),
+    ("tool_call", ResponsesInputItemKind::ToolCall),
+    ("function_call_output", ResponsesInputItemKind::ToolOutput),
+    (
+        "custom_tool_call_output",
+        ResponsesInputItemKind::ToolOutput,
+    ),
+    ("tool_call_output", ResponsesInputItemKind::ToolOutput),
+];
+
+fn responses_input_item_kind(object: &Map<String, Value>) -> ResponsesInputItemKind {
+    routecodex_v3_config::table_fsm::select(RESPONSES_INPUT_ITEM_KINDS, |(item_type, _)| {
+        object.get("type").and_then(Value::as_str) == Some(*item_type)
+    })
+    .map(|(_, kind)| *kind)
+    .unwrap_or(ResponsesInputItemKind::Message)
+}
+
 pub(super) fn responses_input_item_as_anthropic_messages(
     item: &Value,
     messages: &mut Vec<Value>,
@@ -323,31 +353,29 @@ pub(super) fn responses_input_item_as_anthropic_messages(
         .ok_or(V3AnthropicCodecError::MalformedField {
             field: "input item",
         })?;
-    match object.get("type").and_then(Value::as_str) {
-        Some("reasoning") => {
+    match responses_input_item_kind(object) {
+        ResponsesInputItemKind::Reasoning => {
             messages.push(json!({
                 "role":"assistant",
                 "content":[project_v3_responses_reasoning_item_as_anthropic_content(item)?]
             }));
             Ok(())
         }
-        Some("function_call") | Some("custom_tool_call") | Some("tool_call") => {
+        ResponsesInputItemKind::ToolCall => {
             messages.push(json!({
                 "role":"assistant",
                 "content":[responses_tool_call_as_anthropic_tool_use(object)?]
             }));
             Ok(())
         }
-        Some("function_call_output")
-        | Some("custom_tool_call_output")
-        | Some("tool_call_output") => {
+        ResponsesInputItemKind::ToolOutput => {
             messages.push(json!({
                 "role":"user",
                 "content":[responses_tool_output_as_anthropic_tool_result(object)?]
             }));
             Ok(())
         }
-        _ => {
+        ResponsesInputItemKind::Message => {
             let role = object.get("role").and_then(Value::as_str).unwrap_or("user");
             if role == "system" || role == "developer" {
                 append_responses_instruction_part(system_parts, object.get("content"));
@@ -373,17 +401,15 @@ pub(super) fn responses_input_item_type(item: &Value) -> Option<&str> {
 }
 
 pub(super) fn is_responses_tool_call_item(item: &Value) -> bool {
-    matches!(
-        responses_input_item_type(item),
-        Some("function_call" | "custom_tool_call" | "tool_call")
-    )
+    item.as_object()
+        .map(responses_input_item_kind)
+        .is_some_and(|kind| kind == ResponsesInputItemKind::ToolCall)
 }
 
 pub(super) fn is_responses_tool_output_item(item: &Value) -> bool {
-    matches!(
-        responses_input_item_type(item),
-        Some("function_call_output" | "custom_tool_call_output" | "tool_call_output")
-    )
+    item.as_object()
+        .map(responses_input_item_kind)
+        .is_some_and(|kind| kind == ResponsesInputItemKind::ToolOutput)
 }
 
 pub(super) fn responses_tool_call_id_value(object: &Map<String, Value>) -> Value {
@@ -474,16 +500,26 @@ fn chat_tool_result_status(
     }
 }
 
+// @table:decisions object=ResponsesToolResultStatusIsError module=anthropic-codec
+const RESPONSES_TOOL_RESULT_STATUS_IS_ERROR: &[(&str, bool)] =
+    &[("completed", false), ("incomplete", true)];
+
 fn responses_tool_result_is_error(status: Option<&Value>) -> Result<bool, V3AnthropicCodecError> {
-    Ok(match status {
-        None => false,
-        Some(Value::String(status)) if status == "completed" => false,
-        Some(Value::String(status)) if status == "incomplete" => true,
-        Some(_) => {
-            return Err(V3AnthropicCodecError::MalformedField {
-                field: "function_call_output.status",
-            })
-        }
+    let Some(status) = status else {
+        return Ok(false);
+    };
+    let Some(status) = status.as_str() else {
+        return Err(V3AnthropicCodecError::MalformedField {
+            field: "function_call_output.status",
+        });
+    };
+    routecodex_v3_config::table_fsm::select(
+        RESPONSES_TOOL_RESULT_STATUS_IS_ERROR,
+        |&(row_status, _)| row_status == status,
+    )
+    .map(|(_, is_error)| *is_error)
+    .ok_or(V3AnthropicCodecError::MalformedField {
+        field: "function_call_output.status",
     })
 }
 
@@ -548,6 +584,24 @@ pub(super) fn responses_content_as_anthropic_content(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResponsesContentPartShape {
+    Text,
+    Image,
+    Refusal,
+}
+
+// @table:decisions object=ResponsesContentPartShape module=anthropic-codec
+const RESPONSES_CONTENT_PART_SHAPES: &[(&str, ResponsesContentPartShape)] = &[
+    ("input_text", ResponsesContentPartShape::Text),
+    ("output_text", ResponsesContentPartShape::Text),
+    ("text", ResponsesContentPartShape::Text),
+    ("input_image", ResponsesContentPartShape::Image),
+    ("image", ResponsesContentPartShape::Image),
+    ("image_url", ResponsesContentPartShape::Image),
+    ("refusal", ResponsesContentPartShape::Refusal),
+];
+
 pub(super) fn responses_content_part_as_anthropic_content_part(
     part: &Value,
 ) -> Result<Value, V3AnthropicCodecError> {
@@ -556,19 +610,27 @@ pub(super) fn responses_content_part_as_anthropic_content_part(
         .ok_or(V3AnthropicCodecError::MalformedField {
             field: "content part",
         })?;
-    match object.get("type").and_then(Value::as_str) {
-        Some("input_text" | "output_text" | "text") => Ok(json!({
+    let shape = object
+        .get("type")
+        .and_then(Value::as_str)
+        .and_then(|part_type| {
+            routecodex_v3_config::table_fsm::select(
+                RESPONSES_CONTENT_PART_SHAPES,
+                |&(row_type, _)| row_type == part_type,
+            )
+            .map(|(_, shape)| *shape)
+        });
+    match shape {
+        Some(ResponsesContentPartShape::Text) => Ok(json!({
             "type":"text",
             "text": object.get("text").cloned().unwrap_or(Value::String(String::new()))
         })),
-        Some("input_image" | "image" | "image_url") => {
-            responses_image_part_as_anthropic_image(part)
-        }
-        Some("refusal") => Ok(json!({
+        Some(ResponsesContentPartShape::Image) => responses_image_part_as_anthropic_image(part),
+        Some(ResponsesContentPartShape::Refusal) => Ok(json!({
             "type":"text",
             "text": object.get("refusal").or_else(|| object.get("text")).cloned().unwrap_or(Value::String(String::new()))
         })),
-        _ => Err(V3AnthropicCodecError::MalformedField {
+        None => Err(V3AnthropicCodecError::MalformedField {
             field: "content part type",
         }),
     }
@@ -736,11 +798,21 @@ fn append_responses_tools_for_anthropic_wire_with_drops(
     Ok(omitted_search)
 }
 
+// @table:decisions object=UnmappedResponsesSearchType module=anthropic-codec
+const UNMAPPED_RESPONSES_SEARCH_TYPES: &[(&str, bool)] = &[
+    ("web_search", true),
+    ("web_search_preview", true),
+    ("web_search_preview_2025_03_11", true),
+];
+
 pub(super) fn is_unmapped_responses_search_type(tool_type: Option<&str>) -> bool {
-    matches!(
-        tool_type,
-        Some("web_search" | "web_search_preview" | "web_search_preview_2025_03_11")
-    )
+    tool_type.is_some_and(|tool_type| {
+        routecodex_v3_config::table_fsm::select(
+            UNMAPPED_RESPONSES_SEARCH_TYPES,
+            |&(row_type, _)| row_type == tool_type,
+        )
+        .is_some()
+    })
 }
 
 #[cfg(test)]
@@ -812,7 +884,15 @@ pub(super) fn responses_tool_as_anthropic_tool_with_drops(
     // Canonical structural aliases and internal carrier fields stay out of the
     // provider declaration; only client business members ride through beside
     // the mapped name, description and input_schema.
-    for alias in ["type", "parameters", "function", "strict", "execution"] {
+    // @table:decisions object=AnthropicToolAliasFields module=anthropic-codec
+    const ANTHROPIC_TOOL_ALIAS_FIELDS: &[(&str, bool)] = &[
+        ("type", true),
+        ("parameters", true),
+        ("function", true),
+        ("strict", true),
+        ("execution", true),
+    ];
+    for &(alias, _) in ANTHROPIC_TOOL_ALIAS_FIELDS {
         output.remove(alias);
     }
     Ok(Value::Object(output))
@@ -823,8 +903,19 @@ fn responses_custom_tool_as_anthropic_compatibility_tool(
     index: usize,
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) -> Result<Value, V3AnthropicCodecError> {
+    // @table:decisions object=AnthropicCustomToolFields module=anthropic-codec
+    const ANTHROPIC_CUSTOM_TOOL_FIELDS: &[(&str, bool)] = &[
+        ("type", true),
+        ("name", true),
+        ("description", true),
+        ("format", true),
+    ];
     for (key, value) in tool {
-        if !matches!(key.as_str(), "type" | "name" | "description" | "format") {
+        if routecodex_v3_config::table_fsm::select(ANTHROPIC_CUSTOM_TOOL_FIELDS, |&(field, _)| {
+            field == key.as_str()
+        })
+        .is_none()
+        {
             drops.push(V3ProjectionDropRecord::new(
                 "anthropic",
                 format!("$.tools[{index}].{key}"),
@@ -874,8 +965,19 @@ fn responses_custom_tool_as_anthropic_compatibility_tool(
                     "RouteCodex compatibility v3.custom_tool.anthropic_string_input_wrapper.v1: Anthropic does not natively enforce the source free-form custom-tool format; provide the exact raw string in the input field.".to_string()
                 }
                 "grammar" => {
+                    // @table:decisions object=AnthropicCustomGrammarFormatFields module=anthropic-codec
+                    const ANTHROPIC_CUSTOM_GRAMMAR_FORMAT_FIELDS: &[(&str, bool)] = &[
+                        ("type", true),
+                        ("syntax", true),
+                        ("definition", true),
+                    ];
                     for (key, value) in format {
-                        if !matches!(key.as_str(), "type" | "syntax" | "definition") {
+                        if routecodex_v3_config::table_fsm::select(
+                            ANTHROPIC_CUSTOM_GRAMMAR_FORMAT_FIELDS,
+                            |&(field, _)| field == key.as_str(),
+                        )
+                        .is_none()
+                        {
                             drops.push(V3ProjectionDropRecord::new(
                                 "anthropic",
                                 format!("$.tools[{index}].format.{key}"),
@@ -977,8 +1079,34 @@ pub(super) fn responses_tool_choice_as_anthropic_tool_choice(
             field: "tool_choice",
         });
     };
-    let mut projected = match object.get("type").and_then(Value::as_str) {
-        Some("function") | Some("tool") | Some("custom") => object
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ToolChoiceObjectShape {
+        NamedTool,
+        Mode,
+        Required,
+    }
+    // @table:decisions object=ResponsesToolChoiceObjectShape module=anthropic-codec
+    const RESPONSES_TOOL_CHOICE_OBJECT_SHAPES: &[(&str, ToolChoiceObjectShape)] = &[
+        ("function", ToolChoiceObjectShape::NamedTool),
+        ("tool", ToolChoiceObjectShape::NamedTool),
+        ("custom", ToolChoiceObjectShape::NamedTool),
+        ("auto", ToolChoiceObjectShape::Mode),
+        ("any", ToolChoiceObjectShape::Mode),
+        ("none", ToolChoiceObjectShape::Mode),
+        ("required", ToolChoiceObjectShape::Required),
+    ];
+    let shape = object
+        .get("type")
+        .and_then(Value::as_str)
+        .and_then(|choice_type| {
+            routecodex_v3_config::table_fsm::select(
+                RESPONSES_TOOL_CHOICE_OBJECT_SHAPES,
+                |&(row_type, _)| row_type == choice_type,
+            )
+            .map(|(_, shape)| *shape)
+        });
+    let mut projected = match shape {
+        Some(ToolChoiceObjectShape::NamedTool) => object
             .get("name")
             .or_else(|| {
                 object
@@ -992,11 +1120,13 @@ pub(super) fn responses_tool_choice_as_anthropic_tool_choice(
             .ok_or(V3AnthropicCodecError::MalformedField {
                 field: "tool_choice.name",
             })?,
-        Some("auto") | Some("any") | Some("none") => json!({
+        Some(ToolChoiceObjectShape::Mode) => json!({
             "type": object.get("type").cloned().unwrap_or(Value::Null)
         }),
-        Some("required") => json!({"type": responses_to_anthropic_type("required").unwrap_or("any")}),
-        _ => {
+        Some(ToolChoiceObjectShape::Required) => {
+            json!({"type": responses_to_anthropic_type("required").unwrap_or("any")})
+        }
+        None => {
             return Err(V3AnthropicCodecError::MalformedField {
                 field: "tool_choice",
             })

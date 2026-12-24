@@ -3,6 +3,7 @@ use axum::body::Body;
 use axum::extract::{Extension, State, WebSocketUpgrade};
 use axum::http::{HeaderMap, Response};
 use futures_util::StreamExt;
+use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -240,9 +241,9 @@ pub(crate) async fn handle_responses_websocket_message_with_mode(
     let protocol_plan = None;
     let effective_execution_mode =
         responses_effective_execution_mode_for_entry_facts(execution_mode, &entry_facts);
-    match effective_execution_mode {
+    let outcome = match effective_execution_mode {
         V3EntryProtocolExecutionMode::Direct => {
-            let outcome = Box::pin(execute_responses_direct_server_outcome(
+            Box::pin(execute_responses_direct_server_outcome(
                 state,
                 headers,
                 "WEBSOCKET".to_string(),
@@ -258,45 +259,10 @@ pub(crate) async fn handle_responses_websocket_message_with_mode(
                 None,
                 V3RequestPurpose::Conversation,
             ))
-            .await;
-            outcome.publish_observations(
-                state,
-                execution_scope.as_ref(),
-                "responses",
-                "/v1/responses",
-                &evidence_request_id,
-            );
-            match outcome {
-                V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) => {
-                    record_responses_websocket_provider_terminal_evidence(
-                        state,
-                        &evidence_request_id,
-                        &terminal.disposition,
-                    );
-                    match terminal.disposition {
-                        routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(
-                            witness,
-                        ) => send_responses_websocket_provider_error(socket, &witness).await,
-                        routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(_)
-                        | routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse => Err(()),
-                    }
-                }
-                V3ResponsesDirectServerOutcome::DirectFrame(frame) => {
-                    send_responses_websocket_frame(socket, frame).await
-                }
-                V3ResponsesDirectServerOutcome::RelayOutput(output) => {
-                    send_responses_relay_websocket_output(
-                        state,
-                        &evidence_request_id,
-                        socket,
-                        output,
-                    )
-                    .await
-                }
-            }
+            .await
         }
         V3EntryProtocolExecutionMode::Relay => {
-            let outcome = Box::pin(execute_responses_relay_websocket_output(
+            Box::pin(execute_responses_relay_websocket_output(
                 state,
                 headers,
                 request_id,
@@ -305,53 +271,56 @@ pub(crate) async fn handle_responses_websocket_message_with_mode(
                 payload,
                 protocol_plan.as_ref(),
             ))
-            .await;
-            outcome.publish_observations(
-                state,
-                execution_scope.as_ref(),
-                "responses",
-                "/v1/responses",
-                &evidence_request_id,
-            );
-            match outcome {
-                V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) => {
-                    record_responses_websocket_provider_terminal_evidence(
-                        state,
-                        &evidence_request_id,
-                        &terminal.disposition,
-                    );
-                    match terminal.disposition {
-                        routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(
-                            witness,
-                        ) => send_responses_websocket_provider_error(socket, &witness).await,
-                        routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(_)
-                        | routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse => Err(()),
-                    }
-                }
-                V3ResponsesDirectServerOutcome::DirectFrame(frame) => {
-                    send_responses_websocket_frame(socket, frame).await
-                }
-                V3ResponsesDirectServerOutcome::RelayOutput(output) => {
-                    send_responses_relay_websocket_output(
-                        state,
-                        &evidence_request_id,
-                        socket,
-                        output,
-                    )
-                    .await
-                }
-            }
+            .await
         }
         V3EntryProtocolExecutionMode::PendingNotImplemented => {
             let owner = pending_owner_symbol
                 .as_deref()
                 .unwrap_or("missing_pending_owner");
-            send_responses_websocket_error(
+            return send_responses_websocket_error(
                 socket,
                 "runtime_error",
                 format!("Responses WebSocket binding is pending owner {owner}"),
             )
-            .await
+            .await;
+        }
+    };
+    outcome.publish_observations(
+        state,
+        execution_scope.as_ref(),
+        "responses",
+        "/v1/responses",
+        &evidence_request_id,
+    );
+    deliver_responses_websocket_outcome(state, &evidence_request_id, socket, outcome).await
+}
+
+async fn deliver_responses_websocket_outcome(
+    state: &Arc<V3ListenerState>,
+    evidence_request_id: &str,
+    socket: &mut WebSocket,
+    outcome: V3ResponsesDirectServerOutcome,
+) -> Result<(), ()> {
+    match outcome {
+        V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) => {
+            record_responses_websocket_provider_terminal_evidence(
+                state,
+                evidence_request_id,
+                &terminal.disposition,
+            );
+            match terminal.disposition {
+                routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(
+                    witness,
+                ) => send_responses_websocket_provider_error(socket, &witness).await,
+                routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(_)
+                | routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse => Err(()),
+            }
+        }
+        V3ResponsesDirectServerOutcome::DirectFrame(frame) => {
+            send_responses_websocket_frame(socket, frame).await
+        }
+        V3ResponsesDirectServerOutcome::RelayOutput(output) => {
+            send_responses_relay_websocket_output(state, evidence_request_id, socket, output).await
         }
     }
 }
@@ -467,15 +436,34 @@ pub(crate) fn responses_websocket_create_payload(
     let object = event
         .as_object_mut()
         .ok_or_else(|| "client WebSocket event must be a JSON object".to_string())?;
-    match object
+    use crate::websocket_chip::{
+        v3_server_websocket_classify_circuit, V3WsClassifyFacts, V3WsClientEventClass,
+        DEFAULT_WS_CLASSIFY_COLD_POLICY,
+    };
+
+    let event_type = object
         .remove("type")
-        .and_then(|value| value.as_str().map(str::to_string))
-    {
-        Some(event_type) if event_type == "response.create" => Ok(()),
-        Some(event_type) => Err(format!(
-            "unsupported client WebSocket event type {event_type}; expected response.create"
+        .and_then(|value| value.as_str().map(str::to_string));
+    let event_class = v3_server_websocket_classify_circuit()
+        .run(
+            &DEFAULT_WS_CLASSIFY_COLD_POLICY,
+            V3WsClassifyFacts {
+                event_type: event_type.clone(),
+                body_tag: None,
+                terminal: None,
+            },
+        )
+        .expect("WebSocket client event decision table must resolve")
+        .event_class;
+    match event_class {
+        V3WsClientEventClass::AcceptedCreate => Ok(()),
+        V3WsClientEventClass::UnsupportedType => Err(format!(
+            "unsupported client WebSocket event type {}; expected response.create",
+            event_type.as_deref().unwrap_or_default()
         )),
-        None => Err("client WebSocket event is missing type".to_string()),
+        V3WsClientEventClass::MissingType => {
+            Err("client WebSocket event is missing type".to_string())
+        }
     }?;
     if object.contains_key("response") {
         return Err(
@@ -491,15 +479,36 @@ pub(crate) async fn send_responses_websocket_frame(
     frame: V3Server16HttpFrame,
 ) -> Result<(), ()> {
     if !frame.error_chain.is_empty() || frame.status >= 400 {
-        let message = match frame.body {
+        use crate::websocket_chip::{
+            v3_server_websocket_classify_circuit, V3WsClassifyFacts, V3WsFrameBodyTag,
+            DEFAULT_WS_CLASSIFY_COLD_POLICY,
+        };
+
+        let body_tag = match &frame.body {
+            V3Server16Body::Json(_) => Some(V3WsFrameBodyTag::DirectJson),
+            V3Server16Body::Bytes(_) => Some(V3WsFrameBodyTag::DirectBytes),
+            V3Server16Body::Sse(_) => Some(V3WsFrameBodyTag::DirectSse),
+            V3Server16Body::CommittedSse(_) => Some(V3WsFrameBodyTag::DirectCommittedSse),
+        };
+        let default_message = v3_server_websocket_classify_circuit()
+            .run(
+                &DEFAULT_WS_CLASSIFY_COLD_POLICY,
+                V3WsClassifyFacts {
+                    event_type: None,
+                    body_tag,
+                    terminal: None,
+                },
+            )
+            .expect("WebSocket frame body decision table must resolve")
+            .body_error_text;
+        let message = match &frame.body {
             V3Server16Body::Json(value) => value
                 .pointer("/error/message")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("V3 Responses runtime error")
+                .unwrap_or(default_message)
                 .to_string(),
             V3Server16Body::Bytes(bytes) => String::from_utf8_lossy(&bytes).to_string(),
-            V3Server16Body::Sse(_) => "V3 Responses runtime stream error".to_string(),
-            V3Server16Body::CommittedSse(_) => "V3 Responses runtime stream error".to_string(),
+            V3Server16Body::Sse(_) | V3Server16Body::CommittedSse(_) => default_message.to_string(),
         };
         return send_responses_websocket_error(socket, "runtime_error", message).await;
     }
@@ -532,78 +541,7 @@ pub(crate) async fn send_responses_websocket_frame(
             .await
         }
         V3Server16Body::CommittedSse(stream) => {
-            send_responses_websocket_committed_sse_stream(socket, stream).await
-        }
-    }
-}
-
-pub(crate) async fn send_responses_websocket_committed_sse_stream(
-    socket: &mut WebSocket,
-    mut stream: V3CommittedClientSseStream,
-) -> Result<(), ()> {
-    let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
-    loop {
-        let next_chunk = tokio::select! {
-            client_message = socket.next() => {
-                match client_message {
-                    Some(Ok(Message::Ping(payload))) => {
-                        if socket.send(Message::Pong(payload)).await.is_err() {
-                            return Err(());
-                        }
-                        continue;
-                    }
-                    Some(Ok(Message::Pong(_))) => continue,
-                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return Err(()),
-                    Some(Ok(Message::Text(_))) | Some(Ok(Message::Binary(_))) => {
-                        return send_responses_websocket_error(
-                            socket,
-                            "invalid_client_event",
-                            "response.create is already in flight",
-                        )
-                        .await;
-                    }
-                }
-            }
-            chunk = stream.next() => chunk,
-        };
-        let Some(chunk) = next_chunk else {
-            break;
-        };
-        let frames = match decoder.push(build_v3_sse_transport_in_01_raw_chunk(&chunk)) {
-            Ok(frames) => frames,
-            Err(error) => {
-                return send_responses_websocket_error(
-                    socket,
-                    "runtime_stream_error",
-                    error.to_string(),
-                )
-                .await;
-            }
-        };
-        for frame in frames {
-            match responses_websocket_event_text_from_sse_fields(frame.frame().fields()) {
-                Ok(Some(text)) => {
-                    if socket.send(Message::Text(text)).await.is_err() {
-                        return Err(());
-                    }
-                }
-                Ok(None) => return Ok(()),
-                Err(message) => {
-                    return send_responses_websocket_error(socket, "runtime_stream_error", message)
-                        .await;
-                }
-            }
-        }
-    }
-    match decoder.finish() {
-        Ok(()) => Ok(()),
-        Err(error) => {
-            send_responses_websocket_error(
-                socket,
-                "runtime_stream_error",
-                format!("runtime SSE stream did not terminate cleanly: {error}"),
-            )
-            .await
+            send_responses_websocket_sse_stream(socket, stream, "").await
         }
     }
 }
@@ -616,24 +554,70 @@ pub(crate) async fn send_responses_relay_websocket_output(
 ) -> Result<(), ()> {
     if let Some(disposition) = output.terminal_disposition.as_ref() {
         record_responses_websocket_provider_terminal_evidence(state, request_id, disposition);
-        return match disposition {
-            routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(witness) => {
-                send_responses_websocket_provider_error(socket, witness).await
-            }
-            routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(_)
-            | routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse => Err(()),
+        use crate::websocket_chip::{
+            v3_server_websocket_classify_circuit, V3WsClassifyFacts, V3WsTerminalClass,
+            DEFAULT_WS_CLASSIFY_COLD_POLICY,
         };
+
+        let terminal_class = match disposition {
+            routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(_) => {
+                V3WsTerminalClass::ProjectWitness
+            }
+            routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(_) => {
+                V3WsTerminalClass::SilentExternal
+            }
+            routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse => {
+                V3WsTerminalClass::SilentNoResponse
+            }
+        };
+        let terminal_decision = v3_server_websocket_classify_circuit()
+            .run(
+                &DEFAULT_WS_CLASSIFY_COLD_POLICY,
+                V3WsClassifyFacts {
+                    event_type: None,
+                    body_tag: None,
+                    terminal: Some(terminal_class),
+                },
+            )
+            .expect("WebSocket terminal disposition decision table must resolve");
+        if terminal_decision.project_witness {
+            let routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(witness) =
+                disposition
+            else {
+                return Err(());
+            };
+            return send_responses_websocket_provider_error(socket, witness).await;
+        }
+        return Err(());
     }
     if !output.error_chain.as_ref().is_none_or(Vec::is_empty) || output.status >= 400 {
-        let message = match output.client_body {
+        use crate::websocket_chip::{
+            v3_server_websocket_classify_circuit, V3WsClassifyFacts, V3WsFrameBodyTag,
+            DEFAULT_WS_CLASSIFY_COLD_POLICY,
+        };
+
+        let body_tag = match output.client_body {
+            V3ResponsesRelayClientBody::Json(_) => Some(V3WsFrameBodyTag::RelayJson),
+            V3ResponsesRelayClientBody::Sse(_) => Some(V3WsFrameBodyTag::RelaySse),
+        };
+        let default_message = v3_server_websocket_classify_circuit()
+            .run(
+                &DEFAULT_WS_CLASSIFY_COLD_POLICY,
+                V3WsClassifyFacts {
+                    event_type: None,
+                    body_tag,
+                    terminal: None,
+                },
+            )
+            .expect("WebSocket relay body decision table must resolve")
+            .body_error_text;
+        let message = match &output.client_body {
             V3ResponsesRelayClientBody::Json(value) => value
                 .pointer("/error/message")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("V3 Responses Relay runtime error")
+                .unwrap_or(default_message)
                 .to_string(),
-            V3ResponsesRelayClientBody::Sse(_) => {
-                "V3 Responses Relay runtime stream error".to_string()
-            }
+            V3ResponsesRelayClientBody::Sse(_) => default_message.to_string(),
         };
         return send_responses_websocket_error(socket, "runtime_error", message).await;
     }
@@ -643,14 +627,15 @@ pub(crate) async fn send_responses_relay_websocket_output(
             send_responses_websocket_json(socket, &event).await
         }
         V3ResponsesRelayClientBody::Sse(stream) => {
-            send_responses_relay_websocket_sse_stream(socket, stream).await
+            send_responses_websocket_sse_stream(socket, stream, "runtime SSE decode failed: ").await
         }
     }
 }
 
-pub(crate) async fn send_responses_relay_websocket_sse_stream(
+async fn send_responses_websocket_sse_stream(
     socket: &mut WebSocket,
     mut stream: V3ResponsesRelayClientStream,
+    decode_error_prefix: &str,
 ) -> Result<(), ()> {
     let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
     loop {
@@ -686,7 +671,7 @@ pub(crate) async fn send_responses_relay_websocket_sse_stream(
                 return send_responses_websocket_error(
                     socket,
                     "runtime_stream_error",
-                    format!("runtime SSE decode failed: {error}"),
+                    format!("{decode_error_prefix}{error}"),
                 )
                 .await;
             }

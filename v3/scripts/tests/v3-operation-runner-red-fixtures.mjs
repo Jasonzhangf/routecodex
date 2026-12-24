@@ -36,6 +36,7 @@ const files = [
   'v3/crates/routecodex-v3-runtime/src/operation_runner/provider_request.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/response.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs',
+  'v3/crates/routecodex-v3-runtime/src/operation_runner/error_chain_chip.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/lifecycle.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/plan_mode_fsm.rs',
   'v3/crates/routecodex-v3-runtime/src/operation_runner/refill_fsm.rs',

@@ -28,6 +28,7 @@ pub use restore::{restore_response_compat, restore_sse_event_compat, CompatResto
 pub use unsupported_parameter::{recognize_unsupported_parameter, resolve_optional_path};
 
 pub mod namespace_identity;
+pub mod namespace_identity_chip;
 pub mod namespace_tools;
 pub mod opencode_zen_tcm;
 #[cfg(test)]
@@ -470,9 +471,14 @@ fn validate_provider_payload_boundary(payload: &Value) -> Result<(), String> {
     let Some(root) = payload.as_object() else {
         return Ok(());
     };
-    const CONTROL_FIELDS: &[&str] = &["semantics", "processed", "processingMetadata"];
-    if let Some(field) =
-        routecodex_v3_fsm::ordered(CONTROL_FIELDS, |field| root.contains_key(*field))
+    // @table:decisions object=ProviderCompatControlFields module=provider-compat
+    const CONTROL_FIELDS: &[(&str, bool)] = &[
+        ("semantics", true),
+        ("processed", true),
+        ("processingMetadata", true),
+    ];
+    if let Some((field, _)) =
+        routecodex_v3_fsm::ordered(CONTROL_FIELDS, |(field, _)| root.contains_key(*field))
     {
         return Err(format!(
             "ProviderCompatPayloadBoundaryViolation field={field} reason=control_like_top_level_field"
@@ -684,7 +690,9 @@ fn is_search_route(adapter_context: &AdapterContext) -> bool {
         .as_ref()
         .map(|value| value.trim().to_ascii_lowercase())
         .unwrap_or_default();
-    routecodex_v3_fsm::select(&["web_search", "search"], |prefix| {
+    // @table:decisions object=SearchRoutePrefix module=provider-compat
+    const SEARCH_ROUTE_PREFIXES: &[(&str, bool)] = &[("web_search", true), ("search", true)];
+    routecodex_v3_fsm::select(SEARCH_ROUTE_PREFIXES, |&(prefix, _)| {
         route_id.starts_with(prefix)
     })
     .is_some()
@@ -897,9 +905,17 @@ fn apply_glm_auto_thinking(root: &mut Map<String, Value>) {
     if model_id.starts_with("glm-4.6v") {
         return;
     }
-    if !["glm-4.7", "glm-4.6", "glm-4.5", "glm-z1"]
-        .iter()
-        .any(|prefix| model_id.starts_with(prefix))
+    // @table:decisions object=GlmAutoThinkingPrefix module=provider-compat
+    const GLM_AUTO_THINKING_PREFIXES: &[(&str, bool)] = &[
+        ("glm-4.7", true),
+        ("glm-4.6", true),
+        ("glm-4.5", true),
+        ("glm-z1", true),
+    ];
+    if routecodex_v3_fsm::select(GLM_AUTO_THINKING_PREFIXES, |&(prefix, _)| {
+        model_id.starts_with(prefix)
+    })
+    .is_none()
     {
         return;
     }
@@ -1002,18 +1018,34 @@ fn read_trimmed_string(value: Option<&Value>) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+// @table:decisions object=RouteCodexToolNameAlias module=provider-compat-core
+const ROUTECODEX_TOOL_NAME_ALIASES: &[(&str, &str)] = &[
+    ("exec", "exec_command"),
+    ("shell", "exec_command"),
+    ("terminal", "exec_command"),
+    ("bash", "exec_command"),
+    ("sh", "exec_command"),
+    ("patch", "apply_patch"),
+    ("applypatch", "apply_patch"),
+    ("apply-patch", "apply_patch"),
+    ("plan", "update_plan"),
+    ("image", "view_image"),
+];
+
 fn normalize_routecodex_tool_name(raw: Option<&str>) -> Option<String> {
     let value = raw?.trim();
     if value.is_empty() {
         return None;
     }
     let lowered = value.to_ascii_lowercase();
-    match lowered.as_str() {
-        "exec" | "shell" | "terminal" | "bash" | "sh" => Some("exec_command".to_string()),
-        "patch" | "applypatch" | "apply-patch" => Some("apply_patch".to_string()),
-        "plan" => Some("update_plan".to_string()),
-        "image" => Some("view_image".to_string()),
-        _ => {
+    if let Some(alias) =
+        routecodex_v3_fsm::select(ROUTECODEX_TOOL_NAME_ALIASES, |row| row.0 == lowered)
+            .map(|row| row.1)
+    {
+        return Some(alias.to_string());
+    }
+    {
+        {
             let mut out = String::new();
             for ch in value.chars() {
                 if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.' {

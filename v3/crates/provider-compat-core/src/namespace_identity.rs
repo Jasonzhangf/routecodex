@@ -8,7 +8,11 @@
 //! stored together, so the inverse never reconstructs identity by splitting a
 //! flattened provider name.
 
-use crate::namespace_tools::{openai_chat_namespace_wire_name, provider_function_tool_name};
+use crate::namespace_identity_chip::{
+    classify_declaration_kind, classify_history_call_kind, classify_reference_kind,
+    classify_wire_name_op, project_wire_name, DEFAULT_NAMESPACE_IDENTITY_COLD_POLICY,
+};
+use crate::namespace_tools::provider_function_tool_name;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -271,18 +275,16 @@ impl NamespaceToolIdentityRegistry {
         else {
             return;
         };
-        let kind = if value
+        let extension_is_custom = value
             .pointer("/routecodex_chat_extension/responses_tool_call_type")
             .and_then(Value::as_str)
-            == Some("custom_tool_call")
-        {
-            ToolKind::Custom
-        } else {
-            match value.get("type").and_then(Value::as_str) {
-                Some("function" | "function_call") => ToolKind::Function,
-                Some("custom" | "custom_tool_call") => ToolKind::Custom,
-                _ => return,
-            }
+            == Some("custom_tool_call");
+        let Some(kind) = classify_history_call_kind(
+            &DEFAULT_NAMESPACE_IDENTITY_COLD_POLICY,
+            value.get("type").and_then(Value::as_str),
+            extension_is_custom,
+        ) else {
+            return;
         };
         let previous = self.responses_history_call_kinds.get(call_id).copied();
         if previous.is_none() {
@@ -300,10 +302,12 @@ impl NamespaceToolIdentityRegistry {
         let mut result: Vec<_> = tools
             .iter()
             .filter(|tool| {
-                !matches!(
-                    tool.get("type").and_then(Value::as_str),
-                    Some("namespace" | "function" | "custom")
-                )
+                !tool
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|tool_type| {
+                        routecodex_v3_fsm::contains_key(NAMESPACE_DECLARATION_TOOL_TYPES, tool_type)
+                    })
             })
             .cloned()
             .collect();
@@ -325,26 +329,22 @@ impl NamespaceToolIdentityRegistry {
         let rewrite = |value: &mut Value| {
             let registry = self;
             if native.is_some()
-                && !matches!(
-                    value["type"].as_str(),
-                    Some("function" | "custom" | "function_call" | "custom_tool_call")
-                )
+                && !value["type"].as_str().is_some_and(|tool_type| {
+                    routecodex_v3_fsm::contains_key(NAMESPACE_REFERENCE_TOOL_TYPES, tool_type)
+                })
             {
                 return;
             }
-            let kind = if matches!(
-                value.get("type").and_then(Value::as_str),
-                Some("custom" | "custom_tool_call")
-            ) || native.is_none()
+            let extension_is_custom = native.is_none()
                 && value
                     .pointer("/routecodex_chat_extension/responses_tool_call_type")
                     .and_then(Value::as_str)
-                    == Some("custom_tool_call")
-            {
-                ToolKind::Custom
-            } else {
-                ToolKind::Function
-            };
+                    == Some("custom_tool_call");
+            let kind = classify_reference_kind(
+                &DEFAULT_NAMESPACE_IDENTITY_COLD_POLICY,
+                value.get("type").and_then(Value::as_str),
+                extension_is_custom,
+            );
             let Some(name) = value
                 .get("name")
                 .or_else(|| value.pointer("/function/name"))
@@ -405,10 +405,13 @@ impl NamespaceToolIdentityRegistry {
             .into_iter()
             .flatten()
         {
-            if matches!(
-                item.get("type").and_then(Value::as_str),
-                Some("function_call" | "custom_tool_call" | "tool_call")
-            ) {
+            if item
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|tool_type| {
+                    routecodex_v3_fsm::contains_key(NAMESPACE_TOOL_CALL_TYPES, tool_type)
+                })
+            {
                 rewrite(item);
             }
         }
@@ -500,13 +503,16 @@ impl NamespaceToolIdentityRegistry {
         }
         if let Some(tools) = body.get_mut("tools").and_then(Value::as_array_mut) {
             tools.retain(|tool| {
-                !matches!(
-                    tool.get("type").and_then(Value::as_str),
-                    Some("function" | "custom")
-                ) || !tool
-                    .get("name")
+                !tool
+                    .get("type")
                     .and_then(Value::as_str)
-                    .is_some_and(|name| additional_names.contains(name))
+                    .is_some_and(|tool_type| {
+                        routecodex_v3_fsm::contains_key(NAMESPACE_EXECUTABLE_TOOL_TYPES, tool_type)
+                    })
+                    || !tool
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| additional_names.contains(name))
             });
         }
         Ok(native_names)
@@ -521,38 +527,35 @@ impl NamespaceToolIdentityRegistry {
         additional_names: &mut BTreeSet<String>,
     ) -> Result<(), String> {
         for mut tool in std::mem::take(tools) {
-            let kind = match tool.get("type").and_then(Value::as_str) {
-                Some("namespace") => {
-                    if let Some(name) = tool.get("name").and_then(Value::as_str) {
-                        let name = name.trim().to_owned();
-                        let description = tool
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
-                        if let Some(children) = tool.get_mut("tools").and_then(Value::as_array_mut)
-                        {
-                            let had_tools = !children.is_empty();
-                            namespace.push((name, description));
-                            self.project_additional_tool_declarations(
-                                children,
-                                namespace,
-                                flat,
-                                native_names,
-                                additional_names,
-                            )?;
-                            namespace.pop();
-                            if had_tools && children.is_empty() {
-                                continue;
-                            }
+            let type_value = tool.get("type").and_then(Value::as_str);
+            if type_value == Some("namespace") {
+                if let Some(name) = tool.get("name").and_then(Value::as_str) {
+                    let name = name.trim().to_owned();
+                    let description = tool
+                        .get("description")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    if let Some(children) = tool.get_mut("tools").and_then(Value::as_array_mut) {
+                        let had_tools = !children.is_empty();
+                        namespace.push((name, description));
+                        self.project_additional_tool_declarations(
+                            children,
+                            namespace,
+                            flat,
+                            native_names,
+                            additional_names,
+                        )?;
+                        namespace.pop();
+                        if had_tools && children.is_empty() {
+                            continue;
                         }
                     }
-                    tools.push(tool);
-                    continue;
                 }
-                Some("function") => Some(ToolKind::Function),
-                Some("custom") => Some(ToolKind::Custom),
-                _ => None,
-            };
+                tools.push(tool);
+                continue;
+            }
+            let kind =
+                classify_declaration_kind(&DEFAULT_NAMESPACE_IDENTITY_COLD_POLICY, type_value);
             if let Some((kind, leaf)) = kind.zip(provider_function_tool_name(&tool)) {
                 let leaf = if namespace.is_empty() {
                     leaf
@@ -647,10 +650,12 @@ impl NamespaceToolIdentityRegistry {
         let mut result: Vec<_> = tools
             .iter()
             .filter(|tool| {
-                !matches!(
-                    tool.get("type").and_then(Value::as_str),
-                    Some("namespace" | "function" | "custom")
-                )
+                !tool
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|tool_type| {
+                        routecodex_v3_fsm::contains_key(NAMESPACE_DECLARATION_TOOL_TYPES, tool_type)
+                    })
             })
             .cloned()
             .collect();
@@ -674,24 +679,18 @@ impl NamespaceToolIdentityRegistry {
     pub fn bind_wire_names(&mut self, protocol: &str) {
         // Target name domain: OpenAI Chat hashes to 64 characters; Anthropic
         // rejects dotted names and allows at most 128 characters.
-        let limit = match protocol {
-            "openai-chat" => 64,
-            "anthropic" => 128,
-            _ => usize::MAX,
-        };
         let candidate = |identity: &NamespaceToolIdentity| {
-            let name = if identity.is_namespaced() {
+            let qualified = if identity.is_namespaced() {
                 namespace_wire_name(&identity.namespace_segments, &identity.leaf_name)
             } else {
                 identity.leaf_name.clone()
             };
-            if protocol == "openai-chat" {
-                openai_chat_namespace_wire_name(&name)
-            } else if protocol == "anthropic" && identity.kind == ToolKind::Custom {
-                truncate_wire_name(&anthropic_wire_name(&name), limit)
-            } else {
-                name
-            }
+            let (op, limit) = classify_wire_name_op(
+                &DEFAULT_NAMESPACE_IDENTITY_COLD_POLICY,
+                protocol,
+                identity.kind,
+            );
+            project_wire_name(op, limit, &qualified)
         };
         let mut used: BTreeSet<String> = self.identities().map(candidate).collect();
         let mut assigned = BTreeSet::new();
@@ -704,13 +703,12 @@ impl NamespaceToolIdentityRegistry {
             let name = if assigned.insert(base.clone()) {
                 base
             } else {
-                let head = match protocol {
-                    "openai-chat" => openai_chat_namespace_wire_name(&base),
-                    "anthropic" if identity.kind == ToolKind::Custom => {
-                        truncate_wire_name(&anthropic_wire_name(&base), limit)
-                    }
-                    _ => base.clone(),
-                };
+                let (op, limit) = classify_wire_name_op(
+                    &DEFAULT_NAMESPACE_IDENTITY_COLD_POLICY,
+                    protocol,
+                    identity.kind,
+                );
+                let head = project_wire_name(op, limit, &base);
                 let mut index = 1;
                 loop {
                     let suffix = format!("_{index}");
@@ -789,10 +787,9 @@ impl NamespaceToolIdentityRegistry {
             .into_iter()
             .flatten()
             .filter(|item| {
-                matches!(
-                    item["type"].as_str(),
-                    Some("function_call" | "custom_tool_call" | "tool_call")
-                )
+                item["type"].as_str().is_some_and(|tool_type| {
+                    routecodex_v3_fsm::contains_key(NAMESPACE_TOOL_CALL_TYPES, tool_type)
+                })
             });
         let chat_history = request["messages"]
             .as_array()
@@ -909,10 +906,13 @@ impl NamespaceToolIdentityRegistry {
             .into_iter()
             .flatten()
         {
-            if matches!(
-                item.get("type").and_then(Value::as_str),
-                Some("function_call" | "custom_tool_call" | "tool_call")
-            ) {
+            if item
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|tool_type| {
+                    routecodex_v3_fsm::contains_key(NAMESPACE_TOOL_CALL_TYPES, tool_type)
+                })
+            {
                 rewrite(item.get_mut("name"));
             }
         }
@@ -976,10 +976,13 @@ impl NamespaceToolIdentityRegistry {
             .into_iter()
             .flatten()
         {
-            let kind = match item.get("type").and_then(Value::as_str) {
-                Some("function_call") => ToolKind::Function,
-                Some("custom_tool_call") => ToolKind::Custom,
-                _ => continue,
+            let item_type = item.get("type").and_then(Value::as_str);
+            let Some(kind) = classify_history_call_kind(
+                &DEFAULT_NAMESPACE_IDENTITY_COLD_POLICY,
+                item_type,
+                false,
+            ) else {
+                continue;
             };
             project_responses_history_reference(self, item, kind);
         }
@@ -1003,18 +1006,13 @@ impl NamespaceToolIdentityRegistry {
                 let kind = match call_kind {
                     Some(Some(kind)) => kind,
                     Some(None) => continue,
-                    None => {
-                        if call.get("type").and_then(Value::as_str) == Some("custom")
-                            || call
-                                .pointer("/routecodex_chat_extension/responses_tool_call_type")
-                                .and_then(Value::as_str)
-                                == Some("custom_tool_call")
-                        {
-                            ToolKind::Custom
-                        } else {
-                            ToolKind::Function
-                        }
-                    }
+                    None => classify_reference_kind(
+                        &DEFAULT_NAMESPACE_IDENTITY_COLD_POLICY,
+                        call.get("type").and_then(Value::as_str),
+                        call.pointer("/routecodex_chat_extension/responses_tool_call_type")
+                            .and_then(Value::as_str)
+                            == Some("custom_tool_call"),
+                    ),
                 };
                 project_responses_history_reference(self, call, kind);
             }
@@ -1206,11 +1204,9 @@ impl NamespaceToolIdentityRegistry {
                 let Some(name) = provider_function_tool_name(tool) else {
                     return Ok(());
                 };
-                let kind = if kind == "function" {
-                    ToolKind::Function
-                } else {
-                    ToolKind::Custom
-                };
+                let kind =
+                    classify_declaration_kind(&DEFAULT_NAMESPACE_IDENTITY_COLD_POLICY, Some(kind))
+                        .unwrap_or(ToolKind::Function);
                 let provider_name = name.to_string();
                 // A plain flat declaration keeps its raw identity; no dotted
                 // string is split back into a namespace.
@@ -1284,11 +1280,11 @@ impl NamespaceToolIdentityRegistry {
                     else {
                         continue;
                     };
-                    let kind = if kind == "function" {
-                        ToolKind::Function
-                    } else {
-                        ToolKind::Custom
-                    };
+                    let kind = classify_declaration_kind(
+                        &DEFAULT_NAMESPACE_IDENTITY_COLD_POLICY,
+                        Some(kind),
+                    )
+                    .unwrap_or(ToolKind::Function);
                     let actual_wire_name = namespace_wire_name(namespace_segments, leaf_name);
                     self.insert_identity(NamespaceToolIdentity {
                         namespace_segments: namespace_segments.clone(),
@@ -2082,4 +2078,21 @@ mod tests {
             );
         }
     }
-}
+} // @table:decisions object=NamespaceDeclarationToolTypes module=provider-compat-namespace
+const NAMESPACE_DECLARATION_TOOL_TYPES: &[(&str, bool)] =
+    &[("namespace", true), ("function", true), ("custom", true)];
+// @table:decisions object=NamespaceReferenceToolTypes module=provider-compat-namespace
+const NAMESPACE_REFERENCE_TOOL_TYPES: &[(&str, bool)] = &[
+    ("function", true),
+    ("custom", true),
+    ("function_call", true),
+    ("custom_tool_call", true),
+];
+// @table:decisions object=NamespaceExecutableToolTypes module=provider-compat-namespace
+const NAMESPACE_EXECUTABLE_TOOL_TYPES: &[(&str, bool)] = &[("function", true), ("custom", true)];
+// @table:decisions object=NamespaceToolCallTypes module=provider-compat-namespace
+const NAMESPACE_TOOL_CALL_TYPES: &[(&str, bool)] = &[
+    ("function_call", true),
+    ("custom_tool_call", true),
+    ("tool_call", true),
+];

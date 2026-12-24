@@ -22,6 +22,7 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{header, Method, StatusCode};
 use axum::response::Response;
+use routecodex_v3_config::table_fsm;
 use std::io::{Read, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -147,7 +148,7 @@ fn reject(state: &AppState, request: &Request) -> Option<Response> {
             ));
         }
     }
-    if !is_mutating_method(request.method()) {
+    if !admin_requires_admin_token(request.method()) {
         return None;
     }
     let Some(expected) = state.admin_token.as_deref() else {
@@ -175,11 +176,63 @@ fn reject(state: &AppState, request: &Request) -> Option<Response> {
     }
 }
 
-fn is_mutating_method(method: &Method) -> bool {
-    matches!(
-        *method,
-        Method::POST | Method::PUT | Method::DELETE | Method::PATCH
-    )
+struct AdminPermissionRule {
+    channel: &'static str,
+    target: &'static str,
+    effect: &'static str,
+    guard: &'static str,
+}
+
+// @table:permissions module=admin
+const ADMIN_PERMISSION_MATRIX: &[AdminPermissionRule] = &[
+    AdminPermissionRule {
+        channel: "admin_http",
+        target: "admin.read",
+        effect: "allow",
+        guard: "loopback_host+loopback_origin",
+    },
+    AdminPermissionRule {
+        channel: "admin_http",
+        target: "admin.mutate",
+        effect: "allow",
+        guard: "loopback_host+loopback_origin+admin_token",
+    },
+    AdminPermissionRule {
+        channel: "admin_http",
+        target: "admin.mutate",
+        effect: "deny",
+        guard: "admin_token_required",
+    },
+];
+
+// @table:decisions object=AdminHttpMethodPermissionTarget module=admin
+const ADMIN_HTTP_METHOD_PERMISSION_TARGETS: &[(&str, &str)] = &[
+    ("GET", "admin.read"),
+    ("HEAD", "admin.read"),
+    ("OPTIONS", "admin.read"),
+    ("POST", "admin.mutate"),
+    ("PUT", "admin.mutate"),
+    ("DELETE", "admin.mutate"),
+    ("PATCH", "admin.mutate"),
+];
+
+fn admin_method_permission_target(method: &Method) -> &'static str {
+    table_fsm::select(ADMIN_HTTP_METHOD_PERMISSION_TARGETS, |(row, _)| {
+        *row == method.as_str()
+    })
+    .map(|(_, target)| *target)
+    .unwrap_or("admin.read")
+}
+
+fn admin_requires_admin_token(method: &Method) -> bool {
+    let target = admin_method_permission_target(method);
+    table_fsm::select(ADMIN_PERMISSION_MATRIX, |rule| {
+        rule.channel == "admin_http"
+            && rule.target == target
+            && rule.effect == "allow"
+            && rule.guard.split('+').any(|guard| guard == "admin_token")
+    })
+    .is_some()
 }
 
 /// `host[:port]`, `[v6]:port` or bare IPv6 literal -> host only. A malformed authority is
@@ -210,18 +263,28 @@ fn host_only(value: &str) -> &str {
     }
 }
 
+// @table:decisions object=AdminLoopbackHosts module=admin-auth
+const ADMIN_LOOPBACK_HOSTS: &[(&str, bool)] = &[
+    ("127.0.0.1", true),
+    ("localhost", true),
+    ("::1", true),
+    ("[::1]", true),
+];
+// @table:decisions object=AdminLoopbackSchemes module=admin-auth
+const ADMIN_LOOPBACK_SCHEMES: &[(&str, bool)] = &[("http", true), ("https", true)];
+
 fn host_is_loopback(value: &str) -> bool {
-    matches!(
-        host_only(value),
-        "127.0.0.1" | "localhost" | "::1" | "[::1]"
-    )
+    routecodex_v3_config::table_fsm::contains_key(ADMIN_LOOPBACK_HOSTS, host_only(value))
 }
 
 fn origin_is_loopback(value: &str) -> bool {
     let Some((scheme, rest)) = value.split_once("://") else {
         return false;
     };
-    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") {
+    if !routecodex_v3_config::table_fsm::contains_key(
+        ADMIN_LOOPBACK_SCHEMES,
+        &scheme.to_ascii_lowercase(),
+    ) {
         return false;
     }
     let authority = rest.split('/').next().unwrap_or_default();
@@ -303,11 +366,11 @@ mod tests {
 
     #[test]
     fn mutating_methods_are_gated() {
-        assert!(is_mutating_method(&Method::POST));
-        assert!(is_mutating_method(&Method::PUT));
-        assert!(is_mutating_method(&Method::DELETE));
-        assert!(is_mutating_method(&Method::PATCH));
-        assert!(!is_mutating_method(&Method::GET));
-        assert!(!is_mutating_method(&Method::HEAD));
+        assert!(admin_requires_admin_token(&Method::POST));
+        assert!(admin_requires_admin_token(&Method::PUT));
+        assert!(admin_requires_admin_token(&Method::DELETE));
+        assert!(admin_requires_admin_token(&Method::PATCH));
+        assert!(!admin_requires_admin_token(&Method::GET));
+        assert!(!admin_requires_admin_token(&Method::HEAD));
     }
 }

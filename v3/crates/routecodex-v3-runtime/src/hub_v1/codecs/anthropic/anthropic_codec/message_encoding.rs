@@ -4,40 +4,23 @@
 
 use super::*;
 
-pub(super) fn push_anthropic_shape_string(
-    semantics: &mut Vec<V3AnthropicRequestShapeBranchSemantic>,
-    message_index: usize,
-    content_index: usize,
-    source: &Map<String, Value>,
-    provider_field: &'static str,
-    source_field: &'static str,
-    chat_semantic: V3AnthropicChatShapeBranchSemantic,
-) -> Result<(), V3AnthropicCodecError> {
-    let value = source
-        .get(provider_field)
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or(V3AnthropicCodecError::MalformedField {
-            field: source_field,
-        })?;
-    semantics.push(V3AnthropicRequestShapeBranchSemantic {
-        message_index,
-        content_index,
-        source_field,
-        chat_semantic,
-        value: value.to_owned(),
-    });
-    Ok(())
-}
+// @table:decisions object=AnthropicNativeSearchBlockTypes module=anthropic-codec
+const ANTHROPIC_NATIVE_SEARCH_BLOCK_TYPES: &[(&str, bool)] =
+    &[("server_tool_use", true), ("web_search_tool_result", true)];
+// @table:decisions object=AnthropicImageSourcePartFields module=anthropic-codec
+const ANTHROPIC_IMAGE_SOURCE_PART_FIELDS: &[(&str, bool)] =
+    &[("type", true), ("source", true), ("image_url", true)];
 
 pub(super) fn encode_anthropic_messages_as_responses_semantic(
     messages: &[Value],
 ) -> Result<Vec<Value>, V3AnthropicCodecError> {
     let is_native_search_block = |part: &Value| {
-        matches!(
-            part["type"].as_str(),
-            Some("server_tool_use" | "web_search_tool_result")
-        )
+        part["type"].as_str().is_some_and(|part_type| {
+            routecodex_v3_config::table_fsm::contains_key(
+                ANTHROPIC_NATIVE_SEARCH_BLOCK_TYPES,
+                part_type,
+            )
+        })
     };
     let preserve_assistant_layout = messages.iter().any(|message| {
         message["content"]
@@ -352,7 +335,10 @@ pub(super) fn anthropic_image_part_as_responses_input_image(
     converted.insert("image_url".to_string(), Value::String(image_url));
     if let Some(object) = part.as_object() {
         for (key, value) in object {
-            if !matches!(key.as_str(), "type" | "source" | "image_url") {
+            if !routecodex_v3_config::table_fsm::contains_key(
+                ANTHROPIC_IMAGE_SOURCE_PART_FIELDS,
+                key.as_str(),
+            ) {
                 converted.insert(key.clone(), value.clone());
             }
         }
