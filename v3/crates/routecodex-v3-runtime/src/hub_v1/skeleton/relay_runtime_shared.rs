@@ -230,8 +230,6 @@ pub enum V3RelayErrorShape {
     CodeStyle,
     TypeStyle,
     ResponsesPolicy,
-    #[allow(dead_code)]
-    Unused,
 }
 
 impl V3RelayErrorShape {
@@ -244,7 +242,6 @@ impl V3RelayErrorShape {
                 .or_else(|| value.pointer("/error/type"))
                 .and_then(Value::as_str)
                 .map(ToOwned::to_owned),
-            Self::Unused => None,
         }
     }
 
@@ -257,7 +254,6 @@ impl V3RelayErrorShape {
                 .and_then(Value::as_str)
                 .unwrap_or("provider failure")
                 .to_string(),
-            Self::Unused => "unused".to_string(),
         }
     }
 }

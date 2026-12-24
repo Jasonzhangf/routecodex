@@ -2088,11 +2088,23 @@ async fn captured_relay_protocol_admission_does_not_truncate_failure_reselection
         deterministic_sample: 0,
     };
 
-    let resolution = reselect_from_captured_target_plan(&context, &selected, 1, None).await;
-    let V3RelayProviderSuccessorObservation::Resolution(V3RelayProviderTargetResolution::Selected(
-        reselected,
-    )) = resolution
-    else {
+    let observed = match observe_failure_target_plan(
+        Some(&context.manifest),
+        context.captured_target_09,
+        false,
+        &context.failure_session_scope,
+        context.provider_health,
+        &health.session_bound_availability(&context.failure_session_scope),
+        context.recovery_control,
+        &selected,
+        None,
+        1,
+        context.deterministic_sample,
+    ) {
+        Ok(Ok(observed)) => observed,
+        _ => panic!("captured target plan must observe a successor"),
+    };
+    let Some(reselected) = observed.retry_alternative else {
         panic!("provider failure must reselect from the full captured route pool");
     };
     assert_ne!(
