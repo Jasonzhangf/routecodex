@@ -1306,22 +1306,10 @@ fn active_member_reachable(
             .as_ref()
             .and_then(|id| forwarders.get(id))
             .is_some_and(|forwarder| {
-                forwarder.targets.iter().any(|nested| {
-                    active_member_reachable(
-                        &V3RoutePoolTargetManifest {
-                            kind: nested.kind.clone(),
-                            id: nested.id.clone(),
-                            provider: nested.provider.clone(),
-                            model: nested.model.clone(),
-                            key: nested.key.clone(),
-                            interface: nested.interface.clone(),
-                            priority: nested.priority,
-                            weight: nested.weight,
-                        },
-                        member,
-                        forwarders,
-                    )
-                })
+                forwarder
+                    .targets
+                    .iter()
+                    .any(|nested| active_member_reachable(nested, member, forwarders))
             }),
     }
 }
@@ -1355,25 +1343,19 @@ fn compile_route_policies(
                     policy.id, policy.action.select_route_pool
                 )));
             }
-            let condition = match &policy.condition {
-                V3RouteConditionAuthoringConfig::CurrentCompaction => {
-                    if compact_pool_id != Some(route_pool) {
-                        return Err(validation(format!(
-                            "route group {group_id} compaction policy {} must select compact pool",
-                            policy.id
-                        )));
-                    }
-                    V3RouteConditionManifest::CurrentCompaction
-                }
-            };
-            Ok(V3RoutePolicyManifest {
-                id: policy.id.clone(),
-                precedence: policy.precedence,
-                condition,
-                action: V3RouteActionManifest {
-                    select_route_pool: route_pool.to_string(),
-                },
-            })
+            if matches!(
+                policy.condition,
+                V3RouteConditionAuthoringConfig::CurrentCompaction
+            ) && compact_pool_id != Some(route_pool)
+            {
+                return Err(validation(format!(
+                    "route group {group_id} compaction policy {} must select compact pool",
+                    policy.id
+                )));
+            }
+            let mut validated = policy.clone();
+            validated.action.select_route_pool = route_pool.to_string();
+            Ok(validated)
         })
         .collect()
 }
