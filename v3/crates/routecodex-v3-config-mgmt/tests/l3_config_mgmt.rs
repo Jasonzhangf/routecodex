@@ -586,3 +586,55 @@ tiers = [[{ use = "p1/m1" }]]
         Some(8192)
     );
 }
+
+#[test]
+fn structurally_invalid_revision_ledger_is_rejected_and_left_untouched() {
+    // JSON 可解析但结构错误的账本（缺 `revisions` 键 / 该键不是数组）必须显式失败。
+    // 若退化成空账本，append 会从 seq 1 覆写该文件，静默丢掉已有账。
+    for corrupt in [
+        r#"{"schema_version":1}"#,
+        r#"{"schema_version":1,"revisions":"not-an-array"}"#,
+    ] {
+        let home = temp_home();
+        let ledger = home.join("state").join("config-revisions.json");
+        fs::create_dir_all(ledger.parent().unwrap()).expect("state dir");
+        fs::write(&ledger, corrupt).expect("seed corrupt ledger");
+        let before = fs::read(&ledger).expect("ledger bytes before");
+
+        let store = RevisionStore::new(ledger.clone());
+        let error = store
+            .append("a1", "config.v3.toml", "r1", None, "hash1", "committed")
+            .expect_err("structurally invalid ledger must not be treated as empty");
+        let V3ConfigMgmtError::Revision(message) = &error else {
+            panic!("expected Revision error for {corrupt}, got {error:?}");
+        };
+        assert!(
+            message.contains("revisions") && message.contains("array"),
+            "diagnostic names the missing array: {message}"
+        );
+
+        let after = fs::read(&ledger).expect("ledger bytes after");
+        assert_eq!(
+            before, after,
+            "corrupt ledger bytes must be byte-identical after the rejected append"
+        );
+        assert!(
+            store.list().is_err(),
+            "list must also refuse the structurally invalid ledger"
+        );
+    }
+}
+
+#[test]
+fn absent_revision_ledger_starts_at_seq_one() {
+    let home = temp_home();
+    let ledger = home.join("state").join("config-revisions.json");
+    assert!(!ledger.exists(), "ledger starts absent");
+
+    let store = RevisionStore::new(ledger.clone());
+    let first = store
+        .append("a1", "config.v3.toml", "r1", None, "hash1", "committed")
+        .expect("first append on absent ledger");
+    assert_eq!(first.seq, 1, "absent ledger starts at seq 1");
+    assert!(ledger.exists(), "first append creates the ledger");
+}

@@ -59,37 +59,58 @@ fn routes_commit_error_key(error: &V3ConfigMgmtError) -> RoutesCommitErrorKey {
     }
 }
 
-type RoutesCommitErrorHttp = (RoutesCommitErrorKey, axum::http::StatusCode);
+type RoutesCommitErrorHttp = (RoutesCommitErrorKey, RoutesCommitErrorClass);
+
+/// 状态类别：具体客户端状态由调用端点决定（routes 用 400，provider bind 用 422），
+/// 服务端部分提交固定为 500。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RoutesCommitErrorClass {
+    ClientError,
+    ServerError,
+}
 
 // @table:protocols direction=error_map protocol=http module=admin-routes
-// 提交错误键到 HTTP 状态的唯一真源：Config/Revision/Io 属请求或输入问题 → 400；
-// RevisionAfterReplace 是配置已落盘后的服务端部分提交 → 500。
+// 提交错误键到 HTTP 状态类别的唯一真源：Config/Revision/Io 属请求或输入问题 → 调用端点的
+// 客户端错误状态；RevisionAfterReplace 是配置已落盘后的服务端部分提交 → 500。
 const ROUTES_COMMIT_ERROR_HTTP: [RoutesCommitErrorHttp; 4] = [
     (
         RoutesCommitErrorKey::Config,
-        axum::http::StatusCode::BAD_REQUEST,
+        RoutesCommitErrorClass::ClientError,
     ),
     (
         RoutesCommitErrorKey::Revision,
-        axum::http::StatusCode::BAD_REQUEST,
+        RoutesCommitErrorClass::ClientError,
     ),
     (
         RoutesCommitErrorKey::Io,
-        axum::http::StatusCode::BAD_REQUEST,
+        RoutesCommitErrorClass::ClientError,
     ),
     (
         RoutesCommitErrorKey::RevisionAfterReplace,
-        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+        RoutesCommitErrorClass::ServerError,
     ),
 ];
 
-fn project_routes_commit_error(error: V3ConfigMgmtError) -> (axum::http::StatusCode, String) {
-    let key = routes_commit_error_key(&error);
-    let status =
+/// 把提交错误投影成 HTTP 状态与原因文本。`client_error` 是该端点既有的客户端错误状态：
+/// 非落盘类原因保持调用方既有行为，只有落盘后的 revision 失败改为服务端错误。
+pub(crate) fn project_routes_commit_error_with(
+    error: &V3ConfigMgmtError,
+    client_error: axum::http::StatusCode,
+) -> (axum::http::StatusCode, String) {
+    let key = routes_commit_error_key(error);
+    let class =
         routecodex_v3_config::table_fsm::select(&ROUTES_COMMIT_ERROR_HTTP, |row| row.0 == key)
-            .expect("every routes commit error has a unique HTTP status")
+            .expect("every routes commit error has a unique HTTP status class")
             .1;
+    let status = match class {
+        RoutesCommitErrorClass::ClientError => client_error,
+        RoutesCommitErrorClass::ServerError => axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+    };
     (status, error.to_string())
+}
+
+fn project_routes_commit_error(error: V3ConfigMgmtError) -> (axum::http::StatusCode, String) {
+    project_routes_commit_error_with(&error, axum::http::StatusCode::BAD_REQUEST)
 }
 
 struct SelectionControlRawResponse {
@@ -1322,25 +1343,58 @@ mod routes_commit_error_projection_tests {
         for (key, expected) in [
             (
                 RoutesCommitErrorKey::Config,
-                axum::http::StatusCode::BAD_REQUEST,
+                RoutesCommitErrorClass::ClientError,
             ),
             (
                 RoutesCommitErrorKey::Revision,
-                axum::http::StatusCode::BAD_REQUEST,
+                RoutesCommitErrorClass::ClientError,
             ),
             (
                 RoutesCommitErrorKey::Io,
-                axum::http::StatusCode::BAD_REQUEST,
+                RoutesCommitErrorClass::ClientError,
             ),
             (
                 RoutesCommitErrorKey::RevisionAfterReplace,
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                RoutesCommitErrorClass::ServerError,
             ),
         ] {
             let row = routecodex_v3_config::table_fsm::select(&ROUTES_COMMIT_ERROR_HTTP, |row| {
                 row.0 == key
             });
             assert_eq!(row, Some(&(key, expected)), "table row for {key:?}");
+        }
+    }
+
+    #[test]
+    fn client_error_status_is_owned_by_the_calling_endpoint() {
+        let revision = V3ConfigMgmtError::Revision("revision store: disk full".into());
+        assert_eq!(
+            project_routes_commit_error_with(&revision, axum::http::StatusCode::BAD_REQUEST).0,
+            axum::http::StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            project_routes_commit_error_with(
+                &revision,
+                axum::http::StatusCode::UNPROCESSABLE_ENTITY
+            )
+            .0,
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            "provider bind keeps its own client-error status for non-commit causes"
+        );
+
+        let replaced = V3ConfigMgmtError::RevisionAfterReplace {
+            path: "config.toml".into(),
+            cause: "revision store: expected value at line 1 column 1".into(),
+        };
+        for client_error in [
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+        ] {
+            assert_eq!(
+                project_routes_commit_error_with(&replaced, client_error).0,
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                "partial commit is server-side regardless of the endpoint"
+            );
         }
     }
 
