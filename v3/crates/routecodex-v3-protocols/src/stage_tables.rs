@@ -2,10 +2,9 @@
 //! inbound/process/outbound）。
 //!
 //! 骨架只负责：按协议筛选规则、解析路径、执行表里声明的纯算子、把结果写入
-//! 目标路径。结构复杂、需要请求上下文的转换通过 `operator` 行交给阶段所有者
-//! 注册的实现；表本身仍然是字段归属、顺序与目标路径的唯一真源。
+//! 目标路径。表本身是字段归属、顺序与目标路径的唯一真源；不存在协议自定义的
+//! `operator` 分发回调。
 
-use crate::protocol_tables::{map_value as table_map_value, V3TableDirection, V3TableKind};
 use routecodex_v3_config::table_fsm;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -50,10 +49,6 @@ pub enum V3StageOp {
     ContextCopy(String),
     ContextCopyIfPresent(String),
     ContextMerge(String),
-    MapValue {
-        kind: V3TableKind,
-        direction: V3TableDirection,
-    },
     Drop,
 }
 
@@ -244,28 +239,6 @@ fn parse_rule(
                 })?
                 .to_string(),
         ),
-        "map_value" => {
-            let table_kind = rule
-                .get("table")
-                .and_then(Value::as_str)
-                .and_then(V3TableKind::from_table_id)
-                .ok_or_else(|| {
-                    format!("stage table '{table_id}' rules[{index}] has unknown map table")
-                })?;
-            let direction = match rule.get("direction").and_then(Value::as_str) {
-                None | Some("outbound") => V3TableDirection::Outbound,
-                Some("inbound") => V3TableDirection::Inbound,
-                Some(other) => {
-                    return Err(format!(
-                        "stage table '{table_id}' rules[{index}] has invalid direction '{other}'"
-                    ))
-                }
-            };
-            V3StageOp::MapValue {
-                kind: table_kind,
-                direction,
-            }
-        }
         "drop" => V3StageOp::Drop,
         other => {
             return Err(format!(
@@ -322,20 +295,15 @@ pub fn run_stage_with_context(
     let root_object = input
         .as_object()
         .ok_or_else(|| format!("{} input must be an object", stage.table_id()))?;
+    if stage.is_process() {
+        let mut output = input.clone();
+        run_process_stage_static(stage, protocol, &mut output)?;
+        return Ok(output);
+    }
     let rules = stage_tables()?.rules(stage, protocol)?;
-    let mut output = if stage.is_process() {
-        root_object.clone()
-    } else {
-        Map::new()
-    };
+    let mut output = Map::new();
     for rule in rules {
-        let output_snapshot;
-        let source = if stage.is_process() {
-            output_snapshot = Value::Object(output.clone());
-            resolve_path_value(&output_snapshot, &rule.source)
-        } else {
-            resolve_path_value(input, &rule.source)
-        };
+        let source = resolve_path_value(input, &rule.source);
         match &rule.op {
             V3StageOp::Copy => {
                 if let Some(value) = source {
@@ -344,8 +312,7 @@ pub fn run_stage_with_context(
             }
             V3StageOp::CopyIfAbsent => {
                 if let Some(value) = source {
-                    let output_snapshot = Value::Object(output.clone());
-                    if resolve_path_value(&output_snapshot, &rule.target).is_none() {
+                    if !map_contains_path(&output, &rule.target) {
                         set_path_value(&mut output, &rule.target, value.clone())?;
                     }
                 }
@@ -413,8 +380,7 @@ pub fn run_stage_with_context(
             }
             V3StageOp::RenameIfAbsent => {
                 if let Some(value) = source {
-                    let output_snapshot = Value::Object(output.clone());
-                    if resolve_path_value(&output_snapshot, &rule.target).is_none() {
+                    if !map_contains_path(&output, &rule.target) {
                         set_path_value(&mut output, &rule.target, value.clone())?;
                     }
                     remove_path_value(&mut output, &rule.source);
@@ -422,17 +388,6 @@ pub fn run_stage_with_context(
             }
             V3StageOp::Const(value) => {
                 set_path_value(&mut output, &rule.target, value.clone())?;
-            }
-            V3StageOp::MapValue { kind, direction } => {
-                if let Some(Value::String(raw)) = source {
-                    if let Some(mapped) = table_map_value(*kind, protocol, &raw, *direction)? {
-                        set_path_value(
-                            &mut output,
-                            &rule.target,
-                            Value::String(mapped.to_string()),
-                        )?;
-                    }
-                }
             }
             V3StageOp::Drop => {
                 remove_path_value(&mut output, &rule.source);
@@ -496,8 +451,7 @@ fn remove_path_value(output: &mut Map<String, Value>, path: &str) {
     current.remove(*leaf);
 }
 
-/// 进程阶段原地执行（零整包克隆）。进程表当前只允许静态字段算子；如果声明了
-/// 结构 operator，调用方必须升级为带 operator 的实现，不能静默跳过。
+/// 进程阶段原地执行（零整包克隆）。进程表只允许静态字段算子。
 pub fn run_process_stage_static(
     stage: V3Stage,
     protocol: &str,
@@ -545,13 +499,6 @@ pub fn run_process_stage_static(
             V3StageOp::Const(value) => {
                 set_path_value(root, &rule.target, value.clone())?;
             }
-            V3StageOp::MapValue { kind, direction } => {
-                if let Some(Value::String(raw)) = resolve_map_path_value(root, &rule.source) {
-                    if let Some(mapped) = table_map_value(*kind, protocol, &raw, *direction)? {
-                        set_path_value(root, &rule.target, Value::String(mapped.to_string()))?;
-                    }
-                }
-            }
             V3StageOp::Drop => remove_path_value(root, &rule.source),
             V3StageOp::CopyOrConst(_)
             | V3StageOp::ContextCopy(_)
@@ -583,7 +530,24 @@ fn resolve_map_path_value(root: &Map<String, Value>, path: &str) -> Option<Value
 }
 
 fn map_contains_path(root: &Map<String, Value>, path: &str) -> bool {
-    resolve_map_path_value(root, path).is_some()
+    if path == "$" {
+        return true;
+    }
+    let mut current = root;
+    let segment_count = path.split('.').count();
+    for (index, segment) in path.split('.').enumerate() {
+        let Some(value) = current.get(segment) else {
+            return false;
+        };
+        if index + 1 == segment_count {
+            return true;
+        }
+        let Some(next) = value.as_object() else {
+            return false;
+        };
+        current = next;
+    }
+    false
 }
 
 #[cfg(test)]
