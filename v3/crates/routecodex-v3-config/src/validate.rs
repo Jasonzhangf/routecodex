@@ -319,7 +319,7 @@ fn compile_hub_v1(
     let mut hook_ids = BTreeSet::new();
     let mut slots = BTreeSet::new();
     let mut hooks = Vec::with_capacity(authoring.hooks.len());
-    for hook in authoring.hooks {
+    for mut hook in authoring.hooks {
         let expected_id = format!(
             "hub_v1.{}.{}.not_implemented",
             hook.node.node_id(),
@@ -379,17 +379,9 @@ fn compile_hub_v1(
                 hook.hook_id
             )));
         }
-        hooks.push(V3HubHookManifest {
-            hook_id: hook.hook_id,
-            node: hook.node,
-            phase: hook.phase,
-            requirement: hook.requirement,
-            enabled: hook.enabled,
-            priority: hook.priority,
-            order: hook.order,
-            allowed_resources: allowed.into_iter().collect(),
-            forbidden_resources: forbidden.into_iter().collect(),
-        });
+        hook.allowed_resources = allowed.into_iter().collect();
+        hook.forbidden_resources = forbidden.into_iter().collect();
+        hooks.push(hook);
     }
     for node in V3HubFixedNode::ALL {
         for phase in V3HubHookPhase::ALL {
@@ -1655,24 +1647,16 @@ fn compile_admin_webui(
     // ROUTECODEX_V3_ADMIN_BIND overrides authoring for dev/test scenarios
     // (e.g., CLI tests that pre-bind port 8777 to verify lifecycle release).
     let env_bind = std::env::var("ROUTECODEX_V3_ADMIN_BIND").ok();
-    let (enabled, bind, port) = if let Some(env_val) = env_bind {
-        let val = env_val.trim();
-        if !val.is_empty() {
-            let parts: Vec<&str> = val.rsplitn(2, ':').collect();
-            if parts.len() == 2 {
-                let port_str = parts[0];
-                let ip = parts[1];
-                let port: u16 = port_str.parse().unwrap_or(8777);
-                (true, ip.to_string(), port)
-            } else {
-                (authoring.enabled, authoring.bind.clone(), authoring.port)
-            }
-        } else {
-            (authoring.enabled, authoring.bind.clone(), authoring.port)
-        }
-    } else {
-        (authoring.enabled, authoring.bind.clone(), authoring.port)
-    };
+    let (enabled, bind, port) = env_bind
+        .as_deref()
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .and_then(|val| val.rsplit_once(':'))
+        .map(|(ip, port_str)| {
+            let port: u16 = port_str.parse().unwrap_or(8777);
+            (true, ip.to_string(), port)
+        })
+        .unwrap_or((authoring.enabled, authoring.bind.clone(), authoring.port));
     if bind.trim().is_empty() {
         return Err(validation("admin_webui bind is empty"));
     }
