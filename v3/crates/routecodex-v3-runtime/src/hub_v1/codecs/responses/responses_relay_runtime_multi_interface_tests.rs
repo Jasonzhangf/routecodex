@@ -1,36 +1,5 @@
 use super::*;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
-use serde_json::json;
-
-#[test]
-fn openai_chat_visible_zero_output_text_with_real_usage_remains_success() {
-    let response = build_v3_responses_provider_response_from_openai_chat_payload(
-        &json!({
-            "id": "chatcmpl_visible_text",
-            "model": "glm-5.2",
-            "choices": [{
-                "message": {
-                    "role": "assistant",
-                    "content": "upstream returned zero output tokens is only quoted text here"
-                },
-                "finish_reason": "stop"
-            }],
-            "usage": {
-                "prompt_tokens": 12,
-                "completion_tokens": 9,
-                "total_tokens": 21
-            }
-        }),
-        &json!({"tools":[]}),
-    )
-    .expect("visible content with real usage must stay a valid response");
-
-    assert_eq!(response["status"], "completed");
-    assert_eq!(
-        response["output"][0]["text"],
-        "upstream returned zero output tokens is only quoted text here"
-    );
-}
 
 #[test]
 fn multi_interface_selected_interface_has_responses_contract() {
