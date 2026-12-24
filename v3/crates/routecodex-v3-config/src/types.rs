@@ -4,7 +4,7 @@ use crate::provider_priority_schedule::V3ProviderPriorityScheduleAuthoringConfig
 use crate::runtime_config::{V3RuntimeAuthoringConfig, V3RuntimeManifest};
 use crate::V3ReasoningEffort;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub use crate::auth_types::*;
 
@@ -993,15 +993,6 @@ pub struct V3Config05ManifestPublished {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3ProviderPriorityBaseline {
-    pub provider_id: String,
-    pub interface_id: String,
-    pub auth_alias: String,
-    pub model_id: String,
-    pub priority: i32,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3HubV1Manifest {
     pub skeleton: String,
     pub entry_protocols: Vec<String>,
@@ -1044,64 +1035,6 @@ pub enum V3DirectModelResolution {
 }
 
 impl V3Config05ManifestPublished {
-    pub fn provider_priority_baselines(&self) -> Vec<V3ProviderPriorityBaseline> {
-        let mut baselines = Vec::new();
-        let mut seen = BTreeSet::new();
-        for target in self
-            .route_groups
-            .values()
-            .flat_map(|group| group.pools.values())
-            .flat_map(|pool| pool.targets.iter())
-        {
-            let Some(provider_id) = target.provider.clone() else {
-                continue;
-            };
-            let Some(auth_alias) = target.key.clone() else {
-                continue;
-            };
-            let Some(model_id) = target.model.clone() else {
-                continue;
-            };
-            let Some(priority) = target.priority else {
-                continue;
-            };
-            let interface_ids = match target.interface.as_ref() {
-                Some(interface_id) => vec![interface_id.clone()],
-                None => self
-                    .providers
-                    .get(&provider_id)
-                    .map(|provider| {
-                        provider
-                            .interfaces
-                            .iter()
-                            .filter(|(_, interface)| interface.enabled)
-                            .map(|(interface_id, _)| interface_id.clone())
-                            .collect::<Vec<_>>()
-                    })
-                    .filter(|interface_ids| !interface_ids.is_empty())
-                    .unwrap_or_else(|| vec!["default".to_string()]),
-            };
-            for interface_id in interface_ids {
-                let key = (
-                    provider_id.clone(),
-                    interface_id.clone(),
-                    auth_alias.clone(),
-                    model_id.clone(),
-                );
-                if seen.insert(key) {
-                    baselines.push(V3ProviderPriorityBaseline {
-                        provider_id: provider_id.clone(),
-                        interface_id,
-                        auth_alias: auth_alias.clone(),
-                        model_id: model_id.clone(),
-                        priority,
-                    });
-                }
-            }
-        }
-        baselines
-    }
-
     /// Splits `requested` on its first `.` and resolves the leading segment
     /// against enabled providers, mapping model aliases to the canonical id.
     /// An enabled provider that declares no such model is `NotDirect`: an

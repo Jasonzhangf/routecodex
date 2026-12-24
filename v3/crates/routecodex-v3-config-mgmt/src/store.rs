@@ -204,14 +204,10 @@ impl ConfigMgmtStore {
         Ok(V3UserConfigStore::new(&self.config_path).validate_routing_selection(selection)?)
     }
 
-    pub fn commit_user_routing_with_backup(
+    fn prepare_replacement(
         &self,
-        selection: &V3UserConfig02RoutingSelectionParsed,
-        action: &str,
         reason: &str,
-    ) -> Result<CommitOutcome, V3ConfigMgmtError> {
-        self.validate_user_routing(selection.clone())?;
-        let serialized = generate_v3_user_config_02_routing(selection)?;
+    ) -> Result<(String, Option<PathBuf>), V3ConfigMgmtError> {
         let source_sha256 = match std::fs::read(&self.config_path) {
             Ok(raw) => format!("{:x}", Sha256::digest(raw)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent".to_string(),
@@ -222,6 +218,18 @@ impl ConfigMgmtStore {
         } else {
             None
         };
+        Ok((source_sha256, backup))
+    }
+
+    pub fn commit_user_routing_with_backup(
+        &self,
+        selection: &V3UserConfig02RoutingSelectionParsed,
+        action: &str,
+        reason: &str,
+    ) -> Result<CommitOutcome, V3ConfigMgmtError> {
+        self.validate_user_routing(selection.clone())?;
+        let serialized = generate_v3_user_config_02_routing(selection)?;
+        let (source_sha256, backup) = self.prepare_replacement(reason)?;
         crate::provider::write_atomic_with_sync(&self.config_path, "toml", serialized.as_bytes())?;
         // 替换已落地：此后 append 失败属于服务端部分提交，必须显式带类型上报，
         // 不能退化成普通 revision 错误被调用方当作请求非法。
@@ -268,16 +276,7 @@ impl ConfigMgmtStore {
         reason: &str,
     ) -> Result<CommitOutcome, V3ConfigMgmtError> {
         self.validate(authoring)?;
-        let source_sha256 = match std::fs::read(&self.config_path) {
-            Ok(raw) => format!("{:x}", Sha256::digest(raw)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent".to_string(),
-            Err(error) => return Err(V3ConfigMgmtError::Io(error.to_string())),
-        };
-        let backup = if self.config_path.exists() {
-            Some(backup_file(&self.config_path, reason)?)
-        } else {
-            None
-        };
+        let (source_sha256, backup) = self.prepare_replacement(reason)?;
         let store = V3ConfigStore::new(&self.config_path);
         let plan = store.plan_write(authoring)?;
         store.commit_write_atomic(plan)?;

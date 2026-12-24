@@ -24,7 +24,7 @@ pub enum V3ProviderAuthType {
     TokenFile,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct V3ProviderAuthEntryAuthoringConfig {
     pub alias: String,
