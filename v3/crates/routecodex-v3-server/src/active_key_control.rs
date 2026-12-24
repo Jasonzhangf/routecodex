@@ -607,14 +607,21 @@ mod tests {
     /// BUG-0026: one active-key namespace lock is one file in the canonical
     /// config parent, so two cases that share a parent share the lock inode.
     ///
-    /// Sub-case 1 pins the invariant that made the flake disappear: two cases
-    /// built from the same label own two private parents, so their lock files
-    /// differ in `(dev, ino)` and holding one never blocks the other.
-    /// Sub-case 2 pins the collision mechanism and the holder identity: two
-    /// configs in one parent share one lock inode, so a second independently
-    /// opened descriptor is refused with `WouldBlock` while the first holds it.
+    /// Sub-case 1 pins the isolation invariant: two cases built from the same
+    /// label own two private parents, so their lock files differ in `(dev, ino)`
+    /// and holding one never blocks the other.
+    /// Sub-case 2 pins one collision mechanism that can produce the reported
+    /// symptom: two configs in one parent share one lock inode, so a second
+    /// independently opened descriptor is refused with `WouldBlock` while the
+    /// first holds it.
     /// Both sub-cases run in one thread, so `flock` makes the outcome certain
     /// instead of racy.
+    ///
+    /// The lock holder observed below is the test thread that calls `try_lock`
+    /// in this function. It is a synthetic same-inode holder, not the holder of
+    /// the original failing runs: those logs no longer exist and that holder was
+    /// never obtained. This test therefore shows the mechanism is reachable, not
+    /// that it caused the historical failures.
     #[cfg(unix)]
     #[test]
     fn active_key_bug0026_namespace_lock_inode_and_holder() {
@@ -668,37 +675,34 @@ mod tests {
         }
 
         let shared = tempfile::tempdir().unwrap();
-        let (paths_a, holder) = setup(shared.path(), "config-a.toml", "shared-a");
+        let (paths_a, test_holder) = setup(shared.path(), "config-a.toml", "shared-a");
         let (paths_c, contender) = setup(shared.path(), "config-b.toml", "shared-b");
         assert_ne!(paths_a.record, paths_c.record);
-        let (dev, ino) = identity(&holder);
+        let (dev, ino) = identity(&test_holder);
         let (contender_dev, contender_ino) = identity(&contender);
         assert_eq!(
             (dev, ino),
             (contender_dev, contender_ino),
             "one canonical parent owns exactly one namespace lock inode"
         );
-        holder.try_lock().unwrap();
+        // The holder is this test thread, so the diagnostic below can never be
+        // read as the holder of the original failing runs.
+        test_holder.try_lock().unwrap();
         let refused = contender.try_lock().unwrap_err();
         let error = io::Error::from(refused);
         // `TryLockError::WouldBlock` is mapped to a bare `ErrorKind`, so the
         // raw errno has to come from the syscall itself.
-        let raw = unsafe {
-            libc::flock(
-                contender.as_raw_fd(),
-                libc::LOCK_EX | libc::LOCK_NB,
-            )
-        };
+        let raw = unsafe { libc::flock(contender.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         let raw_error = io::Error::last_os_error();
         assert_eq!(raw, -1);
-        let holder_thread = std::thread::current();
+        let test_holder_thread = std::thread::current();
         eprintln!(
-            "bug0026 lock={} dev={dev} ino={ino} holder_thread={:?} holder_thread_id={:?} \
-             holder_fd_ino={ino} contender_fd_ino={contender_ino} flock_errno={:?} kind={:?} \
-             try_lock_kind={:?}",
+            "bug0026 lock={} dev={dev} ino={ino} test_holder_thread={:?} \
+             test_holder_thread_id={:?} test_holder_fd_ino={ino} contender_fd_ino={contender_ino} \
+             flock_errno={:?} kind={:?} try_lock_kind={:?}",
             shared.path().join(".active-key-control.lock").display(),
-            holder_thread.name(),
-            holder_thread.id(),
+            test_holder_thread.name(),
+            test_holder_thread.id(),
             raw_error.raw_os_error(),
             raw_error.kind(),
             error.kind(),
@@ -709,7 +713,7 @@ mod tests {
             Some(libc::EWOULDBLOCK),
             "a second descriptor of one lock inode is refused with EWOULDBLOCK"
         );
-        drop((holder, contender));
+        drop((test_holder, contender));
     }
 
     // Included in the canonical Server library filter tests::active_key_.

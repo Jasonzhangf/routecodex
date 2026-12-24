@@ -8,6 +8,20 @@ fn temp_dir(label: &str) -> std::path::PathBuf {
     dir
 }
 
+/// Owned directory for a test that needs exclusive control of a companion
+/// state path. The name carries a per-process serial so no sibling test can
+/// share the directory.
+fn owned_temp_dir(label: &str) -> std::path::PathBuf {
+    static NEXT_SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let serial = NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "v3-obs-io-owned-{label}-{}-{serial}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 #[test]
 fn append_then_read_roundtrip() {
     let dir = temp_dir("roundtrip");
@@ -1754,6 +1768,45 @@ fn provider_usage_close_generation_publishes_closed_state_last() {
     assert!(final_generation.last_normal_end_epoch_ms.is_some());
     let coverage = final_read.coverage_for(4444).expect("listener coverage");
     assert_eq!(coverage.statistics_started_epoch_ms, Some(100));
+}
+
+#[test]
+fn provider_usage_close_generation_keeps_generation_open_when_coverage_write_fails() {
+    let dir = owned_temp_dir("usage-close-coverage-failure");
+    let path = dir.join("records.jsonl");
+    let mut store = V3ProviderUsagePersistenceStore::open(&path).unwrap();
+    store.ensure_statistics_coverage(4444, 100).unwrap();
+    let coverage_path = v3_provider_usage_coverage_path(&path);
+    assert!(coverage_path.is_file());
+
+    // Occupy the coverage path with a directory so the closing coverage write
+    // fails at its own atomic rename instead of being skipped as unchanged.
+    fs::remove_file(&coverage_path).unwrap();
+    fs::create_dir(&coverage_path).unwrap();
+
+    let error = store.close_generation();
+    let on_disk = v3_provider_usage_read_generation(&path).unwrap();
+
+    assert!(
+        error.is_err(),
+        "the closing coverage write must report its failure"
+    );
+    assert!(
+        store.generation.open,
+        "a failed coverage write must leave the in-memory generation open"
+    );
+    assert!(
+        store.generation.last_normal_end_epoch_ms.is_none(),
+        "a failed coverage write must not stamp the in-memory normal end"
+    );
+    assert!(
+        on_disk.open,
+        "a failed coverage write must not publish the on-disk closed marker"
+    );
+    assert!(on_disk.last_normal_end_epoch_ms.is_none());
+
+    fs::remove_dir(&coverage_path).unwrap();
+    let _ = fs::remove_dir_all(dir);
 }
 
 #[test]

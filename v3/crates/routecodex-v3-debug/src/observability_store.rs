@@ -729,7 +729,9 @@ impl V3ProviderUsagePersistenceStore {
     /// observes `open == false` must be able to conclude that every coverage
     /// fact of that generation is already durable. Coverage is therefore
     /// written first and the closed generation is the final publication. If the
-    /// coverage write fails, the generation stays open and the error returns.
+    /// coverage write fails, the in-memory generation stays open with no normal
+    /// end stamped, the on-disk closed marker is never published, and the error
+    /// returns.
     pub fn close_generation(&mut self) -> Result<(), V3WebuiObservabilityStoreError> {
         let listeners = self.coverage.keys().copied().collect::<Vec<_>>();
         for listener_id in listeners {
@@ -737,12 +739,12 @@ impl V3ProviderUsagePersistenceStore {
         }
         #[cfg(test)]
         enter_closing_coverage();
-        self.generation.open = false;
-        self.generation.last_normal_end_epoch_ms = Some(now_epoch_ms());
         let coverage = self.write_coverage_if_changed();
         #[cfg(test)]
         leave_closing_coverage();
         coverage?;
+        self.generation.open = false;
+        self.generation.last_normal_end_epoch_ms = Some(now_epoch_ms());
         self.write_generation_if_changed()
     }
 
@@ -1297,11 +1299,11 @@ thread_local! {
         const { std::cell::Cell::new(false) };
 }
 
-/// Test-only fence at the last coverage publication of a closing generation.
-///
-/// The owner writes coverage before it publishes the closed generation, so this
-/// fence runs between both writes and lets a test observe the generation file
-/// while the last coverage write is still outstanding.
+// Test-only fence at the last coverage publication of a closing generation.
+//
+// The owner writes coverage before it publishes the closed generation, so this
+// fence runs between both writes and lets a test observe the generation file
+// while the last coverage write is still outstanding.
 #[cfg(test)]
 thread_local! {
     static V3_PROVIDER_USAGE_COVERAGE_BEFORE_CLOSE: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
