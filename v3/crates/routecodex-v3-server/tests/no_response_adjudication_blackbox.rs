@@ -761,11 +761,12 @@ async fn refill_direct_relay_content_parity_public() {
     std::env::remove_var(KEY_ENV);
 }
 
-/// Stable public ID: bounded refill keeps the latest round's prompt and cached
-/// tokens instead of summing both rounds, while summing output tokens and
-/// recomputing total tokens across both Chat Process (Relay) and Direct.
+/// Stable public ID: bounded refill sums usage across every provider round, so
+/// the delivered client usage covers both billable prompts, and the recorded
+/// observability usage equals that delivered usage on Chat Process (Relay) and
+/// Direct, for JSON and SSE.
 #[tokio::test]
-async fn refill_usage_keeps_latest_prompt_tokens_public() {
+async fn refill_usage_sums_every_round_and_matches_delivered_client_usage_public() {
     let _guard = TEST_LOCK.lock().await;
     std::env::set_var(KEY_ENV, "controlled-secret");
     let make_round = |stream: bool, id: &str, text: &str, input: u64, output: u64, cached: u64| {
@@ -819,13 +820,13 @@ async fn refill_usage_keeps_latest_prompt_tokens_public() {
             };
             assert_eq!(
                 usage["input_tokens"],
-                json!(120_800),
-                "{process}/{stream}: input_tokens must reflect latest round: {usage}"
+                json!(240_800),
+                "{process}/{stream}: input_tokens must cover both rounds: {usage}"
             );
             assert_eq!(
                 usage["input_tokens_details"]["cached_tokens"],
-                json!(118_000),
-                "{process}/{stream}: cached_tokens must reflect latest round: {usage}"
+                json!(118_512),
+                "{process}/{stream}: cached_tokens must cover both rounds: {usage}"
             );
             assert_eq!(
                 usage["output_tokens"],
@@ -834,8 +835,8 @@ async fn refill_usage_keeps_latest_prompt_tokens_public() {
             );
             assert_eq!(
                 usage["total_tokens"],
-                json!(122_100),
-                "{process}/{stream}: total_tokens must be latest prompt + summed output: {usage}"
+                json!(242_100),
+                "{process}/{stream}: total_tokens must sum across rounds: {usage}"
             );
         }
     }
