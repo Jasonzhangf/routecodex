@@ -26,6 +26,13 @@ required gates。这里只补工具专属边界，不重复执行入口查询。
 4. 通用多轮执行沿当前 Chat Process 有界 refill 契约；disposition 为
    `client_commit`/`refill_requested`，来源为 `client`/`dry_run`/`refill`。
    保留延期提交、原 Error 链、取消与清理；不复活搜索专用 Center、sidecar 或 `servertool_followup`。
+   refill 仅在客户端处于工具会话（本轮声明了工具，或携带了更早的工具历史：任一工具会话条目，
+   即工具调用、工具结果、或已知工具会话类型的 message/content part；只要求出现，不要求成对，
+   因为只有工具已声明的轮次才可能产生这类条目）
+   或首轮尚未给出完整非空答案时申请续写：客户端未声明工具（且无工具历史）且首轮已完成
+   并给出完整非空答案的请求直接交付，不再追加客户端从未发送的续写指令。工具会话请求沿用
+   原有续杯规则。判定由 `operation_runner/refill_fsm.rs` 的拒止守卫表拥有，Direct 与
+   Relay 共用同一策略，调用点只供给事实。
 5. tool-call hook 与 stop hook 是不同语义边界；V3 当前只保留 tool-call
    hook。stop hook 不得通过旧 servertool、CLI、MetadataCenter 或
    `reenterPipeline` 旁路恢复。

@@ -29,6 +29,8 @@ pub struct V3RefillOpContext {
     pub has_source_summary: bool,
     pub response_completed: bool,
     pub deliver_immediately: bool,
+    pub has_client_tools: bool,
+    pub has_complete_nonempty_answer: bool,
     pub refill_used: u32,
     pub max_consecutive_refills: u32,
     pub has_finalized_response: bool,
@@ -65,6 +67,13 @@ fn deny_refill_expired_deadline(ctx: &V3RefillOpContext) -> bool {
     logic::not(ctx.deadline_active)
 }
 
+fn deny_refill_toolless_complete_nonempty_answer(ctx: &V3RefillOpContext) -> bool {
+    logic::and(
+        logic::not(ctx.has_client_tools),
+        ctx.has_complete_nonempty_answer,
+    )
+}
+
 const REFILL_CONTINUATION_DENY_GUARDS: &[RefillDenyGuard] = &[
     (
         deny_refill_immediate_delivery,
@@ -93,6 +102,10 @@ const REFILL_CONTINUATION_DENY_GUARDS: &[RefillDenyGuard] = &[
     (
         deny_refill_expired_deadline,
         "request residence deadline expired",
+    ),
+    (
+        deny_refill_toolless_complete_nonempty_answer,
+        "client provided no tools and response already contains a complete nonempty answer",
     ),
 ];
 
@@ -284,15 +297,16 @@ fn refill_deny_reason(
 // @table:decisions object=RefillContinuationPla module=runtime
 #[rustfmt::skip]
 const REFILL_CONTINUATION_PLA_ROWS: &[V3L0FlagPlaRow<bool>] = &[
-    (&[Some(true),  None,        None,        None,        None,        None,        None,        None       ], false),
-    (&[Some(false), Some(true),  None,        None,        None,        None,        None,        None       ], false),
-    (&[Some(false), Some(false), Some(true),  None,        None,        None,        None,        None       ], false),
-    (&[Some(false), Some(false), Some(false), Some(true),  None,        None,        None,        None       ], false),
-    (&[Some(false), Some(false), Some(false), Some(false), Some(true),  None,        None,        None       ], false),
-    (&[Some(false), Some(false), Some(false), Some(false), Some(false), Some(true),  None,        None       ], false),
-    (&[Some(false), Some(false), Some(false), Some(false), Some(false), Some(false), Some(true),  None       ], false),
-    (&[Some(false), Some(false), Some(false), Some(false), Some(false), Some(false), Some(false), Some(true) ], false),
-    (&[Some(false), Some(false), Some(false), Some(false), Some(false), Some(false), Some(false), Some(false)], true),
+    (&[Some(true),  None,        None,        None,        None,        None,        None,        None,        None       ], false),
+    (&[Some(false), Some(true),  None,        None,        None,        None,        None,        None,        None       ], false),
+    (&[Some(false), Some(false), Some(true),  None,        None,        None,        None,        None,        None       ], false),
+    (&[Some(false), Some(false), Some(false), Some(true),  None,        None,        None,        None,        None       ], false),
+    (&[Some(false), Some(false), Some(false), Some(false), Some(true),  None,        None,        None,        None       ], false),
+    (&[Some(false), Some(false), Some(false), Some(false), Some(false), Some(true),  None,        None,        None       ], false),
+    (&[Some(false), Some(false), Some(false), Some(false), Some(false), Some(false), Some(true),  None,        None       ], false),
+    (&[Some(false), Some(false), Some(false), Some(false), Some(false), Some(false), Some(false), Some(true),  None       ], false),
+    (&[Some(false), Some(false), Some(false), Some(false), Some(false), Some(false), Some(false), Some(false), Some(true) ], false),
+    (&[Some(false), Some(false), Some(false), Some(false), Some(false), Some(false), Some(false), Some(false), Some(false)], true),
 ];
 
 pub(crate) struct RefillPolicyColdTable {
@@ -323,7 +337,7 @@ impl V3L0FlagPlaPolicy<BudgetVerifiedRefillRoundPort, V3RefillTransitionPlan>
     for RefillPolicyColdTable
 {
     type Decision = bool;
-    type Flags = [bool; 8];
+    type Flags = [bool; 9];
 
     fn pla_rows(&self) -> &'static [V3L0FlagPlaRow<Self::Decision>] {
         self.pla_rows
@@ -339,6 +353,7 @@ impl V3L0FlagPlaPolicy<BudgetVerifiedRefillRoundPort, V3RefillTransitionPlan>
             deny_refill_budget_exhausted(&input.ctx),
             deny_refill_missing_finalized_snapshot(&input.ctx),
             deny_refill_expired_deadline(&input.ctx),
+            deny_refill_toolless_complete_nonempty_answer(&input.ctx),
         ]
     }
 
@@ -478,6 +493,8 @@ mod tests {
             has_source_summary: false,
             response_completed: true,
             deliver_immediately: false,
+            has_client_tools: true,
+            has_complete_nonempty_answer: false,
             refill_used: 0,
             max_consecutive_refills: 2,
             has_finalized_response: true,
@@ -533,12 +550,28 @@ mod tests {
                 deliver_immediately: true,
                 ..base_ctx()
             },
+            V3RefillOpContext {
+                has_client_tools: false,
+                has_complete_nonempty_answer: true,
+                ..base_ctx()
+            },
         ] {
             assert_eq!(
                 evaluate_refill_round(V3RefillChainState::InitialRound, &ctx),
                 V3RefillTransitionPlan::DeliverFinal
             );
         }
+        assert_eq!(
+            evaluate_refill_round(
+                V3RefillChainState::InitialRound,
+                &V3RefillOpContext {
+                    has_client_tools: true,
+                    has_complete_nonempty_answer: true,
+                    ..base_ctx()
+                },
+            ),
+            V3RefillTransitionPlan::ContinueRefill { next_used: 1 }
+        );
     }
 
     #[test]
@@ -577,5 +610,20 @@ mod tests {
         );
         let delivered_ops = enabled_refill_operations(V3RefillChainState::Delivered, &ctx);
         assert!(delivered_ops.iter().all(|op| !op.enabled));
+
+        let toolless_answered_ctx = V3RefillOpContext {
+            has_client_tools: false,
+            has_complete_nonempty_answer: true,
+            ..base_ctx()
+        };
+        assert_eq!(
+            evaluate_refill_transition(
+                V3RefillChainState::InitialRound,
+                V3RefillOp::RequestContinuation,
+                &toolless_answered_ctx,
+            )
+            .unwrap_err(),
+            "client provided no tools and response already contains a complete nonempty answer"
+        );
     }
 }

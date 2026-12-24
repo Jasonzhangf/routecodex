@@ -6,7 +6,7 @@
     "method": "POST",
     "path": "/v1beta/models/mock.responses-model:generateContent",
     "headers": {"content-type": "application/json"},
-    "body": {"contents": [{"role": "user", "parts": [{"text": "hello"}]}]}
+    "body": {"tools": [{"functionDeclarations": [{"name": "lookup", "parameters": {"type": "object", "properties": {}}}]}], "contents": [{"role": "user", "parts": [{"text": "hello"}]}]}
   },
   "expected_provider": {
     "paths": ["/v1/responses"],
