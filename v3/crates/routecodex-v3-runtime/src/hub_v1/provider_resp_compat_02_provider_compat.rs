@@ -10,14 +10,6 @@ use provider_compat_core::{restore_response_compat, CompatRestorePlan};
 use serde_json::Value;
 use std::sync::Arc;
 
-pub(crate) struct AdjustProviderPrivateResponseGraphOperator<F>(pub(crate) F);
-
-impl<F> AdjustProviderPrivateResponseGraphOperator<F> {
-    pub(crate) const fn new(step: F) -> Self {
-        Self(step)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProviderRespCompat02ProviderCompat {
     pub(crate) previous: V3ProviderRespInbound01Raw,

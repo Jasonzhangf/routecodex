@@ -10,11 +10,7 @@ use serde_json::Value;
 
 pub(crate) struct FrameCommittedClientResponseJsonOperator<F>(pub(crate) F);
 
-impl<F> FrameCommittedClientResponseJsonOperator<F> {
-    pub(crate) const fn new(step: F) -> Self {
-        Self(step)
-    }
-}
+impl<F> FrameCommittedClientResponseJsonOperator<F> {}
 
 pub(crate) fn execute_v3_operation_runner_response_frame_committed_client_sse<F>(
     client_semantic_response: Value,
