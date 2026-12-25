@@ -629,6 +629,33 @@ mod tests {
         use std::os::fd::AsRawFd;
         use std::os::unix::fs::MetadataExt;
 
+        const CHILD: &str = "RCC_ACTIVE_KEY_BUG0026_NAMESPACE_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "active_key_control::tests::active_key_bug0026_namespace_lock_inode_and_holder",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            eprintln!(
+                "BUG-0026 namespace child receipt: {}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(
+                result.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+            return;
+        }
+
         fn setup(dir: &Path, basename: &str, server_id: &str) -> (V3ActiveKeyControlPaths, File) {
             std::fs::create_dir_all(dir).unwrap();
             let config = dir.join(basename);
