@@ -820,6 +820,9 @@ snapshots = true
     compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap()
 }
 
+#[path = "bug0054_gateway_sse.rs"]
+mod bug0054_gateway_sse;
+
 async fn assert_c8bc12f_responses_relay_variant(variant: C8bc12fResponseVariant) {
     let (home_guard, _lock) = TEST_LOCK.lock().await;
     let home = std::env::var("HOME").map(PathBuf::from).unwrap();
