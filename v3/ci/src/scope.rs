@@ -81,7 +81,7 @@ const FINE_GATES: &[(&str, &str, &str)] = &[
     ),
     (
         "v3_dagpipe",
-        r"^docs/architecture/dagpipe/|^v3/crates/|dagpipe",
+        r"^docs/architecture/(?:dagpipe|dags)/|dagpipe",
         r"dagpipe",
     ),
     (
@@ -753,21 +753,32 @@ fn scoped_cargo_test_args(
     }
     let metadata = cargo_impact::metadata()?;
     let affected = cargo_impact::affected(&metadata, &changed)?;
-    let mut run_host = false;
+    let mut run_host = args.contains("-p routecodex-v3-config");
     for (name, reason) in affected {
         eprintln!("[scope] Cargo {name}: {reason}");
         #[derive(Clone, Copy)]
         enum Target {
-            Host,
+            HostDirect,
+            HostSkip,
+            HostTriggerPackage,
             Package,
         }
+        let direct = reason == "changed" || reason.starts_with("compile-time input");
+        let host_crate = matches!(name, "routecodex-v3-cli" | "routecodex-v3-lifecycle");
+        let host_dep = matches!(name, "routecodex-v3-hooks" | "routecodex-v3-config");
         let targets = [
-            (name == "routecodex-v3-cli", Target::Host),
-            (name == "routecodex-v3-lifecycle", Target::Host),
+            (host_crate && direct, Target::HostDirect),
+            (host_crate, Target::HostSkip),
+            (host_dep && direct, Target::HostTriggerPackage),
             (true, Target::Package),
         ];
         match decide(&targets, Mode::Ordered, |r| r.0, |r| Ok(r.1))?[0] {
-            Target::Host => run_host = true,
+            Target::HostDirect => run_host = true,
+            Target::HostSkip => (),
+            Target::HostTriggerPackage => {
+                run_host = true;
+                args.insert(format!("-p {name}"));
+            }
             Target::Package => {
                 args.insert(format!("-p {name}"));
             }

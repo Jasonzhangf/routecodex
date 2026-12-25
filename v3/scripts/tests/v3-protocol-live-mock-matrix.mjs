@@ -31,12 +31,19 @@ const v3Root = resolve(scriptDir, '../..');
 const repoRoot = resolve(v3Root, '..');
 const fixtureRoot = join(v3Root, 'fixtures/protocol-live-mock-matrix');
 const helperRoot = join(scriptDir, 'protocol-live-mock');
+const reservedPorts = new Set();
 
 export function parseArgs(argv) {
-  const options = { startupTimeoutMs: 20000, requestTimeoutMs: 30000, shutdownTimeoutMs: 8000 };
+  const defaultConcurrency = Number(process.env.ROUTECODEX_MATRIX_CONCURRENCY ?? '1');
+  const options = {
+    startupTimeoutMs: 20000,
+    requestTimeoutMs: 30000,
+    shutdownTimeoutMs: 8000,
+    concurrency: Number.isSafeInteger(defaultConcurrency) && defaultConcurrency >= 1 ? defaultConcurrency : 1,
+  };
   const names = {
     '--case': 'caseId', '--binary': 'binary', '--evidence': 'evidence',
-    '--binary-kind': 'binaryKind',
+    '--binary-kind': 'binaryKind', '--concurrency': 'concurrency',
     '--report-path': 'reportPath', '--startup-timeout-ms': 'startupTimeoutMs',
     '--request-timeout-ms': 'requestTimeoutMs', '--shutdown-timeout-ms': 'shutdownTimeoutMs',
   };
@@ -53,6 +60,12 @@ export function parseArgs(argv) {
       const number = Number(value);
       if (!Number.isSafeInteger(number) || number < 1) throw new Error(flag + ' requires positive integer milliseconds');
       options[name] = number;
+    } else if (name === 'concurrency') {
+      const number = Number(value);
+      if (!Number.isSafeInteger(number) || number < 1 || number > 16) {
+        throw new Error('--concurrency requires an integer between 1 and 16');
+      }
+      options.concurrency = number;
     } else {
       options[name] = value;
     }
@@ -86,6 +99,7 @@ export async function main(argv = process.argv.slice(2)) {
   --case ID                   Run one fixture; default is the complete corpus
   --binary PATH               Explicit candidate binary; default is installed ~/.local/bin/rccv3
   --binary-kind KIND          installed or candidate; override identity label for an explicit path
+  --concurrency N             Parallel isolated case workers (1..16, default 1)
   --evidence PATH             Retained evidence directory; default is a new temporary directory
   --report-path PATH          Markdown report; default is evidence/baseline-report.md
   --allow-capability-skips    Exit 0 when the only non-passed cases are capability-classified not_run
@@ -124,10 +138,16 @@ Defaults are anchored to this script, so root and v3 working directories work.`)
   };
   let haltReason = null;
   if (!corpus.ok) haltReason = 'invalid corpus: ' + corpus.findings.join('; ');
-  for (const { relative, value: fixture } of selected) {
+
+  const orderedCases = new Array(selected.length);
+  const orderedCleanups = new Array(selected.length);
+  const hasCleanup = new Array(selected.length).fill(false);
+
+  const runSelectedAt = async (index) => {
+    const { relative, value: fixture } = selected[index];
     if (haltReason) {
-      report.cases.push({ case_id: fixture.case_id, cell: fixture.cell, status: 'not_run', diagnostic: haltReason });
-      continue;
+      orderedCases[index] = { case_id: fixture.case_id, cell: fixture.cell, status: 'not_run', diagnostic: haltReason };
+      return;
     }
     const caseRoot = join(evidenceRoot, fixture.case_id);
     mkdirSync(caseRoot, { recursive: true });
@@ -136,17 +156,18 @@ Defaults are anchored to this script, so root and v3 working directories work.`)
     let generated;
     let rcc;
     let entry;
+    let rccPort = null;
     let phase = 'mock_start';
     const cleanup = { complete: true, case_id: fixture.case_id };
     try {
       mock = await startMockProvider({
-        validateRequest(capture, fixture, turnIndex) {
-          const turn = describeTurns(fixture)[turnIndex];
+        validateRequest(capture, fixtureArg, turnIndex) {
+          const turn = describeTurns(fixtureArg)[turnIndex];
           const expected = providerExpectedForAttempt(turn, capture?.attempt ?? 0);
           if (!expected) return;
           const result = assertProviderCaptures([capture], 0, expected, {
-            providerProtocol: fixture.cell.provider_protocol,
-            noControlLeakage: fixture.assertions?.no_control_leakage,
+            providerProtocol: fixtureArg.cell.provider_protocol,
+            noControlLeakage: fixtureArg.assertions?.no_control_leakage,
           });
           if (!result.ok) {
             throw new MockProviderError('mock_provider_request_shape_mismatch', result.diagnostics.join('; '));
@@ -154,7 +175,7 @@ Defaults are anchored to this script, so root and v3 working directories work.`)
         },
       });
       phase = 'config_generation';
-      const rccPort = await allocatePort();
+      rccPort = await allocatePort();
       const runtimeSetup = fixture.runtime_setup;
       const candidateIds = runtimeSetup?.candidate_ids ?? runtimeSetup?.target_ids;
       // Multi-identity runtime setup is legal: a declared pool tier may carry
@@ -245,14 +266,16 @@ Defaults are anchored to this script, so root and v3 working directories work.`)
             sampleRoot: join(generated.home, '.rcc', 'codex-samples'),
             listenerPort: rccPort,
           });
-        if (entry.status === 'infra_failure') haltReason = 'case infrastructure failed: ' + entry.diagnostic;
+        if (entry.status === 'infra_failure' && !haltReason) {
+          haltReason = 'case infrastructure failed: ' + entry.diagnostic;
+        }
       }
     } catch (error) {
       const diagnostic = phase + ': ' + error.message;
       entry = { case_id: fixture.case_id, cell: fixture.cell, status: 'infra_failure',
         classification: 'infrastructure', runner_failures: 1, diagnostic,
         infra_failure: { phase, message: error.message, code: error.code ?? null } };
-      haltReason = diagnostic;
+      if (!haltReason) haltReason = diagnostic;
     } finally {
       if (rcc) {
         try {
@@ -328,6 +351,7 @@ Defaults are anchored to this script, so root and v3 working directories work.`)
         try { generated.cleanup(); cleanup.config_state_removed = true; }
         catch (error) { cleanup.complete = false; cleanup.config_state_error = error.message; }
       }
+      if (rccPort !== null) reservedPorts.delete(rccPort);
       cleanup.retained_state = generated && !cleanup.config_state_removed ? generated.root : null;
     }
     entry.fixture = relative;
@@ -337,17 +361,36 @@ Defaults are anchored to this script, so root and v3 working directories work.`)
     entry.evidence_refs = [...(entry.evidence_refs ?? []),
       join(caseRoot, 'setup.json'), join(caseRoot, 'provider-captures.json')];
     writeFileSync(join(caseRoot, 'setup.json'), JSON.stringify({ setup, cleanup }, null, 2));
-    report.cleanup.cases.push(cleanup);
-    report.cleanup.complete &&= cleanup.complete;
+    orderedCleanups[index] = cleanup;
+    hasCleanup[index] = true;
     if (!cleanup.complete) {
       entry.status = 'infra_failure';
       entry.runner_failures = (entry.runner_failures ?? 0) + 1;
       entry.diagnostic += '; owned resource cleanup incomplete';
-      haltReason = entry.diagnostic;
+      if (!haltReason) haltReason = entry.diagnostic;
     }
     applyExecutionModeAcceptance(entry);
-    report.cases.push(entry);
+    orderedCases[index] = entry;
     console.log(fixture.case_id + ': ' + entry.status);
+  };
+
+  let cursor = 0;
+  const workerCount = Math.max(1, Math.min(options.concurrency, selected.length || 1));
+  await Promise.all(Array.from({ length: workerCount }, async () => {
+    for (;;) {
+      const index = cursor;
+      cursor += 1;
+      if (index >= selected.length) break;
+      await runSelectedAt(index);
+    }
+  }));
+
+  for (let index = 0; index < selected.length; index += 1) {
+    report.cases.push(orderedCases[index]);
+    if (hasCleanup[index]) {
+      report.cleanup.cases.push(orderedCleanups[index]);
+      report.cleanup.complete &&= orderedCleanups[index].complete;
+    }
   }
   report.status = 'baseline_complete';
   report.halt_reason = haltReason;
@@ -390,16 +433,22 @@ export function applyExecutionModeAcceptance(entry) {
   entry.first_divergence = 'execution_mode';
 }
 
-// One ephemeral primary address. Lifecycle owns the separate admin address.
+// One ephemeral primary address per active worker. Lifecycle owns the separate admin address.
 async function allocatePort() {
-  const server = createServer();
-  await new Promise((accept, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', accept);
-  });
-  const port = server.address().port;
-  await new Promise((accept, reject) => server.close((error) => error ? reject(error) : accept()));
-  return port;
+  for (let attempt = 0; attempt < 32; attempt += 1) {
+    const server = createServer();
+    await new Promise((accept, reject) => {
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', accept);
+    });
+    const port = server.address().port;
+    await new Promise((accept, reject) => server.close((error) => error ? reject(error) : accept()));
+    if (!reservedPorts.has(port)) {
+      reservedPorts.add(port);
+      return port;
+    }
+  }
+  throw new Error('unable to allocate distinct ephemeral port across concurrent matrix workers');
 }
 
 function sanitizeFileName(value) {
