@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveCodesignIdentity, signExecutableWithIdentity } from './lib/codesign-identity.mjs';
 
 const v3Root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const manifestPath = path.join(v3Root, 'Cargo.toml');
@@ -50,6 +51,10 @@ if (!fs.existsSync(sourceHooksBin)) {
 }
 
 fs.mkdirSync(path.dirname(targetBin), { recursive: true });
+// macOS signing goes through the single codesign owner. An unusable keychain
+// identity fails closed here; an ad-hoc signature (`codesign -s -`) is never a
+// fallback, and non-darwin platforms keep their unsigned behavior.
+const signingIdentity = resolveCodesignIdentity();
 for (const [source, target] of [
   [sourceBin, targetBin],
   [sourceHooksBin, targetHooksBin],
@@ -62,16 +67,12 @@ for (const [source, target] of [
   if (process.platform !== 'win32') {
     fs.chmodSync(temporaryBin, 0o755);
   }
-  // Ad-hoc code signing is a macOS concern; `codesign` does not exist on Linux,
-  // so signing there would report an environment failure as a build defect.
-  if (process.platform === 'darwin') {
-    const sign = spawnSync('codesign', ['-s', '-', '-f', temporaryBin], {
-      cwd: v3Root,
-      encoding: 'utf8',
-    });
-    if (sign.error || sign.status !== 0) {
+  if (signingIdentity) {
+    try {
+      signExecutableWithIdentity(signingIdentity, temporaryBin);
+    } catch (error) {
       fs.rmSync(temporaryBin, { force: true });
-      fail(`ad hoc code signing failed: ${sign.error?.message ?? sign.stderr ?? `exit ${sign.status}`}`);
+      fail(error instanceof Error ? error.message : String(error));
     }
   }
   fs.renameSync(temporaryBin, target);

@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveCodesignIdentity, signExecutableWithIdentity } from './lib/codesign-identity.mjs';
 
 const v3Root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const manifestPath = path.join(v3Root, 'Cargo.toml');
@@ -46,13 +47,14 @@ function run(command, args, options = {}) {
   return result;
 }
 
-function signExecutable(filePath) {
-  // Ad-hoc code signing is macOS-only; `codesign` is unavailable elsewhere.
+function signExecutable(filePath, identity) {
+  // macOS signing goes through the single codesign owner: an unusable keychain
+  // identity fails closed instead of an ad-hoc signature.
   if (process.platform !== 'darwin') return;
-  run('codesign', ['-s', '-', '-f', filePath], { encoding: 'utf8' });
+  signExecutableWithIdentity(identity ?? resolveCodesignIdentity(), filePath);
 }
 
-function copyExecutableAtomic(sourcePath, targetPath) {
+function copyExecutableAtomic(sourcePath, targetPath, identity) {
   fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   const temporaryPath = path.join(
     path.dirname(targetPath),
@@ -60,7 +62,7 @@ function copyExecutableAtomic(sourcePath, targetPath) {
   );
   fs.copyFileSync(sourcePath, temporaryPath);
   if (process.platform !== 'win32') fs.chmodSync(temporaryPath, 0o755);
-  signExecutable(temporaryPath);
+  signExecutable(temporaryPath, identity);
   fs.renameSync(temporaryPath, targetPath);
 }
 
@@ -100,8 +102,17 @@ cp "$SRC_HOOKS_BIN" "$TMP_HOOKS_BIN"
 chmod 755 "$TMP_BIN"
 chmod 755 "$TMP_HOOKS_BIN"
 if [[ "$(uname -s)" == "Darwin" ]]; then
-  codesign -s - -f "$TMP_BIN"
-  codesign -s - -f "$TMP_HOOKS_BIN"
+  # Published binaries are signed by scripts/lib/codesign-identity.mjs at pack
+  # time. The installer only verifies; it never ad-hoc signs and never installs
+  # an unsigned or non-Apple-signed binary.
+  for candidate in "$TMP_BIN" "$TMP_HOOKS_BIN"; do
+    codesign --verify --strict "$candidate" || { echo "invalid code signature: $candidate" >&2; exit 2; }
+    signature="$(codesign -dvvv "$candidate" 2>&1 || true)"
+    if [[ "$signature" != *"Authority=Apple Development: "* && "$signature" != *"Authority=Developer ID Application: "* ]]; then
+      echo "code signature is not an Apple signing identity: $candidate" >&2
+      exit 2
+    fi
+  done
 fi
 mv -f "$TMP_BIN" "$BIN_DIR/rccv3"
 mv -f "$TMP_HOOKS_BIN" "$BIN_DIR/rccv3-hooksd"
@@ -143,8 +154,9 @@ function buildReleaseBinary(runRoot, version) {
   if (!fs.existsSync(sourceHooksBin)) {
     fail(`built V3 hooks sidecar binary missing: ${sourceHooksBin}`);
   }
-  copyExecutableAtomic(sourceBin, repoBin);
-  copyExecutableAtomic(sourceHooksBin, repoHooksBin);
+  const signingIdentity = resolveCodesignIdentity();
+  copyExecutableAtomic(sourceBin, repoBin, signingIdentity);
+  copyExecutableAtomic(sourceHooksBin, repoHooksBin, signingIdentity);
   process.stdout.write(`[pack-release] binary=${path.relative(v3Root, repoBin)} sha256=${sha256(repoBin)}\n`);
   process.stdout.write(
     `[pack-release] hooks_binary=${path.relative(v3Root, repoHooksBin)} sha256=${sha256(repoHooksBin)}\n`,
