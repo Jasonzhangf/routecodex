@@ -664,7 +664,7 @@ async fn test_auth_env_restore_stays_inside_the_home_lease() {
     let (_outer_home, _outer_lock) = TEST_LOCK.lock().await;
     let home_before_private_lease = std::env::var_os("HOME");
     let auth_env_before_private_lease = std::env::var_os(AUTH_ENV);
-    let lease = Arc::new(test_home::ServerTestLock::new());
+    let lease = Arc::new(test_home::ServerTestLock::new_isolated());
     let (home, token) = lease.lock().await;
     let fixture = home.path().to_path_buf();
     let (auth_env, restore_inside_lease) =
