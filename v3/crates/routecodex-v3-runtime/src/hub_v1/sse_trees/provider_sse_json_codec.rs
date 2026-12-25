@@ -652,6 +652,9 @@ pub(crate) fn is_v3_provider_sse_transport_keepalive_frame(fields: &[SseField]) 
         _ => None,
     });
     let data = collect_v3_provider_sse_json_data_cow(fields);
+    if !is_v3_provider_sse_keepalive_candidate(fields, data.as_ref()) {
+        return false;
+    }
     if is_v3_provider_sse_keepalive_text(data.as_ref()) {
         return true;
     }
