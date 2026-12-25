@@ -1,6 +1,54 @@
 version: 2
 status: p6_frozen_hub_v1_h1_typed_skeleton_implemented
 scope: routecodex-v3-p0-p6-plus-hub-v1-h1
+gate_execution_faces:
+  authority: docs/architecture/v3-verification-map.yml
+  measured_at: base 812c94428, re-measured on the .github/workflows/test.yml candidate of FEAT-0017
+  counting_rule: >-
+    One pass over features[*] required_gates. Undefined keys count separately. Declared commands are the
+    unique non-blank command strings in required_gates. Declared npm scripts are the unique script names
+    those commands select, after dropping the npm run prefix. Selected default means an npm run inside a
+    workflow step that can execute on push or pull_request without the full_ci dispatch input; the reading
+    includes the three-level script closure and the verify:v3-architecture-ci sub-gate list. Undefined
+    means no package.json script with that name.
+  declared_commands: 434
+  declared_command_entries: 834
+  features_without_required_gates: 3
+  declared_npm_scripts: 149
+  selected_default: 29
+  selected_full_ci_only: 1
+  defined_unselected: 68
+  undefined_scripts: 51
+  architecture_ci_sub_gates: 25
+  architecture_ci_selected_default: 25
+  architecture_ci_full_ci_only: 0
+  architecture_ci_no_entry: 0
+  features_without_selected_default: 6
+  features_without_selected_default_ids:
+  - v3.execution_request_lifecycle
+  - v3.execution_attempt_budget_store
+  - v3.execution_attempt_success_receipt
+  - v3.execution_stream_control_diagnostics_split
+  - v3.provider_health_persistence_isolation
+  - v3.observability_persistence_isolation
+  exit_evidence: >-
+    Selected is not passed. verify:v3-architecture-ci ran 25 of 25 sub-gates green on base 812c94428, and the
+    same umbrella ran 25 of 25 sub-gates green again on this candidate after the workflow change. The push and
+    pull_request jobs on this candidate stay unverified until the PR workflow runs.
+  chip_netlist_selection:
+    change: >-
+      v3-fast-gates now runs verify:v3-architecture-ci, which already runs verify:v3-chip-netlist and
+      test:v3-chip-netlist-red-fixtures once. The DAGPipe step keeps only verify:v3-dagpipe-governance, so the
+      chip-netlist pair is selected once per workflow run instead of twice.
+    occurrences_before: 4
+    occurrences_after: 2
+    v3_fast_gates_occurrences: 2
+    dagpipe_step_occurrences: 0
+    selected_through_architecture_ci: 2
+  remaining_gaps:
+  - PR 900 must merge before the architecture CI umbrella can install the sealed WASM chip catalog; until then no sealed chip is consumed by the v3-fast-gates job.
+  - rust-cache stays gated on the Rust change scopes, so a documentation-only change that reaches the umbrella runs without a warm Cargo cache.
+  - The six features without a default-reachable gate bind verify:v3-execution-control-payload-architecture, which has no package.json script; that gap predates this change and its owner sits outside this write scope.
 features:
 - feature_id: v3.rcc_internal_hooks_sidecar
   status: source_active_live_verification_required
@@ -3615,7 +3663,7 @@ features:
   required_positive:
   - Passing and failing tests both release invocation-owned test artifacts.
   - Reusable dependency artifacts remain when the post-cleanup cache is within 2 GiB.
-  - An idle retained cache above 2 GiB is evicted through Cargo test-profile cleanup and remeasured.
+  - An idle retained cache above 2 GiB fails closed with exit 86 and preserves the shared Cargo test profile instead of clearing it.
   required_negative:
   - Raw package-script V3 Cargo tests cannot bypass the wrapper.
   - Cleanup cannot touch runtime source, installed releases, payloads, control resources, or unrelated dependency artifacts.
@@ -3623,7 +3671,7 @@ features:
   - Builder detection inventories PID and executable identity first, then streams full commands only for candidate Cargo or rustc PIDs, so unrelated long argv cannot fail terminal cleanup.
   - A builder inventory or selected-command query failure fails cleanup explicitly and never proceeds to profile eviction.
   - PID reuse cannot preserve a stale canonical-test lock because ownership also requires the recorded process-start identity.
-  - Post-eviction allocation above 2 GiB fails explicitly.
+  - Post-release allocation above 2 GiB fails explicitly with exit 86 and preserves the shared test profile; invocation-owned artifacts stay released.
   required_gates:
   - npm run verify:v3-build-test-artifact-budget
   - npm run test:v3-build-test-artifact-budget-red-fixtures

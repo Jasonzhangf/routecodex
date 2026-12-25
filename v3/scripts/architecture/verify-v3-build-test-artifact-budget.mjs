@@ -19,7 +19,9 @@ export function collectV3BuildTestArtifactBudgetFailures(sources) {
   requireMatch(sources.wrapper, /refusing cache eviction while V3 builders are active/u, 'V3 test wrapper must refuse cache eviction during another active build');
   requireMatch(sources.wrapper, /function parseV3BuilderProcessLine|export function parseV3BuilderProcessLine/u, 'V3 builder scan must parse executable identity before classifying Cargo or rustc work');
   requireMatch(sources.wrapper, /basename\(match\[2\]\)[\s\S]*executable !== 'cargo' && executable !== 'rustc'/u, 'V3 builder scan must reject shell commands that merely mention cargo or rustc');
-  requireMatch(sources.wrapper, /'clean',[\s\S]*'--profile',[\s\S]*'test'/u, 'V3 test wrapper must use Cargo test-profile cleanup for over-budget eviction');
+  if (/'clean',[\s\S]*'--profile',[\s\S]*'test'/u.test(sources.wrapper)) {
+    failures.push('V3 test wrapper must not clear the shared test profile when the debug budget is exceeded');
+  }
   requireMatch(sources.wrapper, /finally[\s\S]*releaseOwnedTestArtifacts[\s\S]*enforceV3DebugBudget/u, 'V3 test cleanup and budget enforcement must run from the terminal finally path');
   requireMatch(sources.wrapper, /isAbsolute\(suppliedCargoTargetDir\)[\s\S]*resolve\(v3Root,\s*suppliedCargoTargetDir\)[\s\S]*external CARGO_TARGET_DIR is forbidden[\s\S]*join\(v3Root,\s*'target'\)/u, 'V3 test wrapper must reject target directories outside V3 before falling back to v3/target');
   requireMatch(sources.wrapper, /CARGO_TARGET_DIR:\s*targetDir/u, 'V3 test wrapper must pass the normalized absolute CARGO_TARGET_DIR to Cargo');
