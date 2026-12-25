@@ -64,6 +64,8 @@
     "kernel->shared_parts": 13,
     "kernel->operation_runner": 13,
     "kernel->provider_failure_runtime_policy": 11,
+    "kernel->protocol_contract": 1,
+    "kernel->provider_failure_observation": 1,
     "kernel->hooks": 8,
     "kernel->refill_history": 2,
     "kernel->nodes": 11,
