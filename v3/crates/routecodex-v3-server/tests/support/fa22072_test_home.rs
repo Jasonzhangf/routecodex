@@ -18,7 +18,10 @@ async fn acquire_process_home_lock() -> PathBuf {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            Err(error) => panic!("failed to create process home lock {}: {error}", lock_dir.display()),
+            Err(error) => panic!(
+                "failed to create process home lock {}: {error}",
+                lock_dir.display()
+            ),
         }
     }
 }
@@ -31,7 +34,10 @@ impl ServerTestLock {
     pub async fn lock(&self) -> (TestHomeGuard, MutexGuard<'_, ()>) {
         let lock = self.0.lock().await;
         let process_lock_dir = acquire_process_home_lock().await;
-        (TestHomeGuard::with_process_lock(Some(process_lock_dir)), lock)
+        (
+            TestHomeGuard::with_process_lock(Some(process_lock_dir)),
+            lock,
+        )
     }
 }
 
