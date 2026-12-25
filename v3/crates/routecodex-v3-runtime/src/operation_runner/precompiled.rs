@@ -479,125 +479,6 @@ pub(super) fn run_direct_typed_graph_stage<T, E>(
     Ok((output, typed))
 }
 
-#[allow(clippy::type_complexity)]
-enum RequestIngressChipState<N, Out, Err, FNorm, FRes> {
-    Raw {
-        input: Value,
-        normalize: FNorm,
-        resolve: FRes,
-        map_runner_err: fn(&'static str, OperationRunnerError) -> Err,
-    },
-    Normalized {
-        payload: Value,
-        normalized: N,
-        resolve: FRes,
-        map_runner_err: fn(&'static str, OperationRunnerError) -> Err,
-        _marker: std::marker::PhantomData<(Out, Err)>,
-    },
-}
-
-#[allow(clippy::type_complexity)]
-type RequestIngressStepResult<N, Out, Err, FNorm, FRes> = Result<
-    std::ops::ControlFlow<
-        Result<(Value, Out), Err>,
-        RequestIngressChipState<N, Out, Err, FNorm, FRes>,
-    >,
-    String,
->;
-
-fn chip_request_ingress_normalize<N, Out, Err, FNorm, FRes>(
-    _: &(),
-    state: RequestIngressChipState<N, Out, Err, FNorm, FRes>,
-) -> RequestIngressStepResult<N, Out, Err, FNorm, FRes>
-where
-    FNorm: FnOnce(Value) -> Result<(Value, N), Err>,
-{
-    use std::ops::ControlFlow::{Break, Continue};
-    let RequestIngressChipState::Raw {
-        input,
-        normalize,
-        resolve,
-        map_runner_err,
-    } = state
-    else {
-        return Err("REQUEST_INGRESS_CHIP_INVALID_STEP_ORDER".into());
-    };
-    if let Err(err) = validate_prepared_node_input(
-        V3OperationGraph::Request,
-        "normalize_request_losslessly",
-        &input,
-    ) {
-        return Ok(Break(Err(map_runner_err(
-            "normalize_request_losslessly",
-            OperationRunnerError::new(err),
-        ))));
-    }
-    let (payload, normalized) = match normalize(input) {
-        Ok(pair) => pair,
-        Err(err) => return Ok(Break(Err(err))),
-    };
-    if let Err(err) = validate_prepared_node_output(
-        V3OperationGraph::Request,
-        "normalize_request_losslessly",
-        &payload,
-    ) {
-        return Ok(Break(Err(map_runner_err(
-            "normalize_request_losslessly",
-            OperationRunnerError::new(err),
-        ))));
-    }
-    Ok(Continue(RequestIngressChipState::Normalized {
-        payload,
-        normalized,
-        resolve,
-        map_runner_err,
-        _marker: std::marker::PhantomData,
-    }))
-}
-
-fn chip_request_ingress_resolve<N, Out, Err, FNorm, FRes>(
-    _: &(),
-    state: RequestIngressChipState<N, Out, Err, FNorm, FRes>,
-) -> RequestIngressStepResult<N, Out, Err, FNorm, FRes>
-where
-    FRes: FnOnce(Value, N) -> Result<(Value, Out), Err>,
-{
-    use std::ops::ControlFlow::Break;
-    let RequestIngressChipState::Normalized {
-        payload,
-        normalized,
-        resolve,
-        map_runner_err,
-        ..
-    } = state
-    else {
-        return Err("REQUEST_INGRESS_CHIP_INVALID_STEP_ORDER".into());
-    };
-    if let Err(err) =
-        validate_prepared_node_input(V3OperationGraph::Request, "resolve_target", &payload)
-    {
-        return Ok(Break(Err(map_runner_err(
-            "resolve_target",
-            OperationRunnerError::new(err),
-        ))));
-    }
-    let (resolved_payload, out) = match resolve(payload, normalized) {
-        Ok(pair) => pair,
-        Err(err) => return Ok(Break(Err(err))),
-    };
-    if let Err(err) = validate_prepared_node_output(
-        V3OperationGraph::Request,
-        "resolve_target",
-        &resolved_payload,
-    ) {
-        return Ok(Break(Err(map_runner_err(
-            "resolve_target",
-            OperationRunnerError::new(err),
-        ))));
-    }
-    Ok(Break(Ok((resolved_payload, out))))
-}
-
 pub(crate) type StatelessChipStep<S, O> = fn(&(), S) -> Result<std::ops::ControlFlow<O, S>, String>;
 
 fn bind_request_ingress_chain<S, O>(
@@ -640,130 +521,39 @@ where
     FNorm: FnOnce(Value) -> Result<(Value, N), Err>,
     FRes: FnOnce(Value, N) -> Result<(Value, Out), Err>,
 {
-    let chain = bind_request_ingress_chain(
-        chip_request_ingress_normalize::<N, Out, Err, FNorm, FRes>,
-        chip_request_ingress_resolve::<N, Out, Err, FNorm, FRes>,
+    validate_prepared_node_input(
+        V3OperationGraph::Request,
+        "normalize_request_losslessly",
+        &input,
     )
     .map_err(|err| {
         map_runner_err(
             "normalize_request_losslessly",
-            OperationRunnerError::from(err),
+            OperationRunnerError::new(err),
         )
     })?;
-    let initial = RequestIngressChipState::Raw {
-        input,
-        normalize,
-        resolve,
-        map_runner_err,
-    };
-    chain
-        .run(&(), initial)
-        .map_err(|err| map_runner_err("resolve_target", OperationRunnerError::new(err)))?
-}
-
-#[allow(clippy::type_complexity)]
-enum RequestPlanningChipState<P, T, E, FPlan, FGov, FMapErr> {
-    Start {
-        input: Value,
-        plan: FPlan,
-        govern: FGov,
-        runner_error: FMapErr,
-    },
-    Planned {
-        body: Value,
-        planned: P,
-        govern: FGov,
-        runner_error: FMapErr,
-        _marker: std::marker::PhantomData<(T, E)>,
-    },
-}
-
-#[allow(clippy::type_complexity)]
-type RequestPlanningStepResult<P, T, E, FPlan, FGov, FMapErr> = Result<
-    std::ops::ControlFlow<
-        Result<(Value, T), E>,
-        RequestPlanningChipState<P, T, E, FPlan, FGov, FMapErr>,
-    >,
-    String,
->;
-
-fn chip_request_planning_plan<P, T, E, FPlan, FGov, FMapErr>(
-    _: &(),
-    state: RequestPlanningChipState<P, T, E, FPlan, FGov, FMapErr>,
-) -> RequestPlanningStepResult<P, T, E, FPlan, FGov, FMapErr>
-where
-    FPlan: FnOnce(Value) -> Result<(Value, P), E>,
-    FMapErr: Fn(String) -> E,
-{
-    use std::ops::ControlFlow::{Break, Continue};
-    let RequestPlanningChipState::Start {
-        input,
-        plan,
-        govern,
-        runner_error,
-    } = state
-    else {
-        return Err("REQUEST_PLANNING_CHIP_INVALID_STEP_ORDER".into());
-    };
-    if let Err(err) =
-        validate_prepared_node_input(V3OperationGraph::Request, "plan_execution", &input)
-    {
-        return Ok(Break(Err(runner_error(err))));
-    }
-    let (body, planned) = match plan(input) {
-        Ok(pair) => pair,
-        Err(err) => return Ok(Break(Err(err))),
-    };
-    if let Err(err) =
-        validate_prepared_node_output(V3OperationGraph::Request, "plan_execution", &body)
-    {
-        return Ok(Break(Err(runner_error(err))));
-    }
-    Ok(Continue(RequestPlanningChipState::Planned {
-        body,
-        planned,
-        govern,
-        runner_error,
-        _marker: std::marker::PhantomData,
-    }))
-}
-
-fn chip_request_planning_govern<P, T, E, FPlan, FGov, FMapErr>(
-    _: &(),
-    state: RequestPlanningChipState<P, T, E, FPlan, FGov, FMapErr>,
-) -> RequestPlanningStepResult<P, T, E, FPlan, FGov, FMapErr>
-where
-    FGov: FnOnce(Value, P) -> Result<(Value, T), E>,
-    FMapErr: Fn(String) -> E,
-{
-    use std::ops::ControlFlow::Break;
-    let RequestPlanningChipState::Planned {
-        body,
-        planned,
-        govern,
-        runner_error,
-        ..
-    } = state
-    else {
-        return Err("REQUEST_PLANNING_CHIP_INVALID_STEP_ORDER".into());
-    };
-    if let Err(err) =
-        validate_prepared_node_input(V3OperationGraph::Request, "govern_chat_request", &body)
-    {
-        return Ok(Break(Err(runner_error(err))));
-    }
-    let (governed_body, governed) = match govern(body, planned) {
-        Ok(pair) => pair,
-        Err(err) => return Ok(Break(Err(err))),
-    };
-    if let Err(err) = validate_prepared_node_output(
+    let (payload, normalized) = normalize(input)?;
+    validate_prepared_node_output(
         V3OperationGraph::Request,
-        "govern_chat_request",
-        &governed_body,
-    ) {
-        return Ok(Break(Err(runner_error(err))));
-    }
-    Ok(Break(Ok((governed_body, governed))))
+        "normalize_request_losslessly",
+        &payload,
+    )
+    .map_err(|err| {
+        map_runner_err(
+            "normalize_request_losslessly",
+            OperationRunnerError::new(err),
+        )
+    })?;
+    validate_prepared_node_input(V3OperationGraph::Request, "resolve_target", &payload)
+        .map_err(|err| map_runner_err("resolve_target", OperationRunnerError::new(err)))?;
+    let (resolved_payload, out) = resolve(payload, normalized)?;
+    validate_prepared_node_output(
+        V3OperationGraph::Request,
+        "resolve_target",
+        &resolved_payload,
+    )
+    .map_err(|err| map_runner_err("resolve_target", OperationRunnerError::new(err)))?;
+    Ok((resolved_payload, out))
 }
 
 fn bind_request_planning_chain<S, O>(
@@ -807,306 +597,21 @@ where
     FGov: FnOnce(Value, P) -> Result<(Value, T), E>,
     FMapErr: Fn(String) -> E + Copy,
 {
-    let chain = bind_request_planning_chain(
-        chip_request_planning_plan::<P, T, E, FPlan, FGov, FMapErr>,
-        chip_request_planning_govern::<P, T, E, FPlan, FGov, FMapErr>,
+    validate_prepared_node_input(V3OperationGraph::Request, "plan_execution", &input)
+        .map_err(&runner_error)?;
+    let (body, planned) = plan(input)?;
+    validate_prepared_node_output(V3OperationGraph::Request, "plan_execution", &body)
+        .map_err(&runner_error)?;
+    validate_prepared_node_input(V3OperationGraph::Request, "govern_chat_request", &body)
+        .map_err(&runner_error)?;
+    let (governed_body, governed) = govern(body, planned)?;
+    validate_prepared_node_output(
+        V3OperationGraph::Request,
+        "govern_chat_request",
+        &governed_body,
     )
-    .map_err(|err| runner_error(err.to_string()))?;
-    let initial = RequestPlanningChipState::Start {
-        input,
-        plan,
-        govern,
-        runner_error,
-    };
-    chain.run(&(), initial).map_err(runner_error)?
-}
-
-struct RequestOutboundChipOutcome<T, E> {
-    completed_trace: Vec<&'static str>,
-    result: Result<(Value, T), E>,
-}
-
-#[allow(clippy::type_complexity)]
-enum RequestOutboundChipState<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr> {
-    Governed {
-        body: Value,
-        project: FProj,
-        compat: FCompat,
-        encode: FEnc,
-        construct: FConst,
-        runner_error: FMapErr,
-        completed_trace: Vec<&'static str>,
-    },
-    Projected {
-        body: Value,
-        projected: P,
-        compat: FCompat,
-        encode: FEnc,
-        construct: FConst,
-        runner_error: FMapErr,
-        completed_trace: Vec<&'static str>,
-    },
-    Compatible {
-        body: Value,
-        compatible: C,
-        encode: FEnc,
-        construct: FConst,
-        runner_error: FMapErr,
-        completed_trace: Vec<&'static str>,
-    },
-    Encoded {
-        body: Value,
-        wire: W,
-        construct: FConst,
-        runner_error: FMapErr,
-        completed_trace: Vec<&'static str>,
-        _marker: std::marker::PhantomData<(T, E)>,
-    },
-}
-
-#[allow(clippy::type_complexity)]
-type RequestOutboundStepResult<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr> = Result<
-    std::ops::ControlFlow<
-        RequestOutboundChipOutcome<T, E>,
-        RequestOutboundChipState<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>,
-    >,
-    String,
->;
-
-fn chip_outbound_project<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>(
-    _: &(),
-    state: RequestOutboundChipState<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>,
-) -> RequestOutboundStepResult<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>
-where
-    FProj: FnOnce(Value) -> Result<(Value, P), E>,
-    FMapErr: Fn(String) -> E,
-{
-    use std::ops::ControlFlow::{Break, Continue};
-    let RequestOutboundChipState::Governed {
-        body,
-        project,
-        compat,
-        encode,
-        construct,
-        runner_error,
-        mut completed_trace,
-    } = state
-    else {
-        return Err("REQUEST_OUTBOUND_CHIP_INVALID_STEP_ORDER".into());
-    };
-    if let Err(err) = validate_prepared_node_input(
-        V3OperationGraph::Request,
-        "project_standard_provider_request",
-        &body,
-    ) {
-        return Ok(Break(RequestOutboundChipOutcome {
-            completed_trace,
-            result: Err(runner_error(err)),
-        }));
-    }
-    let (body, projected) = match project(body) {
-        Ok(pair) => pair,
-        Err(err) => {
-            return Ok(Break(RequestOutboundChipOutcome {
-                completed_trace,
-                result: Err(err),
-            }))
-        }
-    };
-    if let Err(err) = validate_prepared_node_output(
-        V3OperationGraph::Request,
-        "project_standard_provider_request",
-        &body,
-    ) {
-        return Ok(Break(RequestOutboundChipOutcome {
-            completed_trace,
-            result: Err(runner_error(err)),
-        }));
-    }
-    completed_trace.push("project_standard_provider_request");
-    Ok(Continue(RequestOutboundChipState::Projected {
-        body,
-        projected,
-        compat,
-        encode,
-        construct,
-        runner_error,
-        completed_trace,
-    }))
-}
-
-fn chip_outbound_compat<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>(
-    _: &(),
-    state: RequestOutboundChipState<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>,
-) -> RequestOutboundStepResult<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>
-where
-    FCompat: FnOnce(Value, P) -> Result<(Value, C), E>,
-    FMapErr: Fn(String) -> E,
-{
-    use std::ops::ControlFlow::{Break, Continue};
-    let RequestOutboundChipState::Projected {
-        body,
-        projected,
-        compat,
-        encode,
-        construct,
-        runner_error,
-        mut completed_trace,
-    } = state
-    else {
-        return Err("REQUEST_OUTBOUND_CHIP_INVALID_STEP_ORDER".into());
-    };
-    if let Err(err) = validate_prepared_node_input(
-        V3OperationGraph::Request,
-        "adjust_provider_private_request",
-        &body,
-    ) {
-        return Ok(Break(RequestOutboundChipOutcome {
-            completed_trace,
-            result: Err(runner_error(err)),
-        }));
-    }
-    let (body, compatible) = match compat(body, projected) {
-        Ok(pair) => pair,
-        Err(err) => {
-            return Ok(Break(RequestOutboundChipOutcome {
-                completed_trace,
-                result: Err(err),
-            }))
-        }
-    };
-    if let Err(err) = validate_prepared_node_output(
-        V3OperationGraph::Request,
-        "adjust_provider_private_request",
-        &body,
-    ) {
-        return Ok(Break(RequestOutboundChipOutcome {
-            completed_trace,
-            result: Err(runner_error(err)),
-        }));
-    }
-    completed_trace.push("adjust_provider_private_request");
-    Ok(Continue(RequestOutboundChipState::Compatible {
-        body,
-        compatible,
-        encode,
-        construct,
-        runner_error,
-        completed_trace,
-    }))
-}
-
-fn chip_outbound_encode<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>(
-    _: &(),
-    state: RequestOutboundChipState<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>,
-) -> RequestOutboundStepResult<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>
-where
-    FEnc: FnOnce(Value, C) -> Result<(Value, W), E>,
-    FMapErr: Fn(String) -> E,
-{
-    use std::ops::ControlFlow::{Break, Continue};
-    let RequestOutboundChipState::Compatible {
-        body,
-        compatible,
-        encode,
-        construct,
-        runner_error,
-        mut completed_trace,
-    } = state
-    else {
-        return Err("REQUEST_OUTBOUND_CHIP_INVALID_STEP_ORDER".into());
-    };
-    if let Err(err) =
-        validate_prepared_node_input(V3OperationGraph::Request, "encode_provider_wire", &body)
-    {
-        return Ok(Break(RequestOutboundChipOutcome {
-            completed_trace,
-            result: Err(runner_error(err)),
-        }));
-    }
-    let (body, wire) = match encode(body, compatible) {
-        Ok(pair) => pair,
-        Err(err) => {
-            return Ok(Break(RequestOutboundChipOutcome {
-                completed_trace,
-                result: Err(err),
-            }))
-        }
-    };
-    if let Err(err) =
-        validate_prepared_node_output(V3OperationGraph::Request, "encode_provider_wire", &body)
-    {
-        return Ok(Break(RequestOutboundChipOutcome {
-            completed_trace,
-            result: Err(runner_error(err)),
-        }));
-    }
-    completed_trace.push("encode_provider_wire");
-    Ok(Continue(RequestOutboundChipState::Encoded {
-        body,
-        wire,
-        construct,
-        runner_error,
-        completed_trace,
-        _marker: std::marker::PhantomData,
-    }))
-}
-
-fn chip_outbound_construct<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>(
-    _: &(),
-    state: RequestOutboundChipState<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>,
-) -> RequestOutboundStepResult<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>
-where
-    FConst: FnOnce(Value, W) -> Result<(Value, T), E>,
-    FMapErr: Fn(String) -> E,
-{
-    use std::ops::ControlFlow::Break;
-    let RequestOutboundChipState::Encoded {
-        body,
-        wire,
-        construct,
-        runner_error,
-        mut completed_trace,
-        ..
-    } = state
-    else {
-        return Err("REQUEST_OUTBOUND_CHIP_INVALID_STEP_ORDER".into());
-    };
-    if let Err(err) = validate_prepared_node_input(
-        V3OperationGraph::Request,
-        "construct_transport_request",
-        &body,
-    ) {
-        return Ok(Break(RequestOutboundChipOutcome {
-            completed_trace,
-            result: Err(runner_error(err)),
-        }));
-    }
-    let (body, transport) = match construct(body, wire) {
-        Ok(pair) => pair,
-        Err(err) => {
-            return Ok(Break(RequestOutboundChipOutcome {
-                completed_trace,
-                result: Err(err),
-            }))
-        }
-    };
-    if let Err(err) = validate_prepared_node_output(
-        V3OperationGraph::Request,
-        "construct_transport_request",
-        &body,
-    ) {
-        return Ok(Break(RequestOutboundChipOutcome {
-            completed_trace,
-            result: Err(runner_error(err)),
-        }));
-    }
-    completed_trace.push("construct_transport_request");
-    completed_trace.push(REQUEST_OUTBOUND_GRAPH_ID);
-    Ok(Break(RequestOutboundChipOutcome {
-        completed_trace,
-        result: Ok((body, transport)),
-    }))
+    .map_err(&runner_error)?;
+    Ok((governed_body, governed))
 }
 
 fn bind_request_outbound_chain<S, O>(
@@ -1162,48 +667,45 @@ pub(crate) fn run_precompiled_request_outbound<P, C, W, T, E>(
     encode: impl FnOnce(Value, C) -> Result<(Value, W), E>,
     construct: impl FnOnce(Value, W) -> Result<(Value, T), E>,
     runner_error: impl Fn(String) -> E + Copy,
-    trace: Option<&mut Vec<&'static str>>,
+    mut trace: Option<&mut Vec<&'static str>>,
 ) -> Result<(Value, T), E> {
-    fn invoke_outbound_with_types<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>(
-        input: Value,
-        project: FProj,
-        compat: FCompat,
-        encode: FEnc,
-        construct: FConst,
-        runner_error: FMapErr,
-    ) -> Result<RequestOutboundChipOutcome<T, E>, E>
-    where
-        FProj: FnOnce(Value) -> Result<(Value, P), E>,
-        FCompat: FnOnce(Value, P) -> Result<(Value, C), E>,
-        FEnc: FnOnce(Value, C) -> Result<(Value, W), E>,
-        FConst: FnOnce(Value, W) -> Result<(Value, T), E>,
-        FMapErr: Fn(String) -> E + Copy,
-    {
-        let chain = bind_request_outbound_chain(
-            chip_outbound_project::<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>,
-            chip_outbound_compat::<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>,
-            chip_outbound_encode::<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>,
-            chip_outbound_construct::<P, C, W, T, E, FProj, FCompat, FEnc, FConst, FMapErr>,
-        )
-        .map_err(|err| runner_error(err.to_string()))?;
-        let initial = RequestOutboundChipState::Governed {
-            body: input,
-            project,
-            compat,
-            encode,
-            construct,
-            runner_error,
-            completed_trace: Vec::with_capacity(5),
-        };
-        chain.run(&(), initial).map_err(runner_error)
+    fn check_input<E>(
+        node: &'static str,
+        body: &Value,
+        runner_error: impl Fn(String) -> E,
+    ) -> Result<(), E> {
+        validate_prepared_node_input(V3OperationGraph::Request, node, body).map_err(runner_error)
     }
-    let outcome =
-        invoke_outbound_with_types(input, project, compat, encode, construct, runner_error)?;
-
-    if let Some(trace) = trace {
-        trace.extend(outcome.completed_trace);
+    fn check_output<E>(
+        node: &'static str,
+        body: &Value,
+        runner_error: impl Fn(String) -> E,
+    ) -> Result<(), E> {
+        validate_prepared_node_output(V3OperationGraph::Request, node, body).map_err(runner_error)
     }
-    outcome.result
+    fn push_stage(trace: &mut Option<&mut Vec<&'static str>>, stage: &'static str) {
+        if let Some(trace) = trace.as_deref_mut() {
+            trace.push(stage);
+        }
+    }
+    check_input("project_standard_provider_request", &input, runner_error)?;
+    let (body, projected) = project(input)?;
+    check_output("project_standard_provider_request", &body, runner_error)?;
+    push_stage(&mut trace, "project_standard_provider_request");
+    check_input("adjust_provider_private_request", &body, runner_error)?;
+    let (body, compatible) = compat(body, projected)?;
+    check_output("adjust_provider_private_request", &body, runner_error)?;
+    push_stage(&mut trace, "adjust_provider_private_request");
+    check_input("encode_provider_wire", &body, runner_error)?;
+    let (body, wire) = encode(body, compatible)?;
+    check_output("encode_provider_wire", &body, runner_error)?;
+    push_stage(&mut trace, "encode_provider_wire");
+    check_input("construct_transport_request", &body, runner_error)?;
+    let (body, transport) = construct(body, wire)?;
+    check_output("construct_transport_request", &body, runner_error)?;
+    push_stage(&mut trace, "construct_transport_request");
+    push_stage(&mut trace, REQUEST_OUTBOUND_GRAPH_ID);
+    Ok((body, transport))
 }
 
 pub(crate) fn bind_relay_response_chain<S, O>(

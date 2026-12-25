@@ -504,5 +504,52 @@ pub(crate) fn settle_transport_result_witness(
         }
     }
 }
+pub(crate) struct V3LocalOverloadRetry {
+    pub(crate) provider_id: String,
+    pub(crate) auth_alias: String,
+    pub(crate) ladder_ms: Option<Vec<u64>>,
+}
+
+pub(crate) fn resolve_local_overload_retry(
+    candidate: &routecodex_v3_target::V3TargetCandidate,
+    is_terminal_exhaustion: bool,
+    is_retryable_source: bool,
+    status: Option<u16>,
+) -> Option<V3LocalOverloadRetry> {
+    let decision = routecodex_v3_error::backoff_chip::resolve_local_overload_retry(
+        &routecodex_v3_error::backoff_chip::V3LocalOverloadRetryFacts {
+            is_local: candidate.is_local,
+            wait_until_slot: candidate.concurrency_wait_until_slot,
+            is_terminal_exhaustion,
+            is_retryable_source,
+            status,
+        },
+    )
+    .unwrap_or(routecodex_v3_error::backoff_chip::V3LocalOverloadRetryDecision::PreserveTerminal);
+    (decision == routecodex_v3_error::backoff_chip::V3LocalOverloadRetryDecision::RetryWithBackoff)
+        .then(|| V3LocalOverloadRetry {
+            provider_id: candidate.provider_id.clone(),
+            auth_alias: candidate.auth_alias.clone(),
+            ladder_ms: candidate.concurrency_backoff_ladder_ms.clone(),
+        })
+}
+
+pub(crate) async fn execute_local_overload_retry(
+    control: &V3RequestExecutionControl,
+    failed_candidates: &mut V3UnifiedAttemptSkeleton<V3SelectedWireDialect>,
+    retry_selected: &mut Option<V3Target10ConcreteProviderSelected>,
+    retry: V3LocalOverloadRetry,
+) {
+    failed_candidates.clear_busy_candidates();
+    *retry_selected = None;
+    crate::operation_runner::plan_execution::execute_local_overload_backoff_retry(
+        control,
+        &retry.provider_id,
+        &retry.auth_alias,
+        retry.ladder_ms.as_deref(),
+    )
+    .await;
+}
+
 #[cfg(test)]
 mod tests;

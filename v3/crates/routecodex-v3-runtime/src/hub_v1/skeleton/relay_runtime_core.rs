@@ -1724,16 +1724,7 @@ where
         };
         ($selected:expr, $failure:expr, $code:expr, $timed_out:expr, $stream_obs:expr $(,)?) => {{
             refill.round = None;
-            let local_retry_meta = {
-                let c = &$selected.candidate;
-                (
-                    c.is_local,
-                    c.concurrency_wait_until_slot,
-                    c.provider_id.clone(),
-                    c.auth_alias.clone(),
-                    c.concurrency_backoff_ladder_ms.clone(),
-                )
-            };
+            let overload_candidate = $selected.candidate.clone();
             let failure_val = $failure;
             let prev_events_len = failure_events.len();
             let terminal_failure =
@@ -1776,28 +1767,19 @@ where
                     s.source_kind == routecodex_v3_error::V3ErrorSourceKind::ProviderFailure
                         || routecodex_v3_error::is_v3_recoverable_response_processing_source(s)
                 });
-                let retry_decision = routecodex_v3_error::backoff_chip::resolve_local_overload_retry(
-                    &routecodex_v3_error::backoff_chip::V3LocalOverloadRetryFacts {
-                        is_local: local_retry_meta.0,
-                        wait_until_slot: local_retry_meta.1,
-                        is_terminal_exhaustion: true,
+                if let Some(retry) =
+                    super::skeleton::unified_attempt::resolve_local_overload_retry(
+                        &overload_candidate,
+                        true,
                         is_retryable_source,
-                        status: terminal_failure.provider_status,
-                    },
-                )
-                .unwrap_or(
-                    routecodex_v3_error::backoff_chip::V3LocalOverloadRetryDecision::PreserveTerminal,
-                );
-                if retry_decision
-                    == routecodex_v3_error::backoff_chip::V3LocalOverloadRetryDecision::RetryWithBackoff
+                        terminal_failure.provider_status,
+                    )
                 {
-                    failed_candidates.clear_busy_candidates();
-                    retry_selected = None;
-                    crate::operation_runner::plan_execution::execute_local_overload_backoff_retry(
+                    super::skeleton::unified_attempt::execute_local_overload_retry(
                         &request_execution_control,
-                        &local_retry_meta.2,
-                        &local_retry_meta.3,
-                        local_retry_meta.4.as_deref(),
+                        &mut failed_candidates,
+                        &mut retry_selected,
+                        retry,
                     )
                     .await;
                     continue;
