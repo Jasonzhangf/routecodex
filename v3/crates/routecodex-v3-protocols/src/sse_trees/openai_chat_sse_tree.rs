@@ -1014,10 +1014,7 @@ fn classify_choice(choice: &Value) -> Result<V3OpenAiChatSseChoice, V3OpenAiChat
     })
 }
 
-fn accumulate_extension(
-    target: &mut BTreeMap<String, Value>,
-    extension: &V3SseExtension,
-) {
+fn accumulate_extension(target: &mut BTreeMap<String, Value>, extension: &V3SseExtension) {
     target
         .entry(extension.name.clone())
         .or_insert_with(|| extension.value.clone());
@@ -1026,10 +1023,7 @@ fn accumulate_extension(
 /// Choice extensions can repeat across chunks. `logprobs` in particular is
 /// emitted one token per chunk, so merge it in stream order instead of keeping
 /// only the first observation.
-fn accumulate_choice_extension(
-    target: &mut BTreeMap<String, Value>,
-    extension: &V3SseExtension,
-) {
+fn accumulate_choice_extension(target: &mut BTreeMap<String, Value>, extension: &V3SseExtension) {
     match choice_extension_accumulation(&extension.name) {
         OpenAiChatSseChoiceExtensionAccumulation::FirstWins => {
             accumulate_extension(target, extension);
