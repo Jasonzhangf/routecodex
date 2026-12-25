@@ -235,37 +235,32 @@ try {
   assert.equal(readFileSync(foreignObject, 'utf8'), 'foreign-object');
   assert.equal(readFileSync(dependency, 'utf8'), 'dependency');
   assert.throws(() => verifyV3DebugBudget({ debugDir: fixture, maxBytes: 1 }), /exceeds/u);
-  let activeBuildCleanupCalled = false;
   assert.equal(await enforceV3DebugBudget({
     debugDir: fixture,
     maxBytes: 1,
     activeBuilders: () => ['123 cargo test --manifest-path v3/Cargo.toml'],
-    cleanTestProfile: () => { activeBuildCleanupCalled = true; },
-  }), null, 'active builds defer cache maintenance without changing a completed test result');
-  assert.equal(activeBuildCleanupCalled, false);
+  }), null, 'active builds defer budget enforcement without changing a completed test result');
   assert.equal(readFileSync(dependency, 'utf8'), 'dependency');
   let builderObservations = 0;
   assert.equal(await enforceV3DebugBudget({
     debugDir: fixture,
     maxBytes: 1,
     activeBuilders: () => ++builderObservations === 1 ? [] : ['123 cargo build'],
-    cleanTestProfile: () => { activeBuildCleanupCalled = true; },
   }), null, 'a builder starting during measurement must prevent eviction');
-  assert.equal(activeBuildCleanupCalled, false);
   assert.equal(readFileSync(dependency, 'utf8'), 'dependency');
-  let cleaned = false;
-  const postCleanupBytes = await enforceV3DebugBudget({
-    debugDir: fixture,
-    maxBytes: 1,
-    activeBuilders: () => [],
-    cleanTestProfile: () => {
-      cleaned = true;
-      rmSync(dependency);
-      rmSync(fixture, { recursive: true });
+  await assert.rejects(
+    () => enforceV3DebugBudget({ debugDir: fixture, maxBytes: 1, activeBuilders: () => [] }),
+    (error) => {
+      assert.match(error.message, /exceeds 1 byte budget; test profile preserved/u,
+        'over-budget debug allocation must fail closed and report the preserved test profile');
+      assert.match(error.message, /cargo clean --manifest-path v3\/Cargo\.toml --profile test/u,
+        'over-budget diagnostic must name the reclaim command');
+      return true;
     },
-  });
-  assert.equal(cleaned, true);
-  assert.equal(postCleanupBytes, 0);
+    'an idle over-budget cache must fail closed instead of evicting the shared test profile',
+  );
+  assert.equal(readFileSync(dependency, 'utf8'), 'dependency',
+    'over-budget fail-closed path must keep dependency artifacts in place');
 } finally {
   rmSync(fixture, { recursive: true, force: true });
 }
@@ -285,6 +280,11 @@ function writeExecutable(path, body) {
 const unrelatedArgvBytes = 2 * 1024 * 1024 + 64 * 1024;
 
 function runWrapperFixture({ fixtureBin, env = {} }) {
+  // The CI workflow sets ROUTECODEX_CI_EPHEMERAL_RUNNER=1 for every job. That
+  // switch makes the wrapper skip host cache maintenance, which is exactly the
+  // path these fixtures assert, so the wrapper runs here as a non-ephemeral host.
+  const hostEnv = { ...process.env };
+  delete hostEnv.ROUTECODEX_CI_EPHEMERAL_RUNNER;
   const cargoResult = spawnSync(
     process.execPath,
     [wrapperPath, '--locked', '-p', 'routecodex-v3-fixture'],
@@ -292,7 +292,7 @@ function runWrapperFixture({ fixtureBin, env = {} }) {
       encoding: 'utf8',
       timeout: 120000,
       env: {
-        ...process.env,
+        ...hostEnv,
         PATH: `${fixtureBin}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`,
         ...env,
       },
@@ -424,8 +424,9 @@ process.exitCode = 0;
   const ownedCargoCalls = existsSync(cargoLogPath) ? readFileSync(cargoLogPath, 'utf8').trim().split('\n').filter(Boolean) : [];
   assert.ok(ownedCargoCalls.every((call) => !JSON.parse(call).includes('clean')), 'a677153-owned-builder-defers-cleanup: profile cleanup must not run');
 
-  // GREEN control: a foreign-tree builder (command in another worktree) does
-  // not block cleanup; profile cleanup runs under the over-budget path.
+  // GREEN control: a foreign-tree builder (command in another worktree) is not
+  // an owned builder, so the over-budget cache must fail closed instead of
+  // clearing the shared test profile.
   if (existsSync(psLogPath)) rmSync(psLogPath);
   if (existsSync(join(cliFixture, 'cleaned'))) rmSync(join(cliFixture, 'cleaned'));
   process.env.FIXTURE_PS_MANIFEST = '/tmp/foreign-routecodex/v3/Cargo.toml';
@@ -433,11 +434,13 @@ process.exitCode = 0;
   const foreignResult = runWrapperFixture({ fixtureBin, env: { FIXTURE_SCENARIO: 'foreign' } });
   delete process.env.FIXTURE_PS_MANIFEST;
   delete process.env.FIXTURE_FOREIGN_CWD;
-  assert.equal(foreignResult.status, 0, `a677153-foreign-builder-allows-cleanup: foreign tree must not block cleanup (stderr: ${foreignResult.stderr})`);
-  assert.doesNotMatch(foreignResult.stderr, /refusing cache eviction/u, 'a677153-foreign-builder-allows-cleanup: foreign tree must not defer');
-  assert.match(foreignResult.stdout, /debug allocation after cleanup/u);
+  assert.equal(foreignResult.status, 86, `a677153-foreign-builder-fails-closed: over-budget run must fail closed (stderr: ${foreignResult.stderr})`);
+  assert.doesNotMatch(foreignResult.stderr, /refusing cache eviction/u, 'a677153-foreign-builder-fails-closed: foreign tree must not defer');
+  assert.match(foreignResult.stderr, /test profile preserved/u, 'a677153-foreign-builder-fails-closed: failure must state the profile was preserved');
+  assert.doesNotMatch(foreignResult.stdout, /debug allocation after cleanup/u, 'a677153-foreign-builder-fails-closed: no post-cleanup measurement may be reported');
   const foreignCargoCalls = existsSync(cargoLogPath) ? readFileSync(cargoLogPath, 'utf8').trim().split('\n').filter(Boolean) : [];
-  assert.ok(foreignCargoCalls.some((call) => JSON.parse(call).includes('clean')), 'a677153-foreign-builder-allows-cleanup: profile cleanup must run');
+  assert.ok(foreignCargoCalls.every((call) => !JSON.parse(call).includes('clean')), 'a677153-foreign-builder-fails-closed: profile cleanup must not run');
+  assert.ok(!existsSync(join(cliFixture, 'cleaned')), 'a677153-foreign-builder-fails-closed: preserved profile must not be cleared');
 
   // GREEN control: a selected rustc command longer than the old sync buffer
   // must be fully streamed; owned tail prevents eviction.

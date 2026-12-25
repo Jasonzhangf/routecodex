@@ -14,9 +14,9 @@ use super::direct_runtime_helpers_stream::{
 use super::direct_state::V3ResponsesDirectRuntimeOutput;
 use super::{
     build_v3_provider_error_source, direct_runtime_helpers_stream, json, Arc, BTreeSet,
-    ResponsesTransport, V3ActiveKeyEpisode, V3Config05ManifestPublished, V3DirectProtocolCodec,
-    V3Error01SourceRaised, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
-    V3ExternalHttpWitness, V3HubProviderWireProtocol, V3ProviderAttemptBody, V3ProviderError,
+    ResponsesTransport, V3Config05ManifestPublished, V3DirectProtocolCodec, V3Error01SourceRaised,
+    V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink, V3ExternalHttpWitness,
+    V3HubProviderWireProtocol, V3ProviderAttemptBody, V3ProviderError,
     V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope, V3RuntimeObservability,
     V3RuntimeObservabilityAccumulator, V3RuntimeProviderFailureEventSink,
     V3RuntimeProviderFailureObservation, V3RuntimeRouteSelectionEventSink,
@@ -641,12 +641,10 @@ where
     let mut failed_candidates = crate::hub_v1::skeleton::unified_attempt::V3UnifiedAttemptSkeleton::<
         crate::hub_v1::skeleton::unified_attempt::V3SelectedWireDialect,
     >::new(BTreeSet::new());
-    let mut retry_selected: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected> = None;
-    let mut active_episode = None::<V3ActiveKeyEpisode>;
+    let mut retry_state =
+        crate::hub_v1::skeleton::unified_attempt::V3AttemptRetryState::new(None, 0);
     let mut provider_failure_events = Vec::<V3RuntimeProviderFailureObservation>::new();
     let mut last_external_http = None::<V3ExternalHttpWitness>;
-    let mut send_attempts = 0usize;
-    let mut consecutive_errors: u32 = 0;
     let mut initial_selection_time = Some(now_epoch_ms);
     let mut provider_request_snapshot;
     let mut provider_response_snapshot = None;
@@ -671,7 +669,7 @@ where
         let active_dispatch_clock = std::time::Instant::now();
         let preferred = initial_selected_target
             .take()
-            .or_else(|| retry_selected.take());
+            .or_else(|| retry_state.take());
         let (selected, planned_decision) = if let Some(source) = target_source.as_ref() {
             let expands_target = matches!(
                 source,
@@ -703,7 +701,7 @@ where
                     0,
                     allow_exhaustion_rescue_probe,
                     preferred,
-                    active_episode.as_ref(),
+                    retry_state.active_episode(),
                     mode_policy,
                     transport.is_offline(),
                 )
@@ -746,7 +744,10 @@ where
                             entry_protocol: C::ENTRY_PROTOCOL.to_string(),
                             routing_group_id: Some(error.route.routing_group_id.clone()),
                             pool_id: Some(error.route.pool_id.clone()),
-                            attempts: Some(total_attempts(&accumulator, send_attempts)),
+                            attempts: Some(total_attempts(
+                                &accumulator,
+                                retry_state.send_attempts(),
+                            )),
                             provider_failure_events: provider_failure_events.clone(),
                             timing: runtime_timing.finish_runtime_nonfatal(
                                 C::request_id(&standardized),
@@ -836,10 +837,7 @@ where
                 &hook_registry,
             );
         };
-        crate::hub_v1::skeleton::unified_attempt::sync_active_episode(
-            &mut active_episode,
-            &selected,
-        );
+        retry_state.sync_active_episode(&selected);
         trace.push("V3Target10ConcreteProviderSelected");
         if let Some(sink) = route_selection_event_sink.as_ref() {
             let transport_label = if C::body(&standardized)
@@ -859,7 +857,8 @@ where
                 "in_progress",
                 provider_failure_events.clone(),
             );
-            observability.attempts = Some(total_attempts(&accumulator, send_attempts));
+            observability.attempts =
+                Some(total_attempts(&accumulator, retry_state.send_attempts()));
             sink(&observability);
         }
         let decision = match planned_decision.map(Ok).unwrap_or_else(|| {
@@ -908,7 +907,7 @@ where
                 route_policy_scope.clone(),
                 trace,
                 provider_failure_events.clone(),
-                accumulator.with_additional_attempts(send_attempts),
+                accumulator.with_additional_attempts(retry_state.send_attempts()),
                 request_execution_control,
                 active_keys.clone(),
             );
@@ -992,7 +991,7 @@ where
                     $status,
                     &mut V3DirectProviderFailurePolicyState { trace: &mut trace },
                     active_keys.as_deref(),
-                    active_episode.as_mut(),
+                    retry_state.active_episode_mut(),
                     $witness,
                     $dispatched,
                 )
@@ -1125,7 +1124,7 @@ where
                     $transport,
                     provider_failure_event_sink,
                     &mut provider_failure_events,
-                    total_attempts(&accumulator, send_attempts),
+                    total_attempts(&accumulator, retry_state.send_attempts()),
                     last_external_http.clone(),
                     &mut trace,
                     $req_snapshot,
@@ -1145,19 +1144,16 @@ where
                             crate::hub_v1::skeleton::unified_attempt::execute_local_overload_retry(
                                 &request_execution_control,
                                 &mut failed_candidates,
-                                &mut retry_selected,
+                                &mut retry_state,
                                 retry,
                             )
                             .await;
                             continue;
                         }
-                        crate::operation_runner::plan_execution::apply_consecutive_error_backoff(
-                            $dispatched,
-                            &mut consecutive_errors,
-                            attempt_budget.residence_deadline(),
-                        )
-                        .await;
-                        retry_selected = next;
+                        retry_state
+                            .backoff($dispatched, attempt_budget.residence_deadline())
+                            .await;
+                        retry_state.set(next);
                         continue;
                     }
                     V3DirectPolicyStepOutcome::Return(output) => return output,
@@ -1420,7 +1416,7 @@ where
                 C::policy_target(&policy),
                 expanded.as_ref(),
                 active_keys.as_ref(),
-                active_episode.as_mut(),
+                retry_state.active_episode_mut(),
                 &request_execution_control,
                 &provider_health,
                 &direct_failure_session_scope,
@@ -1452,42 +1448,46 @@ where
             }
         };
         if dispatched {
-            send_attempts = match crate::hub_v1::skeleton::unified_attempt::admit_dispatched_attempt(
-                true,
-                &mut last_external_http,
-                &attempt_budget,
-                fsm_driver.as_deref_mut(),
-                "direct-generic",
-            ) {
-                Ok(attempts) => attempts,
-                Err(error) => {
-                    if let Err(release_error) = C::release_after_error(
-                        &control,
-                        manifest,
-                        C::server_id(&standardized),
-                        &standardized,
-                        C::request_id(&standardized),
-                        &mut trace,
-                    ) {
-                        return error_output(
-                            release_error,
+            retry_state.set_send_attempts(
+                match crate::hub_v1::skeleton::unified_attempt::admit_dispatched_attempt(
+                    true,
+                    &mut last_external_http,
+                    &attempt_budget,
+                    fsm_driver.as_deref_mut(),
+                    "direct-generic",
+                ) {
+                    Ok(attempts) => attempts,
+                    Err(error) => {
+                        if let Err(release_error) = C::release_after_error(
+                            &control,
+                            manifest,
+                            C::server_id(&standardized),
+                            &standardized,
+                            C::request_id(&standardized),
+                            &mut trace,
+                        ) {
+                            return error_output(
+                                release_error,
+                                trace,
+                                &crate::hooks::register_responses_direct_hooks(),
+                            );
+                        }
+                        return direct_runtime_helpers_stream::source_failure_output(
+                            direct_runtime_helpers_stream::direct_attempt_budget_error_source(
+                                error,
+                            ),
+                            None,
                             trace,
                             &crate::hooks::register_responses_direct_hooks(),
                         );
                     }
-                    return direct_runtime_helpers_stream::source_failure_output(
-                        direct_runtime_helpers_stream::direct_attempt_budget_error_source(error),
-                        None,
-                        trace,
-                        &crate::hooks::register_responses_direct_hooks(),
-                    );
-                }
-            };
+                },
+            );
         }
         let provider_raw =
             match crate::hub_v1::skeleton::unified_attempt::settle_transport_result_witness(
                 transport_result,
-                total_attempts(&accumulator, send_attempts),
+                total_attempts(&accumulator, retry_state.send_attempts()),
                 &provider_request_snapshot,
                 &mut last_external_http,
                 &runtime_timing,
@@ -1531,7 +1531,7 @@ where
                                 provider_failure_events.clone(),
                             );
                             observability.attempts =
-                                Some(total_attempts(&accumulator, send_attempts));
+                                Some(total_attempts(&accumulator, retry_state.send_attempts()));
                             return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
                                 Err(fault),
                                 last_external_http,
@@ -2035,7 +2035,7 @@ where
             &direct_failure_session_scope,
             C::policy_target(&policy),
             active_keys.as_deref(),
-            active_episode.as_mut(),
+            retry_state.active_episode_mut(),
             route_policy_pending.as_ref(),
             C::request_id(&standardized),
             "direct_complete",
@@ -2062,7 +2062,7 @@ where
             "completed",
             provider_failure_events.clone(),
         );
-        observability.attempts = Some(total_attempts(&accumulator, send_attempts));
+        observability.attempts = Some(total_attempts(&accumulator, retry_state.send_attempts()));
         if C::ENTRY_PROTOCOL == "responses" {
             observability.timing = match crate::kernel::finish_v3_direct_runtime_timing(
                 upstream_sse_attempt,

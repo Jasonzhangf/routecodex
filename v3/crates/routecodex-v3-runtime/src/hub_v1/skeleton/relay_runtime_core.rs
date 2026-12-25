@@ -1440,8 +1440,10 @@ where
         super::resp_chat_process_03_governed::v3_chat_process_request_has_client_tools(&payload);
     let mut trace = Vec::with_capacity(17);
     let active_keys = refill.active_keys.clone();
-    let (handoff_timing, mut initial_busy, mut retry_selected) =
+    let (handoff_timing, mut initial_busy, initial_retry_selected) =
         relay_handoff_entry_state(initial_handoff.as_ref());
+    let mut retry_state =
+        super::skeleton::unified_attempt::V3AttemptRetryState::new(initial_retry_selected, 0);
     initial_busy.extend(
         options
             .initial_request_local_busy_candidates
@@ -1623,7 +1625,7 @@ where
         Some(request_execution_control.clone()),
         v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
         deterministic_sample,
-        retry_selected
+        retry_state
             .take()
             .or_else(|| initial_selected_target.take())
             .map(crate::operation_runner::plan_execution::V3PreferredSelection::Fresh),
@@ -1693,10 +1695,9 @@ where
     );
     trace.push("V3HubReqExecution05Planned");
     let mut last_external_http = None;
-    let mut active_episode = None::<routecodex_v3_target::V3ActiveKeyEpisode>;
     let mut active_attempt_dispatched;
     let attempt_budget = request_execution_control.attempt_budget();
-    let mut provider_send_attempts = attempt_budget.transport_attempts();
+    retry_state.set_send_attempts(attempt_budget.transport_attempts());
     let failure_context = V3RelayProviderFailurePolicyContext {
         recovery_control: Some(&request_execution_control),
         manifest,
@@ -1707,7 +1708,6 @@ where
     };
     let mut current_selected_observability: Option<V3RuntimeObservability>;
     let mut current_turn_images_validated = false;
-    let mut consecutive_errors: u32 = 0;
     macro_rules! fail_or_continue_relay {
         ($selected:expr, $failure:expr $(,)?) => {
             fail_or_continue_relay!($selected, $failure, None, false, None)
@@ -1726,6 +1726,7 @@ where
             let overload_candidate = $selected.candidate.clone();
             let failure_val = $failure;
             let prev_events_len = failure_events.len();
+            let (retry_selected, active_episode) = retry_state.selected_and_episode_mut();
             let terminal_failure =
                 super::relay_runtime_shared::handle_provider_failure_with_response_code_and_active_keys(
                     &failure_context,
@@ -1735,11 +1736,11 @@ where
                         trace: &mut trace,
                         last_external_http: &mut last_external_http,
                     },
-                    &mut retry_selected,
+                    retry_selected,
                     failure_events,
                     $code,
                     active_keys.as_deref(),
-                    active_episode.as_mut(),
+                    active_episode,
                     active_attempt_dispatched,
                     $timed_out,
                 )
@@ -1777,7 +1778,7 @@ where
                     super::skeleton::unified_attempt::execute_local_overload_retry(
                         &request_execution_control,
                         &mut failed_candidates,
-                        &mut retry_selected,
+                        &mut retry_state,
                         retry,
                     )
                     .await;
@@ -1796,19 +1797,19 @@ where
                     $stream_obs,
                 ));
             }
-            crate::operation_runner::plan_execution::apply_consecutive_error_backoff(
-                active_attempt_dispatched,
-                &mut consecutive_errors,
-                request_execution_control
-                    .attempt_budget()
-                    .residence_deadline(),
-            )
-            .await;
+            retry_state
+                .backoff(
+                    active_attempt_dispatched,
+                    request_execution_control
+                        .attempt_budget()
+                        .residence_deadline(),
+                )
+                .await;
             continue;
         }};
     }
     loop {
-        let preferred_selected = retry_selected.take();
+        let preferred_selected = retry_state.take();
         let (selected, protocol_decision) = if let Some(pair) = initial_admitted.take() {
             pair
         } else {
@@ -1829,7 +1830,7 @@ where
                 deterministic_sample,
                 allow_exhaustion_rescue_probe,
                 preferred_selected,
-                active_episode.as_ref(),
+                retry_state.active_episode(),
                 mode_policy.clone(),
                 transport.is_offline(),
             )
@@ -1863,7 +1864,7 @@ where
                 }
             }
         };
-        super::skeleton::unified_attempt::sync_active_episode(&mut active_episode, &selected);
+        retry_state.sync_active_episode(&selected);
         active_attempt_dispatched = false;
         if options.allow_direct_handoff
             && matches!(
@@ -1881,7 +1882,7 @@ where
                 trace,
                 std::mem::take(failure_events),
                 observability_accumulator,
-                provider_send_attempts,
+                retry_state.send_attempts(),
                 request_execution_control,
                 last_external_http,
             );
@@ -1902,7 +1903,7 @@ where
         selected_observability.attempts = Some(
             observability_accumulator
                 .attempts()
-                .saturating_add(provider_send_attempts)
+                .saturating_add(retry_state.send_attempts())
                 .saturating_add(failure_events.len())
                 .saturating_add(1),
         );
@@ -2078,7 +2079,7 @@ where
                 &selected,
                 Some(&retained_expanded),
                 active_keys.as_ref(),
-                active_episode.as_mut(),
+                retry_state.active_episode_mut(),
                 &request_execution_control,
                 &provider_health,
                 &failure_session_scope,
@@ -2115,7 +2116,7 @@ where
                 ))
             }
         })?;
-        provider_send_attempts = transport_attempt;
+        retry_state.set_send_attempts(transport_attempt);
         let provider_raw = match super::skeleton::unified_attempt::settle_transport_result_witness(
             transport_result,
             transport_attempt,
@@ -2186,7 +2187,7 @@ where
                         &failure_session_scope,
                         &selected,
                         active_keys.as_deref(),
-                        active_episode.as_mut(),
+                        retry_state.active_episode_mut(),
                         route_policy_pending.as_ref(),
                         request_id,
                         $timing_stage,
@@ -2372,7 +2373,7 @@ where
                 );
             }};
         }
-        let first_provider_attempt = provider_send_attempts == 1;
+        let first_provider_attempt = retry_state.send_attempts() == 1;
         match provider_raw.into_body() {
             V3ProviderResponseBody::Json(bytes) => {
                 let provider_value: Value = match serde_json::from_slice(&bytes) {
