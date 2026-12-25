@@ -72,7 +72,6 @@ pub(crate) use direct_state::V3DirectDebugNodePublication;
 mod direct_protocol_plan;
 #[cfg(test)]
 pub(crate) use direct_protocol_plan::execute_v3_responses_direct_runtime_kernel_with_transport_debug_core;
-pub(crate) use direct_protocol_plan::protocol_candidate_keys_for_decision_mode;
 pub use direct_protocol_plan::{
     execute_v3_responses_direct_dry_run_runtime,
     execute_v3_responses_direct_dry_run_runtime_with_client_identity,
@@ -121,7 +120,6 @@ pub use direct_kernel_entrypoints::{
     execute_v3_responses_direct_runtime_kernel_with_shared_state_default_transport_debug_and_initial_target,
 };
 use direct_state::V3ResponsesDirectRuntimeCoreState;
-pub(crate) use direct_state::V3ResponsesRefillPrefix;
 pub use direct_state::{
     project_v3_protocol_execution_plan_failure, V3ResponsesDirectRuntimeOutput,
     V3ResponsesDirectRuntimeSharedState, V3ResponsesProtocolExecutionPlan,

@@ -799,7 +799,7 @@ fn protocol_candidate_keys_raise_only_actual_failures() {
     let allowed_modes = vec!["direct".to_string()];
     let count = crate::operation_runner::err01_execution_count_for_test;
     let before = count();
-    let keys = protocol_candidate_keys_for_decision_mode(
+    let keys = crate::nodes::v3_protocol_candidate_keys_for_decision_mode(
         &expanded,
         "responses",
         &allowed_modes,
@@ -810,22 +810,24 @@ fn protocol_candidate_keys_raise_only_actual_failures() {
     assert_eq!(count() - before, 0, "candidate exclusions are not failures");
 
     let before = count();
-    let source = expect_ordinary_source(protocol_candidate_keys_for_decision_mode(
-        &expanded,
-        "unsupported",
-        &allowed_modes,
-        V3Execution11ProtocolDecisionMode::SameProtocolDirect,
-    ));
+    let source =
+        expect_ordinary_source(crate::nodes::v3_protocol_candidate_keys_for_decision_mode(
+            &expanded,
+            "unsupported",
+            &allowed_modes,
+            V3Execution11ProtocolDecisionMode::SameProtocolDirect,
+        ));
     assert_eq!(source.code, "entry_protocol_unresolved");
     assert_eq!(count() - before, 1);
 
     let before = count();
-    let source = expect_ordinary_source(protocol_candidate_keys_for_decision_mode(
-        &expanded,
-        "gemini",
-        &allowed_modes,
-        V3Execution11ProtocolDecisionMode::SameProtocolDirect,
-    ));
+    let source =
+        expect_ordinary_source(crate::nodes::v3_protocol_candidate_keys_for_decision_mode(
+            &expanded,
+            "gemini",
+            &allowed_modes,
+            V3Execution11ProtocolDecisionMode::SameProtocolDirect,
+        ));
     assert_eq!(source.code, "protocol_mode_candidate_set_empty");
     assert_eq!(count() - before, 1, "only the empty-set outcome is raised");
 }

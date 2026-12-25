@@ -15,6 +15,7 @@ use routecodex_v3_provider_responses::{
 use routecodex_v3_sse::{
     build_v3_sse_transport_in_01_raw_chunk, SseField, SseIncrementalDecoder, SseTransportLimits,
 };
+use routecodex_v3_target::V3TargetCandidate;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -772,6 +773,18 @@ pub(crate) fn direct_sse_frame_provider_failure_source(
             ),
         }
     })
+}
+
+/// Canonical concrete-candidate identity string for one Target candidate.
+///
+/// Direct planning, Relay admission and health keys all refer to the same
+/// concrete Target identity; keep one formatter so a candidate key can never
+/// drift between those owners.
+pub(crate) fn v3_provider_candidate_key(candidate: &V3TargetCandidate) -> String {
+    format!(
+        "{}:{}:{}:{}",
+        candidate.provider_id, candidate.interface_id, candidate.auth_alias, candidate.model_id
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
