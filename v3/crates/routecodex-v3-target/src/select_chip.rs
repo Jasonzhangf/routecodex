@@ -20,7 +20,9 @@ use routecodex_v3_config::table_fsm::l0_chips::{
     l0_weighted_candidate_pick, V3L0CandidateLane, V3L0CandidatePickPolicy, V3L0PickRequest,
     V3L0PickResult, V3L0PickStrategy,
 };
-use routecodex_v3_config::table_fsm::{decide_one, ordered, DecisionError, TableFsmEnabledOp};
+use routecodex_v3_config::table_fsm::{
+    decide_one, ordered, select, DecisionError, TableFsmEnabledOp,
+};
 use routecodex_v3_config::V3ActiveKeyFailureAction;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1019,109 +1021,78 @@ pub enum CandidateEligibilityPredicateKind {
     AlwaysEligible,
 }
 
+// @table:decisions object=CandidateEligibilityPredicate module=virtual-router-target
+const CANDIDATE_ELIGIBILITY_PREDICATES: &[(
+    CandidateEligibilityPredicateKind,
+    fn(&V3CandidateLiveFacts) -> bool,
+)] = &[
+    (
+        CandidateEligibilityPredicateKind::ProviderOrInterfaceDisabled,
+        pred_provider_disabled,
+    ),
+    (
+        CandidateEligibilityPredicateKind::ProtocolIncompatible,
+        pred_protocol_incompatible,
+    ),
+    (
+        CandidateEligibilityPredicateKind::RequestProviderExcluded,
+        pred_request_provider_excluded,
+    ),
+    (
+        CandidateEligibilityPredicateKind::IdentityExcluded,
+        pred_identity_excluded,
+    ),
+    (
+        CandidateEligibilityPredicateKind::SessionCompactBlocked,
+        pred_session_compact_blocked,
+    ),
+    (
+        CandidateEligibilityPredicateKind::TurnLimitExceeded,
+        pred_turn_limit_exceeded,
+    ),
+    (
+        CandidateEligibilityPredicateKind::AccountNotCurrent,
+        pred_account_not_current,
+    ),
+    (
+        CandidateEligibilityPredicateKind::ActivePoolUnselectable,
+        pred_active_pool_unselectable,
+    ),
+    (
+        CandidateEligibilityPredicateKind::AvailabilityInactive,
+        pred_availability_inactive,
+    ),
+    (
+        CandidateEligibilityPredicateKind::HardHealthBlocked,
+        pred_hard_health_blocked,
+    ),
+    (
+        CandidateEligibilityPredicateKind::LocalFifoBlocked,
+        pred_local_fifo_blocked,
+    ),
+    (
+        CandidateEligibilityPredicateKind::ConcurrencySaturated,
+        pred_concurrency_saturated,
+    ),
+    (
+        CandidateEligibilityPredicateKind::HealthBlocked,
+        pred_health_blocked,
+    ),
+    (
+        CandidateEligibilityPredicateKind::AlwaysEligible,
+        pred_always_eligible,
+    ),
+];
+
 fn matches_candidate_eligibility_predicate(
     kind: CandidateEligibilityPredicateKind,
     f: &V3CandidateLiveFacts,
 ) -> bool {
-    mux::mux2_lazy(
-        cmp::eq(
-            kind,
-            CandidateEligibilityPredicateKind::ProviderOrInterfaceDisabled,
-        ),
-        (),
-        |_| pred_provider_disabled(f),
-        |_| {
-            mux::mux2_lazy(
-                cmp::eq(
-                    kind,
-                    CandidateEligibilityPredicateKind::ProtocolIncompatible,
-                ),
-                (),
-                |_| pred_protocol_incompatible(f),
-                |_| {
-                    mux::mux2_lazy(
-                        cmp::eq(
-                            kind,
-                            CandidateEligibilityPredicateKind::RequestProviderExcluded,
-                        ),
-                        (),
-                        |_| pred_request_provider_excluded(f),
-                        |_| {
-                            mux::mux2_lazy(
-                                cmp::eq(kind, CandidateEligibilityPredicateKind::IdentityExcluded),
-                                (),
-                                |_| pred_identity_excluded(f),
-                                |_| {
-                                    mux::mux2_lazy(
-                                        cmp::eq(kind, CandidateEligibilityPredicateKind::SessionCompactBlocked),
-                                        (),
-                                        |_| pred_session_compact_blocked(f),
-                                        |_| {
-                                            mux::mux2_lazy(
-                                                cmp::eq(kind, CandidateEligibilityPredicateKind::TurnLimitExceeded),
-                                                (),
-                                                |_| pred_turn_limit_exceeded(f),
-                                                |_| {
-                                                    mux::mux2_lazy(
-                                                        cmp::eq(kind, CandidateEligibilityPredicateKind::AccountNotCurrent),
-                                                        (),
-                                                        |_| pred_account_not_current(f),
-                                                        |_| {
-                                                            mux::mux2_lazy(
-                                                                cmp::eq(kind, CandidateEligibilityPredicateKind::ActivePoolUnselectable),
-                                                                (),
-                                                                |_| pred_active_pool_unselectable(f),
-                                                                |_| {
-                                                                    mux::mux2_lazy(
-                                                                        cmp::eq(kind, CandidateEligibilityPredicateKind::AvailabilityInactive),
-                                                                        (),
-                                                                        |_| pred_availability_inactive(f),
-                                                                        |_| {
-                                                                            mux::mux2_lazy(
-                                                                                cmp::eq(kind, CandidateEligibilityPredicateKind::HardHealthBlocked),
-                                                                                (),
-                                                                                |_| pred_hard_health_blocked(f),
-                                                                                |_| {
-                                                                                    mux::mux2_lazy(
-                                                                                        cmp::eq(kind, CandidateEligibilityPredicateKind::LocalFifoBlocked),
-                                                                                        (),
-                                                                                        |_| pred_local_fifo_blocked(f),
-                                                                                        |_| {
-                                                                                            mux::mux2_lazy(
-                                                                                                cmp::eq(kind, CandidateEligibilityPredicateKind::ConcurrencySaturated),
-                                                                                                (),
-                                                                                                |_| pred_concurrency_saturated(f),
-                                                                                                |_| {
-                                                                                                    mux::mux2_lazy(
-                                                                                                        cmp::eq(kind, CandidateEligibilityPredicateKind::HealthBlocked),
-                                                                                                        (),
-                                                                                                        |_| pred_health_blocked(f),
-                                                                                                        |_| pred_always_eligible(f),
-                                                                                                    )
-                                                                                                },
-                                                                                            )
-                                                                                        },
-                                                                                    )
-                                                                                },
-                                                                            )
-                                                                        },
-                                                                    )
-                                                                },
-                                                            )
-                                                        },
-                                                    )
-                                                },
-                                            )
-                                        },
-                                    )
-                                },
-                            )
-                        },
-                    )
-                },
-            )
-        },
-    )
+    select(CANDIDATE_ELIGIBILITY_PREDICATES, |(row_kind, _)| {
+        cmp::eq(*row_kind, kind)
+    })
+    .map(|(_, predicate)| predicate(f))
+    .unwrap_or(false)
 }
 
 fn pred_hard_health_blocked(f: &V3CandidateLiveFacts) -> bool {
