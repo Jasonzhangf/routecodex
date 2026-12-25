@@ -1,13 +1,6 @@
 // @chip:circuit-pure
-//! Pure zero-branch provider-failure mapping circuit
-//! (`v3.error.map_provider_failure`).
-//!
-//! Every classification decision is declared through table rows holding
-//! function-pointer resolvers; the circuit itself contains no `if`/`match`.
+//! Pure provider-failure mapping table (zero handwritten if/match).
 
-use appsdk_chip_compiler::compile_chips;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use pipeline_runtime::operators::{cmp, mux};
 use routecodex_v3_config::table_fsm;
 use routecodex_v3_error::{
     V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink, V3InternalErrorCode,
@@ -32,6 +25,44 @@ pub(super) enum ProviderFailureClass {
     ExternalUnexpectedContentType,
     ExternalResponseBody,
     ExternalMalformedSse,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StageKind {
+    Caller,
+    TransportRequest,
+    ProviderRespRaw,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodeKind {
+    InvalidReq,
+    ModelMismatch,
+    LocalRuntime,
+    NotSent,
+    InternalTransport,
+    Concurrency,
+    ClientDisconnect,
+    TransportError,
+    Empty,
+    RecoverableHttp,
+    WsProtocol,
+    ContentType,
+    ResponseBody,
+    MalformedSse,
+    ResponsesError,
+    WsEvent,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttachKind {
+    Plain,
+    Internal,
+    Http,
+    Transport,
+    WsProtocol,
+    WsEvent,
+    ContentType,
+    ResponseBody,
+    MalformedSse,
 }
 
 // @table:decisions object=StageInternalErrorCode module=runtime
@@ -77,16 +108,15 @@ impl ProviderFailureFacts {
         Self {
             caller_stage,
             class,
-            external_detail_message: msg.clone(),
             display_message: msg,
             provider_id,
             http_status: None,
             event_code: None,
             irrecoverable_http_code: None,
             upstream_request_id: None,
+            external_detail_message: String::new(),
         }
     }
-
     pub(super) fn external(
         caller_stage: &'static str,
         class: ProviderFailureClass,
@@ -108,12 +138,6 @@ impl ProviderFailureFacts {
     }
 }
 
-pub(crate) enum ProviderFailurePlannedAttachment {
-    Plain,
-    Internal(V3InternalErrorCode),
-    External(V3ExternalErrorLink),
-}
-
 impl Clone for ProviderFailureFacts {
     fn clone(&self) -> Self {
         Self {
@@ -130,6 +154,12 @@ impl Clone for ProviderFailureFacts {
     }
 }
 
+pub(crate) enum ProviderFailurePlannedAttachment {
+    Plain,
+    Internal(V3InternalErrorCode),
+    External(V3ExternalErrorLink),
+}
+
 pub(crate) struct ProviderFailureMappedPlan {
     pub(crate) source_kind: V3ErrorSourceKind,
     pub(crate) effective_stage: &'static str,
@@ -139,96 +169,19 @@ pub(crate) struct ProviderFailureMappedPlan {
     pub(crate) attachment: ProviderFailurePlannedAttachment,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ProviderFailureStageKind {
-    Caller,
-    TransportRequest,
-    ProviderRespRaw,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ProviderFailureCodeKind {
-    InvalidProviderRequestPayload,
-    ProviderModelBindingMismatch,
-    ProviderLocalRuntimeError,
-    ProviderNotSent,
-    ProviderInternalTransportError,
-    ProviderConcurrencyBusy,
-    ClientDisconnect,
-    ProviderTransportError,
-    ProviderResponseEmpty,
-    RecoverableHttpStatus,
-    ProviderWebsocketProtocolError,
-    ProviderContentTypeUnexpected,
-    ProviderResponseBodyError,
-    ProviderMalformedSse,
-    ProviderResponsesError,
-    ProviderWebsocketEventOrStatus,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ProviderFailureAttachmentKind {
-    Plain,
-    StageInternal,
-    ExternalHttpStatus,
-    ExternalTransport,
-    ExternalWsProtocol,
-    ExternalWsAppEvent,
-    ExternalUnexpectedContentType,
-    ExternalResponseBody,
-    ExternalMalformedSse,
-}
-
-pub(super) type ProviderFailureMappingRow = (
-    ProviderFailureClass,
-    V3ErrorSourceKind,
-    ProviderFailureStageKind,
-    ProviderFailureCodeKind,
-    ProviderFailureCodeKind,
-    ProviderFailureAttachmentKind,
-);
-
-fn stage_caller(facts: &ProviderFailureFacts) -> &'static str {
-    facts.caller_stage
-}
-
-fn stage_transport_request(_facts: &ProviderFailureFacts) -> &'static str {
-    "V3Transport13ResponsesHttpRequest"
-}
-
-fn stage_provider_resp_raw(_facts: &ProviderFailureFacts) -> &'static str {
-    "V3ProviderResp14Raw"
-}
-
-fn code_http_irrecoverable_or_status(facts: &ProviderFailureFacts) -> String {
+fn code_http(facts: &ProviderFailureFacts) -> String {
     facts
         .irrecoverable_http_code
         .clone()
         .unwrap_or_else(|| format!("provider_http_{}", facts.http_status.unwrap_or(502)))
 }
-
-fn code_websocket_event_or_status(facts: &ProviderFailureFacts) -> String {
+fn code_ws(facts: &ProviderFailureFacts) -> String {
     facts
         .event_code
         .clone()
         .or_else(|| facts.http_status.map(|v| format!("provider_http_{v}")))
         .unwrap_or_else(|| "provider_websocket_event_error".to_string())
 }
-
-fn attach_plain(
-    _facts: &ProviderFailureFacts,
-    _effective_stage: &'static str,
-) -> ProviderFailurePlannedAttachment {
-    ProviderFailurePlannedAttachment::Plain
-}
-
-fn attach_stage_internal(
-    _facts: &ProviderFailureFacts,
-    effective_stage: &'static str,
-) -> ProviderFailurePlannedAttachment {
-    ProviderFailurePlannedAttachment::Internal(internal_error_code_for_stage(effective_stage))
-}
-
 fn external_link(
     facts: &ProviderFailureFacts,
     kind: V3ExternalErrorKind,
@@ -244,11 +197,16 @@ fn external_link(
         message: Some(facts.external_detail_message.clone()),
     })
 }
-
-fn attach_external_http_status(
-    facts: &ProviderFailureFacts,
-    _effective_stage: &'static str,
+fn attach_plain(_: &ProviderFailureFacts, _: &'static str) -> ProviderFailurePlannedAttachment {
+    ProviderFailurePlannedAttachment::Plain
+}
+fn attach_internal(
+    _: &ProviderFailureFacts,
+    stage: &'static str,
 ) -> ProviderFailurePlannedAttachment {
+    ProviderFailurePlannedAttachment::Internal(internal_error_code_for_stage(stage))
+}
+fn attach_http(facts: &ProviderFailureFacts, _: &'static str) -> ProviderFailurePlannedAttachment {
     let code = facts.http_status.map(|s| format!("HTTP_{s}"));
     external_link(
         facts,
@@ -257,10 +215,9 @@ fn attach_external_http_status(
         code,
     )
 }
-
-fn attach_external_transport(
+fn attach_transport(
     facts: &ProviderFailureFacts,
-    _effective_stage: &'static str,
+    _: &'static str,
 ) -> ProviderFailurePlannedAttachment {
     external_link(
         facts,
@@ -269,10 +226,9 @@ fn attach_external_transport(
         Some("TRANSPORT_ERROR".to_string()),
     )
 }
-
-fn attach_external_ws_protocol(
+fn attach_ws_protocol(
     facts: &ProviderFailureFacts,
-    _effective_stage: &'static str,
+    _: &'static str,
 ) -> ProviderFailurePlannedAttachment {
     external_link(
         facts,
@@ -281,10 +237,9 @@ fn attach_external_ws_protocol(
         Some("WEBSOCKET_PROTOCOL_ERROR".to_string()),
     )
 }
-
-fn attach_external_ws_app_event(
+fn attach_ws_event(
     facts: &ProviderFailureFacts,
-    _effective_stage: &'static str,
+    _: &'static str,
 ) -> ProviderFailurePlannedAttachment {
     let code = facts
         .event_code
@@ -297,10 +252,9 @@ fn attach_external_ws_app_event(
         code,
     )
 }
-
-fn attach_external_unexpected_content_type(
+fn attach_content_type(
     facts: &ProviderFailureFacts,
-    _effective_stage: &'static str,
+    _: &'static str,
 ) -> ProviderFailurePlannedAttachment {
     external_link(
         facts,
@@ -309,28 +263,20 @@ fn attach_external_unexpected_content_type(
         Some("UNEXPECTED_CONTENT_TYPE".to_string()),
     )
 }
-
-fn attach_external_response_body(
+fn attach_response_body(
     facts: &ProviderFailureFacts,
-    _effective_stage: &'static str,
+    _: &'static str,
 ) -> ProviderFailurePlannedAttachment {
-    // The external link code is the same error identity as the Error01 source
-    // code, so it is resolved from the shared contract literal table instead of
-    // a second hand-written alias.
     external_link(
         facts,
         V3ExternalErrorKind::Provider,
         None,
-        Some(resolve_provider_failure_code(
-            ProviderFailureCodeKind::ProviderResponseBodyError,
-            facts,
-        )),
+        Some("provider_response_body_error".to_string()),
     )
 }
-
-fn attach_external_malformed_sse(
+fn attach_malformed_sse(
     facts: &ProviderFailureFacts,
-    _effective_stage: &'static str,
+    _: &'static str,
 ) -> ProviderFailurePlannedAttachment {
     external_link(
         facts,
@@ -341,445 +287,224 @@ fn attach_external_malformed_sse(
 }
 
 // @table:decisions object=ProviderFailureMapping module=runtime
-const PROVIDER_FAILURE_MAPPING_TABLE: &[ProviderFailureMappingRow] = &[
-    (
-        ProviderFailureClass::InvalidRequestPayload,
-        V3ErrorSourceKind::InvalidRequest,
-        ProviderFailureStageKind::Caller,
-        ProviderFailureCodeKind::InvalidProviderRequestPayload,
-        ProviderFailureCodeKind::ProviderResponsesError,
-        ProviderFailureAttachmentKind::Plain,
-    ),
-    (
-        ProviderFailureClass::ModelBindingMismatch,
-        V3ErrorSourceKind::RuntimeFailure,
-        ProviderFailureStageKind::Caller,
-        ProviderFailureCodeKind::ProviderModelBindingMismatch,
-        ProviderFailureCodeKind::ProviderResponsesError,
-        ProviderFailureAttachmentKind::StageInternal,
-    ),
-    (
-        ProviderFailureClass::LocalRuntimeConfigOrAuth,
-        V3ErrorSourceKind::RuntimeFailure,
-        ProviderFailureStageKind::Caller,
-        ProviderFailureCodeKind::ProviderLocalRuntimeError,
-        ProviderFailureCodeKind::ProviderResponsesError,
-        ProviderFailureAttachmentKind::StageInternal,
-    ),
-    (
-        ProviderFailureClass::RequestNotSent,
-        V3ErrorSourceKind::RuntimeFailure,
-        ProviderFailureStageKind::Caller,
-        ProviderFailureCodeKind::ProviderLocalRuntimeError,
-        ProviderFailureCodeKind::ProviderNotSent,
-        ProviderFailureAttachmentKind::StageInternal,
-    ),
-    (
-        ProviderFailureClass::InternalTransportRequest,
-        V3ErrorSourceKind::RuntimeFailure,
-        ProviderFailureStageKind::TransportRequest,
-        ProviderFailureCodeKind::ProviderInternalTransportError,
-        ProviderFailureCodeKind::ProviderResponsesError,
-        ProviderFailureAttachmentKind::StageInternal,
-    ),
-    (
-        ProviderFailureClass::InternalTransportResponse,
-        V3ErrorSourceKind::RuntimeFailure,
-        ProviderFailureStageKind::ProviderRespRaw,
-        ProviderFailureCodeKind::ProviderInternalTransportError,
-        ProviderFailureCodeKind::ProviderResponsesError,
-        ProviderFailureAttachmentKind::StageInternal,
-    ),
-    (
-        ProviderFailureClass::ConcurrencyBusy,
-        V3ErrorSourceKind::TargetPoolExhausted,
-        ProviderFailureStageKind::Caller,
-        ProviderFailureCodeKind::ProviderConcurrencyBusy,
-        ProviderFailureCodeKind::ProviderResponsesError,
-        ProviderFailureAttachmentKind::Plain,
-    ),
-    (
-        ProviderFailureClass::ClientDisconnect,
-        V3ErrorSourceKind::ClientDisconnect,
-        ProviderFailureStageKind::Caller,
-        ProviderFailureCodeKind::ClientDisconnect,
-        ProviderFailureCodeKind::ProviderResponsesError,
-        ProviderFailureAttachmentKind::Plain,
-    ),
-    (
-        ProviderFailureClass::ExternalHttpStatus,
-        V3ErrorSourceKind::ProviderFailure,
-        ProviderFailureStageKind::Caller,
-        ProviderFailureCodeKind::RecoverableHttpStatus,
-        ProviderFailureCodeKind::RecoverableHttpStatus,
-        ProviderFailureAttachmentKind::ExternalHttpStatus,
-    ),
-    (
-        ProviderFailureClass::ExternalTransport,
-        V3ErrorSourceKind::ProviderFailure,
-        ProviderFailureStageKind::Caller,
-        ProviderFailureCodeKind::ProviderTransportError,
-        ProviderFailureCodeKind::ProviderTransportError,
-        ProviderFailureAttachmentKind::ExternalTransport,
-    ),
-    (
-        ProviderFailureClass::ExternalEmptyBeforeFirstFrame,
-        V3ErrorSourceKind::ProviderFailure,
-        ProviderFailureStageKind::Caller,
-        ProviderFailureCodeKind::ProviderResponseEmpty,
-        ProviderFailureCodeKind::ProviderResponseEmpty,
-        ProviderFailureAttachmentKind::Plain,
-    ),
-    (
-        ProviderFailureClass::ExternalResponseBodyUnreadable,
-        V3ErrorSourceKind::ProviderFailure,
-        ProviderFailureStageKind::Caller,
-        ProviderFailureCodeKind::ProviderTransportError,
-        ProviderFailureCodeKind::ProviderTransportError,
-        ProviderFailureAttachmentKind::ExternalTransport,
-    ),
-    (
-        ProviderFailureClass::ExternalWebSocketProtocol,
-        V3ErrorSourceKind::ProviderFailure,
-        ProviderFailureStageKind::Caller,
-        ProviderFailureCodeKind::ProviderWebsocketProtocolError,
-        ProviderFailureCodeKind::ProviderWebsocketProtocolError,
-        ProviderFailureAttachmentKind::ExternalWsProtocol,
-    ),
-    (
-        ProviderFailureClass::ExternalWebSocketApplicationEvent,
-        V3ErrorSourceKind::ProviderFailure,
-        ProviderFailureStageKind::Caller,
-        ProviderFailureCodeKind::ProviderWebsocketEventOrStatus,
-        ProviderFailureCodeKind::ProviderWebsocketEventOrStatus,
-        ProviderFailureAttachmentKind::ExternalWsAppEvent,
-    ),
-    (
-        ProviderFailureClass::ExternalUnexpectedContentType,
-        V3ErrorSourceKind::ProviderFailure,
-        ProviderFailureStageKind::Caller,
-        ProviderFailureCodeKind::ProviderContentTypeUnexpected,
-        ProviderFailureCodeKind::ProviderContentTypeUnexpected,
-        ProviderFailureAttachmentKind::ExternalUnexpectedContentType,
-    ),
-    (
-        ProviderFailureClass::ExternalResponseBody,
-        V3ErrorSourceKind::ProviderFailure,
-        ProviderFailureStageKind::Caller,
-        ProviderFailureCodeKind::ProviderResponseBodyError,
-        ProviderFailureCodeKind::ProviderResponseBodyError,
-        ProviderFailureAttachmentKind::ExternalResponseBody,
-    ),
-    (
-        ProviderFailureClass::ExternalMalformedSse,
-        V3ErrorSourceKind::ProviderFailure,
-        ProviderFailureStageKind::Caller,
-        ProviderFailureCodeKind::ProviderMalformedSse,
-        ProviderFailureCodeKind::ProviderMalformedSse,
-        ProviderFailureAttachmentKind::ExternalMalformedSse,
-    ),
+struct MappingRow {
+    class: ProviderFailureClass,
+    source: V3ErrorSourceKind,
+    stage: StageKind,
+    direct: CodeKind,
+    external: CodeKind,
+    attach: AttachKind,
+}
+const ROWS: &[MappingRow] = &[
+    MappingRow {
+        class: ProviderFailureClass::InvalidRequestPayload,
+        source: V3ErrorSourceKind::InvalidRequest,
+        stage: StageKind::Caller,
+        direct: CodeKind::InvalidReq,
+        external: CodeKind::ResponsesError,
+        attach: AttachKind::Plain,
+    },
+    MappingRow {
+        class: ProviderFailureClass::ModelBindingMismatch,
+        source: V3ErrorSourceKind::RuntimeFailure,
+        stage: StageKind::Caller,
+        direct: CodeKind::ModelMismatch,
+        external: CodeKind::ResponsesError,
+        attach: AttachKind::Internal,
+    },
+    MappingRow {
+        class: ProviderFailureClass::LocalRuntimeConfigOrAuth,
+        source: V3ErrorSourceKind::RuntimeFailure,
+        stage: StageKind::Caller,
+        direct: CodeKind::LocalRuntime,
+        external: CodeKind::ResponsesError,
+        attach: AttachKind::Internal,
+    },
+    MappingRow {
+        class: ProviderFailureClass::RequestNotSent,
+        source: V3ErrorSourceKind::RuntimeFailure,
+        stage: StageKind::Caller,
+        direct: CodeKind::LocalRuntime,
+        external: CodeKind::NotSent,
+        attach: AttachKind::Internal,
+    },
+    MappingRow {
+        class: ProviderFailureClass::InternalTransportRequest,
+        source: V3ErrorSourceKind::RuntimeFailure,
+        stage: StageKind::TransportRequest,
+        direct: CodeKind::InternalTransport,
+        external: CodeKind::ResponsesError,
+        attach: AttachKind::Internal,
+    },
+    MappingRow {
+        class: ProviderFailureClass::InternalTransportResponse,
+        source: V3ErrorSourceKind::RuntimeFailure,
+        stage: StageKind::ProviderRespRaw,
+        direct: CodeKind::InternalTransport,
+        external: CodeKind::ResponsesError,
+        attach: AttachKind::Internal,
+    },
+    MappingRow {
+        class: ProviderFailureClass::ConcurrencyBusy,
+        source: V3ErrorSourceKind::TargetPoolExhausted,
+        stage: StageKind::Caller,
+        direct: CodeKind::Concurrency,
+        external: CodeKind::ResponsesError,
+        attach: AttachKind::Plain,
+    },
+    MappingRow {
+        class: ProviderFailureClass::ClientDisconnect,
+        source: V3ErrorSourceKind::ClientDisconnect,
+        stage: StageKind::Caller,
+        direct: CodeKind::ClientDisconnect,
+        external: CodeKind::ResponsesError,
+        attach: AttachKind::Plain,
+    },
+    MappingRow {
+        class: ProviderFailureClass::ExternalHttpStatus,
+        source: V3ErrorSourceKind::ProviderFailure,
+        stage: StageKind::Caller,
+        direct: CodeKind::RecoverableHttp,
+        external: CodeKind::RecoverableHttp,
+        attach: AttachKind::Http,
+    },
+    MappingRow {
+        class: ProviderFailureClass::ExternalTransport,
+        source: V3ErrorSourceKind::ProviderFailure,
+        stage: StageKind::Caller,
+        direct: CodeKind::TransportError,
+        external: CodeKind::TransportError,
+        attach: AttachKind::Transport,
+    },
+    MappingRow {
+        class: ProviderFailureClass::ExternalEmptyBeforeFirstFrame,
+        source: V3ErrorSourceKind::ProviderFailure,
+        stage: StageKind::Caller,
+        direct: CodeKind::Empty,
+        external: CodeKind::Empty,
+        attach: AttachKind::Plain,
+    },
+    MappingRow {
+        class: ProviderFailureClass::ExternalResponseBodyUnreadable,
+        source: V3ErrorSourceKind::ProviderFailure,
+        stage: StageKind::Caller,
+        direct: CodeKind::TransportError,
+        external: CodeKind::TransportError,
+        attach: AttachKind::Transport,
+    },
+    MappingRow {
+        class: ProviderFailureClass::ExternalWebSocketProtocol,
+        source: V3ErrorSourceKind::ProviderFailure,
+        stage: StageKind::Caller,
+        direct: CodeKind::WsProtocol,
+        external: CodeKind::WsProtocol,
+        attach: AttachKind::WsProtocol,
+    },
+    MappingRow {
+        class: ProviderFailureClass::ExternalWebSocketApplicationEvent,
+        source: V3ErrorSourceKind::ProviderFailure,
+        stage: StageKind::Caller,
+        direct: CodeKind::WsEvent,
+        external: CodeKind::WsEvent,
+        attach: AttachKind::WsEvent,
+    },
+    MappingRow {
+        class: ProviderFailureClass::ExternalUnexpectedContentType,
+        source: V3ErrorSourceKind::ProviderFailure,
+        stage: StageKind::Caller,
+        direct: CodeKind::ContentType,
+        external: CodeKind::ContentType,
+        attach: AttachKind::ContentType,
+    },
+    MappingRow {
+        class: ProviderFailureClass::ExternalResponseBody,
+        source: V3ErrorSourceKind::ProviderFailure,
+        stage: StageKind::Caller,
+        direct: CodeKind::ResponseBody,
+        external: CodeKind::ResponseBody,
+        attach: AttachKind::ResponseBody,
+    },
+    MappingRow {
+        class: ProviderFailureClass::ExternalMalformedSse,
+        source: V3ErrorSourceKind::ProviderFailure,
+        stage: StageKind::Caller,
+        direct: CodeKind::MalformedSse,
+        external: CodeKind::MalformedSse,
+        attach: AttachKind::MalformedSse,
+    },
 ];
 
-// @table:decisions object=ProviderFailureCodeLiteral module=runtime
-const PROVIDER_FAILURE_CODE_LITERAL_TABLE: &[(ProviderFailureCodeKind, &str)] = &[
+const STAGE_TABLE: &[(StageKind, fn(&ProviderFailureFacts) -> &'static str)] = &[
+    (StageKind::Caller, |facts| facts.caller_stage),
+    (StageKind::TransportRequest, |_| {
+        "V3Transport13ResponsesHttpRequest"
+    }),
+    (StageKind::ProviderRespRaw, |_| "V3ProviderResp14Raw"),
+];
+const SPECIAL_CODES: &[(CodeKind, fn(&ProviderFailureFacts) -> String)] = &[
+    (CodeKind::RecoverableHttp, code_http),
+    (CodeKind::WsEvent, code_ws),
+];
+const LITERAL_CODES: &[(CodeKind, &str)] = &[
+    (CodeKind::InvalidReq, "invalid_provider_request_payload"),
+    (CodeKind::ModelMismatch, "provider_model_binding_mismatch"),
+    (CodeKind::LocalRuntime, "provider_local_runtime_error"),
+    (CodeKind::NotSent, "provider_not_sent"),
     (
-        ProviderFailureCodeKind::InvalidProviderRequestPayload,
-        "invalid_provider_request_payload",
-    ),
-    (
-        ProviderFailureCodeKind::ProviderModelBindingMismatch,
-        "provider_model_binding_mismatch",
-    ),
-    (
-        ProviderFailureCodeKind::ProviderLocalRuntimeError,
-        "provider_local_runtime_error",
-    ),
-    (
-        ProviderFailureCodeKind::ProviderNotSent,
-        "provider_not_sent",
-    ),
-    (
-        ProviderFailureCodeKind::ProviderInternalTransportError,
+        CodeKind::InternalTransport,
         "provider_internal_transport_error",
     ),
-    (
-        ProviderFailureCodeKind::ProviderConcurrencyBusy,
-        "provider_concurrency_busy",
-    ),
-    (
-        ProviderFailureCodeKind::ClientDisconnect,
-        "client_disconnect",
-    ),
-    (
-        ProviderFailureCodeKind::ProviderTransportError,
-        "provider_transport_error",
-    ),
-    (
-        ProviderFailureCodeKind::ProviderResponseEmpty,
-        "provider_response_empty",
-    ),
-    (
-        ProviderFailureCodeKind::ProviderWebsocketProtocolError,
-        "provider_websocket_protocol_error",
-    ),
-    (
-        ProviderFailureCodeKind::ProviderContentTypeUnexpected,
-        "provider_content_type_unexpected",
-    ),
-    (
-        ProviderFailureCodeKind::ProviderResponseBodyError,
-        "provider_response_body_error",
-    ),
-    (
-        ProviderFailureCodeKind::ProviderMalformedSse,
-        "provider_malformed_sse",
-    ),
-    (
-        ProviderFailureCodeKind::ProviderResponsesError,
-        "provider_responses_error",
-    ),
+    (CodeKind::Concurrency, "provider_concurrency_busy"),
+    (CodeKind::ClientDisconnect, "client_disconnect"),
+    (CodeKind::TransportError, "provider_transport_error"),
+    (CodeKind::Empty, "provider_response_empty"),
+    (CodeKind::WsProtocol, "provider_websocket_protocol_error"),
+    (CodeKind::ContentType, "provider_content_type_unexpected"),
+    (CodeKind::ResponseBody, "provider_response_body_error"),
+    (CodeKind::MalformedSse, "provider_malformed_sse"),
+    (CodeKind::ResponsesError, "provider_responses_error"),
+];
+const ATTACH_TABLE: &[(
+    AttachKind,
+    fn(&ProviderFailureFacts, &'static str) -> ProviderFailurePlannedAttachment,
+)] = &[
+    (AttachKind::Plain, attach_plain),
+    (AttachKind::Internal, attach_internal),
+    (AttachKind::Http, attach_http),
+    (AttachKind::Transport, attach_transport),
+    (AttachKind::WsProtocol, attach_ws_protocol),
+    (AttachKind::WsEvent, attach_ws_event),
+    (AttachKind::ContentType, attach_content_type),
+    (AttachKind::ResponseBody, attach_response_body),
+    (AttachKind::MalformedSse, attach_malformed_sse),
 ];
 
-fn resolve_provider_failure_stage(
-    kind: ProviderFailureStageKind,
-    facts: &ProviderFailureFacts,
-) -> &'static str {
-    mux::mux2(
-        cmp::eq(kind, ProviderFailureStageKind::Caller),
-        stage_caller(facts),
-        mux::mux2(
-            cmp::eq(kind, ProviderFailureStageKind::TransportRequest),
-            stage_transport_request(facts),
-            stage_provider_resp_raw(facts),
-        ),
-    )
-}
-
-fn resolve_provider_failure_code(
-    kind: ProviderFailureCodeKind,
-    facts: &ProviderFailureFacts,
-) -> String {
-    mux::mux2_lazy(
-        cmp::eq(kind, ProviderFailureCodeKind::RecoverableHttpStatus),
-        (),
-        |_| code_http_irrecoverable_or_status(facts),
-        |_| {
-            mux::mux2_lazy(
-                cmp::eq(
-                    kind,
-                    ProviderFailureCodeKind::ProviderWebsocketEventOrStatus,
-                ),
-                (),
-                |_| code_websocket_event_or_status(facts),
-                |_| {
-                    table_fsm::select(PROVIDER_FAILURE_CODE_LITERAL_TABLE, |(candidate, _)| {
-                        cmp::eq(*candidate, kind)
-                    })
-                    .map_or_else(String::new, |(_, literal)| (*literal).to_string())
-                },
-            )
-        },
-    )
-}
-
-fn resolve_provider_failure_attachment(
-    kind: ProviderFailureAttachmentKind,
-    facts: &ProviderFailureFacts,
-    effective_stage: &'static str,
-) -> ProviderFailurePlannedAttachment {
-    mux::mux2_lazy(
-        cmp::eq(kind, ProviderFailureAttachmentKind::Plain),
-        (),
-        |_| attach_plain(facts, effective_stage),
-        |_| {
-            mux::mux2_lazy(
-                cmp::eq(kind, ProviderFailureAttachmentKind::StageInternal),
-                (),
-                |_| attach_stage_internal(facts, effective_stage),
-                |_| {
-                    mux::mux2_lazy(
-                        cmp::eq(kind, ProviderFailureAttachmentKind::ExternalHttpStatus),
-                        (),
-                        |_| attach_external_http_status(facts, effective_stage),
-                        |_| {
-                            mux::mux2_lazy(
-                                cmp::eq(kind, ProviderFailureAttachmentKind::ExternalTransport),
-                                (),
-                                |_| attach_external_transport(facts, effective_stage),
-                                |_| {
-                                    mux::mux2_lazy(
-                                        cmp::eq(
-                                            kind,
-                                            ProviderFailureAttachmentKind::ExternalWsProtocol,
-                                        ),
-                                        (),
-                                        |_| attach_external_ws_protocol(facts, effective_stage),
-                                        |_| {
-                                            mux::mux2_lazy(
-                                                cmp::eq(
-                                                    kind,
-                                                    ProviderFailureAttachmentKind::ExternalWsAppEvent,
-                                                ),
-                                                (),
-                                                |_| {
-                                                    attach_external_ws_app_event(
-                                                        facts,
-                                                        effective_stage,
-                                                    )
-                                                },
-                                                |_| {
-                                                    mux::mux2_lazy(
-                                                        cmp::eq(
-                                                            kind,
-                                                            ProviderFailureAttachmentKind::ExternalUnexpectedContentType,
-                                                        ),
-                                                        (),
-                                                        |_| {
-                                                            attach_external_unexpected_content_type(
-                                                                facts,
-                                                                effective_stage,
-                                                            )
-                                                        },
-                                                        |_| {
-                                                            mux::mux2_lazy(
-                                                                cmp::eq(
-                                                                    kind,
-                                                                    ProviderFailureAttachmentKind::ExternalResponseBody,
-                                                                ),
-                                                                (),
-                                                                |_| {
-                                                                    attach_external_response_body(
-                                                                        facts,
-                                                                        effective_stage,
-                                                                    )
-                                                                },
-                                                                |_| {
-                                                                    attach_external_malformed_sse(
-                                                                        facts,
-                                                                        effective_stage,
-                                                                    )
-                                                                },
-                                                            )
-                                                        },
-                                                    )
-                                                },
-                                            )
-                                        },
-                                    )
-                                },
-                            )
-                        },
-                    )
-                },
-            )
-        },
-    )
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct ProviderFailureMappingPolicy {
-    pub(super) rows: &'static [ProviderFailureMappingRow],
-}
-
-fn chip_validate_provider_failure_facts(
-    _ctx: &ProviderFailureMappingPolicy,
-    facts: ProviderFailureFacts,
-) -> Result<ProviderFailureFacts, String> {
-    pipeline_runtime::ontology::gate::require(
-        !facts.caller_stage.is_empty(),
-        "PROVIDER_FAILURE_STAGE_EMPTY",
-    )?;
-    Ok(facts)
-}
-
-impl table_fsm::l0_chips::V3L0OrderedRulePolicy<ProviderFailureFacts, ProviderFailureMappingRow>
-    for ProviderFailureMappingPolicy
-{
-    fn ordered_rules(&self) -> &'static [ProviderFailureMappingRow] {
-        self.rows
-    }
-
-    fn rule_accepts(&self, row: &ProviderFailureMappingRow, facts: &ProviderFailureFacts) -> bool {
-        row.0 == facts.class
-    }
-
-    fn no_match_error(&self) -> &'static str {
-        "PROVIDER_FAILURE_MAPPING_DECISION_ERROR"
-    }
-}
-
-fn chip_project_provider_failure_plan(
-    _ctx: &ProviderFailureMappingPolicy,
-    table_fsm::l0_chips::V3L0MatchedRulePort {
-        hot: facts,
-        rule: row,
-    }: table_fsm::l0_chips::V3L0MatchedRulePort<
-        ProviderFailureFacts,
-        ProviderFailureMappingRow,
-    >,
-) -> Result<ProviderFailureMappedPlan, String> {
-    let (_, source_kind, stage_kind, direct_kind, external_kind, attachment_kind) = *row;
-    let effective_stage = resolve_provider_failure_stage(stage_kind, &facts);
-    let direct_code = resolve_provider_failure_code(direct_kind, &facts);
-    let external_code = resolve_provider_failure_code(external_kind, &facts);
-    let attachment = resolve_provider_failure_attachment(attachment_kind, &facts, effective_stage);
-    Ok(ProviderFailureMappedPlan {
-        source_kind,
-        effective_stage,
-        direct_code,
-        external_code,
-        display_message: facts.display_message.clone(),
-        attachment,
-    })
-}
-
-#[compile_chips(typed)]
-pub(super) fn provider_failure_mapping_circuit(
-) -> impl CompositeChip<ProviderFailureMappingPolicy, ProviderFailureFacts, ProviderFailureMappedPlan>
-{
-    StaticChain::bind_chips(
-        "v3.error.map_provider_failure",
-        "provider-failure-facts",
-        "provider-failure-source-plan",
-        [
-            Chip::new(
-                "validate_provider_failure_facts",
-                "provider-failure-facts",
-                "validated-provider-failure-facts",
-                Effect::Pure,
-                chip_validate_provider_failure_facts,
-            ),
-            Chip::new(
-                "routecodex.v3.l0.match_ordered_rule",
-                "validated-provider-failure-facts",
-                "matched-provider-failure-rule",
-                Effect::Pure,
-                table_fsm::l0_chips::l0_match_ordered_rule,
-            ),
-            Chip::new(
-                "project_provider_failure_plan",
-                "matched-provider-failure-rule",
-                "provider-failure-source-plan",
-                Effect::Pure,
-                chip_project_provider_failure_plan,
-            ),
-        ],
-    )
-}
-
-pub(crate) fn provider_failure_mapping_chain_descriptor() -> serde_json::Value {
-    routecodex_v3_config::ontology::describe_chip_inspection(
-        &provider_failure_mapping_circuit().inspect(),
-    )
+fn resolve_code(kind: CodeKind, facts: &ProviderFailureFacts) -> String {
+    table_fsm::select(SPECIAL_CODES, |(candidate, _)| *candidate == kind)
+        .map(|(_, resolve)| resolve(facts))
+        .unwrap_or_else(|| {
+            table_fsm::select(LITERAL_CODES, |(candidate, _)| *candidate == kind)
+                .map_or_else(String::new, |(_, literal)| (*literal).to_string())
+        })
 }
 
 pub(super) fn run_provider_failure_mapping(
     facts: ProviderFailureFacts,
 ) -> ProviderFailureMappedPlan {
-    let policy = ProviderFailureMappingPolicy {
-        rows: PROVIDER_FAILURE_MAPPING_TABLE,
-    };
-    provider_failure_mapping_circuit()
-        .run(&policy, facts)
-        .expect("closed provider failure mapping table covers all V3ProviderError variants")
+    let row = table_fsm::select(ROWS, |row| row.class == facts.class)
+        .expect("closed provider failure mapping table covers all V3ProviderError variants");
+    let effective_stage = table_fsm::select(STAGE_TABLE, |(kind, _)| *kind == row.stage)
+        .map_or(facts.caller_stage, |(_, resolve)| resolve(&facts));
+    let attachment = table_fsm::select(ATTACH_TABLE, |(kind, _)| *kind == row.attach)
+        .map_or(ProviderFailurePlannedAttachment::Plain, |(_, resolve)| {
+            resolve(&facts, effective_stage)
+        });
+    ProviderFailureMappedPlan {
+        source_kind: row.source,
+        effective_stage,
+        direct_code: resolve_code(row.direct, &facts),
+        external_code: resolve_code(row.external, &facts),
+        display_message: facts.display_message.clone(),
+        attachment,
+    }
 }
