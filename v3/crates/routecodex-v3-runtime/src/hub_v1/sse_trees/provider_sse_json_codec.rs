@@ -143,6 +143,20 @@ pub(crate) fn normalize_v3_provider_sse_json_data_with_event_name(
     }
 }
 
+pub(crate) fn normalize_v3_provider_sse_json_value_with_event_name(
+    provider_protocol: V3HubProviderWireProtocol,
+    mut event: Value,
+    event_name: Option<&str>,
+) -> Result<Value, String> {
+    if is_v3_provider_sse_keepalive_event_name(event_name) {
+        return serde_json::from_str::<Value>("").map_err(|error| error.to_string());
+    }
+    if provider_protocol == V3HubProviderWireProtocol::Responses {
+        normalize_v3_responses_function_call_arguments(&mut event)?;
+    }
+    Ok(event)
+}
+
 pub(crate) fn normalize_v3_responses_function_call_arguments(
     event: &mut Value,
 ) -> Result<bool, String> {
@@ -638,6 +652,9 @@ pub(crate) fn is_v3_provider_sse_transport_keepalive_frame(fields: &[SseField]) 
         _ => None,
     });
     let data = collect_v3_provider_sse_json_data_cow(fields);
+    if !is_v3_provider_sse_keepalive_candidate(fields, data.as_ref()) {
+        return false;
+    }
     if is_v3_provider_sse_keepalive_text(data.as_ref()) {
         return true;
     }

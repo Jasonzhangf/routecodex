@@ -1318,6 +1318,7 @@ name = "routecodex-v3-error"
 version = "0.1.0"
 dependencies = [
  "appsdk-table-engine",
+ "bytes",
  "routecodex-v3-debug",
  "serde",
  "serde_json",

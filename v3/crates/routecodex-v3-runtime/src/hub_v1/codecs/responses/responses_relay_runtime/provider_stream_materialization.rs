@@ -243,12 +243,9 @@ async fn materialize_gemini_provider_events(
             V3ResponsesRelayRuntimeError::ProviderSseTransport(error.to_string())
         })?;
         for frame in frames {
-            let Some(data) = parse_v3_runtime_sse_frame_fields(&frame)? else {
+            let Some(event) = parse_v3_runtime_sse_frame_value(&frame)? else {
                 continue;
             };
-            let event: Value = serde_json::from_str(&data).map_err(|error| {
-                V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(error.to_string())
-            })?;
             if let Some(error) = extract_v3_provider_event_error(&event) {
                 return Err(error);
             }
@@ -377,29 +374,14 @@ pub(crate) async fn build_v3_hub_resp_inbound_02_from_anthropic_provider_stream_
             V3ResponsesRelayRuntimeError::ProviderSseTransport(error.to_string())
         })?;
         for frame in frames {
-            let Some(data) = parse_v3_runtime_sse_frame_fields(&frame)? else {
+            let Some(event) = parse_v3_runtime_sse_frame_value(&frame)? else {
                 continue;
             };
-            if data == "[DONE]" {
-                if !typed_state.is_message_stop() {
-                    return Err(V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(
-                        "Anthropic provider event stream emitted [DONE] before message_stop"
-                            .to_string(),
-                    ));
-                }
-                decoder.done_seen = true;
-                continue;
-            }
             if decoder.done_seen || typed_state.is_message_stop() {
                 return Err(V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(
                     "Anthropic provider event stream emitted data after message_stop".to_string(),
                 ));
             }
-            let event: Value = serde_json::from_str(&data).map_err(|error| {
-                V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(format!(
-                    "Anthropic provider event stream event is malformed: {error}"
-                ))
-            })?;
             if let Some(error) = extract_v3_provider_event_error(&event) {
                 return Err(error);
             }

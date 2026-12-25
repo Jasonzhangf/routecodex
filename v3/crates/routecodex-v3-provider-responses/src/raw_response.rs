@@ -19,7 +19,7 @@ pub enum V3ProviderResponseBodyKind {
 }
 
 pub enum V3ProviderResponseBody {
-    Json(Vec<u8>),
+    Json(Bytes),
     Sse(V3ProviderSseStream),
 }
 
@@ -59,6 +59,16 @@ impl V3ProviderResp14Raw {
         status: u16,
         headers: Vec<V3ProviderResponseHeader>,
         body: Vec<u8>,
+    ) -> Self {
+        Self::from_json_bytes(request_id, provider_id, status, headers, Bytes::from(body))
+    }
+
+    pub fn from_json_bytes(
+        request_id: impl Into<String>,
+        provider_id: impl Into<String>,
+        status: u16,
+        headers: Vec<V3ProviderResponseHeader>,
+        body: Bytes,
     ) -> Self {
         Self {
             request_id: request_id.into(),
@@ -157,7 +167,14 @@ impl V3ProviderResp14Raw {
 
     pub fn json_body(&self) -> Option<&[u8]> {
         match &self.body {
-            V3ProviderResponseBody::Json(body) => Some(body.as_slice()),
+            V3ProviderResponseBody::Json(body) => Some(&body[..]),
+            V3ProviderResponseBody::Sse(_) => None,
+        }
+    }
+
+    pub fn json_body_shared(&self) -> Option<Bytes> {
+        match &self.body {
+            V3ProviderResponseBody::Json(body) => Some(body.clone()),
             V3ProviderResponseBody::Sse(_) => None,
         }
     }
@@ -198,13 +215,26 @@ impl V3ProviderResp14Raw {
 
     pub async fn into_body_bytes(self) -> Result<Vec<u8>, V3ProviderError> {
         match self.body {
-            V3ProviderResponseBody::Json(body) => Ok(body),
+            V3ProviderResponseBody::Json(body) => Ok(body.to_vec()),
             V3ProviderResponseBody::Sse(mut stream) => {
                 let mut body = Vec::new();
                 while let Some(event) = stream.next().await {
                     body.extend(event?);
                 }
                 Ok(body)
+            }
+        }
+    }
+
+    pub async fn into_body_shared_bytes(self) -> Result<Bytes, V3ProviderError> {
+        match self.body {
+            V3ProviderResponseBody::Json(body) => Ok(body),
+            V3ProviderResponseBody::Sse(mut stream) => {
+                let mut body = Vec::new();
+                while let Some(event) = stream.next().await {
+                    body.extend(event?);
+                }
+                Ok(Bytes::from(body))
             }
         }
     }

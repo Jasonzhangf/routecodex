@@ -545,6 +545,37 @@ async fn p5_ws3_stream_cut_keeps_shared_preceding_chunks_and_one_trigger() {
 }
 
 #[tokio::test]
+async fn p5_ws3_json_retain_shares_wire_bytes_with_flight_record() {
+    let (_, _, _, _, control) = fixture();
+    let mut record = capture();
+    record.record_attempt(AttemptTraceRecord {
+        ordinal: 1,
+        upstream_status: Some(200),
+        ..Default::default()
+    });
+    record.trigger(FlightRecordTrigger::ProviderHttpError);
+    control.attach_flight_record(record);
+    let bytes = Bytes::from_static(br#"{"id":"shared-wire"}"#);
+    let ptr = bytes.as_ptr();
+    let raw = V3ProviderResp14Raw::from_json_bytes(
+        "ws3".to_string(),
+        "primary".to_string(),
+        200,
+        vec![],
+        bytes,
+    );
+    let retained = retain_response(raw, &control, 1);
+    assert_eq!(retained.json_body().unwrap().as_ptr(), ptr);
+    let bundle = control
+        .finish_flight_record(FlightRecordOutcome::BusinessSuccess)
+        .unwrap();
+    assert_eq!(
+        bundle.capture.attempts[0].provider_response[0].as_ptr(),
+        ptr
+    );
+}
+
+#[tokio::test]
 async fn snapshot_capture_respects_stage_selection_and_debug_scope() {
     let (mut manifest, _, _, _, _) = fixture();
     manifest.debug.snapshots = false;
