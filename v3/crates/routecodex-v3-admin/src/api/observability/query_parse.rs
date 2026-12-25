@@ -40,18 +40,14 @@ enum RecordQueryParamKind {
     To,
 }
 
-// @table:decisions object=QueryPresetRanges module=admin-observability-query
 const QUERY_PRESET_RANGES: &[(&str, bool)] = &[("today", true), ("week", true), ("month", true)];
-// @table:decisions object=QueryAcceptedRanges module=admin-observability-query
 const QUERY_ACCEPTED_RANGES: &[(&str, bool)] = &[
     ("today", true),
     ("week", true),
     ("month", true),
     ("all", true),
 ];
-// @table:decisions object=QueryErrorStatusCodeNames module=admin-observability-query
 const QUERY_ERROR_STATUS_CODE_NAMES: &[(&str, bool)] = &[("unknown", true), ("network", true)];
-// @table:decisions object=QueryErrorOrigins module=admin-observability-query
 const QUERY_ERROR_ORIGINS: &[(&str, bool)] =
     &[("upstream", true), ("local", true), ("unknown", true)];
 

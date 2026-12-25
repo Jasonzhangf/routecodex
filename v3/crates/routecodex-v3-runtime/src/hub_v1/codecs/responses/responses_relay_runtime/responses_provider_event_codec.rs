@@ -1,15 +1,12 @@
 use super::*;
 use crate::hub_v1::relay_sse_hooks::V3RelaySseHookCatalog;
 
-// @table:decisions object=ProviderResponseItemEventTypes module=runtime-responses-event-codec
 const PROVIDER_RESPONSE_ITEM_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.output_item.added", true),
     ("response.output_item.done", true),
 ];
-// @table:decisions object=ProviderResponseProgressEventTypes module=runtime-responses-event-codec
 const PROVIDER_RESPONSE_PROGRESS_EVENT_TYPES: &[(&str, bool)] =
     &[("response.created", true), ("response.in_progress", true)];
-// @table:decisions object=ProviderTypedResponsesEventTypes module=runtime-responses-event-codec
 const PROVIDER_TYPED_RESPONSES_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.created", true),
     ("response.in_progress", true),

@@ -1,6 +1,5 @@
 use serde_json::Map;
 
-// @table:decisions object=RegisteredClientMetadataKey module=outbound-format
 const REGISTERED_CLIENT_METADATA_KEYS: &[(&str, bool)] = &[
     ("user_id", true),
     ("session_id", true),

@@ -18,26 +18,22 @@ pub(crate) fn runtime_source(
         error.to_string(),
     )
 }
-// @table:decisions object=DirectThinkingTerminalEventTypes module=runtime-thinking-compat
 const DIRECT_THINKING_TERMINAL_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.completed", true),
     ("response.incomplete", true),
     ("response.failed", true),
 ];
-// @table:decisions object=DirectThinkingProgressEventTypes module=runtime-thinking-compat
 const DIRECT_THINKING_PROGRESS_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.created", true),
     ("response.in_progress", true),
     ("response.queued", true),
 ];
-// @table:decisions object=DirectThinkingPlainPartFields module=runtime-thinking-compat
 const DIRECT_THINKING_PLAIN_PART_FIELDS: &[(&str, bool)] = &[
     ("type", true),
     ("text", true),
     ("annotations", true),
     ("logprobs", true),
 ];
-// @table:decisions object=DirectThinkingCarrierEventTypes module=runtime-thinking-compat
 const DIRECT_THINKING_CARRIER_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.output_item.added", true),
     ("response.output_item.done", true),
@@ -46,7 +42,6 @@ const DIRECT_THINKING_CARRIER_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.output_text.delta", true),
     ("response.output_text.done", true),
 ];
-// @table:decisions object=DirectThinkingCarrierEventFields module=runtime-thinking-compat
 const DIRECT_THINKING_CARRIER_EVENT_FIELDS: &[(&str, bool)] = &[
     ("type", true),
     ("sequence_number", true),
@@ -60,7 +55,6 @@ const DIRECT_THINKING_CARRIER_EVENT_FIELDS: &[(&str, bool)] = &[
     ("text", true),
     ("logprobs", true),
 ];
-// @table:decisions object=DirectThinkingCarrierItemFields module=runtime-thinking-compat
 const DIRECT_THINKING_CARRIER_ITEM_FIELDS: &[(&str, bool)] = &[
     ("id", true),
     ("type", true),

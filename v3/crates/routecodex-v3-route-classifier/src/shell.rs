@@ -18,21 +18,15 @@ const SHELL_COMMANDS: &[(&[&str], bool, ShellOperation)] = &[
     (SHELL_SEARCH_COMMANDS, false, ShellOperation::Search),
 ];
 
-// @table:decisions object=ShellTestSyntaxBinaries module=route-classifier
 const SHELL_TEST_SYNTAX_BINARIES: &[&str] = &["[", "[[", "test"];
-// @table:decisions object=ShellInfoFlags module=route-classifier
 const SHELL_INFO_FLAGS: &[&str] = &["--help", "--version"];
-// @table:decisions object=GitUnsafeDiffFlags module=route-classifier
 const GIT_UNSAFE_DIFF_FLAGS: &[&str] = &["--ext-diff", "--textconv"];
-// @table:decisions object=FindDestructiveArguments module=route-classifier
 #[rustfmt::skip]
 const FIND_DESTRUCTIVE_ARGUMENTS: &[&str] = &[
     "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls",
 ];
-// @table:decisions object=ShellNullDeviceTargets module=route-classifier
 const SHELL_NULL_DEVICE_TARGETS: &[&str] = &["/dev/null", "/dev/stdout", "/dev/stderr"];
 
-// @table:decisions object=ShellGitSearchSubcommands module=route-classifier
 const SHELL_GIT_SEARCH_SUBCOMMANDS: &[&str] = &[
     "status",
     "log",
@@ -43,17 +37,11 @@ const SHELL_GIT_SEARCH_SUBCOMMANDS: &[&str] = &[
     "shortlog",
     "reflog",
 ];
-// @table:decisions object=ShellGitReadSubcommands module=route-classifier
 const SHELL_GIT_READ_SUBCOMMANDS: &[&str] = &["diff", "show"];
-// @table:decisions object=ShellGitDiffStatFlags module=route-classifier
 const SHELL_GIT_DIFF_STAT_FLAGS: &[&str] = &["--stat"];
-// @table:decisions object=ShellBdSearchSubcommands module=route-classifier
 const SHELL_BD_SEARCH_SUBCOMMANDS: &[&str] = &["search", "list", "show"];
-// @table:decisions object=ShellBdWriteSubcommands module=route-classifier
 const SHELL_BD_WRITE_SUBCOMMANDS: &[&str] = &["create", "update", "close", "reopen"];
-// @table:decisions object=ShellReadCommands module=route-classifier
 const SHELL_READ_COMMANDS: &[&str] = &["diff", "cmp", "comm", "wc", "cut", "tr", "jq"];
-// @table:decisions object=ShellCatFamilyBinaries module=route-classifier
 const SHELL_CAT_FAMILY_BINARIES: &[&str] = &["cat", "head", "tail"];
 
 pub(crate) fn classify_shell_command(command: &str) -> String {
@@ -197,9 +185,7 @@ fn classify_sed(args: &[String]) -> Option<ShellOperation> {
     None
 }
 
-// @table:decisions object=ShellCommandWrapper module=route-classifier
 const SHELL_COMMAND_WRAPPERS: &[&str] = &["bash -lc", "sh -c", "zsh -c"];
-// @table:decisions object=ShellCommandQuote module=route-classifier
 const SHELL_COMMAND_QUOTES: &[&str] = &["'", "\""];
 
 fn unwrap_shell_command(command: &str) -> &str {

@@ -72,14 +72,12 @@ const CONTROL_ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(50);
 /// EINTR, EMFILE/ENFILE, ECONNABORTED, EPROTO, or ENETDOWN must not escalate
 /// into a managed-runtime failure. Anything else (for example the listener fd
 /// is gone or is no longer a socket) stays fatal.
-// @table:decisions object=ControlAcceptTransientErrorKind module=lifecycle
 const CONTROL_ACCEPT_TRANSIENT_ERROR_KINDS: &[(std::io::ErrorKind, bool)] = &[
     (std::io::ErrorKind::Interrupted, true),
     (std::io::ErrorKind::ConnectionAborted, true),
 ];
 
 #[cfg(unix)]
-// @table:decisions object=ControlAcceptTransientErrno module=lifecycle
 const CONTROL_ACCEPT_TRANSIENT_ERRNOS: &[(i32, bool)] = &[
     (libc::EMFILE, true),
     (libc::ENFILE, true),

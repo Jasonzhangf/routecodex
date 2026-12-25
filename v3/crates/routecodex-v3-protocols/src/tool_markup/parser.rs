@@ -17,18 +17,15 @@ pub const PARAM: &str = "<｜｜DSML｜｜ parameter";
 pub const END_PARAM: &str = "</｜｜DSML｜｜ parameter>";
 pub const BARE_DSML: &str = "<｜｜DSML｜｜>";
 pub const ASCII_TOOL_CALLS: &str = "<|DSML|tool_calls>";
-// @table:decisions object=JsonBooleanLiteralTexts module=protocols-tool-markup-parser
 const JSON_BOOLEAN_LITERAL_TEXTS: &[(&str, bool)] = &[("true", true), ("false", true)];
 
 const ORPHAN_TOOL_CLOSE: &str = "</｜DSML｜tool_calls>";
-// @table:decisions object=ToolMarkupAnalysisClosings module=tool-markup
 pub const ANALYSIS_CLOSINGS: &[(&str, bool)] = &[
     ("<|end_of_analysis|>", true),
     ("<|end▁of▁analysis|>", true),
     // Exact observed 2026-10-19 fullwidth-bar variant.
     ("<｜end▁of▁analysis｜>", true),
 ];
-// @table:decisions object=ToolMarkupClosingFragments module=tool-markup
 pub const CLOSING_FRAGMENTS: &[(&str, bool)] = &[(" calls>", true), ("｜｜DSML｜｜ calls>", true)];
 pub const TOOL_CALL_OPEN: &str = "<tool_call>";
 pub const TOOL_CALL_CLOSE: &str = "</tool_call>";

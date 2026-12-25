@@ -719,7 +719,6 @@ fn scrub_value(redactor: &SecretRedactor, value: Value) -> Value {
     }
 }
 
-// @table:decisions object=ProviderProbeSecretHeaders module=admin-provider-probe
 const PROVIDER_PROBE_SECRET_HEADERS: &[(&str, bool)] = &[
     ("authorization", true),
     ("x-api-key", true),

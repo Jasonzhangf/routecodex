@@ -263,14 +263,12 @@ fn host_only(value: &str) -> &str {
     }
 }
 
-// @table:decisions object=AdminLoopbackHosts module=admin-auth
 const ADMIN_LOOPBACK_HOSTS: &[(&str, bool)] = &[
     ("127.0.0.1", true),
     ("localhost", true),
     ("::1", true),
     ("[::1]", true),
 ];
-// @table:decisions object=AdminLoopbackSchemes module=admin-auth
 const ADMIN_LOOPBACK_SCHEMES: &[(&str, bool)] = &[("http", true), ("https", true)];
 
 fn host_is_loopback(value: &str) -> bool {

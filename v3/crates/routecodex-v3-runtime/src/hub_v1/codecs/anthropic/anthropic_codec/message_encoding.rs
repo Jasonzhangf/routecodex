@@ -4,10 +4,8 @@
 
 use super::*;
 
-// @table:decisions object=AnthropicNativeSearchBlockTypes module=anthropic-codec
 const ANTHROPIC_NATIVE_SEARCH_BLOCK_TYPES: &[(&str, bool)] =
     &[("server_tool_use", true), ("web_search_tool_result", true)];
-// @table:decisions object=AnthropicImageSourcePartFields module=anthropic-codec
 const ANTHROPIC_IMAGE_SOURCE_PART_FIELDS: &[(&str, bool)] =
     &[("type", true), ("source", true), ("image_url", true)];
 

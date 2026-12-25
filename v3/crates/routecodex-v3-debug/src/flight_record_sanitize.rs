@@ -24,7 +24,7 @@ const ALNUM_LOWER_TABLE: [u8; 256] = {
     table
 };
 
-// @table:decisions object=CredentialFieldClassification module=debug
+// @table:protocols id=debug.credential_field_exact direction=in
 const CREDENTIAL_FIELD_EXACT: &[(&str, &str)] = &[
     ("authorization", "authorization"),
     ("proxyauthorization", "proxyauthorization"),
@@ -44,14 +44,14 @@ const CREDENTIAL_FIELD_EXACT: &[(&str, &str)] = &[
     ("authenticationdiagnostics", "authenticationdiagnostics"),
 ];
 
-// @table:decisions object=CredentialFieldClassification module=debug
+// @table:protocols id=debug.credential_field_excluded direction=in
 const CREDENTIAL_FIELD_EXCLUDED: &[(&str, &str)] = &[("keyalias", "keyalias")];
 
-// @table:decisions object=CredentialFieldClassification module=debug
+// @table:protocols id=debug.credential_field_suffixes direction=in
 const CREDENTIAL_FIELD_SUFFIXES: &[(&str, &str)] =
     &[("token", "token"), ("secret", "secret"), ("key", "key")];
 
-// @table:decisions object=GenericQuerySecret module=debug
+// @table:protocols id=debug.generic_query_secrets direction=in
 const GENERIC_QUERY_SECRETS: &[(&str, &str)] = &[
     ("key", "key"),
     ("secret", "secret"),

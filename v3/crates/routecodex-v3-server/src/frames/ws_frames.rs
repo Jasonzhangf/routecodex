@@ -13,7 +13,6 @@ pub(crate) struct V3ModelClientNoResponse {
     pub(crate) diagnostic_cause: Option<routecodex_v3_error::V3Error01SourceRaised>,
 }
 
-// @table:decisions object=WsHopByHopHeaders module=server-ws-frames
 const WS_HOP_BY_HOP_HEADERS: &[(&str, bool)] = &[
     ("connection", true),
     ("keep-alive", true),

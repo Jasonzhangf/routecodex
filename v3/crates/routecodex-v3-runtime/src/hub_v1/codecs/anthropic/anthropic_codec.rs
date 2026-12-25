@@ -15,20 +15,16 @@ use super::client_metadata_projection::unsupported_client_metadata_paths;
 use crate::projection_drop_log::{V3ProjectionDropContext, V3ProjectionDropRecord};
 use std::collections::{HashMap, HashSet};
 
-// @table:decisions object=AnthropicSummaryPolicy module=anthropic-codec
 pub(super) const ANTHROPIC_SUMMARY_POLICIES: &[(&str, bool)] =
     &[("auto", true), ("concise", true), ("detailed", true)];
 
-// @table:decisions object=AnthropicThinkingDisplay module=anthropic-codec
 const ANTHROPIC_THINKING_DISPLAYS: &[(&str, bool)] = &[("summarized", true), ("omitted", true)];
 
-// @table:decisions object=AnthropicExtensionAllowedKeys module=anthropic-codec
 const ANTHROPIC_EXTENSION_ALLOWED_KEYS: &[(&str, bool)] = &[
     ("responses_request", true),
     ("anthropic_request", true),
     ("gemini_native_fields", true),
 ];
-// @table:decisions object=AnthropicUnmappedExtensionKeys module=anthropic-codec
 const ANTHROPIC_UNMAPPED_EXTENSION_KEYS: &[(&str, bool)] = &[
     ("metadata", true),
     ("client_metadata", true),
@@ -36,9 +32,7 @@ const ANTHROPIC_UNMAPPED_EXTENSION_KEYS: &[(&str, bool)] = &[
     ("store", true),
     ("text", true),
 ];
-// @table:decisions object=AnthropicTextExtensionKeys module=anthropic-codec
 const ANTHROPIC_TEXT_EXTENSION_KEYS: &[(&str, bool)] = &[("format", true), ("verbosity", true)];
-// @table:decisions object=AnthropicReasoningBlockTypes module=anthropic-codec
 const ANTHROPIC_REASONING_BLOCK_TYPES: &[(&str, bool)] =
     &[("thinking", true), ("redacted_thinking", true)];
 
@@ -639,7 +633,6 @@ fn responses_reasoning_fields_as_anthropic_thinking(
 }
 
 fn strip_unmapped_responses_reasoning_extensions(input: &mut Value) {
-    // @table:decisions object=ResponsesOnlyReasoningKeys module=anthropic-codec
     const RESPONSES_ONLY_REASONING_KEYS: &[(&str, bool)] = &[
         ("reasoning_context_policy", true),
         ("reasoning_mode", true),

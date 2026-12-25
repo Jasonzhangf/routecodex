@@ -2081,16 +2081,13 @@ mod tests {
 } // @table:decisions object=NamespaceDeclarationToolTypes module=provider-compat-namespace
 const NAMESPACE_DECLARATION_TOOL_TYPES: &[(&str, bool)] =
     &[("namespace", true), ("function", true), ("custom", true)];
-// @table:decisions object=NamespaceReferenceToolTypes module=provider-compat-namespace
 const NAMESPACE_REFERENCE_TOOL_TYPES: &[(&str, bool)] = &[
     ("function", true),
     ("custom", true),
     ("function_call", true),
     ("custom_tool_call", true),
 ];
-// @table:decisions object=NamespaceExecutableToolTypes module=provider-compat-namespace
 const NAMESPACE_EXECUTABLE_TOOL_TYPES: &[(&str, bool)] = &[("function", true), ("custom", true)];
-// @table:decisions object=NamespaceToolCallTypes module=provider-compat-namespace
 const NAMESPACE_TOOL_CALL_TYPES: &[(&str, bool)] = &[
     ("function_call", true),
     ("custom_tool_call", true),

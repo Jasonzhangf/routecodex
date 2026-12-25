@@ -1,7 +1,6 @@
 use serde_json::{json, Map, Value};
 
 use super::anthropic_codec::{in_anthropic_set, V3AnthropicCodecError, ANTHROPIC_SUMMARY_POLICIES};
-// @table:decisions object=AnthropicTextVerbosityValues module=anthropic-codec
 const ANTHROPIC_TEXT_VERBOSITY_VALUES: &[(&str, bool)] =
     &[("low", true), ("medium", true), ("high", true)];
 use crate::projection_drop_log::V3ProjectionDropRecord;

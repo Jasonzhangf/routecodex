@@ -3,7 +3,6 @@ pub use crate::protocol_contract::V3ToolThinkingTurnContext;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
-// @table:decisions object=ToolThinkingContinuationOutputTypes module=runtime-tool-thinking-hooks
 const TOOL_THINKING_CONTINUATION_OUTPUT_TYPES: &[(&str, bool)] = &[
     ("function_call_output", true),
     ("custom_tool_call_output", true),

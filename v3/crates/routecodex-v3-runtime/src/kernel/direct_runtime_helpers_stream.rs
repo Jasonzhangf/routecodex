@@ -28,20 +28,17 @@ use crate::kernel::direct_sse_consumers::{
 use crate::nodes::{V3SseAttemptFrame, V3SseFrameDisposition};
 use bytes::{Bytes, BytesMut};
 
-// @table:decisions object=DirectSseTerminalEventTypes module=runtime-kernel-stream
 const DIRECT_SSE_TERMINAL_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.completed", true),
     ("response.incomplete", true),
     ("response.done", true),
     ("response.failed", true),
 ];
-// @table:decisions object=DirectSseUsageTerminalEventTypes module=runtime-kernel-stream
 const DIRECT_SSE_USAGE_TERMINAL_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.completed", true),
     ("response.done", true),
     ("response.incomplete", true),
 ];
-// @table:decisions object=DirectSseCompletedStatuses module=runtime-kernel-stream
 const DIRECT_SSE_COMPLETED_STATUSES: &[(&str, bool)] = &[("completed", true), ("done", true)];
 
 fn direct_sse_terminal_completed(status: Option<&str>, allow_none: bool) -> bool {

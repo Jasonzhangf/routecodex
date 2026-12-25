@@ -222,19 +222,16 @@ fn history_end(items: &[Value]) -> Option<usize> {
 
 pub(crate) struct V3AttemptImageReferences(ImageReferences);
 
-// @table:decisions object=ImageHistoryToolOutputItemTypes module=image-history
 const IMAGE_HISTORY_TOOL_OUTPUT_ITEM_TYPES: &[(&str, bool)] = &[
     ("function_call_output", true),
     ("custom_tool_call_output", true),
 ];
-// @table:decisions object=ImageHistoryMediaPartTypes module=image-history
 const IMAGE_HISTORY_MEDIA_PART_TYPES: &[(&str, bool)] = &[
     ("input_image", true),
     ("output_image", true),
     ("image_url", true),
     ("image", true),
 ];
-// @table:decisions object=ImageHistoryFileIdPartTypes module=image-history
 const IMAGE_HISTORY_FILE_ID_PART_TYPES: &[(&str, bool)] = &[
     ("input_image", true),
     ("output_image", true),

@@ -581,10 +581,8 @@ fn request_declares_v3_client_tool_surface(body: &Value) -> bool {
             })
 }
 
-// @table:decisions object=HostedSearchToolTypes module=runtime-nodes
 const HOSTED_SEARCH_TOOL_TYPES: &[(&str, bool)] =
     &[("web_search", true), ("web_search_preview", true)];
-// @table:decisions object=ClientToolDeclarationTypes module=runtime-nodes
 const CLIENT_TOOL_DECLARATION_TYPES: &[(&str, bool)] =
     &[("function", true), ("custom", true), ("", true)];
 

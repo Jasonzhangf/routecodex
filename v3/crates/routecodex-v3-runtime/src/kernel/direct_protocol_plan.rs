@@ -29,7 +29,6 @@ fn direct_entry_protocol_for_endpoint(endpoint: &str) -> &'static str {
     .unwrap_or("responses")
 }
 
-// @table:decisions object=ProtocolCandidateSkipSourceTable module=runtime-kernel
 const PROTOCOL_CANDIDATE_SKIP_SOURCES: &[(&str, bool)] = &[
     ("protocol_mismatch_relay_not_allowed", true),
     ("responses_process_chat_relay_not_allowed", true),

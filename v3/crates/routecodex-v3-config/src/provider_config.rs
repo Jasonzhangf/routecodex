@@ -42,7 +42,6 @@ pub enum V3ReasoningEffort {
     Xhigh,
 }
 
-// @table:decisions object=ProviderProtocols module=config-provider
 const PROVIDER_PROTOCOLS: &[(&str, bool)] = &[
     ("responses", true),
     ("anthropic", true),
@@ -60,7 +59,6 @@ const PROVIDER_TYPE_ALIASES: &[(&str, &str)] = &[
     ("gemini", "gemini"),
     ("openai_images", "openai_images"),
 ];
-// @table:decisions object=ReasoningEffortSupportedProtocols module=config-provider
 const REASONING_EFFORT_SUPPORTED_PROTOCOLS: &[(&str, bool)] =
     &[("openai_chat", true), ("responses", true)];
 

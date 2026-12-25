@@ -24,7 +24,6 @@ impl CompatRestorePlan {
 
 /// Traverse only protocol envelopes and tool items. Never traverse arguments,
 /// schemas, message content or arbitrary extensions that happen to have a name.
-// @table:decisions object=CompatToolNameEnvelopeTypes module=provider-compat-restore
 const COMPAT_TOOL_NAME_ENVELOPE_TYPES: &[(&str, bool)] = &[
     ("function", true),
     ("custom", true),
@@ -32,7 +31,6 @@ const COMPAT_TOOL_NAME_ENVELOPE_TYPES: &[(&str, bool)] = &[
     ("custom_tool_call", true),
     ("tool_use", true),
 ];
-// @table:decisions object=CompatRestoreToolCallTypes module=provider-compat-restore
 const COMPAT_RESTORE_TOOL_CALL_TYPES: &[(&str, bool)] = &[
     ("function_call", true),
     ("custom_tool_call", true),

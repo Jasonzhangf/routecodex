@@ -4,7 +4,6 @@
 
 use super::*;
 
-// @table:decisions object=WebSocketTerminalResponseEvents module=provider-responses
 const WEBSOCKET_TERMINAL_RESPONSE_EVENTS: &[(&str, bool)] =
     &[("response.completed", true), ("response.incomplete", true)];
 

@@ -4,7 +4,6 @@
 // carries Chat semantics. Only fields with an exact Gemini equivalent are
 // consumed here; target-unsupported semantics fail before provider wire build.
 
-// @table:decisions object=GeminiGenerationObjectMergeKeys module=outbound-format
 const GEMINI_GENERATION_OBJECT_MERGE_KEYS: &[(&str, bool)] = &[("thinkingConfig", true)];
 
 fn gemini_generation_merges_object(key: &str) -> bool {

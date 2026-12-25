@@ -298,7 +298,6 @@ pub struct V3RequestFactScope<'a> {
     pub blocked_compact_providers: &'a BTreeSet<String>,
 }
 
-// @table:decisions object=DefaultTierDroppedCapabilities module=target
 const DEFAULT_TIER_DROPPED_CAPABILITIES: &[(&str, bool)] =
     &[("web_search", true), ("multimodal", true), ("vision", true)];
 

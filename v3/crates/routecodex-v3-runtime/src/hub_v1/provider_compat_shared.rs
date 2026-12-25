@@ -217,7 +217,6 @@ fn is_v3_deepseek_reasoning_target(canonical_model_id: &str) -> bool {
     canonical_model_id.to_ascii_lowercase().contains("deepseek")
 }
 
-// @table:decisions object=DeepseekV4CompatProfiles module=provider-compat-shared
 const DEEPSEEK_V4_COMPAT_PROFILES: &[(&str, bool)] = &[
     ("chat:deepseek-max", true),
     ("responses:deepseek-console-go", true),

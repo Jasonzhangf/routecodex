@@ -14,10 +14,8 @@ use axum::response::{IntoResponse, Json, Response};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-// @table:decisions object=CooldownRemovalKinds module=admin-observability-cooldown
 const COOLDOWN_REMOVAL_KINDS: &[(&str, bool)] =
     &[("session", true), ("auth_key", true), ("probe", true)];
-// @table:decisions object=ManualCooldownKinds module=admin-observability-cooldown
 const MANUAL_COOLDOWN_KINDS: &[(&str, bool)] = &[("auth_key", true), ("probe", true)];
 
 fn default_interface_id() -> String {

@@ -87,7 +87,6 @@ pub(crate) fn responses_control_scope_headers(
     headers: &HeaderMap,
     payload: Option<&Value>,
 ) -> Result<(Option<String>, Option<String>), String> {
-    // @table:decisions object=ScopeSessionHeader module=server-scope
     const SCOPE_SESSION_HEADER_NAMES: &[(&str, bool)] = &[
         ("session-id", true),
         ("session_id", true),
@@ -95,7 +94,6 @@ pub(crate) fn responses_control_scope_headers(
         ("x-routecodex-session-id", true),
         ("x-rcc-session-id", true),
     ];
-    // @table:decisions object=ScopeConversationHeader module=server-scope
     const SCOPE_CONVERSATION_HEADER_NAMES: &[(&str, bool)] = &[
         ("thread-id", true),
         ("thread_id", true),
@@ -383,13 +381,11 @@ pub(crate) fn payload_input_has_function_call_output(input: Option<&Value>) -> b
     }
 }
 
-// @table:decisions object=ResponsesToolCallItemType module=server-scope
 const RESPONSES_TOOL_CALL_ITEM_TYPES: &[(&str, bool)] = &[
     ("function_call", true),
     ("custom_tool_call", true),
     ("tool_call", true),
 ];
-// @table:decisions object=ResponsesToolOutputItemType module=server-scope
 const RESPONSES_TOOL_OUTPUT_ITEM_TYPES: &[(&str, bool)] = &[
     ("function_call_output", true),
     ("custom_tool_call_output", true),
