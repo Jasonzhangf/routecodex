@@ -1076,43 +1076,6 @@ features:
     source: Complete only when focused tests, source gate, mutation fixtures, maps, architecture gates, fmt, and diff check pass.
     runtime: Characterization is not runtime wiring, endpoint implementation, or live compatibility evidence.
     forbidden_claim: Do not claim Server/runtime/provider/Relay/SSE transport/live Gemini completion.
-- feature_id: v3.responses_direct_h2_equivalence_harness
-  status: characterization_harness_verified
-  change_risk: high
-  owner_kind: rust_project_v3_test_harness
-  owner_scope: H2 pre-migration P6 Responses Direct behavior baseline, paired equivalence tests, controlled-upstream CLI replay, and sanitized evidence artifact
-  owner_modules:
-  - v3/crates/routecodex-v3-cli/tests/h2_p6_controlled_replay.rs
-  design:
-  - docs/goals/v3-hub-pipeline-static-skeleton-implementation-plan.md
-  - docs/design/v3-hub-pipeline-static-skeleton-contract.md
-  - docs/design/v3-existing-hub-provider-path-audit.md
-  test_design:
-  - docs/goals/v3-hub-h2-p6-responses-direct-characterization.md
-  required_contract:
-  - P6 remains frozen as the migration source and is not extended into Hub v1
-  - replay starts the actual rccv3 CLI server entry and controlled upstreams
-  - replay does not call internal Runtime kernels, Server library entrypoints, Provider helpers, or H1 Rust symbols
-  - JSON and SSE prove provider wire, raw provider response, client response, and one response exit
-  - target-local reselection proves one Virtual Router hit and no upper-pool return
-  - default pool exhaustion forwards the last qualifying HTTP witness only after every selected default Provider fails; separate no-witness cases prove detectable transport termination
-  - Dry Run uses the same request lifecycle and replaces only the transport effect
-  - Debug remains side-channel and cannot enter provider wire payload or client normal response body
-  required_gates:
-  - npm run test:v3-h2-p6-controlled-replay
-  - npm run test:v3-provider-responses
-  - npm run test:v3-responses-direct-unit
-  - npm run test:v3-responses-direct-blackbox
-  - npm run verify:v3-architecture-docs
-  - npm run verify:v3-module-boundaries
-  - npm run verify:v3-resource-map
-  - npm run verify:v3-cargo-fmt
-  - npm run verify:v3-clippy
-  - npm run test:v3-workspace
-  completion_rule:
-    source: H2 source completion requires the Rust CLI replay, P6 baseline tests, architecture docs/resource/module gates, Rust fmt/clippy/workspace, and diff check.
-    runtime: H2 runtime evidence is the actual rccv3 CLI controlled-upstream replay artifact for JSON, SSE, reselection, default exhaustion, Dry Run, Debug, and side-channel isolation.
-    forbidden_claim: Do not claim Hub v1 Direct migrated, Server switched, Relay available, P6 deleted, global install, production runtime, or real provider compatibility.
 - feature_id: v3.config_interpreter_contract
   status: owner_queryability_bound
   change_risk: medium
@@ -1271,7 +1234,6 @@ features:
   - CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_error_decoupling a83b3ce_direct_local_response_decode_failure_tries_next_eligible_candidate_at_public_entry -- --exact
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib direct_dsml_ -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib direct_dsml_qwen
-  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test mainline3_tool_harvesting_blackbox
   # f665809: exact prefixed invoke grammar is harvested by the shared parser
   # through registered Direct hooks; executable truncation uses processing Error.
   - CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server responses_direct_dsml_issue03c2a07_plain_invoke_json_and_sse_round_trip -- --nocapture --test-threads=1
@@ -1987,7 +1949,6 @@ features:
   - npm run test:v3-provider-session-cooldown
   - npm run test:v3-p5-server-blackbox
   - npm run test:v3-responses-direct-blackbox
-  - npm run test:v3-vr-full-function-cli
   - npm run verify:v3-cargo-fmt
   - npm run verify:v3-clippy
   - npm run test:v3-workspace
@@ -2135,7 +2096,6 @@ features:
   - v3/crates/routecodex-v3-server/tests/openai_chat_direct_isolation_controlled.rs
   - v3/crates/routecodex-v3-server/tests/fa22072_direct_relay_handoff.rs
   - v3/crates/routecodex-v3-server/tests/fa22072_direct_relay_handoff
-  - v3/crates/routecodex-v3-cli/tests/h2_chat_direct_isolation.rs
   design:
   - docs/goals/v3-openai-chat-relay-runtime-integration-plan.md
   - docs/goals/v3-openai-chat-relay-runtime-integration-test-design.md
@@ -2173,7 +2133,6 @@ features:
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server openai_chat_responses_ff1e031_ -- --nocapture --test-threads=1
   - npm run test:v3-openai-chat-relay-runtime-integration
   - node v3/scripts/run-v3-cargo-test.mjs --locked -p routecodex-v3-server --test fa22072_direct_relay_handoff -- --nocapture --test-threads=1
-  - npm run test:v3-h2-chat-direct-isolation
   - npm run verify:v3-openai-chat-relay-runtime-integration
   - npm run test:v3-openai-chat-relay-runtime-integration-red-fixtures
   - npm run verify:v3-module-boundaries

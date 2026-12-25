@@ -555,36 +555,37 @@ fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
     let rows = [
         ("cargo-cli", "routecodex-v3-cli", "host-only", true),
         ("cargo-lifecycle", "routecodex-v3-lifecycle", "host-only", true),
+        ("cargo-hooks", "routecodex-v3-hooks", "-p routecodex-v3-hooks", true),
         (
             "cargo-sse",
             "routecodex-v3-sse",
             "-p routecodex-v3-admin -p routecodex-v3-protocols -p routecodex-v3-provider-responses -p routecodex-v3-runtime -p routecodex-v3-server -p routecodex-v3-sse -p routecodex-v3-target",
-            true,
+            false,
         ),
         (
             "cargo-compat",
             "provider-compat-core",
             "-p provider-compat-core -p routecodex-v3-admin -p routecodex-v3-protocols -p routecodex-v3-provider-responses -p routecodex-v3-runtime -p routecodex-v3-server -p routecodex-v3-target",
-            true,
+            false,
         ),
         (
             "cargo-protocols",
             "routecodex-v3-protocols",
             "-p routecodex-v3-admin -p routecodex-v3-protocols -p routecodex-v3-runtime -p routecodex-v3-server",
-            true,
+            false,
         ),
-        ("cargo-server", "routecodex-v3-server", "-p routecodex-v3-server", true),
+        ("cargo-server", "routecodex-v3-server", "-p routecodex-v3-server", false),
         (
             "cargo-admin",
             "routecodex-v3-admin",
             "-p routecodex-v3-admin -p routecodex-v3-server",
-            true,
+            false,
         ),
         (
             "cargo-runtime",
             "routecodex-v3-runtime",
             "-p routecodex-v3-admin -p routecodex-v3-runtime -p routecodex-v3-server",
-            true,
+            false,
         ),
     ];
     for &(id, name, expected, expected_host) in planned_cases(&rows, |r| r.0) {
@@ -661,7 +662,7 @@ fn deletions_select_scope_in_index_range_and_new_ref() {
         "cargo-server-delete",
         "v3/crates/routecodex-v3-server/src/old frame.rs",
         "-p routecodex-v3-server",
-        "true",
+        "false",
     )];
     for &(id, path, expected_args, expected_host) in planned_cases(&rows, |r| r.0) {
         let repo = Repo::new();

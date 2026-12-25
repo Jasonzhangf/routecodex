@@ -4,6 +4,7 @@ version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+autotests = false
 
 [lints]
 workspace = true
@@ -37,3 +38,161 @@ async-trait.workspace = true
 reqwest.workspace = true
 tokio-tungstenite.workspace = true
 tempfile = "3"
+
+# Aggregated suite combining 14 fa22072_test_home-synchronized contract modules
+[[test]]
+name = "server_contracts"
+path = "tests/server_contracts.rs"
+
+# Standalone integration test binaries
+[[test]]
+name = "active_key_control_address"
+path = "tests/active_key_control_address.rs"
+
+[[test]]
+name = "active_key_selection_public"
+path = "tests/active_key_selection_public.rs"
+
+[[test]]
+name = "admin_webui_managed"
+path = "tests/admin_webui_managed.rs"
+
+[[test]]
+name = "assistant_responses_projection_public"
+path = "tests/assistant_responses_projection_public.rs"
+
+[[test]]
+name = "client_cancel_terminal_public"
+path = "tests/client_cancel_terminal_public.rs"
+
+[[test]]
+name = "client_transport_boundary_controlled"
+path = "tests/client_transport_boundary_controlled.rs"
+
+[[test]]
+name = "cooldown_manual_actions_managed"
+path = "tests/cooldown_manual_actions_managed.rs"
+
+[[test]]
+name = "explicit_cooldown_diagnostic"
+path = "tests/explicit_cooldown_diagnostic.rs"
+
+[[test]]
+name = "fa22072_context_eligibility"
+path = "tests/fa22072_context_eligibility.rs"
+
+[[test]]
+name = "fa22072_direct_failure_evidence"
+path = "tests/fa22072_direct_failure_evidence.rs"
+
+[[test]]
+name = "fa22072_direct_relay_handoff"
+path = "tests/fa22072_direct_relay_handoff.rs"
+
+[[test]]
+name = "fa22072_provider_continuation"
+path = "tests/fa22072_provider_continuation.rs"
+
+[[test]]
+name = "fa22072_recovery_isolation"
+path = "tests/fa22072_recovery_isolation.rs"
+
+[[test]]
+name = "gemini_relay_controlled"
+path = "tests/gemini_relay_controlled.rs"
+
+[[test]]
+name = "gemini_sse_attempt_public"
+path = "tests/gemini_sse_attempt_public.rs"
+
+[[test]]
+name = "gemini_terminal_public"
+path = "tests/gemini_terminal_public.rs"
+
+[[test]]
+name = "issue5dfae83_provider_switch_ledger_dedup"
+path = "tests/issue5dfae83_provider_switch_ledger_dedup.rs"
+
+[[test]]
+name = "issue639a73f_client_identity_headers_public"
+path = "tests/issue639a73f_client_identity_headers_public.rs"
+
+[[test]]
+name = "issue86b45e0_last_provider_policy"
+path = "tests/issue86b45e0_last_provider_policy.rs"
+
+[[test]]
+name = "issue88a3677_completion_ledger_metadata"
+path = "tests/issue88a3677_completion_ledger_metadata.rs"
+
+[[test]]
+name = "issued9fd985_port_local_health"
+path = "tests/issued9fd985_port_local_health.rs"
+
+[[test]]
+name = "issuefe23457_anthropic_tool_preservation_public"
+path = "tests/issuefe23457_anthropic_tool_preservation_public.rs"
+
+[[test]]
+name = "local599_consumer_blackbox"
+path = "tests/local599_consumer_blackbox.rs"
+
+[[test]]
+name = "multi_listener_server"
+path = "tests/multi_listener_server.rs"
+
+[[test]]
+name = "namespace_cross_protocol_public"
+path = "tests/namespace_cross_protocol_public.rs"
+
+[[test]]
+name = "namespace_native_discovery_public"
+path = "tests/namespace_native_discovery_public.rs"
+
+[[test]]
+name = "namespace_signature_targets_public"
+path = "tests/namespace_signature_targets_public.rs"
+
+[[test]]
+name = "no_response_adjudication_blackbox"
+path = "tests/no_response_adjudication_blackbox.rs"
+
+[[test]]
+name = "openai_chat_direct_isolation_controlled"
+path = "tests/openai_chat_direct_isolation_controlled.rs"
+
+[[test]]
+name = "openai_chat_namespace_names"
+path = "tests/openai_chat_namespace_names.rs"
+
+[[test]]
+name = "openai_chat_relay_controlled"
+path = "tests/openai_chat_relay_controlled.rs"
+
+[[test]]
+name = "openai_images_direct"
+path = "tests/openai_images_direct.rs"
+
+[[test]]
+name = "protocol_mapping_ontology_public"
+path = "tests/protocol_mapping_ontology_public.rs"
+
+[[test]]
+name = "provider_multi_interface_controlled"
+path = "tests/provider_multi_interface_controlled.rs"
+
+[[test]]
+name = "req03_opaque_route_blackbox"
+path = "tests/req03_opaque_route_blackbox.rs"
+
+[[test]]
+name = "sample_retention_public_consumer"
+path = "tests/sample_retention_public_consumer.rs"
+
+[[test]]
+name = "t09_four_protocol_tool_roundtrip_public"
+path = "tests/t09_four_protocol_tool_roundtrip_public.rs"
+
+[[test]]
+name = "unknown_client_metadata_public"
+path = "tests/unknown_client_metadata_public.rs"
