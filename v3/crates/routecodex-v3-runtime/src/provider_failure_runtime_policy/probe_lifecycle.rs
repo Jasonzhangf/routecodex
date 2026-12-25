@@ -108,6 +108,8 @@ mod probe_error_chain_tests {
                 status: 429,
                 headers: Vec::new(),
                 reason: "body disconnected after real429 head".into(),
+                origin:
+                    routecodex_v3_provider_responses::V3ProviderBodyReadFailureOrigin::UpstreamReadError,
             })
             .unwrap();
         assert_eq!(status, Some(429));

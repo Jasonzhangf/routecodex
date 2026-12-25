@@ -1,8 +1,82 @@
+use super::persistence::{V3ProviderHealthPersistenceCommand, V3ProviderHealthPersistenceWriter};
 use super::{V3ProviderHealthState, V3ProviderHealthStore};
 use std::future::Future;
+use std::sync::mpsc;
+use std::sync::Mutex;
+
+/// Test-only: the writer parks on the next flush receipt so a test can observe
+/// a durable state change that is still in flight.
+#[derive(Debug)]
+pub(super) struct V3ProviderHealthPersistenceReceiptHoldReceiver {
+    pub(super) reached: mpsc::SyncSender<()>,
+    pub(super) release: mpsc::Receiver<()>,
+}
+
+#[derive(Debug)]
+pub(super) struct V3ProviderHealthPersistenceReceiptHold {
+    reached: Mutex<mpsc::Receiver<()>>,
+    release: Mutex<Option<mpsc::SyncSender<()>>>,
+}
+
+impl V3ProviderHealthPersistenceReceiptHold {
+    pub fn wait_until_receipt_is_held(&self, timeout: std::time::Duration) -> Result<(), String> {
+        self.reached
+            .lock()
+            .map_err(|error| format!("persistence receipt hold lock poisoned: {error}"))?
+            .recv_timeout(timeout)
+            .map_err(|error| format!("persistence receipt hold was not reached: {error}"))
+    }
+
+    pub fn release(&self) -> Result<(), String> {
+        let sender = self
+            .release
+            .lock()
+            .map_err(|error| format!("persistence receipt release lock poisoned: {error}"))?
+            .take()
+            .ok_or_else(|| "persistence receipt hold was already released".to_string())?;
+        sender
+            .try_send(())
+            .map_err(|_| "persistence receipt hold is no longer waiting".to_string())
+    }
+}
+
+impl Drop for V3ProviderHealthPersistenceReceiptHold {
+    fn drop(&mut self) {
+        if let Ok(mut release) = self.release.lock() {
+            if let Some(sender) = release.take() {
+                let _ = sender.try_send(());
+            }
+        }
+    }
+}
+
+impl V3ProviderHealthPersistenceWriter {
+    pub(super) fn hold_next_flush_receipt(
+        &self,
+    ) -> Result<V3ProviderHealthPersistenceReceiptHold, String> {
+        // Each signal is one-shot. Buffer it so dropping the controller before
+        // the writer reaches Flush cannot block ordinary test unwinding.
+        let (reached_sender, reached_receiver) = mpsc::sync_channel(1);
+        let (release_sender, release_receiver) = mpsc::sync_channel(1);
+        self.sender
+            .try_send(V3ProviderHealthPersistenceCommand::HoldNextFlushReceipt(
+                V3ProviderHealthPersistenceReceiptHoldReceiver {
+                    reached: reached_sender,
+                    release: release_receiver,
+                },
+            ))
+            .map_err(|error| {
+                format!("provider health persistence receipt hold was not queued: {error}")
+            })?;
+        Ok(V3ProviderHealthPersistenceReceiptHold {
+            reached: Mutex::new(reached_receiver),
+            release: Mutex::new(Some(release_sender)),
+        })
+    }
+}
 
 pub struct V3ProviderHealthTestPersistenceReceiptHold {
-    inner: super::persistence::V3ProviderHealthPersistenceReceiptHold,
+    inner: V3ProviderHealthPersistenceReceiptHold,
 }
 
 impl V3ProviderHealthTestPersistenceReceiptHold {

@@ -28,8 +28,8 @@ use routecodex_v3_error::{
     V3_TRANSIENT_TRANSPORT_HANG_CODE,
 };
 use routecodex_v3_provider_responses::{
-    V3ProviderError, V3ProviderHttpFailure, V3ProviderResponseHeader,
-    V3Transport13ResponsesHttpRequest,
+    V3ProviderBodyReadFailure, V3ProviderBodyReadFailureOrigin, V3ProviderError,
+    V3ProviderHttpFailure, V3ProviderResponseHeader, V3Transport13ResponsesHttpRequest,
 };
 use routecodex_v3_sse::{
     build_v3_sse_transport_in_01_raw_chunk, SseIncrementalDecoder, SseTransportLimits,
@@ -268,9 +268,11 @@ pub struct V3RelayProviderFailure {
     pub provider_status: Option<u16>,
     /// A typed body-read failure for an HTTP response whose status and headers
     /// really arrived. `None` for a response-less transport failure and for a
-    /// completely received upstream HTTP error. The policy uses this field to
-    /// distinguish a truncated transport from an ordinary provider HTTP error.
-    pub provider_body_read_failure: Option<String>,
+    /// completely received upstream HTTP error. The origin separates a real
+    /// upstream read interruption from a local timer-driven wait, so provider
+    /// health policy can distinguish a truncated transport from a provider
+    /// timeout.
+    pub provider_body_read_failure: Option<V3ProviderBodyReadFailure>,
     pub client_response: Value,
     pub source_stage: &'static str,
     /// Original typed runtime cause, used only by an explicit active episode.
@@ -460,7 +462,7 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
         response_processing_code,
         active_source,
         failure.provider_status,
-        failure.provider_body_read_failure.as_deref(),
+        failure.provider_body_read_failure.as_ref(),
         active_keys,
         transport_timed_out,
     )
@@ -831,7 +833,12 @@ pub fn provider_http_body_read_failure(
     // The upstream did return an HTTP status; only its error body could not be
     // read, so the real status still belongs in `provider_status`.
     failure.provider_status = Some(response.status);
-    failure.provider_body_read_failure = Some(reason.to_string());
+    // This path only records a received head whose body read really failed, so
+    // the failure comes from the upstream read itself, not a local timer budget.
+    failure.provider_body_read_failure = Some(V3ProviderBodyReadFailure::new(
+        reason,
+        V3ProviderBodyReadFailureOrigin::UpstreamReadError,
+    ));
     failure
 }
 
@@ -1031,7 +1038,9 @@ pub fn provider_runtime_failure(
             _ => None,
         },
         provider_body_read_failure: match &error {
-            V3ProviderError::ResponseBodyUnreadable { reason, .. } => Some(reason.clone()),
+            V3ProviderError::ResponseBodyUnreadable { reason, origin, .. } => {
+                Some(V3ProviderBodyReadFailure::new(reason.clone(), *origin))
+            }
             _ => None,
         },
         client_response: json!({"error":{"code":error_code,"message":error.to_string()}}),

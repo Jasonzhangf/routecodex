@@ -1116,6 +1116,7 @@ fn external_provider_error_branch_preserves_external_identity() {
                 status: 503,
                 headers: headers.clone(),
                 reason: "body stream failed".to_string(),
+                origin: routecodex_v3_provider_responses::V3ProviderBodyReadFailureOrigin::UpstreamReadError,
             },
             "provider_transport_error",
             "provider-body",
