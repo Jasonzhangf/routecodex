@@ -1443,7 +1443,7 @@ where
     let (handoff_timing, mut initial_busy, initial_retry_selected) =
         relay_handoff_entry_state(initial_handoff.as_ref());
     let mut retry_state =
-        super::skeleton::unified_attempt::V3AttemptRetryState::new(initial_retry_selected);
+        super::skeleton::unified_attempt::V3AttemptRetryState::new(initial_retry_selected, 0);
     initial_busy.extend(
         options
             .initial_request_local_busy_candidates
@@ -1698,7 +1698,7 @@ where
     let mut active_episode = None::<routecodex_v3_target::V3ActiveKeyEpisode>;
     let mut active_attempt_dispatched;
     let attempt_budget = request_execution_control.attempt_budget();
-    let mut provider_send_attempts = attempt_budget.transport_attempts();
+    retry_state.set_send_attempts(attempt_budget.transport_attempts());
     let failure_context = V3RelayProviderFailurePolicyContext {
         recovery_control: Some(&request_execution_control),
         manifest,
@@ -1882,7 +1882,7 @@ where
                 trace,
                 std::mem::take(failure_events),
                 observability_accumulator,
-                provider_send_attempts,
+                retry_state.send_attempts(),
                 request_execution_control,
                 last_external_http,
             );
@@ -1903,7 +1903,7 @@ where
         selected_observability.attempts = Some(
             observability_accumulator
                 .attempts()
-                .saturating_add(provider_send_attempts)
+                .saturating_add(retry_state.send_attempts())
                 .saturating_add(failure_events.len())
                 .saturating_add(1),
         );
@@ -2116,7 +2116,7 @@ where
                 ))
             }
         })?;
-        provider_send_attempts = transport_attempt;
+        retry_state.set_send_attempts(transport_attempt);
         let provider_raw = match super::skeleton::unified_attempt::settle_transport_result_witness(
             transport_result,
             transport_attempt,
@@ -2373,7 +2373,7 @@ where
                 );
             }};
         }
-        let first_provider_attempt = provider_send_attempts == 1;
+        let first_provider_attempt = retry_state.send_attempts() == 1;
         match provider_raw.into_body() {
             V3ProviderResponseBody::Json(bytes) => {
                 let provider_value: Value = match serde_json::from_slice(&bytes) {

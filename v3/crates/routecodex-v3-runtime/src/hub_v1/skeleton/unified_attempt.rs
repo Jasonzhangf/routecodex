@@ -506,15 +506,28 @@ pub(crate) fn settle_transport_result_witness(
 }
 pub(crate) struct V3AttemptRetryState {
     selected: Option<V3Target10ConcreteProviderSelected>,
+    send_attempts: usize,
     consecutive_errors: u32,
 }
 
 impl V3AttemptRetryState {
-    pub(crate) fn new(selected: Option<V3Target10ConcreteProviderSelected>) -> Self {
+    pub(crate) fn new(
+        selected: Option<V3Target10ConcreteProviderSelected>,
+        send_attempts: usize,
+    ) -> Self {
         Self {
             selected,
+            send_attempts,
             consecutive_errors: 0,
         }
+    }
+
+    pub(crate) fn send_attempts(&self) -> usize {
+        self.send_attempts
+    }
+
+    pub(crate) fn set_send_attempts(&mut self, attempts: usize) {
+        self.send_attempts = attempts;
     }
 
     pub(crate) fn take(&mut self) -> Option<V3Target10ConcreteProviderSelected> {
