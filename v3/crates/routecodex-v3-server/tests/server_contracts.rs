@@ -44,6 +44,8 @@ mod process_lease_copy_a;
 mod process_lease_copy_b;
 
 #[tokio::test]
+// The lease token is deliberately inert, so releasing the binding is the point of the probe.
+#[allow(clippy::drop_non_drop)]
 async fn process_home_lease_is_shared_across_module_copies() {
     let first_owner = process_lease_copy_a::ServerTestLock::new();
     let second_owner = process_lease_copy_b::ServerTestLock::new();
