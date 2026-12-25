@@ -504,6 +504,79 @@ pub(crate) fn settle_transport_result_witness(
         }
     }
 }
+pub(crate) struct V3AttemptRetryState {
+    selected: Option<V3Target10ConcreteProviderSelected>,
+    active_episode: Option<routecodex_v3_target::V3ActiveKeyEpisode>,
+    send_attempts: usize,
+    consecutive_errors: u32,
+}
+
+impl V3AttemptRetryState {
+    pub(crate) fn new(
+        selected: Option<V3Target10ConcreteProviderSelected>,
+        send_attempts: usize,
+    ) -> Self {
+        Self {
+            selected,
+            active_episode: None,
+            send_attempts,
+            consecutive_errors: 0,
+        }
+    }
+
+    pub(crate) fn active_episode(&self) -> Option<&routecodex_v3_target::V3ActiveKeyEpisode> {
+        self.active_episode.as_ref()
+    }
+
+    pub(crate) fn active_episode_mut(
+        &mut self,
+    ) -> Option<&mut routecodex_v3_target::V3ActiveKeyEpisode> {
+        self.active_episode.as_mut()
+    }
+
+    pub(crate) fn sync_active_episode(&mut self, selected: &V3Target10ConcreteProviderSelected) {
+        sync_active_episode(&mut self.active_episode, selected);
+    }
+
+    pub(crate) fn selected_and_episode_mut(
+        &mut self,
+    ) -> (
+        &mut Option<V3Target10ConcreteProviderSelected>,
+        Option<&mut routecodex_v3_target::V3ActiveKeyEpisode>,
+    ) {
+        (&mut self.selected, self.active_episode.as_mut())
+    }
+
+    pub(crate) fn send_attempts(&self) -> usize {
+        self.send_attempts
+    }
+
+    pub(crate) fn set_send_attempts(&mut self, attempts: usize) {
+        self.send_attempts = attempts;
+    }
+
+    pub(crate) fn take(&mut self) -> Option<V3Target10ConcreteProviderSelected> {
+        self.selected.take()
+    }
+
+    pub(crate) fn set(&mut self, selected: Option<V3Target10ConcreteProviderSelected>) {
+        self.selected = selected;
+    }
+
+    pub(crate) async fn backoff(
+        &mut self,
+        dispatched: bool,
+        residence_deadline: std::time::Instant,
+    ) {
+        crate::operation_runner::plan_execution::apply_consecutive_error_backoff(
+            dispatched,
+            &mut self.consecutive_errors,
+            residence_deadline,
+        )
+        .await;
+    }
+}
+
 pub(crate) struct V3LocalOverloadRetry {
     pub(crate) provider_id: String,
     pub(crate) auth_alias: String,
@@ -537,11 +610,11 @@ pub(crate) fn resolve_local_overload_retry(
 pub(crate) async fn execute_local_overload_retry(
     control: &V3RequestExecutionControl,
     failed_candidates: &mut V3UnifiedAttemptSkeleton<V3SelectedWireDialect>,
-    retry_selected: &mut Option<V3Target10ConcreteProviderSelected>,
+    retry_state: &mut V3AttemptRetryState,
     retry: V3LocalOverloadRetry,
 ) {
     failed_candidates.clear_busy_candidates();
-    *retry_selected = None;
+    retry_state.set(None);
     crate::operation_runner::plan_execution::execute_local_overload_backoff_retry(
         control,
         &retry.provider_id,

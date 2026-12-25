@@ -744,12 +744,47 @@ mod tests {
     }
 
     // Included in the canonical Server library filter tests::active_key_.
+    //
+    // BUG-0026: one case owns one namespace lock inode, so the case runs in one
+    // exact child process. No other case in the same process can then share the
+    // lock file, and the parent proves the case executed by requiring the
+    // harness `1 passed` receipt.
     #[tokio::test]
     async fn active_key_storage_expiry_and_cancel_leave_no_waiter() {
         use std::time::Duration;
 
-        let directory = crate::test_instance_dir("active-key-storage-contention");
-        std::fs::create_dir(&directory).unwrap();
+        const CHILD: &str = "RCC_ACTIVE_KEY_STORAGE_CONTENTION_CHILD";
+        let directory = match std::env::var_os(CHILD) {
+            Some(directory) => std::path::PathBuf::from(directory),
+            None => {
+                let directory = crate::test_instance_dir("active-key-storage-contention");
+                std::fs::create_dir_all(&directory).unwrap();
+                let result = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "active_key_control::tests::active_key_storage_expiry_and_cancel_leave_no_waiter",
+                        "--nocapture",
+                        "--test-threads=1",
+                    ])
+                    .env(CHILD, &directory)
+                    .output()
+                    .unwrap();
+                std::fs::remove_dir_all(&directory).unwrap();
+                eprintln!(
+                    "BUG-0026 child receipt: {}{}",
+                    String::from_utf8_lossy(&result.stdout),
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                assert!(
+                    result.status.success(),
+                    "{}{}",
+                    String::from_utf8_lossy(&result.stdout),
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+                return;
+            }
+        };
         let config = directory.join("config.toml");
         std::fs::write(&config, "").unwrap();
         let existing_paths = record_path(&config, "existing").unwrap();
@@ -803,7 +838,6 @@ mod tests {
         )
         .await;
         let expired_record = expired_paths.read();
-        std::fs::remove_dir_all(&directory).unwrap();
 
         assert!(cancelled, "the deletion completed while the lock was held");
         assert_eq!(
@@ -908,37 +942,43 @@ mod tests {
         assert_eq!(control_bind_address(external), None);
     }
 
-    /// Acquire the namespace lock like a real owner does: wait out transient
-    /// contention instead of turning it into a `WouldBlock` verdict.
-    ///
-    /// The synchronous `publish_record`/`try_remove_owned_record` helpers try the
-    /// exclusive lock exactly once, so a momentarily held lock surfaces as
-    /// `WouldBlock` and hides the record-conflict outcome this test is about.
-    /// Production acquires through `with_write_until`, which retries until its
-    /// deadline; this mirrors that for a synchronous test body without changing
-    /// what is asserted. `WouldBlock` is never accepted as a result.
-    fn with_lock_deadline<T>(operation: impl Fn() -> io::Result<T>) -> io::Result<T> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            match operation() {
-                Err(error)
-                    if error.kind() == io::ErrorKind::WouldBlock
-                        && std::time::Instant::now() < deadline =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                other => return other,
-            }
-        }
-    }
-
+    /// BUG-0026: one case owns one namespace lock inode, so the case runs in one
+    /// exact child process and exercises the direct single-attempt helpers. A
+    /// `WouldBlock` then fails the case instead of being retried or slept over.
     #[test]
     fn record_cleanup_removes_only_the_published_owner_endpoint() {
-        // A pid-only directory can be shared with an unrelated leftover from a
-        // previous run or another test in the same process; a unique suffix
-        // keeps this record namespace private.
-        let dir = crate::test_instance_dir("active-key-control-record");
-        std::fs::create_dir_all(&dir).unwrap();
+        const CHILD: &str = "RCC_ACTIVE_KEY_RECORD_CLEANUP_CHILD";
+        let dir = match std::env::var_os(CHILD) {
+            Some(dir) => std::path::PathBuf::from(dir),
+            None => {
+                let dir = crate::test_instance_dir("active-key-control-record");
+                std::fs::create_dir_all(&dir).unwrap();
+                let result = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "active_key_control::tests::record_cleanup_removes_only_the_published_owner_endpoint",
+                        "--nocapture",
+                        "--test-threads=1",
+                    ])
+                    .env(CHILD, &dir)
+                    .output()
+                    .unwrap();
+                std::fs::remove_dir_all(&dir).unwrap();
+                eprintln!(
+                    "BUG-0026 child receipt: {}{}",
+                    String::from_utf8_lossy(&result.stdout),
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                assert!(
+                    result.status.success(),
+                    "{}{}",
+                    String::from_utf8_lossy(&result.stdout),
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+                return;
+            }
+        };
         let config = dir.join("config.toml");
         std::fs::write(&config, "").unwrap();
         let paths = record_path(&config, "listener").unwrap();
@@ -947,31 +987,28 @@ mod tests {
             "127.0.0.1:3210".parse().unwrap(),
             "127.0.0.1:0".parse().unwrap(),
         );
-        with_lock_deadline(|| publish_record(&paths, &record)).unwrap();
+        publish_record(&paths, &record).unwrap();
         let other = make_record(
             "listener",
             record.business_addr,
             "127.0.0.1:3211".parse().unwrap(),
         );
         assert_eq!(
-            with_lock_deadline(|| publish_record(&paths, &other))
-                .unwrap_err()
-                .kind(),
+            publish_record(&paths, &other).unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
         );
-        assert!(!with_lock_deadline(|| try_remove_owned_record(&paths, &other)).unwrap());
+        assert!(!try_remove_owned_record(&paths, &other).unwrap());
         assert_eq!(
             serde_json::from_slice::<ActiveKeyControlEndpointRecord>(&paths.read().unwrap())
                 .unwrap(),
             record
         );
-        assert!(with_lock_deadline(|| try_remove_owned_record(&paths, &record)).unwrap());
+        assert!(try_remove_owned_record(&paths, &record).unwrap());
         assert_eq!(paths.read().unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_eq!(
             std::fs::metadata(&paths.root).unwrap_err().kind(),
             io::ErrorKind::NotFound
         );
         assert!(config.with_file_name(".active-key-control.lock").is_file());
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
