@@ -40,8 +40,7 @@ use std::pin::Pin;
 
 use crate::provider_failure_mapping::run_provider_failure_mapping;
 pub(crate) use crate::provider_failure_mapping::{
-    provider_failure_mapping_chain_descriptor, source_code_for_external_provider_error,
-    ProviderFailurePlannedAttachment,
+    source_code_for_external_provider_error, ProviderFailurePlannedAttachment,
 };
 
 fn apply_v3_direct_request_key_hook_with_catalog(

@@ -177,16 +177,6 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
         sealed_ref: "",
     },
     ChipRegistryRow {
-        chip_id: "v3.error.map_provider_failure",
-        tier: "L1",
-        cold_policy: "ProviderFailureMappingPolicy",
-        in_port: "provider-failure-facts",
-        out_port: "provider-failure-source-plan",
-        effect: "Pure",
-        owner: "routecodex-v3-runtime",
-        sealed_ref: "",
-    },
-    ChipRegistryRow {
         chip_id: "v3.operation_runner.error.error_err02_to_error_err05",
         tier: "L1",
         cold_policy: "V3PrecompiledErrorDecisionContext",

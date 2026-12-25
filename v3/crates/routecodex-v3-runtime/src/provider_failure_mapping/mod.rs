@@ -6,10 +6,7 @@
 
 mod provider_failure_chip;
 
-pub(crate) use self::provider_failure_chip::provider_failure_mapping_chain_descriptor;
-use self::provider_failure_chip::{
-    ProviderFailureClass, ProviderFailureFacts, ProviderFailureMappedPlan as FailurePlan,
-};
+use self::provider_failure_chip::{ProviderFailureClass, ProviderFailureFacts};
 pub(crate) use self::provider_failure_chip::{
     ProviderFailureMappedPlan, ProviderFailurePlannedAttachment,
 };
@@ -209,10 +206,10 @@ pub(crate) fn run_provider_failure_mapping(
     caller_stage: &'static str,
     error: &V3ProviderError,
 ) -> ProviderFailureMappedPlan {
-    let plan: FailurePlan = provider_failure_chip::run_provider_failure_mapping(
-        extract_provider_failure_facts(caller_stage, error),
-    );
-    plan
+    provider_failure_chip::run_provider_failure_mapping(extract_provider_failure_facts(
+        caller_stage,
+        error,
+    ))
 }
 
 pub(crate) fn source_code_for_external_provider_error(error: &V3ProviderError) -> String {
