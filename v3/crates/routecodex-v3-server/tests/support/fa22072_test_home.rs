@@ -1,9 +1,30 @@
 //! Process-local fixture state. The lock outlives the home guard so restoration
-//! and removal finish before another public test can start a listener.
-use std::{ffi::OsString, path::PathBuf};
+//! and removal finish before another public test can start a listener, including
+//! across sibling test modules compiled into one aggregated test executable.
+use std::{ffi::OsString, io::ErrorKind, path::PathBuf, time::Duration};
 use tokio::sync::{Mutex, MutexGuard};
 
 pub struct ServerTestLock(Mutex<()>);
+
+fn process_home_lock_dir() -> PathBuf {
+    std::env::temp_dir().join(format!("fa22072-proc-home-lock-{}", std::process::id()))
+}
+
+async fn acquire_process_home_lock() -> PathBuf {
+    let lock_dir = process_home_lock_dir();
+    loop {
+        match std::fs::create_dir(&lock_dir) {
+            Ok(()) => return lock_dir,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Err(error) => panic!(
+                "failed to create process home lock {}: {error}",
+                lock_dir.display()
+            ),
+        }
+    }
+}
 
 impl ServerTestLock {
     pub const fn new() -> Self {
@@ -12,13 +33,18 @@ impl ServerTestLock {
 
     pub async fn lock(&self) -> (TestHomeGuard, MutexGuard<'_, ()>) {
         let lock = self.0.lock().await;
-        (TestHomeGuard::new(), lock)
+        let process_lock_dir = acquire_process_home_lock().await;
+        (
+            TestHomeGuard::with_process_lock(Some(process_lock_dir)),
+            lock,
+        )
     }
 }
 
 pub struct TestHomeGuard {
     previous: Option<OsString>,
     path: PathBuf,
+    process_lock_dir: Option<PathBuf>,
 }
 
 impl TestHomeGuard {
@@ -36,7 +62,12 @@ impl TestHomeGuard {
         &self.path
     }
 
+    #[allow(dead_code)]
     pub fn new() -> Self {
+        Self::with_process_lock(None)
+    }
+
+    fn with_process_lock(process_lock_dir: Option<PathBuf>) -> Self {
         let path = std::env::temp_dir().join(format!(
             "fa22072-boundary-{}-{}",
             std::process::id(),
@@ -48,7 +79,11 @@ impl TestHomeGuard {
         std::fs::create_dir(&path).unwrap();
         let previous = std::env::var_os("HOME");
         std::env::set_var("HOME", &path);
-        Self { previous, path }
+        Self {
+            previous,
+            path,
+            process_lock_dir,
+        }
     }
 }
 
@@ -58,8 +93,12 @@ impl Drop for TestHomeGuard {
             Some(value) => std::env::set_var("HOME", value),
             None => std::env::remove_var("HOME"),
         }
-        std::fs::remove_dir_all(&self.path).unwrap();
-        assert!(!self.path.exists(), "owned fixture home must be absent");
+        let _ = std::fs::remove_dir_all(&self.path);
+        let absent = !self.path.exists();
+        if let Some(lock_dir) = self.process_lock_dir.take() {
+            let _ = std::fs::remove_dir(&lock_dir);
+        }
+        assert!(absent, "owned fixture home must be absent");
         eprintln!(
             "fixture-home-cleanup absent=true path={}",
             self.path.display()

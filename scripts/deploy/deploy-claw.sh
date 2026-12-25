@@ -129,7 +129,15 @@ if [ "$DRY_RUN" -eq 1 ]; then
   log "DRY-RUN ref=$REF sha=$SOURCE_SHA host=$RCC_CLAW_HOST domain=$RCC_CLAW_DOMAIN port=$RCC_UPSTREAM_PORT"
 fi
 
-WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/rcc-claw-deploy.XXXXXX")
+if [ -z "${ROUTECODEX_TMP_ROOT:-}" ]; then
+  [ -d /Volumes/extension ] \
+    || die "extension mount /Volumes/extension missing; mount it or set ROUTECODEX_TMP_ROOT explicitly (no temp-dir fallback)"
+  ROUTECODEX_TMP_ROOT="/Volumes/extension/playground/routecodex/runtime-tmp-$(date +%Y%m%d)"
+fi
+mkdir -p "$ROUTECODEX_TMP_ROOT" 2>/dev/null \
+  || die "cannot create runtime temp dir $ROUTECODEX_TMP_ROOT; ensure the path is writable or set ROUTECODEX_TMP_ROOT explicitly (no temp-dir fallback)"
+WORK_DIR=$(mktemp -d "$ROUTECODEX_TMP_ROOT/rcc-claw-deploy.XXXXXX" 2>/dev/null) \
+  || die "cannot create deploy work dir under $ROUTECODEX_TMP_ROOT (no temp-dir fallback)"
 cleanup() {
   rm -rf "$WORK_DIR"
 }

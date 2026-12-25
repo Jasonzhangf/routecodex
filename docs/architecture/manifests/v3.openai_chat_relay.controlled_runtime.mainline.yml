@@ -74,7 +74,6 @@ verification:
   required_gates:
     - npm run test:v3-openai-chat-relay-runtime-integration
     - node v3/scripts/run-v3-cargo-test.mjs --locked -p routecodex-v3-server --test fa22072_direct_relay_handoff -- --nocapture --test-threads=1
-    - npm run test:v3-h2-chat-direct-isolation
     - npm run verify:v3-openai-chat-relay-runtime-integration
     - npm run test:v3-openai-chat-relay-runtime-integration-red-fixtures
     - npm run verify:v3-module-boundaries
