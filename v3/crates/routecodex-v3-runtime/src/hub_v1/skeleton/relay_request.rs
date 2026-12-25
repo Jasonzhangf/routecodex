@@ -6,7 +6,7 @@ use super::{
     V3HubRequestSemanticProtocol, V3ToolThinkingTurnContext,
 };
 use crate::operation_runner::plan_execution::{V3PlanExecutionCompleted, V3PlanExecutionStop};
-use crate::operation_runner::provider_request::{run_request_planning, RequestStage};
+use crate::operation_runner::provider_request::RequestStage;
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -295,22 +295,25 @@ pub(crate) async fn plan_and_govern_relay_request(
     .await
     .map_err(V3RelayRequestPlanningError::Plan)?;
     let input = Arc::unwrap_or_clone(std::mem::take(&mut normalized.previous.payload.0));
-    let (payload, (plan, (mut normalized, side_output))) = run_request_planning(
-        input,
-        move |payload| Ok((payload, completed)),
-        move |payload, plan| {
-            let (payload, governed) = govern_normalized_relay_request(
-                normalized,
-                payload,
-                &profile,
-                Vec::new(),
-                image_history,
-            )
-            .map_err(V3RelayRequestPlanningError::Govern)?;
-            Ok((payload, (plan, governed)))
-        },
-        |reason| V3RelayRequestPlanningError::Govern(V3HubRelayRequestError::Operator { reason }),
-    )?;
+    let (payload, (plan, (mut normalized, side_output))) =
+        crate::operation_runner::precompiled::run_precompiled_request_planning(
+            input,
+            move |payload| Ok((payload, completed)),
+            move |payload, plan| {
+                let (payload, governed) = govern_normalized_relay_request(
+                    normalized,
+                    payload,
+                    &profile,
+                    Vec::new(),
+                    image_history,
+                )
+                .map_err(V3RelayRequestPlanningError::Govern)?;
+                Ok((payload, (plan, governed)))
+            },
+            |reason| {
+                V3RelayRequestPlanningError::Govern(V3HubRelayRequestError::Operator { reason })
+            },
+        )?;
     normalized.previous.payload.0 = Arc::new(payload);
     Ok((
         plan,

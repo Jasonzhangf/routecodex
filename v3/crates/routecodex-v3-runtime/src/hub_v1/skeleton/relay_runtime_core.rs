@@ -20,7 +20,6 @@ use crate::operation_runner::plan_execution::{
     prepare_attempt_planning_once, V3PlanExecutionModePolicy, V3PlanExecutionStop,
     V3PlanExecutionTargetSource, PLANNING_RESIDENCE_DEADLINE_EXCEEDED,
 };
-use crate::operation_runner::provider_request::run_provider_request_outbound;
 use crate::provider_failure_runtime_policy::{
     v3_relay_provider_policy_now_epoch_ms, v3_relay_provider_target_selection_sample,
     V3ProviderFailureRuntimeHealth, V3RelayProviderFailurePolicyContext,
@@ -528,7 +527,7 @@ pub(crate) fn run_v3_relay_request_outbound_graph(
     let drop_context = drop_context.clone();
     let request_id = request_id.to_string();
     let mut graph_trace = Vec::new();
-    let output = run_provider_request_outbound(
+    let output = crate::operation_runner::precompiled::run_precompiled_request_outbound(
         input,
         move |payload| {
             let mut request =
