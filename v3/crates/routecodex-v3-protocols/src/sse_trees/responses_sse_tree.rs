@@ -1484,5 +1484,4 @@ pub use responses_sse_tree_projection::{
 };
 
 #[cfg(test)]
-#[path = "responses_sse_tree_tests.rs"]
 mod tests;

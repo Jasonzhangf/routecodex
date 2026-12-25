@@ -1,53 +1,90 @@
 //! Process-local fixture state. The lock outlives the home guard so restoration
-//! and removal finish before another public test can start a listener, including
-//! across sibling test modules compiled into one aggregated test executable.
-use std::{ffi::OsString, io::ErrorKind, path::PathBuf, time::Duration};
-use tokio::sync::{Mutex, MutexGuard};
+//! and removal finish before another public test can start a listener.
+use std::sync::{Arc, OnceLock};
+use std::{ffi::OsString, path::PathBuf};
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
-pub struct ServerTestLock(Mutex<()>);
-
-fn process_home_lock_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("fa22072-proc-home-lock-{}", std::process::id()))
-}
-
-async fn acquire_process_home_lock() -> PathBuf {
-    let lock_dir = process_home_lock_dir();
-    loop {
-        match std::fs::create_dir(&lock_dir) {
-            Ok(()) => return lock_dir,
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-            Err(error) => panic!(
-                "failed to create process home lock {}: {error}",
-                lock_dir.display()
-            ),
-        }
-    }
-}
+pub struct ServerTestLock(OnceLock<Arc<Mutex<()>>>);
 
 impl ServerTestLock {
     pub const fn new() -> Self {
-        Self(Mutex::const_new(()))
+        Self(OnceLock::new())
     }
 
-    pub async fn lock(&self) -> (TestHomeGuard, MutexGuard<'_, ()>) {
-        let lock = self.0.lock().await;
-        let process_lock_dir = acquire_process_home_lock().await;
+    fn mutex(&self) -> &Arc<Mutex<()>> {
+        self.0.get_or_init(|| Arc::new(Mutex::new(())))
+    }
+
+    /// Acquire the process-local HOME fixture as one lease.
+    ///
+    /// The mutex is owned by the returned `TestHomeGuard`, not by the second
+    /// tuple element. `TestHomeGuard::drop` restores HOME and removes its owned
+    /// directory, and only then do the guard's fields drop and release the
+    /// mutex. Existing `let (_home_guard, _lock) = ...` bindings therefore stay
+    /// correct: the inert token drops first and the lease keeps the mutex until
+    /// cleanup is complete.
+    pub async fn lock(&self) -> (TestHomeGuard, TestHomeLockToken) {
+        let guard = self.mutex().clone().lock_owned().await;
         (
-            TestHomeGuard::with_process_lock(Some(process_lock_dir)),
-            lock,
+            TestHomeGuard::new_leased(guard),
+            TestHomeLockToken::default(),
+        )
+    }
+
+    /// Report whether the HOME lease is currently held by any owner.
+    ///
+    /// Used by the lease-order regression test to prove that the mutex outlives
+    /// fixture cleanup without relying on timing.
+    #[allow(dead_code)] // Only the lease-order regression test needs this probe.
+    pub fn lease_is_held(&self) -> bool {
+        self.mutex().try_lock().is_err()
+    }
+
+    /// Acquire the lease in two steps and report the HOME observed at the handover.
+    ///
+    /// The reported value is read while the lease is already held by this caller
+    /// and before this caller installs its own fixture home, so it is exactly the
+    /// state the previous lease owner left behind.
+    #[allow(dead_code)] // Only the lease-order regression test needs this probe.
+    pub async fn lock_observed(&self) -> (Option<OsString>, TestHomeGuard, TestHomeLockToken) {
+        let guard = self.mutex().clone().lock_owned().await;
+        let observed = std::env::var_os("HOME");
+        (
+            observed,
+            TestHomeGuard::new_leased(guard),
+            TestHomeLockToken::default(),
         )
     }
 }
 
+/// Inert tuple companion kept so existing `(_home_guard, _lock)` bindings compile
+/// without owning the mutex. Dropping it never releases the HOME lease.
+#[derive(Default)]
+pub struct TestHomeLockToken;
+
 pub struct TestHomeGuard {
     previous: Option<OsString>,
     path: PathBuf,
-    process_lock_dir: Option<PathBuf>,
+    // Declared last so it drops after `Drop::drop` finished HOME restoration and
+    // directory removal.
+    _lease: Option<OwnedMutexGuard<()>>,
 }
 
 impl TestHomeGuard {
+    /// Create a fixture home whose mutex lease the guard itself owns.
+    ///
+    /// The mutex is released from the guard's field drop, which runs only after
+    /// `Drop::drop` restored HOME and removed the owned directory. Callers that
+    /// receive the guard therefore keep the lease for the whole cleanup window.
+    fn new_leased(lease: OwnedMutexGuard<()>) -> Self {
+        let (previous, path) = create_fixture_home();
+        Self {
+            previous,
+            path,
+            _lease: Some(lease),
+        }
+    }
+
     #[allow(dead_code)] // Only sample-audit consumers need this shared helper.
     pub fn codex_samples_root(&self, port: u16) -> PathBuf {
         self.path
@@ -62,29 +99,29 @@ impl TestHomeGuard {
         &self.path
     }
 
-    #[allow(dead_code)]
     pub fn new() -> Self {
-        Self::with_process_lock(None)
-    }
-
-    fn with_process_lock(process_lock_dir: Option<PathBuf>) -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "fa22072-boundary-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir(&path).unwrap();
-        let previous = std::env::var_os("HOME");
-        std::env::set_var("HOME", &path);
+        let (previous, path) = create_fixture_home();
         Self {
             previous,
             path,
-            process_lock_dir,
+            _lease: None,
         }
     }
+}
+
+fn create_fixture_home() -> (Option<OsString>, PathBuf) {
+    let path = std::env::temp_dir().join(format!(
+        "fa22072-boundary-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir(&path).unwrap();
+    let previous = std::env::var_os("HOME");
+    std::env::set_var("HOME", &path);
+    (previous, path)
 }
 
 impl Drop for TestHomeGuard {
@@ -93,12 +130,8 @@ impl Drop for TestHomeGuard {
             Some(value) => std::env::set_var("HOME", value),
             None => std::env::remove_var("HOME"),
         }
-        let _ = std::fs::remove_dir_all(&self.path);
-        let absent = !self.path.exists();
-        if let Some(lock_dir) = self.process_lock_dir.take() {
-            let _ = std::fs::remove_dir(&lock_dir);
-        }
-        assert!(absent, "owned fixture home must be absent");
+        std::fs::remove_dir_all(&self.path).unwrap();
+        assert!(!self.path.exists(), "owned fixture home must be absent");
         eprintln!(
             "fixture-home-cleanup absent=true path={}",
             self.path.display()
