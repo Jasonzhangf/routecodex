@@ -446,7 +446,7 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
     fn project_buffered_sse_response<'a>(
         request_id: &'a str,
         capture_source: &'a mut (dyn FnMut(&Value) + Send),
-        chunks: Vec<Vec<u8>>,
+        chunks: Vec<bytes::Bytes>,
         provider_wire_protocol: V3HubProviderWireProtocol,
         transport_intent: V3HubTransportIntent,
         compatibility_profile: Option<&'a str>,
@@ -496,7 +496,7 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
 
     fn buffered_sse_closeout_failure<'a>(
         error: V3RelayCoreError,
-        chunks: Vec<Vec<u8>>,
+        chunks: Vec<bytes::Bytes>,
         request_id: &'a str,
         provider_id: &'a str,
         provider_wire_protocol: V3HubProviderWireProtocol,
@@ -755,7 +755,7 @@ fn anthropic_relay_client_headers_as_provider_request_headers(
 
 async fn anthropic_provider_stream_failure_from_closeout_error(
     error: &V3AnthropicRelayRuntimeError,
-    chunks: Vec<Vec<u8>>,
+    chunks: Vec<bytes::Bytes>,
     request_id: &str,
     provider_id: &str,
     provider_wire_protocol: V3HubProviderWireProtocol,
@@ -770,9 +770,7 @@ async fn anthropic_provider_stream_failure_from_closeout_error(
     if !matches!(error, V3AnthropicRelayRuntimeError::ProviderCompat(_)) {
         return None;
     }
-    let provider = Box::pin(futures_util::stream::iter(
-        chunks.into_iter().map(|chunk| Ok(chunk.into())),
-    ));
+    let provider = Box::pin(futures_util::stream::iter(chunks.into_iter().map(Ok)));
     let materialization_result =
         crate::hub_v1::responses_relay_runtime::materialize_v3_provider_sse_as_canonical_response(
             provider_wire_protocol,

@@ -12,7 +12,7 @@ pub struct V3ProviderRespInbound01Raw {
     pub(crate) restore_plan:
         Option<super::provider_req_compat_06_provider_compat::V3CompatRestorePlan>,
     pub(crate) payload: V3HubResponsePayload,
-    pub(crate) raw_sse_chunks: Option<Arc<Vec<Vec<u8>>>>,
+    pub(crate) raw_sse_chunks: Option<Arc<Vec<bytes::Bytes>>>,
     pub(crate) entry_protocol: V3HubEntryProtocol,
     pub(crate) provider_protocol: V3HubProviderWireProtocol,
     /// The raw provider wire protocol that produced this response. It equals
@@ -147,7 +147,7 @@ pub fn build_v3_provider_resp_inbound_01_raw_with_compat_profile(
 }
 
 pub fn build_v3_provider_resp_inbound_01_raw_from_sse_chunks(
-    chunks: Vec<Vec<u8>>,
+    chunks: Vec<bytes::Bytes>,
     context: V3ProviderRespInbound01RawContext,
 ) -> V3ProviderRespInbound01Raw {
     V3ProviderRespInbound01Raw {
@@ -167,7 +167,7 @@ pub fn build_v3_provider_resp_inbound_01_raw_from_sse_chunks(
 }
 
 impl V3ProviderRespInbound01Raw {
-    pub(crate) fn take_raw_sse_chunks(&mut self) -> Option<Vec<Vec<u8>>> {
+    pub(crate) fn take_raw_sse_chunks(&mut self) -> Option<Vec<bytes::Bytes>> {
         let chunks = self.raw_sse_chunks.take()?;
         Some(Arc::try_unwrap(chunks).unwrap_or_else(|chunks| chunks.as_ref().clone()))
     }

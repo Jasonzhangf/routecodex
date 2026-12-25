@@ -1107,7 +1107,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
     fn project_buffered_sse_response<'a>(
         _request_id: &'a str,
         _capture_source: &'a mut (dyn FnMut(&Value) + Send),
-        _chunks: Vec<Vec<u8>>,
+        _chunks: Vec<bytes::Bytes>,
         _provider_wire_protocol: V3HubProviderWireProtocol,
         _transport_intent: V3HubTransportIntent,
         _compatibility_profile: Option<&'a str>,
@@ -1125,7 +1125,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
 
     fn buffered_sse_closeout_failure<'a>(
         _error: V3RelayCoreError,
-        _chunks: Vec<Vec<u8>>,
+        _chunks: Vec<bytes::Bytes>,
         _request_id: &'a str,
         _provider_id: &'a str,
         _provider_wire_protocol: V3HubProviderWireProtocol,
@@ -2562,7 +2562,7 @@ where
                 let mut chunk_error = None;
                 while let Some(item) = stream.next().await {
                     match item {
-                        Ok(chunk) => chunks.push(chunk.to_vec()),
+                        Ok(chunk) => chunks.push(chunk),
                         Err(error) => {
                             chunk_error = Some(error);
                             break;
