@@ -1097,45 +1097,27 @@ where
             ) => {{
                 let mut policy_result =
                     run_direct_core_failure_policy!(@eval $source, $status, $witness, $dispatched);
-                let local_retry_target = {
-                    let candidate = &C::policy_target(&policy).candidate;
-                    let overload_status = if $dispatched {
-                        last_external_http
-                            .as_ref()
-                            .map(|w| w.status())
-                            .or(Some($status))
-                    } else {
-                        None
-                    };
-                    let retry_decision =
-                        routecodex_v3_error::backoff_chip::resolve_local_overload_retry(
-                            &routecodex_v3_error::backoff_chip::V3LocalOverloadRetryFacts {
-                                is_local: candidate.is_local,
-                                wait_until_slot: candidate.concurrency_wait_until_slot,
-                                is_terminal_exhaustion: policy_result.decision.action
-                                    == routecodex_v3_error::V3Error05ExecutionAction::ProjectTerminal,
-                                is_retryable_source: true,
-                                status: overload_status,
-                            },
-                        )
-                        .unwrap_or(
-                            routecodex_v3_error::backoff_chip::V3LocalOverloadRetryDecision::PreserveTerminal,
-                        );
-                    if retry_decision
-                        == routecodex_v3_error::backoff_chip::V3LocalOverloadRetryDecision::RetryWithBackoff
-                    {
-                        policy_result.decision.action =
-                            routecodex_v3_error::V3Error05ExecutionAction::Reselect;
-                        policy_result.retry_selected = None;
-                        Some((
-                            candidate.provider_id.clone(),
-                            candidate.auth_alias.clone(),
-                            candidate.concurrency_backoff_ladder_ms.clone(),
-                        ))
-                    } else {
-                        None
-                    }
+                let overload_status = if $dispatched {
+                    last_external_http
+                        .as_ref()
+                        .map(|w| w.status())
+                        .or(Some($status))
+                } else {
+                    None
                 };
+                let local_retry_target =
+                    crate::hub_v1::skeleton::unified_attempt::resolve_local_overload_retry(
+                        &C::policy_target(&policy).candidate,
+                        policy_result.decision.action
+                            == routecodex_v3_error::V3Error05ExecutionAction::ProjectTerminal,
+                        true,
+                        overload_status,
+                    );
+                if local_retry_target.is_some() {
+                    policy_result.decision.action =
+                        routecodex_v3_error::V3Error05ExecutionAction::Reselect;
+                    policy_result.retry_selected = None;
+                }
                 match apply_v3_direct_policy_result(
                     policy_result,
                     C::policy_target(&policy),
@@ -1159,16 +1141,14 @@ where
                     fsm_driver.as_deref_mut(),
                 ) {
                     V3DirectPolicyStepOutcome::Retry(next) => {
-                        if let Some((provider_id, auth_alias, ladder)) = local_retry_target {
-                            failed_candidates.clear_busy_candidates();
-                            crate::operation_runner::plan_execution::execute_local_overload_backoff_retry(
+                        if let Some(retry) = local_retry_target {
+                            crate::hub_v1::skeleton::unified_attempt::execute_local_overload_retry(
                                 &request_execution_control,
-                                &provider_id,
-                                &auth_alias,
-                                ladder.as_deref(),
+                                &mut failed_candidates,
+                                &mut retry_selected,
+                                retry,
                             )
                             .await;
-                            retry_selected = None;
                             continue;
                         }
                         crate::operation_runner::plan_execution::apply_consecutive_error_backoff(
