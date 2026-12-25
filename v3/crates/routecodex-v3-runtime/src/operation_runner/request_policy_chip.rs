@@ -12,7 +12,7 @@ use super::request_fsm::{
 use super::table_fsm::l0_chips::{
     l0_match_ordered_rule, V3L0MatchedRulePort, V3L0OrderedRulePolicy,
 };
-use super::table_fsm::{decide_one, TableFsmEnabledOp};
+use super::table_fsm::{decide_one, select, TableFsmEnabledOp};
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{arith, cmp, logic, mux};
@@ -371,62 +371,51 @@ const REQUEST_PLAN_PROJECTOR_TABLE: &[(RequestPlanTemplate, RequestPlanProjector
     ),
 ];
 
+type RequestPlanProjector = fn(
+    &RequestExecutionPolicyColdTable,
+    &RequestExecutionPolicyHotInput,
+) -> Result<RequestExecutionPolicyOutcome, String>;
+
+// @table:decisions object=RequestPlanProjectorFns module=operation-runner
+const REQUEST_PLAN_PROJECTORS: &[(RequestPlanProjectorKind, RequestPlanProjector)] = &[
+    (
+        RequestPlanProjectorKind::PlanExecution,
+        project_plan_execution,
+    ),
+    (
+        RequestPlanProjectorKind::BeginAttempt,
+        project_begin_attempt,
+    ),
+    (
+        RequestPlanProjectorKind::BufferResponse,
+        project_buffer_response,
+    ),
+    (
+        RequestPlanProjectorKind::CommitClientResponse,
+        project_commit_client_response,
+    ),
+    (
+        RequestPlanProjectorKind::RaiseAttemptError,
+        project_raise_attempt_error,
+    ),
+    (RequestPlanProjectorKind::ErrorStep, project_error_step),
+    (
+        RequestPlanProjectorKind::HandoffToRelay,
+        project_handoff_to_relay,
+    ),
+    (RequestPlanProjectorKind::Finalize, project_finalize),
+];
+
 fn project_request_plan(
     cold: &RequestExecutionPolicyColdTable,
     hot: &RequestExecutionPolicyHotInput,
     kind: RequestPlanProjectorKind,
 ) -> Result<RequestExecutionPolicyOutcome, String> {
-    mux::mux2_lazy(
-        cmp::eq(kind, RequestPlanProjectorKind::PlanExecution),
-        (),
-        |_| project_plan_execution(cold, hot),
-        |_| {
-            mux::mux2_lazy(
-                cmp::eq(kind, RequestPlanProjectorKind::BeginAttempt),
-                (),
-                |_| project_begin_attempt(cold, hot),
-                |_| {
-                    mux::mux2_lazy(
-                        cmp::eq(kind, RequestPlanProjectorKind::BufferResponse),
-                        (),
-                        |_| project_buffer_response(cold, hot),
-                        |_| {
-                            mux::mux2_lazy(
-                                cmp::eq(kind, RequestPlanProjectorKind::CommitClientResponse),
-                                (),
-                                |_| project_commit_client_response(cold, hot),
-                                |_| {
-                                    mux::mux2_lazy(
-                                        cmp::eq(kind, RequestPlanProjectorKind::RaiseAttemptError),
-                                        (),
-                                        |_| project_raise_attempt_error(cold, hot),
-                                        |_| {
-                                            mux::mux2_lazy(
-                                                cmp::eq(kind, RequestPlanProjectorKind::ErrorStep),
-                                                (),
-                                                |_| project_error_step(cold, hot),
-                                                |_| {
-                                                    mux::mux2_lazy(
-                                                        cmp::eq(
-                                                            kind,
-                                                            RequestPlanProjectorKind::HandoffToRelay,
-                                                        ),
-                                                        (),
-                                                        |_| project_handoff_to_relay(cold, hot),
-                                                        |_| project_finalize(cold, hot),
-                                                    )
-                                                },
-                                            )
-                                        },
-                                    )
-                                },
-                            )
-                        },
-                    )
-                },
-            )
-        },
-    )
+    select(REQUEST_PLAN_PROJECTORS, |(row_kind, _)| {
+        cmp::eq(*row_kind, kind)
+    })
+    .map(|(_, project)| project(cold, hot))
+    .unwrap_or_else(|| Err("missing request plan projector".to_string()))
 }
 
 fn chip_project_request_execution_plan(

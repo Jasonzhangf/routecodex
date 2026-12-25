@@ -6,7 +6,7 @@
 
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, Effect, StaticChain};
-use pipeline_runtime::operators::{cmp, logic, lut, mux};
+use pipeline_runtime::operators::{cmp, logic, lut};
 use routecodex_v3_fsm::decide_one;
 use routecodex_v3_fsm::l0_chips::{l0_decide_flag_pla, V3L0FlagPlaPolicy, V3L0FlagPlaRow};
 use std::ops::ControlFlow;
@@ -178,59 +178,27 @@ fn project_envelope_accept(_state: V3ExecHandoffChainState) -> HandoffStepResult
     Ok(ControlFlow::Break(V3ExecHandoffDecision::EnvelopeAccepted))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExecHandoffEnvelopeProjectorKind {
-    PassThrough,
-    RejectIdentity,
-    ContinueOwnership,
-    AcceptEnvelope,
-}
+type HandoffProjector = fn(V3ExecHandoffChainState) -> HandoffStepResult;
 
-// @table:decisions object=ExecHandoffEnvelopeProjection module=lifecycle
-const ENVELOPE_PROJECTORS: &[(V3ExecHandoffEnvelopePla, ExecHandoffEnvelopeProjectorKind)] = &[
+// @table:decisions object=ExecHandoffEnvelopeProjections module=lifecycle
+const ENVELOPE_PROJECTIONS: &[(V3ExecHandoffEnvelopePla, HandoffProjector)] = &[
     (
         V3ExecHandoffEnvelopePla::PassThrough,
-        ExecHandoffEnvelopeProjectorKind::PassThrough,
+        project_envelope_pass_through,
     ),
     (
         V3ExecHandoffEnvelopePla::RejectIdentity,
-        ExecHandoffEnvelopeProjectorKind::RejectIdentity,
+        project_envelope_reject_identity,
     ),
     (
         V3ExecHandoffEnvelopePla::ContinueOwnership,
-        ExecHandoffEnvelopeProjectorKind::ContinueOwnership,
+        project_envelope_continue_ownership,
     ),
     (
         V3ExecHandoffEnvelopePla::AcceptEnvelope,
-        ExecHandoffEnvelopeProjectorKind::AcceptEnvelope,
+        project_envelope_accept,
     ),
 ];
-
-fn project_exec_handoff_envelope(
-    kind: ExecHandoffEnvelopeProjectorKind,
-    state: V3ExecHandoffChainState,
-) -> HandoffStepResult {
-    mux::mux2_lazy(
-        cmp::eq(kind, ExecHandoffEnvelopeProjectorKind::PassThrough),
-        (),
-        |_| project_envelope_pass_through(state),
-        |_| {
-            mux::mux2_lazy(
-                cmp::eq(kind, ExecHandoffEnvelopeProjectorKind::RejectIdentity),
-                (),
-                |_| project_envelope_reject_identity(state),
-                |_| {
-                    mux::mux2_lazy(
-                        cmp::eq(kind, ExecHandoffEnvelopeProjectorKind::ContinueOwnership),
-                        (),
-                        |_| project_envelope_continue_ownership(state),
-                        |_| project_envelope_accept(state),
-                    )
-                },
-            )
-        },
-    )
-}
 
 fn project_ownership_pass_through(state: V3ExecHandoffChainState) -> HandoffStepResult {
     Ok(ControlFlow::Continue(state))
@@ -257,59 +225,25 @@ fn project_ownership_accept(_state: V3ExecHandoffChainState) -> HandoffStepResul
     ))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExecHandoffOwnershipProjectorKind {
-    PassThrough,
-    RejectIdentity,
-    ContinuePlacement,
-    AcceptProcessOwnership,
-}
-
-// @table:decisions object=ExecHandoffOwnershipProjection module=lifecycle
-const OWNERSHIP_PROJECTORS: &[(V3ExecHandoffOwnershipPla, ExecHandoffOwnershipProjectorKind)] = &[
+// @table:decisions object=ExecHandoffOwnershipProjections module=lifecycle
+const OWNERSHIP_PROJECTIONS: &[(V3ExecHandoffOwnershipPla, HandoffProjector)] = &[
     (
         V3ExecHandoffOwnershipPla::PassThrough,
-        ExecHandoffOwnershipProjectorKind::PassThrough,
+        project_ownership_pass_through,
     ),
     (
         V3ExecHandoffOwnershipPla::RejectIdentity,
-        ExecHandoffOwnershipProjectorKind::RejectIdentity,
+        project_ownership_reject_identity,
     ),
     (
         V3ExecHandoffOwnershipPla::ContinuePlacement,
-        ExecHandoffOwnershipProjectorKind::ContinuePlacement,
+        project_ownership_continue_placement,
     ),
     (
         V3ExecHandoffOwnershipPla::AcceptProcessOwnership,
-        ExecHandoffOwnershipProjectorKind::AcceptProcessOwnership,
+        project_ownership_accept,
     ),
 ];
-
-fn project_exec_handoff_ownership(
-    kind: ExecHandoffOwnershipProjectorKind,
-    state: V3ExecHandoffChainState,
-) -> HandoffStepResult {
-    mux::mux2_lazy(
-        cmp::eq(kind, ExecHandoffOwnershipProjectorKind::PassThrough),
-        (),
-        |_| project_ownership_pass_through(state),
-        |_| {
-            mux::mux2_lazy(
-                cmp::eq(kind, ExecHandoffOwnershipProjectorKind::RejectIdentity),
-                (),
-                |_| project_ownership_reject_identity(state),
-                |_| {
-                    mux::mux2_lazy(
-                        cmp::eq(kind, ExecHandoffOwnershipProjectorKind::ContinuePlacement),
-                        (),
-                        |_| project_ownership_continue_placement(state),
-                        |_| project_ownership_accept(state),
-                    )
-                },
-            )
-        },
-    )
-}
 
 fn project_normalization_invalid(_: NormalizationInput) -> HandoffStepResult {
     Err("V3_EXEC_HANDOFF_INVALID_STEP_ORDER".into())
@@ -349,86 +283,31 @@ fn project_normalization_commit((state, live_exec): NormalizationInput) -> Hando
     ))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExecHandoffNormalizationProjectorKind {
-    InvalidStepOrder,
-    RejectHandoffExists,
-    RejectFrontIdentity,
-    RejectPidCache,
-    CommitNormalization,
-}
+type NormalizationProjector = fn(NormalizationInput) -> HandoffStepResult;
 
-// @table:decisions object=ExecHandoffNormalizationProjection module=lifecycle
-const NORMALIZATION_PROJECTORS: &[(
-    V3ExecHandoffNormalizationPla,
-    ExecHandoffNormalizationProjectorKind,
-)] = &[
+// @table:decisions object=ExecHandoffNormalizationProjections module=lifecycle
+const NORMALIZATION_PROJECTIONS: &[(V3ExecHandoffNormalizationPla, NormalizationProjector)] = &[
     (
         V3ExecHandoffNormalizationPla::InvalidStepOrder,
-        ExecHandoffNormalizationProjectorKind::InvalidStepOrder,
+        project_normalization_invalid,
     ),
     (
         V3ExecHandoffNormalizationPla::RejectHandoffExists,
-        ExecHandoffNormalizationProjectorKind::RejectHandoffExists,
+        project_normalization_handoff_exists,
     ),
     (
         V3ExecHandoffNormalizationPla::RejectFrontIdentity,
-        ExecHandoffNormalizationProjectorKind::RejectFrontIdentity,
+        project_normalization_front_identity,
     ),
     (
         V3ExecHandoffNormalizationPla::RejectPidCache,
-        ExecHandoffNormalizationProjectorKind::RejectPidCache,
+        project_normalization_pid_cache,
     ),
     (
         V3ExecHandoffNormalizationPla::CommitNormalization,
-        ExecHandoffNormalizationProjectorKind::CommitNormalization,
+        project_normalization_commit,
     ),
 ];
-
-fn project_exec_handoff_normalization(
-    kind: ExecHandoffNormalizationProjectorKind,
-    input: NormalizationInput,
-) -> HandoffStepResult {
-    mux::mux2_lazy(
-        cmp::eq(
-            kind,
-            ExecHandoffNormalizationProjectorKind::InvalidStepOrder,
-        ),
-        (),
-        |_| project_normalization_invalid(input),
-        |_| {
-            mux::mux2_lazy(
-                cmp::eq(
-                    kind,
-                    ExecHandoffNormalizationProjectorKind::RejectHandoffExists,
-                ),
-                (),
-                |_| project_normalization_handoff_exists(input),
-                |_| {
-                    mux::mux2_lazy(
-                        cmp::eq(
-                            kind,
-                            ExecHandoffNormalizationProjectorKind::RejectFrontIdentity,
-                        ),
-                        (),
-                        |_| project_normalization_front_identity(input),
-                        |_| {
-                            mux::mux2_lazy(
-                                cmp::eq(
-                                    kind,
-                                    ExecHandoffNormalizationProjectorKind::RejectPidCache,
-                                ),
-                                (),
-                                |_| project_normalization_pid_cache(input),
-                                |_| project_normalization_commit(input),
-                            )
-                        },
-                    )
-                },
-            )
-        },
-    )
-}
 
 fn flag_pattern_matches(pattern: &[Option<bool>], facts: &[bool]) -> bool {
     cmp::eq(pattern.len(), facts.len())
@@ -475,13 +354,13 @@ fn chip_exec_handoff_verify_envelope(
         |(_, _, _, _, outcome)| *outcome,
     )
     .map_err(|_| "exec handoff envelope table ambiguous or incomplete".to_string())?;
-    let projector = decide_one(
-        ENVELOPE_PROJECTORS,
+    let project = decide_one(
+        ENVELOPE_PROJECTIONS,
         |(decision, _)| cmp::eq(*decision, outcome),
-        |(_, kind)| *kind,
+        |(_, project)| *project,
     )
     .map_err(|_| "exec handoff envelope projector table ambiguous or incomplete".to_string())?;
-    project_exec_handoff_envelope(projector, state)
+    project(state)
 }
 
 fn chip_exec_handoff_verify_process_ownership(
@@ -507,13 +386,13 @@ fn chip_exec_handoff_verify_process_ownership(
         |(_, _, _, outcome)| *outcome,
     )
     .map_err(|_| "exec handoff ownership table ambiguous or incomplete".to_string())?;
-    let projector = decide_one(
-        OWNERSHIP_PROJECTORS,
+    let project = decide_one(
+        OWNERSHIP_PROJECTIONS,
         |(decision, _)| cmp::eq(*decision, outcome),
-        |(_, kind)| *kind,
+        |(_, project)| *project,
     )
     .map_err(|_| "exec handoff ownership projector table ambiguous or incomplete".to_string())?;
-    project_exec_handoff_ownership(projector, state)
+    project(state)
 }
 
 impl
@@ -559,13 +438,13 @@ impl
         input: V3ExecHandoffChainState,
         decision: Self::Decision,
     ) -> HandoffStepResult {
-        let projector = decide_one(
-            NORMALIZATION_PROJECTORS,
+        let project = decide_one(
+            NORMALIZATION_PROJECTIONS,
             |(tag, _)| cmp::eq(*tag, decision),
-            |(_, kind)| *kind,
+            |(_, project)| *project,
         )
         .map_err(|_| "exec handoff normalization projector table ambiguous".to_string())?;
-        project_exec_handoff_normalization(projector, (input, self.live_exec))
+        project((input, self.live_exec))
     }
 
     fn pla_error(&self) -> &'static str {
