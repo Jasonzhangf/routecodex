@@ -441,6 +441,9 @@ function startCargoTestDriver(probeExpression, {
     '',
   ].join('\n'));
   const env = { ...process.env, CARGO_TARGET_DIR: relative(root, targetRoot), CARGO_TARGET_DIR_ABS: targetRoot };
+  // The CI workflow sets ROUTECODEX_CI_EPHEMERAL_RUNNER=1 for every job; that
+  // switch skips host cache maintenance, which is the path these drivers assert.
+  delete env.ROUTECODEX_CI_EPHEMERAL_RUNNER;
   let driver;
   if (captureToFiles) {
     // A surviving fixture inherits the driver's stdout/stderr, so a piped
