@@ -43,7 +43,6 @@ struct ObserveDispatchRule {
     action: ObserveDispatchAction,
 }
 
-// @table:decisions object=StreamRotationObservedStages module=failure-policy
 const STREAM_ROTATION_OBSERVED_STAGES: &[(&str, bool)] = &[
     ("V3ProviderResp14Raw", true),
     ("V3ProviderRespInbound01Raw", true),

@@ -33,7 +33,6 @@ use routecodex_v3_runtime::hub_v1::usage_normalization::split_v3_canonical_usage
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 
-// @table:decisions object=ObservabilityErrorResultKinds module=admin-observability
 const OBSERVABILITY_ERROR_RESULT_KINDS: &[(&str, bool)] =
     &[("error", true), ("failed-attempt", true)];
 

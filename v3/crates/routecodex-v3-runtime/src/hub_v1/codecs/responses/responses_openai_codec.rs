@@ -8,7 +8,6 @@ use std::collections::HashSet;
 mod chat_extension_merge;
 #[path = "responses_openai_codec/tool_output.rs"]
 mod tool_output;
-// @table:decisions object=ResponsesToolOutputItemFields module=runtime-responses-openai-codec
 const RESPONSES_TOOL_OUTPUT_ITEM_FIELDS: &[(&str, bool)] = &[
     ("type", true),
     ("id", true),
@@ -20,13 +19,10 @@ const RESPONSES_TOOL_OUTPUT_ITEM_FIELDS: &[(&str, bool)] = &[
     ("content", true),
     ("routecodex_chat_extension", true),
 ];
-// @table:decisions object=ResponsesToolOutputIdentityFields module=runtime-responses-openai-codec
 const RESPONSES_TOOL_OUTPUT_IDENTITY_FIELDS: &[(&str, bool)] =
     &[("name", true), ("namespace", true)];
-// @table:decisions object=ResponsesToolResultAcceptedStatuses module=runtime-responses-openai-codec
 const RESPONSES_TOOL_RESULT_ACCEPTED_STATUSES: &[(&str, bool)] =
     &[("completed", true), ("incomplete", true)];
-// @table:decisions object=ResponsesToolSchemaPropertyFields module=runtime-responses-openai-codec
 const RESPONSES_TOOL_SCHEMA_PROPERTY_FIELDS: &[(&str, bool)] = &[
     ("type", true),
     ("description", true),
@@ -42,11 +38,9 @@ pub(super) use tool_output::{
     canonical_content as responses_tool_output_content, image_url as responses_image_url,
 };
 
-// @table:decisions object=ResponsesRequestExtensionFields module=responses-openai-codec
 const RESPONSES_REQUEST_EXTENSION_FIELDS: &[(&str, bool)] =
     &[("prompt_cache_key", true), ("store", true), ("text", true)];
 
-// @table:decisions object=ResponsesReasoningTextFields module=responses-openai-codec
 const RESPONSES_REASONING_TEXT_FIELDS: &[(&str, bool)] = &[
     ("text", true),
     ("content", true),
@@ -55,7 +49,6 @@ const RESPONSES_REASONING_TEXT_FIELDS: &[(&str, bool)] = &[
     ("thinking", true),
 ];
 
-// @table:decisions object=ResponsesImageSourceKeyFields module=responses-openai-codec
 const RESPONSES_IMAGE_SOURCE_KEY_FIELDS: &[(&str, bool)] = &[
     ("image_url", true),
     ("url", true),
@@ -63,7 +56,6 @@ const RESPONSES_IMAGE_SOURCE_KEY_FIELDS: &[(&str, bool)] = &[
     ("data", true),
 ];
 
-// @table:decisions object=ResponsesImageMediaTypeFields module=responses-openai-codec
 const RESPONSES_IMAGE_MEDIA_TYPE_FIELDS: &[(&str, bool)] =
     &[("media_type", true), ("mime_type", true)];
 
@@ -120,11 +112,9 @@ fn classify_responses_input_item_kind(item_type: &str) -> ResponsesInputItemKind
     .unwrap_or(ResponsesInputItemKind::Unsupported)
 }
 
-// @table:decisions object=ResponsesManagedToolDeclarationType module=responses-openai-codec
 const RESPONSES_MANAGED_TOOL_DECLARATION_TYPES: &[(&str, bool)] =
     &[("namespace", true), ("function", true), ("custom", true)];
 
-// @table:decisions object=ResponsesOpaquePartType module=responses-openai-codec
 const RESPONSES_OPAQUE_PART_TYPES: &[(&str, bool)] = &[("encrypted_content", true)];
 
 fn in_managed_declaration_types(kind: Option<&str>) -> bool {
@@ -476,7 +466,6 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
     )
 }
 
-// @table:decisions object=ResponsesReasoningAllowedFields module=responses-openai-codec
 const RESPONSES_REASONING_ALLOWED_FIELDS: &[(&str, bool)] = &[
     ("effort", true),
     ("summary", true),
@@ -484,7 +473,6 @@ const RESPONSES_REASONING_ALLOWED_FIELDS: &[(&str, bool)] = &[
     ("context", true),
     ("mode", true),
 ];
-// @table:decisions object=ResponsesReasoningEffortValues module=responses-openai-codec
 const RESPONSES_REASONING_EFFORT_VALUES: &[(&str, bool)] = &[
     ("none", true),
     ("minimal", true),
@@ -494,10 +482,8 @@ const RESPONSES_REASONING_EFFORT_VALUES: &[(&str, bool)] = &[
     ("xhigh", true),
     ("max", true),
 ];
-// @table:decisions object=ResponsesReasoningSummaryValues module=responses-openai-codec
 const RESPONSES_REASONING_SUMMARY_VALUES: &[(&str, bool)] =
     &[("auto", true), ("concise", true), ("detailed", true)];
-// @table:decisions object=ResponsesReasoningContextValues module=responses-openai-codec
 const RESPONSES_REASONING_CONTEXT_VALUES: &[(&str, bool)] =
     &[("auto", true), ("current_turn", true), ("all_turns", true)];
 
@@ -1491,19 +1477,15 @@ fn copy_v3_responses_item_extension_fields(
     Ok(())
 }
 
-// @table:decisions object=ResponsesOpenAiChatTextContentPartTypes module=responses-codec
 const RESPONSES_OPENAI_CHAT_TEXT_PART_TYPES: &[(&str, bool)] =
     &[("input_text", true), ("output_text", true), ("text", true)];
-// @table:decisions object=ResponsesOpenAiChatReasoningContentPartTypes module=responses-codec
 const RESPONSES_OPENAI_CHAT_REASONING_PART_TYPES: &[(&str, bool)] = &[
     ("reasoning_text", true),
     ("thinking", true),
     ("reasoning", true),
 ];
-// @table:decisions object=ResponsesOpenAiChatImageContentPartTypes module=responses-codec
 const RESPONSES_OPENAI_CHAT_IMAGE_PART_TYPES: &[(&str, bool)] =
     &[("input_image", true), ("image_url", true)];
-// @table:decisions object=ResponsesOpenAiChatRefusalContentPartTypes module=responses-codec
 const RESPONSES_OPENAI_CHAT_REFUSAL_PART_TYPES: &[(&str, bool)] = &[("refusal", true)];
 
 fn build_v3_openai_chat_content_from_responses_content(
@@ -1775,7 +1757,6 @@ fn normalize_v3_codex_integer_tool_schema(tool: &mut Value) {
     }
 }
 
-// @table:decisions object=CodexToolSchemaFields module=responses-openai-codec
 const CODEX_TOOL_SCHEMA_FIELDS: &[(&str, bool)] = &[
     ("description", true),
     ("name", true),

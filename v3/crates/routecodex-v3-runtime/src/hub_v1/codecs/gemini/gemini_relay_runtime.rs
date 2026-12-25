@@ -745,7 +745,6 @@ fn provider_failure_output(
     }
 }
 
-// @table:decisions object=GeminiModelActionSuffixes module=gemini-codec
 const GEMINI_MODEL_ACTION_SUFFIXES: &[(&str, bool)] = &[
     ("/generateContent", true),
     (":generateContent", true),

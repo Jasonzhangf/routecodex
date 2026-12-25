@@ -14,10 +14,8 @@ impl fmt::Display for ProfileError {
 }
 impl std::error::Error for ProfileError {}
 
-// @table:decisions object=FieldWalkerRequiredWhitelistProtocols module=operation-runner
 const FIELD_WALKER_REQUIRED_WHITELIST_PROTOCOLS: &[(&str, bool)] =
     &[("responses", true), ("gemini", true)];
-// @table:decisions object=FieldWalkerRuleShapes module=operation-runner
 const FIELD_WALKER_RULE_SHAPES: &[(&str, bool)] = &[
     ("object", true),
     ("array", true),
@@ -394,7 +392,6 @@ impl FieldProfile {
                         if !table_fsm::member(&self.inventory, &predicate.path) {
                             return Err(ProfileError("unauthorized predicate path".into()));
                         }
-                        // @table:decisions object=FieldWalkerPredicateStates module=operation-runner
                         const FIELD_WALKER_PREDICATE_STATES: &[(&str, bool)] =
                             &[("present", true), ("missing", true)];
                         if predicate.state.as_deref().is_some_and(|state| {

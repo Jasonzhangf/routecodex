@@ -273,7 +273,6 @@ pub(crate) fn build_v3_responses_reasoning_item_from_openai_chat_message(
     }
 
     if summary.is_empty() {
-        // @table:decisions object=ResponsesReasoningAliasFields module=responses-openai-codec
         const RESPONSES_REASONING_ALIAS_FIELDS: &[(&str, bool)] =
             &[("reasoning_content", true), ("reasoning_text", true)];
         if let Some(text) = routecodex_v3_config::table_fsm::matching_map(

@@ -6,7 +6,6 @@ use super::V3HubProviderWireProtocol;
 pub(crate) use crate::protocol_contract::project_image_part;
 use crate::protocol_contract::IMAGE_PLACEHOLDER;
 
-// @table:decisions object=ImagePlaceholderToolOutputTypes module=provider-compat-images
 const IMAGE_PLACEHOLDER_TOOL_OUTPUT_TYPES: &[(&str, bool)] = &[
     ("function_call_output", true),
     ("custom_tool_call_output", true),

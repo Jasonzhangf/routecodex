@@ -210,7 +210,6 @@ fn v3_custom_tool_thinking_wrapper_at_resp03(
     Some((fields, native_input))
 }
 
-// @table:decisions object=ToolThinkingResponseFields module=resp-chat-process
 const TOOL_THINKING_RESPONSE_FIELDS: &[(&str, bool)] = &[
     ("reason", true),
     ("goal_alignment_confidence", true),
@@ -325,7 +324,6 @@ fn strip_v3_tool_thinking_fields_from_parameter_value_at_resp03(value: &mut Valu
     }
 }
 
-// @table:decisions object=Resp03ToolThinkingPayloadKeys module=runtime-resp03-governed
 const RESP03_TOOL_THINKING_PAYLOAD_KEYS: &[(&str, bool)] = &[
     ("arguments", true),
     ("input", true),
@@ -333,13 +331,11 @@ const RESP03_TOOL_THINKING_PAYLOAD_KEYS: &[(&str, bool)] = &[
     ("args", true),
     ("function", true),
 ];
-// @table:decisions object=Resp03ToolCallItemTypes module=runtime-resp03-governed
 const RESP03_TOOL_CALL_ITEM_TYPES: &[(&str, bool)] = &[
     ("function_call", true),
     ("custom_tool_call", true),
     ("tool_call", true),
 ];
-// @table:decisions object=Resp03ToolCallObjectTypes module=runtime-resp03-governed
 const RESP03_TOOL_CALL_OBJECT_TYPES: &[(&str, bool)] = &[
     ("tool_use", true),
     ("tool_call", true),
@@ -1597,7 +1593,6 @@ fn strip_v3_relay_control_marker_string(
     Ok(true)
 }
 
-// @table:decisions object=RelayControlTextPartKind module=chat-process-resp
 #[rustfmt::skip]
 const RELAY_CONTROL_TEXT_PART_KINDS: &[(&str, bool)] = &[
     ("text", true),
@@ -1920,7 +1915,6 @@ const RESPONSES_TEXT_SLOT_ITEMS: &[(&str, ResponsesTextSlotKind)] = &[
     ("message", ResponsesTextSlotKind::MessageParts),
 ];
 
-// @table:decisions object=ResponsesTextSlotPart module=chat-process-resp
 #[rustfmt::skip]
 const RESPONSES_TEXT_SLOT_PARTS: &[(&str, bool)] = &[
     ("output_text", true),

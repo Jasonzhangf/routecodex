@@ -3,7 +3,6 @@ use super::V3HubEntryProtocol;
 use crate::protocol_tables::stage_tables::{run_stage, run_stage_with_context, V3Stage};
 use serde_json::{json, Map, Value};
 
-// @table:decisions object=ResponsesToolAssociationFields module=outbound-format
 const RESPONSES_TOOL_ASSOCIATION_FIELDS: &[(&str, bool)] = &[
     ("tool_index", true),
     ("declaration_index", true),
@@ -378,11 +377,6 @@ pub(crate) enum V3OutboundTargetProtocol {
 type OutboundProjectionTransform =
     fn(&mut Value, bool, &mut Vec<V3ProjectionDropRecord>) -> Result<(), String>;
 
-struct OutboundProtocolHandler {
-    protocol: V3OutboundTargetProtocol,
-    transform: OutboundProjectionTransform,
-}
-
 impl V3OutboundTargetProtocol {
     fn as_str(self) -> &'static str {
         super::outbound_target_name(self)
@@ -652,8 +646,8 @@ fn apply_outbound_projection_transforms(
             });
         }
     }
-    let handler = outbound_protocol_handler(target_protocol);
-    (handler.transform)(projected, preserve_responses_custom_tools, drops)?;
+    let transform = outbound_protocol_handler(target_protocol);
+    transform(projected, preserve_responses_custom_tools, drops)?;
     Ok(())
 }
 
@@ -704,33 +698,27 @@ fn apply_gemini_projection(
     Ok(())
 }
 
-// @table:protocols object=OutboundProtocolHandler module=outbound-format
-const OUTBOUND_PROTOCOL_HANDLERS: &[OutboundProtocolHandler] = &[
-    OutboundProtocolHandler {
-        protocol: V3OutboundTargetProtocol::OpenAiResponses,
-        transform: apply_openai_responses_projection,
-    },
-    OutboundProtocolHandler {
-        protocol: V3OutboundTargetProtocol::OpenAiChat,
-        transform: apply_openai_chat_projection,
-    },
-    OutboundProtocolHandler {
-        protocol: V3OutboundTargetProtocol::Anthropic,
-        transform: apply_anthropic_projection,
-    },
-    OutboundProtocolHandler {
-        protocol: V3OutboundTargetProtocol::Gemini,
-        transform: apply_gemini_projection,
-    },
+// @table:protocols id=outbound.protocol_handlers direction=out
+const OUTBOUND_PROTOCOL_HANDLERS: &[(V3OutboundTargetProtocol, OutboundProjectionTransform)] = &[
+    (
+        V3OutboundTargetProtocol::OpenAiResponses,
+        apply_openai_responses_projection,
+    ),
+    (
+        V3OutboundTargetProtocol::OpenAiChat,
+        apply_openai_chat_projection,
+    ),
+    (
+        V3OutboundTargetProtocol::Anthropic,
+        apply_anthropic_projection,
+    ),
+    (V3OutboundTargetProtocol::Gemini, apply_gemini_projection),
 ];
 
-fn outbound_protocol_handler(
-    protocol: V3OutboundTargetProtocol,
-) -> &'static OutboundProtocolHandler {
-    routecodex_v3_config::table_fsm::select(OUTBOUND_PROTOCOL_HANDLERS, |row| {
-        row.protocol == protocol
-    })
-    .expect("outbound protocol handler table must cover every target protocol")
+fn outbound_protocol_handler(protocol: V3OutboundTargetProtocol) -> OutboundProjectionTransform {
+    routecodex_v3_config::table_fsm::select(OUTBOUND_PROTOCOL_HANDLERS, |row| row.0 == protocol)
+        .map(|row| row.1)
+        .expect("outbound protocol handler table must cover every target protocol")
 }
 
 fn consume_gemini_transport_intent(projected: &mut Value) -> Result<(), String> {
@@ -758,7 +746,6 @@ fn project_responses_request_chat_extension_to_openai_responses(
     let row = projected
         .as_object_mut()
         .ok_or_else(|| "OpenAI Responses projection requires an object".to_string())?;
-    // @table:decisions object=ResponsesRequestChatExtensionField module=outbound-format
     const RESPONSES_REQUEST_CHAT_EXTENSION_FIELDS: &[(&str, bool)] = &[
         ("metadata", true),
         ("prompt_cache_key", true),
@@ -946,9 +933,7 @@ fn project_responses_text_format_to_openai_chat_response_format(
     }
 }
 
-// @table:decisions object=ResponsesTextFormatKey module=outbound-format
 const RESPONSES_TEXT_FORMAT_KEYS: &[(&str, bool)] = &[("type", true)];
-// @table:decisions object=ResponsesTextFormatJsonSchemaKey module=outbound-format
 const RESPONSES_TEXT_FORMAT_JSON_SCHEMA_KEYS: &[(&str, bool)] = &[
     ("type", true),
     ("name", true),

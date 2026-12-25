@@ -23,11 +23,10 @@ const OUTBOUND_TARGET_NAMES: &[(V3OutboundTargetProtocol, &str)] = &[
     (V3OutboundTargetProtocol::Gemini, "gemini"),
 ];
 
-// @table:decisions object=ChatRoleFamily module=outbound-format
+// @table:protocols id=outbound.system_instruction_roles direction=wire
 const SYSTEM_INSTRUCTION_ROLES: &[(&str, bool)] = &[("system", true), ("developer", true)];
 const NON_ASSISTANT_ROLES: &[(&str, bool)] =
     &[("user", true), ("system", true), ("developer", true)];
-// @table:decisions object=ToolResultRoles module=runtime-outbound
 const TOOL_RESULT_ROLES: &[(&str, bool)] = &[("tool", true)];
 
 // @table:decisions object=ResponsesTextFormatClass module=outbound-format
@@ -49,23 +48,20 @@ const RESPONSES_TEXT_FORMAT_CLASSES: &[(&str, ResponsesTextFormatClass)] = &[
 // @table:decisions object=ChatRoleWireAlias module=outbound-format
 const ROLE_WIRE_ALIASES: &[(&str, &str)] = &[("developer", "system")];
 
-// @table:decisions object=ChatRoleFamily module=outbound-format
+// @table:protocols id=outbound.assistant_roles direction=wire
 const ASSISTANT_ROLES: &[(&str, bool)] = &[("assistant", true)];
 
 // @table:decisions object=GeminiNativeRoleAlias module=outbound-format
 const GEMINI_NATIVE_ROLE_ALIASES: &[(&str, &str)] = &[("assistant", "model")];
 
-// @table:decisions object=ToolResultPartType module=outbound-format
 const RETAINED_TOOL_RESULT_PART_TYPES: &[(&str, bool)] = &[("image_url", true), ("file", true)];
 
-// @table:decisions object=OpenAiSearchToolKind module=outbound-format
 const UNMAPPED_OPENAI_SEARCH_KINDS: &[(&str, bool)] = &[
     ("web_search", true),
     ("web_search_preview", true),
     ("web_search_preview_2025_03_11", true),
 ];
 
-// @table:decisions object=ToolChoiceKind module=outbound-format
 const REQUIRED_TOOL_CHOICE_KINDS: &[(&str, bool)] = &[("required", true)];
 const HOSTED_TOOL_SEARCH_KINDS: &[(&str, bool)] = &[("tool_search", true)];
 
@@ -85,21 +81,18 @@ const CHAT_PROVIDER_TOOL_KIND_CLASSES: &[(&str, ChatProviderToolKindClass)] = &[
     ("custom", ChatProviderToolKindClass::Custom),
 ];
 
-// @table:decisions object=ToolFieldFamily module=outbound-format
 const CUSTOM_TOOL_RETAINED_FIELDS: &[(&str, bool)] = &[
     ("type", true),
     ("name", true),
     ("description", true),
     ("format", true),
 ];
-// @table:decisions object=ToolSearchRetainedFields module=runtime-outbound
 const TOOL_SEARCH_RETAINED_FIELDS: &[(&str, bool)] = &[
     ("type", true),
     ("execution", true),
     ("description", true),
     ("parameters", true),
 ];
-// @table:decisions object=FunctionToolRetainedFields module=runtime-outbound
 const FUNCTION_TOOL_RETAINED_FIELDS: &[(&str, bool)] = &[
     ("name", true),
     ("description", true),
@@ -107,7 +100,6 @@ const FUNCTION_TOOL_RETAINED_FIELDS: &[(&str, bool)] = &[
     ("strict", true),
 ];
 
-// @table:decisions object=GeminiToolChoiceField module=outbound-format
 const GEMINI_TOOL_CHOICE_FIELDS: &[(&str, bool)] = &[
     ("type", true),
     ("mode", true),
@@ -117,18 +109,15 @@ const GEMINI_TOOL_CHOICE_FIELDS: &[(&str, bool)] = &[
     ("function", true),
 ];
 
-// @table:decisions object=GeminiNativeRequestField module=outbound-format
 const GEMINI_NATIVE_RESTORED_EXCLUDED_FIELDS: &[(&str, bool)] = &[
     ("tools", true),
     ("toolConfig", true),
     ("generationConfig", true),
 ];
 
-// @table:decisions object=GeminiToolDeclarationType module=outbound-format
 const GEMINI_EXCLUDED_TOOL_DECLARATION_TYPES: &[(&str, bool)] =
     &[("namespace", true), ("function", true), ("custom", true)];
 
-// @table:decisions object=GeminiReasoningLevel module=outbound-format
 const GEMINI_REASONING_EFFORT_LEVELS: &[(&str, bool)] = &[
     ("minimal", true),
     ("low", true),
@@ -136,7 +125,6 @@ const GEMINI_REASONING_EFFORT_LEVELS: &[(&str, bool)] = &[
     ("high", true),
 ];
 
-// @table:decisions object=GeminiReasoningCapability module=outbound-format
 const GEMINI_REASONING_CAPABILITIES: &[(&str, bool)] = &[("reasoning", true), ("thinking", true)];
 
 /// Cold policy carrying every outbound-format decision table. The circuit and

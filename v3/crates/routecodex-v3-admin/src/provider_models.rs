@@ -969,7 +969,6 @@ fn openai_chat_has_reasoning(body: &Value) -> bool {
             })
         })
 }
-// @table:decisions object=AnthropicReasoningPartTypes module=admin-provider-models
 const ANTHROPIC_REASONING_PART_TYPES: &[(&str, bool)] =
     &[("thinking", true), ("redacted_thinking", true)];
 
@@ -1015,69 +1014,45 @@ fn responses_has_reasoning(body: &Value) -> bool {
         })
 }
 
-struct ProviderProbeResponseHandler {
-    provider_type: &'static str,
-    response_shape: ProviderProbeResponseShape,
-}
-
-// @table:decisions object=ProviderProbeResponseHandler module=provider-models
-const PROVIDER_PROBE_RESPONSE_HANDLERS: &[ProviderProbeResponseHandler] = &[
-    ProviderProbeResponseHandler {
-        provider_type: "openai_chat",
-        response_shape: ProviderProbeResponseShape::OpenAiChat,
-    },
-    ProviderProbeResponseHandler {
-        provider_type: "anthropic",
-        response_shape: ProviderProbeResponseShape::Anthropic,
-    },
-    ProviderProbeResponseHandler {
-        provider_type: "gemini",
-        response_shape: ProviderProbeResponseShape::Gemini,
-    },
-    ProviderProbeResponseHandler {
-        provider_type: "responses",
-        response_shape: ProviderProbeResponseShape::Responses,
-    },
+// @table:protocols id=admin.provider_probe_response_handlers direction=provider
+const PROVIDER_PROBE_RESPONSE_HANDLERS: &[(&str, ProviderProbeResponseShape)] = &[
+    ("openai_chat", ProviderProbeResponseShape::OpenAiChat),
+    ("anthropic", ProviderProbeResponseShape::Anthropic),
+    ("gemini", ProviderProbeResponseShape::Gemini),
+    ("responses", ProviderProbeResponseShape::Responses),
 ];
 
-fn provider_probe_response_handler(
-    provider_type: &str,
-) -> Option<&'static ProviderProbeResponseHandler> {
+fn provider_probe_response_handler(provider_type: &str) -> Option<ProviderProbeResponseShape> {
     routecodex_v3_config::table_fsm::select(PROVIDER_PROBE_RESPONSE_HANDLERS, |row| {
-        row.provider_type == provider_type
+        row.0 == provider_type
     })
+    .map(|row| row.1)
 }
 
 fn has_completion(provider_type: &str, body: &Value) -> bool {
-    provider_probe_response_handler(provider_type).is_some_and(|handler| {
-        match handler.response_shape {
-            ProviderProbeResponseShape::OpenAiChat => openai_chat_has_completion(body),
-            ProviderProbeResponseShape::Anthropic => anthropic_has_completion(body),
-            ProviderProbeResponseShape::Gemini => gemini_has_completion(body),
-            ProviderProbeResponseShape::Responses => responses_has_completion(body),
-        }
+    provider_probe_response_handler(provider_type).is_some_and(|handler| match handler {
+        ProviderProbeResponseShape::OpenAiChat => openai_chat_has_completion(body),
+        ProviderProbeResponseShape::Anthropic => anthropic_has_completion(body),
+        ProviderProbeResponseShape::Gemini => gemini_has_completion(body),
+        ProviderProbeResponseShape::Responses => responses_has_completion(body),
     })
 }
 
 fn has_tool_call(provider_type: &str, body: &Value) -> bool {
-    provider_probe_response_handler(provider_type).is_some_and(|handler| {
-        match handler.response_shape {
-            ProviderProbeResponseShape::OpenAiChat => openai_chat_has_tool_call(body),
-            ProviderProbeResponseShape::Anthropic => anthropic_has_tool_call(body),
-            ProviderProbeResponseShape::Gemini => gemini_has_tool_call(body),
-            ProviderProbeResponseShape::Responses => responses_has_tool_call(body),
-        }
+    provider_probe_response_handler(provider_type).is_some_and(|handler| match handler {
+        ProviderProbeResponseShape::OpenAiChat => openai_chat_has_tool_call(body),
+        ProviderProbeResponseShape::Anthropic => anthropic_has_tool_call(body),
+        ProviderProbeResponseShape::Gemini => gemini_has_tool_call(body),
+        ProviderProbeResponseShape::Responses => responses_has_tool_call(body),
     })
 }
 
 fn has_reasoning_output(provider_type: &str, body: &Value) -> bool {
-    provider_probe_response_handler(provider_type).is_some_and(|handler| {
-        match handler.response_shape {
-            ProviderProbeResponseShape::OpenAiChat => openai_chat_has_reasoning(body),
-            ProviderProbeResponseShape::Anthropic => anthropic_has_reasoning(body),
-            ProviderProbeResponseShape::Gemini => gemini_has_reasoning(body),
-            ProviderProbeResponseShape::Responses => responses_has_reasoning(body),
-        }
+    provider_probe_response_handler(provider_type).is_some_and(|handler| match handler {
+        ProviderProbeResponseShape::OpenAiChat => openai_chat_has_reasoning(body),
+        ProviderProbeResponseShape::Anthropic => anthropic_has_reasoning(body),
+        ProviderProbeResponseShape::Gemini => gemini_has_reasoning(body),
+        ProviderProbeResponseShape::Responses => responses_has_reasoning(body),
     })
 }
 

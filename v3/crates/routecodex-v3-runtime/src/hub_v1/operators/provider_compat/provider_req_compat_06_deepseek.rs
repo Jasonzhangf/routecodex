@@ -5,12 +5,10 @@
 
 use serde_json::Value;
 
-// @table:decisions object=DeepseekCompatProfiles module=provider-compat-deepseek
 const DEEPSEEK_COMPAT_PROFILES: &[(&str, bool)] = &[
     ("chat:deepseek-max", true),
     ("responses:deepseek-console-go", true),
 ];
-// @table:decisions object=DeepseekV4CompatModels module=provider-compat-deepseek
 const DEEPSEEK_V4_COMPAT_MODELS: &[(&str, bool)] =
     &[("deepseek-v4-flash", true), ("deepseek-v4.1-flash", true)];
 

@@ -12,7 +12,6 @@ use super::V3OutboundTargetProtocol;
 #[cfg(test)]
 mod signature_target_projection_tests;
 
-// @table:decisions object=ResponsesImagePartTypes module=outbound-format
 const RESPONSES_IMAGE_PART_TYPES: &[(&str, bool)] = &[("image_url", true), ("input_image", true)];
 
 pub(super) fn normalize_responses_content_part_for_role(

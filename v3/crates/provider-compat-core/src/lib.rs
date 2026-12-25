@@ -471,7 +471,6 @@ fn validate_provider_payload_boundary(payload: &Value) -> Result<(), String> {
     let Some(root) = payload.as_object() else {
         return Ok(());
     };
-    // @table:decisions object=ProviderCompatControlFields module=provider-compat
     const CONTROL_FIELDS: &[(&str, bool)] = &[
         ("semantics", true),
         ("processed", true),
@@ -690,7 +689,6 @@ fn is_search_route(adapter_context: &AdapterContext) -> bool {
         .as_ref()
         .map(|value| value.trim().to_ascii_lowercase())
         .unwrap_or_default();
-    // @table:decisions object=SearchRoutePrefix module=provider-compat
     const SEARCH_ROUTE_PREFIXES: &[(&str, bool)] = &[("web_search", true), ("search", true)];
     routecodex_v3_fsm::select(SEARCH_ROUTE_PREFIXES, |&(prefix, _)| {
         route_id.starts_with(prefix)
@@ -905,7 +903,6 @@ fn apply_glm_auto_thinking(root: &mut Map<String, Value>) {
     if model_id.starts_with("glm-4.6v") {
         return;
     }
-    // @table:decisions object=GlmAutoThinkingPrefix module=provider-compat
     const GLM_AUTO_THINKING_PREFIXES: &[(&str, bool)] = &[
         ("glm-4.7", true),
         ("glm-4.6", true),

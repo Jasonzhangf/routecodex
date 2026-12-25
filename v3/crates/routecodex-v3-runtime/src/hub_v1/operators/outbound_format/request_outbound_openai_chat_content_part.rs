@@ -1,12 +1,10 @@
 use serde_json::{Map, Value};
 
-// @table:decisions object=OpenAiChatTextPartAliases module=outbound-format
 const OPENAI_CHAT_TEXT_PART_ALIASES: &[(&str, bool)] = &[
     ("input_text", true),
     ("output_text", true),
     ("commentary", true),
 ];
-// @table:decisions object=OpenAiChatImagePartAliases module=outbound-format
 const OPENAI_CHAT_IMAGE_PART_ALIASES: &[(&str, bool)] = &[("input_image", true)];
 
 pub(super) fn normalize_openai_chat_message_content_part(part: &Value) -> Result<Value, String> {

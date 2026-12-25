@@ -36,10 +36,8 @@ fn native(
     item
 }
 
-// @table:decisions object=ResponsesToolMarkupTextPartTypes module=runtime-tool-markup
 const RESPONSES_TOOL_MARKUP_TEXT_PART_TYPES: &[(&str, bool)] =
     &[("text", true), ("output_text", true)];
-// @table:decisions object=ResponsesToolMarkupMessageFields module=runtime-tool-markup
 const RESPONSES_TOOL_MARKUP_MESSAGE_FIELDS: &[(&str, bool)] = &[
     ("id", true),
     ("type", true),
@@ -48,13 +46,10 @@ const RESPONSES_TOOL_MARKUP_MESSAGE_FIELDS: &[(&str, bool)] = &[
     ("content", true),
     ("output_index", true),
 ];
-// @table:decisions object=ResponsesToolMarkupTextItemFields module=runtime-tool-markup
 const RESPONSES_TOOL_MARKUP_TEXT_ITEM_FIELDS: &[(&str, bool)] =
     &[("id", true), ("type", true), ("text", true)];
-// @table:decisions object=ResponsesToolMarkupToolCallTypes module=runtime-tool-markup
 const RESPONSES_TOOL_MARKUP_TOOL_CALL_TYPES: &[(&str, bool)] =
     &[("function_call", true), ("custom_tool_call", true)];
-// @table:decisions object=ResponsesToolMarkupAssistantMessageFields module=runtime-tool-markup
 const RESPONSES_TOOL_MARKUP_ASSISTANT_MESSAGE_FIELDS: &[(&str, bool)] = &[
     ("id", true),
     ("type", true),
@@ -63,10 +58,8 @@ const RESPONSES_TOOL_MARKUP_ASSISTANT_MESSAGE_FIELDS: &[(&str, bool)] = &[
     ("content", true),
 ];
 
-// @table:decisions object=ResponsesToolMarkupRequiredTextPartFields module=runtime-tool-markup
 const RESPONSES_TOOL_MARKUP_REQUIRED_TEXT_PART_FIELDS: &[(&str, bool)] =
     &[("type", true), ("text", true)];
-// @table:decisions object=ResponsesToolMarkupEmptyOptionalFields module=runtime-tool-markup
 const RESPONSES_TOOL_MARKUP_EMPTY_OPTIONAL_FIELDS: &[(&str, bool)] =
     &[("annotations", true), ("logprobs", true)];
 

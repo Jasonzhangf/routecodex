@@ -95,10 +95,8 @@ impl FlightRecordStore {
     }
 }
 
-// @table:decisions object=FlightRecordTopLevelArtifacts module=flight-record
 const FLIGHT_RECORD_TOP_LEVEL_ARTIFACTS: &[(&str, bool)] =
     &[("client-request.json", true), ("replay.sh", true)];
-// @table:decisions object=FlightRecordAttemptArtifacts module=flight-record
 const FLIGHT_RECORD_ATTEMPT_ARTIFACTS: &[(&str, bool)] = &[
     ("provider-request.json", true),
     ("provider-response.json", true),

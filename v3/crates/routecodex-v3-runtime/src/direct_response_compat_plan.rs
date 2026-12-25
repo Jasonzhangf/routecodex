@@ -208,7 +208,6 @@ fn evaluate_direct_response_compat_plan_rules(
     )
 }
 
-// @table:decisions object=DirectReasoningCapabilityAliases module=runtime-direct-response-hooks
 const DIRECT_REASONING_CAPABILITY_ALIASES: &[(&str, bool)] =
     &[("reasoning", true), ("thinking", true)];
 

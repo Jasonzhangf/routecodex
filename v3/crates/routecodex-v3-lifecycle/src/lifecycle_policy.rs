@@ -99,7 +99,6 @@ const LIFECYCLE_RESOURCES: &[LifecycleResourceRule] = &[
 // Discrete control decisions
 // ---------------------------------------------------------------------------
 
-// @table:decisions object=ControlClientDisconnectKind module=lifecycle
 const CONTROL_CLIENT_DISCONNECT_KINDS: &[(std::io::ErrorKind, bool)] = &[
     (std::io::ErrorKind::BrokenPipe, true),
     (std::io::ErrorKind::UnexpectedEof, true),

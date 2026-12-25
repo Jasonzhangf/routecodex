@@ -223,7 +223,6 @@ fn normalize_v3_direct_thinking_object(
     true
 }
 
-// @table:decisions object=ThinkingCompatOutputItemFields module=shared-direct-thinking-compat
 const THINKING_COMPAT_OUTPUT_ITEM_FIELDS: &[(&str, bool)] = &[
     ("id", true),
     ("type", true),
@@ -232,14 +231,12 @@ const THINKING_COMPAT_OUTPUT_ITEM_FIELDS: &[(&str, bool)] = &[
     ("content", true),
     ("text", true),
 ];
-// @table:decisions object=ThinkingCompatOutputTextPartFields module=shared-direct-thinking-compat
 const THINKING_COMPAT_OUTPUT_TEXT_PART_FIELDS: &[(&str, bool)] = &[
     ("type", true),
     ("text", true),
     ("annotations", true),
     ("logprobs", true),
 ];
-// @table:decisions object=ThinkingCompatOutputTextOptionalFields module=shared-direct-thinking-compat
 const THINKING_COMPAT_OUTPUT_TEXT_OPTIONAL_FIELDS: &[(&str, bool)] =
     &[("annotations", true), ("logprobs", true)];
 
@@ -384,7 +381,6 @@ fn reasoning_summary_value(reasoning: &[String]) -> Value {
     )
 }
 
-// @table:decisions object=SharedThinkingCompleteToolTypes module=runtime-thinking-compat
 const SHARED_THINKING_COMPLETE_TOOL_TYPES: &[(&str, bool)] = &[
     ("function_call", true),
     ("custom_tool_call", true),

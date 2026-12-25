@@ -13,7 +13,6 @@ use thiserror::Error;
 pub type V3ResponsesSseTransportObject = V3SseTransportObject;
 pub type V3ResponsesSseExtension = V3SseExtension;
 
-// @table:decisions object=ResponsesDocumentExtensionFields module=protocols-responses-sse
 const RESPONSES_DOCUMENT_EXTENSION_FIELDS: &[(&str, bool)] = &[
     ("id", true),
     ("status", true),

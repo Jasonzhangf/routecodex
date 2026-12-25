@@ -132,7 +132,6 @@ enum DeliveryFact {
     Remaining,
 }
 
-// @table:decisions object=ActiveKeyDeliverySource module=error
 const DELIVERY_SOURCES: &[(V3ErrorSourceKind, bool)] = &[
     (V3ErrorSourceKind::ProviderFailure, true),
     (V3ErrorSourceKind::RuntimeFailure, true),

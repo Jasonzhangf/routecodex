@@ -551,7 +551,6 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
     }
 }
 
-// @table:decisions object=DirectRefillTerminalEventTypes module=runtime-kernel-entrypoints
 const DIRECT_REFILL_TERMINAL_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.completed", true),
     ("response.incomplete", true),

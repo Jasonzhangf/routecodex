@@ -2437,7 +2437,6 @@ pub(crate) fn settle_v3_provider_failure_outer(
                 message,
             })?,
     };
-    // @table:decisions object=ProviderHealthRotationQueueStates module=provider-failure-policy
     const PROVIDER_HEALTH_ROTATION_QUEUE_STATES: &[(&str, bool)] =
         &[("cooldown", true), ("recovery_trial_failed", true)];
     if routecodex_v3_config::table_fsm::select(

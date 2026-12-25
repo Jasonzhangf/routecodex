@@ -866,7 +866,6 @@ impl V3CodexSamplePersistFailureLedger {
     }
 }
 
-// @table:decisions object=CodexSampleProviderSnapshotFiles module=debug
 const CODEX_SAMPLE_PROVIDER_SNAPSHOT_FILES: &[(&str, bool)] = &[
     ("provider-request.json", true),
     ("provider-response.json", true),

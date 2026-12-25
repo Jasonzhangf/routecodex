@@ -61,7 +61,6 @@ enum V3RelayAttemptCollectFailure {
     Observation(String),
 }
 
-// @table:decisions object=RelayTransportErrorCodes module=runtime-relay-core
 const RELAY_TRANSPORT_ERROR_CODES: &[(&str, bool)] = &[
     ("provider_transport_error", true),
     ("provider_response_header_timeout", true),

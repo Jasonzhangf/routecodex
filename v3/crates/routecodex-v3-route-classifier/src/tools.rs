@@ -4,7 +4,6 @@ use serde_json::Value;
 
 use crate::shell::classify_shell_command;
 
-// @table:decisions object=ThinkingToolExactNames module=route-classifier
 #[rustfmt::skip]
 const THINKING_TOOL_EXACT: &[&str] = &[
     "analyze_code", "analyze_document", "compare_files", "inspect_file", "review_code",
@@ -12,46 +11,36 @@ const THINKING_TOOL_EXACT: &[&str] = &[
     "read_document", "view_file", "view_code", "view_document", "view_image", "open_file",
     "get_file", "describe_current_request",
 ];
-// @table:decisions object=WriteToolExactNames module=route-classifier
 #[rustfmt::skip]
 const WRITE_TOOL_EXACT: &[&str] = &[
     "edit", "write", "multiedit", "apply_patch", "write_file", "create_file", "modify_file",
     "edit_file", "update_file", "save_file", "append_file", "replace_file",
 ];
-// @table:decisions object=SearchToolExactNames module=route-classifier
 #[rustfmt::skip]
 const SEARCH_TOOL_EXACT: &[&str] = &[
     "list", "search_files", "find_files", "search_documents", "search_repo", "glob_search",
     "grep_files", "code_search", "lookup_symbol", "list_files", "list_directory", "list_dir",
 ];
-// @table:decisions object=SearchToolKeywords module=route-classifier
 const SEARCH_TOOL_KEYWORDS: &[&str] = &["find", "grep", "glob", "lookup", "locate"];
-// @table:decisions object=WebToolKeywords module=route-classifier
 #[rustfmt::skip]
 const WEB_TOOL_KEYWORDS: &[&str] = &[
     "websearch", "web_search", "web-search", "webfetch", "web_fetch", "web_request",
     "search_web", "internet_search",
 ];
-// @table:decisions object=SearchToolPrefixes module=route-classifier
 const SEARCH_TOOL_PREFIXES: &[&str] = &["list_", "list-"];
-// @table:decisions object=ShellToolNames module=route-classifier
 const SHELL_TOOL_NAMES: &[&str] = &["shell_command", "shell", "bash", "exec_command"];
-// @table:decisions object=ShellThinkingCommands module=route-classifier
 pub(crate) const SHELL_THINKING_COMMANDS: &[&str] =
     &["cat", "head", "tail", "strings", "less", "more", "nl"];
-// @table:decisions object=ShellSearchCommands module=route-classifier
 #[rustfmt::skip]
 pub(crate) const SHELL_SEARCH_COMMANDS: &[&str] = &[
     "rg", "ripgrep", "grep", "egrep", "fgrep", "ag", "ack", "find", "fd", "locate", "codesearch",
     "ls", "tree", "pwd",
 ];
-// @table:decisions object=ShellWriteCommands module=route-classifier
 #[rustfmt::skip]
 pub(crate) const SHELL_WRITE_COMMANDS: &[&str] = &[
     "apply_patch", "tee", "touch", "truncate", "patch", "cp", "mv", "rm", "mkdir", "rmdir", "ln",
     "chmod", "chown",
 ];
-// @table:decisions object=CommandTextCandidateFields module=route-classifier
 const COMMAND_TEXT_CANDIDATE_FIELDS: &[&str] = &[
     "command", "cmd", "input", "code", "script", "text", "prompt",
 ];

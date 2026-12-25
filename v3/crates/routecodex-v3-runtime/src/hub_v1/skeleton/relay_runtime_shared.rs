@@ -56,7 +56,6 @@ pub enum V3RelayCoreError {
     ExecutionControlResponse(String),
 }
 
-// @table:decisions object=FailedAttemptCredentialHeaders module=runtime-relay-shared
 const FAILED_ATTEMPT_CREDENTIAL_HEADERS: &[(&str, bool)] = &[
     ("authorization", true),
     ("proxy-authorization", true),
@@ -65,7 +64,6 @@ const FAILED_ATTEMPT_CREDENTIAL_HEADERS: &[(&str, bool)] = &[
     ("cookie", true),
     ("set-cookie", true),
 ];
-// @table:decisions object=FailedAttemptCredentialJsonKeys module=runtime-relay-shared
 const FAILED_ATTEMPT_CREDENTIAL_JSON_KEYS: &[(&str, bool)] = &[
     ("authorization", true),
     ("proxy-authorization", true),

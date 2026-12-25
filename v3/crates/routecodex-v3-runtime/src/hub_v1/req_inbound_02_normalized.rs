@@ -35,13 +35,11 @@ pub(crate) enum V3HubInboundHistoryField {
 /// The single decision that maps a request to the field inbound will read as
 /// the conversation history. Owned here so the canonicalizer and the refill
 /// continuation construction cannot diverge.
-// @table:decisions object=InboundOpaqueResponsesInputTypes module=runtime-inbound-normalized
 const INBOUND_OPAQUE_RESPONSES_INPUT_TYPES: &[(&str, bool)] = &[
     ("agent_message", true),
     ("web_search", true),
     ("web_search_call", true),
 ];
-// @table:decisions object=InboundCanonicalToolDeclarationTypes module=runtime-inbound-normalized
 const INBOUND_CANONICAL_TOOL_DECLARATION_TYPES: &[(&str, bool)] =
     &[("namespace", true), ("function", true), ("custom", true)];
 

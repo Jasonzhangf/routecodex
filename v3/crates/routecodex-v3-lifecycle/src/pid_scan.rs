@@ -1,8 +1,6 @@
 use super::*;
 
-// @table:decisions object=NetstatTcpProtocols module=lifecycle-pid-scan
 const NETSTAT_TCP_PROTOCOLS: &[(&str, bool)] = &[("tcp4", true), ("tcp6", true), ("tcp46", true)];
-// @table:decisions object=ZombieProcessStates module=lifecycle-pid-scan
 const ZOMBIE_PROCESS_STATES: &[(&str, bool)] = &[("Z", true), ("Z+", true)];
 
 pub(crate) fn is_zombie_process_state(state: &str) -> bool {

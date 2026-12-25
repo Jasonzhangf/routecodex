@@ -186,7 +186,6 @@ fn provider_failure_action(
 
 pub(crate) fn is_irrecoverable_provider_failure_code(code: &str) -> bool {
     let normalized = code.trim().to_ascii_lowercase();
-    // @table:decisions object=IrrecoverableProviderCode module=error
     const MARKERS: &[(&str, bool)] = &[
         ("account_disabled", true),
         ("account_suspended", true),

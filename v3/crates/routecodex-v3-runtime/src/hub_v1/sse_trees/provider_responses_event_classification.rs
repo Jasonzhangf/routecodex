@@ -222,7 +222,6 @@ const RESPONSES_PROVIDER_EVENT_TABLE: &[(&str, ResponsesProviderEventRule)] = &[
     ),
 ];
 
-// @table:decisions object=ProviderResponsesTextPayloadFields module=runtime-sse
 const TEXT_PAYLOAD_FIELDS: &[(&str, bool)] = &[
     ("delta", true),
     ("text", true),
@@ -233,7 +232,6 @@ const TEXT_PAYLOAD_FIELDS: &[(&str, bool)] = &[
     ("transcript", true),
 ];
 
-// @table:decisions object=AnthropicCrossProtocolSseEvents module=runtime-sse
 const ANTHROPIC_CROSS_PROTOCOL_EVENTS: &[(&str, bool)] = &[
     ("message_start", true),
     ("content_block_start", true),

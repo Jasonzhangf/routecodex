@@ -677,7 +677,6 @@ fn strip_v3_response_encrypted_fields(
     }
 }
 
-// @table:decisions object=ResponsesToolBusinessItems module=response-projection
 const RESPONSES_TOOL_BUSINESS_ITEMS: &[(&str, bool)] = &[
     ("function_call", true),
     ("function_call_output", true),
@@ -967,12 +966,10 @@ fn normalize_v3_deepseek_console_go_tool_output_pairing(body: &mut Value) {
 /// `reasoning_text must be passed back`）。在 output->call 交界插入继承最近一条
 /// reasoning 明文（无前文时用确定性占位符）的 reasoning 条目；规则只依赖相邻
 /// item 类型，纯函数、确定性，同一请求重复构建 wire 字节不变。
-// @table:decisions object=DeepSeekReasoningContinuationOutputItems module=response-projection
 const DEEPSEEK_REASONING_CONTINUATION_OUTPUT_ITEMS: &[(&str, bool)] = &[
     ("function_call_output", true),
     ("custom_tool_call_output", true),
 ];
-// @table:decisions object=DeepSeekReasoningContinuationCallItems module=response-projection
 const DEEPSEEK_REASONING_CONTINUATION_CALL_ITEMS: &[(&str, bool)] =
     &[("function_call", true), ("custom_tool_call", true)];
 

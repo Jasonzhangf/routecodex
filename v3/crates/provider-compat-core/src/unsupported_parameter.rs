@@ -51,7 +51,6 @@ pub fn resolve_optional_path(payload: &Value, rejected: &str) -> Option<CompatPa
     let path = CompatPath::new(pointer).ok()?;
     let tokens = path.tokens().ok()?;
     // Conservative semantic boundary, including alternate protocol spellings.
-    // @table:decisions object=UnsupportedParameterCoreFields module=provider-compat
     const CORE: &[(&str, bool)] = &[
         ("model", true),
         ("messages", true),
@@ -118,7 +117,6 @@ pub fn recognize_unsupported_parameter(
     let mut candidates = Vec::new();
     if let Some(details) = body.get("detail").and_then(Value::as_array) {
         for detail in details {
-            // @table:decisions object=CompatUnsupportedDetailTypes module=provider-compat-parameters
             const COMPAT_UNSUPPORTED_DETAIL_TYPES: &[(&str, bool)] =
                 &[("extra_forbidden", true), ("value_error.extra", true)];
             let detail_type = detail.get("type").and_then(Value::as_str);

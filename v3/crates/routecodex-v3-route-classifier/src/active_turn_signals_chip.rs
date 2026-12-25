@@ -63,11 +63,9 @@ const ACTIVE_TURN_RESPONSES_ROLE_NAME_ROWS: &[(&str, ResponsesTurnRole)] = &[
     ("system", ResponsesTurnRole::System),
 ];
 
-// @table:decisions object=ActiveTurnToolCategory module=route-classifier
 const ACTIVE_TURN_TOOL_CATEGORY_ROWS: &[&str] =
     &["thinking", "coding", "search", "websearch", "other"];
 
-// @table:decisions object=ActiveTurnImageObjectKey module=route-classifier
 const ACTIVE_TURN_IMAGE_OBJECT_KEY_ROWS: &[&str] = &[
     "image_url",
     "inline_data",
@@ -76,7 +74,6 @@ const ACTIVE_TURN_IMAGE_OBJECT_KEY_ROWS: &[&str] = &[
     "fileData",
 ];
 
-// @table:decisions object=ActiveTurnImageCarrierType module=route-classifier
 const ACTIVE_TURN_IMAGE_CARRIER_TYPE_ROWS: &[&str] = &[
     "function_call_output",
     "tool_call_output",
@@ -85,13 +82,10 @@ const ACTIVE_TURN_IMAGE_CARRIER_TYPE_ROWS: &[&str] = &[
     "tool_output",
 ];
 
-// @table:decisions object=ActiveTurnTextLikeType module=route-classifier
 const ACTIVE_TURN_TEXT_LIKE_TYPE_ROWS: &[&str] = &["text", "input_text", "output_text"];
 
-// @table:decisions object=ActiveTurnUserEntryType module=route-classifier
 const ACTIVE_TURN_USER_ENTRY_TYPE_ROWS: &[&str] = &["input_text", "output_text", "text", "image"];
 
-// @table:decisions object=ActiveTurnNonUserOutputType module=route-classifier
 const ACTIVE_TURN_NON_USER_OUTPUT_TYPE_ROWS: &[&str] = &[
     "function_call_output",
     "tool_call_output",

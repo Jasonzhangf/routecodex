@@ -56,7 +56,6 @@ pub struct V3ResponsesRelayProviderHealthHandle {
     active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
 }
 
-// @table:decisions object=ResponsesProgressToolCallTypes module=runtime-responses-relay
 const RESPONSES_PROGRESS_TOOL_CALL_TYPES: &[(&str, bool)] = &[
     ("function_call", true),
     ("custom_tool_call", true),
