@@ -39,7 +39,6 @@ pub enum V3HubProviderWireProtocol {
 }
 
 impl V3HubProviderWireProtocol {
-    #[cfg(test)]
     pub(crate) fn protocol_name(self) -> &'static str {
         match self {
             Self::Responses => "responses",
@@ -47,6 +46,17 @@ impl V3HubProviderWireProtocol {
             Self::Gemini => "gemini",
             Self::OpenAiChat => "openai_chat",
             Self::OpenAiImages => "openai_images",
+        }
+    }
+
+    pub(crate) fn from_protocol_name(name: &str) -> Option<Self> {
+        match routecodex_v3_config::governance_tables::protocol_for_wire_alias(name)? {
+            "responses" => Some(Self::Responses),
+            "anthropic" => Some(Self::Anthropic),
+            "gemini" => Some(Self::Gemini),
+            "openai_chat" => Some(Self::OpenAiChat),
+            "openai_images" => Some(Self::OpenAiImages),
+            _ => None,
         }
     }
 }
@@ -178,80 +188,23 @@ pub(crate) fn v3_provider_profile_requires_upstream_sse(
 }
 
 pub(crate) fn provider_protocol_compat_id(protocol: V3HubProviderWireProtocol) -> String {
-    match protocol {
-        V3HubProviderWireProtocol::Responses => "openai-responses",
-        V3HubProviderWireProtocol::Anthropic => "anthropic-messages",
-        V3HubProviderWireProtocol::Gemini => "gemini-chat",
-        V3HubProviderWireProtocol::OpenAiChat => "openai-chat",
-        V3HubProviderWireProtocol::OpenAiImages => "openai-images",
-    }
-    .to_string()
+    let canonical = protocol.protocol_name();
+    routecodex_v3_config::governance_tables::compat_id_for_protocol(canonical)
+        .unwrap_or(canonical)
+        .to_string()
 }
-
-// @table:decisions object=ResponsesProviderTypeAliases module=provider-compat
-const RESPONSES_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
-    ("responses", true),
-    ("openai_responses", true),
-    ("openai-responses", true),
-];
-// @table:decisions object=AnthropicProviderTypeAliases module=provider-compat
-const ANTHROPIC_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
-    ("anthropic", true),
-    ("anthropic_messages", true),
-    ("anthropic-messages", true),
-];
-// @table:decisions object=OpenAiChatProviderTypeAliases module=provider-compat
-const OPENAI_CHAT_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
-    ("openai_chat", true),
-    ("openai-chat", true),
-    ("openai_chat_completions", true),
-    ("openai-chat-completions", true),
-    ("chat_completions", true),
-    ("chat-completions", true),
-];
-// @table:decisions object=GeminiProviderTypeAliases module=provider-compat
-const GEMINI_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
-    ("gemini", true),
-    ("gemini_chat", true),
-    ("gemini-chat", true),
-];
-// @table:decisions object=OpenAiImagesProviderTypeAliases module=provider-compat
-const OPENAI_IMAGES_PROVIDER_TYPE_ALIASES: &[(&str, bool)] =
-    &[("openai_images", true), ("openai-images", true)];
 
 pub(crate) fn provider_wire_protocol_for_provider_type(
     provider_id: &str,
     provider_type: &str,
 ) -> Result<V3HubProviderWireProtocol, String> {
     let provider_type = provider_type.trim();
-    if routecodex_v3_config::table_fsm::contains_key(RESPONSES_PROVIDER_TYPE_ALIASES, provider_type)
-    {
-        Ok(V3HubProviderWireProtocol::Responses)
-    } else if routecodex_v3_config::table_fsm::contains_key(
-        ANTHROPIC_PROVIDER_TYPE_ALIASES,
-        provider_type,
-    ) {
-        Ok(V3HubProviderWireProtocol::Anthropic)
-    } else if routecodex_v3_config::table_fsm::contains_key(
-        OPENAI_CHAT_PROVIDER_TYPE_ALIASES,
-        provider_type,
-    ) {
-        Ok(V3HubProviderWireProtocol::OpenAiChat)
-    } else if routecodex_v3_config::table_fsm::contains_key(
-        GEMINI_PROVIDER_TYPE_ALIASES,
-        provider_type,
-    ) {
-        Ok(V3HubProviderWireProtocol::Gemini)
-    } else if routecodex_v3_config::table_fsm::contains_key(
-        OPENAI_IMAGES_PROVIDER_TYPE_ALIASES,
-        provider_type,
-    ) {
-        Ok(V3HubProviderWireProtocol::OpenAiImages)
-    } else {
-        Err(format!(
-            "selected unsupported provider wire protocol: provider={provider_id} type={provider_type}"
-        ))
-    }
+    V3HubProviderWireProtocol::from_protocol_name(provider_type)
+        .ok_or_else(|| {
+            format!(
+                "selected unsupported provider wire protocol: provider={provider_id} type={provider_type}"
+            )
+        })
 }
 
 pub(crate) fn provider_wire_protocol_for_selected_candidate(

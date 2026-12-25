@@ -42,28 +42,6 @@ pub enum V3ReasoningEffort {
     Xhigh,
 }
 
-// @table:decisions object=ProviderProtocols module=config-provider
-const PROVIDER_PROTOCOLS: &[(&str, bool)] = &[
-    ("responses", true),
-    ("anthropic", true),
-    ("gemini", true),
-    ("openai_chat", true),
-    ("openai_images", true),
-];
-// @table:decisions object=ProviderTypeAliases module=config-provider
-const PROVIDER_TYPE_ALIASES: &[(&str, &str)] = &[
-    ("openai", "openai_chat"),
-    ("openai-standard", "openai_chat"),
-    ("openai_chat", "openai_chat"),
-    ("responses", "responses"),
-    ("anthropic", "anthropic"),
-    ("gemini", "gemini"),
-    ("openai_images", "openai_images"),
-];
-// @table:decisions object=ReasoningEffortSupportedProtocols module=config-provider
-const REASONING_EFFORT_SUPPORTED_PROTOCOLS: &[(&str, bool)] =
-    &[("openai_chat", true), ("responses", true)];
-
 pub(crate) fn validate_provider_protocol(
     id: &str,
     protocol: &str,
@@ -72,13 +50,13 @@ pub(crate) fn validate_provider_protocol(
     if protocol.trim().is_empty() {
         return Err(validation(format!("provider {id} type is empty")));
     }
-    if !crate::table_fsm::contains_key(PROVIDER_PROTOCOLS, protocol) {
+    if !crate::governance_tables::is_provider_protocol(protocol) {
         return Err(validation(format!(
             "provider {id} declares unknown protocol {protocol}"
         )));
     }
     if reasoning_effort.is_some()
-        && !crate::table_fsm::contains_key(REASONING_EFFORT_SUPPORTED_PROTOCOLS, protocol)
+        && !crate::governance_tables::provider_reasoning_effort_supported(protocol)
     {
         return Err(validation(format!(
             "provider {id} reasoning_effort is unsupported for protocol {protocol}"
@@ -127,7 +105,7 @@ pub(crate) fn compile_provider_directory(
             String::new()
         } else {
             let declared = provider.provider_type.as_str();
-            crate::table_fsm::lookup_value(PROVIDER_TYPE_ALIASES, declared)
+            crate::governance_tables::protocol_for_provider_type(declared)
                 .map(str::to_string)
                 .ok_or_else(|| {
                     validation(format!(

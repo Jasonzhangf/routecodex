@@ -24,43 +24,6 @@ const ALNUM_LOWER_TABLE: [u8; 256] = {
     table
 };
 
-// @table:decisions object=CredentialFieldClassification module=debug
-const CREDENTIAL_FIELD_EXACT: &[(&str, &str)] = &[
-    ("authorization", "authorization"),
-    ("proxyauthorization", "proxyauthorization"),
-    ("cookie", "cookie"),
-    ("setcookie", "setcookie"),
-    ("apikey", "apikey"),
-    ("xapikey", "xapikey"),
-    ("accesstoken", "accesstoken"),
-    ("refreshtoken", "refreshtoken"),
-    ("idtoken", "idtoken"),
-    ("token", "token"),
-    ("clientsecret", "clientsecret"),
-    ("password", "password"),
-    ("credential", "credential"),
-    ("credentials", "credentials"),
-    ("authentication", "authentication"),
-    ("authenticationdiagnostics", "authenticationdiagnostics"),
-];
-
-// @table:decisions object=CredentialFieldClassification module=debug
-const CREDENTIAL_FIELD_EXCLUDED: &[(&str, &str)] = &[("keyalias", "keyalias")];
-
-// @table:decisions object=CredentialFieldClassification module=debug
-const CREDENTIAL_FIELD_SUFFIXES: &[(&str, &str)] =
-    &[("token", "token"), ("secret", "secret"), ("key", "key")];
-
-// @table:decisions object=GenericQuerySecret module=debug
-const GENERIC_QUERY_SECRETS: &[(&str, &str)] = &[
-    ("key", "key"),
-    ("secret", "secret"),
-    ("signature", "signature"),
-    ("sig", "sig"),
-    ("x-amz-credential", "x-amz-credential"),
-    ("x-amz-signature", "x-amz-signature"),
-];
-
 pub fn is_credential_field(name: &str) -> bool {
     if name.len() < 3 {
         return false;
@@ -93,24 +56,19 @@ pub fn is_credential_field(name: &str) -> bool {
     }
     if len <= 25 {
         let compact = std::str::from_utf8(&buf[..len]).unwrap_or_default();
-        if routecodex_v3_config::table_fsm::contains_key(CREDENTIAL_FIELD_EXACT, compact) {
+        if routecodex_v3_config::governance_tables::is_credential_field_exact(compact) {
             return true;
         }
-        if routecodex_v3_config::table_fsm::contains_key(CREDENTIAL_FIELD_EXCLUDED, compact) {
+        if routecodex_v3_config::governance_tables::is_credential_field_excluded(compact) {
             return false;
         }
     }
     let suffix = &tail[..tail_len];
-    CREDENTIAL_FIELD_SUFFIXES
-        .iter()
-        .any(|candidate| suffix.ends_with(candidate.0.as_bytes()))
+    routecodex_v3_config::governance_tables::credential_field_suffix_matches(suffix)
 }
 
 fn is_generic_query_secret(key: &str) -> bool {
-    routecodex_v3_fsm::select(GENERIC_QUERY_SECRETS, |entry| {
-        key.eq_ignore_ascii_case(entry.0)
-    })
-    .is_some()
+    routecodex_v3_config::governance_tables::is_generic_query_secret_name(key)
 }
 
 const DFA_NODE_LIMIT: usize = 2048;
@@ -919,35 +877,43 @@ mod tests {
 
     #[test]
     fn credential_table_entries_match_legacy_classification() {
-        for field in CREDENTIAL_FIELD_EXACT {
+        for field in [
+            "authorization",
+            "proxyauthorization",
+            "cookie",
+            "setcookie",
+            "apikey",
+            "xapikey",
+            "accesstoken",
+            "refreshtoken",
+            "idtoken",
+            "token",
+            "clientsecret",
+            "password",
+            "credential",
+            "credentials",
+            "authentication",
+            "authenticationdiagnostics",
+        ] {
+            assert!(is_credential_field(field), "exact table entry {field}");
             assert!(
-                is_credential_field(field.0),
-                "exact table entry {}",
-                field.0
-            );
-            assert!(
-                legacy_is_credential_field(field.0),
-                "exact table entry {} legacy",
-                field.0
+                legacy_is_credential_field(field),
+                "exact table entry {field} legacy"
             );
         }
-        for field in CREDENTIAL_FIELD_EXCLUDED {
+        assert!(!is_credential_field("keyalias"));
+        assert!(!legacy_is_credential_field("keyalias"));
+        for secret in [
+            "key",
+            "secret",
+            "signature",
+            "sig",
+            "x-amz-credential",
+            "x-amz-signature",
+        ] {
             assert!(
-                !is_credential_field(field.0),
-                "excluded table entry {}",
-                field.0
-            );
-            assert!(
-                !legacy_is_credential_field(field.0),
-                "excluded table entry {} legacy",
-                field.0
-            );
-        }
-        for secret in GENERIC_QUERY_SECRETS {
-            assert!(
-                is_generic_query_secret(secret.0),
-                "generic query secret {}",
-                secret.0
+                is_generic_query_secret(secret),
+                "generic query secret {secret}"
             );
         }
     }

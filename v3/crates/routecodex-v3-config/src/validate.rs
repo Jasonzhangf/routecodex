@@ -175,14 +175,6 @@ fn digest_hex(digest: impl AsRef<[u8]>) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
-pub(crate) const HUB_V1_ENTRY_PROTOCOLS: [&str; 5] = [
-    "responses",
-    "anthropic",
-    "gemini",
-    "openai_chat",
-    "openai_images",
-];
-
 // @table:decisions object=ActiveKeySelectionStrategy module=config
 const ACTIVE_KEY_SELECTION_STRATEGIES: &[(V3SelectionStrategy, &str)] = &[
     (V3SelectionStrategy::ActiveQueue, "active_queue"),
@@ -218,7 +210,17 @@ fn is_forbidden_capability(capability: &str) -> bool {
 }
 
 fn hub_protocol_position(protocol: &str) -> Option<usize> {
-    crate::table_fsm::position(&HUB_V1_ENTRY_PROTOCOLS, |entry| *entry == protocol)
+    crate::table_fsm::position(
+        crate::governance_tables::protocol_governance_rows(),
+        |row| row.2 && row.0 == protocol,
+    )
+}
+
+fn hub_entry_protocol_count() -> usize {
+    crate::governance_tables::protocol_governance_rows()
+        .iter()
+        .filter(|row| row.2)
+        .count()
 }
 use crate::entry_protocol_validation::{
     endpoint_patterns as expected_entry_protocol_endpoint_patterns, EXECUTION_MODES,
@@ -272,8 +274,8 @@ fn compile_hub_v1(
     // those configs loadable across upgrades by completing the newly closed
     // declaration with its default binding.
     let legacy_missing_openai_images =
-        !protocols.contains("openai_images") && protocols.len() + 1 == HUB_V1_ENTRY_PROTOCOLS.len();
-    if protocols.len() != HUB_V1_ENTRY_PROTOCOLS.len() && !legacy_missing_openai_images {
+        !protocols.contains("openai_images") && protocols.len() + 1 == hub_entry_protocol_count();
+    if protocols.len() != hub_entry_protocol_count() && !legacy_missing_openai_images {
         return Err(validation(
             "hub_v1 entry_protocols must declare all closed protocols",
         ));
@@ -403,9 +405,10 @@ fn compile_hub_v1(
     });
     Ok(Some(V3HubV1Manifest {
         skeleton: "hub_v1".to_string(),
-        entry_protocols: HUB_V1_ENTRY_PROTOCOLS
+        entry_protocols: crate::governance_tables::protocol_governance_rows()
             .iter()
-            .map(|value| (*value).to_string())
+            .filter(|row| row.2)
+            .map(|row| row.0.to_string())
             .collect(),
         hook_set_id: authoring.hook_set_id,
         entry_protocol_bindings,
@@ -643,10 +646,11 @@ fn compile_servers(
                     bind: server.bind,
                     port: server.port,
                     routing_group: server.routing_group,
-                    endpoints: crate::table_fsm::matching(&HUB_V1_ENTRY_PROTOCOLS, |endpoint| {
-                        crate::table_fsm::member(&endpoints, *endpoint)
-                    })
-                    .map(|endpoint| (*endpoint).to_string())
+                    endpoints: crate::table_fsm::matching(
+                        crate::governance_tables::protocol_governance_rows(),
+                        |row| row.2 && crate::table_fsm::member(&endpoints, row.0),
+                    )
+                    .map(|row| row.0.to_string())
                     .collect(),
                     features: server.features,
                     execution,

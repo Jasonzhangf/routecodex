@@ -128,14 +128,6 @@ const GEMINI_NATIVE_RESTORED_EXCLUDED_FIELDS: &[(&str, bool)] = &[
 const GEMINI_EXCLUDED_TOOL_DECLARATION_TYPES: &[(&str, bool)] =
     &[("namespace", true), ("function", true), ("custom", true)];
 
-// @table:decisions object=GeminiReasoningLevel module=outbound-format
-const GEMINI_REASONING_EFFORT_LEVELS: &[(&str, bool)] = &[
-    ("minimal", true),
-    ("low", true),
-    ("medium", true),
-    ("high", true),
-];
-
 // @table:decisions object=GeminiReasoningCapability module=outbound-format
 const GEMINI_REASONING_CAPABILITIES: &[(&str, bool)] = &[("reasoning", true), ("thinking", true)];
 
@@ -161,7 +153,6 @@ pub(crate) struct V3OutboundFormatPolicyColdTable {
     gemini_tool_choice_fields: &'static [(&'static str, bool)],
     gemini_native_excluded_fields: &'static [(&'static str, bool)],
     gemini_excluded_tool_decl_types: &'static [(&'static str, bool)],
-    effort_levels: &'static [(&'static str, bool)],
     reasoning_capabilities: &'static [(&'static str, bool)],
 }
 
@@ -185,7 +176,6 @@ const DEFAULT_COLD: V3OutboundFormatPolicyColdTable = V3OutboundFormatPolicyCold
     gemini_tool_choice_fields: GEMINI_TOOL_CHOICE_FIELDS,
     gemini_native_excluded_fields: GEMINI_NATIVE_RESTORED_EXCLUDED_FIELDS,
     gemini_excluded_tool_decl_types: GEMINI_EXCLUDED_TOOL_DECLARATION_TYPES,
-    effort_levels: GEMINI_REASONING_EFFORT_LEVELS,
     reasoning_capabilities: GEMINI_REASONING_CAPABILITIES,
 };
 
@@ -400,7 +390,7 @@ pub(crate) fn is_gemini_excluded_tool_declaration_type(kind: &str) -> bool {
 
 /// Recognized Gemini reasoning effort level (`minimal`/`low`/`medium`/`high`).
 pub(crate) fn is_gemini_reasoning_effort_level(level: &str) -> bool {
-    enabled_key(DEFAULT_COLD.effort_levels, level)
+    routecodex_v3_config::governance_tables::is_gemini_reasoning_effort_level(level)
 }
 
 /// Recognized model capability tag that enables Gemini reasoning projection.
