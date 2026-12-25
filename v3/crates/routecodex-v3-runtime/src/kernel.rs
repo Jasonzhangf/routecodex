@@ -1,11 +1,13 @@
 use crate::direct_response_hooks::V3DirectResponseCompatBlock;
 use crate::hooks::{build_v3_provider_error_source, V3HookRegistry};
 use crate::hub_v1::{
-    record_v3_provider_sse_json_event_for_protocol, V3HubProviderWireProtocol,
-    V3RuntimeObservability, V3RuntimeProviderFailureEventSink, V3RuntimeProviderFailureObservation,
-    V3RuntimeRouteSelectionEventSink, V3RuntimeStreamObservation,
+    record_v3_provider_sse_json_event_for_protocol, V3RuntimeObservability,
+    V3RuntimeProviderFailureEventSink, V3RuntimeRouteSelectionEventSink,
+    V3RuntimeStreamObservation,
 };
 use crate::nodes::*;
+use crate::protocol_contract::V3HubProviderWireProtocol;
+use crate::provider_failure_observation::V3RuntimeProviderFailureObservation;
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use crate::runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingState};
 use crate::shared_parts::V3ProviderAttemptBody;

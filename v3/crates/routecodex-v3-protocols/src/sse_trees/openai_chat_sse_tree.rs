@@ -165,7 +165,6 @@ fn content_rewrite_compatible(
 }
 
 pub type V3OpenAiChatSseTransportObject = V3SseTransportObject;
-pub type V3OpenAiChatSseExtension = V3SseExtension;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3OpenAiChatSseProtocolMetadata {
@@ -209,7 +208,7 @@ pub struct V3OpenAiChatSseSemanticObject {
     pub choices: Vec<V3OpenAiChatSseChoice>,
     pub protocol: V3OpenAiChatSseProtocolMetadata,
     pub usage: Option<V3OpenAiChatSseUsage>,
-    pub extensions: Vec<V3OpenAiChatSseExtension>,
+    pub extensions: Vec<V3SseExtension>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -217,7 +216,7 @@ pub struct V3OpenAiChatSseUsage {
     pub prompt_tokens: Option<u64>,
     pub completion_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
-    pub extensions: Vec<V3OpenAiChatSseExtension>,
+    pub extensions: Vec<V3SseExtension>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -229,7 +228,7 @@ pub struct V3OpenAiChatSseReducerState {
     pub choices: Vec<V3OpenAiChatSseChoice>,
     pub usage: Option<V3OpenAiChatSseUsage>,
     pub phase: crate::sse_trees::sse_terminal_fsm::V3UpstreamSseStreamPhase,
-    pub extensions: Vec<V3OpenAiChatSseExtension>,
+    pub extensions: Vec<V3SseExtension>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -692,8 +691,8 @@ pub struct V3OpenAiChatSseChoice {
     pub index: usize,
     pub delta: V3OpenAiChatSseDelta,
     pub finish_reason: Option<String>,
-    pub extensions: Vec<V3OpenAiChatSseExtension>,
-    pub delta_extensions: Vec<V3OpenAiChatSseExtension>,
+    pub extensions: Vec<V3SseExtension>,
+    pub delta_extensions: Vec<V3SseExtension>,
 }
 
 impl V3OpenAiChatSseToolCall {
@@ -788,7 +787,7 @@ pub struct V3OpenAiChatSseToolCall {
     pub call_id: Option<String>,
     pub name: Option<String>,
     pub arguments: Option<String>,
-    pub extensions: Vec<V3OpenAiChatSseExtension>,
+    pub extensions: Vec<V3SseExtension>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1015,10 +1014,7 @@ fn classify_choice(choice: &Value) -> Result<V3OpenAiChatSseChoice, V3OpenAiChat
     })
 }
 
-fn accumulate_extension(
-    target: &mut BTreeMap<String, Value>,
-    extension: &V3OpenAiChatSseExtension,
-) {
+fn accumulate_extension(target: &mut BTreeMap<String, Value>, extension: &V3SseExtension) {
     target
         .entry(extension.name.clone())
         .or_insert_with(|| extension.value.clone());
@@ -1027,10 +1023,7 @@ fn accumulate_extension(
 /// Choice extensions can repeat across chunks. `logprobs` in particular is
 /// emitted one token per chunk, so merge it in stream order instead of keeping
 /// only the first observation.
-fn accumulate_choice_extension(
-    target: &mut BTreeMap<String, Value>,
-    extension: &V3OpenAiChatSseExtension,
-) {
+fn accumulate_choice_extension(target: &mut BTreeMap<String, Value>, extension: &V3SseExtension) {
     match choice_extension_accumulation(&extension.name) {
         OpenAiChatSseChoiceExtensionAccumulation::FirstWins => {
             accumulate_extension(target, extension);
@@ -1089,7 +1082,7 @@ fn argument_text_field(object: &serde_json::Map<String, Value>, field: &str) -> 
 fn tool_call_extensions(
     object: &serde_json::Map<String, Value>,
     known: &[&str],
-) -> Vec<V3OpenAiChatSseExtension> {
+) -> Vec<V3SseExtension> {
     let mut extensions = collect_extensions_from_map(object, known);
     if object
         .get("function")
@@ -1106,7 +1099,7 @@ fn tool_call_extensions(
             Value::Bool(true),
         );
         extensions.retain(|extension| extension.name != "routecodex_chat_extension");
-        extensions.push(V3OpenAiChatSseExtension {
+        extensions.push(V3SseExtension {
             name: "routecodex_chat_extension".to_string(),
             value: Value::Object(association),
         });
@@ -1141,7 +1134,7 @@ pub struct V3OpenAiChatJsonDocument {
     pub system_fingerprint: Option<String>,
     pub choices: Vec<V3OpenAiChatJsonChoice>,
     pub usage: Option<V3OpenAiChatJsonUsage>,
-    pub extensions: Vec<V3OpenAiChatSseExtension>,
+    pub extensions: Vec<V3SseExtension>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1149,7 +1142,7 @@ pub struct V3OpenAiChatJsonChoice {
     pub index: usize,
     pub message: V3OpenAiChatJsonMessage,
     pub finish_reason: Option<String>,
-    pub extensions: Vec<V3OpenAiChatSseExtension>,
+    pub extensions: Vec<V3SseExtension>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1161,7 +1154,7 @@ pub struct V3OpenAiChatJsonMessage {
     pub refusal_present: bool,
     pub tool_calls: Vec<V3OpenAiChatJsonToolCall>,
     pub tool_calls_present: bool,
-    pub extensions: Vec<V3OpenAiChatSseExtension>,
+    pub extensions: Vec<V3SseExtension>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1175,7 +1168,7 @@ pub struct V3OpenAiChatJsonContentPart {
     pub part_type: String,
     pub text: Option<String>,
     pub refusal: Option<String>,
-    pub extensions: Vec<V3OpenAiChatSseExtension>,
+    pub extensions: Vec<V3SseExtension>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1184,7 +1177,7 @@ pub struct V3OpenAiChatJsonToolCall {
     pub call_type: Option<String>,
     pub function_name: Option<String>,
     pub function_arguments: Option<String>,
-    pub extensions: Vec<V3OpenAiChatSseExtension>,
+    pub extensions: Vec<V3SseExtension>,
 }
 
 pub type V3OpenAiChatJsonUsage = V3OpenAiChatSseUsage;
@@ -1496,5 +1489,4 @@ fn parse_v3_openai_chat_json_usage(
 }
 
 #[cfg(test)]
-#[path = "openai_chat_sse_tree_tests.rs"]
 mod tests;
