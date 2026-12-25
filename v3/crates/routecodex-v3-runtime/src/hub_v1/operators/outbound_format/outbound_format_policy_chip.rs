@@ -23,11 +23,9 @@ const OUTBOUND_TARGET_NAMES: &[(V3OutboundTargetProtocol, &str)] = &[
     (V3OutboundTargetProtocol::Gemini, "gemini"),
 ];
 
-// @table:decisions object=ChatRoleFamily module=outbound-format
 const SYSTEM_INSTRUCTION_ROLES: &[(&str, bool)] = &[("system", true), ("developer", true)];
 const NON_ASSISTANT_ROLES: &[(&str, bool)] =
     &[("user", true), ("system", true), ("developer", true)];
-// @table:decisions object=ToolResultRoles module=runtime-outbound
 const TOOL_RESULT_ROLES: &[(&str, bool)] = &[("tool", true)];
 
 // @table:decisions object=ResponsesTextFormatClass module=outbound-format
@@ -49,7 +47,6 @@ const RESPONSES_TEXT_FORMAT_CLASSES: &[(&str, ResponsesTextFormatClass)] = &[
 // @table:decisions object=ChatRoleWireAlias module=outbound-format
 const ROLE_WIRE_ALIASES: &[(&str, &str)] = &[("developer", "system")];
 
-// @table:decisions object=ChatRoleFamily module=outbound-format
 const ASSISTANT_ROLES: &[(&str, bool)] = &[("assistant", true)];
 
 // @table:decisions object=GeminiNativeRoleAlias module=outbound-format

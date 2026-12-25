@@ -25,26 +25,15 @@ use std::time::Duration;
 /// Poll cadence of the SSE live tail over the same JSONL store.
 const V3_OBS_STREAM_POLL_MS: u64 = 1000;
 
-struct ObsSseEventRule {
-    event: &'static str,
-    op: &'static str,
-}
-
-// @table:events module=admin_observability
-const OBS_SSE_EVENT_RULES: &[ObsSseEventRule] = &[
-    ObsSseEventRule {
-        event: "row",
-        op: "EmitObservedRow",
-    },
-    ObsSseEventRule {
-        event: "heartbeat",
-        op: "EmitIdleHeartbeat",
-    },
+// @table:protocols id=admin.obs_sse_event_names direction=out
+const OBS_SSE_EVENT_RULES: &[(&str, &str)] = &[
+    ("row", "EmitObservedRow"),
+    ("heartbeat", "EmitIdleHeartbeat"),
 ];
 
 fn obs_sse_event_name(op: &str) -> &'static str {
-    table_fsm::select(OBS_SSE_EVENT_RULES, |rule| rule.op == op)
-        .map(|rule| rule.event)
+    table_fsm::select(OBS_SSE_EVENT_RULES, |(_, mapped)| *mapped == op)
+        .map(|(event, _)| *event)
         .unwrap_or("heartbeat")
 }
 
