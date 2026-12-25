@@ -24,7 +24,9 @@ use routecodex_v3_config::ontology::describe_chip_inspection;
 use routecodex_v3_config::table_fsm::l0_chips::{
     l0_match_ordered_rule, V3L0MatchedRulePort, V3L0OrderedRulePolicy,
 };
-use routecodex_v3_config::table_fsm::{decide_one, ordered, DecisionError, TableFsmEnabledOp};
+use routecodex_v3_config::table_fsm::{
+    decide_one, ordered, select, DecisionError, TableFsmEnabledOp,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -194,31 +196,33 @@ enum CooldownPlanKind {
     PaidDiagnostic,
 }
 
+type CooldownGuard = fn(V3CooldownLifecycleState, &V3CooldownOpContext) -> Result<(), String>;
+type CooldownPlan = fn(V3CooldownLifecycleState, &V3CooldownOpContext) -> V3CooldownTransitionPlan;
+
+// @table:decisions object=CooldownGuardFns module=provider-responses
+const COOLDOWN_GUARDS: &[(CooldownGuardKind, CooldownGuard)] = &[
+    (CooldownGuardKind::Add, guard_cooldown_add),
+    (CooldownGuardKind::Release, guard_cooldown_release),
+    (CooldownGuardKind::EnableTrial, guard_cooldown_enable_trial),
+    (CooldownGuardKind::PaidDiagnostic, guard_cooldown_paid_diag),
+];
+
+// @table:decisions object=CooldownPlanFns module=provider-responses
+const COOLDOWN_PLANS: &[(CooldownPlanKind, CooldownPlan)] = &[
+    (CooldownPlanKind::Add, plan_cooldown_add),
+    (CooldownPlanKind::Release, plan_cooldown_release),
+    (CooldownPlanKind::EnableTrial, plan_cooldown_enable_trial),
+    (CooldownPlanKind::PaidDiagnostic, plan_cooldown_paid_diag),
+];
+
 fn resolve_cooldown_guard(
     kind: CooldownGuardKind,
     state: V3CooldownLifecycleState,
     ctx: &V3CooldownOpContext,
 ) -> Result<(), String> {
-    mux::mux2_lazy(
-        cmp::eq(kind, CooldownGuardKind::Add),
-        (),
-        |_| guard_cooldown_add(state, ctx),
-        |_| {
-            mux::mux2_lazy(
-                cmp::eq(kind, CooldownGuardKind::Release),
-                (),
-                |_| guard_cooldown_release(state, ctx),
-                |_| {
-                    mux::mux2_lazy(
-                        cmp::eq(kind, CooldownGuardKind::EnableTrial),
-                        (),
-                        |_| guard_cooldown_enable_trial(state, ctx),
-                        |_| guard_cooldown_paid_diag(state, ctx),
-                    )
-                },
-            )
-        },
-    )
+    select(COOLDOWN_GUARDS, |(row_kind, _)| cmp::eq(*row_kind, kind))
+        .map(|(_, guard)| guard(state, ctx))
+        .unwrap_or_else(|| Err("missing cooldown guard".to_string()))
 }
 
 fn resolve_cooldown_plan(
@@ -226,26 +230,9 @@ fn resolve_cooldown_plan(
     state: V3CooldownLifecycleState,
     ctx: &V3CooldownOpContext,
 ) -> V3CooldownTransitionPlan {
-    mux::mux2_lazy(
-        cmp::eq(kind, CooldownPlanKind::Add),
-        (),
-        |_| plan_cooldown_add(state, ctx),
-        |_| {
-            mux::mux2_lazy(
-                cmp::eq(kind, CooldownPlanKind::Release),
-                (),
-                |_| plan_cooldown_release(state, ctx),
-                |_| {
-                    mux::mux2_lazy(
-                        cmp::eq(kind, CooldownPlanKind::EnableTrial),
-                        (),
-                        |_| plan_cooldown_enable_trial(state, ctx),
-                        |_| plan_cooldown_paid_diag(state, ctx),
-                    )
-                },
-            )
-        },
-    )
+    select(COOLDOWN_PLANS, |(row_kind, _)| cmp::eq(*row_kind, kind))
+        .map(|(_, plan)| plan(state, ctx))
+        .unwrap_or_else(|| plan_cooldown_paid_diag(state, ctx))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1123,46 +1110,51 @@ enum HealthParameterProjectorKind {
     Recoverable,
 }
 
+type HealthParameterProjector = fn(
+    &V3HealthColdTable,
+    V3HealthParameterClass,
+    &V3FailureActionHotFields,
+) -> Result<(u32, u64, i32, V3HealthStreakKind, bool), String>;
+
+// @table:decisions object=HealthParameterProjectorFns module=provider-responses
+const HEALTH_PARAMETER_PROJECTORS: &[(HealthParameterProjectorKind, HealthParameterProjector)] = &[
+    (
+        HealthParameterProjectorKind::MatchedPolicy,
+        project_matched_policy_params,
+    ),
+    (
+        HealthParameterProjectorKind::Neutral,
+        project_neutral_params,
+    ),
+    (
+        HealthParameterProjectorKind::ImmediateAuth,
+        project_immediate_auth_params,
+    ),
+    (
+        HealthParameterProjectorKind::Http403,
+        project_http_403_params,
+    ),
+    (
+        HealthParameterProjectorKind::RateLimit,
+        project_rate_limit_params,
+    ),
+    (
+        HealthParameterProjectorKind::Recoverable,
+        project_recoverable_params,
+    ),
+];
+
 fn project_health_parameter_values(
     kind: HealthParameterProjectorKind,
     cold: &V3HealthColdTable,
     class: V3HealthParameterClass,
     fa: &V3FailureActionHotFields,
 ) -> Result<(u32, u64, i32, V3HealthStreakKind, bool), String> {
-    mux::mux2_lazy(
-        cmp::eq(kind, HealthParameterProjectorKind::MatchedPolicy),
-        (),
-        |_| project_matched_policy_params(cold, class, fa),
-        |_| {
-            mux::mux2_lazy(
-                cmp::eq(kind, HealthParameterProjectorKind::Neutral),
-                (),
-                |_| project_neutral_params(cold, class, fa),
-                |_| {
-                    mux::mux2_lazy(
-                        cmp::eq(kind, HealthParameterProjectorKind::ImmediateAuth),
-                        (),
-                        |_| project_immediate_auth_params(cold, class, fa),
-                        |_| {
-                            mux::mux2_lazy(
-                                cmp::eq(kind, HealthParameterProjectorKind::Http403),
-                                (),
-                                |_| project_http_403_params(cold, class, fa),
-                                |_| {
-                                    mux::mux2_lazy(
-                                        cmp::eq(kind, HealthParameterProjectorKind::RateLimit),
-                                        (),
-                                        |_| project_rate_limit_params(cold, class, fa),
-                                        |_| project_recoverable_params(cold, class, fa),
-                                    )
-                                },
-                            )
-                        },
-                    )
-                },
-            )
-        },
-    )
+    select(HEALTH_PARAMETER_PROJECTORS, |(row_kind, _)| {
+        cmp::eq(*row_kind, kind)
+    })
+    .map(|(_, project)| project(cold, class, fa))
+    .unwrap_or_else(|| Err("missing health parameter projector".to_string()))
 }
 
 fn project_matched_policy_params(
