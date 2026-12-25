@@ -3663,7 +3663,7 @@ features:
   required_positive:
   - Passing and failing tests both release invocation-owned test artifacts.
   - Reusable dependency artifacts remain when the post-cleanup cache is within 2 GiB.
-  - An idle retained cache above 2 GiB is evicted through Cargo test-profile cleanup and remeasured.
+  - An idle retained cache above 2 GiB fails closed with exit 86 and preserves the shared Cargo test profile instead of clearing it.
   required_negative:
   - Raw package-script V3 Cargo tests cannot bypass the wrapper.
   - Cleanup cannot touch runtime source, installed releases, payloads, control resources, or unrelated dependency artifacts.
@@ -3671,7 +3671,7 @@ features:
   - Builder detection inventories PID and executable identity first, then streams full commands only for candidate Cargo or rustc PIDs, so unrelated long argv cannot fail terminal cleanup.
   - A builder inventory or selected-command query failure fails cleanup explicitly and never proceeds to profile eviction.
   - PID reuse cannot preserve a stale canonical-test lock because ownership also requires the recorded process-start identity.
-  - Post-eviction allocation above 2 GiB fails explicitly.
+  - Post-release allocation above 2 GiB fails explicitly with exit 86 and preserves the shared test profile; invocation-owned artifacts stay released.
   required_gates:
   - npm run verify:v3-build-test-artifact-budget
   - npm run test:v3-build-test-artifact-budget-red-fixtures
