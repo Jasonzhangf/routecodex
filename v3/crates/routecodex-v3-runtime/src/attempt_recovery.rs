@@ -529,9 +529,9 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
             .expect("flight record custody")
             .as_ref()
             .map(|_| {
-                Arc::new(Bytes::from(
-                    serde_json::to_vec(request.body()).expect("JSON wire encoding"),
-                ))
+                Arc::new(request.shared_json_body().unwrap_or_else(|| {
+                    Bytes::from(serde_json::to_vec(request.body()).expect("JSON wire encoding"))
+                }))
             });
         let result = transport.send(request).await;
         let status = match &result {
@@ -743,18 +743,25 @@ mod tests;
 /// This never clones a business Value for an ordinary successful response.
 #[derive(Clone)]
 pub(crate) struct ProviderRequestEvidence {
-    body: Arc<Bytes>,
+    body: Bytes,
     provider: String,
     url: String,
     headers: Vec<V3ProviderRequestHeader>,
     intent: V3ResponsesStreamIntent,
 }
 impl ProviderRequestEvidence {
-    pub(crate) fn retain(request: &V3Transport13ResponsesRequest) -> Self {
+    pub(crate) fn retain(request: &mut V3Transport13ResponsesRequest) -> Self {
+        let body = match request.shared_json_body() {
+            Some(bytes) => bytes,
+            None => {
+                let bytes =
+                    Bytes::from(serde_json::to_vec(request.body()).expect("JSON wire encoding"));
+                request.attach_shared_json_body(bytes.clone());
+                bytes
+            }
+        };
         Self {
-            body: Arc::new(Bytes::from(
-                serde_json::to_vec(request.body()).expect("JSON wire encoding"),
-            )),
+            body,
             provider: request.provider_id().into(),
             url: request.url().into(),
             headers: request

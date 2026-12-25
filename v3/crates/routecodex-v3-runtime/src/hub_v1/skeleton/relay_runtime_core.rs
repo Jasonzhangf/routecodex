@@ -1106,7 +1106,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
     fn project_buffered_sse_response<'a>(
         _request_id: &'a str,
         _capture_source: &'a mut (dyn FnMut(&Value) + Send),
-        _chunks: Vec<Vec<u8>>,
+        _chunks: Vec<bytes::Bytes>,
         _provider_wire_protocol: V3HubProviderWireProtocol,
         _transport_intent: V3HubTransportIntent,
         _compatibility_profile: Option<&'a str>,
@@ -1124,7 +1124,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
 
     fn buffered_sse_closeout_failure<'a>(
         _error: V3RelayCoreError,
-        _chunks: Vec<Vec<u8>>,
+        _chunks: Vec<bytes::Bytes>,
         _request_id: &'a str,
         _provider_id: &'a str,
         _provider_wire_protocol: V3HubProviderWireProtocol,
@@ -2030,7 +2030,7 @@ where
             Ok(request) => request,
             Err(failure) => fail_or_continue_relay!(selected, failure),
         };
-        let transport_request = if let Some((pipeline_id, port, runtime_generation)) =
+        let mut transport_request = if let Some((pipeline_id, port, runtime_generation)) =
             failure_session_scope.transport_handoff_scope()
         {
             let handoff_scope = routecodex_v3_provider_responses::V3ProviderTransportHandoffScope {
@@ -2058,7 +2058,7 @@ where
         };
         trace.push("V3ProviderReqOutbound09TransportRequest");
         let provider_request_snapshot =
-            crate::attempt_recovery::ProviderRequestEvidence::retain(&transport_request);
+            crate::attempt_recovery::ProviderRequestEvidence::retain(&mut transport_request);
         let attempt_images = super::skeleton::unified_attempt::capture_attempt_images(
             &request_execution_control,
             transport_request.body(),
@@ -2120,7 +2120,7 @@ where
         let provider_raw = match super::skeleton::unified_attempt::settle_transport_result_witness(
             transport_result,
             transport_attempt,
-            provider_request_snapshot.value(),
+            &provider_request_snapshot,
             &mut last_external_http,
             &runtime_timing,
             request_id,
@@ -2562,7 +2562,7 @@ where
                 let mut chunk_error = None;
                 while let Some(item) = stream.next().await {
                     match item {
-                        Ok(chunk) => chunks.push(chunk.to_vec()),
+                        Ok(chunk) => chunks.push(chunk),
                         Err(error) => {
                             chunk_error = Some(error);
                             break;

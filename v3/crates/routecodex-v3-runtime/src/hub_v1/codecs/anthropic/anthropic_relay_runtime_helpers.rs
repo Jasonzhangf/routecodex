@@ -410,11 +410,12 @@ mod anthropic_client_sse_projection_tests {
 
     #[tokio::test]
     async fn closeout_replay_uses_selected_provider_wire_protocol() {
-        let chunks = vec![br#"event: response.output_text.delta
+        let chunks = vec![bytes::Bytes::from_static(
+            br#"event: response.output_text.delta
 data: {"type":"response.output_text.delta","response_id":"resp_partial","delta":"partial"}
 
-"#
-        .to_vec()];
+"#,
+        )];
         let error = V3AnthropicRelayRuntimeError::ProviderCompat(V3ProviderCompatError::other(
             "response",
             "compat:passthrough".to_string(),

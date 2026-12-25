@@ -273,7 +273,7 @@ struct V3DirectLiveSseConsoleStream {
 }
 
 impl futures_util::Stream for V3DirectLiveSseConsoleStream {
-    type Item = Result<Vec<u8>, io::Error>;
+    type Item = Result<bytes::Bytes, io::Error>;
 
     fn poll_next(
         mut self: std::pin::Pin<&mut Self>,
@@ -283,7 +283,9 @@ impl futures_util::Stream for V3DirectLiveSseConsoleStream {
             return std::task::Poll::Ready(None);
         }
         match self.stream.as_mut().poll_next(cx) {
-            std::task::Poll::Ready(Some(Ok(chunk))) => std::task::Poll::Ready(Some(Ok(chunk))),
+            std::task::Poll::Ready(Some(Ok(chunk))) => {
+                std::task::Poll::Ready(Some(Ok(bytes::Bytes::from(chunk))))
+            }
             std::task::Poll::Ready(Some(Err(source))) => {
                 self.terminated_after_error = true;
                 let result =
@@ -323,7 +325,7 @@ impl Drop for V3DirectLiveSseConsoleStream {
 }
 
 pub(crate) type V3IoSseStream =
-    std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<Vec<u8>, io::Error>> + Send>>;
+    std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<bytes::Bytes, io::Error>> + Send>>;
 
 #[derive(Clone, Copy)]
 pub(crate) enum V3SseClientProtocol {
@@ -346,7 +348,7 @@ pub(crate) fn v3_client_sse_body(
             stream
                 .next()
                 .await
-                .map(|chunk| (Ok::<Vec<u8>, io::Error>(chunk.to_vec()), (stream, false)))
+                .map(|chunk| (Ok::<bytes::Bytes, io::Error>(chunk), (stream, false)))
         },
     ));
     v3_io_sse_body(Box::pin(stream), keepalive_interval)
@@ -518,7 +520,7 @@ fn v3_io_sse_body_for_protocol(
                 return None;
             }
             match stream.next().await {
-                Some(Ok(chunk)) => Some((Ok::<Vec<u8>, io::Error>(chunk), (stream, false))),
+                Some(Ok(chunk)) => Some((Ok::<bytes::Bytes, io::Error>(chunk), (stream, false))),
                 Some(Err(error)) => Some((
                     Err(
                         if find_v3_post_commit_sse_transport_error(&error).is_some() {
@@ -550,7 +552,9 @@ fn v3_io_sse_body_for_protocol(
                     .catch_unwind()
                     .await
                 {
-                    Ok(Some(Ok(bytes))) => Some((Ok::<Vec<u8>, io::Error>(bytes), (stream, false))),
+                    Ok(Some(Ok(bytes))) => {
+                        Some((Ok::<bytes::Bytes, io::Error>(bytes), (stream, false)))
+                    }
                     Ok(Some(Err(error))) => {
                         let frame = if find_v3_post_commit_sse_transport_error(&error).is_some() {
                             error
@@ -586,7 +590,7 @@ fn v3_io_sse_body_for_protocol(
         ));
     };
     let keepalive_chunk =
-        build_v3_sse_transport_out_04_keepalive_comment(" keepalive").into_bytes();
+        build_v3_sse_transport_out_04_keepalive_comment(" keepalive").into_shared_bytes();
     let mut interval = tokio::time::interval_at(
         tokio::time::Instant::now() + keepalive_interval,
         keepalive_interval,
@@ -597,7 +601,7 @@ fn v3_io_sse_body_for_protocol(
         move |(mut stream, mut interval, initial, keepalive_chunk)| async move {
             if initial {
                 return Some((
-                    Ok::<Vec<u8>, io::Error>(keepalive_chunk.clone()),
+                    Ok::<bytes::Bytes, io::Error>(keepalive_chunk.clone()),
                     (stream, interval, false, keepalive_chunk),
                 ));
             }
@@ -607,7 +611,7 @@ fn v3_io_sse_body_for_protocol(
                     (item, (stream, interval, false, keepalive_chunk.clone()))
                 }),
                 _ = interval.tick() => Some((
-                    Ok::<Vec<u8>, io::Error>(keepalive_chunk.clone()),
+                    Ok::<bytes::Bytes, io::Error>(keepalive_chunk.clone()),
                     (stream, interval, false, keepalive_chunk.clone()),
                 )),
             };

@@ -50,9 +50,7 @@ pub async fn build_provider_resp_compat_02_from_v3_provider_resp_inbound_01_sse_
             "ProviderRespInbound01Raw missing SSE chunks".to_string(),
         )
     })?;
-    let provider = Box::pin(futures_util::stream::iter(
-        chunks.into_iter().map(|chunk| Ok(chunk.into())),
-    ));
+    let provider = Box::pin(futures_util::stream::iter(chunks.into_iter().map(Ok)));
     let payload =
         super::responses_relay_runtime::materialize_v3_provider_sse_as_canonical_response_with_observation(
             input.entry_protocol,

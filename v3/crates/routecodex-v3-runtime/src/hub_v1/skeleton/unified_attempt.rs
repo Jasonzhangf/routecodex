@@ -450,7 +450,7 @@ pub(crate) fn settle_transport_result_witness(
         routecodex_v3_provider_responses::V3ProviderError,
     >,
     attempt: usize,
-    provider_request_snapshot: serde_json::Value,
+    provider_request: &crate::attempt_recovery::ProviderRequestEvidence,
     last_external_http: &mut Option<routecodex_v3_error::V3ExternalHttpWitness>,
     runtime_timing: &crate::runtime_timing::V3RuntimeTimingState,
     request_id: &str,
@@ -472,7 +472,7 @@ pub(crate) fn settle_transport_result_witness(
             let evidence =
                 crate::hub_v1::build_v3_runtime_provider_failed_attempt_evidence_from_response(
                     attempt,
-                    Some(provider_request_snapshot),
+                    Some(provider_request.value()),
                     response.status,
                     &response.headers,
                     &response.body,
@@ -494,7 +494,7 @@ pub(crate) fn settle_transport_result_witness(
             let evidence =
                 crate::hub_v1::build_v3_runtime_provider_failed_attempt_evidence_from_error(
                     attempt,
-                    Some(provider_request_snapshot),
+                    Some(provider_request.value()),
                     &error,
                 );
             if let Some(stage) = err_timing_stage {
