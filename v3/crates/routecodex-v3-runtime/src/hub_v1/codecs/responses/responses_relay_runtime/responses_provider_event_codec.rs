@@ -554,23 +554,16 @@ fn typed_output_item_has_payload(item: &Value) -> bool {
     }
 }
 
-pub(super) fn parse_v3_runtime_sse_frame_fields(
+pub(super) fn parse_v3_runtime_sse_frame_value(
     frame: &routecodex_v3_sse::SseTransportIn03ValidatedFrameStream,
-) -> Result<Option<String>, V3ResponsesRelayRuntimeError> {
+) -> Result<Option<Value>, V3ResponsesRelayRuntimeError> {
     let object = crate::sse_object_pipeline::SseObjectFrame::from_frame(frame);
     if object.has_data() && !object.is_done() && !object.is_json_valid() {
         return Err(V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(
             "V3 Responses Relay response event payload is malformed".to_string(),
         ));
     }
-    let Some(data) = object.normalized_data_json() else {
-        return Ok(None);
-    };
-    let data = data.trim();
-    if data.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(data.to_string()))
+    Ok(object.data_value().cloned())
 }
 
 pub(super) fn extract_v3_provider_event_error(
