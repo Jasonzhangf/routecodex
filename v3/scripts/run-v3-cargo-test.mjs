@@ -204,7 +204,7 @@ export function verifyV3DebugBudget({
 } = {}) {
   const bytes = allocatedBytes(ownedDebugDir);
   if (bytes > maxBytes) {
-    throw new Error(`V3 debug allocation ${bytes} bytes exceeds ${maxBytes} byte budget after test cleanup`);
+    throw new Error(`V3 debug allocation ${bytes} bytes exceeds ${maxBytes} byte budget; test profile preserved. Confirm no V3 builders are active, then reclaim with: cargo clean --manifest-path v3/Cargo.toml --profile test`);
   }
   return bytes;
 }
@@ -331,30 +331,10 @@ function currentProcessCwd(pid) {
   }
 }
 
-function cleanV3TestProfile() {
-  const result = spawnSync('cargo', [
-    'clean',
-    '--manifest-path',
-    manifestPath,
-    '--profile',
-    'test',
-  ], {
-    ...LOCAL_COMMAND_DEADLINE,
-    cwd: v3Root,
-    encoding: 'utf8',
-    env: cargoEnv(),
-  });
-  if (result.error || result.status !== 0) {
-    throw new Error(`V3 test-profile cleanup failed: ${result.error?.message ?? result.stderr ?? `exit ${result.status}`}`);
-  }
-  if (result.stderr) process.stderr.write(result.stderr);
-}
-
 export async function enforceV3DebugBudget({
   debugDir: ownedDebugDir = debugDir,
   maxBytes = MAX_DEBUG_BYTES,
   activeBuilders = activeV3BuilderCommands,
-  cleanTestProfile = cleanV3TestProfile,
 } = {}) {
   if ((await activeBuilders()).length > 0) {
     process.stderr.write('[v3-cargo-test] refusing cache eviction while V3 builders are active; cache maintenance deferred\n');
@@ -367,8 +347,7 @@ export async function enforceV3DebugBudget({
       process.stderr.write('[v3-cargo-test] refusing cache eviction while V3 builders are active; cache maintenance deferred\n');
       return null;
     }
-    cleanTestProfile();
-    return verifyV3DebugBudget({ debugDir: ownedDebugDir, maxBytes });
+    throw budgetError;
   }
 }
 
