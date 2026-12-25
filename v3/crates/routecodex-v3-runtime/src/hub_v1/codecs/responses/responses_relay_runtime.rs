@@ -386,7 +386,7 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
             *events = accumulated_failures;
         }
         if let Some(handoff) = output.protocol_direct_handoff.as_mut() {
-            handoff.plan.refill_prefix = crate::kernel_protocol_api::V3ResponsesRefillPrefix {
+            handoff.plan.refill_prefix = V3ResponsesRefillPrefix {
                 items: carrier.accumulated_items,
                 usage: carrier.accumulated_usage,
             };

@@ -6,6 +6,7 @@ use super::{
     V3RuntimeStreamObservation,
 };
 
+use crate::hub_v1::V3ResponsesRefillPrefix;
 use crate::nodes::*;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct V3ResponsesDirectRefillFacts {
@@ -279,13 +280,6 @@ impl V3ResponsesProtocolRelayHandoff {
             ..Default::default()
         }
     }
-}
-
-/// Accepted prior rounds waiting for the final Responses projection.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct V3ResponsesRefillPrefix {
-    pub(crate) items: Vec<serde_json::Value>,
-    pub(crate) usage: Option<crate::hub_v1::V3RuntimeUsageSummary>,
 }
 
 #[derive(Debug, Clone)]

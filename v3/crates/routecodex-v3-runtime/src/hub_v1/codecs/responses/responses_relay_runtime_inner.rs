@@ -305,7 +305,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         last_external_http: Option<routecodex_v3_error::V3ExternalHttpWitness>,
     ) -> Result<Self::Output, V3RelayCoreError> {
         let protocol_candidate_keys =
-            match crate::kernel_protocol_api::protocol_candidate_keys_for_decision_mode(
+            match crate::nodes::v3_protocol_candidate_keys_for_decision_mode(
                 retained_expanded,
                 "responses",
                 &state.allowed_execution_modes,
