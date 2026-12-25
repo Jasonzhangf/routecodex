@@ -484,16 +484,6 @@ const RESPONSES_REASONING_ALLOWED_FIELDS: &[(&str, bool)] = &[
     ("context", true),
     ("mode", true),
 ];
-// @table:decisions object=ResponsesReasoningEffortValues module=responses-openai-codec
-const RESPONSES_REASONING_EFFORT_VALUES: &[(&str, bool)] = &[
-    ("none", true),
-    ("minimal", true),
-    ("low", true),
-    ("medium", true),
-    ("high", true),
-    ("xhigh", true),
-    ("max", true),
-];
 // @table:decisions object=ResponsesReasoningSummaryValues module=responses-openai-codec
 const RESPONSES_REASONING_SUMMARY_VALUES: &[(&str, bool)] =
     &[("auto", true), ("concise", true), ("detailed", true)];
@@ -532,12 +522,9 @@ fn project_responses_reasoning_to_chat_fields(
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "Responses reasoning.effort must be a non-empty string".to_string())?;
         let normalized = effort.trim().to_ascii_lowercase();
-        let effort = if routecodex_v3_config::table_fsm::select(
-            RESPONSES_REASONING_EFFORT_VALUES,
-            |&(value, _)| value == normalized.as_str(),
-        )
-        .is_some()
-        {
+        let effort = if routecodex_v3_config::governance_tables::is_responses_reasoning_effort_value(
+            normalized.as_str(),
+        ) {
             normalized
         } else {
             effort.to_string()

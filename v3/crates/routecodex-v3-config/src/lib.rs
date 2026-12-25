@@ -2,6 +2,7 @@ mod attempt_store;
 mod auth_types;
 mod defaults;
 mod entry_protocol_validation;
+pub mod governance_tables;
 pub use routecodex_v3_fsm as table_fsm;
 pub mod lifecycle_fsm;
 pub mod ontology;

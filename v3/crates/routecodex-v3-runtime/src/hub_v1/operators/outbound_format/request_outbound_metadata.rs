@@ -19,17 +19,6 @@ const REASONING_CONTEXT_POLICIES: &[(&str, bool)] =
 // @table:decisions object=OpenAiChatReasoningSummaryPolicyEffort module=outbound-format
 const OPENAI_CHAT_REASONING_SUMMARY_POLICY_EFFORT: &[(&str, &str)] =
     &[("auto", "medium"), ("concise", "low"), ("detailed", "high")];
-// @table:decisions object=ReasoningEffortRanks module=outbound-format
-const REASONING_EFFORT_RANKS: &[(&str, u8)] = &[
-    ("none", 0),
-    ("minimal", 0),
-    ("low", 1),
-    ("medium", 2),
-    ("high", 3),
-    ("xhigh", 4),
-    ("ultra", 5),
-    ("max", 5),
-];
 
 pub(super) fn project_openai_client_metadata_to_metadata(
     projected: &mut Value,
@@ -199,6 +188,5 @@ pub(super) fn project_openai_chat_reasoning_context_policy(
 }
 
 fn reasoning_effort_rank(value: &str) -> Option<u8> {
-    routecodex_v3_config::table_fsm::select(REASONING_EFFORT_RANKS, |row| row.0 == value)
-        .map(|row| row.1)
+    routecodex_v3_config::governance_tables::reasoning_effort_rank(value)
 }

@@ -10,7 +10,11 @@ use std::collections::BTreeMap;
 pub(crate) fn default_hub_v1_authoring() -> V3HubV1AuthoringConfig {
     V3HubV1AuthoringConfig {
         skeleton: "hub_v1".to_string(),
-        entry_protocols: crate::validate::HUB_V1_ENTRY_PROTOCOLS.map(str::to_owned).into(),
+        entry_protocols: crate::governance_tables::protocol_governance_rows()
+            .iter()
+            .filter(|row| row.2)
+            .map(|row| row.0.to_owned())
+            .collect(),
         hook_set_id: "hub_v1.default".to_string(),
         entry_protocol_bindings: vec![
             V3EntryProtocolBindingAuthoringConfig {
