@@ -1367,8 +1367,6 @@ where
             transport_request.with_handoff_scope(handoff_scope)
         );
         trace.push("V3Transport13ResponsesHttpRequest");
-        provider_request_snapshot =
-            crate::attempt_recovery::ProviderRequestEvidence::retain(&mut transport_request);
         let attempt_images = (C::ENTRY_PROTOCOL == "responses")
             .then(|| {
                 crate::hub_v1::skeleton::unified_attempt::capture_attempt_images(
@@ -1404,6 +1402,8 @@ where
                 );
             }
         }
+        provider_request_snapshot =
+            crate::attempt_recovery::ProviderRequestEvidence::retain(&mut transport_request);
         let attempt_timeout =
             crate::kernel::default_transport::responses_direct_transport_send_timeout(
                 manifest,
