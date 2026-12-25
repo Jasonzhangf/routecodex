@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveCodesignIdentity, signExecutableWithIdentity } from './lib/codesign-identity.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const v3Root = path.resolve(__dirname, '..');
@@ -253,7 +254,7 @@ export async function withOwnedV3CargoTarget(run, sourceEnv = process.env) {
   }
 }
 
-function copyExecutableAtomic(sourcePath, targetPath, { sign = true } = {}) {
+function copyExecutableAtomic(sourcePath, targetPath, { sign = true, identity } = {}) {
   if (!fs.existsSync(sourcePath)) {
     fail(`source binary missing: ${sourcePath}`);
   }
@@ -268,7 +269,7 @@ function copyExecutableAtomic(sourcePath, targetPath, { sign = true } = {}) {
       fs.chmodSync(tempPath, 0o755);
     }
     if (sign) {
-      signExecutable(tempPath);
+      signExecutable(tempPath, identity);
     }
     fs.renameSync(tempPath, targetPath);
   } catch (error) {
@@ -280,18 +281,9 @@ function copyExecutableAtomic(sourcePath, targetPath, { sign = true } = {}) {
   }
 }
 
-function signExecutable(targetPath) {
-  // Ad-hoc code signing is macOS-only; `codesign` is unavailable elsewhere.
-  if (process.platform !== 'darwin') {
-    return;
-  }
-  const result = spawnSync('codesign', ['-s', '-', '-f', targetPath], {
-    cwd: v3Root,
-    encoding: 'utf8',
-  });
-  if (result.error || result.status !== 0) {
-    fail(`ad hoc code signing failed for ${targetPath}: ${result.error?.message ?? result.stderr ?? `exit ${result.status}`}`);
-  }
+export function signExecutable(targetPath, identity = resolveCodesignIdentity()) {
+  if (!identity) return;
+  signExecutableWithIdentity(identity, targetPath);
 }
 
 function resolveInstallBinDir() {
@@ -324,9 +316,12 @@ async function main() {
 
   return withOwnedV3CargoTarget(async (build) => {
     const sourceBin = await buildV3Cli(build);
-    copyExecutableAtomic(sourceBin, repoBin);
-    copyExecutableAtomic(path.join(path.dirname(sourceBin), adminBinaryName), repoAdminBin);
-    copyExecutableAtomic(path.join(path.dirname(sourceBin), hooksBinaryName), repoHooksBin);
+    // Resolve the keychain identity once, before publishing: an unusable identity
+    // fails closed here instead of leaving a partially signed repo bin.
+    const signingIdentity = resolveCodesignIdentity();
+    copyExecutableAtomic(sourceBin, repoBin, { identity: signingIdentity });
+    copyExecutableAtomic(path.join(path.dirname(sourceBin), adminBinaryName), repoAdminBin, { identity: signingIdentity });
+    copyExecutableAtomic(path.join(path.dirname(sourceBin), hooksBinaryName), repoHooksBin, { identity: signingIdentity });
     console.log(`[install-cli] installed repo ${path.relative(v3Root, repoBin)}`);
     console.log(`[install-cli] installed repo ${path.relative(v3Root, repoAdminBin)}`);
     console.log(`[install-cli] installed repo ${path.relative(v3Root, repoHooksBin)}`);
