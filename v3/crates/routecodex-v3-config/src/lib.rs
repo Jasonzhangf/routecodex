@@ -1,3 +1,4 @@
+pub mod anthropic_delta_fields;
 mod attempt_store;
 mod auth_types;
 mod defaults;

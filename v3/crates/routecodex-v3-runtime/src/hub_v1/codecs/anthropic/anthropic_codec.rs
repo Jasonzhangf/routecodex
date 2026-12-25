@@ -42,7 +42,6 @@ pub(super) fn in_anthropic_set(allowed: &[(&str, bool)], value: &str) -> bool {
         .unwrap_or(false)
 }
 
-// @table:decisions object=AnthropicThinkingModeClass module=anthropic-codec
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AnthropicThinkingModeClass {
     Enabled,

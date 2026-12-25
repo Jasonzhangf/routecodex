@@ -18,13 +18,6 @@ pub(crate) enum V3ProviderResponsesJsonFrameOutcome {
     Failure { code: String, message: String },
 }
 
-// @table:decisions object=AnthropicDeltaRequiredStringFields module=runtime-sse
-const ANTHROPIC_DELTA_REQUIRED_STRING_FIELDS: &[(&str, &str)] = &[
-    ("text_delta", "text"),
-    ("thinking_delta", "thinking"),
-    ("input_json_delta", "partial_json"),
-    ("signature_delta", "signature"),
-];
 const ANTHROPIC_CITATION_DELTA_TYPES: &[(&str, bool)] = &[("citations_delta", true)];
 
 pub(crate) fn parse_v3_provider_sse_json_data(data: &str) -> Result<Option<Value>, String> {
@@ -805,7 +798,7 @@ fn classify_v3_provider_anthropic_json_event(
                 "provider Anthropic content_block_delta requires delta.type".to_string()
             })?;
             let has_output = if let Some(row) = routecodex_v3_config::table_fsm::select(
-                ANTHROPIC_DELTA_REQUIRED_STRING_FIELDS,
+                routecodex_v3_config::anthropic_delta_fields::ANTHROPIC_DELTA_FIELD_TABLE,
                 |row| row.0 == delta_type,
             ) {
                 let field = row.1;
