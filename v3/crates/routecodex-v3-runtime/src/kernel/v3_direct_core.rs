@@ -641,12 +641,11 @@ where
     let mut failed_candidates = crate::hub_v1::skeleton::unified_attempt::V3UnifiedAttemptSkeleton::<
         crate::hub_v1::skeleton::unified_attempt::V3SelectedWireDialect,
     >::new(BTreeSet::new());
-    let mut retry_selected: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected> = None;
+    let mut retry_state = crate::hub_v1::skeleton::unified_attempt::V3AttemptRetryState::new(None);
     let mut active_episode = None::<V3ActiveKeyEpisode>;
     let mut provider_failure_events = Vec::<V3RuntimeProviderFailureObservation>::new();
     let mut last_external_http = None::<V3ExternalHttpWitness>;
     let mut send_attempts = 0usize;
-    let mut consecutive_errors: u32 = 0;
     let mut initial_selection_time = Some(now_epoch_ms);
     let mut provider_request_snapshot;
     let mut provider_response_snapshot = None;
@@ -671,7 +670,7 @@ where
         let active_dispatch_clock = std::time::Instant::now();
         let preferred = initial_selected_target
             .take()
-            .or_else(|| retry_selected.take());
+            .or_else(|| retry_state.take());
         let (selected, planned_decision) = if let Some(source) = target_source.as_ref() {
             let expands_target = matches!(
                 source,
@@ -1145,19 +1144,16 @@ where
                             crate::hub_v1::skeleton::unified_attempt::execute_local_overload_retry(
                                 &request_execution_control,
                                 &mut failed_candidates,
-                                &mut retry_selected,
+                                &mut retry_state,
                                 retry,
                             )
                             .await;
                             continue;
                         }
-                        crate::operation_runner::plan_execution::apply_consecutive_error_backoff(
-                            $dispatched,
-                            &mut consecutive_errors,
-                            attempt_budget.residence_deadline(),
-                        )
-                        .await;
-                        retry_selected = next;
+                        retry_state
+                            .backoff($dispatched, attempt_budget.residence_deadline())
+                            .await;
+                        retry_state.set(next);
                         continue;
                     }
                     V3DirectPolicyStepOutcome::Return(output) => return output,

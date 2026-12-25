@@ -1440,8 +1440,10 @@ where
         super::resp_chat_process_03_governed::v3_chat_process_request_has_client_tools(&payload);
     let mut trace = Vec::with_capacity(17);
     let active_keys = refill.active_keys.clone();
-    let (handoff_timing, mut initial_busy, mut retry_selected) =
+    let (handoff_timing, mut initial_busy, initial_retry_selected) =
         relay_handoff_entry_state(initial_handoff.as_ref());
+    let mut retry_state =
+        super::skeleton::unified_attempt::V3AttemptRetryState::new(initial_retry_selected);
     initial_busy.extend(
         options
             .initial_request_local_busy_candidates
@@ -1623,7 +1625,7 @@ where
         Some(request_execution_control.clone()),
         v3_relay_provider_policy_now_epoch_ms().map_err(V3RelayCoreError::Target)?,
         deterministic_sample,
-        retry_selected
+        retry_state
             .take()
             .or_else(|| initial_selected_target.take())
             .map(crate::operation_runner::plan_execution::V3PreferredSelection::Fresh),
@@ -1707,7 +1709,6 @@ where
     };
     let mut current_selected_observability: Option<V3RuntimeObservability>;
     let mut current_turn_images_validated = false;
-    let mut consecutive_errors: u32 = 0;
     macro_rules! fail_or_continue_relay {
         ($selected:expr, $failure:expr $(,)?) => {
             fail_or_continue_relay!($selected, $failure, None, false, None)
@@ -1735,7 +1736,7 @@ where
                         trace: &mut trace,
                         last_external_http: &mut last_external_http,
                     },
-                    &mut retry_selected,
+                    &mut retry_state.selected_mut(),
                     failure_events,
                     $code,
                     active_keys.as_deref(),
@@ -1777,7 +1778,7 @@ where
                     super::skeleton::unified_attempt::execute_local_overload_retry(
                         &request_execution_control,
                         &mut failed_candidates,
-                        &mut retry_selected,
+                        &mut retry_state,
                         retry,
                     )
                     .await;
@@ -1796,19 +1797,19 @@ where
                     $stream_obs,
                 ));
             }
-            crate::operation_runner::plan_execution::apply_consecutive_error_backoff(
-                active_attempt_dispatched,
-                &mut consecutive_errors,
-                request_execution_control
-                    .attempt_budget()
-                    .residence_deadline(),
-            )
-            .await;
+            retry_state
+                .backoff(
+                    active_attempt_dispatched,
+                    request_execution_control
+                        .attempt_budget()
+                        .residence_deadline(),
+                )
+                .await;
             continue;
         }};
     }
     loop {
-        let preferred_selected = retry_selected.take();
+        let preferred_selected = retry_state.take();
         let (selected, protocol_decision) = if let Some(pair) = initial_admitted.take() {
             pair
         } else {
