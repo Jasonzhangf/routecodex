@@ -506,6 +506,7 @@ pub(crate) fn settle_transport_result_witness(
 }
 pub(crate) struct V3AttemptRetryState {
     selected: Option<V3Target10ConcreteProviderSelected>,
+    active_episode: Option<routecodex_v3_target::V3ActiveKeyEpisode>,
     send_attempts: usize,
     consecutive_errors: u32,
 }
@@ -517,9 +518,33 @@ impl V3AttemptRetryState {
     ) -> Self {
         Self {
             selected,
+            active_episode: None,
             send_attempts,
             consecutive_errors: 0,
         }
+    }
+
+    pub(crate) fn active_episode(&self) -> Option<&routecodex_v3_target::V3ActiveKeyEpisode> {
+        self.active_episode.as_ref()
+    }
+
+    pub(crate) fn active_episode_mut(
+        &mut self,
+    ) -> Option<&mut routecodex_v3_target::V3ActiveKeyEpisode> {
+        self.active_episode.as_mut()
+    }
+
+    pub(crate) fn sync_active_episode(&mut self, selected: &V3Target10ConcreteProviderSelected) {
+        sync_active_episode(&mut self.active_episode, selected);
+    }
+
+    pub(crate) fn selected_and_episode_mut(
+        &mut self,
+    ) -> (
+        &mut Option<V3Target10ConcreteProviderSelected>,
+        Option<&mut routecodex_v3_target::V3ActiveKeyEpisode>,
+    ) {
+        (&mut self.selected, self.active_episode.as_mut())
     }
 
     pub(crate) fn send_attempts(&self) -> usize {
@@ -536,10 +561,6 @@ impl V3AttemptRetryState {
 
     pub(crate) fn set(&mut self, selected: Option<V3Target10ConcreteProviderSelected>) {
         self.selected = selected;
-    }
-
-    pub(crate) fn selected_mut(&mut self) -> &mut Option<V3Target10ConcreteProviderSelected> {
-        &mut self.selected
     }
 
     pub(crate) async fn backoff(
