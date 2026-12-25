@@ -13,6 +13,7 @@ use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, logic, mux};
 use routecodex_v3_config::table_fsm::{decide_one, ordered, select};
+use routecodex_v3_target::select_chip::CONCURRENCY_WAIT_HEALTH_ELIGIBILITY_TABLE;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum V3ConsoleTerminalEvent {
@@ -73,9 +74,6 @@ pub(crate) const CONSOLE_SWITCH_ROWS: &[V3ConsoleSwitchRow] = &[
     (false, false, false),
 ];
 
-// @table:decisions object=ConsoleCooldownHealthClass module=server
-pub(crate) const CONSOLE_COOLDOWN_ROWS: &[V3ConsoleCooldownRow] = &[(true, true), (false, false)];
-
 // @table:decisions object=ConsoleTerminalRejectedStatus module=server
 pub(crate) const TERMINAL_REJECTED_STATUS_ROWS: &[V3ConsoleTerminalRejectedRow] = &[
     (Some("error"), true),
@@ -104,7 +102,7 @@ pub(crate) struct V3ConsoleClassifyColdPolicy {
 pub(crate) const DEFAULT_CONSOLE_CLASSIFY_COLD_POLICY: V3ConsoleClassifyColdPolicy =
     V3ConsoleClassifyColdPolicy {
         switch_rows: CONSOLE_SWITCH_ROWS,
-        cooldown_rows: CONSOLE_COOLDOWN_ROWS,
+        cooldown_rows: CONCURRENCY_WAIT_HEALTH_ELIGIBILITY_TABLE,
         terminal_rejected_rows: TERMINAL_REJECTED_STATUS_ROWS,
     };
 
