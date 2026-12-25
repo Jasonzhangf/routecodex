@@ -355,8 +355,8 @@ impl V3AnthropicSseReducerState {
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let is_empty_payload = routecodex_v3_config::table_fsm::select(
-                ANTHROPIC_DELTA_EMPTY_PAYLOAD_FIELDS,
-                |row| row.0 == delta_type,
+                routecodex_v3_config::anthropic_delta_fields::ANTHROPIC_DELTA_FIELD_TABLE,
+                |row| row.0 == delta_type && row.2,
             )
             .is_some_and(|row| delta_obj.get(row.1).and_then(Value::as_str) == Some(""));
             let block_kind = self.blocks[&index].kind.clone();
@@ -687,13 +687,6 @@ const ANTHROPIC_BLOCK_KINDS: &[(&str, V3AnthropicSseBlockKind, bool)] = &[
 const ANTHROPIC_DELTA_BLOCK_START_KINDS: &[(&str, V3AnthropicSseBlockKind)] = &[
     ("thinking_delta", V3AnthropicSseBlockKind::Thinking),
     ("text_delta", V3AnthropicSseBlockKind::Text),
-];
-
-// @table:decisions object=AnthropicDeltaEmptyPayloadField module=anthropic-sse
-const ANTHROPIC_DELTA_EMPTY_PAYLOAD_FIELDS: &[(&str, &str)] = &[
-    ("text_delta", "text"),
-    ("thinking_delta", "thinking"),
-    ("input_json_delta", "partial_json"),
 ];
 
 // @table:decisions object=AnthropicBlockNativeField module=anthropic-sse

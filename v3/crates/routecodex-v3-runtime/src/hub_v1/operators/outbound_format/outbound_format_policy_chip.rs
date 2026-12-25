@@ -29,7 +29,6 @@ const NON_ASSISTANT_ROLES: &[(&str, bool)] =
     &[("user", true), ("system", true), ("developer", true)];
 const TOOL_RESULT_ROLES: &[(&str, bool)] = &[("tool", true)];
 
-// @table:decisions object=ResponsesTextFormatClass module=outbound-format
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResponsesTextFormatClass {
     Text,
@@ -65,7 +64,6 @@ const UNMAPPED_OPENAI_SEARCH_KINDS: &[(&str, bool)] = &[
 const REQUIRED_TOOL_CHOICE_KINDS: &[(&str, bool)] = &[("required", true)];
 const HOSTED_TOOL_SEARCH_KINDS: &[(&str, bool)] = &[("tool_search", true)];
 
-// @table:decisions object=ChatProviderToolKind module=outbound-format
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChatProviderToolKindClass {
     Function,
