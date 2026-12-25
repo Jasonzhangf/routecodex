@@ -1,6 +1,5 @@
 use super::*;
 
-// @table:decisions object=AnthropicReasoningExtensionBlockFields module=anthropic-codec
 const ANTHROPIC_REASONING_EXTENSION_BLOCK_FIELDS: &[(&str, bool)] =
     &[("signature", true), ("data", true)];
 

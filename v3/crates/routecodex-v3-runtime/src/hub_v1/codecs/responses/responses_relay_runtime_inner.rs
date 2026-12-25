@@ -780,7 +780,6 @@ pub(crate) struct V3ResponsesRelayToolOutputIds {
     pub(crate) consumed_ids: Vec<String>,
 }
 
-// @table:decisions object=ResponsesRelayToolOutputItemTypes module=responses-relay-runtime
 const RESPONSES_RELAY_TOOL_OUTPUT_ITEM_TYPES: &[(&str, bool)] = &[
     ("function_call_output", true),
     ("custom_tool_call_output", true),

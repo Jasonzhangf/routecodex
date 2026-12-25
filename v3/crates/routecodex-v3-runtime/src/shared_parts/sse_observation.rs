@@ -29,7 +29,6 @@ use super::stream_idle_budget::{
     V3DirectSourceResult,
 };
 
-// @table:decisions object=CcSolThinkingTagProfiles module=runtime-sse-observation
 const CC_SOL_THINKING_TAG_PROFILES: &[(&str, bool)] =
     &[("responses:thinking-tags", true), ("responses:cc", true)];
 

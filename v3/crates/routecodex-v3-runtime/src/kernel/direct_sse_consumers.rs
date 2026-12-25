@@ -19,7 +19,6 @@ use routecodex_v3_sse::{SseTransportError, SseTransportErrorExport};
 #[derive(Debug, Clone)]
 pub(crate) struct V3ProviderSseSemanticObject(serde_json::Value);
 
-// @table:decisions object=AnthropicToolBlockSseEventTypes module=runtime-sse-consumers
 const ANTHROPIC_TOOL_BLOCK_SSE_EVENT_TYPES: &[(&str, bool)] = &[
     ("content_block_start", true),
     ("content_block_delta", true),

@@ -18,7 +18,6 @@ use std::time::{Duration, Instant};
 /// Direct lane, so `exposed` stays false and no Error06 projection is claimed.
 pub(crate) use crate::handlers::*;
 
-// @table:decisions object=NonResponsesEntryProtocols module=server-endpoint-handlers
 const NON_RESPONSES_ENTRY_PROTOCOLS: &[(&str, bool)] = &[
     ("gemini", true),
     ("anthropic", true),

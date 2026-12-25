@@ -20,7 +20,6 @@ pub struct DsmlToolIdentity {
     leaf: String,
 }
 
-// @table:decisions object=HarvestableNativeToolCallTypes module=protocols-tool-markup-harvest
 const HARVESTABLE_NATIVE_TOOL_CALL_TYPES: &[(&str, bool)] =
     &[("function_call", true), ("custom_tool_call", true)];
 
@@ -464,7 +463,6 @@ pub fn normalize_v3_direct_dsml_response(
 /// The event-level extension keys the synthesized replacement events keep.
 /// A replaced carrier event that carries any other data field cannot have it
 /// associated with the projected result, so its item keeps provider text.
-// @table:decisions object=ToolMarkupKnownEventFields module=tool-markup
 pub const KNOWN_EVENT_FIELDS: &[(&str, bool)] = &[
     ("type", true),
     ("output_index", true),

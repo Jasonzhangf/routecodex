@@ -798,7 +798,6 @@ fn append_responses_tools_for_anthropic_wire_with_drops(
     Ok(omitted_search)
 }
 
-// @table:decisions object=UnmappedResponsesSearchType module=anthropic-codec
 const UNMAPPED_RESPONSES_SEARCH_TYPES: &[(&str, bool)] = &[
     ("web_search", true),
     ("web_search_preview", true),
@@ -884,7 +883,6 @@ pub(super) fn responses_tool_as_anthropic_tool_with_drops(
     // Canonical structural aliases and internal carrier fields stay out of the
     // provider declaration; only client business members ride through beside
     // the mapped name, description and input_schema.
-    // @table:decisions object=AnthropicToolAliasFields module=anthropic-codec
     const ANTHROPIC_TOOL_ALIAS_FIELDS: &[(&str, bool)] = &[
         ("type", true),
         ("parameters", true),
@@ -903,7 +901,6 @@ fn responses_custom_tool_as_anthropic_compatibility_tool(
     index: usize,
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) -> Result<Value, V3AnthropicCodecError> {
-    // @table:decisions object=AnthropicCustomToolFields module=anthropic-codec
     const ANTHROPIC_CUSTOM_TOOL_FIELDS: &[(&str, bool)] = &[
         ("type", true),
         ("name", true),
@@ -965,7 +962,6 @@ fn responses_custom_tool_as_anthropic_compatibility_tool(
                     "RouteCodex compatibility v3.custom_tool.anthropic_string_input_wrapper.v1: Anthropic does not natively enforce the source free-form custom-tool format; provide the exact raw string in the input field.".to_string()
                 }
                 "grammar" => {
-                    // @table:decisions object=AnthropicCustomGrammarFormatFields module=anthropic-codec
                     const ANTHROPIC_CUSTOM_GRAMMAR_FORMAT_FIELDS: &[(&str, bool)] = &[
                         ("type", true),
                         ("syntax", true),

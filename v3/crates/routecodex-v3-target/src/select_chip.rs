@@ -853,7 +853,6 @@ pub fn apply_target_scheduler_transition(
     (*plan).into_scheduler_state()
 }
 
-// @table:decisions object=DefaultAutomaticCooldownScopes module=target-select
 pub const DEFAULT_AUTOMATIC_COOLDOWN_SCOPES: &[(&str, bool)] = &[
     ("provider_key_health_cooldown", true),
     ("provider_cooldown_probe_pending", true),

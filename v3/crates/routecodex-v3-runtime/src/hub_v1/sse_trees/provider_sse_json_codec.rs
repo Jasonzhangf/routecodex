@@ -25,7 +25,6 @@ const ANTHROPIC_DELTA_REQUIRED_STRING_FIELDS: &[(&str, &str)] = &[
     ("input_json_delta", "partial_json"),
     ("signature_delta", "signature"),
 ];
-// @table:decisions object=AnthropicCitationDeltaTypes module=runtime-sse
 const ANTHROPIC_CITATION_DELTA_TYPES: &[(&str, bool)] = &[("citations_delta", true)];
 
 pub(crate) fn parse_v3_provider_sse_json_data(data: &str) -> Result<Option<Value>, String> {
@@ -369,7 +368,6 @@ fn classify_provider_sse_json_event(
     }
 }
 
-// @table:decisions object=ProviderSseKeepaliveEventType module=provider-sse
 #[rustfmt::skip]
 const PROVIDER_SSE_KEEPALIVE_EVENT_TYPES: &[(&str, bool)] = &[
     ("ping", true),
@@ -379,7 +377,6 @@ const PROVIDER_SSE_KEEPALIVE_EVENT_TYPES: &[(&str, bool)] = &[
     ("heartbeat", true),
 ];
 
-// @table:decisions object=ProviderSseKeepaliveText module=provider-sse
 #[rustfmt::skip]
 const PROVIDER_SSE_KEEPALIVE_TEXT_TOKENS: &[(&str, bool)] = &[
     ("ping", true),
@@ -460,7 +457,6 @@ pub(crate) fn is_v3_provider_sse_keepalive_text(data: &str) -> bool {
         .is_some_and(|row| row.1)
 }
 
-// @table:decisions object=ProviderSseKeepaliveEventName module=provider-sse
 const PROVIDER_SSE_KEEPALIVE_EVENT_NAMES: &[(&str, bool)] = &[
     ("ping", true),
     ("pong", true),
@@ -492,23 +488,19 @@ pub(super) fn response_terminal_has_client_output(event: &Value) -> Result<bool,
     Ok(has_output)
 }
 
-// @table:decisions object=ResponsesMessageFallbackTextFields module=provider-sse
 const RESPONSES_MESSAGE_FALLBACK_TEXT_FIELDS: &[(&str, bool)] = &[
     ("text", true),
     ("reasoning", true),
     ("reasoning_content", true),
     ("reasoning_text", true),
 ];
-// @table:decisions object=ResponsesReasoningOutputFields module=provider-sse
 const RESPONSES_REASONING_OUTPUT_FIELDS: &[(&str, bool)] = &[("content", true), ("summary", true)];
-// @table:decisions object=ResponsesRemoteCallItemTypes module=provider-sse
 const RESPONSES_REMOTE_CALL_ITEM_TYPES: &[(&str, bool)] = &[
     ("web_search_call", true),
     ("file_search_call", true),
     ("mcp_call", true),
     ("computer_call", true),
 ];
-// @table:decisions object=ResponsesCallIdentityFields module=provider-sse
 const RESPONSES_CALL_IDENTITY_FIELDS: &[(&str, bool)] = &[("id", true), ("call_id", true)];
 
 pub(super) fn response_output_item_has_client_output(item: &Value) -> Result<bool, String> {
@@ -679,7 +671,6 @@ const RESPONSES_MESSAGE_PART_FIELDS: &[(&str, &str, bool)] = &[
     ("encrypted_content", "", true),
 ];
 
-// @table:decisions object=ResponsesReasoningPartType module=provider-sse
 #[rustfmt::skip]
 const RESPONSES_REASONING_PART_TYPES: &[(&str, bool)] = &[
     ("reasoning_text", true),
@@ -1118,12 +1109,9 @@ impl V3RuntimeStreamObservation {
     }
 }
 
-// @table:decisions object=DirectResponsesCompletedStatuses module=provider-sse
 const DIRECT_RESPONSES_COMPLETED_STATUSES: &[(&str, bool)] = &[("completed", true), ("done", true)];
-// @table:decisions object=DirectResponsesToolCallItemTypes module=provider-sse
 const DIRECT_RESPONSES_TOOL_CALL_ITEM_TYPES: &[(&str, bool)] =
     &[("function_call", true), ("custom_tool_call", true)];
-// @table:decisions object=DirectResponsesTextItemTypes module=provider-sse
 const DIRECT_RESPONSES_TEXT_ITEM_TYPES: &[(&str, bool)] = &[("text", true), ("output_text", true)];
 
 fn direct_responses_status_is_completed(status: &str) -> bool {
@@ -1267,7 +1255,6 @@ fn direct_responses_item_has_visible_text(item: &Value) -> bool {
     }
 }
 
-// @table:decisions object=DirectResponsesReasonPointers module=runtime-sse
 const DIRECT_RESPONSES_REASON_POINTERS: &[(&str, bool)] = &[
     ("/finish_reason", true),
     ("/finishReason", true),

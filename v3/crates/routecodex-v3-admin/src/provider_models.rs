@@ -969,7 +969,6 @@ fn openai_chat_has_reasoning(body: &Value) -> bool {
             })
         })
 }
-// @table:decisions object=AnthropicReasoningPartTypes module=admin-provider-models
 const ANTHROPIC_REASONING_PART_TYPES: &[(&str, bool)] =
     &[("thinking", true), ("redacted_thinking", true)];
 

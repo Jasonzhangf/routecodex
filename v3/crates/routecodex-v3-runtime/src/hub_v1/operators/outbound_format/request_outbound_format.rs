@@ -3,7 +3,6 @@ use super::V3HubEntryProtocol;
 use crate::protocol_tables::stage_tables::{run_stage, run_stage_with_context, V3Stage};
 use serde_json::{json, Map, Value};
 
-// @table:decisions object=ResponsesToolAssociationFields module=outbound-format
 const RESPONSES_TOOL_ASSOCIATION_FIELDS: &[(&str, bool)] = &[
     ("tool_index", true),
     ("declaration_index", true),
@@ -747,7 +746,6 @@ fn project_responses_request_chat_extension_to_openai_responses(
     let row = projected
         .as_object_mut()
         .ok_or_else(|| "OpenAI Responses projection requires an object".to_string())?;
-    // @table:decisions object=ResponsesRequestChatExtensionField module=outbound-format
     const RESPONSES_REQUEST_CHAT_EXTENSION_FIELDS: &[(&str, bool)] = &[
         ("metadata", true),
         ("prompt_cache_key", true),
@@ -935,9 +933,7 @@ fn project_responses_text_format_to_openai_chat_response_format(
     }
 }
 
-// @table:decisions object=ResponsesTextFormatKey module=outbound-format
 const RESPONSES_TEXT_FORMAT_KEYS: &[(&str, bool)] = &[("type", true)];
-// @table:decisions object=ResponsesTextFormatJsonSchemaKey module=outbound-format
 const RESPONSES_TEXT_FORMAT_JSON_SCHEMA_KEYS: &[(&str, bool)] = &[
     ("type", true),
     ("name", true),

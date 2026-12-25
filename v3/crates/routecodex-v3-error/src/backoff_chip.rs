@@ -121,7 +121,6 @@ pub fn resolve_local_overload_backoff_ms(
 ///
 /// Columns: `(matches_status, retryable)`.
 /// `None` covers transport, timeout, connection error, and empty stream failures.
-// @table:decisions object=LocalOverloadRetryableStatus module=error-backoff
 pub const LOCAL_OVERLOAD_RETRYABLE_STATUS_TABLE: &[(Option<u16>, bool)] = &[
     (None, true),
     (Some(408), true),

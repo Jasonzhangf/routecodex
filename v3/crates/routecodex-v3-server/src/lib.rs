@@ -1386,7 +1386,6 @@ fn report_active_key_control_startup_failure(handle: &mut V3ServerAggregateHandl
     handle.active_key_control_startup_details.push(detail);
 }
 
-// @table:decisions object=SseDumpEnvTruthyValues module=server-lib
 const SSE_DUMP_ENV_TRUTHY_VALUES: &[(&str, bool)] =
     &[("1", true), ("true", true), ("yes", true), ("on", true)];
 

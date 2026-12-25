@@ -137,7 +137,6 @@ impl V3ProviderCompatError {
     }
 }
 
-// @table:decisions object=ProviderCompatRequestStages module=provider-compat-error
 const PROVIDER_COMPAT_REQUEST_STAGES: &[(&str, bool)] =
     &[("request", true), ("request_protocol", true)];
 
@@ -188,19 +187,16 @@ pub(crate) fn provider_protocol_compat_id(protocol: V3HubProviderWireProtocol) -
     .to_string()
 }
 
-// @table:decisions object=ResponsesProviderTypeAliases module=provider-compat
 const RESPONSES_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
     ("responses", true),
     ("openai_responses", true),
     ("openai-responses", true),
 ];
-// @table:decisions object=AnthropicProviderTypeAliases module=provider-compat
 const ANTHROPIC_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
     ("anthropic", true),
     ("anthropic_messages", true),
     ("anthropic-messages", true),
 ];
-// @table:decisions object=OpenAiChatProviderTypeAliases module=provider-compat
 const OPENAI_CHAT_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
     ("openai_chat", true),
     ("openai-chat", true),
@@ -209,13 +205,11 @@ const OPENAI_CHAT_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
     ("chat_completions", true),
     ("chat-completions", true),
 ];
-// @table:decisions object=GeminiProviderTypeAliases module=provider-compat
 const GEMINI_PROVIDER_TYPE_ALIASES: &[(&str, bool)] = &[
     ("gemini", true),
     ("gemini_chat", true),
     ("gemini-chat", true),
 ];
-// @table:decisions object=OpenAiImagesProviderTypeAliases module=provider-compat
 const OPENAI_IMAGES_PROVIDER_TYPE_ALIASES: &[(&str, bool)] =
     &[("openai_images", true), ("openai-images", true)];
 

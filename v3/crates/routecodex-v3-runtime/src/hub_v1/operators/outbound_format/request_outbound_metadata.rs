@@ -4,7 +4,6 @@ use super::client_metadata_projection::is_supported_client_metadata_key;
 use super::request_outbound_format::json_path_child;
 use crate::projection_drop_log::V3ProjectionDropRecord;
 
-// @table:decisions object=ReasoningEffortDisabledValues module=outbound-format
 const REASONING_EFFORT_DISABLED_VALUES: &[(&str, bool)] = &[
     ("none", true),
     ("off", true),
@@ -12,7 +11,6 @@ const REASONING_EFFORT_DISABLED_VALUES: &[(&str, bool)] = &[
     ("disable", true),
     ("false", true),
 ];
-// @table:decisions object=ReasoningContextPolicies module=outbound-format
 const REASONING_CONTEXT_POLICIES: &[(&str, bool)] =
     &[("auto", true), ("current_turn", true), ("all_turns", true)];
 

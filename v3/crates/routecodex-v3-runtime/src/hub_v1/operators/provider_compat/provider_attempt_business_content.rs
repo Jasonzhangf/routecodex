@@ -6,7 +6,6 @@ use super::V3HubProviderWireProtocol;
 use futures_util::StreamExt;
 use routecodex_v3_config::table_fsm::{decide_one, DecisionError};
 
-// @table:decisions object=GeminiKnownBusinessPartFields module=provider-compat-business-content
 const GEMINI_KNOWN_BUSINESS_PART_FIELDS: &[(&str, bool)] = &[
     ("text", true),
     ("functionCall", true),
@@ -17,7 +16,6 @@ const GEMINI_KNOWN_BUSINESS_PART_FIELDS: &[(&str, bool)] = &[
     ("thoughtSignature", true),
     ("type", true),
 ];
-// @table:decisions object=ResponsesCompactItemFailureStatuses module=provider-compat-business-content
 const RESPONSES_COMPACT_ITEM_FAILURE_STATUSES: &[(&str, bool)] = &[
     ("failed", true),
     ("incomplete", true),
@@ -906,7 +904,6 @@ pub(super) fn v3_responses_output_item_has_deliverable_content(item: &Value) -> 
         None => item.as_object().is_some_and(|object| {
             object.iter().any(|(field, value)| {
                 // Membership only: repeated exclusions still exclude the field.
-                // @table:decisions object=BusinessContentNonPayloadField module=provider-compat
                 const BUSINESS_CONTENT_NON_PAYLOAD_FIELDS: &[(&str, bool)] = &[
                     ("id", true),
                     ("model", true),

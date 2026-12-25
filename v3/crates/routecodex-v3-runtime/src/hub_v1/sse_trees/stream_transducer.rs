@@ -11,7 +11,6 @@ use crate::sse_object_pipeline::{
     process_sse_object_frame_shared, SseObjectConsumer, SseObjectError,
 };
 
-// @table:decisions object=StreamTransducerTerminalEventTypes module=runtime-stream-transducer
 const STREAM_TRANSDUCER_TERMINAL_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.completed", true),
     ("response.incomplete", true),

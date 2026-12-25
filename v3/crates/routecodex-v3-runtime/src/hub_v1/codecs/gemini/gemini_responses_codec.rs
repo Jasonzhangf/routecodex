@@ -291,15 +291,12 @@ fn gemini_parts_from_governed_item(
     item: &Value,
     source: super::V3HubProviderWireProtocol,
 ) -> Result<Vec<Value>, String> {
-    // @table:decisions object=GeminiOutputTextItemTypes module=gemini-responses-codec
     const GEMINI_OUTPUT_TEXT_ITEM_TYPES: &[(&str, bool)] = &[("output_text", true), ("text", true)];
-    // @table:decisions object=GeminiToolCallItemTypes module=gemini-responses-codec
     const GEMINI_TOOL_CALL_ITEM_TYPES: &[(&str, bool)] = &[
         ("function_call", true),
         ("custom_tool_call", true),
         ("tool_call", true),
     ];
-    // @table:decisions object=GeminiToolCallStripFields module=gemini-responses-codec
     const GEMINI_TOOL_CALL_STRIP_FIELDS: &[(&str, bool)] = &[("type", true), ("call_id", true)];
     let has_type = |value: Option<&str>, table: &[(&str, bool)]| {
         value.is_some_and(|value| {

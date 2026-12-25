@@ -254,7 +254,6 @@ fn choice_name(tool: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-// @table:decisions object=ExecutorChoiceModes module=provider-compat-zen
 const EXECUTOR_CHOICE_MODES: &[(&str, bool)] = &[("auto", true), ("required", true)];
 
 fn executor_choice_allowed(choice: Option<&Value>, name: &str) -> bool {

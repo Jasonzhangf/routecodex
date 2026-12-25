@@ -667,7 +667,6 @@ fn project_chat_part(value: &Value) -> TurnPart {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
-            // @table:decisions object=ToolCallArgumentField module=route-classifier
             const TOOL_CALL_ARGUMENT_FIELDS: &[(&str, bool)] =
                 &[("args", true), ("arguments", true), ("input", true)];
             part.tool_arguments =
@@ -940,10 +939,8 @@ fn value_contains_image(value: &Value) -> bool {
             }
             // Only a tool-output carrier may encode image parts as JSON text
             // or a bare reference. Native message strings remain ordinary text.
-            // @table:decisions object=ImageCarrierContentField module=route-classifier
             const IMAGE_CARRIER_CONTENT_FIELDS: &[(&str, bool)] =
                 &[("content", true), ("output", true)];
-            // @table:decisions object=ImagePartContentField module=route-classifier
             const IMAGE_PART_CONTENT_FIELDS: &[(&str, bool)] =
                 &[("content", true), ("parts", true), ("output", true)];
             if is_image_carrier_type(&DEFAULT_ACTIVE_TURN_COLD_POLICY, &type_value)

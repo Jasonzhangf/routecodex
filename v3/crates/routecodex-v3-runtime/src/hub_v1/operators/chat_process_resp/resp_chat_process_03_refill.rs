@@ -600,13 +600,11 @@ enum Association {
 /// Chat folds reasoning into the previous assistant. Native Gemini contents
 /// keep separate turns, with reasoning before text. Native histories need
 /// the governed Responses association restored alongside private IDs.
-// @table:decisions object=RefillToolOutputItemTypes module=runtime-resp03-refill
 const REFILL_TOOL_OUTPUT_ITEM_TYPES: &[(&str, bool)] = &[
     ("function_call_output", true),
     ("custom_tool_call_output", true),
     ("tool_search_output", true),
 ];
-// @table:decisions object=RefillTextPartTypes module=runtime-resp03-refill
 const REFILL_TEXT_PART_TYPES: &[(&str, bool)] = &[("output_text", true), ("text", true)];
 
 fn refill_association(entry: V3HubEntryProtocol) -> (Association, bool) {

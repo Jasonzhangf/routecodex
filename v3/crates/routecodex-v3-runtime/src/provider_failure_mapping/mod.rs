@@ -216,7 +216,6 @@ pub(crate) fn source_code_for_external_provider_error(error: &V3ProviderError) -
     run_provider_failure_mapping("V3ProviderResp14Raw", error).external_code
 }
 
-// @table:decisions object=UpstreamRequestIdHeaders module=runtime-hooks
 const UPSTREAM_REQUEST_ID_HEADERS: &[(&str, bool)] = &[
     ("x-request-id", true),
     ("request-id", true),

@@ -273,7 +273,6 @@ fn flatten_namespace_custom(
         flattened.push(Value::Object(native));
         return Ok(());
     }
-    // @table:decisions object=NamespaceCustomToolFields module=provider-compat-namespace
     const NAMESPACE_CUSTOM_TOOL_FIELDS: &[(&str, bool)] = &[
         ("type", true),
         ("name", true),

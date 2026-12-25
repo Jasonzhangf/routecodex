@@ -1,6 +1,5 @@
 use serde_json::{json, Map, Value};
 
-// @table:decisions object=ResponsesToolOutputTextPartTypes module=responses-tool-output
 const RESPONSES_TOOL_OUTPUT_TEXT_PART_TYPES: &[(&str, bool)] =
     &[("input_text", true), ("output_text", true), ("text", true)];
 
@@ -96,10 +95,8 @@ pub(crate) fn canonical_content(output: &Value) -> Result<Value, String> {
     }
 }
 
-// @table:decisions object=ResponsesOpenAiChatImagePartTypes module=responses-tool-output
 const RESPONSES_TOOL_OUTPUT_IMAGE_PART_TYPES: &[(&str, bool)] =
     &[("input_image", true), ("image_url", true), ("image", true)];
-// @table:decisions object=ResponsesOpenAiChatImageFallbackFields module=responses-tool-output
 const RESPONSES_TOOL_OUTPUT_IMAGE_FALLBACK_FIELDS: &[(&str, bool)] =
     &[("image_url", true), ("file_url", true), ("data", true)];
 

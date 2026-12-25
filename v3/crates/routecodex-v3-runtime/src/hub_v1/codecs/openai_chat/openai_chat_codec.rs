@@ -7,7 +7,6 @@ use crate::protocol_tables::{
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
-// @table:decisions object=OpenAiLocalWebSearchName module=openai-chat-codec
 const LOCAL_WEB_SEARCH_TOOL_NAMES: &[(&str, bool)] = &[("websearch", true), ("web_search", true)];
 
 fn is_local_web_search_tool_name(name: &str) -> bool {
@@ -18,12 +17,10 @@ fn is_local_web_search_tool_name(name: &str) -> bool {
     .unwrap_or(false)
 }
 
-// @table:decisions object=OpenAiChatResponsesItemEventTypes module=openai-chat-codec
 const OPENAI_CHAT_RESPONSES_ITEM_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.output_item.added", true),
     ("response.output_item.done", true),
 ];
-// @table:decisions object=OpenAiChatToolArgumentsEventTypes module=openai-chat-codec
 const OPENAI_CHAT_TOOL_ARGUMENTS_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.function_call_arguments.delta", true),
     ("response.function_call_arguments.done", true),
@@ -87,7 +84,6 @@ pub fn validate_v3_openai_chat_provider_response_payload(
 /// the next turn's `tool_call_id` is rejected as an orphan. If no field carries a
 /// non-empty identity the projection yields an empty id, which the request-side
 /// governance rejects explicitly rather than fabricating one.
-// @table:decisions object=OpenAiChatToolIdentityFields module=openai-chat-codec
 const OPENAI_CHAT_TOOL_IDENTITY_FIELDS: &[(&str, bool)] =
     &[("call_id", true), ("tool_call_id", true), ("id", true)];
 
