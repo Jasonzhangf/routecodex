@@ -313,7 +313,8 @@ pub(crate) fn should_emit_complete_line(status: u16, response_status: Option<&st
     })
     .map(|(_, rejected)| *rejected)
     .unwrap_or(false);
-    let complete_line_rejected = logic::and(rejected, logic::not(is_legal_incomplete(response_status)));
+    let complete_line_rejected =
+        logic::and(rejected, logic::not(is_legal_incomplete(response_status)));
     logic::and(logic::not(status_error), logic::not(complete_line_rejected))
 }
 
