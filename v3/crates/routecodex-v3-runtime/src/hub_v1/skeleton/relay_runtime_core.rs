@@ -1695,7 +1695,6 @@ where
     );
     trace.push("V3HubReqExecution05Planned");
     let mut last_external_http = None;
-    let mut active_episode = None::<routecodex_v3_target::V3ActiveKeyEpisode>;
     let mut active_attempt_dispatched;
     let attempt_budget = request_execution_control.attempt_budget();
     retry_state.set_send_attempts(attempt_budget.transport_attempts());
@@ -1727,6 +1726,7 @@ where
             let overload_candidate = $selected.candidate.clone();
             let failure_val = $failure;
             let prev_events_len = failure_events.len();
+            let (retry_selected, active_episode) = retry_state.selected_and_episode_mut();
             let terminal_failure =
                 super::relay_runtime_shared::handle_provider_failure_with_response_code_and_active_keys(
                     &failure_context,
@@ -1736,11 +1736,11 @@ where
                         trace: &mut trace,
                         last_external_http: &mut last_external_http,
                     },
-                    &mut retry_state.selected_mut(),
+                    retry_selected,
                     failure_events,
                     $code,
                     active_keys.as_deref(),
-                    active_episode.as_mut(),
+                    active_episode,
                     active_attempt_dispatched,
                     $timed_out,
                 )
@@ -1830,7 +1830,7 @@ where
                 deterministic_sample,
                 allow_exhaustion_rescue_probe,
                 preferred_selected,
-                active_episode.as_ref(),
+                retry_state.active_episode(),
                 mode_policy.clone(),
                 transport.is_offline(),
             )
@@ -1864,7 +1864,7 @@ where
                 }
             }
         };
-        super::skeleton::unified_attempt::sync_active_episode(&mut active_episode, &selected);
+        retry_state.sync_active_episode(&selected);
         active_attempt_dispatched = false;
         if options.allow_direct_handoff
             && matches!(
@@ -2079,7 +2079,7 @@ where
                 &selected,
                 Some(&retained_expanded),
                 active_keys.as_ref(),
-                active_episode.as_mut(),
+                retry_state.active_episode_mut(),
                 &request_execution_control,
                 &provider_health,
                 &failure_session_scope,
@@ -2187,7 +2187,7 @@ where
                         &failure_session_scope,
                         &selected,
                         active_keys.as_deref(),
-                        active_episode.as_mut(),
+                        retry_state.active_episode_mut(),
                         route_policy_pending.as_ref(),
                         request_id,
                         $timing_stage,

@@ -14,9 +14,9 @@ use super::direct_runtime_helpers_stream::{
 use super::direct_state::V3ResponsesDirectRuntimeOutput;
 use super::{
     build_v3_provider_error_source, direct_runtime_helpers_stream, json, Arc, BTreeSet,
-    ResponsesTransport, V3ActiveKeyEpisode, V3Config05ManifestPublished, V3DirectProtocolCodec,
-    V3Error01SourceRaised, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
-    V3ExternalHttpWitness, V3HubProviderWireProtocol, V3ProviderAttemptBody, V3ProviderError,
+    ResponsesTransport, V3Config05ManifestPublished, V3DirectProtocolCodec, V3Error01SourceRaised,
+    V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink, V3ExternalHttpWitness,
+    V3HubProviderWireProtocol, V3ProviderAttemptBody, V3ProviderError,
     V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope, V3RuntimeObservability,
     V3RuntimeObservabilityAccumulator, V3RuntimeProviderFailureEventSink,
     V3RuntimeProviderFailureObservation, V3RuntimeRouteSelectionEventSink,
@@ -643,7 +643,6 @@ where
     >::new(BTreeSet::new());
     let mut retry_state =
         crate::hub_v1::skeleton::unified_attempt::V3AttemptRetryState::new(None, 0);
-    let mut active_episode = None::<V3ActiveKeyEpisode>;
     let mut provider_failure_events = Vec::<V3RuntimeProviderFailureObservation>::new();
     let mut last_external_http = None::<V3ExternalHttpWitness>;
     let mut initial_selection_time = Some(now_epoch_ms);
@@ -702,7 +701,7 @@ where
                     0,
                     allow_exhaustion_rescue_probe,
                     preferred,
-                    active_episode.as_ref(),
+                    retry_state.active_episode(),
                     mode_policy,
                     transport.is_offline(),
                 )
@@ -838,10 +837,7 @@ where
                 &hook_registry,
             );
         };
-        crate::hub_v1::skeleton::unified_attempt::sync_active_episode(
-            &mut active_episode,
-            &selected,
-        );
+        retry_state.sync_active_episode(&selected);
         trace.push("V3Target10ConcreteProviderSelected");
         if let Some(sink) = route_selection_event_sink.as_ref() {
             let transport_label = if C::body(&standardized)
@@ -995,7 +991,7 @@ where
                     $status,
                     &mut V3DirectProviderFailurePolicyState { trace: &mut trace },
                     active_keys.as_deref(),
-                    active_episode.as_mut(),
+                    retry_state.active_episode_mut(),
                     $witness,
                     $dispatched,
                 )
@@ -1420,7 +1416,7 @@ where
                 C::policy_target(&policy),
                 expanded.as_ref(),
                 active_keys.as_ref(),
-                active_episode.as_mut(),
+                retry_state.active_episode_mut(),
                 &request_execution_control,
                 &provider_health,
                 &direct_failure_session_scope,
@@ -2039,7 +2035,7 @@ where
             &direct_failure_session_scope,
             C::policy_target(&policy),
             active_keys.as_deref(),
-            active_episode.as_mut(),
+            retry_state.active_episode_mut(),
             route_policy_pending.as_ref(),
             C::request_id(&standardized),
             "direct_complete",
