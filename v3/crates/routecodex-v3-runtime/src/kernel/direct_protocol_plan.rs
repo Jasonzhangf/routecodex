@@ -29,17 +29,6 @@ fn direct_entry_protocol_for_endpoint(endpoint: &str) -> &'static str {
     .unwrap_or("responses")
 }
 
-const PROTOCOL_CANDIDATE_SKIP_SOURCES: &[(&str, bool)] = &[
-    ("protocol_mismatch_relay_not_allowed", true),
-    ("responses_process_chat_relay_not_allowed", true),
-];
-
-fn protocol_candidate_source_is_skippable(code: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(PROTOCOL_CANDIDATE_SKIP_SOURCES, |(candidate, _)| {
-        *candidate == code
-    })
-    .is_some_and(|(_, skippable)| *skippable)
-}
 pub async fn plan_v3_responses_protocol_execution_with_recovery(
     manifest: &V3Config05ManifestPublished,
     raw: V3Server03HttpRequestRaw,
@@ -310,7 +299,7 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
                 .map(candidate_key)
                 .collect()
         } else {
-            match protocol_candidate_keys_for_decision_mode(
+            match crate::nodes::v3_protocol_candidate_keys_for_decision_mode(
                 &preplan.expanded,
                 "responses",
                 &allowed_modes,
@@ -332,56 +321,6 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
         _route_policy_pending: resolved_target.route_policy_pending,
         _route_policy_scope: resolved_target.route_policy_scope,
     })
-}
-
-pub(crate) fn protocol_candidate_keys_for_decision_mode(
-    expanded: &routecodex_v3_target::V3Target09CandidateSetExpanded,
-    entry_protocol: &str,
-    allowed_modes: &[String],
-    mode: V3Execution11ProtocolDecisionMode,
-) -> crate::shared_parts::V3DirectSourceResult<BTreeSet<String>> {
-    let mut candidate_keys = BTreeSet::new();
-    for candidate in &expanded.candidates {
-        let selected = routecodex_v3_target::V3Target10ConcreteProviderSelected {
-            occurrence: candidate
-                .occurrences
-                .first()
-                .expect("expanded occurrence")
-                .clone(),
-            route: expanded.route.clone(),
-            candidate: candidate.clone(),
-            candidate_count: expanded.candidates.len(),
-            unavailable_candidates: Vec::new(),
-            attempts: 1,
-            default_floor_protected: false,
-            active_selection: None,
-            account_rotation: None,
-            selected_via_auto_cooldown_revival: false,
-        };
-        match build_v3_execution_11_protocol_decision_from_v3_target_10(
-            selected,
-            entry_protocol,
-            allowed_modes,
-        ) {
-            Ok(decision) if decision.mode == mode => {
-                candidate_keys.insert(candidate_key(candidate));
-            }
-            Ok(_) => {}
-            Err(source) if protocol_candidate_source_is_skippable(&source.code) => {}
-            Err(source) => {
-                return Err(crate::nodes::raise_v3_execution_11_protocol_decision_failure(source));
-            }
-        }
-    }
-    if candidate_keys.is_empty() {
-        return Err(crate::shared_parts::direct_plain_error(
-            V3ErrorSourceKind::RuntimeFailure,
-            "V3Execution11ProtocolDecision",
-            "protocol_mode_candidate_set_empty",
-            "protocol decision produced no candidate keys for selected execution mode",
-        ));
-    }
-    Ok(candidate_keys)
 }
 
 fn protocol_plan_failure(

@@ -61,7 +61,7 @@ pub struct V3ResponsesProtocolDirectHandoff {
 #[derive(Clone, Default)]
 pub struct V3ResponsesRelayRuntimeSeeds {
     pub request_origin_kind: Option<crate::operation_runner::V3RequestOriginKind>,
-    pub(crate) refill_prefix: crate::kernel_protocol_api::V3ResponsesRefillPrefix,
+    pub(crate) refill_prefix: V3ResponsesRefillPrefix,
     pub request_purpose: Option<crate::nodes::V3RequestPurpose>,
     /// Actual client identity headers for this request. Provider-declared
     /// headers retain precedence when the transport request merges them.
@@ -165,6 +165,13 @@ pub struct V3RuntimeUsageSummary {
     /// Anthropic cache write (creation). Tracked separately so admin/UI can
     /// show it without folding it into the hit denominator.
     pub cache_creation_input_tokens: Option<u64>,
+}
+
+/// Accepted prior rounds waiting for the final Responses projection.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct V3ResponsesRefillPrefix {
+    pub(crate) items: Vec<serde_json::Value>,
+    pub(crate) usage: Option<V3RuntimeUsageSummary>,
 }
 
 pub use crate::provider_failure_observation::{

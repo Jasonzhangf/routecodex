@@ -2486,27 +2486,7 @@ pub(crate) fn client_payload_debug_value(payload: &V3Resp15ClientPayload) -> Val
 }
 
 pub(crate) fn candidate_key(candidate: &V3TargetCandidate) -> String {
-    availability_key(
-        &candidate.provider_id,
-        &candidate.interface_id,
-        Some(&candidate.auth_alias),
-        Some(&candidate.model_id),
-    )
-}
-
-fn availability_key(
-    provider_id: &str,
-    interface_id: &str,
-    auth_alias: Option<&str>,
-    model_id: Option<&str>,
-) -> String {
-    format!(
-        "{}:{}:{}:{}",
-        provider_id,
-        interface_id,
-        auth_alias.unwrap_or(""),
-        model_id.unwrap_or("")
-    )
+    crate::shared_parts::v3_provider_candidate_key(candidate)
 }
 
 pub(crate) fn require_static_hooks(hook_registry: &V3HookRegistry) {
