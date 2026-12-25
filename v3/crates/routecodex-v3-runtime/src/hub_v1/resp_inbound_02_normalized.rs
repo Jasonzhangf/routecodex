@@ -7,14 +7,6 @@ use super::{
 use serde_json::Value;
 use std::sync::Arc;
 
-pub(crate) struct NormalizeProviderResponseGraphOperator<F>(pub(crate) F);
-
-impl<F> NormalizeProviderResponseGraphOperator<F> {
-    pub(crate) const fn new(step: F) -> Self {
-        Self(step)
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct V3HubRespInbound02Normalized {
     pub(crate) previous: ProviderRespCompat02ProviderCompat,

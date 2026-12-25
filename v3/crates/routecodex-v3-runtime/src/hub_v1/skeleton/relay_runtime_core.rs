@@ -645,373 +645,6 @@ type RelayCompatFn =
         super::V3ProviderRespInbound01Raw,
     ) -> Result<super::ProviderRespCompat02ProviderCompat, super::V3ProviderCompatError>;
 
-#[allow(clippy::type_complexity)]
-enum RelayResponseChipState<E, FNorm, FGov, FProj, FFrame> {
-    Raw {
-        resp01: super::V3ProviderRespInbound01Raw,
-        defer_frame: bool,
-        compat_step: super::provider_resp_compat_02_provider_compat::AdjustProviderPrivateResponseGraphOperator<RelayCompatFn>,
-        norm_step: super::resp_inbound_02_normalized::NormalizeProviderResponseGraphOperator<FNorm>,
-        gov_step: super::resp_chat_process_03_governed::GovernChatResponseGraphOperator<FGov>,
-        proj_step: super::resp_outbound_05_client_semantic::InverseProjectClientResponseOperator<FProj>,
-        frame_step:
-            super::server_resp_outbound_06_client_frame::FrameCommittedClientResponseJsonOperator<FFrame>,
-        map_compat_err: fn(super::V3ProviderCompatError) -> E,
-        map_runner_err: fn(String) -> E,
-        completed_trace: Vec<&'static str>,
-    },
-    CompatAdjusted {
-        compat: super::ProviderRespCompat02ProviderCompat,
-        defer_frame: bool,
-        norm_step: super::resp_inbound_02_normalized::NormalizeProviderResponseGraphOperator<FNorm>,
-        gov_step: super::resp_chat_process_03_governed::GovernChatResponseGraphOperator<FGov>,
-        proj_step: super::resp_outbound_05_client_semantic::InverseProjectClientResponseOperator<FProj>,
-        frame_step:
-            super::server_resp_outbound_06_client_frame::FrameCommittedClientResponseJsonOperator<FFrame>,
-        map_runner_err: fn(String) -> E,
-        completed_trace: Vec<&'static str>,
-    },
-    ReadyForGovern {
-        resp02: super::V3HubRespInbound02Normalized,
-        defer_frame: bool,
-        gov_step: super::resp_chat_process_03_governed::GovernChatResponseGraphOperator<FGov>,
-        proj_step: super::resp_outbound_05_client_semantic::InverseProjectClientResponseOperator<FProj>,
-        frame_step:
-            super::server_resp_outbound_06_client_frame::FrameCommittedClientResponseJsonOperator<FFrame>,
-        map_runner_err: fn(String) -> E,
-        completed_trace: Vec<&'static str>,
-    },
-    Governed {
-        payload: Value,
-        defer_frame: bool,
-        proj_step: super::resp_outbound_05_client_semantic::InverseProjectClientResponseOperator<FProj>,
-        frame_step:
-            super::server_resp_outbound_06_client_frame::FrameCommittedClientResponseJsonOperator<FFrame>,
-        map_runner_err: fn(String) -> E,
-        completed_trace: Vec<&'static str>,
-    },
-    Projected {
-        payload: Value,
-        frame_step:
-            super::server_resp_outbound_06_client_frame::FrameCommittedClientResponseJsonOperator<FFrame>,
-        map_runner_err: fn(String) -> E,
-        completed_trace: Vec<&'static str>,
-    },
-}
-
-struct RelayResponseChipOutcome<E> {
-    completed_trace: Vec<&'static str>,
-    result: Result<Value, E>,
-}
-
-#[allow(clippy::type_complexity)]
-type RelayResponseStepResult<E, FNorm, FGov, FProj, FFrame> = Result<
-    std::ops::ControlFlow<
-        RelayResponseChipOutcome<E>,
-        RelayResponseChipState<E, FNorm, FGov, FProj, FFrame>,
-    >,
-    String,
->;
-
-fn chip_relay_resp01_compat<E, FNorm, FGov, FProj, FFrame>(
-    _: &(),
-    state: RelayResponseChipState<E, FNorm, FGov, FProj, FFrame>,
-) -> RelayResponseStepResult<E, FNorm, FGov, FProj, FFrame> {
-    use std::ops::ControlFlow::{Break, Continue};
-    match state {
-        RelayResponseChipState::ReadyForGovern { .. } => Ok(Continue(state)),
-        RelayResponseChipState::Raw {
-            resp01,
-            defer_frame,
-            compat_step,
-            norm_step,
-            gov_step,
-            proj_step,
-            frame_step,
-            map_compat_err,
-            map_runner_err,
-            mut completed_trace,
-        } => {
-            if let Err(err) = crate::operation_runner::validate_response_stage_input(
-                "adjust_provider_private_response",
-                resp01.payload.0.as_ref(),
-            ) {
-                return Ok(Break(RelayResponseChipOutcome {
-                    completed_trace,
-                    result: Err(map_runner_err(err)),
-                }));
-            }
-            let compat = match (compat_step.0)(resp01) {
-                Ok(compat) => compat,
-                Err(err) => {
-                    return Ok(Break(RelayResponseChipOutcome {
-                        completed_trace,
-                        result: Err(map_compat_err(err)),
-                    }))
-                }
-            };
-            if let Err(err) = crate::operation_runner::validate_response_stage_output(
-                "adjust_provider_private_response",
-                compat.raw().payload.0.as_ref(),
-            ) {
-                return Ok(Break(RelayResponseChipOutcome {
-                    completed_trace,
-                    result: Err(map_runner_err(err)),
-                }));
-            }
-            completed_trace.push("ProviderRespCompat02ProviderCompat");
-            Ok(Continue(RelayResponseChipState::CompatAdjusted {
-                compat,
-                defer_frame,
-                norm_step,
-                gov_step,
-                proj_step,
-                frame_step,
-                map_runner_err,
-                completed_trace,
-            }))
-        }
-        _ => Err("RELAY_RESPONSE_CHIP_INVALID_STEP_ORDER".into()),
-    }
-}
-
-fn chip_relay_resp02_normalize<E, FNorm, FGov, FProj, FFrame>(
-    _: &(),
-    state: RelayResponseChipState<E, FNorm, FGov, FProj, FFrame>,
-) -> RelayResponseStepResult<E, FNorm, FGov, FProj, FFrame>
-where
-    FNorm: FnOnce(
-        super::ProviderRespCompat02ProviderCompat,
-    ) -> Result<super::V3HubRespInbound02Normalized, E>,
-{
-    use std::ops::ControlFlow::{Break, Continue};
-    match state {
-        RelayResponseChipState::ReadyForGovern { .. } => Ok(Continue(state)),
-        RelayResponseChipState::CompatAdjusted {
-            compat,
-            defer_frame,
-            norm_step,
-            gov_step,
-            proj_step,
-            frame_step,
-            map_runner_err,
-            mut completed_trace,
-        } => {
-            if let Err(err) = crate::operation_runner::validate_response_stage_input(
-                "normalize_provider_response",
-                compat.raw().payload.0.as_ref(),
-            ) {
-                return Ok(Break(RelayResponseChipOutcome {
-                    completed_trace,
-                    result: Err(map_runner_err(err)),
-                }));
-            }
-            let resp02 = match (norm_step.0)(compat) {
-                Ok(resp02) => resp02,
-                Err(err) => {
-                    return Ok(Break(RelayResponseChipOutcome {
-                        completed_trace,
-                        result: Err(err),
-                    }))
-                }
-            };
-            if let Err(err) = crate::operation_runner::validate_response_stage_output(
-                "normalize_provider_response",
-                resp02.provider_payload().as_ref(),
-            ) {
-                return Ok(Break(RelayResponseChipOutcome {
-                    completed_trace,
-                    result: Err(map_runner_err(err)),
-                }));
-            }
-            completed_trace.push("V3HubRespInbound02Normalized");
-            Ok(Continue(RelayResponseChipState::ReadyForGovern {
-                resp02,
-                defer_frame,
-                gov_step,
-                proj_step,
-                frame_step,
-                map_runner_err,
-                completed_trace,
-            }))
-        }
-        _ => Err("RELAY_RESPONSE_CHIP_INVALID_STEP_ORDER".into()),
-    }
-}
-
-fn chip_relay_resp03_govern<E, FNorm, FGov, FProj, FFrame>(
-    _: &(),
-    state: RelayResponseChipState<E, FNorm, FGov, FProj, FFrame>,
-) -> RelayResponseStepResult<E, FNorm, FGov, FProj, FFrame>
-where
-    FGov: FnOnce(
-        super::V3HubRespInbound02Normalized,
-    ) -> Result<super::V3HubRespChatProcess03Governed, E>,
-{
-    use std::ops::ControlFlow::{Break, Continue};
-    let RelayResponseChipState::ReadyForGovern {
-        resp02,
-        defer_frame,
-        gov_step,
-        proj_step,
-        frame_step,
-        map_runner_err,
-        mut completed_trace,
-    } = state
-    else {
-        return Err("RELAY_RESPONSE_CHIP_INVALID_STEP_ORDER".into());
-    };
-    if let Err(err) = crate::operation_runner::validate_response_stage_input(
-        "govern_chat_response",
-        resp02.provider_payload().as_ref(),
-    ) {
-        return Ok(Break(RelayResponseChipOutcome {
-            completed_trace,
-            result: Err(map_runner_err(err)),
-        }));
-    }
-    let mut resp03 = match (gov_step.0)(resp02) {
-        Ok(resp03) => resp03,
-        Err(err) => {
-            return Ok(Break(RelayResponseChipOutcome {
-                completed_trace,
-                result: Err(err),
-            }))
-        }
-    };
-    let payload = Arc::unwrap_or_clone(std::mem::take(resp03.previous.provider_payload_mut()));
-    if let Err(err) =
-        crate::operation_runner::validate_response_stage_output("govern_chat_response", &payload)
-    {
-        return Ok(Break(RelayResponseChipOutcome {
-            completed_trace,
-            result: Err(map_runner_err(err)),
-        }));
-    }
-    completed_trace.push("V3HubRespChatProcess03Governed");
-    Ok(Continue(RelayResponseChipState::Governed {
-        payload,
-        defer_frame,
-        proj_step,
-        frame_step,
-        map_runner_err,
-        completed_trace,
-    }))
-}
-
-fn chip_relay_resp05_project<E, FNorm, FGov, FProj, FFrame>(
-    _: &(),
-    state: RelayResponseChipState<E, FNorm, FGov, FProj, FFrame>,
-) -> RelayResponseStepResult<E, FNorm, FGov, FProj, FFrame>
-where
-    FProj: FnOnce(Value) -> Result<Value, E>,
-{
-    use std::ops::ControlFlow::{Break, Continue};
-    let RelayResponseChipState::Governed {
-        payload,
-        defer_frame,
-        proj_step,
-        frame_step,
-        map_runner_err,
-        mut completed_trace,
-    } = state
-    else {
-        return Err("RELAY_RESPONSE_CHIP_INVALID_STEP_ORDER".into());
-    };
-    if let Err(err) = crate::operation_runner::validate_response_stage_input(
-        "inverse_project_client_response",
-        &payload,
-    ) {
-        return Ok(Break(RelayResponseChipOutcome {
-            completed_trace,
-            result: Err(map_runner_err(err)),
-        }));
-    }
-    let projected = match (proj_step.0)(payload) {
-        Ok(projected) => projected,
-        Err(err) => {
-            return Ok(Break(RelayResponseChipOutcome {
-                completed_trace,
-                result: Err(err),
-            }))
-        }
-    };
-    if let Err(err) = crate::operation_runner::validate_response_stage_output(
-        "inverse_project_client_response",
-        &projected,
-    ) {
-        return Ok(Break(RelayResponseChipOutcome {
-            completed_trace,
-            result: Err(map_runner_err(err)),
-        }));
-    }
-    completed_trace.push("V3HubRespOutbound05ClientSemantic");
-    if defer_frame {
-        Ok(Break(RelayResponseChipOutcome {
-            completed_trace,
-            result: Ok(projected),
-        }))
-    } else {
-        Ok(Continue(RelayResponseChipState::Projected {
-            payload: projected,
-            frame_step,
-            map_runner_err,
-            completed_trace,
-        }))
-    }
-}
-
-fn chip_relay_resp06_frame<E, FNorm, FGov, FProj, FFrame>(
-    _: &(),
-    state: RelayResponseChipState<E, FNorm, FGov, FProj, FFrame>,
-) -> RelayResponseStepResult<E, FNorm, FGov, FProj, FFrame>
-where
-    FFrame: FnOnce(Value) -> Result<Value, String>,
-{
-    use std::ops::ControlFlow::Break;
-    let RelayResponseChipState::Projected {
-        payload,
-        frame_step,
-        map_runner_err,
-        mut completed_trace,
-    } = state
-    else {
-        return Err("RELAY_RESPONSE_CHIP_INVALID_STEP_ORDER".into());
-    };
-    if let Err(err) = crate::operation_runner::validate_response_stage_input(
-        "frame_committed_client_response",
-        &payload,
-    ) {
-        return Ok(Break(RelayResponseChipOutcome {
-            completed_trace,
-            result: Err(map_runner_err(err)),
-        }));
-    }
-    let framed = match (frame_step.0)(payload) {
-        Ok(framed) => framed,
-        Err(err) => {
-            return Ok(Break(RelayResponseChipOutcome {
-                completed_trace,
-                result: Err(map_runner_err(err)),
-            }))
-        }
-    };
-    if let Err(err) = crate::operation_runner::validate_response_stage_output(
-        "frame_committed_client_response",
-        &framed,
-    ) {
-        return Ok(Break(RelayResponseChipOutcome {
-            completed_trace,
-            result: Err(map_runner_err(err)),
-        }));
-    }
-    completed_trace.push("V3ServerRespOutbound06ClientFrame");
-    Ok(Break(RelayResponseChipOutcome {
-        completed_trace,
-        result: Ok(framed),
-    }))
-}
-
 pub(crate) fn run_v3_relay_response_json_graph<E, FNorm, FGov, FProj, FFrame>(
     input: V3RelayResponseGraphInput,
     trace: &mut Vec<&'static str>,
@@ -1032,90 +665,85 @@ where
     FProj: FnOnce(Value) -> Result<Value, E>,
     FFrame: FnOnce(Value) -> Result<Value, String>,
 {
-    let compat_step =
-        super::provider_resp_compat_02_provider_compat::AdjustProviderPrivateResponseGraphOperator::new(
-            super::provider_resp_compat_02_provider_compat::build_provider_resp_compat_02_from_v3_provider_resp_inbound_01 as RelayCompatFn,
-        );
-    let norm_step =
-        super::resp_inbound_02_normalized::NormalizeProviderResponseGraphOperator::new(normalize);
-    let gov_step =
-        super::resp_chat_process_03_governed::GovernChatResponseGraphOperator::new(govern);
-    let proj_step = super::InverseProjectClientResponseOperator::new(project);
-    let frame_step =
-        super::server_resp_outbound_06_client_frame::FrameCommittedClientResponseJsonOperator::new(
-            frame,
-        );
-
-    let initial_state = match input {
-        V3RelayResponseGraphInput::Raw(resp01) => RelayResponseChipState::Raw {
-            resp01,
-            defer_frame: false,
-            compat_step,
-            norm_step,
-            gov_step,
-            proj_step,
-            frame_step,
-            map_compat_err,
-            map_runner_err,
-            completed_trace: Vec::with_capacity(5),
-        },
-        V3RelayResponseGraphInput::RawForSse(resp01) => RelayResponseChipState::Raw {
-            resp01,
-            defer_frame: true,
-            compat_step,
-            norm_step,
-            gov_step,
-            proj_step,
-            frame_step,
-            map_compat_err,
-            map_runner_err,
-            completed_trace: Vec::with_capacity(4),
-        },
-        V3RelayResponseGraphInput::Normalized(resp02) => RelayResponseChipState::ReadyForGovern {
-            resp02,
-            defer_frame: false,
-            gov_step,
-            proj_step,
-            frame_step,
-            map_runner_err,
-            completed_trace: Vec::with_capacity(3),
-        },
-        V3RelayResponseGraphInput::NormalizedForSse(resp02) => {
-            RelayResponseChipState::ReadyForGovern {
-                resp02,
-                defer_frame: true,
-                gov_step,
-                proj_step,
-                frame_step,
-                map_runner_err,
-                completed_trace: Vec::with_capacity(2),
-            }
+    let (defer_frame, resp01, pre_normalized) = match input {
+        V3RelayResponseGraphInput::Raw(resp01) => (false, Some(resp01), None),
+        V3RelayResponseGraphInput::RawForSse(resp01) => (true, Some(resp01), None),
+        V3RelayResponseGraphInput::Normalized(resp02) => (false, None, Some(resp02)),
+        V3RelayResponseGraphInput::NormalizedForSse(resp02) => (true, None, Some(resp02)),
+    };
+    let resp02 = match resp01 {
+        Some(resp01) => {
+            crate::operation_runner::validate_response_stage_input(
+                "adjust_provider_private_response",
+                resp01.payload.0.as_ref(),
+            )
+            .map_err(map_runner_err)?;
+            let compat = (super::provider_resp_compat_02_provider_compat::build_provider_resp_compat_02_from_v3_provider_resp_inbound_01
+                as RelayCompatFn)(resp01)
+            .map_err(map_compat_err)?;
+            crate::operation_runner::validate_response_stage_output(
+                "adjust_provider_private_response",
+                compat.raw().payload.0.as_ref(),
+            )
+            .map_err(map_runner_err)?;
+            trace.push("ProviderRespCompat02ProviderCompat");
+            crate::operation_runner::validate_response_stage_input(
+                "normalize_provider_response",
+                compat.raw().payload.0.as_ref(),
+            )
+            .map_err(map_runner_err)?;
+            let resp02 = normalize(compat)?;
+            crate::operation_runner::validate_response_stage_output(
+                "normalize_provider_response",
+                resp02.provider_payload().as_ref(),
+            )
+            .map_err(map_runner_err)?;
+            trace.push("V3HubRespInbound02Normalized");
+            resp02
         }
+        None => pre_normalized.expect("normalized response graph input is present"),
     };
 
-    let chain = crate::operation_runner::response::bind_relay_response_chain(
-        chip_relay_resp01_compat::<E, FNorm, FGov, FProj, FFrame>,
-        chip_relay_resp02_normalize::<E, FNorm, FGov, FProj, FFrame>,
-        chip_relay_resp03_govern::<E, FNorm, FGov, FProj, FFrame>,
-        chip_relay_resp05_project::<E, FNorm, FGov, FProj, FFrame>,
-        chip_relay_resp06_frame::<E, FNorm, FGov, FProj, FFrame>,
+    crate::operation_runner::validate_response_stage_input(
+        "govern_chat_response",
+        resp02.provider_payload().as_ref(),
     )
-    .map_err(|err| map_runner_err(err.to_string()))?;
+    .map_err(map_runner_err)?;
+    let mut resp03 = govern(resp02)?;
+    let payload = Arc::unwrap_or_clone(std::mem::take(resp03.previous.provider_payload_mut()));
+    crate::operation_runner::validate_response_stage_output("govern_chat_response", &payload)
+        .map_err(map_runner_err)?;
+    trace.push("V3HubRespChatProcess03Governed");
 
-    let outcome = chain.run(&(), initial_state).map_err(map_runner_err)?;
-    for stage in outcome.completed_trace {
-        match stage {
-            "ProviderRespCompat02ProviderCompat" => {
-                trace.push("ProviderRespCompat02ProviderCompat")
-            }
-            "V3HubRespInbound02Normalized" => trace.push("V3HubRespInbound02Normalized"),
-            "V3HubRespChatProcess03Governed" => trace.push("V3HubRespChatProcess03Governed"),
-            "V3HubRespOutbound05ClientSemantic" => trace.push("V3HubRespOutbound05ClientSemantic"),
-            "V3ServerRespOutbound06ClientFrame" => trace.push("V3ServerRespOutbound06ClientFrame"),
-            _ => trace.push(stage),
-        }
+    crate::operation_runner::validate_response_stage_input(
+        "inverse_project_client_response",
+        &payload,
+    )
+    .map_err(map_runner_err)?;
+    let projected = project(payload)?;
+    crate::operation_runner::validate_response_stage_output(
+        "inverse_project_client_response",
+        &projected,
+    )
+    .map_err(map_runner_err)?;
+    trace.push("V3HubRespOutbound05ClientSemantic");
+    if defer_frame {
+        return Ok(projected);
     }
-    outcome.result
+
+    crate::operation_runner::validate_response_stage_input(
+        "frame_committed_client_response",
+        &projected,
+    )
+    .map_err(map_runner_err)?;
+    let framed = frame(projected).map_err(map_runner_err)?;
+    crate::operation_runner::validate_response_stage_output(
+        "frame_committed_client_response",
+        &framed,
+    )
+    .map_err(map_runner_err)?;
+    trace.push("V3ServerRespOutbound06ClientFrame");
+    Ok(framed)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
