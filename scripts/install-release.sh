@@ -32,6 +32,17 @@ fail() {
   exit 1
 }
 
+routecodex_tmp_root() {
+  if [ -z "${ROUTECODEX_TMP_ROOT:-}" ]; then
+    if [ ! -d /Volumes/extension ]; then
+      fail "extension 挂载点 /Volumes/extension 不存在；请先挂载，或用 ROUTECODEX_TMP_ROOT 显式指定临时目录（脚本不做临时目录回退）"
+    fi
+    ROUTECODEX_TMP_ROOT="/Volumes/extension/playground/routecodex/runtime-tmp-$(date +%Y%m%d)"
+  fi
+  mkdir -p "$ROUTECODEX_TMP_ROOT" 2>/dev/null \
+    || fail "无法创建运行期临时目录 ${ROUTECODEX_TMP_ROOT}；请确保该路径可写，或用 ROUTECODEX_TMP_ROOT 显式指定（脚本不做临时目录回退）"
+}
+
 check_repo_root() {
   if [ ! -f "package.json" ] || [ ! -f "v3/Cargo.toml" ]; then
     fail "请在 routecodex 仓库根目录下执行：scripts/install-release.sh"
@@ -138,7 +149,9 @@ prepare_isolated_build_root() {
     return
   fi
 
-  INSTALL_BUILD_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/routecodex-release-build.XXXXXX")"
+  routecodex_tmp_root
+  INSTALL_BUILD_ROOT="$(mktemp -d "$ROUTECODEX_TMP_ROOT/routecodex-release-build.XXXXXX" 2>/dev/null)" \
+    || fail "无法在 ${ROUTECODEX_TMP_ROOT} 下创建隔离构建目录（脚本不做临时目录回退）"
   echo "🧱 使用隔离构建目录: $INSTALL_BUILD_ROOT"
 
   copy_isolated_path() {
@@ -338,7 +351,8 @@ verify_runtime_health() {
     VERIFY_HEALTH_URL="http://${VERIFY_HOST}:${verify_port}/health"
     local attempt=1
     local max_attempts=20
-    local health_dump="/tmp/routecodex-install-release-health.$$"
+    routecodex_tmp_root
+    local health_dump="${ROUTECODEX_TMP_ROOT}/routecodex-install-release-health.$$"
     local wrong_version=""
     while [ "$attempt" -le "$max_attempts" ]; do
       if curl -fsS "$VERIFY_HEALTH_URL" >"$health_dump"; then

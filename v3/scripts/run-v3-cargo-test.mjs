@@ -830,10 +830,12 @@ export async function runV3CargoTest(args, {
       }
     } else {
       try {
-        await releaseOwnedTestArtifacts({ executables });
-        const bytes = await enforceV3DebugBudget({ activeBuilders });
-        if (bytes !== null) {
-          process.stdout.write(`[v3-cargo-test] debug allocation after cleanup: ${bytes} bytes\n`);
+        if (process.env.ROUTECODEX_CI_EPHEMERAL_RUNNER !== '1') {
+          await releaseOwnedTestArtifacts({ executables });
+          const bytes = await enforceV3DebugBudget({ activeBuilders });
+          if (bytes !== null) {
+            process.stdout.write(`[v3-cargo-test] debug allocation after cleanup: ${bytes} bytes\n`);
+          }
         }
       } catch (error) {
         terminalError = terminalError ?? error;
