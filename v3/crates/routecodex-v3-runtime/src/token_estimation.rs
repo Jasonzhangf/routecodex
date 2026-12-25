@@ -63,10 +63,8 @@ fn is_data_media_uri(text: &str) -> bool {
         || head.eq_ignore_ascii_case("data:audio/")
 }
 
-// @table:decisions object=TokenEstimationMediaPayloadKey module=token-estimation
 const MEDIA_PAYLOAD_KEYS: &[&str] = &["inlineData", "inline_data", "fileData", "file_data"];
 
-// @table:decisions object=TokenEstimationMediaType module=token-estimation
 const MEDIA_TYPES: &[&str] = &[
     "input_image",
     "image_url",
@@ -79,7 +77,6 @@ const MEDIA_TYPES: &[&str] = &[
     "audio",
 ];
 
-// @table:decisions object=TokenEstimationMediaUrlKey module=token-estimation
 const MEDIA_URL_KEYS: &[&str] = &["image_url", "video_url", "audio_url", "url", "data"];
 
 fn is_media_object(map: &serde_json::Map<String, Value>) -> bool {
