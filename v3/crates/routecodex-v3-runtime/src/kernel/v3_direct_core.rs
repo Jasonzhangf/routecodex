@@ -1669,14 +1669,18 @@ where
                 .iter()
                 .map(|header| (header.name.clone(), header.value.clone()))
                 .collect();
-            let (response_body, body_read_failure) = match provider_raw.into_body_bytes().await {
-                Ok(body) => (Some(body), None),
-                Err(error) => (None, Some(error.to_string())),
-            };
+            let (response_body, body_read_failure) =
+                match provider_raw.into_body_shared_bytes().await {
+                    Ok(body) => (Some(body), None),
+                    Err(error) => (None, Some(error.to_string())),
+                };
             let witness = V3ExternalHttpWitness::new(
                 provider_status,
                 response_headers,
-                response_body.as_ref().cloned().unwrap_or_default(),
+                response_body
+                    .as_ref()
+                    .map(|body| body.to_vec())
+                    .unwrap_or_default(),
             );
             last_external_http = Some(match body_read_failure.as_deref() {
                 Some(reason) => witness.with_body_read_failure(reason),
@@ -1694,7 +1698,7 @@ where
                                 .map(str::to_string)
                         })
                         .or_else(|| {
-                            String::from_utf8(body)
+                            std::str::from_utf8(&body)
                                 .ok()
                                 .filter(|text| !text.trim().is_empty())
                                 .map(|text| text.chars().take(512).collect())

@@ -774,7 +774,7 @@ impl V3LiveSnapProviderSnapshotRecorder {
                     &headers,
                     &bytes,
                 )?;
-                Ok(V3ProviderResp14Raw::from_json(
+                Ok(V3ProviderResp14Raw::from_json_bytes(
                     request_id,
                     provider_id,
                     status,

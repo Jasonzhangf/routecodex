@@ -696,12 +696,10 @@ fn retain_response(
                 .as_mut()
             {
                 if let Some(attempt) = capture.attempts.iter_mut().find(|a| a.ordinal == ordinal) {
-                    attempt
-                        .provider_response
-                        .push(Arc::new(Bytes::copy_from_slice(&body)));
+                    attempt.provider_response.push(Arc::new(body.clone()));
                 }
             }
-            V3ProviderResp14Raw::from_json(request_id, provider_id, status, headers, body)
+            V3ProviderResp14Raw::from_json_bytes(request_id, provider_id, status, headers, body)
                 .with_compatibility_profile(profile)
                 .with_sse_first_frame_timeout_ms(timeout)
                 .with_sse_first_frame_elapsed_ms(elapsed)
