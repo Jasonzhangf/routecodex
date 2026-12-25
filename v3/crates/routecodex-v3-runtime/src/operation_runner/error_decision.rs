@@ -76,7 +76,6 @@ pub fn v3_dagpipe_inspect_report() -> Result<Value, OperationRunnerError> {
     native_chains.push(super::execution_mode_policy_chain_descriptor());
     native_chains.push(super::refill_continuation_policy_chain_descriptor());
     native_chains.push(super::request_execution_policy_chain_descriptor());
-    native_chains.push(crate::hooks_api::provider_failure_mapping_chain_descriptor());
     native_chains.push(routecodex_v3_target::v3_target_select_and_lease_key_chain_descriptor());
     native_chains.push(
         routecodex_v3_provider_responses::v3_health_record_and_schedule_probe_chain_descriptor(),
@@ -275,7 +274,7 @@ mod tests {
             report["ontology"]["write_guards"].as_array().unwrap().len(),
             6
         );
-        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 16);
+        assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 15);
         assert_eq!(
             report["native_chip_chains"][0]["id"],
             "v3.operation_runner.error.error_err02_to_error_err05"
@@ -311,10 +310,6 @@ mod tests {
         assert_eq!(
             report["native_chip_chains"][8]["id"],
             "v3.operation_runner.policy.request_execution"
-        );
-        assert_eq!(
-            report["native_chip_chains"][9]["id"],
-            "v3.error.map_provider_failure"
         );
     }
 }
