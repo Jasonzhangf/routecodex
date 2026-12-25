@@ -313,31 +313,39 @@ enum ActiveKeyPlanKind {
     Release,
 }
 
+type ActiveKeyGuard = fn(V3ActiveKeyMemberState, &ActiveKeyEvalCtx) -> Result<(), String>;
+type ActiveKeyPlan = fn(V3ActiveKeyMemberState, &ActiveKeyEvalCtx) -> V3ActiveKeyTransitionPlan;
+
+// @table:decisions object=ActiveKeyGuardFns module=virtual-router-target
+const ACTIVE_KEY_GUARDS: &[(ActiveKeyGuardKind, ActiveKeyGuard)] = &[
+    (ActiveKeyGuardKind::Select, guard_active_select),
+    (
+        ActiveKeyGuardKind::RecordSuccess,
+        guard_active_record_success,
+    ),
+    (
+        ActiveKeyGuardKind::RecordFailure,
+        guard_active_record_failure,
+    ),
+    (ActiveKeyGuardKind::Release, guard_active_release),
+];
+
+// @table:decisions object=ActiveKeyPlanFns module=virtual-router-target
+const ACTIVE_KEY_PLANS: &[(ActiveKeyPlanKind, ActiveKeyPlan)] = &[
+    (ActiveKeyPlanKind::Select, plan_active_select),
+    (ActiveKeyPlanKind::RecordSuccess, plan_active_record_success),
+    (ActiveKeyPlanKind::RecordFailure, plan_active_record_failure),
+    (ActiveKeyPlanKind::Release, plan_active_release),
+];
+
 fn resolve_active_key_guard(
     kind: ActiveKeyGuardKind,
     state: V3ActiveKeyMemberState,
     eval: &ActiveKeyEvalCtx,
 ) -> Result<(), String> {
-    mux::mux2_lazy(
-        cmp::eq(kind, ActiveKeyGuardKind::Select),
-        (),
-        |_| guard_active_select(state, eval),
-        |_| {
-            mux::mux2_lazy(
-                cmp::eq(kind, ActiveKeyGuardKind::RecordSuccess),
-                (),
-                |_| guard_active_record_success(state, eval),
-                |_| {
-                    mux::mux2_lazy(
-                        cmp::eq(kind, ActiveKeyGuardKind::RecordFailure),
-                        (),
-                        |_| guard_active_record_failure(state, eval),
-                        |_| guard_active_release(state, eval),
-                    )
-                },
-            )
-        },
-    )
+    select(ACTIVE_KEY_GUARDS, |(row_kind, _)| cmp::eq(*row_kind, kind))
+        .map(|(_, guard)| guard(state, eval))
+        .unwrap_or_else(|| Err("missing active-key guard".to_string()))
 }
 
 fn resolve_active_key_plan(
@@ -345,26 +353,9 @@ fn resolve_active_key_plan(
     state: V3ActiveKeyMemberState,
     eval: &ActiveKeyEvalCtx,
 ) -> V3ActiveKeyTransitionPlan {
-    mux::mux2_lazy(
-        cmp::eq(kind, ActiveKeyPlanKind::Select),
-        (),
-        |_| plan_active_select(state, eval),
-        |_| {
-            mux::mux2_lazy(
-                cmp::eq(kind, ActiveKeyPlanKind::RecordSuccess),
-                (),
-                |_| plan_active_record_success(state, eval),
-                |_| {
-                    mux::mux2_lazy(
-                        cmp::eq(kind, ActiveKeyPlanKind::RecordFailure),
-                        (),
-                        |_| plan_active_record_failure(state, eval),
-                        |_| plan_active_release(state, eval),
-                    )
-                },
-            )
-        },
-    )
+    select(ACTIVE_KEY_PLANS, |(row_kind, _)| cmp::eq(*row_kind, kind))
+        .map(|(_, plan)| plan(state, eval))
+        .unwrap_or_else(|| plan_active_select(state, eval))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -867,20 +858,21 @@ pub enum HealthBlockPlanKind {
     AutoCooldown,
 }
 
+type HealthBlockFactory = fn(u64) -> V3HealthBlockKind;
+
+// @table:decisions object=HealthBlockFactories module=virtual-router-target
+const HEALTH_BLOCK_FACTORIES: &[(HealthBlockPlanKind, HealthBlockFactory)] = &[
+    (HealthBlockPlanKind::HardBlocked, make_hard_health_block),
+    (HealthBlockPlanKind::Clear, make_clear_health_block),
+    (HealthBlockPlanKind::AutoCooldown, make_auto_health_block),
+];
+
 fn project_health_block_kind(kind: HealthBlockPlanKind, until_ms: u64) -> V3HealthBlockKind {
-    mux::mux2_lazy(
-        cmp::eq(kind, HealthBlockPlanKind::HardBlocked),
-        (),
-        |_| make_hard_health_block(until_ms),
-        |_| {
-            mux::mux2_lazy(
-                cmp::eq(kind, HealthBlockPlanKind::Clear),
-                (),
-                |_| make_clear_health_block(until_ms),
-                |_| make_auto_health_block(until_ms),
-            )
-        },
-    )
+    select(HEALTH_BLOCK_FACTORIES, |(row_kind, _)| {
+        cmp::eq(*row_kind, kind)
+    })
+    .map(|(_, make)| make(until_ms))
+    .unwrap_or_else(|| make_auto_health_block(until_ms))
 }
 
 pub type V3HealthBlockRuleRow = (bool, (Option<bool>, Option<bool>), HealthBlockPlanKind);
