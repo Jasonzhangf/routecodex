@@ -305,6 +305,18 @@ impl V3Transport13ResponsesRequest {
         self
     }
 
+    pub fn attach_shared_json_body(&mut self, bytes: Bytes) {
+        self.raw_body.get_or_insert_with(|| V3ProviderRawHttpBody {
+            content_type: "application/json".into(),
+            bytes,
+        });
+    }
+
+    pub fn shared_json_body(&self) -> Option<Bytes> {
+        let raw_body = self.raw_body.as_ref()?;
+        (raw_body.content_type == "application/json").then(|| raw_body.bytes.clone())
+    }
+
     fn auth_context(&self) -> (&V3ProviderAuthHandle, Option<V3ProviderCancellation>) {
         match &self.kind {
             V3Transport13ResponsesRequestKind::Http {

@@ -184,6 +184,30 @@ pub(crate) fn remaining_timeout(
     Ok(remaining)
 }
 
+fn is_canonical_sse_line(line: &[u8]) -> bool {
+    line.first() == Some(&b':')
+        || line
+            .iter()
+            .position(|byte| *byte == b':')
+            .is_some_and(|colon| colon > 0 && line.get(colon + 1).map_or(true, |b| *b == b' '))
+}
+fn canonical_sse_frame_bytes(
+    frame: &routecodex_v3_sse::SseTransportIn03ValidatedFrameStream,
+) -> Bytes {
+    let raw = frame.frame().raw_bytes_shared();
+    let canonical = raw.as_ref().filter(|raw| {
+        raw.len() > 2
+            && raw.ends_with(b"\n\n")
+            && !raw.contains(&b'\r')
+            && std::str::from_utf8(raw).is_ok()
+            && raw[..raw.len() - 2]
+                .split(|byte| *byte == b'\n')
+                .all(is_canonical_sse_line)
+    });
+    canonical.cloned().unwrap_or_else(|| {
+        build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(frame).into_shared_bytes()
+    })
+}
 struct SseState {
     source: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
     decoder: SseIncrementalDecoder,
@@ -222,10 +246,7 @@ pub(crate) fn validated_sse_stream(
                 return match decoder.finish_with_trailing_frame() {
                     Ok(None) => None,
                     Ok(Some(frame)) => {
-                        state.ready.push_back(
-                            build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&frame)
-                                .into_shared_bytes(),
-                        );
+                        state.ready.push_back(canonical_sse_frame_bytes(&frame));
                         Some((Ok(state.ready.pop_front().expect("trailing frame")), state))
                     }
                     Err(error) => Some((
@@ -262,10 +283,7 @@ pub(crate) fn validated_sse_stream(
                 Some(Ok(chunk)) => match state.decoder.push_bytes(chunk) {
                     Ok(frames) => {
                         for frame in frames {
-                            state.ready.push_back(
-                                build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&frame)
-                                    .into_shared_bytes(),
-                            );
+                            state.ready.push_back(canonical_sse_frame_bytes(&frame));
                         }
                     }
                     Err(error) => {
@@ -475,6 +493,26 @@ mod tests {
             validated.next().await.unwrap().unwrap().as_ref(),
             b"data: [DONE]\n\n"
         );
+        assert!(validated.next().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn sse_validation_reuses_canonical_frame_bytes_without_reencoding() {
+        let input = Bytes::from_static(b"data: {}\n\ndata: [DONE]\n\n");
+        let base = input.as_ptr() as usize;
+        let source = stream::iter([Ok(input.clone())]);
+        let mut validated = validated_sse_stream(source, "req".into(), "provider".into(), None);
+        let first = validated.next().await.unwrap().unwrap();
+        let second = validated.next().await.unwrap().unwrap();
+        assert_eq!(first.as_ref(), b"data: {}\n\n");
+        assert_eq!(second.as_ref(), b"data: [DONE]\n\n");
+        for frame in [&first, &second] {
+            let start = frame.as_ptr() as usize;
+            assert!(
+                start >= base && start + frame.len() <= base + input.len(),
+                "canonical SSE frame must remain a slice of the provider chunk"
+            );
+        }
         assert!(validated.next().await.is_none());
     }
 }

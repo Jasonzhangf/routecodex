@@ -1383,12 +1383,12 @@ where
         let handoff_scope = recover_post_selection_build_error!(@transport
             C::provider_transport_handoff_scope(&standardized)
         );
-        let transport_request = recover_post_selection_build_error!(@transport
+        let mut transport_request = recover_post_selection_build_error!(@transport
             transport_request.with_handoff_scope(handoff_scope)
         );
         trace.push("V3Transport13ResponsesHttpRequest");
         provider_request_snapshot =
-            crate::attempt_recovery::ProviderRequestEvidence::retain(&transport_request);
+            crate::attempt_recovery::ProviderRequestEvidence::retain(&mut transport_request);
         let attempt_images = (C::ENTRY_PROTOCOL == "responses")
             .then(|| {
                 crate::hub_v1::skeleton::unified_attempt::capture_attempt_images(
@@ -1508,7 +1508,7 @@ where
             match crate::hub_v1::skeleton::unified_attempt::settle_transport_result_witness(
                 transport_result,
                 total_attempts(&accumulator, send_attempts),
-                provider_request_snapshot.value(),
+                &provider_request_snapshot,
                 &mut last_external_http,
                 &runtime_timing,
                 C::request_id(&standardized),
