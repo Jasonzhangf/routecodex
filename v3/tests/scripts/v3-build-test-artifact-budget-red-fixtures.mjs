@@ -285,6 +285,11 @@ function writeExecutable(path, body) {
 const unrelatedArgvBytes = 2 * 1024 * 1024 + 64 * 1024;
 
 function runWrapperFixture({ fixtureBin, env = {} }) {
+  // The CI workflow sets ROUTECODEX_CI_EPHEMERAL_RUNNER=1 for every job. That
+  // switch makes the wrapper skip host cache maintenance, which is exactly the
+  // path these fixtures assert, so the wrapper runs here as a non-ephemeral host.
+  const hostEnv = { ...process.env };
+  delete hostEnv.ROUTECODEX_CI_EPHEMERAL_RUNNER;
   const cargoResult = spawnSync(
     process.execPath,
     [wrapperPath, '--locked', '-p', 'routecodex-v3-fixture'],
@@ -292,7 +297,7 @@ function runWrapperFixture({ fixtureBin, env = {} }) {
       encoding: 'utf8',
       timeout: 120000,
       env: {
-        ...process.env,
+        ...hostEnv,
         PATH: `${fixtureBin}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`,
         ...env,
       },
