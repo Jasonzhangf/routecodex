@@ -451,19 +451,18 @@ pub(crate) fn run_direct_wire_in_outbound_graph<
     let key_catalog = *key_catalog;
     let d1 = drop_context.clone();
     let d2 = drop_context.clone();
-    let (body, mut wire) =
-        crate::operation_runner::provider_request::run_provider_request_outbound(
-            input,
-            move |body| project(body, &p1, &key_catalog, &d1),
-            move |body, projected| compat(body, projected, &p2, &d2),
-            move |body, compatible| {
-                let mut wire = encode(body, compatible, &policy)?;
-                Ok((std::mem::take(wire.body_mut()), wire))
-            },
-            |body, wire| Ok((body, wire)),
-            crate::operation_runner::provider_request::direct_outbound_graph_error,
-            None,
-        )?;
+    let (body, mut wire) = crate::operation_runner::precompiled::run_precompiled_request_outbound(
+        input,
+        move |body| project(body, &p1, &key_catalog, &d1),
+        move |body, projected| compat(body, projected, &p2, &d2),
+        move |body, compatible| {
+            let mut wire = encode(body, compatible, &policy)?;
+            Ok((std::mem::take(wire.body_mut()), wire))
+        },
+        |body, wire| Ok((body, wire)),
+        crate::operation_runner::provider_request::direct_outbound_graph_error,
+        None,
+    )?;
     *wire.body_mut() = body;
     Ok(wire)
 }

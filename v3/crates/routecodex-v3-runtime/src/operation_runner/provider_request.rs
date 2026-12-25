@@ -1,8 +1,5 @@
 use super::{
-    precompiled::{
-        run_direct_typed_graph_stage, run_precompiled_request_outbound,
-        run_precompiled_request_planning,
-    },
+    precompiled::{run_direct_typed_graph_stage, run_precompiled_request_outbound},
     V3OperationGraph,
 };
 use serde_json::Value;
@@ -143,7 +140,7 @@ pub(crate) fn run_direct_provider_request_outbound<P, C>(
     trace: Option<&mut Vec<&'static str>>,
 ) -> Result<V3DirectProviderRequest, V3DirectProviderRequestError> {
     use V3DirectProviderRequestError::{Projection, Transport};
-    let (body, mut result) = run_provider_request_outbound(
+    let (body, mut result) = run_precompiled_request_outbound(
         input,
         move |body| project(body).map_err(Projection),
         move |body, output| compat(body, output).map_err(Projection),
@@ -163,35 +160,6 @@ pub(crate) fn run_direct_provider_request_outbound<P, C>(
     )?;
     *result.transport.body_mut() = body;
     Ok(result)
-}
-
-pub(crate) fn run_request_planning<P, T, E>(
-    input: Value,
-    plan: impl FnOnce(Value) -> Result<(Value, P), E>,
-    govern: impl FnOnce(Value, P) -> Result<(Value, T), E>,
-    runner_error: impl Fn(String) -> E + Copy,
-) -> Result<(Value, T), E> {
-    run_precompiled_request_planning(input, plan, govern, runner_error)
-}
-
-pub(crate) fn run_provider_request_outbound<P, C, W, T, E>(
-    input: Value,
-    project: impl FnOnce(Value) -> Result<(Value, P), E>,
-    compat: impl FnOnce(Value, P) -> Result<(Value, C), E>,
-    encode: impl FnOnce(Value, C) -> Result<(Value, W), E>,
-    construct: impl FnOnce(Value, W) -> Result<(Value, T), E>,
-    runner_error: impl Fn(String) -> E + Copy,
-    trace: Option<&mut Vec<&'static str>>,
-) -> Result<(Value, T), E> {
-    run_precompiled_request_outbound(
-        input,
-        project,
-        compat,
-        encode,
-        construct,
-        runner_error,
-        trace,
-    )
 }
 
 pub(crate) fn govern_v3_direct_request<T>(
