@@ -712,12 +712,12 @@ pub(crate) fn saturated_wait_policy(
 /// is the only selection stage whose wait the declared residence budget bounds.
 /// Successor selection passes `None`. Whether an untried eligible candidate may
 /// still run after residence expiry is already decided by the typed Error chain
-/// (`provider_failure_runtime_policy::attempt_recovery`): only a real transport
-/// timeout ends a remaining path at expiry, while a non-timeout failure keeps
-/// the declared successor eligible and the successor owns its own Provider
-/// transport and stream timeouts. Bounding that selection again by the expired
-/// request deadline would contradict that decision and project a
-/// `request_residence_deadline_exceeded` instead of the declared successor.
+/// (`provider_failure_runtime_policy::attempt_recovery`): every provider
+/// failure keeps the declared successor eligible past residence expiry, and the
+/// successor owns its own Provider transport and stream timeouts. Bounding that
+/// selection again by the expired request deadline would contradict that
+/// decision and project `request_residence_deadline_exceeded` instead of the
+/// declared successor.
 pub(crate) async fn await_v3_plan_execution_with_control_deadline<
     T,
     E: From<V3PlanExecutionStop>,

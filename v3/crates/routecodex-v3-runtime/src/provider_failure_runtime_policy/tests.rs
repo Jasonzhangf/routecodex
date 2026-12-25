@@ -3471,3 +3471,37 @@ wire_name = "m2"
     control1.release_reserved_in_flight();
     control2.release_reserved_in_flight();
 }
+
+#[tokio::test]
+async fn attempt_recovery_always_switches_when_alternative_exists_even_after_residence_expiry() {
+    for has_alternative in [false, true] {
+        for timed_out in [false, true] {
+            for expired in [false, true] {
+                let residence_ms = if expired { 1 } else { 60_000 };
+                let manifest = global_pool_alive_manifest_with_rescue_timeout(
+                    "attempt_rec",
+                    Some(residence_ms),
+                );
+                let control = crate::execution_control::V3RequestExecutionControl::from_manifest(
+                    &manifest,
+                    "attempt_rec",
+                )
+                .expect("control");
+                if expired {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                let actual = attempt_recovery(Some(&control), timed_out, has_alternative)
+                    .expect("attempt_recovery decision");
+                let expected = if has_alternative {
+                    AttemptRecovery::SwitchToAlternative
+                } else {
+                    AttemptRecovery::ProjectTerminal
+                };
+                assert_eq!(
+                    actual, expected,
+                    "has_alternative={has_alternative} timed_out={timed_out} expired={expired}"
+                );
+            }
+        }
+    }
+}

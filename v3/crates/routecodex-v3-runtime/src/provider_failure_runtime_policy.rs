@@ -1659,31 +1659,32 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source(
     .await
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AttemptRecovery {
-    UseTarget,
-    EndTimedOutTransport,
+    SwitchToAlternative,
+    ProjectTerminal,
 }
 
-/// Only a real transport timeout can close a remaining path at residence expiry.
-/// An exhausted target keeps its own terminal decision.
+/// Any provider failure with an eligible alternative switches to that
+/// alternative regardless of residence deadline expiry. Only true candidate
+/// exhaustion projects a terminal outcome.
 pub(crate) fn attempt_recovery(
     control: Option<&crate::execution_control::V3RequestExecutionControl>,
     timed_out: bool,
     has_alternative: bool,
 ) -> Result<AttemptRecovery, String> {
-    use AttemptRecovery::{EndTimedOutTransport, UseTarget};
+    use AttemptRecovery::{ProjectTerminal, SwitchToAlternative};
     // @table:decisions object=AttemptRecovery module=failure-policy
     // (alternative, actual transport timeout, expired residence) -> action
     const RECOVERY: &[((bool, bool, bool), AttemptRecovery)] = &[
-        ((false, false, false), UseTarget),
-        ((false, false, true), UseTarget),
-        ((false, true, false), UseTarget),
-        ((false, true, true), UseTarget),
-        ((true, false, false), UseTarget),
-        ((true, false, true), UseTarget),
-        ((true, true, false), UseTarget),
-        ((true, true, true), EndTimedOutTransport),
+        ((false, false, false), ProjectTerminal),
+        ((false, false, true), ProjectTerminal),
+        ((false, true, false), ProjectTerminal),
+        ((false, true, true), ProjectTerminal),
+        ((true, false, false), SwitchToAlternative),
+        ((true, false, true), SwitchToAlternative),
+        ((true, true, false), SwitchToAlternative),
+        ((true, true, true), SwitchToAlternative),
     ];
     let expired = control.is_some_and(|control| {
         std::time::Instant::now() >= control.attempt_budget().residence_deadline()
@@ -2289,7 +2290,7 @@ pub(crate) fn settle_v3_provider_failure_outer(
                 })
         })
         .unwrap_or(false);
-    let timed_out_end = match attempt_recovery(
+    let switch_allowed = match attempt_recovery(
         input.recovery_control,
         input.transport_timed_out,
         has_successor,
@@ -2298,18 +2299,14 @@ pub(crate) fn settle_v3_provider_failure_outer(
         stage: "V3Error04TargetExhaustionDecision",
         message,
     })? {
-        AttemptRecovery::UseTarget => false,
-        AttemptRecovery::EndTimedOutTransport => true,
+        AttemptRecovery::SwitchToAlternative => true,
+        AttemptRecovery::ProjectTerminal => false,
     };
-    if timed_out_end {
+    if !switch_allowed {
         has_successor = false;
         default_pool = false;
     }
-    let terminal_label = if timed_out_end {
-        "terminal_no_response"
-    } else {
-        "terminal_default_floor_exhausted"
-    };
+    let terminal_label = "terminal_default_floor_exhausted";
     let resolution_failure_message = resolution_failure
         .as_ref()
         .map(|failure| failure.source.message.clone());
