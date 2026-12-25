@@ -586,7 +586,7 @@ fn bind_request_planning_chain<S, O>(
     )
 }
 
-pub(super) fn run_precompiled_request_planning<P, T, E, FPlan, FGov, FMapErr>(
+pub(crate) fn run_precompiled_request_planning<P, T, E, FPlan, FGov, FMapErr>(
     input: Value,
     plan: FPlan,
     govern: FGov,
