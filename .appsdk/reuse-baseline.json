@@ -102,11 +102,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "07086f5cb192b749",
-      "location": "scripts/architecture/mainline-call-map-lib.mjs:405"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "071547fabfb64556",
       "location": "v3/crates/routecodex-v3-provider-responses/src/health/health_chip.rs:197"
     },
@@ -139,11 +134,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "0890b6f1225976a9",
       "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs:456"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "093a6c88aa6a7717",
-      "location": "scripts/architecture/mainline-call-map-lib.mjs:311"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -192,11 +182,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "0d53e424293112bf",
-      "location": ".worker-runs/f29bbe2-independent-review-worktree-20261110/worktree-worker-runs/mainline-ci-integration-20261109-live-mock/evidence-candidate/issue-3192e71-codex-integer-positive/codex-real-exec/codex-home/skills/.system/openai-docs/scripts/fetch-codex-manual.mjs:222"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "0da5bc2e0a3704a6",
       "location": "v3/crates/routecodex-v3-provider-responses/src/health/health_chip.rs:1126"
     },
@@ -214,11 +199,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "0e3a3fa1ed616be9",
       "location": "v3/crates/routecodex-v3-admin/src/provider_models.rs:636"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "0eb90e455c0ccf9f",
-      "location": ".worker-runs/f29bbe2-independent-review-worktree-20261110/worktree-worker-runs/mainline-ci-integration-20261109-live-mock/evidence-candidate/issue-3192e71-codex-integer-positive/codex-real-exec/codex-home/skills/.system/openai-docs/scripts/resolve-latest-model-info.cjs:12"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -348,7 +328,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "192f20cb6f6be9bc",
-      "location": "v3/crates/routecodex-v3-server/src/console_chip.rs:179"
+      "location": "v3/crates/routecodex-v3-server/src/console_chip.rs:176"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -622,11 +602,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "2e72cbe57cedfd71",
-      "location": "scripts/architecture/mainline-call-map-lib.mjs:339"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "2eba98270de25de5",
       "location": "v3/crates/routecodex-v3-oauth/src/bearer_chip.rs:226"
     },
@@ -857,16 +832,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "4487b840cff063e7",
-      "location": ".worker-runs/f29bbe2-independent-review-worktree-20261110/worktree-worker-runs/mainline-ci-integration-20261109-live-mock/evidence-candidate/issue-3192e71-codex-integer-positive/codex-real-exec/codex-home/skills/.system/openai-docs/scripts/fetch-codex-manual.mjs:246"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "4489ecafbca8e67f",
-      "location": ".worker-runs/f29bbe2-independent-review-worktree-20261110/worktree-worker-runs/mainline-ci-integration-20261109-live-mock/evidence-candidate/issue-3192e71-codex-integer-positive/codex-real-exec/codex-home/skills/.system/openai-docs/scripts/fetch-codex-manual.mjs:190"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "449fb84276ccf80e",
       "location": "v3/crates/routecodex-v3-provider-responses/src/health/health_chip.rs:1698"
     },
@@ -924,11 +889,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "49cb3a41b07bd688",
       "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/usage_normalization.rs:132"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "4a517f25f4c98f60",
-      "location": "scripts/architecture/mainline-call-map-lib.mjs:87"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1138,7 +1098,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "5f8121c63994e2a3",
-      "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_types.rs:919"
+      "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_types.rs:921"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1148,7 +1108,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "60e16c0f18593ca2",
-      "location": "v3/crates/routecodex-v3-server/src/console_chip.rs:179"
+      "location": "v3/crates/routecodex-v3-server/src/console_chip.rs:176"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1207,11 +1167,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "678945689cadb760",
-      "location": ".worker-runs/f29bbe2-independent-review-worktree-20261110/worktree-worker-runs/mainline-ci-integration-20261109-live-mock/evidence-candidate/issue-3192e71-codex-integer-positive/codex-real-exec/codex-home/skills/.system/openai-docs/scripts/fetch-codex-manual.mjs:68"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "689d04086e1681d7",
       "location": "v3/crates/routecodex-v3-provider-responses/src/health/health_chip.rs:1698"
     },
@@ -1233,7 +1188,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "6aa8143aa1c6e69a",
-      "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_types.rs:1061"
+      "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_types.rs:1063"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1262,18 +1217,8 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "6c6e9fcddf64bceb",
-      "location": "scripts/architecture/architecture-wiki-lib.mjs:441"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "6c9dbdf7592dcd49",
       "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_tests_extra.rs:851"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "6d1b372ae1fc7bee",
-      "location": "scripts/architecture/mainline-call-map-lib.mjs:28"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1294,11 +1239,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "6e771d35bebe58fc",
       "location": "v3/crates/routecodex-v3-protocols/src/tool_markup/alternate_value_chip.rs:130"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "6eb0ba6ed256d1a5",
-      "location": "scripts/architecture/mainline-call-map-lib.mjs:354"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1329,11 +1269,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "71e1a48782e22003",
       "location": "scripts/analyze-codex-error-failures.mjs:40"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "71edf174bb2c8052",
-      "location": ".worker-runs/f29bbe2-independent-review-worktree-20261110/worktree-worker-runs/mainline-ci-integration-20261109-live-mock/evidence-candidate/issue-3192e71-codex-integer-positive/codex-real-exec/codex-home/skills/.system/openai-docs/scripts/resolve-latest-model-info.cjs:32"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1438,7 +1373,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "79e9001041c0fb93",
-      "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_types.rs:919"
+      "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_types.rs:921"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1567,11 +1502,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "841a0563967a9bbd",
-      "location": "scripts/architecture/architecture-wiki-lib.mjs:373"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "8445fd1a8153561d",
       "location": "v3/crates/provider-compat-core/src/namespace_identity_chip.rs:227"
     },
@@ -1604,16 +1534,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "862aed09c661198a",
       "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs:465"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "8664000868d0003d",
-      "location": ".worker-runs/f29bbe2-independent-review-worktree-20261110/worktree-worker-runs/mainline-ci-integration-20261109-live-mock/evidence-candidate/issue-3192e71-codex-integer-positive/codex-real-exec/codex-home/skills/.system/openai-docs/scripts/fetch-codex-manual.mjs:37"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "86830772566f7540",
-      "location": ".worker-runs/f29bbe2-independent-review-worktree-20261110/worktree-worker-runs/mainline-ci-integration-20261109-live-mock/evidence-candidate/issue-3192e71-codex-integer-positive/codex-real-exec/codex-home/skills/.system/openai-docs/scripts/fetch-codex-manual.mjs:262"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1842,11 +1762,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "9bac4d95492dff2b",
-      "location": ".worker-runs/f29bbe2-independent-review-worktree-20261110/worktree-worker-runs/mainline-ci-integration-20261109-live-mock/evidence-candidate/issue-3192e71-codex-integer-positive/codex-real-exec/codex-home/skills/.system/openai-docs/scripts/fetch-codex-manual.mjs:230"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "9bbfea8b272ae076",
       "location": "v3/crates/routecodex-v3-lifecycle/src/exec_handoff_chip.rs:578"
     },
@@ -1953,7 +1868,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "a4fdd16a567c110d",
-      "location": "v3/crates/routecodex-v3-server/src/console_chip.rs:179"
+      "location": "v3/crates/routecodex-v3-server/src/console_chip.rs:176"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -2064,11 +1979,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "adbd7ff2a45ae7d0",
       "location": "v3/crates/routecodex-v3-server/src/restart_handoff_chip.rs:100"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "adda98066dd52161",
-      "location": ".worker-runs/f29bbe2-independent-review-worktree-20261110/worktree-worker-runs/mainline-ci-integration-20261109-live-mock/evidence-candidate/issue-3192e71-codex-integer-positive/codex-real-exec/codex-home/skills/.system/openai-docs/scripts/fetch-codex-manual.mjs:110"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -2187,11 +2097,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "bb1b7e9cf5706222",
-      "location": "scripts/architecture/mainline-call-map-lib.mjs:66"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "bd344b539547ea62",
       "location": "v3/crates/routecodex-v3-protocols/src/sse_trees/responses_sse_tree.rs:500"
     },
@@ -2257,16 +2162,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "c2b6054aba4f2828",
-      "location": ".worker-runs/f29bbe2-independent-review-worktree-20261110/worktree-worker-runs/mainline-ci-integration-20261109-live-mock/evidence-candidate/issue-3192e71-codex-integer-positive/codex-real-exec/codex-home/skills/.system/openai-docs/scripts/fetch-codex-manual.mjs:302"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "c344024011170fbb",
-      "location": ".worker-runs/f29bbe2-independent-review-worktree-20261110/worktree-worker-runs/mainline-ci-integration-20261109-live-mock/evidence-candidate/issue-3192e71-codex-integer-positive/codex-real-exec/codex-home/skills/.system/openai-docs/scripts/fetch-codex-manual.mjs:285"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "c4a4ed93485ea90b",
       "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_tests_extra.rs:752"
     },
@@ -2293,12 +2188,12 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "c5fb70bde131899d",
-      "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs:328"
+      "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_shared.rs:330"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "c606f5d12b32ebb9",
-      "location": "v3/crates/routecodex-v3-server/src/console_chip.rs:179"
+      "location": "v3/crates/routecodex-v3-server/src/console_chip.rs:176"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -2522,11 +2417,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "d83b98cc8a5c70ad",
-      "location": "scripts/architecture/mainline-call-map-lib.mjs:503"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "d8bac3e105057b44",
       "location": "v3/crates/routecodex-v3-server/src/endpoint_trace.rs:73"
     },
@@ -2598,12 +2488,12 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "dfb6709eacc2c8f1",
-      "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_types.rs:947"
+      "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_types.rs:949"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "e06505e087e8d4ce",
-      "location": "v3/crates/routecodex-v3-server/src/console_chip.rs:179"
+      "location": "v3/crates/routecodex-v3-server/src/console_chip.rs:176"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -2619,11 +2509,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "e18ea8fe1794a964",
       "location": "v3/crates/routecodex-v3-hooks/src/lib.rs:773"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "e1d06a63ed0a15a1",
-      "location": "scripts/architecture/mainline-call-map-lib.mjs:275"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -2927,11 +2812,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "f9481d959d5c0aaa",
-      "location": ".worker-runs/f29bbe2-independent-review-worktree-20261110/worktree-worker-runs/mainline-ci-integration-20261109-live-mock/evidence-candidate/issue-3192e71-codex-integer-positive/codex-real-exec/codex-home/skills/.system/openai-docs/scripts/fetch-codex-manual.mjs:167"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "f9746f5f5f032c14",
       "location": "v3/crates/routecodex-v3-config/src/validate_concurrency_chip.rs:180"
     },
@@ -2944,11 +2824,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "f9cbb9676ad7e0bb",
       "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/operators/provider_compat/provider_attempt_business_content.rs:487"
-    },
-    {
-      "code": "REUSE_TABLE_OVERLAP",
-      "fingerprint": "f9e751c19fb7b250",
-      "location": "v3/crates/routecodex-v3-server/src/console_chip.rs:79"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
