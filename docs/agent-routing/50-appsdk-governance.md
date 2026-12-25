@@ -1,6 +1,6 @@
 # AppSDK 项目治理路由
 
-本页是 RouteCodex 使用 AppSDK 治理的入口（当前基线 `AppSDK 0.1.0043` / `appsdk@0b2a141194f3f787cccb6f4d8907be781be07a70`）。通用治理方法沿已安装的 `~/.agents/skills/appsdk-project-governance/SKILL.md`，表声明与重复包装壳整改沿 `~/.agents/skills/appsdk-project-governance/references/table-spec.md`（`Table Taxonomy v1` 10 类正名表 + `table_tool.py check-standard`）；本页只记录项目绑定和必须验证的门禁，不复制完整 AppSDK 规则。
+本页是 RouteCodex 使用 AppSDK 治理的入口（当前基线 `AppSDK 0.1.0044` / `appsdk@17ebfba480e1b6abc7825bf8ad7b03a6f05b9c8b`）。通用治理方法沿已安装的 `~/.agents/skills/appsdk-project-governance/SKILL.md`，表声明与重复包装壳整改沿 `~/.agents/skills/appsdk-project-governance/references/table-spec.md`（`Table Taxonomy v1` 10 类正名表 + `table_tool.py check-standard`）；本页只记录项目绑定和必须验证的门禁，不复制完整 AppSDK 规则。
 
 ## 项目绑定
 
