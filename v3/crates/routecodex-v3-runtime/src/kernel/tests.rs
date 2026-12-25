@@ -358,7 +358,7 @@ async fn direct_ordinary_429_streak_uses_the_failure_observation_time() {
         },
     )
     .unwrap();
-    for offset in 0..9 {
+    for offset in 0..2 {
         record_v3_direct_provider_failure_record(
             &health,
             None,
@@ -399,15 +399,15 @@ async fn direct_ordinary_429_streak_uses_the_failure_observation_time() {
     ));
     assert!(
         health.store().cooldown_entries(now).is_empty(),
-        "the tenth 429 observed after 120 seconds must remain routable"
+        "the third 429 observed after 120 seconds must remain routable"
     );
     let next = v3_direct_selection_now_ms(&health).unwrap() + 1;
-    let eleventh = record_v3_direct_provider_failure_record(
+    let fourth = record_v3_direct_provider_failure_record(
         &health, None, &scope, &selected, &source, 429, next,
     )
     .unwrap();
-    assert_eq!(eleventh.failure_count, 11);
-    assert_eq!(eleventh.cooldown_until_ms, Some(next + 3_600_000));
+    assert_eq!(fourth.failure_count, 4);
+    assert_eq!(fourth.cooldown_until_ms, Some(next + 3_600_000));
 }
 
 async fn assert_first_byte_timeout_excludes_failed_provider(

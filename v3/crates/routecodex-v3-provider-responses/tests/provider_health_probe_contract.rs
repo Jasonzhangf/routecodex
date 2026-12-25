@@ -241,7 +241,7 @@ fn acquired_owner_release_preserves_due_time_and_rejects_late_a_after_actual_b()
 fn business_success_resets_a_subthreshold_shared_streak() {
     let store = V3ProviderHealthStore::default();
     let action = real_http_failure_action(429, "rate_limit_error");
-    for time in [100, 101, 102, 60100] {
+    for time in [100, 60100] {
         let projection = store
             .record_provider_failure_action("p", "a", "m", &action, time)
             .unwrap();
@@ -264,7 +264,7 @@ fn business_success_resets_a_subthreshold_shared_streak() {
     }
     assert!(
         !store
-            .record_provider_failure_action("p", "a", "m", &action, 240100)
+            .record_provider_failure_action("p", "a", "m", &action, 240101)
             .unwrap()
             .cooldown
     );
@@ -274,11 +274,7 @@ fn business_success_resets_a_subthreshold_shared_streak() {
 fn consecutive_429_codes_share_window_and_post_minimum_success_invalidates_old_probe() {
     let store = V3ProviderHealthStore::default();
     let mut action = routecodex_v3_provider_responses::V3ProviderFailureAction::recoverable("429");
-    for (time, code) in [
-        (100, "rate_limit"),
-        (60100, "insufficient_quota"),
-        (120100, "other"),
-    ] {
+    for (time, code) in [(100, "rate_limit"), (60100, "insufficient_quota")] {
         action.failure_fingerprint = Some(
             routecodex_v3_error::V3ProviderErrorFingerprint::new(
                 "recoverable_upstream",
@@ -292,7 +288,7 @@ fn consecutive_429_codes_share_window_and_post_minimum_success_invalidates_old_p
             .record_provider_failure_action("p", "a", "m", &action, time)
             .unwrap();
         assert_eq!(projection.failure_streak, (time / 60_000) as u32 + 1);
-        assert!(!projection.cooldown, "three 429 failures stay subthreshold");
+        assert!(!projection.cooldown, "two 429 failures stay subthreshold");
         for (key, model) in [("a", "other-model"), ("sibling", "m")] {
             assert!(
                 store

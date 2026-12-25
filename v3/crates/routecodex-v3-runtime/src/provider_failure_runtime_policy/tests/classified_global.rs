@@ -26,7 +26,7 @@ fn classified_global_429_burst_expires_and_auth_is_immediate() {
     let recoverable_health = V3ProviderFailureRuntimeHealth::from_manifest(&manifest);
     let classified =
         classified_provider_error("V3ProviderRespInbound01Raw", "provider_http_error", 429);
-    for attempt in 1..=10 {
+    for attempt in 1..=3 {
         let now_ms = 10_000 + attempt;
         recoverable_health
             .record_provider_global_health_for_classified_error(
@@ -45,19 +45,19 @@ fn classified_global_429_burst_expires_and_auth_is_immediate() {
             .available;
         assert_eq!(
             available,
-            attempt < 10,
-            "the tenth 429 in a burst must start the short cooldown"
+            attempt < 3,
+            "the third 429 in a burst must start the short cooldown"
         );
     }
     assert!(
         recoverable_health
             .store()
-            .availability_for_session(&scope, "first", Some("key2"), Some("gpt-test"), 10_011)
+            .availability_for_session(&scope, "first", Some("key2"), Some("gpt-test"), 10_004)
             .available
     );
     let recovered_by_business = recoverable_health
         .store()
-        .record_provider_key_success("first", "key1", "gpt-test", 10_011)
+        .record_provider_key_success("first", "key1", "gpt-test", 10_004)
         .expect("business success receipt");
     assert_eq!(recovered_by_business.failure_streak, 0);
     assert!(
@@ -67,14 +67,14 @@ fn classified_global_429_burst_expires_and_auth_is_immediate() {
     assert!(
         recoverable_health
             .store()
-            .availability_for_session(&scope, "first", Some("key1"), Some("gpt-test"), 25_009)
+            .availability_for_session(&scope, "first", Some("key1"), Some("gpt-test"), 40_002)
             .available,
         "recovered identity stays available"
     );
     assert!(
         recoverable_health
             .store()
-            .availability_for_session(&scope, "first", Some("key1"), Some("gpt-test"), 25_010)
+            .availability_for_session(&scope, "first", Some("key1"), Some("gpt-test"), 40_003)
             .available,
         "the short cooldown expires without a recovery probe"
     );
@@ -193,11 +193,11 @@ fn nine_http_429_observations_stay_routable_without_probe() {
         .scheduling_projection("first", "key1", "gpt-test", 100, 1, 0)
         .expect("initial health projection");
 
-    // Nine real observations are below the threshold. Time passage alone must
-    // not create the tenth observation or a recovery probe.
+    // Two real observations are below the threshold. Time passage alone must
+    // not create the third observation or a recovery probe.
     let classified =
         classified_provider_error("V3ProviderRespInbound01Raw", "provider_http_error", 429);
-    for attempt in 0..9 {
+    for attempt in 0..2 {
         let now_ms = 10_000 + attempt as u64;
         health
             .record_provider_global_health_for_classified_error(
@@ -217,7 +217,7 @@ fn nine_http_429_observations_stay_routable_without_probe() {
         let available = projection.available;
         assert!(
             available,
-            "the first nine 429 observations must not cool provider health; attempt={attempt}"
+            "the first two 429 observations must not cool provider health; attempt={attempt}"
         );
     }
     assert!(

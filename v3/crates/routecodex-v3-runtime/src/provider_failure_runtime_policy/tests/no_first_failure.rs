@@ -51,7 +51,7 @@ fn early_429_retains_diagnostics_without_health_cooldown() {
         )
         .unwrap();
     // A real 429 contributes to the independent rate-limit streak, but the first
-    // observation remains below the ten-failure cooldown threshold.
+    // observation remains below the three-failure cooldown threshold.
     assert_eq!(first_failure.failure_count, 1);
     assert_eq!(first_failure.state, "provider_failure_observed");
     assert_eq!(first_failure.cooldown_until_ms, None);
@@ -73,7 +73,7 @@ fn early_429_retains_diagnostics_without_health_cooldown() {
             .available,
         "a business success before any cooldown must leave the exact identity eligible"
     );
-    for now_ms in 102..=104 {
+    for now_ms in 102..=102 {
         let record = health
             .record_provider_failure_record_from_source(
                 &scope,
@@ -147,7 +147,7 @@ fn early_429_retains_diagnostics_without_health_cooldown() {
         .unwrap();
     // This source wrapper retains request/session error bookkeeping while the
     // independent rate-limit streak remains below the cooldown threshold.
-    assert_eq!(after_recovery.failure_count, 4);
+    assert_eq!(after_recovery.failure_count, 2);
     assert_eq!(after_recovery.state, "provider_failure_observed");
     assert!(
         health

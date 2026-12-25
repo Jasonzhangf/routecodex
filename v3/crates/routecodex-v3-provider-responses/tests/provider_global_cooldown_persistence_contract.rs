@@ -631,15 +631,15 @@ fn assert_persisted_429_recovery(advisory: bool) {
     );
     let action =
         routecodex_v3_error::build_v3_provider_failure_action_from_v3_error_02(&classified);
-    for time in 100..109 {
+    for time in 100..102 {
         store
             .record_provider_failure_action("p", "k", "m", &action, time)
             .unwrap();
     }
-    let tenth = store
+    let third = store
         .record_provider_failure_action("p", "k", "m", &action, 120_101)
         .unwrap();
-    assert!(tenth.available);
+    assert!(third.available);
     let committed = store
         .record_provider_failure_action("p", "k", "m", &action, 120_102)
         .unwrap();
@@ -674,7 +674,7 @@ fn assert_persisted_429_recovery(advisory: bool) {
         .persisted_rate_limit_episodes();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].1.failure_count, 0, "429 keeps a separate count");
-    assert_eq!(entries[0].1.real_429_count, 11);
+    assert_eq!(entries[0].1.real_429_count, 4);
     assert_eq!(entries[0].1.last_failure_at_ms, Some(120_102));
     assert!(entries[0].1.probe_required);
     assert_eq!(entries[0].1.short_cooldown_until_ms, None);

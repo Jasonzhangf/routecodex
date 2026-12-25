@@ -329,8 +329,8 @@ async fn assert_consecutive_errors(direct: bool) {
     assert!(quota_entries(&client, &base).await.is_empty());
     assert_eq!(business.load(SeqCst), 18);
     business_status.store(429, SeqCst);
-    for index in 0..10 {
-        if index == 9 {
+    for index in 0..3 {
+        if index == 2 {
             clock.0.store(burst_start + 120_000, SeqCst);
         }
         assert!(
@@ -339,11 +339,11 @@ async fn assert_consecutive_errors(direct: bool) {
                 .contains("quota-window-fallback")
         );
         assert_eq!(business.load(SeqCst), 19 + index);
-        if index < 9 {
+        if index < 2 {
             assert!(quota_entries(&client, &base).await.is_empty());
         }
     }
-    let short_end = burst_start + 135_000;
+    let short_end = burst_start + 150_000;
     let short_entries = quota_entries(&client, &base).await;
     assert_eq!(short_entries.len(), 1);
     assert_eq!(short_entries[0]["until_ms"], short_end);
@@ -351,13 +351,13 @@ async fn assert_consecutive_errors(direct: bool) {
     assert!(quota_business(&client, &base, "before-short-expiry")
         .await
         .contains("quota-window-fallback"));
-    assert_eq!(business.load(SeqCst), 28);
+    assert_eq!(business.load(SeqCst), 21);
     clock.0.store(short_end, SeqCst);
     assert!(quota_business(&client, &base, "first-after-short-expiry")
         .await
         .contains("quota-window-fallback"));
-    assert_eq!(business.load(SeqCst), 29);
-    // The eleventh real 429 is now beyond the 120 second window.
+    assert_eq!(business.load(SeqCst), 22);
+    // The fourth real 429 is now beyond the 120 second window.
     let slow_start = short_end + 3_600_000;
     let long_entries = quota_entries(&client, &base).await;
     assert_eq!(long_entries.len(), 1);
@@ -366,7 +366,7 @@ async fn assert_consecutive_errors(direct: bool) {
     assert!(quota_business(&client, &base, "before-long-expiry")
         .await
         .contains("quota-window-fallback"));
-    assert_eq!(business.load(SeqCst), 29);
+    assert_eq!(business.load(SeqCst), 22);
 
     clock.0.store(slow_start, SeqCst);
     business_status.store(200, SeqCst);
@@ -376,17 +376,17 @@ async fn assert_consecutive_errors(direct: bool) {
             .contains("quota-window-primary")
     );
     assert!(quota_entries(&client, &base).await.is_empty());
-    assert_eq!(business.load(SeqCst), 30);
+    assert_eq!(business.load(SeqCst), 23);
     business_status.store(429, SeqCst);
-    for index in 0..11 {
-        if index >= 9 {
+    for index in 0..4 {
+        if index >= 2 {
             clock.0.store(slow_start + 120_001, SeqCst);
         }
         assert!(quota_business(&client, &base, &format!("slow-429-{index}"))
             .await
             .contains("quota-window-fallback"));
-        assert_eq!(business.load(SeqCst), 31 + index);
-        if index < 10 {
+        assert_eq!(business.load(SeqCst), 24 + index);
+        if index < 3 {
             assert!(quota_entries(&client, &base).await.is_empty());
         }
     }
@@ -402,7 +402,7 @@ async fn assert_consecutive_errors(direct: bool) {
     assert!(quota_business(&client, &base, "before-slow-expiry")
         .await
         .contains("quota-window-fallback"));
-    assert_eq!(business.load(SeqCst), 41);
+    assert_eq!(business.load(SeqCst), 27);
     clock.0.store(slow_end, SeqCst);
     let trial_ready = quota_entries(&client, &base).await;
     assert_eq!(
@@ -414,7 +414,7 @@ async fn assert_consecutive_errors(direct: bool) {
     assert!(quota_business(&client, &base, "successful-business-trial")
         .await
         .contains("quota-window-primary"));
-    assert_eq!(business.load(SeqCst), 42);
+    assert_eq!(business.load(SeqCst), 28);
     assert!(quota_entries(&client, &base).await.is_empty());
     business_status.store(402, SeqCst);
     for index in 0..5 {
@@ -427,7 +427,7 @@ async fn assert_consecutive_errors(direct: bool) {
             assert!(quota_entries(&client, &base).await.is_empty());
         }
     }
-    assert_eq!(business.load(SeqCst), 47);
+    assert_eq!(business.load(SeqCst), 33);
     let billing = quota_entries(&client, &base).await;
     assert_eq!(billing.len(), 1);
     assert_eq!(billing[0]["provider_id"], identity["provider_id"]);

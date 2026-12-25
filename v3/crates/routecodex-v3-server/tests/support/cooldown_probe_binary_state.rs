@@ -732,7 +732,7 @@ async fn direct_tenth_429_crosses_120_seconds_while_in_flight_public_http() {
         success_release: release.clone(),
         refusal_status: 429,
         late_business_failure: false,
-        refuse_limit: 10,
+        refuse_limit: 3,
     };
     let upstream_task = tokio::spawn(async move {
         let router = Router::new()
@@ -786,10 +786,8 @@ async fn direct_tenth_429_crosses_120_seconds_while_in_flight_public_http() {
         .pool_max_idle_per_host(0)
         .build()
         .unwrap();
-    // Nine real 429 observations. Each round trip pays the product's 2s
-    // consecutive-error backoff, so this prefix costs ~18s of real time that the
-    // `entered < threshold` budget below must actually absorb.
-    for _attempt in 0..9 {
+    // Two real 429 observations (below the burst threshold of 3).
+    for _attempt in 0..2 {
         assert!(business(&client, &managed).await.contains("spare-secret"));
         assert_eq!(
             rx.try_recv().unwrap(),
@@ -802,7 +800,7 @@ async fn direct_tenth_429_crosses_120_seconds_while_in_flight_public_http() {
     }
     assert!(pool_entries(&client, managed.pool_url()).await.is_empty());
 
-    // Restore the nine real observations into a listener using the production clock.
+    // Restore the two real observations into a listener using the production clock.
     managed.handle.take().unwrap().shutdown().await;
     timeout(Duration::from_secs(2), async {
         loop {
@@ -1242,7 +1240,7 @@ async fn recovery_with_observation_race(
         } else if refusal_status == 401 {
             5
         } else if in_flight_success {
-            3
+            2
         } else {
             1
         },
@@ -1314,9 +1312,10 @@ targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test
         None
     };
     if in_flight_success && refusal_status != 401 {
-        // All three concurrent refusals must independently reselect the spare.
+        // Both concurrent refusals must independently reselect the spare while
+        // staying below the 3-hit burst cooldown threshold.
         let mut attempts = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..2 {
             let client = client.clone();
             let base = managed.base.clone();
             attempts.push(tokio::spawn(async move {
@@ -1326,7 +1325,7 @@ targets = [{{ kind = "provider_model", provider = "{provider_id}", model = "test
         for attempt in attempts {
             assert!(attempt.await.unwrap().contains("spare-secret"));
         }
-        assert_eq!(*failures.lock().await, 3);
+        assert_eq!(*failures.lock().await, 2);
     } else if in_flight_success {
         for _ in 0..3 {
             assert!(business(&client, &managed).await.contains("spare-secret"));
