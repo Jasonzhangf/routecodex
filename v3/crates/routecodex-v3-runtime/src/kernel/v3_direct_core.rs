@@ -1650,14 +1650,14 @@ where
                 });
             }
             if C::ENTRY_PROTOCOL == "responses" {
-                last_external_http = Some(V3ExternalHttpWitness::new(
+                last_external_http = Some(V3ExternalHttpWitness::from_shared_bytes(
                     provider_raw.status(),
                     provider_raw
                         .headers()
                         .iter()
                         .map(|header| (header.name.clone(), header.value.clone()))
                         .collect(),
-                    body.to_vec(),
+                    provider_raw.json_body_shared().unwrap_or_default(),
                 ));
             }
         }
@@ -1674,13 +1674,10 @@ where
                     Ok(body) => (Some(body), None),
                     Err(error) => (None, Some(error.to_string())),
                 };
-            let witness = V3ExternalHttpWitness::new(
+            let witness = V3ExternalHttpWitness::from_shared_bytes(
                 provider_status,
                 response_headers,
-                response_body
-                    .as_ref()
-                    .map(|body| body.to_vec())
-                    .unwrap_or_default(),
+                response_body.clone().unwrap_or_default(),
             );
             last_external_http = Some(match body_read_failure.as_deref() {
                 Some(reason) => witness.with_body_read_failure(reason),

@@ -172,6 +172,13 @@ impl V3ProviderResp14Raw {
         }
     }
 
+    pub fn json_body_shared(&self) -> Option<Bytes> {
+        match &self.body {
+            V3ProviderResponseBody::Json(body) => Some(body.clone()),
+            V3ProviderResponseBody::Sse(_) => None,
+        }
+    }
+
     pub fn observe_sse_errors(&mut self, observe: impl Fn(&V3ProviderError) + Send + 'static) {
         if let V3ProviderResponseBody::Sse(stream) = &mut self.body {
             let original = std::mem::replace(stream, Box::pin(futures_util::stream::empty()));

@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+bytes.workspace = true
 routecodex-v3-fsm = { package = "appsdk-table-engine", path = "../routecodex-v3-fsm" }
 routecodex-v3-debug = { path = "../routecodex-v3-debug" }
 serde.workspace = true

@@ -11,6 +11,7 @@ pub enum V3AttemptRecoveryAction {
     RefreshOAuth,
 }
 
+use bytes::Bytes;
 #[cfg(test)]
 use routecodex_v3_debug::V3Debug01NodeEventRegistered;
 use serde::Serialize;
@@ -632,12 +633,16 @@ impl V3Error05TerminalDecision {
 pub struct V3ExternalHttpWitness {
     status: u16,
     headers: Vec<(String, Vec<u8>)>,
-    body: Vec<u8>,
+    body: Bytes,
     body_read_failure: Option<String>,
 }
 
 impl V3ExternalHttpWitness {
     pub fn new(status: u16, headers: Vec<(String, Vec<u8>)>, body: Vec<u8>) -> Self {
+        Self::from_shared_bytes(status, headers, Bytes::from(body))
+    }
+
+    pub fn from_shared_bytes(status: u16, headers: Vec<(String, Vec<u8>)>, body: Bytes) -> Self {
         Self {
             status,
             headers,
