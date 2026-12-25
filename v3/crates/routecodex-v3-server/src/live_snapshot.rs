@@ -724,6 +724,67 @@ pub(crate) fn capture_v3_responses_relay_response(
     None
 }
 
+#[allow(clippy::too_many_arguments)]
+fn capture_v3_protocol_relay_response(
+    state: &Arc<V3ListenerState>,
+    entry_protocol: &str,
+    endpoint: &str,
+    request_id: &str,
+    status: u16,
+    node_trace: &[&'static str],
+    error_chain: &Option<Vec<&'static str>>,
+    observability: Option<&V3RuntimeObservability>,
+    stream_observation: Option<&V3RuntimeStreamObservation>,
+    raw_body: Option<&Value>,
+    source: &'static str,
+    capture_client_response: bool,
+    capture_provider_response: bool,
+) -> Option<Response<Body>> {
+    if capture_client_response {
+        if let Some(value) = raw_body {
+            let payload = state.debug.project_payload_verbatim(json!({
+                "object": "routecodex.v3.client_response_snapshot",
+                "stage": "client-response",
+                "source": source,
+                "status": status,
+                "bodyKind": "json",
+                "rawBody": value,
+                "node_trace": node_trace,
+                "error_chain": error_chain,
+                "observability": observability.map(project_v3_runtime_observability_debug),
+            }));
+            if let Err(error) = persist_v3_codex_sample_payload(
+                state,
+                entry_protocol,
+                endpoint,
+                request_id,
+                "response.json",
+                &payload,
+            ) {
+                return Some(foundation_output_response(project_v3_debug_failure(
+                    "V3Debug03RawResponseCaptured",
+                    V3DebugError::Sink(error),
+                )));
+            }
+        }
+    }
+    if capture_provider_response {
+        if let Err(error) = persist_v3_stream_observation_provider_response(
+            state,
+            entry_protocol,
+            endpoint,
+            request_id,
+            stream_observation,
+        ) {
+            return Some(foundation_output_response(project_v3_debug_failure(
+                "V3DebugProviderResponseCaptured",
+                V3DebugError::Sink(error),
+            )));
+        }
+    }
+    None
+}
+
 pub(crate) fn capture_v3_openai_chat_relay_response(
     state: &Arc<V3ListenerState>,
     trace_scope: &V3DebugTraceScope,
@@ -735,43 +796,18 @@ pub(crate) fn capture_v3_openai_chat_relay_response(
 ) -> Option<Response<Body>> {
     let force_error_evidence = v3_output_has_terminal_client_error(output.status);
     if force_error_evidence {
-        if let Err(error) = persist_v3_error_evidence_payload(
+        if let Some(response) = persist_v3_terminal_error_evidence_pair_with_fields(
             state,
             entry_protocol,
             endpoint,
             request_id,
-            "request.json",
-            &state
-                .debug
-                .project_payload_verbatim(raw_request_payload.clone()),
-            (output.status >= 400).then_some(output.status),
+            raw_request_payload,
+            output.status,
+            &output.node_trace,
+            &output.error_chain,
+            output.observability.as_ref(),
         ) {
-            return Some(foundation_output_response(project_v3_debug_failure(
-                "V3DebugErrorEvidenceCaptured",
-                V3DebugError::Sink(error),
-            )));
-        }
-        if let Err(error) = persist_v3_error_evidence_payload(
-            state,
-            entry_protocol,
-            endpoint,
-            request_id,
-            "error.json",
-            &state.debug.project_payload_verbatim(json!({
-                "object": "routecodex.v3.error_evidence",
-                "stage": "error",
-                "status": output.status,
-                "request_id": request_id,
-                "endpoint": endpoint,
-                "node_trace": output.node_trace.clone(),
-                "error_chain": output.error_chain.clone(),
-            })),
-            (output.status >= 400).then_some(output.status),
-        ) {
-            return Some(foundation_output_response(project_v3_debug_failure(
-                "V3DebugErrorEvidenceCaptured",
-                V3DebugError::Sink(error),
-            )));
+            return Some(response);
         }
     }
     let capture_client_response =
@@ -782,53 +818,94 @@ pub(crate) fn capture_v3_openai_chat_relay_response(
     if !capture_client_response && !capture_provider_response {
         return None;
     }
-    match &output.client_body {
-        V3OpenAiChatRelayClientBody::Json(value) => {
-            if capture_client_response {
-                let payload = state.debug.project_payload_verbatim(json!({
-                    "object": "routecodex.v3.client_response_snapshot",
-                    "stage": "client-response",
-                    "source": "live_server_openai_chat_response",
-                    "status": output.status,
-                    "bodyKind": "json",
-                    "rawBody": value,
-                    "node_trace": output.node_trace.clone(),
-                    "error_chain": output.error_chain.clone(),
-                    "observability": output.observability.as_ref().map(project_v3_runtime_observability_debug),
-                }));
-                if let Err(error) = persist_v3_codex_sample_payload(
-                    state,
-                    entry_protocol,
-                    endpoint,
-                    request_id,
-                    "response.json",
-                    &payload,
-                ) {
-                    return Some(foundation_output_response(project_v3_debug_failure(
-                        "V3Debug03RawResponseCaptured",
-                        V3DebugError::Sink(error),
-                    )));
-                }
-            }
-            if capture_provider_response {
-                if let Err(error) = persist_v3_stream_observation_provider_response(
-                    state,
-                    entry_protocol,
-                    endpoint,
-                    request_id,
-                    output.stream_observation.as_ref(),
-                ) {
-                    return Some(foundation_output_response(project_v3_debug_failure(
-                        "V3DebugProviderResponseCaptured",
-                        V3DebugError::Sink(error),
-                    )));
-                }
-            }
-        }
+    let raw_body = match &output.client_body {
+        V3OpenAiChatRelayClientBody::Json(value) => Some(value),
         // Captured from the final projected response body by the caller.
-        V3OpenAiChatRelayClientBody::Sse(_) => {}
-    }
+        V3OpenAiChatRelayClientBody::Sse(_) => None,
+    };
+    let result = capture_v3_protocol_relay_response(
+        state,
+        entry_protocol,
+        endpoint,
+        request_id,
+        output.status,
+        &output.node_trace,
+        &output.error_chain,
+        output.observability.as_ref(),
+        output.stream_observation.as_ref(),
+        raw_body,
+        "live_server_openai_chat_response",
+        capture_client_response,
+        capture_provider_response,
+    );
     let _ = trace_scope;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn capture_v3_provider_snapshot_values(
+    state: &V3ListenerState,
+    entry_protocol: &str,
+    endpoint: &str,
+    request_id: &str,
+    provider_request: Option<Value>,
+    provider_response: Option<Value>,
+    capture_for_evidence: bool,
+    force_error_evidence: bool,
+    error_status: Option<u16>,
+) -> Option<Response<Body>> {
+    let stages = [
+        (
+            "provider-request",
+            "provider-request.json",
+            provider_request,
+            "V3DebugProviderRequestCaptured",
+        ),
+        (
+            "provider-response",
+            "provider-response.json",
+            provider_response,
+            "V3DebugProviderResponseCaptured",
+        ),
+    ];
+    for (stage, filename, value, debug_stage) in stages {
+        if !capture_for_evidence && !state.debug.should_capture_snapshot_stage(stage) {
+            continue;
+        }
+        let Some(value) = value else { continue };
+        let value = state.debug.project_payload_verbatim(value);
+        let result = if force_error_evidence {
+            persist_v3_error_evidence_payload(
+                state,
+                entry_protocol,
+                endpoint,
+                request_id,
+                filename,
+                &value,
+                error_status,
+            )
+        } else {
+            persist_v3_codex_sample_payload(
+                state,
+                entry_protocol,
+                endpoint,
+                request_id,
+                filename,
+                &value,
+            )
+        };
+        if let Err(error) = result {
+            let debug_stage = if capture_for_evidence {
+                debug_stage
+            } else {
+                "V3DebugProviderSnapshotCaptured"
+            };
+            return Some(foundation_output_response(project_v3_debug_failure(
+                debug_stage,
+                V3DebugError::Sink(error),
+            )));
+        }
+    }
     None
 }
 
@@ -845,7 +922,6 @@ pub(crate) fn capture_v3_responses_relay_provider_snapshots(
         .as_ref()
         .is_some_and(|observability| !observability.provider_failure_events.is_empty());
     let capture_for_evidence = terminal_error_evidence || provider_attempt_evidence;
-    let force_error_evidence = terminal_error_evidence;
     if !state
         .debug
         .should_capture_snapshot_stage("provider-request")
@@ -856,58 +932,18 @@ pub(crate) fn capture_v3_responses_relay_provider_snapshots(
     {
         return None;
     }
-    let snapshots = match output.provider_snapshots.as_mut() {
-        Some(snapshots) => snapshots,
-        None => return None,
-    };
-    let error_status = (output.status >= 400).then_some(output.status);
-    let stages = [
-        (
-            "provider-request",
-            "provider-request.json",
-            snapshots.provider_request.take(),
-            "V3DebugProviderRequestCaptured",
-        ),
-        (
-            "provider-response",
-            "provider-response.json",
-            snapshots.provider_response.take(),
-            "V3DebugProviderResponseCaptured",
-        ),
-    ];
-    for (stage, filename, value, debug_stage) in stages {
-        if !capture_for_evidence || state.debug.should_capture_snapshot_stage(stage) {
-            let Some(value) = value else { continue };
-            let value = state.debug.project_payload_verbatim(value);
-            let result = if force_error_evidence {
-                persist_v3_error_evidence_payload(
-                    state,
-                    entry_protocol,
-                    endpoint,
-                    request_id,
-                    filename,
-                    &value,
-                    error_status,
-                )
-            } else {
-                persist_v3_codex_sample_payload(
-                    state,
-                    entry_protocol,
-                    endpoint,
-                    request_id,
-                    filename,
-                    &value,
-                )
-            };
-            if let Err(error) = result {
-                return Some(foundation_output_response(project_v3_debug_failure(
-                    debug_stage,
-                    V3DebugError::Sink(error),
-                )));
-            }
-        }
-    }
-    None
+    let snapshots = output.provider_snapshots.as_mut()?;
+    capture_v3_provider_snapshot_values(
+        state,
+        entry_protocol,
+        endpoint,
+        request_id,
+        snapshots.provider_request.take(),
+        snapshots.provider_response.take(),
+        capture_for_evidence,
+        terminal_error_evidence,
+        (output.status >= 400).then_some(output.status),
+    )
 }
 
 pub(crate) fn capture_v3_relay_provider_snapshots(
@@ -927,40 +963,17 @@ pub(crate) fn capture_v3_relay_provider_snapshots(
         return None;
     }
     let snapshots = snapshots.as_mut()?;
-    for (stage, filename, value) in [
-        (
-            "provider-request",
-            "provider-request.json",
-            snapshots.provider_request.take(),
-        ),
-        (
-            "provider-response",
-            "provider-response.json",
-            snapshots.provider_response.take(),
-        ),
-    ] {
-        if !state.debug.should_capture_snapshot_stage(stage) {
-            continue;
-        }
-        let Some(value) = value else {
-            continue;
-        };
-        let value = state.debug.project_payload_verbatim(value);
-        if let Err(error) = persist_v3_codex_sample_payload(
-            state,
-            entry_protocol,
-            endpoint,
-            request_id,
-            filename,
-            &value,
-        ) {
-            return Some(foundation_output_response(project_v3_debug_failure(
-                "V3DebugProviderSnapshotCaptured",
-                V3DebugError::Sink(error),
-            )));
-        }
-    }
-    None
+    capture_v3_provider_snapshot_values(
+        state,
+        entry_protocol,
+        endpoint,
+        request_id,
+        snapshots.provider_request.take(),
+        snapshots.provider_response.take(),
+        false,
+        false,
+        None,
+    )
 }
 
 pub(crate) fn capture_v3_anthropic_relay_response(
@@ -970,40 +983,30 @@ pub(crate) fn capture_v3_anthropic_relay_response(
     request_id: &str,
     output: &mut V3AnthropicRelayRuntimeOutput,
 ) -> Option<Response<Body>> {
-    if !state.debug.should_capture_snapshot_stage("client-response") {
+    let capture_client_response = state.debug.should_capture_snapshot_stage("client-response");
+    if !capture_client_response {
         return None;
     }
-    match &mut output.client_body {
-        V3AnthropicRelayClientBody::Json => {
-            let payload = state.debug.project_payload_verbatim(json!({
-                "object": "routecodex.v3.client_response_snapshot",
-                "stage": "client-response",
-                "source": "live_server_anthropic_relay_response",
-                "status": output.status,
-                "bodyKind": "json",
-                "rawBody": output.client_response,
-                "node_trace": output.node_trace.clone(),
-                "error_chain": output.error_chain.clone(),
-                "observability": output.observability.as_ref().map(project_v3_runtime_observability_debug),
-            }));
-            if let Err(error) = persist_v3_codex_sample_payload(
-                state,
-                entry_protocol,
-                endpoint,
-                request_id,
-                "response.json",
-                &payload,
-            ) {
-                return Some(foundation_output_response(project_v3_debug_failure(
-                    "V3Debug03RawResponseCaptured",
-                    V3DebugError::Sink(error),
-                )));
-            }
-        }
+    let raw_body = match &output.client_body {
+        V3AnthropicRelayClientBody::Json => Some(&output.client_response),
         // Captured from the final projected response body by the caller.
-        V3AnthropicRelayClientBody::Sse(_) => {}
-    }
-    None
+        V3AnthropicRelayClientBody::Sse(_) => None,
+    };
+    capture_v3_protocol_relay_response(
+        state,
+        entry_protocol,
+        endpoint,
+        request_id,
+        output.status,
+        &output.node_trace,
+        &output.error_chain,
+        output.observability.as_ref(),
+        None,
+        raw_body,
+        "live_server_anthropic_relay_response",
+        true,
+        false,
+    )
 }
 
 pub(crate) fn capture_v3_gemini_relay_response(
@@ -1020,53 +1023,26 @@ pub(crate) fn capture_v3_gemini_relay_response(
     if !capture_client_response && !capture_provider_response {
         return None;
     }
-    match &mut output.client_body {
-        V3GeminiRelayClientBody::Json(value) => {
-            if capture_client_response {
-                let payload = state.debug.project_payload_verbatim(json!({
-                    "object": "routecodex.v3.client_response_snapshot",
-                    "stage": "client-response",
-                    "source": "live_server_gemini_response",
-                    "status": output.status,
-                    "bodyKind": "json",
-                    "rawBody": value,
-                    "node_trace": output.node_trace.clone(),
-                    "error_chain": output.error_chain.clone(),
-                    "observability": output.observability.as_ref().map(project_v3_runtime_observability_debug),
-                }));
-                if let Err(error) = persist_v3_codex_sample_payload(
-                    state,
-                    entry_protocol,
-                    endpoint,
-                    request_id,
-                    "response.json",
-                    &payload,
-                ) {
-                    return Some(foundation_output_response(project_v3_debug_failure(
-                        "V3Debug03RawResponseCaptured",
-                        V3DebugError::Sink(error),
-                    )));
-                }
-            }
-            if capture_provider_response {
-                if let Err(error) = persist_v3_stream_observation_provider_response(
-                    state,
-                    entry_protocol,
-                    endpoint,
-                    request_id,
-                    output.stream_observation.as_ref(),
-                ) {
-                    return Some(foundation_output_response(project_v3_debug_failure(
-                        "V3DebugProviderResponseCaptured",
-                        V3DebugError::Sink(error),
-                    )));
-                }
-            }
-        }
+    let raw_body = match &output.client_body {
+        V3GeminiRelayClientBody::Json(value) => Some(value),
         // Captured from the final projected response body by the caller.
-        V3GeminiRelayClientBody::Sse(_) => {}
-    }
-    None
+        V3GeminiRelayClientBody::Sse(_) => None,
+    };
+    capture_v3_protocol_relay_response(
+        state,
+        entry_protocol,
+        endpoint,
+        request_id,
+        output.status,
+        &output.node_trace,
+        &output.error_chain,
+        output.observability.as_ref(),
+        output.stream_observation.as_ref(),
+        raw_body,
+        "live_server_gemini_response",
+        capture_client_response,
+        capture_provider_response,
+    )
 }
 
 /// Write the provider-private evidence pair for a terminal client error.
