@@ -31,7 +31,7 @@ pub use plan_mode_fsm::{
     V3ExecutionModePlanContext, V3ExecutionModePlanOp, V3ExecutionModePlanState,
     V3ExecutionModeRejection, V3ExecutionModeTransitionPlan,
 };
-mod precompiled;
+pub(crate) mod precompiled;
 mod refill_fsm;
 pub(crate) use refill_fsm::refill_continuation_policy_chain_descriptor;
 pub use refill_fsm::{
