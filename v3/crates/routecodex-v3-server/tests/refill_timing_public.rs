@@ -22,7 +22,7 @@ use std::{
     ffi::OsString,
     path::PathBuf,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -126,24 +126,79 @@ struct Entry {
     provider: Arc<ProviderState>,
     server_port: u16,
     peer_shutdown: tokio::sync::oneshot::Sender<()>,
+    peer_task: tokio::task::JoinHandle<()>,
 }
 
-struct AuthEnvGuard(Option<OsString>);
+struct AuthEnvGuard {
+    previous: Option<OsString>,
+    /// Set only by the lease-order barrier test: records, at restore time, the
+    /// deterministic facts that the fixture HOME lease still owned this case.
+    lease_probe: Option<(Arc<test_home::ServerTestLock>, PathBuf, Arc<AtomicBool>)>,
+}
 
 impl AuthEnvGuard {
     fn install() -> Self {
         let previous = std::env::var_os(AUTH_ENV);
         std::env::set_var(AUTH_ENV, "refill-timing-public-secret");
-        Self(previous)
+        Self {
+            previous,
+            lease_probe: None,
+        }
+    }
+
+    #[allow(dead_code)] // Only the lease-order barrier test reads the probe.
+    fn install_probed(
+        lease: Arc<test_home::ServerTestLock>,
+        fixture: PathBuf,
+    ) -> (Self, Arc<AtomicBool>) {
+        let restore_inside_lease = Arc::new(AtomicBool::new(false));
+        let previous = std::env::var_os(AUTH_ENV);
+        std::env::set_var(AUTH_ENV, "refill-timing-public-secret");
+        (
+            Self {
+                previous,
+                lease_probe: Some((lease, fixture, Arc::clone(&restore_inside_lease))),
+            },
+            restore_inside_lease,
+        )
     }
 }
 
 impl Drop for AuthEnvGuard {
     fn drop(&mut self) {
-        match self.0.take() {
+        if let Some((lease, fixture, restore_inside_lease)) = self.lease_probe.take() {
+            // Deterministic: HOME is the owner's fixture path and that directory
+            // still exists only when `TestHomeGuard::drop` has not run yet, and
+            // the lease is still held because the owner guard owns it.
+            let still_owned = std::env::var_os("HOME") == Some(fixture.clone().into_os_string())
+                && fixture.exists()
+                && lease.lease_is_held();
+            restore_inside_lease.store(still_owned, Ordering::SeqCst);
+        }
+        match self.previous.take() {
             Some(value) => std::env::set_var(AUTH_ENV, value),
             None => std::env::remove_var(AUTH_ENV),
         }
+    }
+}
+
+/// Owns the fixture HOME lease and the AUTH_ENV restore as one unit.
+///
+/// Field declaration order is the contract: Rust drops fields in declaration
+/// order, so `auth_env` must be declared before `home` and its restore then runs
+/// while this case still owns the fixture HOME lease. With the reversed order
+/// the lease is handed to the next case first and that case's `AUTH_ENV` is then
+/// deleted by this case's late restore.
+struct LeasedPublicCase {
+    auth_env: AuthEnvGuard,
+    home: test_home::TestHomeGuard,
+}
+
+impl LeasedPublicCase {
+    async fn acquire(lock: &test_home::ServerTestLock) -> (Self, test_home::TestHomeLockToken) {
+        let (home, token) = lock.lock().await;
+        let auth_env = AuthEnvGuard::install();
+        (Self { auth_env, home }, token)
     }
 }
 
@@ -169,13 +224,13 @@ async fn start_entry(client_stream: bool, scenario: Scenario) -> Entry {
     let app = Router::new()
         .route("/v1/responses", post(controlled_upstream))
         .with_state(Arc::clone(&provider));
-    tokio::spawn(async move {
+    let peer_task = tokio::spawn(async move {
         axum::serve(upstream, app)
             .with_graceful_shutdown(async move {
                 let _ = peer_shutdown_rx.await;
             })
             .await
-            .unwrap();
+            .expect("controlled provider serve must stop cleanly");
     });
 
     routecodex_v3_config::internal::v3_test_only_set_chat_process_refill_max_override(None);
@@ -228,6 +283,7 @@ targets = [{{ kind = "provider_model", provider = "timing", model = "{CLIENT_MOD
         provider,
         server_port,
         peer_shutdown: peer_shutdown_tx,
+        peer_task,
     }
 }
 
@@ -239,11 +295,10 @@ struct Outcome {
 }
 
 async fn run_public_case(label: &str, client_stream: bool, scenario: Scenario) -> Outcome {
-    let (home_guard, _lock) = TEST_LOCK.lock().await;
+    let (case, _lock) = LeasedPublicCase::acquire(&TEST_LOCK).await;
     let home = std::env::var("HOME")
         .map(PathBuf::from)
         .expect("fixture home");
-    let _auth_guard = AuthEnvGuard::install();
     let entry = start_entry(client_stream, scenario).await;
 
     let client = reqwest::Client::builder()
@@ -267,12 +322,38 @@ async fn run_public_case(label: &str, client_stream: bool, scenario: Scenario) -
         response.headers().get(CONTENT_TYPE).is_some(),
         "{label}: public content type must be present"
     );
-    let body = response
-        .text()
-        .await
-        .unwrap_or_else(|error| panic!("{label}: public body failed: {error}"));
-
+    let status = response.status();
+    let response_headers = format!("{:?}", response.headers());
     let records_path = request_records_path(&home, entry.server_port);
+    let body = match response.text().await {
+        Ok(body) => body,
+        // The failing interleaving is low probability, so the failure report
+        // carries the public status, the response headers, the actual provider
+        // receipts and the request ledger that the same process just wrote.
+        // Assertions below stay unchanged; this only widens the evidence.
+        Err(error) => {
+            let ledger = std::fs::read_to_string(&records_path).unwrap_or_default();
+            let ledger_tail: Vec<&str> = ledger
+                .lines()
+                .rev()
+                .take(5)
+                .collect::<Vec<&str>>()
+                .into_iter()
+                .rev()
+                .collect();
+            let captures = entry
+                .provider
+                .captures
+                .lock()
+                .expect("provider capture lock")
+                .clone();
+            panic!(
+                "{label}: public body failed: {error}; status={status}; headers={response_headers}; \
+                 provider_attempts={}; captures={captures:#?}; ledger_tail={ledger_tail:#?}",
+                captures.len()
+            );
+        }
+    };
     let rows = wait_terminal(&records_path, Duration::from_secs(15)).await;
     let captures = entry
         .provider
@@ -282,9 +363,30 @@ async fn run_public_case(label: &str, client_stream: bool, scenario: Scenario) -
         .clone();
     let terminal = terminal_row(&rows, label).clone();
 
-    entry.handle.shutdown().await;
-    let _ = entry.peer_shutdown.send(());
-    drop(home_guard);
+    // Every writer of this fixture HOME must be finished before the guard restores
+    // HOME and removes the directory. The aggregate close report proves the
+    // persistence flush and the sample worker drain reported no failure, and the
+    // explicit idle barrier below is the sample writer's own completion signal
+    // rather than a timing guess.
+    entry
+        .handle
+        .wait_for_codex_sample_persistence()
+        .await
+        .expect("codex sample persistence must be idle before fixture HOME cleanup");
+    let close_report = entry.handle.shutdown().await;
+    assert!(
+        close_report.is_empty(),
+        "aggregate server shutdown must complete without persistence or control failures: {close_report}"
+    );
+    entry
+        .peer_shutdown
+        .send(())
+        .expect("controlled provider shutdown receiver must still be present");
+    entry
+        .peer_task
+        .await
+        .expect("controlled provider serve task must join cleanly");
+    drop(case);
 
     Outcome {
         body,
@@ -543,4 +645,104 @@ async fn run_timing_case(label: &str, client_stream: bool, scenario: Scenario) {
     };
     assert_terminal_content(label, &outcome, client_stream, &texts);
     assert_request_timing(label, &outcome.terminal, min_external_ms, max_external_ms);
+}
+
+// CI runs this target with default parallelism, so every case in this file owns
+// the process-global fixture HOME and `AUTH_ENV` at the same time. The AUTH_ENV
+// restore must therefore happen while the fixture HOME lease is still owned,
+// exactly like the HOME restore itself: a case that releases the lease first and
+// only then removes AUTH_ENV deletes the env of the case that the lease has
+// already admitted.
+//
+// The interleaving is decided by a rendezvous, not by a sleep. The owner drops
+// its documented lease binding while the guard stays alive; a peer thread then
+// submits its lease request and blocks. `AuthEnvGuard::drop` records whether the
+// owner's fixture HOME was still installed, still present and still leased at
+// restore time, which is an env plus `try_lock` fact and not a timing guess.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_auth_env_restore_stays_inside_the_home_lease() {
+    let (_outer_home, _outer_lock) = TEST_LOCK.lock().await;
+    let home_before_private_lease = std::env::var_os("HOME");
+    let auth_env_before_private_lease = std::env::var_os(AUTH_ENV);
+    let lease = Arc::new(test_home::ServerTestLock::new());
+    let (home, token) = lease.lock().await;
+    let fixture = home.path().to_path_buf();
+    let (auth_env, restore_inside_lease) =
+        AuthEnvGuard::install_probed(Arc::clone(&lease), fixture.clone());
+    let case = LeasedPublicCase { auth_env, home };
+    assert_eq!(
+        std::env::var_os(AUTH_ENV),
+        Some(OsString::from("refill-timing-public-secret")),
+        "the leased case must own AUTH_ENV while it runs"
+    );
+
+    let (attempt_tx, attempt_rx) = std::sync::mpsc::channel();
+    let (admitted_tx, admitted_rx) = std::sync::mpsc::channel();
+    let observed = Arc::new(Mutex::new((None, None)));
+    let peer = {
+        let peer_lease = Arc::clone(&lease);
+        let peer_observed = Arc::clone(&observed);
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("peer runtime");
+            runtime.block_on(async move {
+                attempt_tx
+                    .send(())
+                    .expect("peer must report its lease attempt");
+                let (observed_home, peer_guard, _peer_token) = peer_lease.lock_observed().await;
+                let observed_env = std::env::var_os(AUTH_ENV);
+                *peer_observed.lock().expect("peer observation lock") =
+                    (observed_home, observed_env);
+                admitted_tx
+                    .send(())
+                    .expect("peer must report its admission");
+                drop(peer_guard);
+            });
+        })
+    };
+
+    attempt_rx
+        .recv()
+        .expect("the rendezvous peer must submit its lease request first");
+    drop(token);
+    assert!(
+        lease.lease_is_held(),
+        "releasing the documented lease binding must not free the HOME lease before cleanup"
+    );
+    assert_eq!(
+        std::env::var_os(AUTH_ENV),
+        Some(OsString::from("refill-timing-public-secret")),
+        "the leased case must still own AUTH_ENV before its guard is dropped"
+    );
+
+    drop(case);
+    admitted_rx
+        .recv()
+        .expect("the peer must be admitted after the owner cleanup completes");
+    peer.join().expect("peer observation thread");
+
+    assert!(
+        restore_inside_lease.load(Ordering::SeqCst),
+        "AUTH_ENV must be restored while the fixture HOME lease is still owned; \
+         restoring it after the lease release deletes the env of the admitted peer case"
+    );
+    let (peer_home, peer_env) = observed.lock().expect("peer observation lock").clone();
+    assert_eq!(
+        peer_home, home_before_private_lease,
+        "the admitted peer must observe the restored HOME, never the owned fixture path"
+    );
+    assert_eq!(
+        peer_env, auth_env_before_private_lease,
+        "the admitted peer must observe the AUTH_ENV left behind by the owner"
+    );
+    assert!(
+        !fixture.exists(),
+        "the owned fixture directory must be removed before the peer is admitted"
+    );
+    assert!(
+        !lease.lease_is_held(),
+        "the lease must be released together with the completed cleanup"
+    );
 }
