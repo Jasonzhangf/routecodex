@@ -1,12 +1,15 @@
 use crate::hub_v1::{
     classify_v3_openai_chat_sse_chunk, classify_v3_responses_sse_event,
-    normalize_v3_provider_sse_json_data_with_event_name, project_v3_openai_chat_sse_chunk_json,
+    normalize_v3_provider_sse_json_value_with_event_name, project_v3_openai_chat_sse_chunk_json,
     project_v3_responses_sse_event_json, V3HubProviderWireProtocol, V3OpenAiChatSseHookInput,
     V3OpenAiChatSseSemanticObject, V3OpenAiChatSseTreeError, V3ResponsesSseHookInput,
     V3ResponsesSseSemanticObject, V3ResponsesSseTreeError,
 };
 #[cfg(test)]
-use crate::hub_v1::{classify_v3_provider_sse_json_data, V3ProviderResponsesJsonFrameOutcome};
+use crate::hub_v1::{
+    classify_v3_provider_sse_json_data, normalize_v3_provider_sse_json_data_with_event_name,
+    V3ProviderResponsesJsonFrameOutcome,
+};
 use crate::sse_object_pipeline::{
     SseObjectConsumer, SseObjectConsumerAction, SseObjectError, SseObjectFrame,
 };
@@ -321,14 +324,10 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
         &mut self,
         object: &mut SseObjectFrame,
     ) -> Result<SseObjectConsumerAction, SseObjectError> {
-        let Some(data_json) = object.normalized_data_json() else {
+        let Some(data_value) = object.data_value() else {
             return Ok(SseObjectConsumerAction::Pass);
         };
-        let parsed: serde_json::Value =
-            serde_json::from_str(&data_json).map_err(|error| SseObjectError::Consumer {
-                message: error.to_string(),
-            })?;
-        if !parsed.is_object() {
+        if !data_value.is_object() {
             return Ok(SseObjectConsumerAction::Pass);
         }
         let provider_protocol = self
@@ -338,17 +337,12 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
                     .to_owned(),
             })?;
         let original = V3ProviderSseSemanticObject::new(
-            serde_json::from_str(
-                &normalize_v3_provider_sse_json_data_with_event_name(
-                    provider_protocol,
-                    &data_json,
-                    object.event_name(),
-                )
-                .map_err(|message| SseObjectError::Consumer { message })?,
+            normalize_v3_provider_sse_json_value_with_event_name(
+                provider_protocol,
+                data_value.clone(),
+                object.event_name(),
             )
-            .map_err(|error| SseObjectError::Consumer {
-                message: error.to_string(),
-            })?,
+            .map_err(|message| SseObjectError::Consumer { message })?,
         );
         let original_value = original.value();
         if let (Some(capture), Some(response), Some("response.completed" | "response.done")) = (

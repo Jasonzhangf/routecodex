@@ -1304,6 +1304,39 @@ fn responses_function_call_object_arguments_are_projected_as_json_string() {
 }
 
 #[test]
+fn value_normalization_matches_wire_normalization_for_structured_arguments() {
+    let raw = r#"{"type":"response.output_item.done","item":{"type":"function_call","call_id":"call_1","name":"exec_command","arguments":{"cmd":"pwd"}}}"#;
+    let expected: Value = serde_json::from_str(
+        &normalize_v3_provider_sse_json_data_with_event_name(
+            V3HubProviderWireProtocol::Responses,
+            raw,
+            None,
+        )
+        .expect("wire normalization"),
+    )
+    .expect("normalized JSON");
+    let actual = normalize_v3_provider_sse_json_value_with_event_name(
+        V3HubProviderWireProtocol::Responses,
+        serde_json::from_str(raw).expect("input JSON"),
+        None,
+    )
+    .expect("value normalization");
+    assert_eq!(actual, expected);
+    assert_eq!(actual["item"]["arguments"], r#"{"cmd":"pwd"}"#);
+
+    let chat = serde_json::json!({"type":"message","id":"same"});
+    assert_eq!(
+        normalize_v3_provider_sse_json_value_with_event_name(
+            V3HubProviderWireProtocol::OpenAiChat,
+            chat.clone(),
+            None,
+        )
+        .expect("non-Responses unchanged"),
+        chat
+    );
+}
+
+#[test]
 fn responses_classifier_normalizes_raw_structured_function_call_arguments() {
     let data = r#"{"type":"response.completed","response":{"id":"resp_1","output":[{"type":"function_call","call_id":"call_1","name":"exec_command","arguments":{"cmd":"pwd"}}]}}"#;
     assert_eq!(
