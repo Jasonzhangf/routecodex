@@ -5499,11 +5499,12 @@ async fn relay_sse_console_finalizer_prints_usage_for_chat_wire_finish_reason_te
 
 #[tokio::test]
 async fn front_io_sse_error_aborts_without_error_event() {
-    let stream: V3IoSseStream =
-        Box::pin(stream::iter(vec![Err::<Vec<u8>, _>(std::io::Error::new(
+    let stream: V3IoSseStream = Box::pin(stream::iter(vec![Err::<bytes::Bytes, _>(
+        std::io::Error::new(
             std::io::ErrorKind::UnexpectedEof,
             "synthetic front IO failure",
-        ))]));
+        ),
+    )]));
     let body = to_bytes(v3_io_sse_body(stream, None), usize::MAX)
         .await
         .expect_err("Front IO failure must abort without encoding an error event");
@@ -6406,7 +6407,7 @@ fn openai_chat_relay_has_no_secondary_client_sse_accept_or_error06_payload_wrapp
 
 #[tokio::test]
 async fn successful_responses_sse_emits_immediate_and_idle_periodic_keepalive_comments() {
-    let provider = futures_util::stream::pending::<Result<Vec<u8>, io::Error>>();
+    let provider = futures_util::stream::pending::<Result<bytes::Bytes, io::Error>>();
     let body = v3_io_sse_body(Box::pin(provider), Some(Duration::from_millis(10)));
     let mut client = body.into_data_stream();
 
@@ -6427,8 +6428,8 @@ async fn successful_responses_sse_emits_immediate_and_idle_periodic_keepalive_co
 
 #[tokio::test]
 async fn completed_responses_sse_reaches_eof_without_late_keepalive_comments() {
-    let provider = futures_util::stream::iter(vec![Ok::<Vec<u8>, io::Error>(
-        b"event: response.completed\ndata: {}\n\n".to_vec(),
+    let provider = futures_util::stream::iter(vec![Ok::<bytes::Bytes, io::Error>(
+        bytes::Bytes::from_static(b"event: response.completed\ndata: {}\n\n"),
     )]);
     let body = v3_io_sse_body(Box::pin(provider), Some(Duration::from_millis(10)));
     let mut client = body.into_data_stream();
@@ -6451,9 +6452,9 @@ async fn completed_responses_sse_reaches_eof_without_late_keepalive_comments() {
 
 #[tokio::test]
 async fn io_sse_body_internal_error_aborts_instead_of_emitting_599() {
-    let provider = futures_util::stream::iter(vec![Err::<Vec<u8>, io::Error>(io::Error::other(
-        "response body transport failed",
-    ))]);
+    let provider = futures_util::stream::iter(vec![Err::<bytes::Bytes, io::Error>(
+        io::Error::other("response body transport failed"),
+    )]);
     let body = v3_io_sse_body(Box::pin(provider), None);
     let mut client = body.into_data_stream();
 
@@ -6552,7 +6553,7 @@ async fn dropping_responses_sse_body_releases_source_and_keepalive_timer_state()
     let provider =
         futures_util::stream::unfold(DropProbe(Arc::clone(&dropped)), |probe| async move {
             futures_util::future::pending::<()>().await;
-            Some((Ok::<Vec<u8>, io::Error>(Vec::new()), probe))
+            Some((Ok::<bytes::Bytes, io::Error>(bytes::Bytes::new()), probe))
         });
     let body = v3_io_sse_body(Box::pin(provider), Some(Duration::from_millis(10)));
     let mut client = body.into_data_stream();

@@ -2030,7 +2030,7 @@ where
             Ok(request) => request,
             Err(failure) => fail_or_continue_relay!(selected, failure),
         };
-        let transport_request = if let Some((pipeline_id, port, runtime_generation)) =
+        let mut transport_request = if let Some((pipeline_id, port, runtime_generation)) =
             failure_session_scope.transport_handoff_scope()
         {
             let handoff_scope = routecodex_v3_provider_responses::V3ProviderTransportHandoffScope {
@@ -2058,7 +2058,7 @@ where
         };
         trace.push("V3ProviderReqOutbound09TransportRequest");
         let provider_request_snapshot =
-            crate::attempt_recovery::ProviderRequestEvidence::retain(&transport_request);
+            crate::attempt_recovery::ProviderRequestEvidence::retain(&mut transport_request);
         let attempt_images = super::skeleton::unified_attempt::capture_attempt_images(
             &request_execution_control,
             transport_request.body(),
@@ -2120,7 +2120,7 @@ where
         let provider_raw = match super::skeleton::unified_attempt::settle_transport_result_witness(
             transport_result,
             transport_attempt,
-            provider_request_snapshot.value(),
+            &provider_request_snapshot,
             &mut last_external_http,
             &runtime_timing,
             request_id,
