@@ -92,11 +92,8 @@ pub(crate) const CONSOLE_TRANSPORT_LABEL_ROWS: &[(V3ConsoleBodyTag, &str)] = &[
     (V3ConsoleBodyTag::CommittedSse, "sse"),
 ];
 
-// @table:decisions object=ConsoleCompleteLineGate module=server
-/// Rows that suppress a complete-line console render: `(matched_status, rejected)`.
-pub(crate) const COMPLETE_LINE_REJECTED_ROWS: &[(Option<&'static str>, bool)] =
-    &[(Some("error"), true), (Some("failed"), true), (None, false)];
-
+/// Complete-line suppression derives from the terminal rejected status table;
+/// legal `incomplete` terminals are excluded by the caller.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct V3ConsoleClassifyColdPolicy {
     pub switch_rows: &'static [V3ConsoleSwitchRow],
@@ -309,14 +306,16 @@ pub(crate) fn transport_label_for_body(tag: V3ConsoleBodyTag) -> &'static str {
 /// Whether a complete-line console render may be emitted for this response.
 pub(crate) fn should_emit_complete_line(status: u16, response_status: Option<&str>) -> bool {
     let status_error = cmp::ge(status, 400);
-    let rejected = ordered(COMPLETE_LINE_REJECTED_ROWS, |(row_status, _)| {
+    let rejected = ordered(TERMINAL_REJECTED_STATUS_ROWS, |(row_status, _)| {
         row_status
             .map(|expected| cmp::eq(Some(expected), response_status))
             .unwrap_or(true)
     })
     .map(|(_, rejected)| *rejected)
     .unwrap_or(false);
-    logic::and(logic::not(status_error), logic::not(rejected))
+    let complete_line_rejected =
+        logic::and(rejected, logic::not(is_legal_incomplete(response_status)));
+    logic::and(logic::not(status_error), logic::not(complete_line_rejected))
 }
 
 #[cfg(test)]
