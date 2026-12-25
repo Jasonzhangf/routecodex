@@ -16,6 +16,33 @@ pub struct V3ProviderHttpFailure {
     pub body_read_failure: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3ProviderBodyReadFailureOrigin {
+    /// The upstream stream failed while the response body was being read.
+    UpstreamReadError,
+    /// A configured budget elapsed before the body or the SSE first frame arrived.
+    TimerElapsed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V3ProviderBodyReadFailure {
+    pub reason: String,
+    pub origin: V3ProviderBodyReadFailureOrigin,
+}
+
+impl V3ProviderBodyReadFailure {
+    pub fn new(reason: impl Into<String>, origin: V3ProviderBodyReadFailureOrigin) -> Self {
+        Self {
+            reason: reason.into(),
+            origin,
+        }
+    }
+
+    pub fn is_upstream_interruption(&self) -> bool {
+        self.origin == V3ProviderBodyReadFailureOrigin::UpstreamReadError
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum V3ProviderError {
     #[error("provider {provider_id} concurrency is full for request {request_id}")]
@@ -139,6 +166,12 @@ pub enum V3ProviderError {
         status: u16,
         headers: Vec<V3ProviderResponseHeader>,
         reason: String,
+        /// Which mechanism produced this body-read failure. A timer-driven wait
+        /// (SSE first-frame budget or request budget) is a provider timeout, while
+        /// an upstream read error is a real response interruption. Both share one
+        /// variant, so provider health policy cannot tell them apart without this
+        /// signal.
+        origin: V3ProviderBodyReadFailureOrigin,
     },
     #[error("provider {provider_id} response body failed for request {request_id}: {reason}")]
     ResponseBody {

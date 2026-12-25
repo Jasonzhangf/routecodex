@@ -1,6 +1,7 @@
 use super::*;
 use crate::provider_failure_runtime_policy::V3RelayErrorOperatorFault;
 use routecodex_v3_error::V3Error01SourceRaised;
+use routecodex_v3_provider_responses::V3ProviderBodyReadFailure;
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -253,8 +254,9 @@ pub(crate) struct V3ResponsesRelayProviderFailure {
     pub(crate) provider_status: Option<u16>,
     /// A typed body-read failure for an HTTP response whose status and headers
     /// really arrived. `None` for a response-less transport failure and for a
-    /// completely received upstream HTTP error.
-    pub(crate) provider_body_read_failure: Option<String>,
+    /// completely received upstream HTTP error. Its origin separates a real
+    /// upstream read interruption from a local timer-driven wait.
+    pub(crate) provider_body_read_failure: Option<V3ProviderBodyReadFailure>,
     pub(crate) policy_error_type: String,
     pub(crate) policy_error_message: String,
     pub(crate) provider_id: String,

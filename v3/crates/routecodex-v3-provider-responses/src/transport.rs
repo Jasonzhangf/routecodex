@@ -4,8 +4,8 @@ use crate::provider_auth::{
 };
 use crate::raw_response::{V3ProviderResp14Raw, V3ProviderResponseBody, V3ProviderSseStream};
 use crate::shared::{
-    collect_response_headers, content_type, remaining_timeout, send_http_await,
-    validated_sse_stream,
+    collect_response_headers, content_type, format_v3_provider_transport_error, remaining_timeout,
+    send_http_await, validated_sse_stream,
 };
 use crate::transport_handoff::{
     start_provider_send, V3ProviderTransportAttemptControl, V3ProviderTransportAttemptState,
@@ -15,8 +15,8 @@ use crate::wire::{
     V3Provider12ResponsesWirePayload, V3ProviderAuthHandle, V3ResponsesStreamIntent,
 };
 use crate::{
-    V3ProviderError, V3ProviderHttpFailure, V3ProviderInternalTransportLane,
-    V3ProviderResponseHeader,
+    V3ProviderBodyReadFailure, V3ProviderBodyReadFailureOrigin, V3ProviderError,
+    V3ProviderHttpFailure, V3ProviderInternalTransportLane, V3ProviderResponseHeader,
 };
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -95,6 +95,40 @@ const V3_PROVIDER_HTTP_TCP_KEEPALIVE_RETRIES: u32 = 3;
 const V3_PROVIDER_REDIRECT_LIMIT: usize = 10;
 const V3_RESPONSES_WEBSOCKET_PROTOCOL_AGGREGATION_OWNER: &str =
     "V3ProviderResponsesWebSocketSession -> V3ProviderResp14Raw";
+/// Reason for every request-budget body read in this transport.
+const BUDGET_EXHAUSTED: &str = "provider request budget exhausted while reading response body";
+
+/// Crate-internal: which mechanism stopped a response-body read. The public
+/// record stays [`V3ProviderBodyReadFailure`] with its `reason` + `origin`.
+enum BodyReadFailure {
+    /// A configured budget elapsed; the reason names that budget.
+    Timer(String),
+    /// The upstream transport stream itself failed.
+    Upstream(String),
+}
+
+impl BodyReadFailure {
+    fn timer() -> Self {
+        Self::Timer(BUDGET_EXHAUSTED.to_string())
+    }
+
+    fn upstream(reason: String) -> Self {
+        Self::Upstream(reason)
+    }
+
+    /// The one place this internal enum becomes the public reason + origin record.
+    fn record(self) -> V3ProviderBodyReadFailure {
+        let (reason, origin) = match self {
+            Self::Timer(reason) => (reason, V3ProviderBodyReadFailureOrigin::TimerElapsed),
+            Self::Upstream(reason) => (reason, V3ProviderBodyReadFailureOrigin::UpstreamReadError),
+        };
+        V3ProviderBodyReadFailure::new(reason, origin)
+    }
+}
+
+fn sse_prefix_over_limit(sse_prefix_limit: usize) -> String {
+    format!("provider SSE prefix exceeded buffer limit ({sse_prefix_limit} bytes)")
+}
 #[derive(Debug)]
 pub(crate) enum V3Transport13ResponsesRequestKind {
     Http {
@@ -1935,43 +1969,34 @@ async fn read_response_body_bytes(
     // The head survives a failed body read for every status, not only for error
     // statuses: the upstream really answered, and the head is that evidence.
     let headers = collect_response_headers(response.headers());
-    let read = async {
-        let read = response.bytes();
-        let result = match deadline {
-            Some(deadline) => tokio::time::timeout_at(deadline.into(), read)
-                .await
-                .map_err(|_| {
-                    "provider request budget exhausted while reading response body".to_string()
-                })?,
-            None => read.await,
-        };
-        result.map_err(|error| crate::shared::format_v3_provider_transport_error(&error))
-    };
-    let bytes = match cancellation {
-        Some(cancellation) => {
-            tokio::select! {
-                _ = cancellation.cancelled() => {
-                    return Err(V3ProviderError::ClientDisconnect {
-                        request_id: request_id.to_string(),
-                        provider_id: provider_id.to_string(),
-                    });
-                }
-                bytes = read => bytes,
-            }
-        }
-        None => read.await,
+    let mut byte_stream = Box::pin(response.bytes_stream());
+    let mut body = Vec::new();
+    while let Some(chunk) = next_stream_chunk_with_budget(
+        &mut byte_stream,
+        request_id,
+        provider_id,
+        status,
+        &headers,
+        cancellation.as_ref(),
+        deadline,
+    )
+    .await?
+    {
+        body.extend_from_slice(&chunk);
     }
-    .map_err(|reason| response_body_read_error(status, request_id, provider_id, headers, reason))?;
-    Ok(bytes.to_vec())
+    Ok(body)
 }
 
+/// One owner for the body-read failure shape: the crate-internal [`BodyReadFailure`]
+/// becomes the public reason + origin record, then exactly one [`V3ProviderError`].
 fn response_body_read_error(
-    status: u16,
     request_id: &str,
     provider_id: &str,
+    status: u16,
     headers: Vec<V3ProviderResponseHeader>,
-    reason: String,
+    failure: BodyReadFailure,
 ) -> V3ProviderError {
+    let recorded = failure.record();
     if status >= 400 {
         V3ProviderError::HttpStatus {
             response: Box::new(V3ProviderHttpFailure {
@@ -1980,7 +2005,7 @@ fn response_body_read_error(
                 status,
                 headers,
                 body: Vec::new(),
-                body_read_failure: Some(reason),
+                body_read_failure: Some(recorded.reason),
             }),
         }
     } else {
@@ -1989,7 +2014,8 @@ fn response_body_read_error(
             provider_id: provider_id.to_string(),
             status,
             headers,
-            reason,
+            reason: recorded.reason,
+            origin: recorded.origin,
         }
     }
 }
@@ -2002,14 +2028,14 @@ fn sse_first_frame_timeout_error(
     sse_first_frame_budget: Duration,
 ) -> V3ProviderError {
     response_body_read_error(
-        status,
         request_id,
         provider_id,
+        status,
         headers.to_vec(),
-        format!(
+        BodyReadFailure::Timer(format!(
             "provider SSE stream did not produce a first frame within timeout ({}ms)",
             sse_first_frame_budget.as_millis()
-        ),
+        )),
     )
 }
 
@@ -2047,26 +2073,22 @@ where
 {
     let read = async {
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(
-                "provider request budget exhausted while reading response body".to_string(),
-            );
+            return Err(BodyReadFailure::timer());
         }
         let next = match deadline {
             Some(deadline) => tokio::time::timeout_at(deadline.into(), byte_stream.next())
                 .await
-                .map_err(|_| {
-                    "provider request budget exhausted while reading response body".to_string()
-                })?,
+                .map_err(|_| BodyReadFailure::timer())?,
             None => byte_stream.next().await,
         };
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return Err(
-                "provider request budget exhausted while reading response body".to_string(),
-            );
+            return Err(BodyReadFailure::timer());
         }
         match next {
             Some(Ok(chunk)) => Ok(Some(chunk)),
-            Some(Err(error)) => Err(crate::shared::format_v3_provider_transport_error(&error)),
+            Some(Err(error)) => Err(BodyReadFailure::upstream(
+                format_v3_provider_transport_error(&error),
+            )),
             None => Ok(None),
         }
     };
@@ -2082,8 +2104,8 @@ where
         },
         None => read.await,
     };
-    chunk_result.map_err(|reason| {
-        response_body_read_error(status, request_id, provider_id, headers.to_vec(), reason)
+    chunk_result.map_err(|failure| {
+        response_body_read_error(request_id, provider_id, status, headers.to_vec(), failure)
     })
 }
 
@@ -2136,9 +2158,12 @@ async fn read_json_disguised_as_sse_or_stream(
         {
             Ok(Some(chunk)) => chunk,
             Ok(None) => break,
-            Err(V3ProviderError::ResponseBodyUnreadable { reason, .. })
-                if reason == "provider request budget exhausted while reading response body" =>
-            {
+            // This loop runs under the SSE first-frame budget, so a timer expiry
+            // here is that budget, not an upstream read interruption.
+            Err(V3ProviderError::ResponseBodyUnreadable {
+                origin: V3ProviderBodyReadFailureOrigin::TimerElapsed,
+                ..
+            }) => {
                 return Err(sse_first_frame_timeout_error(
                     status,
                     &request_id,
@@ -2153,13 +2178,11 @@ async fn read_json_disguised_as_sse_or_stream(
             if let Some(pos) = chunk.iter().position(|byte| !byte.is_ascii_whitespace()) {
                 if prefetched_prefix_bytes.saturating_add(pos) > sse_prefix_limit {
                     return Err(response_body_read_error(
-                        status,
                         &request_id,
                         &provider_id,
+                        status,
                         headers,
-                        format!(
-                            "provider SSE prefix exceeded buffer limit ({sse_prefix_limit} bytes)"
-                        ),
+                        BodyReadFailure::upstream(sse_prefix_over_limit(sse_prefix_limit)),
                     ));
                 }
                 first_non_ws = Some(chunk[pos]);
@@ -2169,11 +2192,11 @@ async fn read_json_disguised_as_sse_or_stream(
             prefetched_prefix_bytes = prefetched_prefix_bytes.saturating_add(chunk.len());
             if prefetched_prefix_bytes > sse_prefix_limit {
                 return Err(response_body_read_error(
-                    status,
                     &request_id,
                     &provider_id,
+                    status,
                     headers,
-                    format!("provider SSE prefix exceeded buffer limit ({sse_prefix_limit} bytes)"),
+                    BodyReadFailure::upstream(sse_prefix_over_limit(sse_prefix_limit)),
                 ));
             }
         }
@@ -2194,11 +2217,11 @@ async fn read_json_disguised_as_sse_or_stream(
         if let Some(deadline) = deadline {
             if Instant::now() >= deadline {
                 return Err(response_body_read_error(
-                    status,
                     &request_id,
                     &provider_id,
+                    status,
                     headers,
-                    "provider request budget exhausted while reading response body".to_string(),
+                    BodyReadFailure::timer(),
                 ));
             }
         }
