@@ -555,7 +555,12 @@ fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
     let rows = [
         ("cargo-cli", "routecodex-v3-cli", "host-only", true),
         ("cargo-lifecycle", "routecodex-v3-lifecycle", "host-only", true),
-        ("cargo-hooks", "routecodex-v3-hooks", "-p routecodex-v3-hooks", true),
+        (
+            "cargo-hooks",
+            "routecodex-v3-hooks",
+            "-p routecodex-v3-admin -p routecodex-v3-hooks -p routecodex-v3-runtime -p routecodex-v3-server",
+            true,
+        ),
         (
             "cargo-sse",
             "routecodex-v3-sse",
