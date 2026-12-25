@@ -1412,7 +1412,9 @@ async fn custom_tool_function_binding_is_retained_from_private_request_operator(
             "name":wire_name,"arguments":"{\"input\":\"patch\"}"}]
     }});
     let response = crate::hub_v1::build_v3_provider_resp_inbound_01_raw_from_sse_chunks(
-        vec![format!("event: response.completed\ndata: {terminal}\n\n").into_bytes()],
+        vec![bytes::Bytes::from(format!(
+            "event: response.completed\ndata: {terminal}\n\n"
+        ))],
         crate::hub_v1::V3ProviderRespInbound01RawContext::new(
             V3HubEntryProtocol::Responses,
             V3HubProviderWireProtocol::Responses,
