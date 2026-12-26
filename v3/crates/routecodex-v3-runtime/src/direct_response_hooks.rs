@@ -53,11 +53,12 @@ pub(crate) fn apply_v3_direct_response_projection_hooks(
     payload: &mut serde_json::Value,
     strip_client_response_id: bool,
     provider_protocol: V3HubProviderWireProtocol,
-) {
-    provider_protocol.project_response_cipher(payload);
+) -> bool {
+    let mut changed = provider_protocol.project_response_cipher(payload);
     if strip_client_response_id {
-        crate::shared_parts::strip_v3_response_id_from_json_body(payload);
+        changed |= crate::shared_parts::strip_v3_response_id_from_json_body(payload);
     }
+    changed
 }
 
 pub(crate) fn project_v3_direct_json_response(
