@@ -134,118 +134,121 @@ pub(crate) fn execute_v3_non_responses_protocol_branch<'a>(
                 request_headers,
                 &console_payload,
             );
-            let output =
-                match routecodex_v3_runtime::execute_v3_openai_chat_relay_runtime_with_active_keys(
-                    &state.manifest,
-                    V3OpenAiChatRelayRuntimeInput {
-                        server_id: state.server.id.clone(),
-                        failure_session_scope: provider_failure_session_scope.clone(),
-                        request_id: request_id.clone(),
-                        payload: payload.clone(),
-                    },
-                    state.provider_health.runtime_health(),
-                    state.active_keys.clone(),
-                )
-                .await
-                {
-                    Ok(output) => output,
-                    Err(error) => project_v3_openai_chat_relay_runtime_failure(error),
-                };
-            persist_v3_chat_failure_evidence(state, entry_protocol, &path, &request_id, &output);
-            if let Some(disposition) = output.terminal_disposition.clone() {
-                return closeout_v3_non_responses_provider_terminal(
+            return run_with_v3_pending_cancel_guard(console_context.clone(), async {
+                let output =
+                    match routecodex_v3_runtime::execute_v3_openai_chat_relay_runtime_with_active_keys(
+                        &state.manifest,
+                        V3OpenAiChatRelayRuntimeInput {
+                            server_id: state.server.id.clone(),
+                            failure_session_scope: provider_failure_session_scope.clone(),
+                            request_id: request_id.clone(),
+                            payload: payload.clone(),
+                        },
+                        state.provider_health.runtime_health(),
+                        state.active_keys.clone(),
+                    )
+                    .await
+                    {
+                        Ok(output) => output,
+                        Err(error) => project_v3_openai_chat_relay_runtime_failure(error),
+                    };
+                persist_v3_chat_failure_evidence(state, entry_protocol, &path, &request_id, &output);
+                if let Some(disposition) = output.terminal_disposition.clone() {
+                    return closeout_v3_non_responses_provider_terminal(
+                        state,
+                        entry_protocol,
+                        &path,
+                        &request_id,
+                        output.status,
+                        output.error_chain.as_deref(),
+                        output.diagnostic_source.as_ref(),
+                        disposition,
+                        output.error_class,
+                        front_connection_identity,
+                        requested_stream,
+                        terminal_evidence,
+                    );
+                }
+                if output.error_chain.is_some() {
+                    if let Some(response) = emit_relay_error_chain_if_any(
+                        state,
+                        trace_scope,
+                        entry_protocol,
+                        &path,
+                        &request_id,
+                        snapshot_session_id,
+                        output.status,
+                        output.error_chain.as_deref(),
+                        openai_chat_error_body_for_console(&output.client_body),
+                        request_console_project_path,
+                    ) {
+                        return response;
+                    }
+                }
+                let mut output = output;
+                if let Some(response) = capture_v3_relay_provider_snapshots(
                     state,
                     entry_protocol,
                     &path,
                     &request_id,
-                    output.status,
-                    output.error_chain.as_deref(),
-                    output.diagnostic_source.as_ref(),
-                    disposition,
-                    output.error_class,
-                    front_connection_identity,
-                    requested_stream,
-                    terminal_evidence,
-                );
-            }
-            if output.error_chain.is_some() {
-                if let Some(response) = emit_relay_error_chain_if_any(
+                    &mut output.provider_snapshots,
+                ) {
+                    return response;
+                }
+                if let Some(response) = capture_v3_openai_chat_relay_response(
                     state,
                     trace_scope,
                     entry_protocol,
                     &path,
                     &request_id,
-                    snapshot_session_id,
-                    output.status,
-                    output.error_chain.as_deref(),
-                    openai_chat_error_body_for_console(&output.client_body),
-                    request_console_project_path,
+                    &payload,
+                    &mut output,
                 ) {
                     return response;
                 }
-            }
-            let mut output = output;
-            if let Some(response) = capture_v3_relay_provider_snapshots(
-                state,
-                entry_protocol,
-                &path,
-                &request_id,
-                &mut output.provider_snapshots,
-            ) {
-                return response;
-            }
-            if let Some(response) = capture_v3_openai_chat_relay_response(
-                state,
-                trace_scope,
-                entry_protocol,
-                &path,
-                &request_id,
-                &payload,
-                &mut output,
-            ) {
-                return response;
-            }
-            let stream_console_finalizer = match (
-                output.stream_observation.clone(),
-                output.observability.clone(),
-            ) {
-                (Some(stream_observation), Some(observability)) => Some(V3SseConsoleFinalizer {
-                    context: console_context.clone(),
-                    status: output.status,
-                    node_trace: output.node_trace.clone(),
-                    observability,
-                    stream_observation,
-                    started_at,
-                }),
-                _ => None,
-            };
-            if let Some(observability) = output.observability.as_ref() {
-                emit_v3_observability_console_lines(
-                    &console_context,
-                    output.status,
-                    &output.node_trace,
-                    observability,
-                    started_at,
-                    output.stream_observation.is_none(),
+                let stream_console_finalizer = match (
+                    output.stream_observation.clone(),
+                    output.observability.clone(),
+                ) {
+                    (Some(stream_observation), Some(observability)) => Some(V3SseConsoleFinalizer {
+                        context: console_context.clone(),
+                        status: output.status,
+                        node_trace: output.node_trace.clone(),
+                        observability,
+                        stream_observation,
+                        started_at,
+                    }),
+                    _ => None,
+                };
+                if let Some(observability) = output.observability.as_ref() {
+                    emit_v3_observability_console_lines(
+                        &console_context,
+                        output.status,
+                        &output.node_trace,
+                        observability,
+                        started_at,
+                        output.stream_observation.is_none(),
+                    );
+                }
+                let client_response_capture = V3LiveSnapFinalSseResponseCapture::from_openai_chat_relay(
+                    &state,
+                    entry_protocol,
+                    &path,
+                    &request_id,
+                    &output,
                 );
-            }
-            let client_response_capture = V3LiveSnapFinalSseResponseCapture::from_openai_chat_relay(
-                &state,
-                entry_protocol,
-                &path,
-                &request_id,
-                &output,
-            );
-            let response = openai_chat_relay_output_response(
-                output,
-                stream_console_finalizer,
-                Duration::from_millis(state.server.http_sse_keepalive_ms),
-                requested_stream,
-            );
-            return match client_response_capture {
-                Some(capture) => capture.defer_into(response),
-                None => response,
-            };
+                let response = openai_chat_relay_output_response(
+                    output,
+                    stream_console_finalizer,
+                    Duration::from_millis(state.server.http_sse_keepalive_ms),
+                    requested_stream,
+                );
+                match client_response_capture {
+                    Some(capture) => capture.defer_into(response),
+                    None => response,
+                }
+            })
+            .await;
         }
         if entry_protocol == "anthropic" && execution_mode == V3EntryProtocolExecutionMode::Relay {
             let client_headers = match collect_anthropic_relay_client_headers(request_headers) {

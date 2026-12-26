@@ -593,13 +593,21 @@ impl V3AttemptRetryState {
         self.selected = selected;
     }
 
+    pub(crate) fn selected_provider_id(&self) -> Option<&str> {
+        self.selected
+            .as_ref()
+            .map(|selected| selected.candidate.provider_id.as_str())
+    }
+
     pub(crate) async fn backoff(
         &mut self,
         dispatched: bool,
+        same_provider: bool,
         residence_deadline: std::time::Instant,
     ) {
         crate::operation_runner::plan_execution::apply_consecutive_error_backoff(
             dispatched,
+            same_provider,
             &mut self.consecutive_errors,
             residence_deadline,
         )

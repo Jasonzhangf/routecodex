@@ -1104,6 +1104,7 @@ where
                 } else {
                     None
                 };
+                let failed_provider_id = C::policy_target(&policy).candidate.provider_id.clone();
                 let local_retry_target =
                     crate::hub_v1::skeleton::unified_attempt::resolve_local_overload_retry(
                         &C::policy_target(&policy).candidate,
@@ -1150,8 +1151,15 @@ where
                             .await;
                             continue;
                         }
+                        let same_provider = next
+                            .as_ref()
+                            .is_some_and(|n| n.candidate.provider_id == failed_provider_id);
                         retry_state
-                            .backoff($dispatched, attempt_budget.residence_deadline())
+                            .backoff(
+                                $dispatched,
+                                same_provider,
+                                attempt_budget.residence_deadline(),
+                            )
                             .await;
                         retry_state.set(next);
                         continue;
