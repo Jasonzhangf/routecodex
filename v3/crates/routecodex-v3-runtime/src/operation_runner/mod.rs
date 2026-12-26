@@ -31,20 +31,18 @@ pub(crate) mod precompiled;
 mod refill_fsm;
 pub(crate) use refill_fsm::refill_continuation_policy_chain_descriptor;
 pub use refill_fsm::{
-    apply_refill_transition, enabled_refill_operations, evaluate_refill_round,
-    evaluate_refill_transition, V3RefillChainState, V3RefillEnabledOp, V3RefillOp,
-    V3RefillOpContext, V3RefillTransitionPlan,
+    apply_refill_transition, evaluate_refill_round, V3RefillChainState, V3RefillOpContext,
+    V3RefillTransitionPlan,
 };
 mod request_fsm;
 mod request_policy_chip;
 pub(crate) use request_fsm::request_execution_policy_chain_descriptor;
 pub use request_fsm::{
     apply_request_execution_transition, attempt_cleanup_reason_for_finalize,
-    derive_request_finalize_reason, enabled_request_execution_operations,
-    evaluate_request_error_step, evaluate_request_execution_transition, resolve_request_error_step,
-    V3RequestErrorStepDirective, V3RequestExecutionDriver, V3RequestExecutionEnabledOp,
-    V3RequestExecutionOp, V3RequestExecutionOpContext, V3RequestExecutionState,
-    V3RequestExecutionTransitionPlan,
+    derive_request_finalize_reason, evaluate_request_error_step,
+    evaluate_request_execution_transition, resolve_request_error_step, V3RequestErrorStepDirective,
+    V3RequestExecutionDriver, V3RequestExecutionOp, V3RequestExecutionOpContext,
+    V3RequestExecutionState, V3RequestExecutionTransitionPlan,
 };
 mod request_ingress;
 pub(crate) use precompiled::run_precompiled_request_ingress;

@@ -3,7 +3,6 @@
 //!
 //! Enforces:
 //! - Explicit request/attempt lifecycle states (`V3RequestExecutionState`)
-//! - Single-source operation enablement (`enabled_request_execution_operations`)
 //! - Zero-side-effect transition evaluation (`evaluate_request_execution_transition`)
 //! - Deterministic pure state folding (`apply_request_execution_transition`)
 //! - Single Finalize Funnel (`V3RequestExecutionDriver`) backed by
@@ -13,7 +12,6 @@ use super::lifecycle::{
     V3AttemptCleanupReason, V3AttemptCleanupReceipt, V3MetadataCenterControl,
     V3RequestFinalizeReason, V3RequestFinalizeReceipt, V3RequestOrigin, V3RequestOriginKind,
 };
-use super::table_fsm::TableFsmEnabledOp;
 use super::OperationRunnerError;
 use routecodex_v3_error::{
     V3Error01SourceRaised, V3Error05ExecutionAction, V3ErrorSourceKind,
@@ -33,8 +31,6 @@ pub enum V3RequestExecutionOp {
     HandoffToRelay,
     Finalize,
 }
-
-pub type V3RequestExecutionEnabledOp = TableFsmEnabledOp<V3RequestExecutionOp>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3RequestExecutionState {
@@ -273,8 +269,8 @@ impl V3RequestExecutionState {
 
 pub(crate) use super::request_policy_chip::request_execution_policy_chain_descriptor;
 pub use super::request_policy_chip::{
-    attempt_cleanup_reason_for_finalize, enabled_request_execution_operations,
-    evaluate_request_error_step, evaluate_request_execution_transition,
+    attempt_cleanup_reason_for_finalize, evaluate_request_error_step,
+    evaluate_request_execution_transition,
 };
 
 pub fn apply_request_execution_transition(
