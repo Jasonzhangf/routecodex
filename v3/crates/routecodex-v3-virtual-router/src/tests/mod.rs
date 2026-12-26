@@ -37,6 +37,8 @@ fn manifest(strategy: V3SelectionStrategy) -> V3Config05ManifestPublished {
                 expose_models: Vec::new(),
                 direct_model_backup_to_default: true,
                 provider_priority_schedule: Default::default(),
+                routing_policy: V3ServerRoutingPolicyManifest::default()
+                    .with_turn_route_split(true),
             },
         )]),
         providers: BTreeMap::new(),
@@ -310,6 +312,8 @@ fn manifest_with_direct_provider() -> V3Config05ManifestPublished {
             headers: BTreeMap::new(),
             features: BTreeMap::new(),
             local: false,
+            supply_kind: V3ProviderSupplyKind::QuotaPool,
+            cache_stable: true,
             request_timeout_ms: 300_000,
             sse_first_frame_timeout_ms: None,
         },
@@ -1453,6 +1457,7 @@ fn weighted_and_round_robin_are_deterministic_and_listener_scoped() {
             expose_models: Vec::new(),
             direct_model_backup_to_default: true,
             provider_priority_schedule: Default::default(),
+            routing_policy: V3ServerRoutingPolicyManifest::default().with_turn_route_split(true),
         },
     );
     let plan = |server_id: &str| {
@@ -1742,6 +1747,8 @@ fn no_implicit_capability_pool_without_configured_pool() {
             headers: BTreeMap::new(),
             features: BTreeMap::new(),
             local: false,
+            supply_kind: V3ProviderSupplyKind::QuotaPool,
+            cache_stable: true,
             request_timeout_ms: 300_000,
             sse_first_frame_timeout_ms: None,
         },
@@ -1931,4 +1938,125 @@ fn explicit_direct_model_ignores_classification_candidates() {
         hit.target_plan[0].direct_provider_model,
         Some(("prov".to_string(), "model-x".to_string()))
     );
+}
+
+#[test]
+fn turn_route_split_false_shelves_split_pools_while_preserving_classification_and_special_routes() {
+    let router = V3VirtualRouter::default();
+    let mut manifest = manifest_with_direct_provider();
+    manifest
+        .servers
+        .get_mut("s")
+        .unwrap()
+        .routing_policy
+        .turn_route_split = false;
+    add_match_pool(&mut manifest, "coding", 1, vec!["coding"], None);
+    add_match_pool(&mut manifest, "thinking", 2, vec!["thinking"], None);
+    add_match_pool(&mut manifest, "tools", 3, vec!["tools"], None);
+    add_match_pool(&mut manifest, "multimodal", 4, vec!["multimodal"], None);
+    let compact_pool = V3RoutePoolManifest {
+        id: "compact".into(),
+        selection: V3SelectionPolicy::default(),
+        active_keys: None,
+        route_object: Some("compact".into()),
+        features: BTreeMap::new(),
+        match_rule: Some(V3RoutePoolMatchManifest {
+            precedence: 1,
+            entry_protocol: None,
+            required_capabilities: vec![],
+            models: vec![],
+            min_input_tokens: None,
+            max_input_tokens: None,
+        }),
+        targets: vec![V3RoutePoolTargetManifest {
+            kind: V3RouteTargetKind::ProviderModel,
+            id: None,
+            provider: Some("prov".into()),
+            model: Some("model-x".into()),
+            key: Some("key1".into()),
+            interface: None,
+            priority: Some(1),
+            weight: Some(1),
+        }],
+    };
+    let group = manifest.route_groups.get_mut("g").unwrap();
+    group.compact_route_object = Some("compact".into());
+    group.pools.insert("compact".into(), compact_pool);
+
+    for signal in ["coding", "thinking", "tools", "multimodal"] {
+        let mut caps = BTreeSet::new();
+        if signal == "multimodal" {
+            caps.insert("vision".into());
+            caps.insert("multimodal".into());
+        }
+        let classified = router
+            .classify_request_with_facts(
+                &manifest,
+                "s",
+                "/v1/responses",
+                V3RouterRequestFacts {
+                    entry_protocol: "responses".into(),
+                    client_model: Some("auto".into()),
+                    capabilities: caps,
+                    input_tokens: 100,
+                    current_turn_input_tokens: 100,
+                    estimated_history_turns: None,
+                    route_classification: test_route(signal, &[signal, "default"]),
+                },
+            )
+            .unwrap();
+        let plan = router
+            .resolve_route_pool_plan(&manifest, classified)
+            .unwrap();
+        let hit = router.hit_opaque_target_plan_once(plan, 0).unwrap();
+        assert_eq!(
+            hit.pool_id, "default",
+            "signal={signal} must route to default"
+        );
+        assert!(!hit.is_compaction);
+        assert!(
+            hit.route_classification_reason.contains(signal)
+                || hit.route_classification_reason == "test",
+            "classification metadata must be preserved"
+        );
+    }
+
+    // Explicit compact still routes to compact pool and marks is_compaction = true.
+    let compact_req = router
+        .classify_request_with_facts(
+            &manifest,
+            "s",
+            "/v1/responses/compact",
+            V3RouterRequestFacts {
+                entry_protocol: "responses".into(),
+                client_model: Some("auto".into()),
+                capabilities: BTreeSet::new(),
+                input_tokens: 500,
+                current_turn_input_tokens: 500,
+                estimated_history_turns: None,
+                route_classification: test_route("compact", &["compact", "default"]),
+            },
+        )
+        .unwrap();
+    let compact_plan = router
+        .resolve_route_pool_plan(&manifest, compact_req)
+        .unwrap();
+    let compact_hit = router.hit_opaque_target_plan_once(compact_plan, 0).unwrap();
+    assert_eq!(compact_hit.pool_id, "compact");
+    assert!(compact_hit.is_compaction);
+
+    // Explicit direct provider.model still bypasses default pool.
+    let direct_req = router
+        .classify_request_with_facts(
+            &manifest,
+            "s",
+            "/v1/responses",
+            direct_facts("prov.model-x", BTreeSet::new()),
+        )
+        .unwrap();
+    let direct_plan = router
+        .resolve_route_pool_plan(&manifest, direct_req)
+        .unwrap();
+    let direct_hit = router.hit_opaque_target_plan_once(direct_plan, 0).unwrap();
+    assert_eq!(direct_hit.pool_id, "direct");
 }

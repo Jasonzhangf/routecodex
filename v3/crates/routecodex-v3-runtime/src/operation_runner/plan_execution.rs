@@ -651,6 +651,7 @@ pub(crate) struct V3SaturatedWaitPolicy {
     pub(crate) queue_key: String,
     pub(crate) acquire_timeout_ms: u64,
     pub(crate) wait_until_slot: bool,
+    pub(crate) sticky_slot_wait_ms: Option<u64>,
 }
 
 /// Runtime planning entrypoint used by the Direct and Relay kernels.
@@ -665,6 +666,14 @@ pub(crate) fn saturated_wait_policy(
     expanded: &V3Target09CandidateSetExpanded,
     exhaustion: &V3TargetExhaustion,
 ) -> V3SaturatedWaitPolicy {
+    if let Some(hint) = exhaustion.sticky_slot_wait.as_ref() {
+        return V3SaturatedWaitPolicy {
+            queue_key: hint.queue_key.clone(),
+            acquire_timeout_ms: hint.wait_ms,
+            wait_until_slot: false,
+            sticky_slot_wait_ms: Some(hint.wait_ms),
+        };
+    }
     let saturated_ids: BTreeSet<&str> = exhaustion
         .attempted_candidates
         .iter()
@@ -703,6 +712,7 @@ pub(crate) fn saturated_wait_policy(
         queue_key,
         acquire_timeout_ms,
         wait_until_slot,
+        sticky_slot_wait_ms: None,
     }
 }
 
@@ -911,6 +921,7 @@ where
     };
     let mut local_wait_guard = None;
     let mut wait_deadline: Option<tokio::time::Instant> = None;
+    let mut sticky_wait_deadline: Option<tokio::time::Instant> = None;
     loop {
         if let Some(t) = ticket.as_ref() {
             if local_wait_guard.is_none() {
@@ -943,6 +954,31 @@ where
                 let Some(policy) = saturated_policy(&err) else {
                     return Err(err);
                 };
+                if let Some(sticky_ms) = policy.sticky_slot_wait_ms {
+                    let deadline = *sticky_wait_deadline.get_or_insert_with(|| {
+                        let d = tokio::time::Instant::now()
+                            + std::time::Duration::from_millis(sticky_ms);
+                        match residence_deadline {
+                            Some(cap) => d.min(cap),
+                            None => d,
+                        }
+                    });
+                    if tokio::time::Instant::now() >= deadline {
+                        if let Some(ctrl) = control {
+                            ctrl.mark_sticky_slot_wait_expired();
+                        }
+                        continue;
+                    }
+                    if tokio::time::timeout_at(deadline, slot_notified)
+                        .await
+                        .is_err()
+                    {
+                        if let Some(ctrl) = control {
+                            ctrl.mark_sticky_slot_wait_expired();
+                        }
+                    }
+                    continue;
+                }
                 let has_matching_ticket = ticket
                     .as_ref()
                     .is_some_and(|t| t.queue_key() == policy.queue_key);
@@ -1057,7 +1093,7 @@ where
             expanded,
             exhaustion,
             ..
-        } if exhaustion.has_concurrency_saturated() => {
+        } if exhaustion.has_concurrency_saturated() || exhaustion.sticky_slot_wait.is_some() => {
             Some(saturated_wait_policy(expanded, exhaustion))
         }
         _ => None,

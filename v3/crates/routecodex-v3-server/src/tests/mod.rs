@@ -229,6 +229,7 @@ fn test_v3_listener_state_with_debug(
         expose_models: Vec::new(),
         direct_model_backup_to_default: true,
         provider_priority_schedule: Default::default(),
+        routing_policy: Default::default(),
     };
     servers.insert(server.id.clone(), server.clone());
     let manifest = Arc::new(V3Config05ManifestPublished {
@@ -5828,6 +5829,7 @@ fn error_projection_appends_human_console_failure_line() {
         expose_models: Vec::new(),
         direct_model_backup_to_default: true,
         provider_priority_schedule: Default::default(),
+        routing_policy: Default::default(),
     };
     servers.insert(server.id.clone(), server.clone());
     let manifest = Arc::new(V3Config05ManifestPublished {

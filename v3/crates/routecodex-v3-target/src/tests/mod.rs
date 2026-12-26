@@ -78,6 +78,7 @@ version = 3
 bind = "127.0.0.1"
 port = 1
 routing_group = "g"
+turn_route_split = true
 [providers.a]
 type = "responses"
 base_url = "http://a.invalid/v1"
@@ -700,6 +701,7 @@ fn candidate_table_reports_account_and_compaction_in_priority_order() {
         excluded_provider_ids: &BTreeSet::new(),
         undispatched_skipped_identities: &BTreeSet::new(),
         blocked_compact_providers: &blocked,
+        allow_sticky_slot_wait: false,
     };
     let reasons = target
         .select_available_with_health_and_request_scope(
@@ -1404,6 +1406,7 @@ version = 3
 bind = "127.0.0.1"
 port = 1
 routing_group = "g"
+turn_route_split = true
 [providers.minimax_anthropic]
 type = "responses"
 base_url = "http://anthropic.invalid/v1"
@@ -1981,6 +1984,7 @@ version = 3
 bind = "127.0.0.1"
 port = 1
 routing_group = "g"
+turn_route_split = true
 [providers.vision]
 type = "responses"
 base_url = "http://vision.invalid/v1"
@@ -2094,6 +2098,7 @@ version = 3
 bind = "127.0.0.1"
 port = 1
 routing_group = "g"
+turn_route_split = true
 [providers.vision]
 type = "responses"
 base_url = "http://vision.invalid/v1"
@@ -2248,6 +2253,7 @@ version = 3
 bind = "127.0.0.1"
 port = 1
 routing_group = "g"
+turn_route_split = true
 [providers.search]
 type = "responses"
 base_url = "http://search.invalid/v1"
@@ -2355,6 +2361,7 @@ version = 3
 bind = "127.0.0.1"
 port = 1
 routing_group = "g"
+turn_route_split = true
 [providers.search]
 type = "responses"
 base_url = "http://search.invalid/v1"
@@ -2439,6 +2446,7 @@ targets = [{ kind = "provider_model", provider = "text", model = "m", key = "key
         excluded_provider_ids: &empty,
         undispatched_skipped_identities: &empty_identities,
         blocked_compact_providers: &empty,
+        allow_sticky_slot_wait: false,
     };
     let cooled = V3AvailabilitySchedulingAdapter::new(&AutomaticCooldown);
     assert_eq!(
@@ -2947,6 +2955,7 @@ version = 3
 bind = "127.0.0.1"
 port = 1
 routing_group = "g"
+turn_route_split = true
 [providers.high]
 type = "responses"
 base_url = "http://high.invalid/v1"
@@ -3026,6 +3035,7 @@ version = 3
 bind = "127.0.0.1"
 port = 1
 routing_group = "g"
+turn_route_split = true
 [providers.high]
 type = "responses"
 base_url = "http://high.invalid/v1"
@@ -4795,6 +4805,7 @@ fn same_tier_sibling_switches_before_lower_tier_on_failure() {
             excluded_provider_ids: excluded_providers,
             undispatched_skipped_identities: &empty_identities,
             blocked_compact_providers: &empty_compact,
+            allow_sticky_slot_wait: false,
         };
         target
             .select_available_with_health_and_request_scope(
@@ -4879,6 +4890,7 @@ targets = [{{ kind = "provider_model", provider = "p", model = "m", priority = 1
         excluded_provider_ids: &empty_providers,
         undispatched_skipped_identities: &empty_identities,
         blocked_compact_providers: &empty_compact,
+        allow_sticky_slot_wait: false,
     };
 
     let pick = |sid: &str, now_ms: u64| {
@@ -4991,6 +5003,7 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", priority = 1 
         excluded_provider_ids: &empty_providers,
         undispatched_skipped_identities: &empty_identities,
         blocked_compact_providers: &empty_compact,
+        allow_sticky_slot_wait: false,
     };
 
     let t0 = std::time::Instant::now();
@@ -5136,4 +5149,478 @@ fn direct_provider_model_clears_configured_reasoning_effort_while_auto_keeps_it(
         auto_selected.candidate.reasoning_effort,
         Some(routecodex_v3_config::V3ReasoningEffort::Low)
     );
+}
+
+fn sticky_policy_test_manifest(
+    sticky_policy: &str,
+    long_ctx_tokens: u64,
+    slot_wait_ms: u64,
+    tier1_cache_stable: bool,
+) -> routecodex_v3_config::V3Config05ManifestPublished {
+    let source = format!(
+        r#"
+version = 3
+[servers.s]
+bind = "127.0.0.1"
+port = 4000
+routing_group = "g"
+endpoints = ["responses"]
+sticky_policy = "{sticky_policy}"
+sticky_long_context_tokens = {long_ctx_tokens}
+sticky_slot_wait_ms = {slot_wait_ms}
+[providers.tier0]
+type = "responses"
+base_url = "http://tier0.invalid/v1"
+default_model = "m"
+cache_stable = true
+auth = {{ type = "api_key", entries = [{{ alias = "k0", env = "T0_KEY" }}] }}
+concurrency = {{ max_in_flight = 1, acquire_timeout_ms = 60000, stale_lease_ms = 120000 }}
+[providers.tier0.models.m]
+wire_name = "m"
+capabilities = ["text"]
+[providers.tier1]
+type = "responses"
+base_url = "http://tier1.invalid/v1"
+default_model = "m"
+cache_stable = {tier1_cache_stable}
+auth = {{ type = "api_key", entries = [{{ alias = "k1", env = "T1_KEY" }}] }}
+concurrency = {{ max_in_flight = 1, acquire_timeout_ms = 60000, stale_lease_ms = 120000 }}
+[providers.tier1.models.m]
+wire_name = "m"
+capabilities = ["text"]
+[route_groups.g.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [
+  {{ kind = "provider_model", provider = "tier0", model = "m", priority = 10 }},
+  {{ kind = "provider_model", provider = "tier1", model = "m", priority = 1 }},
+]
+"#
+    );
+    compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap()
+}
+
+fn sticky_expand(
+    manifest: &routecodex_v3_config::V3Config05ManifestPublished,
+    target: &V3TargetInterpreter,
+    input_tokens: u64,
+    is_compaction: bool,
+) -> V3Target09CandidateSetExpanded {
+    let router = V3VirtualRouter::default();
+    let classified = router
+        .classify_request_with_facts(
+            manifest,
+            "s",
+            "/v1/responses",
+            V3RouterRequestFacts {
+                entry_protocol: "responses".into(),
+                client_model: Some("auto".into()),
+                capabilities: BTreeSet::new(),
+                input_tokens,
+                current_turn_input_tokens: input_tokens,
+                estimated_history_turns: None,
+                route_classification: RouteClassification::default(),
+            },
+        )
+        .unwrap();
+    let mut plan = router
+        .resolve_route_pool_plan(manifest, classified)
+        .unwrap();
+    plan.is_compaction = is_compaction;
+    let hit = router.hit_opaque_target_plan_once(plan, 0).unwrap();
+    target
+        .expand_candidates(manifest, target.classify_kind(hit), 0)
+        .unwrap()
+}
+
+#[test]
+fn cache_lock_pins_lower_tier_even_for_short_context_and_releases_on_failure() {
+    let manifest = sticky_policy_test_manifest("cache_lock", 24_000, 4_000, true);
+    let target = V3TargetInterpreter::default();
+    let state = V3ActiveKeySelectionState::default();
+    state.enable_route_affinity(V3RouteAffinityConfig::default());
+    let tier1_id = V3ActiveKeyIdentity {
+        provider_id: "tier1".into(),
+        interface_id: "default".into(),
+        auth_alias: "k1".into(),
+        model_id: "m".into(),
+    };
+    state.record_route_affinity_success("s", "g", "default", "sess-lock", &tier1_id, 1_000);
+    let empty_p = BTreeSet::new();
+    let empty_i = BTreeSet::new();
+    let empty_c = BTreeSet::new();
+    let scope = V3RequestFactScope {
+        excluded_provider_ids: &empty_p,
+        undispatched_skipped_identities: &empty_i,
+        blocked_compact_providers: &empty_c,
+        allow_sticky_slot_wait: true,
+    };
+    let selected = target
+        .select_available_with_health_and_request_scope(
+            sticky_expand(&manifest, &target, 1_000, false),
+            &AlwaysHealthy,
+            2_000,
+            0,
+            Some(&V3ActiveKeySelectionContext {
+                listener_id: "s",
+                session_id: Some("sess-lock"),
+                state: &state,
+                excluded: &empty_i,
+            }),
+            &scope,
+        )
+        .unwrap();
+    assert_eq!(selected.candidate.provider_id, "tier1");
+
+    // When bound tier1 fails/excluded, cache_lock releases immediately to tier0.
+    let excl = BTreeSet::from(["tier1".to_string()]);
+    let fail_scope = V3RequestFactScope {
+        excluded_provider_ids: &excl,
+        undispatched_skipped_identities: &empty_i,
+        blocked_compact_providers: &empty_c,
+        allow_sticky_slot_wait: true,
+    };
+    let switched = target
+        .select_available_with_health_and_request_scope(
+            sticky_expand(&manifest, &target, 1_000, false),
+            &AlwaysHealthy,
+            2_000,
+            0,
+            Some(&V3ActiveKeySelectionContext {
+                listener_id: "s",
+                session_id: Some("sess-lock"),
+                state: &state,
+                excluded: &empty_i,
+            }),
+            &fail_scope,
+        )
+        .unwrap();
+    assert_eq!(switched.candidate.provider_id, "tier0");
+}
+
+#[test]
+fn quota_sticky_long_context_stays_on_stable_lower_tier_while_short_context_fails_back() {
+    let manifest = sticky_policy_test_manifest("quota_sticky", 24_000, 4_000, true);
+    let target = V3TargetInterpreter::default();
+    let state = V3ActiveKeySelectionState::default();
+    state.enable_route_affinity(V3RouteAffinityConfig::default());
+    let tier1_id = V3ActiveKeyIdentity {
+        provider_id: "tier1".into(),
+        interface_id: "default".into(),
+        auth_alias: "k1".into(),
+        model_id: "m".into(),
+    };
+    state.record_route_affinity_success("s", "g", "default", "sess-qs", &tier1_id, 1_000);
+    let empty_p = BTreeSet::new();
+    let empty_i = BTreeSet::new();
+    let empty_c = BTreeSet::new();
+    let scope = V3RequestFactScope {
+        excluded_provider_ids: &empty_p,
+        undispatched_skipped_identities: &empty_i,
+        blocked_compact_providers: &empty_c,
+        allow_sticky_slot_wait: true,
+    };
+    let ctx = V3ActiveKeySelectionContext {
+        listener_id: "s",
+        session_id: Some("sess-qs"),
+        state: &state,
+        excluded: &empty_i,
+    };
+    // Long context keeps stable tier1.
+    let long_pick = target
+        .select_available_with_health_and_request_scope(
+            sticky_expand(&manifest, &target, 30_000, false),
+            &AlwaysHealthy,
+            2_000,
+            0,
+            Some(&ctx),
+            &scope,
+        )
+        .unwrap();
+    assert_eq!(long_pick.candidate.provider_id, "tier1");
+    // Short context fails back to tier0.
+    let short_pick = target
+        .select_available_with_health_and_request_scope(
+            sticky_expand(&manifest, &target, 4_000, false),
+            &AlwaysHealthy,
+            2_000,
+            0,
+            Some(&ctx),
+            &scope,
+        )
+        .unwrap();
+    assert_eq!(short_pick.candidate.provider_id, "tier0");
+    // Compaction fails back to tier0 even at high token count.
+    let compact_pick = target
+        .select_available_with_health_and_request_scope(
+            sticky_expand(&manifest, &target, 50_000, true),
+            &AlwaysHealthy,
+            2_000,
+            0,
+            Some(&ctx),
+            &scope,
+        )
+        .unwrap();
+    assert_eq!(compact_pick.candidate.provider_id, "tier0");
+}
+
+#[test]
+fn quota_sticky_unstable_aggregator_never_locks_even_at_long_context() {
+    let manifest = sticky_policy_test_manifest("quota_sticky", 24_000, 4_000, false);
+    let target = V3TargetInterpreter::default();
+    let state = V3ActiveKeySelectionState::default();
+    state.enable_route_affinity(V3RouteAffinityConfig::default());
+    let tier1_id = V3ActiveKeyIdentity {
+        provider_id: "tier1".into(),
+        interface_id: "default".into(),
+        auth_alias: "k1".into(),
+        model_id: "m".into(),
+    };
+    state.record_route_affinity_success("s", "g", "default", "sess-unstable", &tier1_id, 1_000);
+    let empty_p = BTreeSet::new();
+    let empty_i = BTreeSet::new();
+    let empty_c = BTreeSet::new();
+    let scope = V3RequestFactScope {
+        excluded_provider_ids: &empty_p,
+        undispatched_skipped_identities: &empty_i,
+        blocked_compact_providers: &empty_c,
+        allow_sticky_slot_wait: true,
+    };
+    let pick = target
+        .select_available_with_health_and_request_scope(
+            sticky_expand(&manifest, &target, 100_000, false),
+            &AlwaysHealthy,
+            2_000,
+            0,
+            Some(&V3ActiveKeySelectionContext {
+                listener_id: "s",
+                session_id: Some("sess-unstable"),
+                state: &state,
+                excluded: &empty_i,
+            }),
+            &scope,
+        )
+        .unwrap();
+    assert_eq!(pick.candidate.provider_id, "tier0");
+}
+
+#[test]
+fn quota_sticky_account_rotation_soft_drains_long_context_bound_session_while_new_session_uses_new_window(
+) {
+    let source = r#"
+version = 3
+[servers.s]
+bind = "127.0.0.1"
+port = 4000
+routing_group = "g"
+endpoints = ["responses"]
+sticky_policy = "quota_sticky"
+sticky_long_context_tokens = 24000
+[providers.p]
+type = "responses"
+base_url = "http://p.invalid/v1"
+default_model = "m"
+cache_stable = true
+auth = { type = "api_key", entries = [{ alias = "k1", env = "K1" }, { alias = "k2", env = "K2" }] }
+account_rotation = { members = ["k1", "k2"], period_ms = 1000, active_size = 1 }
+[providers.p.models.m]
+wire_name = "m"
+capabilities = ["text"]
+[route_groups.g.pools.default]
+selection = { strategy = "priority" }
+targets = [{ kind = "provider_model", provider = "p", model = "m", priority = 1 }]
+"#;
+    let manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(source).unwrap()).unwrap();
+    let target = V3TargetInterpreter::default();
+    let state = V3ActiveKeySelectionState::default();
+    state.configure_provider_accounts(&manifest.providers);
+    state.enable_route_affinity(V3RouteAffinityConfig::default());
+    let empty_p = BTreeSet::new();
+    let empty_i = BTreeSet::new();
+    let empty_c = BTreeSet::new();
+    let scope = V3RequestFactScope {
+        excluded_provider_ids: &empty_p,
+        undispatched_skipped_identities: &empty_i,
+        blocked_compact_providers: &empty_c,
+        allow_sticky_slot_wait: false,
+    };
+    let old_key = V3ActiveKeyIdentity {
+        provider_id: "p".into(),
+        interface_id: "default".into(),
+        auth_alias: "k1".into(),
+        model_id: "m".into(),
+    };
+    // Determine which key is currently active in the rotation window and bind the opposite key.
+    let active_now = target
+        .select_available_with_health_and_request_scope(
+            sticky_expand(&manifest, &target, 1_000, false),
+            &AlwaysHealthy,
+            2_000,
+            0,
+            Some(&V3ActiveKeySelectionContext {
+                listener_id: "s",
+                session_id: Some("sess-new"),
+                state: &state,
+                excluded: &empty_i,
+            }),
+            &scope,
+        )
+        .unwrap();
+    let stale_alias = if active_now.candidate.auth_alias == "k1" {
+        "k2"
+    } else {
+        "k1"
+    };
+    let stale_id = V3ActiveKeyIdentity {
+        auth_alias: stale_alias.into(),
+        ..old_key
+    };
+    state.record_route_affinity_success("s", "g", "default", "sess-warm", &stale_id, 1_000);
+    // Warm long-context session stays on stale rotated-out key (soft drain).
+    let warm_pick = target
+        .select_available_with_health_and_request_scope(
+            sticky_expand(&manifest, &target, 40_000, false),
+            &AlwaysHealthy,
+            2_000,
+            0,
+            Some(&V3ActiveKeySelectionContext {
+                listener_id: "s",
+                session_id: Some("sess-warm"),
+                state: &state,
+                excluded: &empty_i,
+            }),
+            &scope,
+        )
+        .unwrap();
+    assert_eq!(warm_pick.candidate.auth_alias, stale_alias);
+    // Short-context session moves to active window key.
+    let short_pick = target
+        .select_available_with_health_and_request_scope(
+            sticky_expand(&manifest, &target, 1_000, false),
+            &AlwaysHealthy,
+            2_000,
+            0,
+            Some(&V3ActiveKeySelectionContext {
+                listener_id: "s",
+                session_id: Some("sess-warm"),
+                state: &state,
+                excluded: &empty_i,
+            }),
+            &scope,
+        )
+        .unwrap();
+    assert_eq!(
+        short_pick.candidate.auth_alias,
+        active_now.candidate.auth_alias
+    );
+}
+
+#[test]
+fn quota_sticky_long_context_saturated_bound_target_requests_bounded_slot_wait() {
+    struct SaturatedTier1;
+    impl V3ProviderSchedulingReader for SaturatedTier1 {
+        fn in_flight_count(&self, provider_id: &str, _auth_alias: &str) -> usize {
+            usize::from(provider_id == "tier1")
+        }
+        fn scheduling_projection(
+            &self,
+            provider_id: &str,
+            auth_alias: &str,
+            model_id: &str,
+            priority: i32,
+            base_weight: u32,
+            _now_ms: u64,
+        ) -> V3ProviderSchedulingProjection {
+            V3ProviderSchedulingProjection::new(
+                provider_id,
+                "default",
+                auth_alias,
+                model_id,
+                priority,
+                1_000,
+                base_weight,
+            )
+        }
+        fn scheduling_projection_for_interface(
+            &self,
+            key: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
+            interface_id: &str,
+            priority: i32,
+            base_weight: u32,
+            _now_ms: u64,
+        ) -> V3ProviderSchedulingProjection {
+            V3ProviderSchedulingProjection::new(
+                key.provider_id,
+                interface_id,
+                key.auth_alias,
+                key.model_id,
+                priority,
+                1_000,
+                base_weight,
+            )
+        }
+    }
+    let manifest = sticky_policy_test_manifest("quota_sticky", 24_000, 4_000, true);
+    let target = V3TargetInterpreter::default();
+    let state = V3ActiveKeySelectionState::default();
+    state.enable_route_affinity(V3RouteAffinityConfig::default());
+    let tier1_id = V3ActiveKeyIdentity {
+        provider_id: "tier1".into(),
+        interface_id: "default".into(),
+        auth_alias: "k1".into(),
+        model_id: "m".into(),
+    };
+    state.record_route_affinity_success("s", "g", "default", "sess-sat", &tier1_id, 1_000);
+    let empty_p = BTreeSet::new();
+    let empty_i = BTreeSet::new();
+    let empty_c = BTreeSet::new();
+    let wait_scope = V3RequestFactScope {
+        excluded_provider_ids: &empty_p,
+        undispatched_skipped_identities: &empty_i,
+        blocked_compact_providers: &empty_c,
+        allow_sticky_slot_wait: true,
+    };
+    let err = target
+        .select_available_with_health_and_request_scope(
+            sticky_expand(&manifest, &target, 40_000, false),
+            &SaturatedTier1,
+            2_000,
+            0,
+            Some(&V3ActiveKeySelectionContext {
+                listener_id: "s",
+                session_id: Some("sess-sat"),
+                state: &state,
+                excluded: &empty_i,
+            }),
+            &wait_scope,
+        )
+        .unwrap_err();
+    assert_eq!(
+        err.sticky_slot_wait,
+        Some(V3StickySlotWaitHint {
+            queue_key: "tier1:k1".into(),
+            wait_ms: 4_000,
+        })
+    );
+    // Once wait expires (allow_sticky_slot_wait = false), cleanly falls back to tier0.
+    let spill_scope = V3RequestFactScope {
+        allow_sticky_slot_wait: false,
+        ..wait_scope
+    };
+    let spilled = target
+        .select_available_with_health_and_request_scope(
+            sticky_expand(&manifest, &target, 40_000, false),
+            &SaturatedTier1,
+            2_000,
+            0,
+            Some(&V3ActiveKeySelectionContext {
+                listener_id: "s",
+                session_id: Some("sess-sat"),
+                state: &state,
+                excluded: &empty_i,
+            }),
+            &spill_scope,
+        )
+        .unwrap();
+    assert_eq!(spilled.candidate.provider_id, "tier0");
 }

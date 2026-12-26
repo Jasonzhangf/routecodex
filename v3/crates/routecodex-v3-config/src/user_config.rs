@@ -259,7 +259,39 @@ pub struct V3UserServerAuthoringConfig {
         skip_serializing_if = "crate::V3ProviderPriorityScheduleAuthoringConfig::is_default"
     )]
     pub provider_priority_schedule: crate::V3ProviderPriorityScheduleAuthoringConfig,
+    #[serde(default)]
+    pub turn_route_split: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::V3ServerStickyPolicy::is_default"
+    )]
+    pub sticky_policy: crate::V3ServerStickyPolicy,
+    #[serde(default = "crate::default_sticky_long_context_tokens")]
+    pub sticky_long_context_tokens: u64,
+    #[serde(default = "crate::default_sticky_slot_wait_ms")]
+    pub sticky_slot_wait_ms: u64,
     pub routes: BTreeMap<String, V3UserRoutePool>,
+}
+
+impl Default for V3UserServerAuthoringConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bind: "127.0.0.1".to_string(),
+            port: 0,
+            endpoints: Vec::new(),
+            features: BTreeMap::new(),
+            execution: None,
+            expose_models: Vec::new(),
+            direct_model_backup_to_default: true,
+            provider_priority_schedule: Default::default(),
+            turn_route_split: false,
+            sticky_policy: Default::default(),
+            sticky_long_context_tokens: crate::DEFAULT_STICKY_LONG_CONTEXT_TOKENS,
+            sticky_slot_wait_ms: crate::DEFAULT_STICKY_SLOT_WAIT_MS,
+            routes: BTreeMap::new(),
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -588,6 +620,10 @@ pub(super) fn project_validated_user_config_03_authoring(
                 expose_models: server.expose_models,
                 direct_model_backup_to_default: server.direct_model_backup_to_default,
                 provider_priority_schedule: server.provider_priority_schedule,
+                turn_route_split: server.turn_route_split,
+                sticky_policy: server.sticky_policy,
+                sticky_long_context_tokens: server.sticky_long_context_tokens,
+                sticky_slot_wait_ms: server.sticky_slot_wait_ms,
             },
         );
     }

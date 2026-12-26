@@ -1842,6 +1842,7 @@ mod direct_sse_observability_none_tests {
             expose_models: Vec::new(),
             direct_model_backup_to_default: true,
             provider_priority_schedule: Default::default(),
+            routing_policy: Default::default(),
         };
         servers.insert(server.id.clone(), server.clone());
         let manifest = Arc::new(V3Config05ManifestPublished {

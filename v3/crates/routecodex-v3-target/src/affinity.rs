@@ -402,6 +402,37 @@ impl V3RouteAffinityStore {
         }
     }
 
+    pub(super) fn live_session_binding(
+        &mut self,
+        listener_id: &str,
+        routing_group_id: &str,
+        session_id: &str,
+        now_ms: u64,
+        refresh_tick: bool,
+    ) -> Option<V3ActiveKeyIdentity> {
+        if self.config.mode != V3RouteAffinityMode::SessionCrossPool || session_id.trim().is_empty()
+        {
+            return None;
+        }
+        let key = SessionAffinityKey {
+            listener_id: listener_id.to_owned(),
+            routing_group_id: routing_group_id.to_owned(),
+            session_id: session_id.to_owned(),
+        };
+        let ttl_ms = self.config.ttl_ms;
+        let next_tick = self.tick.wrapping_add(1);
+        let entry = self.session_last_success.get_mut(&key)?;
+        if is_expired(entry.last_success_ms, now_ms, ttl_ms) {
+            return None;
+        }
+        let identity = entry.identity.clone();
+        if refresh_tick {
+            entry.used_tick = next_tick;
+            self.tick = next_tick;
+        }
+        Some(identity)
+    }
+
     pub(crate) fn invalidate_provider_alias(&mut self, provider_id: &str, auth_alias: &str) {
         self.pool_bindings.retain(|_, entry| {
             !(entry.identity.provider_id == provider_id && entry.identity.auth_alias == auth_alias)
@@ -411,6 +442,11 @@ impl V3RouteAffinityStore {
         });
     }
 }
+
+pub use routecodex_v3_config::{
+    allow_account_rotation_soft_drain, resolve_sticky_override_action, V3StickyOverrideAction,
+    V3StickyOverrideFacts,
+};
 
 pub(crate) fn choose_least_loaded_hrw(
     session_id: &str,

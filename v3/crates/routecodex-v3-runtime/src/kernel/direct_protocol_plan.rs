@@ -268,7 +268,7 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
                     ),
                     trace,
                 );
-                if exhaustion.has_concurrency_saturated() {
+                if exhaustion.has_concurrency_saturated() || exhaustion.sticky_slot_wait.is_some() {
                     failure.concurrency_wait_policy = Some(
                         crate::operation_runner::plan_execution::saturated_wait_policy(
                             &expanded,

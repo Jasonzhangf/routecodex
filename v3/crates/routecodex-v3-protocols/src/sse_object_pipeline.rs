@@ -59,7 +59,7 @@ impl SseObjectFrame {
                     "data" => {
                         if let Some(lines) = data_lines.as_mut() {
                             lines.push(value.clone());
-                        } else if let Some(first) = single_data {
+                        } else if let Some(first) = single_data.take() {
                             let mut lines = Vec::with_capacity(2);
                             lines.push(first.to_owned());
                             lines.push(value.clone());
@@ -326,5 +326,24 @@ mod tests {
             "multi-line data: must fold into a single data: line on rewrite, got: {text}"
         );
         assert!(text.contains("\"rewritten\":true"));
+    }
+
+    #[test]
+    fn from_frame_parses_multiline_data_json_without_dropping_tail_lines() {
+        let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
+        let frame = decoder
+            .push(build_v3_sse_transport_in_01_raw_chunk(
+                b"event: generic\ndata: {\"kind\":\ndata: \"value\",\"count\":2}\n\n",
+            ))
+            .unwrap()
+            .pop()
+            .unwrap();
+        let object = SseObjectFrame::from_frame(&frame);
+        assert!(object.has_data());
+        assert!(object.is_json_valid());
+        assert_eq!(
+            object.data_value(),
+            Some(&serde_json::json!({"kind": "value", "count": 2}))
+        );
     }
 }
