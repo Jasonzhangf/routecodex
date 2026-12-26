@@ -135,8 +135,17 @@ async fn bug0054_replay_gateway_sse_error(truncated: bool) -> (StatusCode, Strin
 
 #[test]
 fn bug0054_console_matches_gateway_request() {
+    assert_gateway_console("bug0054_client_receives_explicit_failure", 502);
+}
+
+#[test]
+fn bug0054_console_matches_transport_failure() {
+    assert_gateway_console("bug0054_truncated_upstream_is_not_rate_limit", 200);
+}
+
+fn assert_gateway_console(case: &str, client_status: u16) {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["bug0054_client_receives_explicit_failure", "--nocapture"])
+        .args([case, "--nocapture"])
         .output()
         .unwrap();
     let log = format!(
@@ -155,14 +164,15 @@ fn bug0054_console_matches_gateway_request() {
     let category: String = serde_json::from_str(category).unwrap();
     let failed = log
         .lines()
-        .filter(|line| line.contains(&format!("req={id} event=failed status=502 ")))
+        .filter(|line| line.contains(&format!("req={id} event=failed ")))
         .collect::<Vec<_>>();
     assert_eq!(failed.len(), 1, "{log}");
     assert!(
-        failed[0].contains(&format!(" subcode={category} ")),
+        failed[0].contains(" event=failed status=502 ")
+            && failed[0].contains(&format!(" subcode={category} ")),
         "{log}"
     );
-    eprintln!("[bug0054] same request: upstream=200 client=502 console=ledger={category}");
+    eprintln!("[bug0054] req={id} upstream=200 client={client_status} console=ledger={category}");
 }
 
 #[tokio::test]

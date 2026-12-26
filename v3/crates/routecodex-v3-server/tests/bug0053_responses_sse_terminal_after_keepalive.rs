@@ -166,20 +166,34 @@ impl ClientCapture {
 }
 
 async fn replay_after_keepalive(gateway: bool) -> (StatusCode, ClientCapture, Value) {
+    replay_direct(gateway, true, true, None).await
+}
+
+async fn replay_direct(
+    gateway: bool,
+    stream: bool,
+    committed: bool,
+    upstream_id: Option<&'static str>,
+) -> (StatusCode, ClientCapture, Value) {
     let (home_guard, _lock) = TEST_LOCK.lock().await;
     let home = std::env::var("HOME").map(PathBuf::from).unwrap();
     let _env = TestEnv::install();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
+    if !committed {
+        std::env::set_var(KEEPALIVE_ENV, "30000");
+    }
     let app = Router::new().route(
         "/v1/responses",
         post(move || async move {
-            // Hold the attempt past one client keepalive window so the
-            // committed client channel has already written its keepalive.
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            Response::builder()
-                .status(StatusCode::OK)
-                .header("content-type", "text/event-stream")
+            if committed {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            let mut head = Response::builder().status(StatusCode::OK);
+            if let Some(id) = upstream_id {
+                head = head.header("x-request-id", id);
+            }
+            head.header("content-type", "text/event-stream")
                 .body(Body::from(if gateway {
                     "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"code\":\"gateway_concurrency_limit\",\"message\":\"slow down\"}}\n\n"
                 } else {
@@ -199,7 +213,8 @@ async fn replay_after_keepalive(gateway: bool) -> (StatusCode, ClientCapture, Va
         .build()
         .unwrap()
         .post(format!("http://{}/v1/responses", handle.listeners[0].addr))
-        .json(&json!({"model": CLIENT_MODEL, "input": "test", "stream": true}))
+        .header("x-request-id", "local-demo-53")
+        .json(&json!({"model": CLIENT_MODEL, "input": "test", "stream": stream}))
         .send()
         .await
         .unwrap();
@@ -255,8 +270,18 @@ async fn replay_after_keepalive(gateway: bool) -> (StatusCode, ClientCapture, Va
         terminals[0]["meta"]["error_category"]
     );
     let meta = terminals[0]["meta"].clone();
+    let source = &meta["observed_error"];
+    eprintln!("stream={stream} committed={committed} sent={upstream_id:?} provider={} status={} kind={} code={} external_status={} upstream_request_id={} stage={}", meta["provider_id"], meta["provider_status"], source["external_error_kind"], source["external_error_code"], source["external_error_status"], source["upstream_request_id"], source["source_stage"]);
+    assert_ne!(key.split_once(':').unwrap().1, "up-demo-53");
     drop(home_guard);
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        status,
+        if committed {
+            StatusCode::OK
+        } else {
+            StatusCode::BAD_GATEWAY
+        }
+    );
     assert!(
         capture.clean_eof && capture.transport_error.is_none(),
         "{}",
@@ -325,6 +350,34 @@ async fn bug0053_gateway_concurrency_limit_after_keepalive() {
     assert_eq!(
         event["error"],
         json!({"code":code,"type":"rate_limit_error","message":"slow down"})
+    );
+}
+
+#[tokio::test]
+async fn bug0053_gateway_three_exits() {
+    let mut actual = Vec::new();
+    for (stream, committed) in [(true, false), (true, true), (false, false)] {
+        for id in [None, Some("up-demo-53")] {
+            let (_, capture, meta) = replay_direct(true, stream, committed, id).await;
+            let event: Value = if committed {
+                terminal_after_keepalive(&capture)
+            } else {
+                serde_json::from_slice(&capture.bytes).unwrap()
+            };
+            assert_eq!(event["type"], "error");
+            assert_eq!(event["error"]["type"], "rate_limit_error");
+            assert_eq!(event["error"]["code"], "gateway_concurrency_limit");
+            assert_eq!(meta["provider_status"], 200);
+            assert_eq!(meta["error_category"], "rate_limit_error");
+            let source = &meta["observed_error"];
+            assert_eq!(source["external_error_code"], "gateway_concurrency_limit");
+            assert_eq!(source["action"], "terminal_default_floor_exhausted");
+            actual.push(source["upstream_request_id"].clone());
+        }
+    }
+    assert_eq!(
+        json!(actual),
+        json!([null, "up-demo-53", null, "up-demo-53", null, "up-demo-53"])
     );
 }
 

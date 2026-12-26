@@ -223,7 +223,9 @@ const UPSTREAM_REQUEST_ID_HEADERS: &[(&str, bool)] = &[
     ("x-openai-request-id", true),
 ];
 
-fn upstream_request_id_from_headers(headers: &[V3ProviderResponseHeader]) -> Option<String> {
+pub(crate) fn upstream_request_id_from_headers(
+    headers: &[V3ProviderResponseHeader],
+) -> Option<String> {
     headers
         .iter()
         .find(|header| {

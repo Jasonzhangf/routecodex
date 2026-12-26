@@ -291,6 +291,8 @@ pub(super) async fn project_provider_raw_to_client_payload_inner(
                 },
             )
         })?;
+    let upstream_request_id =
+        crate::provider_failure_mapping::upstream_request_id_from_headers(raw.headers());
     let provider_body = raw.into_body();
     let (body, stream_observation, response_content_type) = match provider_body {
         V3ProviderResponseBody::Sse(stream) => {
@@ -316,6 +318,7 @@ pub(super) async fn project_provider_raw_to_client_payload_inner(
                 &provider_id,
                 &request_id,
                 Some(status),
+                upstream_request_id,
                 stream,
                 sse_first_frame_timeout_ms,
                 sse_first_frame_elapsed,
@@ -479,6 +482,7 @@ async fn process_direct_sse_stream_with_status(
     provider_id: &str,
     request_id: &str,
     provider_status: Option<u16>,
+    upstream_request_id: Option<String>,
     stream: V3ProviderSseStream,
     sse_first_frame_timeout_ms: Option<u64>,
     sse_first_frame_elapsed: std::time::Duration,
@@ -508,6 +512,7 @@ async fn process_direct_sse_stream_with_status(
     let stream = guard_initial_direct_sse_provider_failure_with_timeout_and_status(
         provider_id,
         provider_status,
+        upstream_request_id,
         stream,
         first_event_timeout,
         compatibility_profile,
@@ -538,6 +543,7 @@ pub(crate) async fn guard_initial_direct_sse_provider_failure_with_timeout(
 ) -> V3DirectSourceResult<V3ProviderSseStream> {
     guard_initial_direct_sse_provider_failure_with_timeout_and_status(
         provider_id,
+        None,
         None,
         stream,
         first_event_timeout,
@@ -689,6 +695,7 @@ fn classify_v3_sse_first_frame_fields(
 async fn guard_initial_direct_sse_provider_failure_with_timeout_and_status(
     provider_id: &str,
     provider_status: Option<u16>,
+    upstream_request_id: Option<String>,
     stream: V3ProviderSseStream,
     first_event_timeout: std::time::Duration,
     _compatibility_profile: Option<&str>,
@@ -756,7 +763,7 @@ async fn guard_initial_direct_sse_provider_failure_with_timeout_and_status(
                     status: provider_status,
                     code: Some(code),
                     provider_id: Some(provider_id.to_string()),
-                    upstream_request_id: None,
+                    upstream_request_id,
                     message: Some(message),
                 },
             ))
