@@ -271,7 +271,7 @@ async fn replay_direct(
     );
     let meta = terminals[0]["meta"].clone();
     let source = &meta["observed_error"];
-    eprintln!("stream={stream} committed={committed} sent={upstream_id:?} provider={} status={} kind={} code={} external_status={} upstream_request_id={} stage={}", meta["provider_id"], meta["provider_status"], source["external_error_kind"], source["external_error_code"], source["external_error_status"], source["upstream_request_id"], source["source_stage"]);
+    eprintln!("stream={stream} committed={committed} sent={upstream_id:?} provider={} status={} kind={} code={} external_status={} upstream_request_id={:?} stage={}", meta["provider_id"], meta["provider_status"], source["external_error_kind"], source["external_error_code"], source["external_error_status"], source.get("upstream_request_id"), source["source_stage"]);
     assert_ne!(key.split_once(':').unwrap().1, "up-demo-53");
     drop(home_guard);
     assert_eq!(
@@ -355,7 +355,6 @@ async fn bug0053_gateway_concurrency_limit_after_keepalive() {
 
 #[tokio::test]
 async fn bug0053_gateway_three_exits() {
-    let mut actual = Vec::new();
     for (stream, committed) in [(true, false), (true, true), (false, false)] {
         for id in [None, Some("up-demo-53")] {
             let (_, capture, meta) = replay_direct(true, stream, committed, id).await;
@@ -372,13 +371,13 @@ async fn bug0053_gateway_three_exits() {
             let source = &meta["observed_error"];
             assert_eq!(source["external_error_code"], "gateway_concurrency_limit");
             assert_eq!(source["action"], "terminal_default_floor_exhausted");
-            actual.push(source["upstream_request_id"].clone());
+            assert_eq!(
+                source.get("upstream_request_id"),
+                Some(&json!(id)),
+                "stream={stream} committed={committed} sent={id:?}: {source:#?}"
+            );
         }
     }
-    assert_eq!(
-        json!(actual),
-        json!([null, "up-demo-53", null, "up-demo-53", null, "up-demo-53"])
-    );
 }
 
 #[test]
