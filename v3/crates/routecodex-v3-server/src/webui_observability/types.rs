@@ -109,6 +109,9 @@ pub(crate) struct V3ObsErrorTruth {
     pub upstream_request_id: Option<String>,
     /// `V3Error06ClientProjected.health_action` (typed `V3ErrorActionPlan`).
     pub health_action: Option<V3ObsHealthAction>,
+    /// Typed root cause of the terminal, independent of the public error body.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub terminal_cause: Option<super::V3ProviderTerminalCause>,
     /// Provider health record state observed at attempt time.
     pub health_state: Option<String>,
     /// Provider-failure runtime action label observed at attempt time.

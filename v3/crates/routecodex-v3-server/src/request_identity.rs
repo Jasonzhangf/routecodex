@@ -27,6 +27,7 @@ pub(crate) fn allocate_v3_console_request_identity(
             &output.error_chain,
             (Some(&output.body), None),
             None,
+            None,
         );
         Box::new(foundation_output_response(output))
     })

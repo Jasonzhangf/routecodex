@@ -94,15 +94,32 @@ pub(crate) fn record_v3_webui_error_projection(
                 .and_then(|external| external.status)
                 .is_some_and(|status| (200..300).contains(&status))
     });
-    let (error_category, error_detail) = match (event_code, typed_http200_body_failure) {
-        (Some(code), _) => (
+    let typed_network_collapsed = typed.diagnostic_source.filter(|source| {
+        super::provider_terminal_source_is_observable(source)
+            && source.code != "network_error"
+            && body
+                .and_then(|value| value.pointer("/error/code"))
+                .and_then(Value::as_str)
+                == Some("network_error")
+    });
+    let terminal_cause = typed
+        .diagnostic_source
+        .map(super::provider_terminal_cause)
+        .filter(|cause| *cause != super::V3ProviderTerminalCause::Other);
+    let (error_category, error_detail) = match (
+        event_code,
+        typed_http200_body_failure,
+        typed_network_collapsed,
+    ) {
+        (Some(code), _, _) => (
             code.to_owned(),
             typed
                 .diagnostic_source
                 .map_or_else(|| code.to_owned(), |source| source.message.clone()),
         ),
-        (None, Some(source)) => (source.code.clone(), source.message.clone()),
-        (None, None) => match (body, typed.terminal_disposition) {
+        (None, Some(source), _) => (source.code.clone(), source.message.clone()),
+        (None, None, Some(source)) => (source.code.clone(), source.message.clone()),
+        (None, None, None) => match (body, typed.terminal_disposition) {
             // A real upstream error HTTP status owns the terminal category even
             // when the internal Error06 projection also carries a proxy status.
             (
@@ -193,6 +210,7 @@ pub(crate) fn record_v3_webui_error_projection(
             Some(plan) => Some(v3_obs_health_action_from_plan(plan)?),
             None => None,
         },
+        terminal_cause,
         ..Default::default()
     };
     let meta = V3ObsRequestMeta {
@@ -550,6 +568,7 @@ pub(super) fn merge_v3_obs_error_truth(
                     .upstream_request_id
                     .or(previous.upstream_request_id),
                 health_action: incoming.health_action.or(previous.health_action),
+                terminal_cause: incoming.terminal_cause.or(previous.terminal_cause),
                 health_state: incoming.health_state.or(previous.health_state),
                 action: incoming.action.or(previous.action),
                 failure_count: incoming.failure_count.or(previous.failure_count),

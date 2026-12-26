@@ -10,6 +10,9 @@
 //! - `bug0054_terminal_preserves_rate_limit`: the `request.failed` terminal must
 //!   keep the rate-limit signal in `error_category` instead of degrading it to
 //!   `network_error`.
+//! - `bug0054_truncated_upstream_is_not_rate_limit`: a truncated upstream read
+//!   keeps its typed transport cause instead of collapsing into the generic
+//!   `network_error` terminal category.
 
 use axum::{body::Body, http::StatusCode, response::Response, routing::post, Router};
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
@@ -319,7 +322,11 @@ async fn bug0054_truncated_upstream_is_not_rate_limit() {
     assert!(!wire.contains("response.completed"));
     assert!(!wire.contains("rate_limit_error"));
     assert_eq!(meta["provider_status"], 200);
-    assert_eq!(meta["error_category"], "network_error");
+    assert_eq!(meta["error_category"], "provider_transport_error");
+    assert_eq!(
+        meta["observed_error"]["terminal_cause"],
+        "upstream_interrupted"
+    );
     assert_eq!(
         meta["observed_error"]["source_stage"],
         "V3ProviderReqOutbound09TransportRequest"
@@ -340,5 +347,9 @@ async fn bug0054_terminal_preserves_rate_limit() {
     assert_eq!(
         meta["error_category"], "rate_limit_error",
         "the terminal error category must keep the rate-limit semantics instead of degrading to network_error: {meta:#?}"
+    );
+    assert_eq!(
+        meta["observed_error"]["terminal_cause"],
+        "upstream_rate_limited"
     );
 }

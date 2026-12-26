@@ -143,6 +143,7 @@ fn publish_responses_direct_terminal_outcome(
             error_chain.unwrap_or(&[]),
             (None, Some(category)),
             None,
+            output.diagnostic_source.as_ref(),
         );
     }
     if error_chain.is_some() || output.diagnostic_source.is_some() {

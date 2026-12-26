@@ -1367,6 +1367,7 @@ impl V3DirectSseConsoleFinalizer {
                     projected.status,
                     &projected.chain,
                     Some(&projected.body),
+                    Some(&source),
                 );
                 if let Err(error) = record_v3_webui_error_for_context(
                     &self.context,
@@ -1434,6 +1435,7 @@ pub(crate) fn emit_v3_post_commit_sse_error_sdk_result_console_line_for_context(
                 projected.status,
                 &projected.chain,
                 Some(&projected.body),
+                Some(&projected.diagnostic_source),
             );
             if let Err(error) = record_v3_webui_error_for_context(
                 context,
