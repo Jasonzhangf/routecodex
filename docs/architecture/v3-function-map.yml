@@ -6569,7 +6569,7 @@ features:
   allowed_paths:
   - docs/architecture/dagpipe
   - docs/architecture/manifests/v3.operation_runner.lifecycle.manifest.yml
-  - docs/architecture/manifests/v3.operation_runner.field_profiles.v1.yml
+  - docs/architecture/manifests/v3.operation_runner.arc_schema_registry.v1.json
   - docs/design/v3-unified-operation-runner-design.md
   - docs/goals/v3-unified-operation-runner-astra-r1-plan.md
   - docs/architecture/v3-resource-operation-map.yml

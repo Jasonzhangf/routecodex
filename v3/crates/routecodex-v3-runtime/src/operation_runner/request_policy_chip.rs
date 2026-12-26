@@ -5,14 +5,13 @@
 
 use super::lifecycle::{V3AttemptCleanupReason, V3RequestFinalizeReason};
 use super::request_fsm::{
-    request_error_step, RequestStateTag, V3RequestErrorStepDirective, V3RequestExecutionEnabledOp,
-    V3RequestExecutionOp, V3RequestExecutionOpContext, V3RequestExecutionState,
-    V3RequestExecutionTransitionPlan,
+    request_error_step, RequestStateTag, V3RequestErrorStepDirective, V3RequestExecutionOp,
+    V3RequestExecutionOpContext, V3RequestExecutionState, V3RequestExecutionTransitionPlan,
 };
 use super::table_fsm::l0_chips::{
     l0_match_ordered_rule, V3L0MatchedRulePort, V3L0OrderedRulePolicy,
 };
-use super::table_fsm::{decide_one, select, TableFsmEnabledOp};
+use super::table_fsm::{decide_one, select};
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{arith, cmp, logic, mux};
@@ -35,17 +34,6 @@ const NON_FINALIZED_TAGS: &[RequestStateTag] = &[
     RequestStateTag::Buffering,
     RequestStateTag::ErrorEvaluating,
     RequestStateTag::Committing,
-];
-
-const REQUEST_EXECUTION_OPS: &[V3RequestExecutionOp] = &[
-    V3RequestExecutionOp::PlanExecution,
-    V3RequestExecutionOp::BeginAttempt,
-    V3RequestExecutionOp::BufferResponse,
-    V3RequestExecutionOp::CommitClientResponse,
-    V3RequestExecutionOp::RaiseAttemptError,
-    V3RequestExecutionOp::ApplyErrorDecision,
-    V3RequestExecutionOp::HandoffToRelay,
-    V3RequestExecutionOp::Finalize,
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -515,30 +503,6 @@ pub fn evaluate_request_execution_transition(
     request_execution_policy_circuit()
         .run(&DEFAULT_REQUEST_EXECUTION_COLD_TABLE, hot)
         .map(|out| out.plan)
-}
-
-pub fn enabled_request_execution_operations(
-    state: V3RequestExecutionState,
-    ctx: &V3RequestExecutionOpContext,
-) -> Vec<V3RequestExecutionEnabledOp> {
-    REQUEST_EXECUTION_OPS
-        .iter()
-        .map(|&op| {
-            mux::mux_result_lazy(
-                evaluate_request_execution_transition(state, op, ctx),
-                |_| TableFsmEnabledOp {
-                    op,
-                    enabled: true,
-                    reason: None,
-                },
-                |reason| TableFsmEnabledOp {
-                    op,
-                    enabled: false,
-                    reason: Some(reason),
-                },
-            )
-        })
-        .collect()
 }
 
 pub fn attempt_cleanup_reason_for_finalize(

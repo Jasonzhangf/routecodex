@@ -7,8 +7,7 @@ graphs:
   response: docs/architecture/dagpipe/v3.operation_runner.response.graph.json
   error: docs/architecture/dagpipe/v3.operation_runner.error.graph.json
   error_chain_source: docs/architecture/manifests/error.mainline.yml
-field_profiles: docs/architecture/manifests/v3.operation_runner.field_profiles.v1.yml
-operator_registry_source: docs/architecture/manifests/v3.operation_runner.field_profiles.v1.yml
+arc_schema_registry: docs/architecture/manifests/v3.operation_runner.arc_schema_registry.v1.json
 semantic_matrix: docs/architecture/reviews/v3-protocol-semantic-field-matrix.yml
 metadata_center:
   scope: one_client_request_and_its_provider_attempts
@@ -26,31 +25,6 @@ last_provider_failure_policy:
   terminal: the final or only attempt records no new health failure count, score penalty, cooldown, probe, action wait or recovery hold, with or without an explicit active-key policy. Without an explicit active-key policy, it also makes no automatic retry. Explicit active-key policy retains only its declared same-key retry episode and fourth-failure queue transition, while queue state remains separate from Provider health. Error03 keeps target-local action ownership. Error06 alone qualifies a terminal, and Server alone projects a qualified final HTTP witness. A declared successor remains eligible for private request-local reselection. For an exhausted terminal, Error06 retains internal diagnostic evidence and may emit only v3.error.final_external_http_projection_eligibility for the complete real non-2xx response from the current actual exhausted final identity before business commit; Server then projects that witness through the client entry protocol. Every other terminal source ends only the affected transport without client error bytes or a normal empty completion.
   single_candidate: Target ignores prior automatic cooldown admission while preserving other request constraints; a new request may send again
   forbidden: [router_reentry, last_candidate_rescue_probe, five_blocking_retries, unqualified_internal_or_diagnostic_client_error_payload, normal_empty_completion]
-legacy_conversion_tables:
-  path: v3/crates/routecodex-v3-runtime/tables
-  status: migration_baseline_only
-  post_cutover_authority: field_profiles
-  rule: the new field manifest is the single post-cutover semantic configuration truth; legacy conversion tables are characterization inputs only and must be physically removed at each node cutover
-field_walker_contract:
-  owner: routecodex-v3-runtime
-  traversal: exhaustive_source_paths_once_including_nested_objects_and_arrays
-  directions:
-  - client_request_to_chat
-  - chat_to_provider
-  - provider_response_to_chat
-  - chat_to_client_response
-  object_shape_rule: |
-    `[]` denotes an array-item segment and never satisfies an object branch.
-    A union parent that declares an object container shape lists direct raw
-    child paths without `[]` in shape_children and path_consumers; each raw
-    object path is consumed once per direction. The parent scalar consumer is a
-    branch discriminator only and never consumes object child fields.
-  duplicate_rule: one consumer per path per direction
-  fold_rule: every fold declares input paths, registered operator@version, typed params,
-    and exactly one finalize operator/position
-  error_rule: unknown, duplicate, missing, or unrepresentable fields enter ErrorErr01SourceRaised;
-    internal request 598, internal response 599, network 502, external status preserved;
-    local projection/wire failures never mutate provider health
 caller_owned_manifest:
   owner: routecodex-v3-config
   publish: V3Config04ResourceRegistryBuilt -> V3Config05ManifestPublished

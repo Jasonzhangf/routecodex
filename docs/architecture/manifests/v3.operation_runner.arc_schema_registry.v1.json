@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "contract_id": "v3.operation_runner.arc_schema_registry",
+  "status": "runtime_bound",
+  "owner_feature_id": "v3.unified_operation_runner_design",
+  "arc_schema_registry": {
+    "owner": "routecodex-v3-runtime",
+    "description": "Project-owned ARC schema registry that resolves every graph schema_ref to a concrete DAGpipe SDK ValueType. Only source_request and client_json may use Any because HTTP accepts any syntactically valid JSON value before the protocol owner validates its shape.",
+    "allowed_value_types": ["Any", "null", "Boolean", "Number", "String", "Array", "ArrayOf", "Object"],
+    "schemas": [
+      { "id": "v3.operation_runner.arc.source_request", "schema": "Any" },
+      { "id": "v3.operation_runner.arc.client_json", "schema": "Any" },
+      { "id": "v3.operation_runner.arc.canonical_request", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.target_resolved_request", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.execution_planned_request", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.governed_request", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.standard_provider_request", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.compatible_provider_request", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.provider_wire", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.transport_request", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.provider_raw", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.compatible_provider_response", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.canonical_response", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.governed_response", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.client_semantic_response", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.client_frame", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.source_failure", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.error_source", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.error_classified", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.error_target_local_action", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.error_target_exhaustion", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.error_execution_decision", "schema": "Object" },
+      { "id": "v3.operation_runner.arc.error_client_projected", "schema": "Object" }
+    ]
+  }
+}

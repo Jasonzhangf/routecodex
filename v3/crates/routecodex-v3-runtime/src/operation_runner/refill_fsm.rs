@@ -1,27 +1,16 @@
 // @chip:circuit-pure
 //! Pure zero-IO policy operator for Bounded Refill Chain execution,
-//! driven by declared `@table:transitions`, Ontology write-time budget cardinality,
-//! shared `L0` boolean PLA chip `routecodex.v3.l0.decide_flag_pla`, and AppSDK
-//! combinational operators (`cmp`, `logic`, `mux`).
+//! driven by declared `@table:decisions` PLA rows, Ontology write-time budget
+//! cardinality, shared `L0` boolean PLA chip `routecodex.v3.l0.decide_flag_pla`,
+//! and AppSDK combinational operators (`cmp`, `logic`, `mux`).
 
 pub use super::lifecycle::{V3RefillChainState, V3RefillTransitionPlan};
 use super::table_fsm::l0_chips::{l0_decide_flag_pla, V3L0FlagPlaPolicy, V3L0FlagPlaRow};
-use super::table_fsm::{decide_one, eval_deny_guards, select, DenyGuard, TableFsmEnabledOp};
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, logic, mux};
 use routecodex_v3_config::ontology::describe_chip_inspection;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum V3RefillOp {
-    RequestContinuation,
-    DeliverFinal,
-}
-
-pub type V3RefillEnabledOp = TableFsmEnabledOp<V3RefillOp>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct V3RefillOpContext {
@@ -36,8 +25,6 @@ pub struct V3RefillOpContext {
     pub has_finalized_response: bool,
     pub deadline_active: bool,
 }
-
-type RefillDenyGuard = DenyGuard<V3RefillOpContext>;
 
 fn deny_refill_immediate_delivery(ctx: &V3RefillOpContext) -> bool {
     ctx.deliver_immediately
@@ -74,224 +61,8 @@ fn deny_refill_toolless_complete_nonempty_answer(ctx: &V3RefillOpContext) -> boo
     )
 }
 
-const REFILL_CONTINUATION_DENY_GUARDS: &[RefillDenyGuard] = &[
-    (
-        deny_refill_immediate_delivery,
-        "current round requires immediate delivery",
-    ),
-    (
-        deny_refill_incomplete_response,
-        "refill requires a completed provider response",
-    ),
-    (
-        deny_refill_governed_tool_calls,
-        "response contains governed tool calls",
-    ),
-    (
-        deny_refill_source_summary,
-        "response contains source-explicit summary",
-    ),
-    (
-        deny_refill_budget_exhausted,
-        "bounded consecutive refill budget exhausted",
-    ),
-    (
-        deny_refill_missing_finalized_snapshot,
-        "continuation requires a finalized response snapshot",
-    ),
-    (
-        deny_refill_expired_deadline,
-        "request residence deadline expired",
-    ),
-    (
-        deny_refill_toolless_complete_nonempty_answer,
-        "client provided no tools and response already contains a complete nonempty answer",
-    ),
-];
-
 fn is_refill_terminal(state: V3RefillChainState) -> bool {
     cmp::eq(state, V3RefillChainState::Delivered)
-}
-
-fn guard_request_continuation(
-    _state: V3RefillChainState,
-    ctx: &V3RefillOpContext,
-) -> Result<(), String> {
-    eval_deny_guards(ctx, REFILL_CONTINUATION_DENY_GUARDS)
-}
-
-fn guard_deliver_final(_state: V3RefillChainState, _ctx: &V3RefillOpContext) -> Result<(), String> {
-    Ok(())
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RefillTableState {
-    InitialRound,
-    RefillRound,
-    Delivered,
-}
-
-fn refill_state_is_initial(state: V3RefillChainState) -> bool {
-    cmp::eq(state, V3RefillChainState::InitialRound)
-}
-
-fn refill_state_is_refill_round(state: V3RefillChainState) -> bool {
-    logic::and(
-        cmp::ne(state, V3RefillChainState::InitialRound),
-        cmp::ne(state, V3RefillChainState::Delivered),
-    )
-}
-
-fn refill_state_is_delivered(state: V3RefillChainState) -> bool {
-    cmp::eq(state, V3RefillChainState::Delivered)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RefillStateProbe {
-    Initial,
-    RefillRound,
-    Delivered,
-}
-
-type RefillStateRow = (RefillStateProbe, RefillTableState);
-
-const REFILL_STATE_ROWS: &[RefillStateRow] = &[
-    (RefillStateProbe::Initial, RefillTableState::InitialRound),
-    (RefillStateProbe::RefillRound, RefillTableState::RefillRound),
-    (RefillStateProbe::Delivered, RefillTableState::Delivered),
-];
-
-fn refill_state_probe(kind: RefillStateProbe, state: V3RefillChainState) -> bool {
-    let initial = refill_state_is_initial(state);
-    let delivered = refill_state_is_delivered(state);
-    mux::mux2(
-        cmp::eq(kind, RefillStateProbe::Initial),
-        initial,
-        mux::mux2(
-            cmp::eq(kind, RefillStateProbe::RefillRound),
-            refill_state_is_refill_round(state),
-            delivered,
-        ),
-    )
-}
-
-fn refill_to_table_state(state: V3RefillChainState) -> RefillTableState {
-    select(REFILL_STATE_ROWS, |row| refill_state_probe(row.0, state))
-        .map_or(RefillTableState::InitialRound, |row| row.1)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RefillGuardKind {
-    RequestContinuation,
-    DeliverFinal,
-}
-
-fn refill_guard(
-    kind: RefillGuardKind,
-    state: V3RefillChainState,
-    ctx: &V3RefillOpContext,
-) -> Result<(), String> {
-    mux::mux2_lazy(
-        cmp::eq(kind, RefillGuardKind::RequestContinuation),
-        (),
-        |_| guard_request_continuation(state, ctx),
-        |_| guard_deliver_final(state, ctx),
-    )
-}
-
-#[derive(Debug, Clone, Copy)]
-struct RefillTransition {
-    from: RefillTableState,
-    op: V3RefillOp,
-    guard: RefillGuardKind,
-    #[allow(dead_code)] // declarative transition metadata for table extraction
-    to: RefillTableState,
-    emit: &'static str,
-}
-
-// @table:transitions object=RefillChain module=runtime initial=InitialRound terminal=Delivered
-const REFILL_TRANSITIONS: &[RefillTransition] = &[
-    RefillTransition {
-        from: RefillTableState::InitialRound,
-        op: V3RefillOp::RequestContinuation,
-        guard: RefillGuardKind::RequestContinuation,
-        to: RefillTableState::RefillRound,
-        emit: "refill.continue",
-    },
-    RefillTransition {
-        from: RefillTableState::InitialRound,
-        op: V3RefillOp::DeliverFinal,
-        guard: RefillGuardKind::DeliverFinal,
-        to: RefillTableState::Delivered,
-        emit: "refill.deliver_final",
-    },
-    RefillTransition {
-        from: RefillTableState::RefillRound,
-        op: V3RefillOp::RequestContinuation,
-        guard: RefillGuardKind::RequestContinuation,
-        to: RefillTableState::RefillRound,
-        emit: "refill.continue",
-    },
-    RefillTransition {
-        from: RefillTableState::RefillRound,
-        op: V3RefillOp::DeliverFinal,
-        guard: RefillGuardKind::DeliverFinal,
-        to: RefillTableState::Delivered,
-        emit: "refill.deliver_final",
-    },
-];
-
-const REFILL_OPS: &[V3RefillOp] = &[V3RefillOp::RequestContinuation, V3RefillOp::DeliverFinal];
-
-fn plan_refill_continuation(ctx: &V3RefillOpContext) -> V3RefillTransitionPlan {
-    V3RefillTransitionPlan::ContinueRefill {
-        next_used: ctx.refill_used.saturating_add(1),
-    }
-}
-
-fn plan_refill_delivery(_ctx: &V3RefillOpContext) -> V3RefillTransitionPlan {
-    V3RefillTransitionPlan::DeliverFinal
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RefillPlanKind {
-    ContinueRefill,
-    DeliverFinal,
-}
-
-fn project_refill_plan(kind: RefillPlanKind, ctx: &V3RefillOpContext) -> V3RefillTransitionPlan {
-    mux::mux2(
-        cmp::eq(kind, RefillPlanKind::ContinueRefill),
-        plan_refill_continuation(ctx),
-        plan_refill_delivery(ctx),
-    )
-}
-
-type RefillPlanRow = (&'static str, RefillPlanKind);
-
-const REFILL_PLAN_ROWS: &[RefillPlanRow] = &[
-    ("refill.continue", RefillPlanKind::ContinueRefill),
-    ("refill.deliver_final", RefillPlanKind::DeliverFinal),
-];
-
-fn refill_deny_reason(
-    state: V3RefillChainState,
-    op: V3RefillOp,
-    ctx: &V3RefillOpContext,
-) -> String {
-    let table_state = refill_to_table_state(state);
-    let guard_error = select(REFILL_TRANSITIONS, |row| {
-        row.from == table_state && row.op == op
-    })
-    .and_then(|row| refill_guard(row.guard, state, ctx).err());
-    guard_error.unwrap_or_else(|| {
-        mux::mux2(
-            is_refill_terminal(state),
-            "refill chain is already delivered",
-            "refill transition is not allowed in the current state",
-        )
-        .to_string()
-    })
 }
 
 // @table:decisions object=RefillContinuationPla module=runtime
@@ -419,48 +190,6 @@ pub(crate) fn refill_continuation_policy_chain_descriptor() -> Value {
     describe_chip_inspection(&refill_continuation_policy_circuit().inspect())
 }
 
-pub fn enabled_refill_operations(
-    state: V3RefillChainState,
-    ctx: &V3RefillOpContext,
-) -> Vec<V3RefillEnabledOp> {
-    let table_state = refill_to_table_state(state);
-    REFILL_OPS
-        .iter()
-        .map(|&op| {
-            let allowed = select(REFILL_TRANSITIONS, |row| {
-                row.from == table_state
-                    && row.op == op
-                    && refill_guard(row.guard, state, ctx).is_ok()
-            })
-            .is_some();
-            V3RefillEnabledOp {
-                op,
-                enabled: allowed,
-                reason: (!allowed).then(|| refill_deny_reason(state, op, ctx)),
-            }
-        })
-        .collect()
-}
-
-pub fn evaluate_refill_transition(
-    state: V3RefillChainState,
-    op: V3RefillOp,
-    ctx: &V3RefillOpContext,
-) -> Result<V3RefillTransitionPlan, String> {
-    let table_state = refill_to_table_state(state);
-    let row = decide_one(
-        REFILL_TRANSITIONS,
-        |row| {
-            row.from == table_state && row.op == op && refill_guard(row.guard, state, ctx).is_ok()
-        },
-        |row| *row,
-    )
-    .map_err(|_| refill_deny_reason(state, op, ctx))?;
-    select(REFILL_PLAN_ROWS, |candidate| candidate.0 == row.emit)
-        .map(|candidate| project_refill_plan(candidate.1, ctx))
-        .ok_or_else(|| "refill transition has no plan projection".to_string())
-}
-
 pub fn apply_refill_transition(
     _state: V3RefillChainState,
     plan: &V3RefillTransitionPlan,
@@ -571,59 +300,6 @@ mod tests {
                 },
             ),
             V3RefillTransitionPlan::ContinueRefill { next_used: 1 }
-        );
-    }
-
-    #[test]
-    fn refill_transition_table_drives_transition_and_enabled_operations() {
-        let ctx = base_ctx();
-        assert_eq!(
-            evaluate_refill_transition(
-                V3RefillChainState::InitialRound,
-                V3RefillOp::RequestContinuation,
-                &ctx,
-            )
-            .unwrap(),
-            V3RefillTransitionPlan::ContinueRefill { next_used: 1 }
-        );
-        assert_eq!(
-            evaluate_refill_transition(
-                V3RefillChainState::Delivered,
-                V3RefillOp::RequestContinuation,
-                &ctx,
-            )
-            .unwrap_err(),
-            "refill chain is already delivered"
-        );
-        let refused_ctx = V3RefillOpContext {
-            has_tool_calls: true,
-            ..base_ctx()
-        };
-        assert_eq!(
-            evaluate_refill_transition(
-                V3RefillChainState::InitialRound,
-                V3RefillOp::RequestContinuation,
-                &refused_ctx,
-            )
-            .unwrap_err(),
-            "response contains governed tool calls"
-        );
-        let delivered_ops = enabled_refill_operations(V3RefillChainState::Delivered, &ctx);
-        assert!(delivered_ops.iter().all(|op| !op.enabled));
-
-        let toolless_answered_ctx = V3RefillOpContext {
-            has_client_tools: false,
-            has_complete_nonempty_answer: true,
-            ..base_ctx()
-        };
-        assert_eq!(
-            evaluate_refill_transition(
-                V3RefillChainState::InitialRound,
-                V3RefillOp::RequestContinuation,
-                &toolless_answered_ctx,
-            )
-            .unwrap_err(),
-            "client provided no tools and response already contains a complete nonempty answer"
         );
     }
 }

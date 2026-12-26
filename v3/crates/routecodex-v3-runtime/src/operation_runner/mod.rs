@@ -26,29 +26,24 @@ pub(crate) mod plan_execution;
 mod plan_mode_fsm;
 pub(crate) use plan_mode_fsm::execution_mode_policy_chain_descriptor;
 pub use plan_mode_fsm::{
-    apply_execution_mode_transition, enabled_execution_mode_operations,
-    evaluate_execution_mode_transition, resolve_execution_mode_plan, V3ExecutionModeEnabledOp,
-    V3ExecutionModePlanContext, V3ExecutionModePlanOp, V3ExecutionModePlanState,
-    V3ExecutionModeRejection, V3ExecutionModeTransitionPlan,
+    resolve_execution_mode_plan, V3ExecutionModePlanContext, V3ExecutionModeRejection,
 };
 pub(crate) mod precompiled;
 mod refill_fsm;
 pub(crate) use refill_fsm::refill_continuation_policy_chain_descriptor;
 pub use refill_fsm::{
-    apply_refill_transition, enabled_refill_operations, evaluate_refill_round,
-    evaluate_refill_transition, V3RefillChainState, V3RefillEnabledOp, V3RefillOp,
-    V3RefillOpContext, V3RefillTransitionPlan,
+    apply_refill_transition, evaluate_refill_round, V3RefillChainState, V3RefillOpContext,
+    V3RefillTransitionPlan,
 };
 mod request_fsm;
 mod request_policy_chip;
 pub(crate) use request_fsm::request_execution_policy_chain_descriptor;
 pub use request_fsm::{
     apply_request_execution_transition, attempt_cleanup_reason_for_finalize,
-    derive_request_finalize_reason, enabled_request_execution_operations,
-    evaluate_request_error_step, evaluate_request_execution_transition, resolve_request_error_step,
-    V3RequestErrorStepDirective, V3RequestExecutionDriver, V3RequestExecutionEnabledOp,
-    V3RequestExecutionOp, V3RequestExecutionOpContext, V3RequestExecutionState,
-    V3RequestExecutionTransitionPlan,
+    derive_request_finalize_reason, evaluate_request_error_step,
+    evaluate_request_execution_transition, resolve_request_error_step, V3RequestErrorStepDirective,
+    V3RequestExecutionDriver, V3RequestExecutionOp, V3RequestExecutionOpContext,
+    V3RequestExecutionState, V3RequestExecutionTransitionPlan,
 };
 mod request_ingress;
 pub(crate) use precompiled::run_precompiled_request_ingress;
@@ -82,8 +77,8 @@ pub use response::v3_test_set_response_frame_fault;
 
 const REQUEST_GRAPH_JSON: &str =
     include_str!("../../../../../docs/architecture/dagpipe/v3.operation_runner.request.graph.json");
-const FIELD_PROFILES_YAML: &str = include_str!(
-    "../../../../../docs/architecture/manifests/v3.operation_runner.field_profiles.v1.yml"
+const ARC_SCHEMA_REGISTRY_JSON: &str = include_str!(
+    "../../../../../docs/architecture/manifests/v3.operation_runner.arc_schema_registry.v1.json"
 );
 const CANONICAL_REQUEST_GRAPH_ID: &str = "v3.operation_runner.request";
 const CANONICAL_REQUEST_GRAPH_VERSION: &str = "1";
@@ -192,7 +187,7 @@ fn request_capture_identity(graph: &CompiledGraph, execution_id: String) -> Iden
 }
 
 #[derive(Deserialize)]
-struct FieldProfileManifest {
+struct ArcSchemaRegistryManifest {
     arc_schema_registry: ArcSchemaRegistry,
 }
 
@@ -210,14 +205,14 @@ struct ArcSchemaEntry {
 fn project_arc_schema_registry(
     source: &str,
 ) -> Result<HashMap<String, String>, OperationRunnerError> {
-    let manifest: FieldProfileManifest = serde_yaml::from_str(source).map_err(|error| {
+    let manifest: ArcSchemaRegistryManifest = serde_json::from_str(source).map_err(|error| {
         OperationRunnerError::new(format!(
-            "invalid field-profile ARC schema registry: {error}"
+            "invalid operation-runner ARC schema registry: {error}"
         ))
     })?;
     if manifest.arc_schema_registry.schemas.is_empty() {
         return Err(OperationRunnerError::new(
-            "field-profile ARC schema registry is empty",
+            "operation-runner ARC schema registry is empty",
         ));
     }
 
@@ -226,7 +221,7 @@ fn project_arc_schema_registry(
         let id = entry.id;
         if schemas.insert(id.clone(), entry.schema).is_some() {
             return Err(OperationRunnerError::new(format!(
-                "field-profile ARC schema registry contains duplicate `{id}`"
+                "operation-runner ARC schema registry contains duplicate `{id}`"
             )));
         }
     }
@@ -290,12 +285,12 @@ fn validate_arc_schema(
 
 fn parse_canonical_request_graph(
     graph_source: &str,
-    field_profiles_source: &str,
+    arc_schema_registry_source: &str,
 ) -> Result<(Value, HashMap<String, String>), OperationRunnerError> {
     let graph: Value = serde_json::from_str(graph_source).map_err(|error| {
         OperationRunnerError::new(format!("invalid request graph JSON: {error}"))
     })?;
-    let registry = project_arc_schema_registry(field_profiles_source)?;
+    let registry = project_arc_schema_registry(arc_schema_registry_source)?;
     let canonical_graph_id = required_string(&graph, "id", "request graph")?;
     if canonical_graph_id != CANONICAL_REQUEST_GRAPH_ID {
         return Err(OperationRunnerError::new(format!(
@@ -410,9 +405,10 @@ fn extract_single_node_slice(
 
 fn request_capture_graph_slice_from_sources(
     graph_source: &str,
-    field_profiles_source: &str,
+    arc_schema_registry_source: &str,
 ) -> Result<Graph, OperationRunnerError> {
-    let (graph, registry) = parse_canonical_request_graph(graph_source, field_profiles_source)?;
+    let (graph, registry) =
+        parse_canonical_request_graph(graph_source, arc_schema_registry_source)?;
     let capture_node = validate_single_node_arc_schemas(
         &graph,
         CAPTURE_NODE_ID,
@@ -450,9 +446,10 @@ fn request_capture_graph_slice_from_sources(
 #[cfg(test)]
 fn request_project_standard_graph_slice_from_sources(
     graph_source: &str,
-    field_profiles_source: &str,
+    arc_schema_registry_source: &str,
 ) -> Result<Graph, OperationRunnerError> {
-    let (graph, registry) = parse_canonical_request_graph(graph_source, field_profiles_source)?;
+    let (graph, registry) =
+        parse_canonical_request_graph(graph_source, arc_schema_registry_source)?;
     validate_single_node_arc_schemas(
         &graph,
         PROJECT_STANDARD_NODE_ID,
@@ -472,7 +469,7 @@ fn request_project_standard_graph_slice_from_sources(
 
 #[cfg(test)]
 fn request_project_standard_graph_slice() -> Result<Graph, OperationRunnerError> {
-    request_project_standard_graph_slice_from_sources(REQUEST_GRAPH_JSON, FIELD_PROFILES_YAML)
+    request_project_standard_graph_slice_from_sources(REQUEST_GRAPH_JSON, ARC_SCHEMA_REGISTRY_JSON)
 }
 
 #[cfg(test)]
@@ -488,7 +485,7 @@ pub(crate) fn compile_v3_operation_runner_request_project_standard_provider_requ
 }
 
 fn request_capture_graph_slice() -> Result<Graph, OperationRunnerError> {
-    request_capture_graph_slice_from_sources(REQUEST_GRAPH_JSON, FIELD_PROFILES_YAML)
+    request_capture_graph_slice_from_sources(REQUEST_GRAPH_JSON, ARC_SCHEMA_REGISTRY_JSON)
 }
 
 pub fn compile_v3_operation_runner_request_capture_client_json(
