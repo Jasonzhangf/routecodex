@@ -930,10 +930,10 @@ async fn request_counter_write_failure_preserves_responses_and_counts() {
 }
 
 #[tokio::test]
-async fn issue56fddb7_chat_relay_idle_timeout_after_residence_ends_transport() {
+async fn issue56fddb7_chat_relay_idle_timeout_after_residence_switches_provider() {
     let _guard = TEST_LOCK.lock().await;
     let mut entry = start_with_budgets(250, 5_000, 500, true, true, "relay").await;
-    let mut response = reqwest::Client::builder()
+    let response = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
         .build()
@@ -943,49 +943,47 @@ async fn issue56fddb7_chat_relay_idle_timeout_after_residence_ends_transport() {
         .send()
         .await
         .unwrap();
-    let mut wire = Vec::new();
-    let ended = loop {
-        match response.chunk().await {
-            Ok(Some(bytes)) => wire.extend_from_slice(&bytes),
-            result => break result,
-        }
-    };
+    let status = response.status();
+    let wire = response.text().await.unwrap();
     let attempts: Vec<_> = std::iter::from_fn(|| entry.captures.try_recv().ok())
         .map(|event| event["model"].clone())
         .collect();
     entry.stop().await;
-    assert_eq!(attempts, [json!("wire-e041a3b")]);
-    assert!(ended.is_err_and(|error| !error.is_timeout()));
-    let wire = String::from_utf8(wire).unwrap();
-    assert!(
-        !wire.contains("[DONE]") && !wire.contains("deadline-reasoning"),
-        "{wire}"
-    );
+    assert_eq!(status, StatusCode::OK, "{wire}");
+    assert_eq!(attempts, [json!("wire-e041a3b"), json!("wire-recover")]);
+    assert!(wire.contains("sibling-success"), "{wire}");
+    assert!(wire.contains("[DONE]"), "{wire}");
+    assert!(!wire.contains("deadline-reasoning"), "{wire}");
 }
 
 #[tokio::test]
-async fn expired_request_never_dispatches_or_cools_backup_candidate() {
+async fn expired_request_switches_to_backup_candidate_without_cooling_backup() {
     let _guard = TEST_LOCK.lock().await;
     let mut entry = start_with_budgets(250, 5_000, 500, true, true, "direct").await;
-    let body = json!({"input":"deadline-no-backup-budget","stream":true}).to_string();
-    let mut socket = TcpStream::connect(entry.handle.listeners[0].addr)
+    let response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap()
+        .post(format!("{}/v1/responses", entry.base()))
+        .json(&json!({"input":"deadline-no-backup-budget","stream":true}))
+        .send()
         .await
         .unwrap();
-    socket.write_all(format!("POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
-    let mut wire = Vec::new();
-    let _ = timeout(Duration::from_secs(2), socket.read_to_end(&mut wire))
-        .await
-        .expect("expired residence must not wait for recovery admission");
-    assert!(!String::from_utf8_lossy(&wire).contains("response.completed"));
-    assert!(!String::from_utf8_lossy(&wire).contains("\"error\""));
+    assert_eq!(response.status(), StatusCode::OK);
+    let wire = response.text().await.unwrap();
+    assert!(wire.contains("sibling-success"), "{wire}");
+    assert!(wire.contains("response.completed"), "{wire}");
+    assert!(!wire.contains("deadline-reasoning"), "{wire}");
     assert_eq!(
         entry.captures.recv().await.unwrap()["model"],
         "wire-e041a3b"
     );
-    assert!(
-        entry.captures.try_recv().is_err(),
-        "expired request dispatched backup"
+    assert_eq!(
+        entry.captures.recv().await.unwrap()["model"],
+        "wire-recover"
     );
+    assert!(entry.captures.try_recv().is_err());
     let pool = cooldown_pool(&entry).await;
     let entries = pool["entries"].as_array().unwrap();
     assert!(
@@ -994,38 +992,9 @@ async fn expired_request_never_dispatches_or_cools_backup_candidate() {
     );
     assert!(
         entries.iter().all(|item| item["model_id"] != "recover"),
-        "unattempted backup cooled: {pool}"
+        "healthy backup cooled: {pool}"
     );
-    let response = reqwest::Client::new()
-        .post(format!("{}/v1/responses", entry.base()))
-        .json(&json!({"input":"deadline-no-backup-budget","stream":true}))
-        .send()
-        .await
-        .unwrap();
-    // One failed attempt is below the real cooldown threshold. A fresh
-    // request selects the same eligible identity and reaches its own timeout;
-    // it does not inherit a synthetic pre-cool hold from the earlier request.
-    assert!(
-        response.text().await.is_err(),
-        "the repeated incomplete attempt must break transport"
-    );
-    assert_eq!(
-        entry.captures.recv().await.unwrap()["model"],
-        "wire-e041a3b"
-    );
-    assert!(entry.captures.try_recv().is_err());
-    let response = reqwest::Client::new()
-        .post(format!("{}/v1/responses", entry.base()))
-        .json(&json!({"model":"backup.recover","input":"healthy-sibling","stream":true}))
-        .send()
-        .await
-        .unwrap();
-    assert!(response.text().await.unwrap().contains("sibling-success"));
-    assert_eq!(
-        entry.captures.recv().await.unwrap()["model"],
-        "wire-recover"
-    );
-    eprintln!("e041a3b-deadline backup-dispatched=false cooldown={pool}");
+    eprintln!("e041a3b-deadline backup-dispatched=true cooldown={pool}");
     entry.stop().await;
 }
 
@@ -1068,7 +1037,8 @@ async fn client_disconnect_releases_activity_without_provider_cooldown() {
 }
 
 #[tokio::test]
-async fn idle_timeout_after_unaccepted_business_frame_breaks_transport_without_backup_dispatch() {
+async fn idle_timeout_after_unaccepted_business_frame_switches_to_backup_then_breaks_on_exhaustion()
+{
     let _guard = TEST_LOCK.lock().await;
     let mut entry = start_with_budgets(250, 5_000, 600, true, true, "direct").await;
 
@@ -1083,12 +1053,12 @@ async fn idle_timeout_after_unaccepted_business_frame_breaks_transport_without_b
     );
 
     assert!(
-        elapsed <= Duration::from_millis(2000),
-        "committed stream took {elapsed:?}; expected the 600ms provider idle timeout"
+        elapsed <= Duration::from_millis(3000),
+        "committed stream took {elapsed:?}; expected primary + backup 600ms idle timeouts"
     );
     assert!(
-        elapsed >= Duration::from_millis(500),
-        "committed stream ended before the provider idle window: {elapsed:?}"
+        elapsed >= Duration::from_millis(1000),
+        "committed stream ended before trying both primary and backup idle windows: {elapsed:?}"
     );
     assert!(
         wire_text.starts_with("HTTP/1.1 200") && wire_text.contains("text/event-stream"),
@@ -1123,10 +1093,12 @@ async fn idle_timeout_after_unaccepted_business_frame_breaks_transport_without_b
         entry.captures.recv().await.unwrap()["model"],
         "wire-e041a3b"
     );
-    assert!(
-        entry.captures.try_recv().is_err(),
-        "committed first frame dispatched backup after the client channel committed"
+    assert_eq!(
+        entry.captures.recv().await.unwrap()["model"],
+        "wire-recover",
+        "primary idle timeout past residence must switch to backup before breaking transport"
     );
+    assert!(entry.captures.try_recv().is_err());
 
     let client = reqwest::Client::builder()
         .no_proxy()

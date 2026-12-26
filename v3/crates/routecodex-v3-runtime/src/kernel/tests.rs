@@ -281,7 +281,8 @@ async fn direct_expired_sse_timeout_releases_owned_trial_without_deferring_it() 
     assert!(stream.next().await.unwrap().is_ok());
     let source = expect_ordinary_source(stream.next().await.unwrap());
     assert_eq!(source.code, "provider_response_sse_inter_event_timeout");
-    let result = run_v3_direct_provider_failure_policy(
+    // With an eligible backup provider, even an expired SSE timeout MUST switch.
+    let switch_result = run_v3_direct_provider_failure_policy(
         &V3DirectProviderFailurePolicyContext {
             manifest: Some(&manifest),
             failure_session_scope: &scope,
@@ -289,6 +290,78 @@ async fn direct_expired_sse_timeout_releases_owned_trial_without_deferring_it() 
             recovery_control: Some(&control),
             availability: &health.session_bound_availability(&scope),
             expanded: Some(&plan.expanded),
+            deterministic_sample: 0,
+        },
+        &selected,
+        source.clone(),
+        200,
+        &mut V3DirectProviderFailurePolicyState {
+            trace: &mut Vec::new(),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        switch_result.decision.action,
+        V3Error05ExecutionAction::Reselect
+    );
+    assert_eq!(
+        switch_result
+            .retry_selected
+            .as_ref()
+            .expect("must select backup provider")
+            .candidate
+            .provider_id,
+        "backup"
+    );
+    let switch_event = switch_result.event.unwrap();
+    assert_eq!(switch_event.action, "switch_provider");
+    assert!(switch_event.next_provider_key.is_some());
+
+    // When truly exhausted (no remaining eligible backup), an expired SSE
+    // timeout projects terminal and releases the owned trial cleanly without a
+    // cadence penalty. Use a fresh control/store so the switch assertion above
+    // has not already deferred the trial episode.
+    let exhausted_health =
+        V3ProviderFailureRuntimeHealth::from_manifest_for_isolated_tests(&manifest);
+    let exhausted_store = exhausted_health.store();
+    exhausted_store
+        .add_cooldown_entry_for_interface(
+            V3ProviderIdentityRef::new(&c.provider_id, Some(&c.auth_alias), Some(&c.model_id)),
+            &c.interface_id,
+            "probe",
+            1_000,
+            now - 1_000,
+        )
+        .unwrap();
+    let acquire_exhausted = |ctrl: &V3RequestExecutionControl| {
+        ctrl.acquire_business_recovery_trial(
+            &exhausted_store,
+            &c.provider_id,
+            &c.interface_id,
+            &c.auth_alias,
+            &c.model_id,
+            now,
+        )
+        .unwrap()
+    };
+    let exhausted_control = V3RequestExecutionControl::from_manifest(&manifest, "test").unwrap();
+    let exhausted_next = V3RequestExecutionControl::from_manifest(&manifest, "test").unwrap();
+    assert!(acquire_exhausted(&exhausted_control));
+    assert!(!acquire_exhausted(&exhausted_next));
+    let mut exhausted_expanded = plan.expanded.clone();
+    exhausted_expanded
+        .candidates
+        .retain(|candidate| candidate.provider_id == "trial");
+    let result = run_v3_direct_provider_failure_policy(
+        &V3DirectProviderFailurePolicyContext {
+            manifest: Some(&manifest),
+            failure_session_scope: &scope,
+            provider_health: &exhausted_health,
+            recovery_control: Some(&exhausted_control),
+            availability: &exhausted_health.session_bound_availability(&scope),
+            expanded: Some(&exhausted_expanded),
             deterministic_sample: 0,
         },
         &selected,
@@ -308,13 +381,13 @@ async fn direct_expired_sse_timeout_releases_owned_trial_without_deferring_it() 
     assert!(result.retry_selected.is_none());
     let event = result.event.unwrap();
     assert!(event.next_provider_key.is_none());
-    assert_eq!(event.action, "terminal_no_response");
+    assert_eq!(event.action, "terminal_default_floor_exhausted");
     assert!(
-        acquire(&next),
+        acquire_exhausted(&exhausted_next),
         "terminal failure must release the owned trial without a cadence penalty"
     );
     assert!(
-        !acquire(&control),
+        !acquire_exhausted(&exhausted_control),
         "the next request must hold a real exclusive trial, not an erased cooldown"
     );
     assert_eq!(event.health_state, "last_candidate_terminal");
