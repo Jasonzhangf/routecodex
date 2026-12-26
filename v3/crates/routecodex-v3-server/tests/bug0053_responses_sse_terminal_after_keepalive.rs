@@ -1,0 +1,283 @@
+//! Public-entry regression for canonical issue `0053`.
+//!
+//! The controlled upstream holds the attempt long enough for the client SSE
+//! keepalive to fire, then answers HTTP 200 with a provider SSE error
+//! (`event: error`, `rate_limit_error`) while no other candidate exists.
+//!
+//! - `bug0053_client_never_sees_a_silent_eof_after_keepalive`: with a keepalive
+//!   already written, the client must not observe a clean end of stream with no
+//!   failure signal. It must observe a transport failure or an explicit
+//!   terminal/error frame.
+//! - `bug0053_terminal_preserves_rate_limit_category`: the single terminal row
+//!   must keep the rate-limit category instead of degrading it to
+//!   `network_error`, and must keep the typed upstream code.
+//!
+//! Command:
+//! `CARGO_NET_OFFLINE=true cargo test --locked -p routecodex-v3-server
+//!  --test bug0053_responses_sse_terminal_after_keepalive -- --nocapture
+//!  --test-threads=1`
+
+use axum::{
+    body::Body,
+    http::StatusCode,
+    response::Response,
+    routing::post,
+    Router,
+};
+use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
+use routecodex_v3_server::spawn_v3_server_aggregate;
+use serde_json::{json, Value};
+use std::{path::PathBuf, time::Duration};
+
+#[path = "../../../crates/routecodex-v3-runtime/tests/support/hub_v1_fixture.rs"]
+mod hub_v1_fixture;
+#[path = "../../../crates/routecodex-v3-runtime/tests/support/test_ports.rs"]
+mod test_ports;
+#[path = "support/fa22072_test_home.rs"]
+mod fa22072_test_home;
+
+static TEST_LOCK: fa22072_test_home::ServerTestLock = fa22072_test_home::ServerTestLock::new();
+
+const AUTH_ENV: &str = "ISSUE_BUG0053_KEY";
+const CLIENT_MODEL: &str = "bug0053-client";
+const WIRE_MODEL: &str = "bug0053-wire";
+const KEEPALIVE_ENV: &str = "ROUTECODEX_HTTP_SSE_KEEPALIVE_MS";
+const KEEPALIVE_MS: &str = "50";
+
+struct TestEnv {
+    previous_keepalive: Option<std::ffi::OsString>,
+    previous_auth: Option<std::ffi::OsString>,
+}
+
+impl TestEnv {
+    fn install() -> Self {
+        let previous_keepalive = std::env::var_os(KEEPALIVE_ENV);
+        let previous_auth = std::env::var_os(AUTH_ENV);
+        std::env::set_var(KEEPALIVE_ENV, KEEPALIVE_MS);
+        std::env::set_var(AUTH_ENV, "bug0053-controlled-key");
+        Self {
+            previous_keepalive,
+            previous_auth,
+        }
+    }
+}
+
+impl Drop for TestEnv {
+    fn drop(&mut self) {
+        match self.previous_keepalive.take() {
+            Some(value) => std::env::set_var(KEEPALIVE_ENV, value),
+            None => std::env::remove_var(KEEPALIVE_ENV),
+        }
+        match self.previous_auth.take() {
+            Some(value) => std::env::set_var(AUTH_ENV, value),
+            None => std::env::remove_var(AUTH_ENV),
+        }
+    }
+}
+
+fn manifest(server_port: u16, upstream_port: u16) -> routecodex_v3_config::V3Config05ManifestPublished {
+    let source = format!(
+        r#"
+version = 3
+{declaration}
+[servers.bug0053]
+bind = "127.0.0.1"
+port = {server_port}
+routing_group = "bug0053"
+endpoints = ["responses"]
+{execution}
+[providers.bug0053]
+type = "responses"
+base_url = "http://127.0.0.1:{upstream_port}/v1"
+default_model = "{wire_model}"
+auth = {{ type = "api_key", entries = [{{ alias = "a", env = "{auth_env}" }}] }}
+health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
+responses = {{ process = "direct", streaming = "always" }}
+[providers.bug0053.models."{wire_model}"]
+wire_name = "{wire_model}"
+aliases = ["{client_model}"]
+supports_streaming = true
+capabilities = ["text"]
+[route_groups.bug0053.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [{{ kind = "provider_model", provider = "bug0053", model = "{wire_model}", key = "a", priority = 1 }}]
+[debug]
+log_console = false
+snapshots = true
+"#,
+        declaration = hub_v1_fixture::hub_v1_test_declaration(),
+        execution = hub_v1_fixture::hub_v1_server_execution("bug0053"),
+        wire_model = WIRE_MODEL,
+        client_model = CLIENT_MODEL,
+        auth_env = AUTH_ENV,
+    );
+    compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap()
+}
+
+fn request_records_path(home: &std::path::Path, port: u16) -> PathBuf {
+    home.join(".rcc")
+        .join("logs")
+        .join(format!("server-v3-{port}.request-records.jsonl"))
+}
+
+fn read_rows_strict(path: &std::path::Path) -> Vec<Value> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str::<Value>(line)
+                .unwrap_or_else(|error| panic!("invalid request-record line: {error}: {line}"))
+        })
+        .map(|line| {
+            line.get("row")
+                .cloned()
+                .unwrap_or_else(|| panic!("request-record line has no row: {line}"))
+        })
+        .collect()
+}
+
+fn is_terminal(row: &Value) -> bool {
+    matches!(
+        row["event_type"].as_str(),
+        Some("request.completed" | "request.failed" | "request.cancelled")
+    )
+}
+
+struct ClientCapture {
+    status: Option<StatusCode>,
+    bytes: Vec<u8>,
+    transport_error: Option<String>,
+    clean_eof: bool,
+}
+
+impl ClientCapture {
+    fn body_lossy(&self) -> String {
+        String::from_utf8_lossy(&self.bytes).into_owned()
+    }
+
+    fn diagnostic(&self) -> String {
+        format!(
+            "status={:?} bytes={} body={:?} transport_error={:?} clean_eof={}",
+            self.status,
+            self.bytes.len(),
+            self.body_lossy(),
+            self.transport_error,
+            self.clean_eof
+        )
+    }
+}
+
+async fn replay_after_keepalive() -> (StatusCode, ClientCapture, Value) {
+    let (home_guard, _lock) = TEST_LOCK.lock().await;
+    let home = std::env::var("HOME").map(PathBuf::from).unwrap();
+    let _env = TestEnv::install();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new().route(
+        "/v1/responses",
+        post(|| async {
+            // Hold the attempt past one client keepalive window so the
+            // committed client channel has already written its keepalive.
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Response::builder()
+                .status(StatusCode::OK)
+                .header("content-type", "text/event-stream")
+                .body(Body::from(
+                    "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow down\"}}\n\n",
+                ))
+                .unwrap()
+        }),
+    );
+    let upstream = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let server_port = test_ports::free_port();
+    let handle = spawn_v3_server_aggregate(manifest(server_port, port))
+        .await
+        .unwrap();
+    let mut response = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(45))
+        .build()
+        .unwrap()
+        .post(format!("http://{}/v1/responses", handle.listeners[0].addr))
+        .json(&json!({"model": CLIENT_MODEL, "input": "test", "stream": true}))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let mut bytes = Vec::new();
+    let mut transport_error = None;
+    let mut clean_eof = false;
+    loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+            Ok(None) => {
+                clean_eof = true;
+                break;
+            }
+            Err(error) => {
+                transport_error = Some(error.to_string());
+                break;
+            }
+        }
+    }
+    let capture = ClientCapture {
+        status: Some(status),
+        bytes,
+        transport_error,
+        clean_eof,
+    };
+    eprintln!("[bug0053] client {}", capture.diagnostic());
+    assert!(handle.shutdown().await.is_empty());
+    upstream.abort();
+    let rows = read_rows_strict(&request_records_path(&home, server_port));
+    let terminals = rows.iter().filter(|row| is_terminal(row)).collect::<Vec<_>>();
+    assert_eq!(
+        terminals.len(),
+        1,
+        "one gateway SSE error must write exactly one terminal row: {rows:#?}"
+    );
+    assert_eq!(
+        terminals[0]["event_type"], "request.failed",
+        "a gateway SSE error is a failed terminal: {rows:#?}"
+    );
+    let meta = terminals[0]["meta"].clone();
+    drop(home_guard);
+    (status, capture, meta)
+}
+
+#[tokio::test]
+async fn bug0053_client_never_sees_a_silent_eof_after_keepalive() {
+    let (_status, capture, _meta) = replay_after_keepalive().await;
+    let body = capture.body_lossy();
+    let explicit_frame = body.split("\n\n").any(|frame| {
+        frame
+            .lines()
+            .any(|line| matches!(line, "event: error" | "event: response.failed"))
+            && frame.contains("data: ")
+    });
+    assert!(
+        capture.transport_error.is_some() || explicit_frame,
+        "after a keepalive, a gateway SSE error must reach the client as a transport failure or an explicit error frame, never a clean EOF: {}",
+        capture.diagnostic()
+    );
+    assert!(
+        !capture.clean_eof || explicit_frame,
+        "the client must not see a clean end of stream with only keepalives: {}",
+        capture.diagnostic()
+    );
+}
+
+#[tokio::test]
+async fn bug0053_terminal_preserves_rate_limit_category() {
+    let (_status, _capture, meta) = replay_after_keepalive().await;
+    assert_eq!(
+        meta["observed_error"]["external_error_code"], "rate_limit_error",
+        "the typed source must keep the upstream rate-limit code: {meta:#?}"
+    );
+    assert_eq!(
+        meta["error_category"], "rate_limit_error",
+        "the terminal category must keep the rate-limit semantics instead of degrading to network_error: {meta:#?}"
+    );
+}
