@@ -344,16 +344,6 @@ impl V3UserConfigStore {
         }
     }
 
-    pub fn with_internal_authoring(
-        path: impl Into<PathBuf>,
-        internal_authoring: V3Config02AuthoringParsed,
-    ) -> Self {
-        Self {
-            path: path.into(),
-            internal_authoring,
-        }
-    }
-
     pub fn path(&self) -> &Path {
         &self.path
     }

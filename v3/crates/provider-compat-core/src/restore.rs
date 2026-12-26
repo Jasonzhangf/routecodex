@@ -130,26 +130,3 @@ pub fn restore_response_compat(
     }
     restore_common(payload, plan)
 }
-pub fn restore_sse_event_compat(
-    event: &mut Value,
-    plan: &CompatRestorePlan,
-) -> Result<(), CompatError> {
-    {
-        let mut state = plan.custom_sse.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(state) = state.as_mut() {
-            crate::apply_custom_tool_function_sse_event_compat(event, state);
-        }
-    }
-    if let Some(response) = event.get_mut("response") {
-        if let Some(binding) = &plan.custom_binding {
-            *response = crate::apply_custom_tool_function_response_compat(
-                std::mem::take(response),
-                binding,
-            );
-        }
-    }
-    if let Some(binding) = &plan.zen_tcm_binding {
-        crate::opencode_zen_tcm::apply_opencode_zen_tcm_response(event, binding);
-    }
-    restore_common(event, plan)
-}

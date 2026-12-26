@@ -588,15 +588,6 @@ impl V3ServerAggregateHandle {
         &self.active_key_control_startup_details
     }
 
-    #[doc(hidden)]
-    pub async fn wait_for_codex_sample_persistence(&self) -> Result<(), String> {
-        self.codex_sample_persist_worker
-            .as_ref()
-            .ok_or_else(|| "codex sample persist worker is not running".to_string())?
-            .wait_until_idle()
-            .await
-    }
-
     pub async fn shutdown(mut self) -> V3ServerCloseReport {
         let mut report = self.close_active_key_controls().await;
         self.probe_lifecycle.terminate();
@@ -860,25 +851,7 @@ pub async fn spawn_v3_server_aggregate_for_managed_startup(
         admin_webui,
         admin_config_path,
         hooks_sidecar_socket,
-        None,
         active_key_startup,
-        #[cfg(test)]
-        None,
-    )
-    .await
-}
-
-pub async fn spawn_v3_server_aggregate_with_health_observation_clock(
-    manifest: V3Config05ManifestPublished,
-    clock: Arc<dyn routecodex_v3_runtime::V3ProviderHealthObservationClock>,
-) -> Result<V3ServerAggregateHandle, std::io::Error> {
-    spawn_v3_server_aggregate_with_health_dependencies(
-        manifest,
-        None,
-        None,
-        None,
-        Some(clock),
-        None,
         #[cfg(test)]
         None,
     )
@@ -890,7 +863,6 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
     admin_webui: Option<V3AdminWebuiManifest>,
     admin_config_path: Option<std::path::PathBuf>,
     _hooks_sidecar_socket: Option<PathBuf>,
-    observation_clock: Option<Arc<dyn routecodex_v3_runtime::V3ProviderHealthObservationClock>>,
     active_key_startup: Option<&V3ActiveKeyControlStartup>,
     // Test-only ownership seam: a caller that already bound the business
     // listeners hands them over instead of letting startup bind the declared
@@ -1164,14 +1136,10 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
                         ))
                     })?,
             };
-            let mut listener_health =
-                V3ResponsesRelayProviderHealthHandle::from_manifest_for_listener(
-                    &manifest,
-                    &listener_scope,
-                );
-            if let Some(clock) = observation_clock.as_ref() {
-                listener_health = listener_health.with_observation_clock(clock.clone());
-            }
+            let listener_health = V3ResponsesRelayProviderHealthHandle::from_manifest_for_listener(
+                &manifest,
+                &listener_scope,
+            );
             let (active_keys, has_active_keys) = active_key_states
                 .remove(&server.id)
                 .map_or((None, false), |(state, has_active_keys)| {

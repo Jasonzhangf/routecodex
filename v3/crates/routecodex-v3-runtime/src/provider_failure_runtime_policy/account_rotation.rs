@@ -1,5 +1,11 @@
+use super::account_rotation_chip::{
+    decide_dispatch_action, decide_stream_failure_action, DispatchOutcomeKind,
+    ObserveDispatchAction, ObserveDispatchRule, UpstreamStreamFailureAction,
+    UpstreamStreamFailureRule, OBSERVE_DISPATCH_RULES, STREAM_ROTATION_OBSERVED_STAGES,
+    UPSTREAM_STREAM_FAILURE_RULES,
+};
 use crate::execution_control::V3RequestExecutionControl;
-use routecodex_v3_config::table_fsm::{decide_one, DecisionError};
+use routecodex_v3_config::table_fsm::DecisionError;
 use routecodex_v3_provider_responses::transport_handoff::{
     V3ProviderTransportSendGuard, V3ProviderTransportSendGuardError,
     V3ProviderTransportSendGuardStage,
@@ -13,199 +19,6 @@ use std::sync::{
     Arc,
 };
 use std::time::Instant;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DispatchOutcomeKind {
-    Ok,
-    ErrRotate,
-    ErrNoRotate,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ObserveDispatchAction {
-    CancelRecoveryTrialAndSkip,
-    ContinueWithoutRotation { begin_actual_send: bool },
-    AttachSseObserver,
-    RecordFailureAndRotate,
-    RecordFailureOnly,
-}
-
-#[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
-struct ObserveDispatchRule {
-    state: &'static str,
-    fact: &'static str,
-    op: &'static str,
-    not_sent: Option<bool>,
-    started: Option<bool>,
-    has_rotation_context: Option<bool>,
-    outcome: Option<DispatchOutcomeKind>,
-    action: ObserveDispatchAction,
-}
-
-const STREAM_ROTATION_OBSERVED_STAGES: &[(&str, bool)] = &[
-    ("V3ProviderResp14Raw", true),
-    ("V3ProviderRespInbound01Raw", true),
-    ("V3ProviderReqOutbound09TransportRequest", true),
-];
-
-// @table:decisions object=AccountRotationDispatch module=failure-policy
-const OBSERVE_DISPATCH_RULES: &[ObserveDispatchRule] = &[
-    ObserveDispatchRule {
-        state: "Dispatched",
-        fact: "not_sent",
-        op: "CancelRecoveryTrialAndSkip",
-        not_sent: Some(true),
-        started: None,
-        has_rotation_context: None,
-        outcome: None,
-        action: ObserveDispatchAction::CancelRecoveryTrialAndSkip,
-    },
-    ObserveDispatchRule {
-        state: "Dispatched",
-        fact: "sent_not_started",
-        op: "ContinueWithoutRotation",
-        not_sent: Some(false),
-        started: Some(false),
-        has_rotation_context: None,
-        outcome: None,
-        action: ObserveDispatchAction::ContinueWithoutRotation {
-            begin_actual_send: false,
-        },
-    },
-    ObserveDispatchRule {
-        state: "Dispatched",
-        fact: "started_without_rotation_context",
-        op: "BeginSendAndContinue",
-        not_sent: Some(false),
-        started: Some(true),
-        has_rotation_context: Some(false),
-        outcome: None,
-        action: ObserveDispatchAction::ContinueWithoutRotation {
-            begin_actual_send: true,
-        },
-    },
-    ObserveDispatchRule {
-        state: "Dispatched",
-        fact: "started_rotation_ok",
-        op: "AttachSseObserver",
-        not_sent: Some(false),
-        started: Some(true),
-        has_rotation_context: Some(true),
-        outcome: Some(DispatchOutcomeKind::Ok),
-        action: ObserveDispatchAction::AttachSseObserver,
-    },
-    ObserveDispatchRule {
-        state: "Dispatched",
-        fact: "started_rotation_err_rotate",
-        op: "RecordFailureAndRotate",
-        not_sent: Some(false),
-        started: Some(true),
-        has_rotation_context: Some(true),
-        outcome: Some(DispatchOutcomeKind::ErrRotate),
-        action: ObserveDispatchAction::RecordFailureAndRotate,
-    },
-    ObserveDispatchRule {
-        state: "Dispatched",
-        fact: "started_rotation_err_no_rotate",
-        op: "RecordFailureOnly",
-        not_sent: Some(false),
-        started: Some(true),
-        has_rotation_context: Some(true),
-        outcome: Some(DispatchOutcomeKind::ErrNoRotate),
-        action: ObserveDispatchAction::RecordFailureOnly,
-    },
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UpstreamStreamFailureAction {
-    RecordFailureAndAdvanceAccount,
-    Ignore,
-}
-
-#[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
-struct UpstreamStreamFailureRule {
-    state: &'static str,
-    fact: &'static str,
-    op: &'static str,
-    has_context: Option<bool>,
-    stream_rotation_flag: Option<bool>,
-    is_provider_failure: Option<bool>,
-    is_observed_stage: Option<bool>,
-    is_empty_response: Option<bool>,
-    action: UpstreamStreamFailureAction,
-}
-
-// @table:decisions object=AccountRotationStreamFailure module=failure-policy
-const UPSTREAM_STREAM_FAILURE_RULES: &[UpstreamStreamFailureRule] = &[
-    UpstreamStreamFailureRule {
-        state: "StreamFailed",
-        fact: "missing_rotation_context",
-        op: "Ignore",
-        has_context: Some(false),
-        stream_rotation_flag: None,
-        is_provider_failure: None,
-        is_observed_stage: None,
-        is_empty_response: None,
-        action: UpstreamStreamFailureAction::Ignore,
-    },
-    UpstreamStreamFailureRule {
-        state: "StreamFailed",
-        fact: "no_stream_rotation_flag",
-        op: "Ignore",
-        has_context: Some(true),
-        stream_rotation_flag: Some(false),
-        is_provider_failure: None,
-        is_observed_stage: None,
-        is_empty_response: None,
-        action: UpstreamStreamFailureAction::Ignore,
-    },
-    UpstreamStreamFailureRule {
-        state: "StreamFailed",
-        fact: "non_provider_failure_source",
-        op: "Ignore",
-        has_context: Some(true),
-        stream_rotation_flag: Some(true),
-        is_provider_failure: Some(false),
-        is_observed_stage: None,
-        is_empty_response: None,
-        action: UpstreamStreamFailureAction::Ignore,
-    },
-    UpstreamStreamFailureRule {
-        state: "StreamFailed",
-        fact: "unobserved_stage",
-        op: "Ignore",
-        has_context: Some(true),
-        stream_rotation_flag: Some(true),
-        is_provider_failure: Some(true),
-        is_observed_stage: Some(false),
-        is_empty_response: None,
-        action: UpstreamStreamFailureAction::Ignore,
-    },
-    UpstreamStreamFailureRule {
-        state: "StreamFailed",
-        fact: "provider_response_empty",
-        op: "Ignore",
-        has_context: Some(true),
-        stream_rotation_flag: Some(true),
-        is_provider_failure: Some(true),
-        is_observed_stage: Some(true),
-        is_empty_response: Some(true),
-        action: UpstreamStreamFailureAction::Ignore,
-    },
-    UpstreamStreamFailureRule {
-        state: "StreamFailed",
-        fact: "rotatable_upstream_stream_failure",
-        op: "RecordFailureAndAdvanceAccount",
-        has_context: Some(true),
-        stream_rotation_flag: Some(true),
-        is_provider_failure: Some(true),
-        is_observed_stage: Some(true),
-        is_empty_response: Some(false),
-        action: UpstreamStreamFailureAction::RecordFailureAndAdvanceAccount,
-    },
-];
 
 pub(crate) fn dispatch_started(rotation_started: Option<&AtomicBool>) -> bool {
     rotation_started.is_none_or(|started| started.load(Ordering::Acquire))
@@ -269,27 +82,11 @@ fn observe_dispatch_result_with_rules(
         selected.account_rotation.is_some() && keys.is_some() && rotation_started.is_some();
     let outcome = match result {
         Ok(_) => DispatchOutcomeKind::Ok,
-        Err(error) => {
-            if should_rotate(error) {
-                DispatchOutcomeKind::ErrRotate
-            } else {
-                DispatchOutcomeKind::ErrNoRotate
-            }
-        }
+        Err(error) if should_rotate(error) => DispatchOutcomeKind::ErrRotate,
+        Err(_) => DispatchOutcomeKind::ErrNoRotate,
     };
-    let action = decide_one(
-        rules,
-        |row| {
-            row.not_sent.is_none_or(|required| required == not_sent)
-                && row.started.is_none_or(|required| required == started)
-                && row
-                    .has_rotation_context
-                    .is_none_or(|required| required == has_rotation_context)
-                && row.outcome.is_none_or(|required| required == outcome)
-        },
-        |row| row.action,
-    )
-    .map_err(|error| format!("account rotation observe dispatch policy: {error:?}"))?;
+    let action = decide_dispatch_action(rules, not_sent, started, has_rotation_context, outcome)
+        .map_err(|error| format!("account rotation observe dispatch policy: {error:?}"))?;
 
     match action {
         ObserveDispatchAction::CancelRecoveryTrialAndSkip => {
@@ -375,13 +172,10 @@ fn observe_upstream_stream_failure_with_rules(
     source: &routecodex_v3_error::V3Error01SourceRaised,
 ) -> Result<(), DecisionError> {
     let has_context = selected.account_rotation.is_some() && keys.is_some() && control.is_some();
-    let stream_rotation_flag = if has_context {
-        control
+    let stream_rotation_flag = has_context
+        && control
             .expect("has_context guarantees control")
-            .take_upstream_stream_rotation_failure()
-    } else {
-        false
-    };
+            .take_upstream_stream_rotation_failure();
     let is_provider_failure =
         source.source_kind == routecodex_v3_error::V3ErrorSourceKind::ProviderFailure;
     let is_observed_stage = routecodex_v3_config::table_fsm::contains_key(
@@ -389,25 +183,15 @@ fn observe_upstream_stream_failure_with_rules(
         source.source_stage,
     );
     let is_empty_response = source.code == "provider_response_empty";
-    let action = decide_one(
+    let action = decide_stream_failure_action(
         rules,
-        |row| {
-            row.has_context
-                .is_none_or(|required| required == has_context)
-                && row
-                    .stream_rotation_flag
-                    .is_none_or(|required| required == stream_rotation_flag)
-                && row
-                    .is_provider_failure
-                    .is_none_or(|required| required == is_provider_failure)
-                && row
-                    .is_observed_stage
-                    .is_none_or(|required| required == is_observed_stage)
-                && row
-                    .is_empty_response
-                    .is_none_or(|required| required == is_empty_response)
-        },
-        |row| row.action,
+        [
+            has_context,
+            stream_rotation_flag,
+            is_provider_failure,
+            is_observed_stage,
+            is_empty_response,
+        ],
     )?;
     if action == UpstreamStreamFailureAction::RecordFailureAndAdvanceAccount {
         if let (Some(selection), Some(keys), Some(control)) =

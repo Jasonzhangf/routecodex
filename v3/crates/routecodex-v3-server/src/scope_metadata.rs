@@ -357,18 +357,6 @@ pub(crate) fn resolve_client_scope_and_route_affinity(
     Ok((session_scope, route_affinity))
 }
 
-/// Resolve the stable client session/conversation identity across all primary
-/// entry points (codex, dsh, claude code, humanagent) without mutating the
-/// business payload.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn resolve_client_affinity_session_id(
-    headers: &HeaderMap,
-    payload: Option<&Value>,
-) -> Result<Option<String>, String> {
-    let (session_scope, _) = resolve_client_scope_and_route_affinity(None, headers, payload)?;
-    Ok(session_scope)
-}
-
 pub(crate) fn payload_input_has_function_call_output(input: Option<&Value>) -> bool {
     match input {
         Some(Value::Array(items)) => items

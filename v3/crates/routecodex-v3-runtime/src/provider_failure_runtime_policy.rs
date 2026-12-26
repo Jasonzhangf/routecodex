@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 pub(crate) mod account_rotation;
+mod account_rotation_chip;
 
 pub use crate::global_probe_api::build_v3_provider_global_probe_target;
 pub(crate) use crate::global_probe_api::probe_v3_provider_global_target_impl;

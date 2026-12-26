@@ -24,7 +24,7 @@ pub use profile::{
     CompiledCompatProfile, EmptyToolsPolicy, FieldRename, ResponseFieldRename, SystemRolePolicy,
     ToolNameAlias, ToolTransport,
 };
-pub use restore::{restore_response_compat, restore_sse_event_compat, CompatRestorePlan};
+pub use restore::{restore_response_compat, CompatRestorePlan};
 pub use unsupported_parameter::{recognize_unsupported_parameter, resolve_optional_path};
 
 pub mod namespace_identity;

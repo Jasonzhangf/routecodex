@@ -1317,8 +1317,10 @@ dependencies = [
 name = "routecodex-v3-error"
 version = "0.1.0"
 dependencies = [
+ "appsdk-chip-compiler",
  "appsdk-table-engine",
  "bytes",
+ "pipeline_runtime",
  "routecodex-v3-debug",
  "serde",
  "serde_json",

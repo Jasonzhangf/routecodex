@@ -198,64 +198,6 @@ pub struct DeliveryEvidenceRecord {
     pub start_error: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DeliveryStateOp {
-    AdvanceToReply,
-    MarkRead,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct DeliveryStateTransition {
-    from: DeliveryState,
-    op: DeliveryStateOp,
-    #[allow(dead_code)] // declarative transition metadata for table extraction
-    guard: &'static str,
-    to: DeliveryState,
-    #[allow(dead_code)] // declarative transition metadata for table extraction
-    emit: &'static str,
-}
-
-// @table:transitions object=DeliveryEvidence module=hooks initial=Accepted,Executed terminal=Read,Accepted,Delivered
-const DELIVERY_STATE_TRANSITIONS: &[DeliveryStateTransition] = &[
-    DeliveryStateTransition {
-        from: DeliveryState::Executed,
-        op: DeliveryStateOp::AdvanceToReply,
-        guard: "executed",
-        to: DeliveryState::Replied,
-        emit: "delivery.replied",
-    },
-    DeliveryStateTransition {
-        from: DeliveryState::Replied,
-        op: DeliveryStateOp::MarkRead,
-        guard: "replied",
-        to: DeliveryState::Read,
-        emit: "delivery.read",
-    },
-];
-
-fn delivery_state_deny_reason(state: DeliveryState, op: DeliveryStateOp) -> String {
-    if state == DeliveryState::Read {
-        return "delivery evidence already reached Read".to_string();
-    }
-    match op {
-        DeliveryStateOp::AdvanceToReply => "requires Executed state".to_string(),
-        DeliveryStateOp::MarkRead => "requires Replied state".to_string(),
-    }
-}
-
-fn evaluate_delivery_state_transition(
-    state: DeliveryState,
-    op: DeliveryStateOp,
-) -> Result<DeliveryState, String> {
-    routecodex_v3_fsm::decide_one(
-        DELIVERY_STATE_TRANSITIONS,
-        |row| row.from == state && row.op == op,
-        |row| *row,
-    )
-    .map(|row| row.to)
-    .map_err(|_| delivery_state_deny_reason(state, op))
-}
-
 // @table:decisions object=DeliveryStateRank module=hooks
 const DELIVERY_STATE_RANKS: &[(DeliveryState, u8)] = &[
     (DeliveryState::Accepted, 0),
@@ -271,43 +213,6 @@ impl DeliveryEvidenceRecord {
             .map(|row| row.1)
             .expect("delivery state rank table must cover every state")
     }
-
-    pub fn advance_to_reply(&self) -> Result<Self, DeliveryEvidenceError> {
-        let next = evaluate_delivery_state_transition(self.state, DeliveryStateOp::AdvanceToReply)
-            .map_err(|_| {
-                DeliveryEvidenceError::MissingReplyEvidence(self.intent_id.clone(), self.state)
-            })?;
-        Ok(Self {
-            state: next,
-            ..self.clone()
-        })
-    }
-
-    #[cfg(test)]
-    pub fn mark_read(
-        &self,
-        cursor: &str,
-        read_item_id: &str,
-    ) -> Result<Self, DeliveryEvidenceError> {
-        let next = evaluate_delivery_state_transition(self.state, DeliveryStateOp::MarkRead)
-            .map_err(|_| {
-                DeliveryEvidenceError::MissingReadEvidence(self.intent_id.clone(), self.state)
-            })?;
-        Ok(Self {
-            state: next,
-            cursor: Some(cursor.to_string()),
-            read_item_id: Some(read_item_id.to_string()),
-            ..self.clone()
-        })
-    }
-}
-
-#[derive(Debug, Error, PartialEq, Eq)]
-pub enum DeliveryEvidenceError {
-    #[error("cannot claim reply before executed evidence for intent {0}; current {1:?}")]
-    MissingReplyEvidence(String, DeliveryState),
-    #[error("cannot claim read before replied evidence for intent {0}; current {1:?}")]
-    MissingReadEvidence(String, DeliveryState),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -367,7 +272,6 @@ pub struct HookRegistry {
 }
 
 struct HookHandlerEntry {
-    handler_id: String,
     // `None` means the control plane registered the hook kind but no runtime
     // handler has been mounted yet. Dispatch must fail closed in that state
     // rather than silently treating it as a no-op.
@@ -375,26 +279,20 @@ struct HookHandlerEntry {
 }
 
 impl HookRegistry {
-    pub fn register_handler(&mut self, handler_id: &str, hook_kind: &str) {
-        self.handlers.insert(
-            hook_kind.to_string(),
-            HookHandlerEntry {
-                handler_id: handler_id.to_string(),
-                handler: None,
-            },
-        );
+    pub fn register_handler(&mut self, _handler_id: &str, hook_kind: &str) {
+        self.handlers
+            .insert(hook_kind.to_string(), HookHandlerEntry { handler: None });
     }
 
     pub fn mount_handler(
         &mut self,
-        handler_id: &str,
+        _handler_id: &str,
         hook_kind: &str,
         handler: impl HookHandler + Send + Sync + 'static,
     ) {
         self.handlers.insert(
             hook_kind.to_string(),
             HookHandlerEntry {
-                handler_id: handler_id.to_string(),
                 handler: Some(std::sync::Arc::new(handler)),
             },
         );
@@ -428,17 +326,6 @@ impl HookRegistry {
                 HookRegistryError::HandlerError(_) => error,
                 HookRegistryError::NoHandler(_) => error,
             })
-    }
-
-    pub fn handler_id_for(&self, hook_kind: &str) -> Result<&str, HookRegistryError> {
-        self.handlers
-            .get(hook_kind)
-            .map(|entry| entry.handler_id.as_str())
-            .ok_or_else(|| HookRegistryError::NoHandler(hook_kind.to_string()))
-    }
-
-    pub fn handler_for(&self, hook_kind: &str) -> Result<&str, HookRegistryError> {
-        self.handler_id_for(hook_kind)
     }
 
     pub fn unregister(&mut self, hook_kind: &str) {
@@ -941,20 +828,6 @@ impl<T: AppServerTransport> HooksSidecarCore<T> {
         Ok(())
     }
 
-    pub fn due_schedules(&self, now_iso8601: &str) -> Vec<MessageIntent> {
-        self.schedules
-            .values()
-            .filter(|schedule| {
-                !self.paused_schedule_ids.contains(&schedule.id)
-                    && iso8601_schedule_is_due(&schedule.at_iso8601, now_iso8601)
-            })
-            .map(|schedule| {
-                schedule
-                    .return_to_registrant(format!("timer:{}:{}", schedule.id, schedule.at_iso8601))
-            })
-            .collect()
-    }
-
     pub fn pause_schedule(&mut self, schedule_id: &str) -> bool {
         if !self.schedules.contains_key(schedule_id) {
             return false;
@@ -1376,26 +1249,6 @@ pub enum ForwardError {
     SameSession,
 }
 
-#[cfg(test)]
-pub fn forward_intent(
-    intent_id: String,
-    source: SessionTarget,
-    target: SessionTarget,
-    body: String,
-    send_mode: SendMode,
-) -> Result<MessageIntent, ForwardError> {
-    if source == target {
-        return Err(ForwardError::SameSession);
-    }
-    Ok(MessageIntent {
-        intent_id,
-        source,
-        target,
-        body,
-        send_mode,
-    })
-}
-
 #[derive(Debug, Default)]
 pub struct DisabledTransport;
 
@@ -1475,46 +1328,5 @@ impl AppServerTransport for AnyAppServerTransport {
             }
             Self::Native(transport) => transport.delivery_evidence_with_baseline(intent, baseline),
         }
-    }
-}
-
-#[cfg(test)]
-struct StubTransport {
-    status: SessionStatus,
-}
-
-#[cfg(test)]
-impl AppServerTransport for StubTransport {
-    fn session_status(&mut self, _target: &SessionTarget) -> Result<SessionStatus, AppServerError> {
-        Ok(self.status.clone())
-    }
-
-    fn send_message(
-        &mut self,
-        intent: &MessageIntent,
-    ) -> Result<DeliveryEvidenceRecord, AppServerError> {
-        Ok(DeliveryEvidenceRecord {
-            intent_id: intent.intent_id.clone(),
-            message_id: format!("message:{}", intent.intent_id),
-            state: DeliveryState::Accepted,
-            cursor: None,
-            read_item_id: None,
-            start_error: None,
-        })
-    }
-
-    fn delivery_evidence(
-        &mut self,
-        intent: &MessageIntent,
-        _baseline: &[String],
-    ) -> Result<DeliveryEvidenceRecord, AppServerError> {
-        Ok(DeliveryEvidenceRecord {
-            intent_id: intent.intent_id.clone(),
-            message_id: format!("message:{}", intent.intent_id),
-            state: DeliveryState::Accepted,
-            cursor: None,
-            read_item_id: None,
-            start_error: None,
-        })
     }
 }

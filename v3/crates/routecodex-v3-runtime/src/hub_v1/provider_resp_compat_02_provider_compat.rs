@@ -28,16 +28,6 @@ pub fn build_provider_resp_compat_02_from_v3_provider_resp_inbound_01(
     })
 }
 
-pub async fn build_provider_resp_compat_02_from_v3_provider_resp_inbound_01_sse(
-    input: V3ProviderRespInbound01Raw,
-) -> Result<ProviderRespCompat02ProviderCompat, V3ProviderCompatError> {
-    build_provider_resp_compat_02_from_v3_provider_resp_inbound_01_sse_with_observation(
-        input,
-        &super::V3RuntimeStreamObservation::default(),
-    )
-    .await
-}
-
 pub async fn build_provider_resp_compat_02_from_v3_provider_resp_inbound_01_sse_with_observation(
     mut input: V3ProviderRespInbound01Raw,
     observation: &super::V3RuntimeStreamObservation,
