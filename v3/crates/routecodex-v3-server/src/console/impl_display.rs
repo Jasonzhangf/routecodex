@@ -346,12 +346,12 @@ pub(crate) fn emit_v3_error_console_line_with_port(
     body: Option<&Value>,
     project_path: Option<&str>,
 ) {
-    let (headline, debug) =
-        format_v3_error_console_headline_and_debug(endpoint, request_id, status, error_chain, body);
+    let content =
+        format_v3_error_console_content(endpoint, request_id, status, error_chain, body, None);
     let prefix = format_v3_console_human_prefix_for_port(port_label, endpoint, project_path);
     eprintln!(
         "{}",
-        colorize_v3_error_console_line(&prefix, &headline, &debug, "-")
+        colorize_v3_error_console_line(&prefix, &content, &content, "-")
     );
 }
 
@@ -380,18 +380,6 @@ pub(crate) fn emit_v3_error_console_line_for_state(
     let colorized = colorize_v3_error_console_line(&prefix, &headline, &headline, "-");
     append_v3_human_console_line(state, &colorized);
     eprintln!("{colorized}");
-}
-
-pub(crate) fn format_v3_error_console_headline_and_debug(
-    endpoint: &str,
-    request_id: &str,
-    status: u16,
-    error_chain: &[&'static str],
-    body: Option<&Value>,
-) -> (String, String) {
-    let content =
-        format_v3_error_console_content(endpoint, request_id, status, error_chain, body, None);
-    (content.clone(), content)
 }
 
 pub(crate) fn format_v3_error_console_content(
