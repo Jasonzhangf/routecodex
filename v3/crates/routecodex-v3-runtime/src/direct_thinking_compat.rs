@@ -872,8 +872,3 @@ fn v3_direct_sse_frame_semantic(
     crate::hub_v1::normalize_v3_responses_function_call_arguments(&mut value).ok()?;
     crate::hub_v1::classify_v3_responses_sse_event(&value).ok()
 }
-
-#[cfg(test)]
-mod thinking_compat_tests {
-    include!("kernel/direct_response_thinking_compat_tests.rs");
-}

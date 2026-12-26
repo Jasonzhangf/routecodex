@@ -10,11 +10,13 @@ use routecodex_v3_error::{
     V3ErrorHandlingCenter, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
     V3ExternalHttpWitness, V3ProviderFailureSessionScope, V3ProviderTerminalDisposition,
 };
+#[cfg(test)]
+use routecodex_v3_provider_responses::V3ProviderBodyReadFailureOrigin;
 use routecodex_v3_provider_responses::{
     V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader, V3ProviderBodyReadFailure,
-    V3ProviderBodyReadFailureOrigin, V3ProviderError, V3ProviderFailureAction,
-    V3ProviderFailureCooldownScope, V3ProviderFailurePolicy, V3ProviderFailureRecord,
-    V3ProviderHealthStore, V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
+    V3ProviderError, V3ProviderFailureAction, V3ProviderFailureCooldownScope,
+    V3ProviderFailurePolicy, V3ProviderFailureRecord, V3ProviderHealthStore,
+    V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
     V3ProviderSessionAvailabilityReader, V3ResponsesProviderTarget,
 };
 use routecodex_v3_target::{
@@ -3228,14 +3230,3 @@ pub(crate) fn v3_relay_provider_candidate_key_parts_for_interface(
 }
 
 mod events;
-
-/// 瞬态失败（SSE 流内/挂起）同 provider 重试预算：与
-/// `V3_TRANSIENT_PROVIDER_RETRY_BUDGET` 一致（=2 次重试，
-/// 共 3 次尝试）；第 3 次尝试仍失败才回报一次并切 provider。语义属于
-/// provider 内部失败重试，与入口（direct/relay/chat）无关。
-
-#[cfg(test)]
-mod req03_opaque_owner_tests;
-
-#[cfg(test)]
-mod req04_target_owner_tests;

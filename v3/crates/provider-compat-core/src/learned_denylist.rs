@@ -123,26 +123,24 @@ impl LearnedCompatDenylist {
         }
         count
     }
-    pub fn paths(&self, provider: &str, model: &str) -> Vec<LearnedPath> {
+    fn with_entry<R>(&self, provider: &str, model: &str, f: impl FnOnce(Option<&Entry>) -> R) -> R {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         expire(&mut state, Instant::now());
-        state
-            .entries
-            .get(&(provider.into(), model.into()))
-            .map(|e| e.paths.clone())
-            .unwrap_or_default()
+        f(state.entries.get(&(provider.into(), model.into())))
+    }
+    pub fn paths(&self, provider: &str, model: &str) -> Vec<LearnedPath> {
+        self.with_entry(provider, model, |entry| {
+            entry.map(|e| e.paths.clone()).unwrap_or_default()
+        })
     }
 
     /// Fast guard for callers that need to know whether a request body will be
     /// inspected at all, without materializing a replay payload when there is
     /// no learned compatibility patch for this provider/model.
     pub fn has_entry(&self, provider: &str, model: &str) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        expire(&mut state, Instant::now());
-        state
-            .entries
-            .get(&(provider.into(), model.into()))
-            .is_some_and(|entry| !entry.paths.is_empty())
+        self.with_entry(provider, model, |entry| {
+            entry.is_some_and(|e| !e.paths.is_empty())
+        })
     }
     pub fn snapshot_paths(&self) -> Vec<((String, String), Vec<String>)> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());

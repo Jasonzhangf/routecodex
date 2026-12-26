@@ -41,7 +41,7 @@ const otherServer = [
 const completeServer = otherServer + '\n' + integration('no_response_adjudication_blackbox', cut);
 const foreignCut = targetReport('runtime', 'no_response_adjudication_blackbox', cut, '456def');
 const missingTarget = [oneTarget, completeServer,
-  lib('runtime', 'nodes::tests::estimated_turns_ignore_tool_results_and_only_use_the_protocol_history'),
+  lib('runtime', 'diagnostics::tests::virtual_router_dry_run_projects_selected_provider_without_network_or_metadata_leak'),
   lib('target', 'tests::another')].join('\n');
 const protocols = '-p routecodex-v3-protocols';
 const scopeReports = [

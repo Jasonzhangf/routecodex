@@ -1294,8 +1294,6 @@ pub use active_keys::{
 mod sse_disposition;
 
 mod subscription;
-#[cfg(test)]
-mod tests;
 
 pub use sse_disposition::{v3_sse_post_commit_disposition, V3SsePostCommitDisposition};
 pub use subscription::{

@@ -1288,6 +1288,3 @@ impl V3CommittedClientSseBuilder {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

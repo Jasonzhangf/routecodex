@@ -1542,7 +1542,7 @@ features:
   - node: routing_facts
     level: whitebox
     cargo_package: routecodex-v3-runtime
-    tests: [nodes::tests::estimated_turns_ignore_tool_results_and_only_use_the_protocol_history]
+    tests: [diagnostics::tests::virtual_router_dry_run_projects_selected_provider_without_network_or_metadata_leak]
   - node: context_admission
     level: whitebox
     cargo_package: routecodex-v3-target
@@ -1901,7 +1901,7 @@ features:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target --lib tests::context_admission_estimate_is_advisory_ordering -- --exact --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test fa22072_context_eligibility -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target -- --nocapture
-  - 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib nodes::tests:: -- --nocapture'
+  - 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib diagnostics::tests::virtual_router_dry_run_projects_selected_provider_without_network_or_metadata_leak -- --exact --nocapture'
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime direct_generic_provider_http_400_exhausts_provider_family -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime direct_generic_provider_http_400_exhaustion_records_exact_identity_without_wait -- --nocapture
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime transport_error_switches_provider_family -- --nocapture

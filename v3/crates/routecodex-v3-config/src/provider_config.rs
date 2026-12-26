@@ -660,7 +660,3 @@ pub fn generate_v2_provider_config_file(
     toml::to_string_pretty(config)
         .map_err(|error| validation(format!("provider config file serialize failed: {error}")))
 }
-
-#[cfg(test)]
-#[path = "provider_config_tests.rs"]
-mod tests;

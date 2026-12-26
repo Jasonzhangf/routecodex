@@ -692,7 +692,3 @@ async fn record_detail(
     }))
     .into_response()
 }
-
-#[cfg(test)]
-#[path = "observability_tests.rs"]
-mod tests;

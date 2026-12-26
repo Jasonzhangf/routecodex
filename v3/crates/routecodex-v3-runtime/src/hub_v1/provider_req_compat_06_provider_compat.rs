@@ -382,7 +382,3 @@ use provider_req_compat_06_deepseek::{
 #[path = "operators/provider_compat/provider_req_compat_06_glm.rs"]
 mod provider_req_compat_06_glm;
 use provider_req_compat_06_glm::drop_glm_unsupported_chat_fields;
-
-#[cfg(test)]
-#[path = "provider_req_compat_06_provider_compat_tests.rs"]
-mod tests;

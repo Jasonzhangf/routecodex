@@ -1367,7 +1367,7 @@ where
         let handoff_scope = recover_post_selection_build_error!(@transport
             C::provider_transport_handoff_scope(&standardized)
         );
-        let mut transport_request = recover_post_selection_build_error!(@transport
+        let transport_request = recover_post_selection_build_error!(@transport
             transport_request.with_handoff_scope(handoff_scope)
         );
         trace.push("V3Transport13ResponsesHttpRequest");

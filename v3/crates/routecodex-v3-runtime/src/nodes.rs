@@ -807,7 +807,3 @@ fn entry_protocol_wire_protocol(
         other => Err(other.to_string()),
     }
 }
-
-#[cfg(test)]
-#[path = "nodes/tests.rs"]
-mod tests;

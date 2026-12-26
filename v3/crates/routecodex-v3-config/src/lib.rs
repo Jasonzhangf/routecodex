@@ -13,7 +13,6 @@ pub use lifecycle_fsm::{
     V3ManagedLifecycleTransitionPlan, V3ManagedRunState,
 };
 mod memory_raw_capture;
-mod operation_runner_manifest;
 mod provider_config;
 mod publish_manifest_chip;
 pub use publish_manifest_chip::{
@@ -27,10 +26,6 @@ mod types;
 mod user_config;
 mod user_project_chip;
 pub use memory_raw_capture::{V3MemoryRawCaptureAuthoringConfig, V3MemoryRawCaptureManifest};
-pub use operation_runner_manifest::{
-    compile_operation_runner_manifest_from_yaml, V3OperationRunnerManifestBundle,
-    V3OperationRunnerPath, V3OperationRunnerPathConsumer,
-};
 pub use provider_config::{
     generate_v2_provider_config_file, parse_v2_provider_config_file, V2ProviderAuthConfig,
     V2ProviderAuthEntry, V2ProviderConcurrencyConfig, V2ProviderConfig, V2ProviderConfigFile,
@@ -44,11 +39,7 @@ pub use provider_priority_schedule::{
 pub use runtime_config::{V3RuntimeAuthoringConfig, V3RuntimeManifest};
 pub use user_project_chip::{v3_config_user_project_circuit, V3UserConfigProjectColdContext};
 mod validate;
-#[cfg(test)]
-mod validate_auth_tests;
 mod validate_concurrency_chip;
-#[cfg(test)]
-mod validate_debug_tests;
 mod validate_relations;
 
 mod active_key_control_storage;

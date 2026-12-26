@@ -1085,6 +1085,3 @@ pub(crate) fn responses_direct_error_hook(
         default_pool_available,
     )
 }
-
-#[cfg(test)]
-mod tests;

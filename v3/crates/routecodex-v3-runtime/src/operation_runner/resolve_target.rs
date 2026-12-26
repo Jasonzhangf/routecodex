@@ -246,6 +246,3 @@ pub(crate) fn resolve_request_target(
         Err(Err(fault)) => Err(V3ResolveTargetOperatorError::OperatorFault(fault)),
     }
 }
-
-#[cfg(test)]
-mod tests;

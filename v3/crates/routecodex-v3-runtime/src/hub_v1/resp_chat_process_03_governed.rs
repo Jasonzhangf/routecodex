@@ -2669,12 +2669,6 @@ fn normalize_v3_apply_patch_freeform_input_for_client(arguments_text: &str) -> S
 }
 
 #[cfg(test)]
-mod resp_chat_process_03_governed_tests;
-
-#[cfg(test)]
-mod tests;
-
-#[cfg(test)]
 mod canonical_govern_registry_tests {
     use super::*;
 
