@@ -471,6 +471,73 @@ pub struct V3Config03SchemaValidated {
     pub authoring: V3Config02AuthoringParsed,
 }
 
+pub const DEFAULT_STICKY_LONG_CONTEXT_TOKENS: u64 = 24_000;
+pub const DEFAULT_STICKY_SLOT_WAIT_MS: u64 = 4_000;
+
+pub(crate) fn default_sticky_long_context_tokens() -> u64 {
+    DEFAULT_STICKY_LONG_CONTEXT_TOKENS
+}
+
+pub(crate) fn default_sticky_slot_wait_ms() -> u64 {
+    DEFAULT_STICKY_SLOT_WAIT_MS
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum V3ProviderSupplyKind {
+    PayPerToken,
+    #[default]
+    QuotaPool,
+    Local,
+}
+
+impl V3ProviderSupplyKind {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::QuotaPool)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum V3ServerStickyPolicy {
+    CacheLock,
+    #[default]
+    QuotaSticky,
+    LocalFifo,
+}
+
+impl V3ServerStickyPolicy {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::QuotaSticky)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct V3ServerRoutingPolicyManifest {
+    pub turn_route_split: bool,
+    pub sticky_policy: V3ServerStickyPolicy,
+    pub sticky_long_context_tokens: u64,
+    pub sticky_slot_wait_ms: u64,
+}
+
+impl Default for V3ServerRoutingPolicyManifest {
+    fn default() -> Self {
+        Self {
+            turn_route_split: false,
+            sticky_policy: V3ServerStickyPolicy::QuotaSticky,
+            sticky_long_context_tokens: DEFAULT_STICKY_LONG_CONTEXT_TOKENS,
+            sticky_slot_wait_ms: DEFAULT_STICKY_SLOT_WAIT_MS,
+        }
+    }
+}
+
+impl V3ServerRoutingPolicyManifest {
+    pub fn with_turn_route_split(mut self, enabled: bool) -> Self {
+        self.turn_route_split = enabled;
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct V3ServerAuthoringConfig {
@@ -495,6 +562,14 @@ pub struct V3ServerAuthoringConfig {
         skip_serializing_if = "V3ProviderPriorityScheduleAuthoringConfig::is_default"
     )]
     pub provider_priority_schedule: V3ProviderPriorityScheduleAuthoringConfig,
+    #[serde(default)]
+    pub turn_route_split: bool,
+    #[serde(default, skip_serializing_if = "V3ServerStickyPolicy::is_default")]
+    pub sticky_policy: V3ServerStickyPolicy,
+    #[serde(default = "default_sticky_long_context_tokens")]
+    pub sticky_long_context_tokens: u64,
+    #[serde(default = "default_sticky_slot_wait_ms")]
+    pub sticky_slot_wait_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -552,6 +627,10 @@ pub struct V3ProviderAuthoringConfig {
     /// first-byte budget below.
     #[serde(default)]
     pub local: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supply_kind: Option<V3ProviderSupplyKind>,
+    #[serde(default = "default_true")]
+    pub cache_stable: bool,
     /// 请求建立及非流式 body 的超时（毫秒）；默认 60_000（60s）。
     /// SSE 收到上游帧后使用独立的帧间空闲超时。
     #[serde(default = "default_provider_request_timeout_ms")]
@@ -1120,6 +1199,7 @@ pub struct V3ServerManifest {
     pub expose_models: Vec<String>,
     pub direct_model_backup_to_default: bool,
     pub provider_priority_schedule: V3ProviderPriorityScheduleAuthoringConfig,
+    pub routing_policy: V3ServerRoutingPolicyManifest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1159,6 +1239,8 @@ pub struct V3ProviderManifest {
     /// Declares a provider served on this machine. Only such a provider may
     /// exceed the remote first-byte budget.
     pub local: bool,
+    pub supply_kind: V3ProviderSupplyKind,
+    pub cache_stable: bool,
     /// Provider 请求建立和非流式 body 的超时（毫秒）。
     pub request_timeout_ms: u64,
     /// provider SSE 首帧/帧间隔超时（毫秒）；None = 默认 30s。

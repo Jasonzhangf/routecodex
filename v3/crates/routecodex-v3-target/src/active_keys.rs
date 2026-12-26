@@ -552,6 +552,33 @@ impl V3ActiveKeySelectionState {
             );
         }
     }
+    pub(super) fn with_route_affinity<R>(
+        &self,
+        f: impl FnOnce(&super::affinity::V3RouteAffinityStore) -> R,
+    ) -> Option<R> {
+        self.store
+            .lock()
+            .expect("active key state lock")
+            .route_affinity
+            .as_ref()
+            .map(f)
+    }
+
+    pub(super) fn with_route_affinity_mut(
+        &self,
+        f: impl FnOnce(&mut super::affinity::V3RouteAffinityStore),
+    ) {
+        if let Some(affinity) = self
+            .store
+            .lock()
+            .expect("active key state lock")
+            .route_affinity
+            .as_mut()
+        {
+            f(affinity);
+        }
+    }
+
     pub(crate) fn bound_session_counts(
         &self,
         listener_id: &str,

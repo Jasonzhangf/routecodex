@@ -79,6 +79,8 @@ fn manifest() -> V3Config05ManifestPublished {
                 expose_models: Vec::new(),
                 direct_model_backup_to_default: true,
                 provider_priority_schedule: Default::default(),
+                routing_policy: V3ServerRoutingPolicyManifest::default()
+                    .with_turn_route_split(true),
             },
         )]),
         providers: BTreeMap::from([(
@@ -134,6 +136,8 @@ fn manifest() -> V3Config05ManifestPublished {
                 headers: BTreeMap::new(),
                 features: BTreeMap::new(),
                 local: false,
+                supply_kind: V3ProviderSupplyKind::QuotaPool,
+                cache_stable: true,
                 request_timeout_ms: 300_000,
                 sse_first_frame_timeout_ms: None,
             },

@@ -259,6 +259,17 @@ pub struct V3UserServerAuthoringConfig {
         skip_serializing_if = "crate::V3ProviderPriorityScheduleAuthoringConfig::is_default"
     )]
     pub provider_priority_schedule: crate::V3ProviderPriorityScheduleAuthoringConfig,
+    #[serde(default)]
+    pub turn_route_split: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::V3ServerStickyPolicy::is_default"
+    )]
+    pub sticky_policy: crate::V3ServerStickyPolicy,
+    #[serde(default = "crate::default_sticky_long_context_tokens")]
+    pub sticky_long_context_tokens: u64,
+    #[serde(default = "crate::default_sticky_slot_wait_ms")]
+    pub sticky_slot_wait_ms: u64,
     pub routes: BTreeMap<String, V3UserRoutePool>,
 }
 
@@ -588,6 +599,10 @@ pub(super) fn project_validated_user_config_03_authoring(
                 expose_models: server.expose_models,
                 direct_model_backup_to_default: server.direct_model_backup_to_default,
                 provider_priority_schedule: server.provider_priority_schedule,
+                turn_route_split: server.turn_route_split,
+                sticky_policy: server.sticky_policy,
+                sticky_long_context_tokens: server.sticky_long_context_tokens,
+                sticky_slot_wait_ms: server.sticky_slot_wait_ms,
             },
         );
     }

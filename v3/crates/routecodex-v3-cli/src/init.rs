@@ -203,6 +203,11 @@ fn minimal_user_config(
                 expose_models: Vec::new(),
                 direct_model_backup_to_default: true,
                 provider_priority_schedule: Default::default(),
+                turn_route_split: false,
+                sticky_policy: Default::default(),
+                sticky_long_context_tokens:
+                    routecodex_v3_config::DEFAULT_STICKY_LONG_CONTEXT_TOKENS,
+                sticky_slot_wait_ms: routecodex_v3_config::DEFAULT_STICKY_SLOT_WAIT_MS,
                 routes: BTreeMap::from([(
                     "default".to_string(),
                     V3UserRoutePool {

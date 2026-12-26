@@ -55,10 +55,11 @@ pub struct V3Router05RequestClassified {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct V3Router06RoutePoolResolved {
-    server_id: String,
-    routing_group_id: String,
-    facts: V3RouterRequestFacts,
-    tiers: Vec<V3Router06SelectionPlanTier>,
+    pub server_id: String,
+    pub routing_group_id: String,
+    pub facts: V3RouterRequestFacts,
+    pub tiers: Vec<V3Router06SelectionPlanTier>,
+    pub is_compaction: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +98,7 @@ pub struct V3Router07OpaqueTargetHitOnce {
     pub request_capabilities: BTreeSet<String>,
     pub request_input_tokens: u64,
     pub estimated_history_turns: Option<u64>,
+    pub is_compaction: bool,
     pub hit_count: u8,
 }
 
@@ -268,6 +270,10 @@ impl V3VirtualRouter {
                     }
                 },
             );
+        let turn_route_split = manifest
+            .servers
+            .get(&classified.server_id)
+            .is_some_and(|server| server.routing_policy.turn_route_split);
         let route_row = resolve_route_table_row(&V3RouteTableContext {
             is_openai_images,
             is_compaction,
@@ -275,8 +281,9 @@ impl V3VirtualRouter {
             has_unprojected_history_images,
             has_route_policy_pool: classified.route_policy_pool.is_some(),
             has_direct_model_match: direct_candidate.is_some(),
+            turn_route_split,
         });
-        match route_row.kind {
+        let mut resolved = match route_row.kind {
             V3RoutePlanKind::ImageDirect => Ok(resolve_direct_model_plan(
                 manifest,
                 classified,
@@ -301,7 +308,9 @@ impl V3VirtualRouter {
             V3RoutePlanKind::ClassifiedPool => {
                 resolve_classified_pool_plan(manifest, classified, route_row.tiers)
             }
-        }
+        }?;
+        resolved.is_compaction = is_compaction;
+        Ok(resolved)
     }
 
     pub fn hit_opaque_target_plan_once(
@@ -383,6 +392,7 @@ impl V3VirtualRouter {
             request_capabilities: plan.facts.capabilities,
             request_input_tokens: plan.facts.input_tokens,
             estimated_history_turns: plan.facts.estimated_history_turns,
+            is_compaction: plan.is_compaction,
             hit_count: 1,
         })
     }
@@ -522,6 +532,7 @@ fn resolve_classified_pool_plan(
         routing_group_id: classified.routing_group_id,
         facts: classified.facts,
         tiers,
+        is_compaction: false,
     })
 }
 
@@ -549,6 +560,7 @@ fn resolve_single_pool_plan(
         routing_group_id: classified.routing_group_id,
         facts: classified.facts,
         tiers: vec![build_plan_tier(pool)],
+        is_compaction: false,
     })
 }
 
@@ -628,6 +640,7 @@ fn resolve_direct_model_plan(
         routing_group_id: classified.routing_group_id,
         facts,
         tiers,
+        is_compaction: false,
     }
 }
 

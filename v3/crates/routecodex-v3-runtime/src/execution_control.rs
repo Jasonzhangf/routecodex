@@ -132,6 +132,7 @@ pub struct V3RequestExecutionControl {
         Arc<Mutex<Option<routecodex_v3_provider_responses::in_flight_tracker::V3FifoWaiterTicket>>>,
     local_unbounded_wait_active: Arc<AtomicBool>,
     local_unbounded_wait_notify: Arc<tokio::sync::Notify>,
+    sticky_slot_wait_expired: Arc<AtomicBool>,
 }
 
 pub(crate) struct V3LocalUnboundedWaitGuard {
@@ -295,6 +296,14 @@ impl V3RequestExecutionControl {
         self.local_unbounded_wait_active.load(Ordering::Acquire)
     }
 
+    pub(crate) fn mark_sticky_slot_wait_expired(&self) {
+        self.sticky_slot_wait_expired.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn allow_sticky_slot_wait(&self) -> bool {
+        !self.sticky_slot_wait_expired.load(Ordering::Acquire)
+    }
+
     pub(crate) fn record_undispatched_identity_skip(&self, identity: V3ActiveKeyIdentity) {
         self.undispatched_skipped_identities
             .lock()
@@ -376,6 +385,7 @@ impl V3RequestExecutionControl {
             fifo_ticket: Arc::default(),
             local_unbounded_wait_active: Arc::default(),
             local_unbounded_wait_notify: Arc::default(),
+            sticky_slot_wait_expired: Arc::default(),
         })
     }
 
@@ -400,6 +410,7 @@ impl V3RequestExecutionControl {
             fifo_ticket: Arc::default(),
             local_unbounded_wait_active: Arc::default(),
             local_unbounded_wait_notify: Arc::default(),
+            sticky_slot_wait_expired: Arc::default(),
         }
     }
 

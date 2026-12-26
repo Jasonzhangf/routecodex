@@ -70,6 +70,8 @@ pub struct V3TargetCandidate {
     pub initial_concurrency_budget: u32,
     pub concurrency_acquire_timeout_ms: u64,
     pub is_local: bool,
+    pub supply_kind: routecodex_v3_config::V3ProviderSupplyKind,
+    pub cache_stable: bool,
     pub concurrency_wait_until_slot: bool,
     pub concurrency_backoff_ladder_ms: Option<Vec<u64>>,
     pub compatibility_profile: Option<String>,
@@ -117,6 +119,7 @@ pub struct V3Target09CandidateSetExpanded {
     pub account_rotation_initial_windows: BTreeMap<String, Vec<String>>,
     pub turn_limit_exceeded_identities: BTreeSet<V3ActiveKeyIdentity>,
     pub protocol_incompatible_identities: BTreeSet<V3ActiveKeyIdentity>,
+    pub routing_policy: routecodex_v3_config::V3ServerRoutingPolicyManifest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,11 +143,18 @@ pub struct V3Target10ConcreteProviderSelected {
     pub selected_via_auto_cooldown_revival: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V3StickySlotWaitHint {
+    pub queue_key: String,
+    pub wait_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("selected target exhausted after {attempted_candidates:?}")]
 pub struct V3TargetExhaustion {
     pub route: Box<V3Router07OpaqueTargetHitOnce>,
     pub attempted_candidates: Vec<String>,
+    pub sticky_slot_wait: Option<V3StickySlotWaitHint>,
 }
 
 impl V3TargetExhaustion {
@@ -296,6 +306,7 @@ pub struct V3RequestFactScope<'a> {
     pub excluded_provider_ids: &'a BTreeSet<String>,
     pub undispatched_skipped_identities: &'a BTreeSet<V3ActiveKeyIdentity>,
     pub blocked_compact_providers: &'a BTreeSet<String>,
+    pub allow_sticky_slot_wait: bool,
 }
 
 const DEFAULT_TIER_DROPPED_CAPABILITIES: &[(&str, bool)] =
@@ -558,6 +569,13 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
     (facts, projection, cooldown_until_ms.unwrap_or(0))
 }
 
+struct StickyBoundObservation {
+    identity: Option<V3ActiveKeyIdentity>,
+    cache_stable: bool,
+    saturated_waitable: bool,
+    is_long_context: bool,
+}
+
 struct EligibleOccurrence<'a> {
     index: usize,
     candidate: &'a V3TargetCandidate,
@@ -580,7 +598,7 @@ impl V3TargetInterpreter {
         active: Option<&V3ActiveKeySelectionContext<'_>>,
         selected: &V3Target10ConcreteProviderSelected,
     ) -> V3DispatchAuthorization {
-        let (eligible, _) = self.eligible_occurrences_with_scope(
+        let (eligible, _, _) = self.eligible_occurrences_with_scope(
             expanded,
             scheduling,
             now_ms,
@@ -619,6 +637,7 @@ impl V3TargetInterpreter {
             excluded_provider_ids: &empty_providers,
             undispatched_skipped_identities: excluded,
             blocked_compact_providers: &empty_providers,
+            allow_sticky_slot_wait: false,
         };
         self.observe_eligible_occurrences_with_scope(
             expanded,
@@ -640,7 +659,7 @@ impl V3TargetInterpreter {
         active: Option<&V3ActiveKeySelectionContext<'_>>,
     ) -> Vec<V3TargetOccurrenceEligibility> {
         let mut observed = BTreeMap::<(String, usize, usize), BTreeSet<V3ActiveKeyIdentity>>::new();
-        let (eligible, _) = self.eligible_occurrences_with_scope(
+        let (eligible, _, _) = self.eligible_occurrences_with_scope(
             expanded,
             scheduling,
             now_ms,
@@ -682,7 +701,32 @@ impl V3TargetInterpreter {
         request_scope: &V3RequestFactScope<'_>,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
         account_state: Option<&V3ActiveKeySelectionState>,
-    ) -> (Vec<EligibleOccurrence<'a>>, Vec<String>) {
+    ) -> (
+        Vec<EligibleOccurrence<'a>>,
+        Vec<String>,
+        StickyBoundObservation,
+    ) {
+        let live_bound_identity = active
+            .and_then(|ctx| {
+                ctx.session_id
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|sid| (ctx, sid))
+            })
+            .and_then(|(ctx, sid)| {
+                ctx.state
+                    .with_route_affinity(|affinity| {
+                        affinity.lookup_live_session_binding(
+                            ctx.listener_id,
+                            &expanded.route.routing_group_id,
+                            sid,
+                            now_ms,
+                        )
+                    })
+                    .flatten()
+            });
+        let is_long_context = !expanded.route.is_compaction
+            && expanded.route.request_input_tokens
+                >= expanded.routing_policy.sticky_long_context_tokens;
         let rotation = account_state.map_or_else(BTreeMap::new, |state| {
             state.preview_provider_accounts(
                 expanded.account_rotation_initial_aliases.keys(),
@@ -690,6 +734,15 @@ impl V3TargetInterpreter {
             )
         });
         let account_allowed = |candidate: &V3TargetCandidate| {
+            let soft_drain = affinity::allow_account_rotation_soft_drain(
+                expanded.routing_policy.sticky_policy,
+                is_long_context,
+                candidate.cache_stable,
+                live_bound_identity.as_ref() == Some(&candidate.active_key_identity()),
+            );
+            if soft_drain {
+                return true;
+            }
             expanded
                 .account_rotation_initial_aliases
                 .get(&candidate.provider_id)
@@ -742,6 +795,8 @@ impl V3TargetInterpreter {
         };
         let mut observations = Vec::with_capacity(selection_rows.len());
         let mut has_normal = false;
+        let mut bound_cache_stable = false;
+        let mut bound_saturated_waitable = false;
         for candidate in selection_rows {
             let identity = candidate.active_key_identity();
             let Some((index, current_account)) = indices.get(&identity).copied() else {
@@ -761,6 +816,16 @@ impl V3TargetInterpreter {
                 Some(request_scope),
             );
             let base_verdict = resolve_candidate_eligibility(&facts);
+            if live_bound_identity.as_ref() == Some(&identity) {
+                bound_cache_stable |= candidate.cache_stable;
+                if base_verdict == V3CandidateEligibilityVerdict::ConcurrencySaturated
+                    && facts.health_available
+                    && expanded.routing_policy.sticky_slot_wait_ms > 0
+                    && request_scope.allow_sticky_slot_wait
+                {
+                    bound_saturated_waitable = true;
+                }
+            }
             has_normal |= base_verdict == V3CandidateEligibilityVerdict::Eligible;
             observations.push((
                 candidate,
@@ -883,7 +948,16 @@ impl V3TargetInterpreter {
                 }
             }
         }
-        (eligible, unavailable)
+        (
+            eligible,
+            unavailable,
+            StickyBoundObservation {
+                identity: live_bound_identity,
+                cache_stable: bound_cache_stable,
+                saturated_waitable: bound_saturated_waitable,
+                is_long_context,
+            },
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1179,6 +1253,11 @@ impl V3TargetInterpreter {
                 (!window.is_empty()).then_some((candidate.provider_id.clone(), window))
             })
             .collect();
+        let routing_policy = manifest
+            .servers
+            .get(&classified.route.server_id)
+            .map(|server| server.routing_policy)
+            .unwrap_or_default();
         Ok(V3Target09CandidateSetExpanded {
             route: classified.route,
             candidates,
@@ -1190,6 +1269,7 @@ impl V3TargetInterpreter {
             account_rotation_initial_windows,
             turn_limit_exceeded_identities,
             protocol_incompatible_identities: BTreeSet::new(),
+            routing_policy,
         })
     }
 
@@ -1362,6 +1442,7 @@ impl V3TargetInterpreter {
             excluded_provider_ids: &empty,
             undispatched_skipped_identities: &empty_identities,
             blocked_compact_providers: &empty,
+            allow_sticky_slot_wait: false,
         };
         self.select_available_with_health_inner_with_scope(
             expanded,
@@ -1426,7 +1507,7 @@ impl V3TargetInterpreter {
                     .expect("compiled active pool policy");
             }
         }
-        let (mut eligible, mut unavailable) = self.eligible_occurrences_with_scope(
+        let (mut eligible, mut unavailable, sticky_obs) = self.eligible_occurrences_with_scope(
             &expanded,
             scheduling,
             now_ms,
@@ -1434,6 +1515,76 @@ impl V3TargetInterpreter {
             active,
             account_state,
         );
+        if let Some(bound_id) = sticky_obs.identity.as_ref() {
+            let bound_occurrence = eligible
+                .iter()
+                .filter(|item| {
+                    item.candidate.active_key_identity() == *bound_id
+                        && !expanded.active_pools.contains_key(&item.occurrence.pool_id)
+                })
+                .min_by_key(|item| item.occurrence.plan_index);
+            let override_action =
+                affinity::resolve_sticky_override_action(&affinity::V3StickyOverrideFacts {
+                    policy: expanded.routing_policy.sticky_policy,
+                    has_live_bound: true,
+                    bound_cache_stable: sticky_obs.cache_stable,
+                    is_long_context: sticky_obs.is_long_context,
+                    bound_eligible: bound_occurrence.is_some(),
+                    bound_saturated_waitable: sticky_obs.saturated_waitable,
+                });
+            match override_action {
+                affinity::V3StickyOverrideAction::KeepBound => {
+                    let item = bound_occurrence.expect("KeepBound requires eligible bound target");
+                    if !read_only_preview {
+                        if let Some((ctx, sid)) = active.and_then(|c| {
+                            c.session_id
+                                .filter(|s| !s.trim().is_empty())
+                                .map(|sid| (c, sid))
+                        }) {
+                            ctx.state.with_route_affinity_mut(|affinity| {
+                                affinity.refresh_session_binding_tick(
+                                    ctx.listener_id,
+                                    &expanded.route.routing_group_id,
+                                    sid,
+                                    now_ms,
+                                );
+                            });
+                        }
+                    }
+                    let candidate_count = eligible
+                        .iter()
+                        .map(|entry| entry.candidate.active_key_identity())
+                        .collect::<BTreeSet<_>>()
+                        .len()
+                        .max(1);
+                    let mut route = expanded.route.clone();
+                    route.pool_id = item.occurrence.pool_id.clone();
+                    return Ok(V3Target10ConcreteProviderSelected {
+                        route,
+                        candidate: item.candidate.clone(),
+                        occurrence: item.occurrence.clone(),
+                        candidate_count,
+                        unavailable_candidates: unavailable,
+                        attempts: item.index + 1,
+                        default_floor_protected: false,
+                        active_selection: None,
+                        account_rotation: item.account_rotation.clone(),
+                        selected_via_auto_cooldown_revival: item.selected_via_auto_cooldown_revival,
+                    });
+                }
+                affinity::V3StickyOverrideAction::WaitForBoundSlot => {
+                    return Err(V3TargetExhaustion {
+                        route: Box::new(expanded.route),
+                        attempted_candidates: unavailable,
+                        sticky_slot_wait: Some(V3StickySlotWaitHint {
+                            queue_key: format!("{}:{}", bound_id.provider_id, bound_id.auth_alias),
+                            wait_ms: expanded.routing_policy.sticky_slot_wait_ms,
+                        }),
+                    });
+                }
+                affinity::V3StickyOverrideAction::NormalTierSelect => {}
+            }
+        }
         let mut scheduler_state = V3TargetSchedulerState::ScanningBuckets;
         while let Some(bucket) = routecodex_v3_config::table_fsm::highest(&eligible, |item| {
             (item.bucket, std::cmp::Reverse(item.occurrence.plan_index))
@@ -1603,6 +1754,7 @@ impl V3TargetInterpreter {
         Err(V3TargetExhaustion {
             route: Box::new(expanded.route),
             attempted_candidates: unavailable,
+            sticky_slot_wait: None,
         })
     }
 
@@ -1697,6 +1849,7 @@ impl V3TargetInterpreter {
             excluded_provider_ids: &empty,
             undispatched_skipped_identities: &empty_identities,
             blocked_compact_providers: &empty,
+            allow_sticky_slot_wait: false,
         };
         match self.select_available_with_health_inner_with_scope(
             expanded.clone(),
@@ -1749,6 +1902,7 @@ impl V3TargetInterpreter {
             excluded_provider_ids: &empty,
             undispatched_skipped_identities: &empty_identities,
             blocked_compact_providers: &empty,
+            allow_sticky_slot_wait: false,
         };
         self.select_available_with_health_inner_with_scope(
             expanded,
@@ -1994,6 +2148,8 @@ impl V3TargetInterpreter {
                         .as_ref()
                         .map_or(60_000, |concurrency| concurrency.acquire_timeout_ms),
                     is_local: provider.local,
+                    supply_kind: provider.supply_kind,
+                    cache_stable: provider.cache_stable,
                     concurrency_wait_until_slot: provider.local
                         && provider
                             .concurrency
