@@ -181,7 +181,7 @@ async fn gemini_materialization_propagates_late_error_after_first_terminal() {
     .expect_err("a typed late provider error must not become a committed success");
     assert!(matches!(
         error,
-        V3ResponsesRelayRuntimeError::ProviderResponseSemanticFailure { ref code, .. }
+        V3ResponsesRelayRuntimeError::ProviderApplicationEvent { ref code, .. }
             if code == "late_provider_error"
     ));
 }

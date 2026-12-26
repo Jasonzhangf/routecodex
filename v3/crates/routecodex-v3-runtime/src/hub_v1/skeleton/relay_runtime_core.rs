@@ -2526,23 +2526,6 @@ where
                     Ok(value) => value,
                     Err((mut failure, response_processing_code)) => {
                         attach_stream_provider_status_if_applicable(&mut failure, provider_status);
-                        if let Some(source) = stream_error_provider_source(&failure) {
-                            let http = retry_state.last_external_http_mut();
-                            if let Some(witness) = http.take() {
-                                *http = Some(
-                                    witness.with_stream_error_body(
-                                        serde_json::to_vec(&serde_json::json!({
-                                            "type": "error",
-                                            "error": {
-                                                "type": source.code,
-                                                "message": source.message,
-                                            }
-                                        }))
-                                        .expect("typed provider stream error body"),
-                                    ),
-                                );
-                            }
-                        }
                         fail_or_continue_relay!(
                             selected,
                             failure,
@@ -3442,26 +3425,22 @@ pub(crate) fn try_advance_chat_process_refill_round(
     Ok(true)
 }
 
-/// The typed source of a provider error that arrived inside an HTTP 2xx SSE
-/// stream. Such a source is a real provider application event, so it carries no
-/// provider HTTP status; an HTTP-status failure is not a stream error.
-fn stream_error_provider_source(
-    failure: &V3RelayProviderFailure,
-) -> Option<&routecodex_v3_error::V3Error01SourceRaised> {
-    let source = failure.attempt_source.as_ref()?;
-    let external = source.external_error.as_deref()?;
-    let is_provider_event = matches!(
-        external.kind,
-        routecodex_v3_error::V3ExternalErrorKind::Provider
-            | routecodex_v3_error::V3ExternalErrorKind::ProviderApplicationEvent
-    );
-    (is_provider_event && external.provider_http_status().is_none()).then_some(source)
-}
-
 fn attach_stream_provider_status_if_applicable(
     failure: &mut V3RelayProviderFailure,
     provider_status: u16,
 ) {
+    if let Some(event) = failure
+        .attempt_source
+        .as_mut()
+        .and_then(|source| source.external_error.as_deref_mut())
+        .filter(|link| {
+            link.kind == routecodex_v3_error::V3ExternalErrorKind::ProviderApplicationEvent
+        })
+    {
+        event.status = Some(provider_status);
+        failure.provider_status = Some(provider_status);
+        return;
+    }
     let is_transport_code = |code: Option<&str>| {
         code.is_some_and(|code| {
             routecodex_v3_config::table_fsm::contains_key(RELAY_TRANSPORT_ERROR_CODES, code)

@@ -1206,6 +1206,8 @@ pub enum V3ResponsesRelayRuntimeError {
     ExecutionControl(String),
     #[error("V3 Responses Relay response execution control failed: {0}")]
     ExecutionControlResponse(String),
+    #[error("V3 Responses Relay provider application event {code}: {message}")]
+    ProviderApplicationEvent { code: String, message: String },
     #[error("V3 Responses Relay provider semantic failure {code} status {status}: {message}")]
     ProviderResponseSemanticFailure {
         status: u16,

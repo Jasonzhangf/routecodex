@@ -635,7 +635,7 @@ pub struct V3ExternalHttpWitness {
     headers: Vec<(String, Vec<u8>)>,
     body: Bytes,
     body_read_failure: Option<String>,
-    stream_error: bool,
+    client_projection: Option<Box<Self>>,
 }
 
 impl V3ExternalHttpWitness {
@@ -649,16 +649,13 @@ impl V3ExternalHttpWitness {
             headers,
             body,
             body_read_failure: None,
-            stream_error: false,
+            client_projection: None,
         }
     }
 
-    /// Mark that an HTTP 2xx SSE stream carried an explicit provider error
-    /// event, and retain the structured error payload for terminal projection.
-    pub fn with_stream_error_body(mut self, body: Vec<u8>) -> Self {
-        self.body = Bytes::from(body);
-        self.stream_error = true;
-        self
+    /// Wire representation selected by Err06; original evidence stays intact.
+    pub fn client_projection(&self) -> &Self {
+        self.client_projection.as_deref().unwrap_or(self)
     }
 
     /// Mark that the response head was received but its body could not be read
@@ -683,10 +680,6 @@ impl V3ExternalHttpWitness {
 
     pub fn body_read_failure(&self) -> Option<&str> {
         self.body_read_failure.as_deref()
-    }
-
-    pub fn is_stream_error(&self) -> bool {
-        self.stream_error
     }
 
     pub fn is_session_turn_limit_rejection(&self) -> bool {
