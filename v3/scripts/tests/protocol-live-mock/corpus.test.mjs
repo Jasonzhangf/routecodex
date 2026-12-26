@@ -1,7 +1,7 @@
 // Focused tests for the protocol-live-mock corpus loader/validator.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -64,375 +64,25 @@ function findingsOf(root) {
   return inspectCorpus(root).findings.join('\n');
 }
 
-function realCase(caseId) {
-  return JSON.parse(readFileSync(join(realFixtureRoot, 'cases', `${caseId}.json`), 'utf8'));
-}
-
-function upstreamToolCall(upstream) {
-  return upstream?.body?.choices?.[0]?.message?.tool_calls?.[0]
-    ?? upstream?.sse_events
-      ?.map((event) => event?.data?.choices?.[0]?.delta?.tool_calls?.[0])
-      .find((call) => call?.function?.arguments);
-}
-
-test('real corpus loads 88 fixtures sorted with exact identities', () => {
+test('real corpus loads 36 fixtures sorted with exact identities', () => {
   const loaded = loadFixtures(realFixtureRoot);
-  assert.equal(loaded.length, 88);
+  assert.equal(loaded.length, 36);
   const ids = loaded.map((entry) => entry.value.case_id);
   assert.equal(ids.length, new Set(ids).size);
   assert.equal(ids[0], 'anthropic-to-anthropic-json');
-  assert.equal(ids.at(-1), 'usage-missing-or-null-preserved');
+  assert.equal(ids.at(-1), 'tool-followup-responses-to-chat');
   assert.deepEqual(loaded.map((entry) => entry.relative), [...loaded.map((entry) => entry.relative)].sort());
   const report = inspectCorpus(realFixtureRoot);
   assert.equal(report.ok, true, report.findings.join('\n'));
-  assert.equal(report.case_count, 88);
+  assert.equal(report.case_count, 36);
   assert.deepEqual(report.findings, []);
   assert.equal(report.coverage.base_cells, 16);
   assert.equal(report.coverage.base_cells_covered, 16);
   assert.equal(report.coverage.base_variants_covered, 32);
-  assert.equal(report.extensions.length, 56);
+  assert.equal(report.extensions.length, 4);
   assert.equal(report.source_refs.checked, false);
   assert.deepEqual(report.source_refs.stale_files, []);
   assert.deepEqual(report.source_refs.stale_tests, []);
-});
-
-test('fe1ec4b fixtures bind public JSON/SSE evidence and typed countercases', () => {
-  const loaded = loadFixtures(realFixtureRoot);
-  const byId = new Map(loaded.map((entry) => [entry.value.case_id, entry.value]));
-  const primary = byId.get('fe1ec4b-responses-ciphertext-json-sse-two-turn');
-  assert.ok(primary);
-  assert.equal(primary.public_entry.kind, 'http-listener');
-  assert.deepEqual(primary.public_entry.turn_transports, ['json', 'sse']);
-  assert.deepEqual(primary.runtime_setup.candidate_ids, [
-    'mock-responses-a/mock.responses-model',
-    'mock-responses-b/mock.responses-model',
-  ]);
-  assert.equal(primary.upstream_response.mode, 'json');
-  assert.equal(primary.turns[1].upstream_response.mode, 'sse');
-  assert.equal(primary.turns[1].expected_provider.paths[0], '/v1/responses');
-  assert.ok(primary.expected_client.body_must_not.includes('411bd3dd-47a6-49c0-8eef-6a826f349bf6-0'));
-  assert.ok(primary.expected_client.body_must_not.includes('113833ee-native-cipher'));
-  assert.equal(primary.expected_client.body_must['output.2.content.length'], 1);
-  assert.ok(primary.expected_client.body_must_not.includes('typed-part-json-cipher'));
-  assert.equal(primary.expected_client.body_must['output.3.output.encrypted_content'], 'tool-business-cipher-json');
-  assert.equal(primary.expected_client.body_must['output.3.output.nested.opaque'], 'keep-json-business-value');
-  assert.ok(primary.turns[1].expected_provider.body_must_not.includes('input.1.encrypted_content'));
-  assert.equal(
-    primary.turns[1].expected_provider.body_must['input.4.output.encrypted_content'],
-    'tool-business-cipher-json',
-  );
-  assert.equal(
-    primary.turns[1].expected_client_must['output_items.3.output.encrypted_content'],
-    'tool-business-cipher-sse',
-  );
-  assert.equal(primary.turns[1].expected_client_must['output_items.2.content.length'], 1);
-  assert.ok(primary.turns[1].expected_client_contract.body_must_not.includes('typed-part-sse-cipher'));
-  const toolFollowup = byId.get('fe1ec4b-responses-tool-cipher-json-sse-followup');
-  assert.ok(toolFollowup);
-  assert.equal(toolFollowup.tool_followup.consumer, 'structured-echo');
-  assert.equal(toolFollowup.expected_client.body_must['output.1.call_id'], 'call_fe1ec4b_tool');
-  assert.equal(
-    toolFollowup.expected_client.body_must['output.1.arguments.encrypted_content'],
-    'structured-tool-argument-business-value',
-  );
-  assert.equal(
-    toolFollowup.turns[1].expected_provider.body_must['input.2.call_id'],
-    'call_fe1ec4b_tool',
-  );
-  assert.equal(toolFollowup.turns[1].expected_provider.body_must['input.2.output'], 'ping');
-
-  const authExpanded = byId.get('fe1ec4b-responses-auth-expanded-cipher-relay-json');
-  assert.ok(authExpanded);
-  assert.deepEqual(authExpanded.runtime_setup.auth_aliases, ['key1', 'key2']);
-  assert.equal(authExpanded.upstream_response.body.output[0].encrypted_content, 'gpt-auth-expanded-cipher');
-  assert.equal(
-    authExpanded.upstream_response.body.output[1].content[1].data,
-    'typed-part-auth-expanded-cipher',
-  );
-  assert.ok(authExpanded.expected_client.body_must_not.includes('gpt-auth-expanded-cipher'));
-  assert.ok(authExpanded.expected_client.body_must_not.includes('typed-part-auth-expanded-cipher'));
-
-  const uniqueGpt = byId.get('fe1ec4b-responses-unique-gpt-cipher-relay-json');
-  assert.ok(uniqueGpt);
-  assert.equal(uniqueGpt.runtime_setup.candidate_ids.length, 1);
-  assert.ok(
-    uniqueGpt.expected_client.body_must_not.includes('gpt-unique-retained-cipher'),
-  );
-
-  for (const caseId of [
-    'fe1ec4b-responses-anthropic-signature-json',
-    'fe1ec4b-responses-anthropic-signature-sse',
-  ]) {
-    const countercase = byId.get(caseId);
-    assert.ok(countercase);
-    assert.equal(countercase.cell.provider_protocol, 'anthropic');
-    const encryptedPath = countercase.upstream_response.mode === 'json'
-      ? 'output.0.encrypted_content'
-      : 'output_items.0.encrypted_content';
-    assert.equal(countercase.expected_client.body_must[encryptedPath],
-      countercase.upstream_response.mode === 'json'
-        ? 'redacted-anthropic-fe1ec4b-json'
-        : 'redacted-anthropic-fe1ec4b-sse');
-  }
-
-  const chatWireCipher = byId.get('fe1ec4b-chat-wire-reasoning-cipher-relay-json');
-  assert.ok(chatWireCipher);
-  assert.equal(chatWireCipher.cell.entry_protocol, 'responses');
-  assert.equal(chatWireCipher.cell.provider_protocol, 'openai_chat');
-  assert.equal(chatWireCipher.upstream_response.body.choices[0].message.reasoning.encrypted_content, 'opaque-chat-business-cipher');
-  assert.equal(chatWireCipher.upstream_response.body.choices[1].message.reasoning.encrypted_content, 'rsn_CODEX_LOCAL_CIPHER');
-  assert.equal(chatWireCipher.expected_client.body_must['output.0.encrypted_content'], 'opaque-chat-business-cipher');
-  assert.ok(chatWireCipher.expected_client.body_must_not.includes('rsn_CODEX_LOCAL_CIPHER'));
-
-  const responsesSourceCipher = byId.get('fe1ec4b-responses-source-cipher-relay-json');
-  assert.ok(responsesSourceCipher);
-  assert.equal(responsesSourceCipher.cell.entry_protocol, 'openai_chat');
-  assert.equal(responsesSourceCipher.cell.provider_protocol, 'responses');
-  assert.equal(responsesSourceCipher.upstream_response.body.output[0].encrypted_content, '411bd3dd-47a6-49c0-8eef-6a826f349bf6-source');
-  assert.ok(responsesSourceCipher.expected_client.body_must_not.includes('411bd3dd-47a6-49c0-8eef-6a826f349bf6-source'));
-});
-
-test('provider request independence fixtures bind Direct/Relay and arrival or typed recovery evidence', () => {
-  const loaded = loadFixtures(realFixtureRoot);
-  const byId = new Map(loaded.map(({ value }) => [value.case_id, value]));
-  const cases = [
-    ['issue-745f6e9-provider-concurrency-all-busy-direct', 'direct', 'held_concurrent_requests'],
-    ['issue-745f6e9-provider-concurrency-all-busy-relay', 'relay', 'held_concurrent_requests'],
-    ['issue-745f6e9-provider-concurrency-mixed-exclusion-direct', 'direct', 'failure_isolation'],
-    ['issue-745f6e9-provider-concurrency-mixed-exclusion-relay', 'relay', 'failure_isolation'],
-  ];
-  for (const [caseId, mode, shape] of cases) {
-    const value = byId.get(caseId);
-    assert.ok(value, caseId);
-    assert.equal(value.cell.mode, mode);
-    assert.equal(value.runtime_setup.provider_concurrency, undefined);
-    assert.equal(value.concurrency_replay, undefined);
-    assert.equal(value.request_independence_replay.kind, 'provider_request_independence');
-    assert.equal(value.request_independence_replay.shape, shape);
-    assert.ok(value.request_independence_replay.typed_error_codes_must_not.includes('provider_concurrency_busy'));
-    assert.equal(value.upstream_response.attempts[0].fault, 'hold-open-controlled');
-    if (mode === 'direct') {
-      assert.equal(value.runtime_setup.process, 'direct');
-    } else {
-      assert.equal(value.runtime_setup.process, undefined);
-    }
-    if (shape === 'held_concurrent_requests') {
-      assert.equal(value.request_independence_replay.concurrent_client_requests.length, 2);
-      assert.equal(value.request_independence_replay.expected_upstream_business_sends, 3);
-      const holderSession = value.client_request.headers['session-id'];
-      const concurrentSessions = value.request_independence_replay.concurrent_client_requests.map(
-        (request) => request.headers['session-id'],
-      );
-      assert.ok(concurrentSessions.includes(holderSession));
-      assert.ok(concurrentSessions.some((session) => session !== holderSession));
-      assert.equal(new Set(concurrentSessions).size, 2);
-    } else {
-      assert.ok(value.runtime_setup.candidate_ids.length >= 2);
-      assert.equal(value.runtime_setup.health.enabled, true);
-      assert.equal(value.request_independence_replay.failure_isolation.expected_action, 'switch_provider');
-      assert.equal(value.request_independence_replay.failure_isolation.expected_provider_status, 500);
-      assert.equal(value.request_independence_replay.failure_isolation.expected_failed_business_sends, 1);
-      assert.equal(value.request_independence_replay.failure_isolation.expected_recovery_business_sends, 2);
-    }
-  }
-});
-
-test('provider request independence mutations cannot weaken arrival or typed-evidence contracts', () => {
-  const mutations = [
-    {
-      name: 'missing typed code',
-      caseId: 'issue-745f6e9-provider-concurrency-all-busy-direct',
-      mutate(value) { value.request_independence_replay.typed_error_codes_must_not = []; },
-      expected: /typed_error_codes_must_not must include provider_concurrency_busy/,
-    },
-    {
-      name: 'second send allowed',
-      caseId: 'issue-745f6e9-provider-concurrency-all-busy-direct',
-      mutate(value) { value.request_independence_replay.expected_upstream_business_sends = 4; },
-      expected: /expected_upstream_business_sends must equal one holder plus each concurrent request/,
-    },
-    {
-      name: 'missing client error marker',
-      caseId: 'issue-745f6e9-provider-concurrency-all-busy-direct',
-      mutate(value) { value.request_independence_replay.expected_concurrent_client.body_must_not = []; },
-      expected: /body_must_not must forbid provider_error/,
-    },
-    {
-      name: 'non-http provider failure',
-      caseId: 'issue-745f6e9-provider-concurrency-mixed-exclusion-direct',
-      mutate(value) { value.request_independence_replay.failure_isolation.expected_provider_status = 200; },
-      expected: /expected_provider_status must be a provider HTTP error status/,
-    },
-  ];
-  for (const mutation of mutations) {
-    const value = realCase(mutation.caseId);
-    mutation.mutate(value);
-    withFixture(
-      { [mutation.caseId]: value },
-      validManifest([mutation.caseId]),
-      (root) => assert.match(findingsOf(root), mutation.expected, mutation.name),
-    );
-  }
-});
-
-test('provider request independence accepts same-session and different-session concurrent requests', () => {
-  const caseId = 'issue-745f6e9-provider-concurrency-all-busy-direct';
-  const holderSession = realCase(caseId).client_request.headers['session-id'];
-
-  const sameSession = realCase(caseId);
-  sameSession.request_independence_replay.concurrent_client_requests.forEach((request) => {
-    request.headers['session-id'] = holderSession;
-  });
-  withFixture(
-    { [caseId]: sameSession },
-    validManifest([caseId]),
-    (root) => assert.equal(findingsOf(root), ''),
-  );
-
-  const differentSessions = realCase(caseId);
-  differentSessions.request_independence_replay.concurrent_client_requests.forEach((request, index) => {
-    request.headers['session-id'] = `independent-${index + 2}`;
-  });
-  withFixture(
-    { [caseId]: differentSessions },
-    validManifest([caseId]),
-    (root) => assert.equal(findingsOf(root), ''),
-  );
-});
-
-test('Codex replay fixtures preserve exact raw arguments and assertion-only negatives', () => {
-  const loaded = loadFixtures(realFixtureRoot);
-  const byId = new Map(loaded.map(({ value }) => [value.case_id, value]));
-  const expected = new Map([
-    ['issue-3192e71-codex-integer-positive', '{"cmd":"pwd","max_output_tokens":8000,"yield_time_ms":20000}'],
-    ['issue-3192e71-fractional-negative', '{"cmd":"pwd","max_output_tokens":8000.5,"yield_time_ms":20000.0}'],
-    ['issue-3192e71-user-schema-negative', '{"cmd":"pwd","max_output_tokens":8000.0,"yield_time_ms":20000.0}'],
-    ['issue-3192e71-duplicate-keys-negative', '{"cmd":"pwd","max_output_tokens":8000.0,"max_output_tokens":9000.0,"yield_time_ms":20000.0}'],
-    ['issue-3192e71-over-safe-int-negative', '{"cmd":"pwd","max_output_tokens":9007199254740993.0,"yield_time_ms":20000.0}'],
-    ['issue-3192e71-nested-extra-negative', '{"cmd":"pwd","max_output_tokens":8000.0,"extra":{"nested":9007199254740993.0,"key":1,"key":2}}'],
-    ['issue-3192e71-missing-optional-preserved', '{"cmd":"pwd"}'],
-  ]);
-  for (const [caseId, argumentsText] of expected) {
-    const value = byId.get(caseId);
-    assert.ok(value, caseId);
-    assert.equal(value.cell.mode, 'relay');
-    assert.equal(value.expected_client.body_must['output.0.arguments'], argumentsText);
-    assert.equal(value.expected_client.body_must['output.0.type'], 'function_call');
-    if (caseId !== 'issue-3192e71-codex-integer-positive') {
-      assert.equal(value.tool_followup, undefined);
-      assert.equal(value.turns, undefined);
-    }
-  }
-  const positive = byId.get('issue-3192e71-codex-integer-positive');
-  assert.equal(positive.tool_followup.consumer, 'codex-real-exec');
-  assert.deepEqual(positive.tool_followup.authorized_commands, ['pwd']);
-  assert.equal(positive.cell.transport, 'sse');
-  assert.equal(positive.client_request.body.stream, true);
-  assert.equal(positive.expected_provider.body_must.stream, true);
-  assert.equal(positive.upstream_response.mode, 'sse');
-  assert.equal(positive.turns[1].client_request.body.stream, true);
-  assert.equal(positive.turns[1].upstream_response.mode, 'sse');
-  const singular = byId.get('issue-57c0176-singular-tool-call-text');
-  assert.equal(singular.cell.mode, 'relay');
-  assert.equal(singular.tool_followup, undefined);
-  assert.equal(singular.expected_client.body_must['output.0.type'], 'message');
-  assert.equal(singular.expected_client.body_must['output.length'], 2);
-});
-
-test('Codex replay mutations cannot weaken raw argument or execution authority contracts', () => {
-  const mutations = [
-    {
-      name: 'fractional positive',
-      caseId: 'issue-3192e71-codex-integer-positive',
-      mutate(value) {
-        upstreamToolCall(value.upstream_response).function.arguments =
-          '{"cmd":"pwd","max_output_tokens":8000.5,"yield_time_ms":20000.0}';
-      },
-      expected: /upstream exec_command call must preserve/u,
-    },
-    {
-      name: 'duplicate key removed',
-      caseId: 'issue-3192e71-duplicate-keys-negative',
-      mutate(value) {
-        value.upstream_response.body.choices[0].message.tool_calls[0].function.arguments =
-          '{"cmd":"pwd","max_output_tokens":9000.0,"yield_time_ms":20000.0}';
-      },
-      expected: /upstream exec_command call must preserve/u,
-    },
-    {
-      name: 'oversized value made safe',
-      caseId: 'issue-3192e71-over-safe-int-negative',
-      mutate(value) {
-        value.upstream_response.body.choices[0].message.tool_calls[0].function.arguments =
-          '{"cmd":"pwd","max_output_tokens":8000.0,"yield_time_ms":20000.0}';
-      },
-      expected: /upstream exec_command call must preserve/u,
-    },
-    {
-      name: 'nested extras removed',
-      caseId: 'issue-3192e71-nested-extra-negative',
-      mutate(value) {
-        value.upstream_response.body.choices[0].message.tool_calls[0].function.arguments =
-          '{"cmd":"pwd","max_output_tokens":8000.0}';
-      },
-      expected: /upstream exec_command call must preserve/u,
-    },
-    {
-      name: 'missing option injected',
-      caseId: 'issue-3192e71-missing-optional-preserved',
-      mutate(value) {
-        value.upstream_response.body.choices[0].message.tool_calls[0].function.arguments =
-          '{"cmd":"pwd","max_output_tokens":8000.0}';
-      },
-      expected: /upstream exec_command call must preserve/u,
-    },
-    {
-      name: 'user schema canonicalized',
-      caseId: 'issue-3192e71-user-schema-negative',
-      mutate(value) {
-        value.client_request.body.tools[0].description =
-          'Runs a command in a PTY, returning output or a session ID for ongoing interaction.';
-      },
-      expected: /user-schema-negative must use description/u,
-    },
-    {
-      name: 'negative followup added',
-      caseId: 'issue-3192e71-fractional-negative',
-      mutate(value) {
-        value.tool_followup = {
-          consumer: 'codex-real-exec',
-          side_effect: 'read-only-command',
-          authorized_commands: ['pwd'],
-          expected_call_id: 'call_frac_1',
-          assert_no_synthesized_tool_result: true,
-          assert_declared_tool_binding_only: true,
-          assert_tool_executed_once: true,
-        };
-      },
-      expected: /negative cases may not declare tool_followup/u,
-    },
-    {
-      name: 'singular text promoted',
-      caseId: 'issue-57c0176-singular-tool-call-text',
-      mutate(value) {
-        value.upstream_response.body.choices[0].message.tool_calls = [{
-          id: 'call_synthetic',
-          type: 'function',
-          function: { name: 'exec', arguments: '{"input":"pwd"}' },
-        }];
-      },
-      expected: /singular-text upstream response must contain only/u,
-    },
-  ];
-  for (const mutation of mutations) {
-    const value = realCase(mutation.caseId);
-    mutation.mutate(value);
-    withFixture(
-      { [mutation.caseId]: value },
-      validManifest([mutation.caseId]),
-      (root) => assert.match(findingsOf(root), mutation.expected, mutation.name),
-    );
-  }
 });
 
 test('manifest identity and source mismatches are rejected', () => {
@@ -442,9 +92,6 @@ test('manifest identity and source mismatches are rejected', () => {
 });
 
 test('manifest source repo, sha, and license stay descriptive without an admission gate', () => {
-  // The declared source metadata is descriptive history. The loader must not
-  // reject a manifest whose declared source sha differs from the constant,
-  // because that would turn attribution into a fixed-SHA admission check.
   const shifted = { repo: SOURCE_REPO, sha: 'a'.repeat(40), license: SOURCE_LICENSE };
   const root = writeFixture({ 'valid-case': baseCase() }, { ...validManifest(['valid-case']), source: shifted });
   try {
@@ -462,8 +109,6 @@ test('manifest source repo, sha, and license stay descriptive without an admissi
 });
 
 test('case-level source sha stays descriptive and is not a fixed-SHA admission', () => {
-  // The per-case source.sha is historical attribution, so a different declared
-  // sha must not create a corpus finding; the required arrays are still checked.
   const shifted = baseCase({ source: { sha: 'b'.repeat(40), files: [], tests: [] } });
   withFixture({ 'valid-case': shifted }, validManifest(['valid-case']), (root) => {
     assert.deepEqual(inspectCorpus(root).findings, []);

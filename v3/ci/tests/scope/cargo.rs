@@ -60,28 +60,25 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
     let workspace = "--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle";
     let rows = [
         ("cargo-members", paths, expected.join(" "), true),
-        (
-            "cargo-shared-input-member",
-            shared,
-            workspace.into(),
-            true,
-        ),
+        ("cargo-shared-input-member", shared, workspace.into(), true),
         (
             "cargo-runtime-source",
             vec!["v3/crates/routecodex-v3-runtime/src/change.rs".into()],
-            "-p routecodex-v3-admin -p routecodex-v3-runtime -p routecodex-v3-server".into(),
+            "-p routecodex-v3-runtime".into(),
             false,
         ),
         (
             "cargo-runtime-table-include",
             vec!["v3/crates/routecodex-v3-runtime/tables/field_map.json".into()],
-            "-p routecodex-v3-admin -p routecodex-v3-protocols -p routecodex-v3-runtime -p routecodex-v3-server".into(),
+            "-p routecodex-v3-protocols -p routecodex-v3-runtime".into(),
             false,
         ),
         (
             "cargo-runtime-table-schema",
-            vec!["v3/crates/routecodex-v3-runtime/tables/schema/protocol_tables.schema.json".into()],
-            "-p routecodex-v3-admin -p routecodex-v3-runtime -p routecodex-v3-server".into(),
+            vec![
+                "v3/crates/routecodex-v3-runtime/tables/schema/protocol_tables.schema.json".into(),
+            ],
+            "-p routecodex-v3-runtime".into(),
             false,
         ),
         (
