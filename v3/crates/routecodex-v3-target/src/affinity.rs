@@ -402,50 +402,35 @@ impl V3RouteAffinityStore {
         }
     }
 
-    pub(super) fn lookup_live_session_binding(
-        &self,
-        listener_id: &str,
-        routing_group_id: &str,
-        session_id: &str,
-        now_ms: u64,
-    ) -> Option<V3ActiveKeyIdentity> {
-        if self.config.mode != V3RouteAffinityMode::SessionCrossPool || session_id.trim().is_empty()
-        {
-            return None;
-        }
-        let session_key = SessionAffinityKey {
-            listener_id: listener_id.to_owned(),
-            routing_group_id: routing_group_id.to_owned(),
-            session_id: session_id.to_owned(),
-        };
-        let entry = self.session_last_success.get(&session_key)?;
-        (!is_expired(entry.last_success_ms, now_ms, self.config.ttl_ms))
-            .then(|| entry.identity.clone())
-    }
-
-    pub(super) fn refresh_session_binding_tick(
+    pub(super) fn live_session_binding(
         &mut self,
         listener_id: &str,
         routing_group_id: &str,
         session_id: &str,
         now_ms: u64,
-    ) {
+        refresh_tick: bool,
+    ) -> Option<V3ActiveKeyIdentity> {
         if self.config.mode != V3RouteAffinityMode::SessionCrossPool || session_id.trim().is_empty()
         {
-            return;
+            return None;
         }
-        let session_key = SessionAffinityKey {
+        let key = SessionAffinityKey {
             listener_id: listener_id.to_owned(),
             routing_group_id: routing_group_id.to_owned(),
             session_id: session_id.to_owned(),
         };
-        self.tick = self.tick.wrapping_add(1);
-        let tick = self.tick;
-        if let Some(entry) = self.session_last_success.get_mut(&session_key) {
-            if !is_expired(entry.last_success_ms, now_ms, self.config.ttl_ms) {
-                entry.used_tick = tick;
-            }
+        let ttl_ms = self.config.ttl_ms;
+        let next_tick = self.tick.wrapping_add(1);
+        let entry = self.session_last_success.get_mut(&key)?;
+        if is_expired(entry.last_success_ms, now_ms, ttl_ms) {
+            return None;
         }
+        let identity = entry.identity.clone();
+        if refresh_tick {
+            entry.used_tick = next_tick;
+            self.tick = next_tick;
+        }
+        Some(identity)
     }
 
     pub(crate) fn invalidate_provider_alias(&mut self, provider_id: &str, auth_alias: &str) {
@@ -458,182 +443,10 @@ impl V3RouteAffinityStore {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3StickyOverrideAction {
-    KeepBound,
-    WaitForBoundSlot,
-    NormalTierSelect,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct V3StickyOverrideFacts {
-    pub policy: routecodex_v3_config::V3ServerStickyPolicy,
-    pub has_live_bound: bool,
-    pub bound_cache_stable: bool,
-    pub is_long_context: bool,
-    pub bound_eligible: bool,
-    pub bound_saturated_waitable: bool,
-}
-
-type StickyOverrideRule = (
-    routecodex_v3_config::V3ServerStickyPolicy,
-    Option<bool>,
-    Option<bool>,
-    Option<bool>,
-    Option<bool>,
-    Option<bool>,
-    V3StickyOverrideAction,
-);
-
-// @table:decisions object=StickyOverrideAction module=virtual-router-target
-const STICKY_OVERRIDE_RULES: &[StickyOverrideRule] = &[
-    // cache_lock: pin live cache-stable target regardless of context length.
-    (
-        routecodex_v3_config::V3ServerStickyPolicy::CacheLock,
-        Some(true),
-        Some(true),
-        None,
-        Some(true),
-        None,
-        V3StickyOverrideAction::KeepBound,
-    ),
-    (
-        routecodex_v3_config::V3ServerStickyPolicy::CacheLock,
-        Some(true),
-        Some(true),
-        None,
-        Some(false),
-        Some(true),
-        V3StickyOverrideAction::WaitForBoundSlot,
-    ),
-    (
-        routecodex_v3_config::V3ServerStickyPolicy::CacheLock,
-        None,
-        None,
-        None,
-        None,
-        None,
-        V3StickyOverrideAction::NormalTierSelect,
-    ),
-    // quota_sticky: keep live cache-stable target on long context; short context / compaction / unstable fail back normally.
-    (
-        routecodex_v3_config::V3ServerStickyPolicy::QuotaSticky,
-        Some(true),
-        Some(true),
-        Some(true),
-        Some(true),
-        None,
-        V3StickyOverrideAction::KeepBound,
-    ),
-    (
-        routecodex_v3_config::V3ServerStickyPolicy::QuotaSticky,
-        Some(true),
-        Some(true),
-        Some(true),
-        Some(false),
-        Some(true),
-        V3StickyOverrideAction::WaitForBoundSlot,
-    ),
-    (
-        routecodex_v3_config::V3ServerStickyPolicy::QuotaSticky,
-        None,
-        None,
-        None,
-        None,
-        None,
-        V3StickyOverrideAction::NormalTierSelect,
-    ),
-    // local_fifo: rely on normal tier priority + local FIFO queue.
-    (
-        routecodex_v3_config::V3ServerStickyPolicy::LocalFifo,
-        None,
-        None,
-        None,
-        None,
-        None,
-        V3StickyOverrideAction::NormalTierSelect,
-    ),
-];
-
-fn opt_bool_matches(rule: Option<bool>, actual: bool) -> bool {
-    rule.is_none_or(|expected| expected == actual)
-}
-
-pub fn resolve_sticky_override_action(facts: &V3StickyOverrideFacts) -> V3StickyOverrideAction {
-    routecodex_v3_config::table_fsm::ordered(STICKY_OVERRIDE_RULES, |row| {
-        row.0 == facts.policy
-            && opt_bool_matches(row.1, facts.has_live_bound)
-            && opt_bool_matches(row.2, facts.bound_cache_stable)
-            && opt_bool_matches(row.3, facts.is_long_context)
-            && opt_bool_matches(row.4, facts.bound_eligible)
-            && opt_bool_matches(row.5, facts.bound_saturated_waitable)
-    })
-    .map(|row| row.6)
-    .expect("sticky override table covers every policy and state")
-}
-
-type AccountRotationSoftDrainRule = (
-    routecodex_v3_config::V3ServerStickyPolicy,
-    Option<bool>,
-    Option<bool>,
-    Option<bool>,
-    bool,
-);
-
-// @table:decisions object=AccountRotationSoftDrain module=virtual-router-target
-const ACCOUNT_ROTATION_SOFT_DRAIN_RULES: &[AccountRotationSoftDrainRule] = &[
-    (
-        routecodex_v3_config::V3ServerStickyPolicy::CacheLock,
-        Some(true),
-        Some(true),
-        None,
-        true,
-    ),
-    (
-        routecodex_v3_config::V3ServerStickyPolicy::QuotaSticky,
-        Some(true),
-        Some(true),
-        Some(true),
-        true,
-    ),
-    (
-        routecodex_v3_config::V3ServerStickyPolicy::CacheLock,
-        None,
-        None,
-        None,
-        false,
-    ),
-    (
-        routecodex_v3_config::V3ServerStickyPolicy::QuotaSticky,
-        None,
-        None,
-        None,
-        false,
-    ),
-    (
-        routecodex_v3_config::V3ServerStickyPolicy::LocalFifo,
-        None,
-        None,
-        None,
-        false,
-    ),
-];
-
-pub fn allow_account_rotation_soft_drain(
-    policy: routecodex_v3_config::V3ServerStickyPolicy,
-    is_long_context: bool,
-    cache_stable: bool,
-    matches_live_bound: bool,
-) -> bool {
-    routecodex_v3_config::table_fsm::ordered(ACCOUNT_ROTATION_SOFT_DRAIN_RULES, |row| {
-        row.0 == policy
-            && opt_bool_matches(row.1, matches_live_bound)
-            && opt_bool_matches(row.2, cache_stable)
-            && opt_bool_matches(row.3, is_long_context)
-    })
-    .map(|row| row.4)
-    .expect("account rotation soft drain table covers every policy and state")
-}
+pub use routecodex_v3_config::{
+    allow_account_rotation_soft_drain, resolve_sticky_override_action, V3StickyOverrideAction,
+    V3StickyOverrideFacts,
+};
 
 pub(crate) fn choose_least_loaded_hrw(
     session_id: &str,

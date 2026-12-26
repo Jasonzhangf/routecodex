@@ -265,6 +265,7 @@ version = 3
 bind = "127.0.0.1"
 port = 4444
 routing_group = "default"
+turn_route_split = true
 [servers.test.execution]
 allowed_modes = ["direct", "relay"]
 allowed_invocation_sources = ["client", "refill", "dry_run"]

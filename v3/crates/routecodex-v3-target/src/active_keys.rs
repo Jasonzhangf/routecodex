@@ -518,12 +518,8 @@ impl V3ActiveKeySelectionState {
     }
 
     pub fn route_affinity_enabled(&self) -> bool {
-        self.store
-            .lock()
-            .expect("active key state lock")
-            .route_affinity
-            .as_ref()
-            .is_some_and(super::affinity::V3RouteAffinityStore::is_enabled)
+        self.with_route_affinity(|a| a.is_enabled())
+            .unwrap_or(false)
     }
 
     pub fn record_route_affinity_success(
@@ -535,48 +531,28 @@ impl V3ActiveKeySelectionState {
         identity: &V3ActiveKeyIdentity,
         now_ms: u64,
     ) {
-        if let Some(affinity) = self
-            .store
-            .lock()
-            .expect("active key state lock")
-            .route_affinity
-            .as_mut()
-        {
-            affinity.record_success(
+        self.with_route_affinity(|a| {
+            a.record_success(
                 listener_id,
                 routing_group_id,
                 pool_id,
                 session_id,
                 identity,
                 now_ms,
-            );
-        }
+            )
+        });
     }
+
     pub(super) fn with_route_affinity<R>(
         &self,
-        f: impl FnOnce(&super::affinity::V3RouteAffinityStore) -> R,
+        f: impl FnOnce(&mut super::affinity::V3RouteAffinityStore) -> R,
     ) -> Option<R> {
         self.store
             .lock()
             .expect("active key state lock")
             .route_affinity
-            .as_ref()
-            .map(f)
-    }
-
-    pub(super) fn with_route_affinity_mut(
-        &self,
-        f: impl FnOnce(&mut super::affinity::V3RouteAffinityStore),
-    ) {
-        if let Some(affinity) = self
-            .store
-            .lock()
-            .expect("active key state lock")
-            .route_affinity
             .as_mut()
-        {
-            f(affinity);
-        }
+            .map(f)
     }
 
     pub(crate) fn bound_session_counts(
@@ -587,21 +563,10 @@ impl V3ActiveKeySelectionState {
         eligible: &BTreeSet<V3ActiveKeyIdentity>,
         now_ms: u64,
     ) -> BTreeMap<V3ActiveKeyIdentity, usize> {
-        self.store
-            .lock()
-            .expect("active key state lock")
-            .route_affinity
-            .as_ref()
-            .map(|affinity| {
-                affinity.bound_session_counts(
-                    listener_id,
-                    routing_group_id,
-                    pool_id,
-                    eligible,
-                    now_ms,
-                )
-            })
-            .unwrap_or_default()
+        self.with_route_affinity(|a| {
+            a.bound_session_counts(listener_id, routing_group_id, pool_id, eligible, now_ms)
+        })
+        .unwrap_or_default()
     }
 
     pub(crate) fn bind_provisional_affinity(
@@ -613,22 +578,16 @@ impl V3ActiveKeySelectionState {
         identity: &V3ActiveKeyIdentity,
         now_ms: u64,
     ) {
-        if let Some(affinity) = self
-            .store
-            .lock()
-            .expect("active key state lock")
-            .route_affinity
-            .as_mut()
-        {
-            affinity.bind_if_absent(
+        self.with_route_affinity(|a| {
+            a.bind_if_absent(
                 listener_id,
                 routing_group_id,
                 pool_id,
                 session_id,
                 identity,
                 now_ms,
-            );
-        }
+            )
+        });
     }
     pub fn configure_provider_accounts(
         &self,

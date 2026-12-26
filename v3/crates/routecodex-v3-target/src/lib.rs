@@ -143,11 +143,7 @@ pub struct V3Target10ConcreteProviderSelected {
     pub selected_via_auto_cooldown_revival: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3StickySlotWaitHint {
-    pub queue_key: String,
-    pub wait_ms: u64,
-}
+pub use routecodex_v3_config::V3StickySlotWaitHint;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("selected target exhausted after {attempted_candidates:?}")]
@@ -307,6 +303,18 @@ pub struct V3RequestFactScope<'a> {
     pub undispatched_skipped_identities: &'a BTreeSet<V3ActiveKeyIdentity>,
     pub blocked_compact_providers: &'a BTreeSet<String>,
     pub allow_sticky_slot_wait: bool,
+}
+
+static EMPTY_STRINGS: BTreeSet<String> = BTreeSet::new();
+static EMPTY_IDENTITIES: BTreeSet<V3ActiveKeyIdentity> = BTreeSet::new();
+
+impl V3RequestFactScope<'static> {
+    const EMPTY: Self = Self {
+        excluded_provider_ids: &EMPTY_STRINGS,
+        undispatched_skipped_identities: &EMPTY_IDENTITIES,
+        blocked_compact_providers: &EMPTY_STRINGS,
+        allow_sticky_slot_wait: false,
+    };
 }
 
 const DEFAULT_TIER_DROPPED_CAPABILITIES: &[(&str, bool)] =
@@ -569,12 +577,55 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
     (facts, projection, cooldown_until_ms.unwrap_or(0))
 }
 
-struct StickyBoundObservation {
-    identity: Option<V3ActiveKeyIdentity>,
-    cache_stable: bool,
-    saturated_waitable: bool,
-    is_long_context: bool,
+fn live_session_binding(
+    active: Option<&V3ActiveKeySelectionContext<'_>>,
+    routing_group_id: &str,
+    now_ms: u64,
+    refresh_tick: bool,
+) -> Option<V3ActiveKeyIdentity> {
+    let (ctx, sid) = active.and_then(|c| {
+        c.session_id
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| (c, s))
+    })?;
+    ctx.state
+        .with_route_affinity(|a| {
+            a.live_session_binding(ctx.listener_id, routing_group_id, sid, now_ms, refresh_tick)
+        })
+        .flatten()
 }
+
+fn finish_selected(
+    base_route: &V3Router07OpaqueTargetHitOnce,
+    pool_id: &str,
+    item: &EligibleOccurrence<'_>,
+    eligible: &[EligibleOccurrence<'_>],
+    unavailable_candidates: Vec<String>,
+    active_selection: Option<V3ActiveKeySelection>,
+) -> V3Target10ConcreteProviderSelected {
+    let mut route = base_route.clone();
+    route.pool_id = pool_id.to_owned();
+    let candidate_count = eligible
+        .iter()
+        .map(|entry| entry.candidate.active_key_identity())
+        .collect::<BTreeSet<_>>()
+        .len()
+        .max(1);
+    V3Target10ConcreteProviderSelected {
+        route,
+        candidate: item.candidate.clone(),
+        occurrence: item.occurrence.clone(),
+        candidate_count,
+        unavailable_candidates,
+        attempts: item.index + 1,
+        default_floor_protected: false,
+        active_selection,
+        account_rotation: item.account_rotation.clone(),
+        selected_via_auto_cooldown_revival: item.selected_via_auto_cooldown_revival,
+    }
+}
+
+type StickyBoundObs = (Option<V3ActiveKeyIdentity>, bool, bool, bool);
 
 struct EligibleOccurrence<'a> {
     index: usize,
@@ -632,11 +683,10 @@ impl V3TargetInterpreter {
         listener_id: &str,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
     ) -> Vec<V3TargetOccurrenceEligibility> {
-        let empty_providers = BTreeSet::new();
         let scope = V3RequestFactScope {
-            excluded_provider_ids: &empty_providers,
+            excluded_provider_ids: &EMPTY_STRINGS,
             undispatched_skipped_identities: excluded,
-            blocked_compact_providers: &empty_providers,
+            blocked_compact_providers: &EMPTY_STRINGS,
             allow_sticky_slot_wait: false,
         };
         self.observe_eligible_occurrences_with_scope(
@@ -701,29 +751,9 @@ impl V3TargetInterpreter {
         request_scope: &V3RequestFactScope<'_>,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
         account_state: Option<&V3ActiveKeySelectionState>,
-    ) -> (
-        Vec<EligibleOccurrence<'a>>,
-        Vec<String>,
-        StickyBoundObservation,
-    ) {
-        let live_bound_identity = active
-            .and_then(|ctx| {
-                ctx.session_id
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|sid| (ctx, sid))
-            })
-            .and_then(|(ctx, sid)| {
-                ctx.state
-                    .with_route_affinity(|affinity| {
-                        affinity.lookup_live_session_binding(
-                            ctx.listener_id,
-                            &expanded.route.routing_group_id,
-                            sid,
-                            now_ms,
-                        )
-                    })
-                    .flatten()
-            });
+    ) -> (Vec<EligibleOccurrence<'a>>, Vec<String>, StickyBoundObs) {
+        let live_bound_identity =
+            live_session_binding(active, &expanded.route.routing_group_id, now_ms, false);
         let is_long_context = !expanded.route.is_compaction
             && expanded.route.request_input_tokens
                 >= expanded.routing_policy.sticky_long_context_tokens;
@@ -855,108 +885,74 @@ impl V3TargetInterpreter {
                 facts.health_block_kind,
                 permission.allow,
             ) {
-                V3CooldownRevivalDecision::AdmittedNormal => {
-                    eligible.push(
-                        self.build_eligible_occurrence(
-                            expanded,
-                            index,
-                            candidate,
-                            occurrence,
-                            projection,
-                            rotation
-                                .get(&candidate.provider_id)
-                                .and_then(|sel| sel.for_alias(&candidate.auth_alias)),
-                            0,
-                            now_ms,
-                            false,
-                        ),
-                    );
-                }
-                V3CooldownRevivalDecision::AdmittedCooldownRevival {
-                    cooldown_until_ms: until_ms,
-                } => {
-                    eligible.push(
-                        self.build_eligible_occurrence(
-                            expanded,
-                            index,
-                            candidate,
-                            occurrence,
-                            projection,
-                            rotation
-                                .get(&candidate.provider_id)
-                                .and_then(|sel| sel.for_alias(&candidate.auth_alias)),
-                            until_ms,
-                            now_ms,
-                            permission.mark_revival,
-                        ),
-                    );
-                }
                 V3CooldownRevivalDecision::Rejected(verdict) => {
-                    let reason = match verdict {
-                        V3CandidateEligibilityVerdict::ProtocolCapabilityIncompatible => {
-                            candidate_unavailable_reason(
-                                candidate,
-                                "protocol_capability_incompatible",
-                            )
+                    use V3CandidateEligibilityVerdict as V;
+                    let tag = match verdict {
+                        V::ProtocolCapabilityIncompatible => {
+                            Some("protocol_capability_incompatible")
                         }
-                        V3CandidateEligibilityVerdict::ProviderExcludedForRequest => {
-                            candidate_unavailable_reason(candidate, "provider_excluded_for_request")
+                        V::ProviderExcludedForRequest => Some("provider_excluded_for_request"),
+                        V::ExcludedAttemptOrKey | V::ActivePoolUnselectable => {
+                            Some("active_key_excluded")
                         }
-                        V3CandidateEligibilityVerdict::ExcludedAttemptOrKey
-                        | V3CandidateEligibilityVerdict::ActivePoolUnselectable => {
-                            candidate_unavailable_reason(candidate, "active_key_excluded")
-                        }
-                        V3CandidateEligibilityVerdict::SessionBlockedUntilCompact => {
-                            candidate_unavailable_reason(candidate, "session_blocked_until_compact")
-                        }
-                        V3CandidateEligibilityVerdict::TurnLimitExceeded => {
-                            candidate_unavailable_reason(candidate, "turn_limit_exceeded")
-                        }
-                        V3CandidateEligibilityVerdict::AvailabilityInactive => {
-                            candidate_unavailable_reason(candidate, "availability_inactive")
-                        }
-                        V3CandidateEligibilityVerdict::ConcurrencySaturated => {
+                        V::SessionBlockedUntilCompact => Some("session_blocked_until_compact"),
+                        V::TurnLimitExceeded => Some("turn_limit_exceeded"),
+                        V::AvailabilityInactive => Some("availability_inactive"),
+                        V::ConcurrencySaturated
                             if select_chip::concurrency_saturation_triggers_slot_wait(
                                 facts.health_available,
-                            ) {
-                                candidate_unavailable_reason(
-                                    candidate,
-                                    "provider_concurrency_saturated",
-                                )
-                            } else {
-                                format_candidate_scheduling_unavailable(
-                                    candidate,
-                                    &projection,
-                                    facts.health_block_kind,
-                                )
-                            }
+                            ) =>
+                        {
+                            Some("provider_concurrency_saturated")
                         }
-                        V3CandidateEligibilityVerdict::AccountRotationNotCurrent => {
-                            candidate_unavailable_reason(candidate, "account_rotation_not_current")
-                        }
-                        V3CandidateEligibilityVerdict::HealthBlocked
-                        | V3CandidateEligibilityVerdict::ProviderDisabled
-                        | V3CandidateEligibilityVerdict::Eligible => {
+                        V::AccountRotationNotCurrent => Some("account_rotation_not_current"),
+                        _ => None,
+                    };
+                    let reason = tag.map_or_else(
+                        || {
                             format_candidate_scheduling_unavailable(
                                 candidate,
                                 &projection,
                                 facts.health_block_kind,
                             )
-                        }
-                    };
+                        },
+                        |t| candidate_unavailable_reason(candidate, t),
+                    );
                     record_unavailable(reason);
+                }
+                decision => {
+                    let (until_ms, mark_revival) = match decision {
+                        V3CooldownRevivalDecision::AdmittedCooldownRevival {
+                            cooldown_until_ms,
+                        } => (cooldown_until_ms, permission.mark_revival),
+                        _ => (0, false),
+                    };
+                    let rot = rotation
+                        .get(&candidate.provider_id)
+                        .and_then(|s| s.for_alias(&candidate.auth_alias));
+                    eligible.push(self.build_eligible_occurrence(
+                        expanded,
+                        index,
+                        candidate,
+                        occurrence,
+                        projection,
+                        rot,
+                        until_ms,
+                        now_ms,
+                        mark_revival,
+                    ));
                 }
             }
         }
         (
             eligible,
             unavailable,
-            StickyBoundObservation {
-                identity: live_bound_identity,
-                cache_stable: bound_cache_stable,
-                saturated_waitable: bound_saturated_waitable,
+            (
+                live_bound_identity,
+                bound_cache_stable,
+                bound_saturated_waitable,
                 is_long_context,
-            },
+            ),
         )
     }
 
@@ -1436,14 +1432,6 @@ impl V3TargetInterpreter {
         deterministic_sample: u64,
         active: Option<&V3ActiveKeySelectionContext<'_>>,
     ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
-        let empty = BTreeSet::new();
-        let empty_identities = BTreeSet::new();
-        let request_scope = V3RequestFactScope {
-            excluded_provider_ids: &empty,
-            undispatched_skipped_identities: &empty_identities,
-            blocked_compact_providers: &empty,
-            allow_sticky_slot_wait: false,
-        };
         self.select_available_with_health_inner_with_scope(
             expanded,
             scheduling,
@@ -1451,7 +1439,7 @@ impl V3TargetInterpreter {
             deterministic_sample,
             active,
             active.map(|context| context.state),
-            &request_scope,
+            &V3RequestFactScope::EMPTY,
             false,
         )
     }
@@ -1507,7 +1495,7 @@ impl V3TargetInterpreter {
                     .expect("compiled active pool policy");
             }
         }
-        let (mut eligible, mut unavailable, sticky_obs) = self.eligible_occurrences_with_scope(
+        let (mut eligible, mut unavailable, sticky) = self.eligible_occurrences_with_scope(
             &expanded,
             scheduling,
             now_ms,
@@ -1515,64 +1503,44 @@ impl V3TargetInterpreter {
             active,
             account_state,
         );
-        if let Some(bound_id) = sticky_obs.identity.as_ref() {
-            let bound_occurrence = eligible
+        if let Some(bound_id) = sticky.0.as_ref() {
+            let bound = eligible
                 .iter()
-                .filter(|item| {
-                    item.candidate.active_key_identity() == *bound_id
-                        && !expanded.active_pools.contains_key(&item.occurrence.pool_id)
+                .filter(|i| {
+                    i.candidate.active_key_identity() == *bound_id
+                        && !expanded.active_pools.contains_key(&i.occurrence.pool_id)
                 })
-                .min_by_key(|item| item.occurrence.plan_index);
-            let override_action =
-                affinity::resolve_sticky_override_action(&affinity::V3StickyOverrideFacts {
-                    policy: expanded.routing_policy.sticky_policy,
-                    has_live_bound: true,
-                    bound_cache_stable: sticky_obs.cache_stable,
-                    is_long_context: sticky_obs.is_long_context,
-                    bound_eligible: bound_occurrence.is_some(),
-                    bound_saturated_waitable: sticky_obs.saturated_waitable,
-                });
-            match override_action {
-                affinity::V3StickyOverrideAction::KeepBound => {
-                    let item = bound_occurrence.expect("KeepBound requires eligible bound target");
+                .min_by_key(|i| i.occurrence.plan_index);
+            let facts = affinity::V3StickyOverrideFacts {
+                policy: expanded.routing_policy.sticky_policy,
+                has_live_bound: true,
+                bound_cache_stable: sticky.1,
+                bound_saturated_waitable: sticky.2,
+                is_long_context: sticky.3,
+                bound_eligible: bound.is_some(),
+            };
+            use affinity::V3StickyOverrideAction as A;
+            match affinity::resolve_sticky_override_action(&facts) {
+                A::KeepBound => {
+                    let item = bound.expect("KeepBound requires eligible bound target");
                     if !read_only_preview {
-                        if let Some((ctx, sid)) = active.and_then(|c| {
-                            c.session_id
-                                .filter(|s| !s.trim().is_empty())
-                                .map(|sid| (c, sid))
-                        }) {
-                            ctx.state.with_route_affinity_mut(|affinity| {
-                                affinity.refresh_session_binding_tick(
-                                    ctx.listener_id,
-                                    &expanded.route.routing_group_id,
-                                    sid,
-                                    now_ms,
-                                );
-                            });
-                        }
+                        live_session_binding(
+                            active,
+                            &expanded.route.routing_group_id,
+                            now_ms,
+                            true,
+                        );
                     }
-                    let candidate_count = eligible
-                        .iter()
-                        .map(|entry| entry.candidate.active_key_identity())
-                        .collect::<BTreeSet<_>>()
-                        .len()
-                        .max(1);
-                    let mut route = expanded.route.clone();
-                    route.pool_id = item.occurrence.pool_id.clone();
-                    return Ok(V3Target10ConcreteProviderSelected {
-                        route,
-                        candidate: item.candidate.clone(),
-                        occurrence: item.occurrence.clone(),
-                        candidate_count,
-                        unavailable_candidates: unavailable,
-                        attempts: item.index + 1,
-                        default_floor_protected: false,
-                        active_selection: None,
-                        account_rotation: item.account_rotation.clone(),
-                        selected_via_auto_cooldown_revival: item.selected_via_auto_cooldown_revival,
-                    });
+                    return Ok(finish_selected(
+                        &expanded.route,
+                        &item.occurrence.pool_id,
+                        item,
+                        &eligible,
+                        unavailable,
+                        None,
+                    ));
                 }
-                affinity::V3StickyOverrideAction::WaitForBoundSlot => {
+                A::WaitForBoundSlot => {
                     return Err(V3TargetExhaustion {
                         route: Box::new(expanded.route),
                         attempted_candidates: unavailable,
@@ -1582,7 +1550,7 @@ impl V3TargetInterpreter {
                         }),
                     });
                 }
-                affinity::V3StickyOverrideAction::NormalTierSelect => {}
+                A::NormalTierSelect => {}
             }
         }
         let mut scheduler_state = V3TargetSchedulerState::ScanningBuckets;
@@ -1729,27 +1697,14 @@ impl V3TargetInterpreter {
                     selected_idx
                 }
             };
-            let item = tier[chosen];
-            let candidate_count = eligible
-                .iter()
-                .map(|item| item.candidate.active_key_identity())
-                .collect::<BTreeSet<_>>()
-                .len()
-                .max(1);
-            let mut route = expanded.route.clone();
-            route.pool_id = pool_id.clone();
-            return Ok(V3Target10ConcreteProviderSelected {
-                route,
-                candidate: item.candidate.clone(),
-                occurrence: item.occurrence.clone(),
-                candidate_count,
-                unavailable_candidates: unavailable,
-                attempts: item.index + 1,
-                default_floor_protected: false,
+            return Ok(finish_selected(
+                &expanded.route,
+                pool_id,
+                tier[chosen],
+                &eligible,
+                unavailable,
                 active_selection,
-                account_rotation: item.account_rotation.clone(),
-                selected_via_auto_cooldown_revival: item.selected_via_auto_cooldown_revival,
-            });
+            ));
         }
         Err(V3TargetExhaustion {
             route: Box::new(expanded.route),
@@ -1843,14 +1798,6 @@ impl V3TargetInterpreter {
             }
         };
         let deterministic_sample = legacy_selection_sample(&expanded);
-        let empty = BTreeSet::new();
-        let empty_identities = BTreeSet::new();
-        let request_scope = V3RequestFactScope {
-            excluded_provider_ids: &empty,
-            undispatched_skipped_identities: &empty_identities,
-            blocked_compact_providers: &empty,
-            allow_sticky_slot_wait: false,
-        };
         match self.select_available_with_health_inner_with_scope(
             expanded.clone(),
             &scheduling,
@@ -1858,7 +1805,7 @@ impl V3TargetInterpreter {
             deterministic_sample,
             None,
             account_state,
-            &request_scope,
+            &V3RequestFactScope::EMPTY,
             true,
         ) {
             Ok(mut selected) => {
@@ -1896,14 +1843,6 @@ impl V3TargetInterpreter {
                     state,
                     excluded: &empty_excluded,
                 });
-        let empty = BTreeSet::new();
-        let empty_identities = BTreeSet::new();
-        let request_scope = V3RequestFactScope {
-            excluded_provider_ids: &empty,
-            undispatched_skipped_identities: &empty_identities,
-            blocked_compact_providers: &empty,
-            allow_sticky_slot_wait: false,
-        };
         self.select_available_with_health_inner_with_scope(
             expanded,
             scheduling,
@@ -1911,7 +1850,7 @@ impl V3TargetInterpreter {
             deterministic_sample,
             active.as_ref(),
             account_state,
-            &request_scope,
+            &V3RequestFactScope::EMPTY,
             true,
         )
     }
@@ -2365,43 +2304,33 @@ fn legacy_selection_sample(expanded: &V3Target09CandidateSetExpanded) -> u64 {
     hash
 }
 
-fn context_window_exceeded_reason(
+fn context_window_reason(
     request_input_tokens: u64,
     candidate: &V3TargetCandidate,
+    label: &str,
+    near_limit: bool,
 ) -> Option<String> {
-    let max_context_tokens = candidate.max_context_tokens?;
-    let scaled_input_tokens = (u128::from(request_input_tokens)
-        * u128::from(candidate.context_token_estimate_scale_bps))
-    .div_ceil(10_000)
-    .min(u128::from(u64::MAX)) as u64;
-    (scaled_input_tokens > max_context_tokens).then(|| {
+    let max = candidate.max_context_tokens?;
+    let scaled = scaled_context_input_tokens(candidate, request_input_tokens);
+    let hit = if near_limit {
+        u128::from(scaled) * 100 >= u128::from(max) * 90
+    } else {
+        scaled > max
+    };
+    hit.then(|| {
         format!(
-            "{}:{}:{}:context_window_exceeded(input_tokens={},max_context_tokens={})",
-            candidate.provider_id,
-            candidate.auth_alias,
-            candidate.model_id,
-            scaled_input_tokens,
-            max_context_tokens
+            "{}:{}:{}:{label}(input_tokens={scaled},max_context_tokens={max})",
+            candidate.provider_id, candidate.auth_alias, candidate.model_id
         )
     })
 }
 
-fn context_window_near_limit_reason(
-    request_input_tokens: u64,
-    candidate: &V3TargetCandidate,
-) -> Option<String> {
-    let max_context_tokens = candidate.max_context_tokens?;
-    let scaled_input_tokens = scaled_context_input_tokens(candidate, request_input_tokens);
-    (u128::from(scaled_input_tokens) * 100 >= u128::from(max_context_tokens) * 90).then(|| {
-        format!(
-            "{}:{}:{}:context_window_near_limit(input_tokens={},max_context_tokens={})",
-            candidate.provider_id,
-            candidate.auth_alias,
-            candidate.model_id,
-            scaled_input_tokens,
-            max_context_tokens
-        )
-    })
+fn context_window_exceeded_reason(input: u64, candidate: &V3TargetCandidate) -> Option<String> {
+    context_window_reason(input, candidate, "context_window_exceeded", false)
+}
+
+fn context_window_near_limit_reason(input: u64, candidate: &V3TargetCandidate) -> Option<String> {
+    context_window_reason(input, candidate, "context_window_near_limit", true)
 }
 
 fn scaled_context_input_tokens(candidate: &V3TargetCandidate, request_input_tokens: u64) -> u64 {

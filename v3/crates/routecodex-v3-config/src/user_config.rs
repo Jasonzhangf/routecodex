@@ -273,6 +273,27 @@ pub struct V3UserServerAuthoringConfig {
     pub routes: BTreeMap<String, V3UserRoutePool>,
 }
 
+impl Default for V3UserServerAuthoringConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bind: "127.0.0.1".to_string(),
+            port: 0,
+            endpoints: Vec::new(),
+            features: BTreeMap::new(),
+            execution: None,
+            expose_models: Vec::new(),
+            direct_model_backup_to_default: true,
+            provider_priority_schedule: Default::default(),
+            turn_route_split: false,
+            sticky_policy: Default::default(),
+            sticky_long_context_tokens: crate::DEFAULT_STICKY_LONG_CONTEXT_TOKENS,
+            sticky_slot_wait_ms: crate::DEFAULT_STICKY_SLOT_WAIT_MS,
+            routes: BTreeMap::new(),
+        }
+    }
+}
+
 fn default_true() -> bool {
     true
 }
