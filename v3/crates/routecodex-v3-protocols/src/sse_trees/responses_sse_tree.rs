@@ -66,6 +66,10 @@ const RESPONSES_OUTPUT_ITEM_KIND_TABLE: &[(&str, V3ResponsesSseOutputItemKind)] 
     ),
 ];
 
+pub fn v3_responses_sse_content_kind(event_type: &str) -> Option<V3ResponsesSseContentKind> {
+    routecodex_v3_config::table_fsm::lookup_value(RESPONSES_CONTENT_KIND_TABLE, event_type)
+}
+
 // @table:decisions object=ResponsesContentKind module=responses-sse
 const RESPONSES_CONTENT_KIND_TABLE: &[(&str, V3ResponsesSseContentKind)] = &[
     (
@@ -455,90 +459,53 @@ impl V3ResponsesSseResponseContainer {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum V3ResponsesSseTypedOutputItem {
-    OutputText(V3ResponsesSseOutputItem),
-    Refusal(V3ResponsesSseOutputItem),
-    Message(V3ResponsesSseOutputItem),
-    Reasoning(V3ResponsesSseOutputItem),
-    FunctionCall(V3ResponsesSseOutputItem),
-    CustomToolCall(V3ResponsesSseOutputItem),
-    FunctionCallOutput(V3ResponsesSseOutputItem),
-    WebSearchCall(V3ResponsesSseOutputItem),
-    FileSearchCall(V3ResponsesSseOutputItem),
-    CodeInterpreterCall(V3ResponsesSseOutputItem),
-    ComputerCall(V3ResponsesSseOutputItem),
-    McpCall(V3ResponsesSseOutputItem),
-    McpListTools(V3ResponsesSseOutputItem),
-    McpApprovalRequest(V3ResponsesSseOutputItem),
-    ToolSearchCall(V3ResponsesSseOutputItem),
-    ApplyPatchCall(V3ResponsesSseOutputItem),
+macro_rules! define_responses_sse_typed_output_item {
+    ($($variant:ident => $kind:ident),+ $(,)?) => {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub enum V3ResponsesSseTypedOutputItem {
+            $($variant(V3ResponsesSseOutputItem),)+
+        }
+
+        impl V3ResponsesSseTypedOutputItem {
+            pub fn from_item(item: V3ResponsesSseOutputItem) -> Self {
+                match item.kind() {
+                    $(V3ResponsesSseOutputItemKind::$kind => Self::$variant(item),)+
+                }
+            }
+
+            pub fn item(&self) -> &V3ResponsesSseOutputItem {
+                match self {
+                    $(Self::$variant(item) => item,)+
+                }
+            }
+
+            fn item_mut(&mut self) -> &mut V3ResponsesSseOutputItem {
+                match self {
+                    $(Self::$variant(item) => item,)+
+                }
+            }
+        }
+    };
 }
 
-impl V3ResponsesSseTypedOutputItem {
-    pub fn from_item(item: V3ResponsesSseOutputItem) -> Self {
-        match item.kind() {
-            V3ResponsesSseOutputItemKind::OutputText => Self::OutputText(item),
-            V3ResponsesSseOutputItemKind::Refusal => Self::Refusal(item),
-            V3ResponsesSseOutputItemKind::Message => Self::Message(item),
-            V3ResponsesSseOutputItemKind::Reasoning => Self::Reasoning(item),
-            V3ResponsesSseOutputItemKind::FunctionCall => Self::FunctionCall(item),
-            V3ResponsesSseOutputItemKind::CustomToolCall => Self::CustomToolCall(item),
-            V3ResponsesSseOutputItemKind::FunctionCallOutput => Self::FunctionCallOutput(item),
-            V3ResponsesSseOutputItemKind::WebSearchCall => Self::WebSearchCall(item),
-            V3ResponsesSseOutputItemKind::FileSearchCall => Self::FileSearchCall(item),
-            V3ResponsesSseOutputItemKind::CodeInterpreterCall => Self::CodeInterpreterCall(item),
-            V3ResponsesSseOutputItemKind::ComputerCall => Self::ComputerCall(item),
-            V3ResponsesSseOutputItemKind::McpCall => Self::McpCall(item),
-            V3ResponsesSseOutputItemKind::McpListTools => Self::McpListTools(item),
-            V3ResponsesSseOutputItemKind::McpApprovalRequest => Self::McpApprovalRequest(item),
-            V3ResponsesSseOutputItemKind::ToolSearchCall => Self::ToolSearchCall(item),
-            V3ResponsesSseOutputItemKind::ApplyPatchCall => Self::ApplyPatchCall(item),
-        }
-    }
-
-    pub fn item(&self) -> &V3ResponsesSseOutputItem {
-        match self {
-            Self::OutputText(item)
-            | Self::Refusal(item)
-            | Self::Message(item)
-            | Self::Reasoning(item)
-            | Self::FunctionCall(item)
-            | Self::CustomToolCall(item)
-            | Self::FunctionCallOutput(item)
-            | Self::WebSearchCall(item)
-            | Self::FileSearchCall(item)
-            | Self::CodeInterpreterCall(item)
-            | Self::ComputerCall(item)
-            | Self::McpCall(item)
-            | Self::McpListTools(item)
-            | Self::McpApprovalRequest(item)
-            | Self::ToolSearchCall(item)
-            | Self::ApplyPatchCall(item) => item,
-        }
-    }
-
-    fn item_mut(&mut self) -> &mut V3ResponsesSseOutputItem {
-        match self {
-            Self::OutputText(item)
-            | Self::Refusal(item)
-            | Self::Message(item)
-            | Self::Reasoning(item)
-            | Self::FunctionCall(item)
-            | Self::CustomToolCall(item)
-            | Self::FunctionCallOutput(item)
-            | Self::WebSearchCall(item)
-            | Self::FileSearchCall(item)
-            | Self::CodeInterpreterCall(item)
-            | Self::ComputerCall(item)
-            | Self::McpCall(item)
-            | Self::McpListTools(item)
-            | Self::McpApprovalRequest(item)
-            | Self::ToolSearchCall(item)
-            | Self::ApplyPatchCall(item) => item,
-        }
-    }
-}
+define_responses_sse_typed_output_item!(
+    OutputText => OutputText,
+    Refusal => Refusal,
+    Message => Message,
+    Reasoning => Reasoning,
+    FunctionCall => FunctionCall,
+    CustomToolCall => CustomToolCall,
+    FunctionCallOutput => FunctionCallOutput,
+    WebSearchCall => WebSearchCall,
+    FileSearchCall => FileSearchCall,
+    CodeInterpreterCall => CodeInterpreterCall,
+    ComputerCall => ComputerCall,
+    McpCall => McpCall,
+    McpListTools => McpListTools,
+    McpApprovalRequest => McpApprovalRequest,
+    ToolSearchCall => ToolSearchCall,
+    ApplyPatchCall => ApplyPatchCall,
+);
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct V3ResponsesSseReducerState {
@@ -1219,10 +1186,7 @@ pub fn classify_v3_responses_sse_event(
         .map(classify_v3_responses_sse_output_item)
         .transpose()?;
     let item = item_object.as_ref().map(|item| item.kind());
-    let content = routecodex_v3_config::table_fsm::lookup_value(
-        RESPONSES_CONTENT_KIND_TABLE,
-        &metadata.event_type,
-    );
+    let content = v3_responses_sse_content_kind(&metadata.event_type);
     let (content_field, content_value) = ["delta", "text", "refusal"]
         .iter()
         .find_map(|field| {
