@@ -88,6 +88,7 @@ pub(crate) struct V3DirectSseTypedHookCatalog {
     responses_rewrite: fn(&mut V3ResponsesSseSemanticObject) -> Result<(), V3ResponsesSseTreeError>,
     chat_notify: for<'a> fn(&V3OpenAiChatSseHookInput<'a>),
     chat_rewrite: fn(&mut V3OpenAiChatSseSemanticObject) -> Result<(), V3OpenAiChatSseTreeError>,
+    notify_registered: bool,
 }
 
 impl std::fmt::Debug for V3DirectSseTypedHookCatalog {
@@ -110,6 +111,7 @@ impl V3DirectSseTypedHookCatalog {
                 crate::hub_v1::scrub_v3_provider_model_identity_instructions_from_typed_sse,
             chat_notify: noop_chat_notify,
             chat_rewrite: noop_chat_rewrite,
+            notify_registered: false,
         }
     }
 
@@ -121,36 +123,41 @@ impl V3DirectSseTypedHookCatalog {
     ) -> Self {
         self.responses_notify = notify;
         self.responses_rewrite = rewrite;
+        self.notify_registered = true;
         self
     }
 
     fn apply_responses(
         &self,
         semantic: &mut V3ResponsesSseSemanticObject,
-        transport: &crate::hub_v1::V3ResponsesSseTransportObject,
+        transport: Option<&crate::hub_v1::V3ResponsesSseTransportObject>,
         protocol: &crate::hub_v1::V3ResponsesSseProtocolMetadata,
     ) -> Result<(), V3ResponsesSseTreeError> {
-        let input = V3ResponsesSseHookInput {
-            transport,
-            protocol,
-            semantic,
-        };
-        (self.responses_notify)(&input);
+        if let Some(transport) = transport {
+            let input = V3ResponsesSseHookInput {
+                transport,
+                protocol,
+                semantic,
+            };
+            (self.responses_notify)(&input);
+        }
         (self.responses_rewrite)(semantic)
     }
 
     fn apply_chat(
         &self,
         semantic: &mut V3OpenAiChatSseSemanticObject,
-        transport: &crate::hub_v1::V3OpenAiChatSseTransportObject,
+        transport: Option<&crate::hub_v1::V3OpenAiChatSseTransportObject>,
         protocol: &crate::hub_v1::V3OpenAiChatSseProtocolMetadata,
     ) -> Result<(), V3OpenAiChatSseTreeError> {
-        let input = V3OpenAiChatSseHookInput {
-            transport,
-            protocol,
-            semantic,
-        };
-        (self.chat_notify)(&input);
+        if let Some(transport) = transport {
+            let input = V3OpenAiChatSseHookInput {
+                transport,
+                protocol,
+                semantic,
+            };
+            (self.chat_notify)(&input);
+        }
         (self.chat_rewrite)(semantic)
     }
 }
@@ -489,10 +496,12 @@ fn project_direct_typed_protocol_data(
                     message: error.to_string(),
                 }
             })?;
-            let transport = crate::hub_v1::V3OpenAiChatSseTransportObject::new(None, value.clone());
+            let transport = typed_hooks
+                .notify_registered
+                .then(|| crate::hub_v1::V3OpenAiChatSseTransportObject::new(None, value.clone()));
             let protocol = semantic.protocol.clone();
             typed_hooks
-                .apply_chat(&mut semantic, &transport, &protocol)
+                .apply_chat(&mut semantic, transport.as_ref(), &protocol)
                 .map_err(|error| SseObjectError::Consumer {
                     message: error.to_string(),
                 })?;
@@ -504,10 +513,12 @@ fn project_direct_typed_protocol_data(
                     message: error.to_string(),
                 }
             })?;
-            let transport = crate::hub_v1::V3ResponsesSseTransportObject::new(None, value.clone());
+            let transport = typed_hooks
+                .notify_registered
+                .then(|| crate::hub_v1::V3ResponsesSseTransportObject::new(None, value.clone()));
             let protocol = semantic.protocol.clone();
             typed_hooks
-                .apply_responses(&mut semantic, &transport, &protocol)
+                .apply_responses(&mut semantic, transport.as_ref(), &protocol)
                 .map_err(|error| SseObjectError::Consumer {
                     message: error.to_string(),
                 })?;
