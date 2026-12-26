@@ -467,25 +467,22 @@ pub struct V3ProviderFailureSessionScope {
 }
 
 impl V3ProviderFailureSessionScope {
+    fn required(value: String, field: &str) -> Result<String, String> {
+        let value = value.trim();
+        (!value.is_empty())
+            .then(|| value.to_owned())
+            .ok_or_else(|| format!("provider failure session scope {field} cannot be empty"))
+    }
+
     pub fn new(
         server_id: impl Into<String>,
         routing_group: impl Into<String>,
         session_id: impl Into<String>,
     ) -> Result<Self, String> {
-        fn required(value: String, field: &str) -> Result<String, String> {
-            let value = value.trim();
-            if value.is_empty() {
-                return Err(format!(
-                    "provider failure session scope {field} cannot be empty"
-                ));
-            }
-            Ok(value.to_string())
-        }
-
         Ok(Self {
-            server_id: required(server_id.into(), "server_id")?,
-            routing_group: required(routing_group.into(), "routing_group")?,
-            session_id: required(session_id.into(), "session_id")?,
+            server_id: Self::required(server_id.into(), "server_id")?,
+            routing_group: Self::required(routing_group.into(), "routing_group")?,
+            session_id: Self::required(session_id.into(), "session_id")?,
             client_session: true,
             route_affinity_key: None,
             transport_pipeline_id: None,
@@ -504,14 +501,7 @@ impl V3ProviderFailureSessionScope {
     /// Sets an explicit route cache affinity key (for example
     /// `prompt_cache_key` on `/v1/responses`) without altering `session_id`.
     pub fn with_route_affinity_key(mut self, key: impl Into<String>) -> Result<Self, String> {
-        let key = key.into();
-        let trimmed = key.trim();
-        if trimmed.is_empty() {
-            return Err(
-                "provider failure session scope route_affinity_key cannot be empty".to_string(),
-            );
-        }
-        self.route_affinity_key = Some(trimmed.to_string());
+        self.route_affinity_key = Some(Self::required(key.into(), "route_affinity_key")?);
         Ok(self)
     }
 
@@ -833,17 +823,12 @@ pub fn build_v3_error_01_source_raised_internal(
 ) -> V3Error01SourceRaised {
     error_table::validate_attachments(&source_kind, true, false)
         .unwrap_or_else(|message| panic!("{message}"));
-    V3Error01SourceRaised {
-        source_kind,
+    let mut source = build_v3_error_01_source_raised(source_kind, source_stage, code, message);
+    source.internal_error = Some(Box::new(build_v3_internal_error_envelope(
+        internal_code,
         source_stage,
-        code: code.into(),
-        message: message.into(),
-        internal_error: Some(Box::new(build_v3_internal_error_envelope(
-            internal_code,
-            source_stage,
-        ))),
-        external_error: None,
-    }
+    )));
+    source
 }
 
 pub fn build_v3_relay_client_frame_store_source(
@@ -874,14 +859,9 @@ pub fn build_v3_error_01_source_raised_external(
 ) -> V3Error01SourceRaised {
     error_table::validate_attachments(&source_kind, false, true)
         .unwrap_or_else(|message| panic!("{message}"));
-    V3Error01SourceRaised {
-        source_kind,
-        source_stage,
-        code: code.into(),
-        message: message.into(),
-        internal_error: None,
-        external_error: Some(Box::new(external_error)),
-    }
+    let mut source = build_v3_error_01_source_raised(source_kind, source_stage, code, message);
+    source.external_error = Some(Box::new(external_error));
+    source
 }
 
 pub fn build_v3_error_02_classified_from_v3_error_01(
@@ -1199,20 +1179,11 @@ pub fn v3_server_websocket_error_spec(
     (row.1, "V3ServerRespOutbound06ClientFrame", row.2)
 }
 
-fn raise_v3_sse_source(
-    source_kind: V3ErrorSourceKind,
-    source_stage: &'static str,
-    code: impl Into<String>,
-    message: impl Into<String>,
-) -> V3Error01SourceRaised {
-    build_v3_error_01_source_raised(source_kind, source_stage, code, message)
-}
-
 pub fn raise_v3_sse_provider_failure(
     code: impl Into<String>,
     message: impl Into<String>,
 ) -> V3Error01SourceRaised {
-    raise_v3_sse_source(
+    build_v3_error_01_source_raised(
         V3ErrorSourceKind::ProviderFailure,
         "V3ProviderRespInbound01Raw",
         code,
@@ -1225,7 +1196,7 @@ pub fn raise_v3_sse_runtime_failure(
     code: impl Into<String>,
     message: impl Into<String>,
 ) -> V3Error01SourceRaised {
-    raise_v3_sse_source(
+    build_v3_error_01_source_raised(
         V3ErrorSourceKind::RuntimeFailure,
         source_stage,
         code,
@@ -1234,7 +1205,7 @@ pub fn raise_v3_sse_runtime_failure(
 }
 
 pub fn raise_v3_sse_client_disconnect() -> V3Error01SourceRaised {
-    raise_v3_sse_source(
+    build_v3_error_01_source_raised(
         V3ErrorSourceKind::ClientDisconnect,
         "V3ServerRespOutbound06ClientFrame",
         "client_disconnect",
