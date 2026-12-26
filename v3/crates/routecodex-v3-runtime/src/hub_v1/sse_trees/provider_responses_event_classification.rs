@@ -49,54 +49,6 @@ const RESPONSES_PROVIDER_EVENT_TABLE: &[(&str, ResponsesProviderEventRule)] = &[
         ResponsesProviderEventRule::ContentPart,
     ),
     (
-        "response.output_text.delta",
-        ResponsesProviderEventRule::TextPayloadDelta,
-    ),
-    (
-        "response.output_text.done",
-        ResponsesProviderEventRule::TextPayloadDelta,
-    ),
-    (
-        "response.refusal.delta",
-        ResponsesProviderEventRule::TextPayloadDelta,
-    ),
-    (
-        "response.refusal.done",
-        ResponsesProviderEventRule::TextPayloadDelta,
-    ),
-    (
-        "response.reasoning_text.delta",
-        ResponsesProviderEventRule::TextPayloadDelta,
-    ),
-    (
-        "response.reasoning_text.done",
-        ResponsesProviderEventRule::TextPayloadDelta,
-    ),
-    (
-        "response.reasoning_summary_text.delta",
-        ResponsesProviderEventRule::TextPayloadDelta,
-    ),
-    (
-        "response.reasoning_summary_text.done",
-        ResponsesProviderEventRule::TextPayloadDelta,
-    ),
-    (
-        "response.function_call_arguments.delta",
-        ResponsesProviderEventRule::TextPayloadDelta,
-    ),
-    (
-        "response.function_call_arguments.done",
-        ResponsesProviderEventRule::TextPayloadDelta,
-    ),
-    (
-        "response.custom_tool_call_input.delta",
-        ResponsesProviderEventRule::TextPayloadDelta,
-    ),
-    (
-        "response.custom_tool_call_input.done",
-        ResponsesProviderEventRule::TextPayloadDelta,
-    ),
-    (
         "response.mcp_call.arguments.delta",
         ResponsesProviderEventRule::TextPayloadDelta,
     ),
@@ -262,10 +214,14 @@ pub(crate) fn classify_v3_provider_responses_json_event(
         Some(Terminal::Completed | Terminal::Incomplete) => {
             Some(ResponsesProviderEventRule::TerminalCompleted)
         }
-        _ => routecodex_v3_config::table_fsm::lookup_value(
-            RESPONSES_PROVIDER_EVENT_TABLE,
-            event_type,
-        ),
+        _ => routecodex_v3_protocols::sse_trees::v3_responses_sse_content_kind(event_type)
+            .map(|_| ResponsesProviderEventRule::TextPayloadDelta)
+            .or_else(|| {
+                routecodex_v3_config::table_fsm::lookup_value(
+                    RESPONSES_PROVIDER_EVENT_TABLE,
+                    event_type,
+                )
+            }),
     };
     if let Some(rule) = rule {
         return match rule {
@@ -398,6 +354,42 @@ pub(crate) fn is_v3_cross_protocol_anthropic_sse_event_type(event_type: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_content_keys_keep_provider_commit_boundaries() {
+        use V3ProviderResponsesJsonFrameOutcome::{ContinueBuffering, StartClientStream};
+        for event in [
+            serde_json::json!({"type":"response.unknown.delta","delta":"x"}),
+            serde_json::json!({"type":"response.refusal.delta","delta":null}),
+            serde_json::json!({"type":"response.output_text.done"}),
+        ] {
+            assert_eq!(
+                classify_v3_provider_responses_json_event(&event),
+                Ok(ContinueBuffering),
+                "{event}"
+            );
+        }
+        for key in [
+            "output_text",
+            "refusal",
+            "reasoning_text",
+            "reasoning_summary_text",
+            "function_call_arguments",
+            "custom_tool_call_input",
+        ] {
+            for suffix in ["delta", "done"] {
+                let name = format!("response.{key}.{suffix}");
+                for (delta, expected) in [("", ContinueBuffering), ("x", StartClientStream)] {
+                    let event = serde_json::json!({"type": name, "delta": delta});
+                    assert_eq!(
+                        classify_v3_provider_responses_json_event(&event),
+                        Ok(expected),
+                        "{event}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn cancellation_spellings_preserve_the_provider_error() {

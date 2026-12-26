@@ -66,6 +66,10 @@ const RESPONSES_OUTPUT_ITEM_KIND_TABLE: &[(&str, V3ResponsesSseOutputItemKind)] 
     ),
 ];
 
+pub fn v3_responses_sse_content_kind(event_type: &str) -> Option<V3ResponsesSseContentKind> {
+    routecodex_v3_config::table_fsm::lookup_value(RESPONSES_CONTENT_KIND_TABLE, event_type)
+}
+
 // @table:decisions object=ResponsesContentKind module=responses-sse
 const RESPONSES_CONTENT_KIND_TABLE: &[(&str, V3ResponsesSseContentKind)] = &[
     (
@@ -1219,10 +1223,7 @@ pub fn classify_v3_responses_sse_event(
         .map(classify_v3_responses_sse_output_item)
         .transpose()?;
     let item = item_object.as_ref().map(|item| item.kind());
-    let content = routecodex_v3_config::table_fsm::lookup_value(
-        RESPONSES_CONTENT_KIND_TABLE,
-        &metadata.event_type,
-    );
+    let content = v3_responses_sse_content_kind(&metadata.event_type);
     let (content_field, content_value) = ["delta", "text", "refusal"]
         .iter()
         .find_map(|field| {
