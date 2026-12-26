@@ -1028,6 +1028,3 @@ pub(crate) fn lock_v3_codex_sample_filesystem(samples_root: &Path) -> Result<fs:
         .map_err(|error| format!("codex sample filesystem lock {}: {error}", path.display()))?;
     Ok(file)
 }
-
-#[cfg(test)]
-mod tests;

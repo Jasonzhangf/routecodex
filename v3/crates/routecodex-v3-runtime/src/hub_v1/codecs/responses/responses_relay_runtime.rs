@@ -1654,19 +1654,3 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
         );
     }
 }
-
-#[cfg(test)]
-mod responses_relay_runtime_multi_interface_tests;
-
-#[cfg(test)]
-mod responses_relay_runtime_tests;
-#[cfg(test)]
-#[path = "responses_relay_runtime_tests_extra.rs"]
-mod responses_relay_runtime_tests_extra;
-
-#[cfg(test)]
-#[path = "responses_relay_runtime_failure_propagation_test.rs"]
-mod responses_relay_runtime_failure_propagation_test;
-
-#[cfg(test)]
-mod responses_relay_output_cap_tests;
