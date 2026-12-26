@@ -517,23 +517,6 @@ impl V3ProviderHealthStore {
         *self.availability_generation.borrow()
     }
 
-    pub async fn wait_for_availability_change(
-        &self,
-        observed_generation: u64,
-    ) -> Result<u64, V3ProviderHealthError> {
-        let mut receiver = self.availability_generation.subscribe();
-        loop {
-            let current = *receiver.borrow_and_update();
-            if current != observed_generation {
-                return Ok(current);
-            }
-            receiver
-                .changed()
-                .await
-                .map_err(|error| V3ProviderHealthError::Poisoned(error.to_string()))?;
-        }
-    }
-
     pub fn configured_failure_policy(
         &self,
         provider_id: &str,
@@ -2464,19 +2447,6 @@ impl V3ProviderHealthStore {
         }
 
         entries
-    }
-}
-
-#[cfg(test)]
-impl V3ProviderHealthStore {
-    fn remove_cooldown_entry(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        kind: &str,
-    ) -> Result<bool, V3ProviderHealthError> {
-        self.remove_cooldown_entry_for_interface(provider_id, "default", auth_alias, model_id, kind)
     }
 }
 

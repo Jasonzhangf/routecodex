@@ -53,9 +53,6 @@ pub(crate) use crate::runtime_timing::V3RuntimeTimingSummary;
 use direct_runtime_helpers::record_v3_direct_provider_failure_record;
 #[cfg(test)]
 pub(crate) use direct_runtime_helpers::run_v3_direct_provider_failure_policy;
-#[cfg(feature = "test-hooks")]
-#[doc(hidden)]
-pub use direct_runtime_helpers_stream::v3_test_set_direct_sse_frame_fault;
 pub(crate) use direct_runtime_helpers_stream::wrap_direct_sse_provider_event_json_observation_stream_with_compat as wrap_direct_sse_provider_event_json_observation_stream_with_compat_hook;
 #[cfg(test)]
 pub(crate) use direct_runtime_helpers_stream::{candidate_key, error_output};
@@ -78,7 +75,6 @@ pub(crate) use direct_protocol_plan::execute_v3_responses_direct_runtime_kernel_
 pub use direct_protocol_plan::{
     execute_v3_responses_direct_dry_run_runtime,
     execute_v3_responses_direct_dry_run_runtime_with_client_identity,
-    execute_v3_responses_direct_dry_run_runtime_with_initial_target,
     plan_v3_responses_protocol_execution_with_provider_health,
     plan_v3_responses_protocol_execution_with_recovery,
 };

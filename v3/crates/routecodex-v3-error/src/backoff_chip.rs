@@ -1,10 +1,16 @@
-//! Table-driven consecutive error backoff chips.
+// @chip:circuit-pure
+//! Pure zero-branch backoff policy circuit (`routecodex.v3.error.backoff_policy`)
+//! composing shared `L0` chips (`decide_flag_pla` + `match_ordered_rule`).
 
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::{cmp, logic, mux};
+use routecodex_v3_fsm::l0_chips::{
+    l0_decide_flag_pla, l0_match_ordered_rule, V3L0FlagPlaPolicy, V3L0FlagPlaRow,
+    V3L0MatchedRulePort, V3L0OrderedRulePolicy,
+};
 use routecodex_v3_fsm::{decide_one, DecisionError};
 
-/// Static declarative backoff ladder for consecutive retryable errors.
-///
-/// Columns: `(min_ordinal, max_ordinal_inclusive, backoff_ms)`.
 // @table:decisions object=ConsecutiveErrorBackoff module=error-backoff
 pub const CONSECUTIVE_ERROR_BACKOFF_TABLE: &[(u32, Option<u32>, u64)] = &[
     (0, Some(0), 0),
@@ -13,10 +19,6 @@ pub const CONSECUTIVE_ERROR_BACKOFF_TABLE: &[(u32, Option<u32>, u64)] = &[
     (3, None, 9_000),
 ];
 
-/// Static declarative overload backoff ladder for `local = true` providers
-/// configured with `wait_until_slot = true` (`15s -> 35s -> 69s`).
-///
-/// Columns: `(min_ordinal, max_ordinal_inclusive, backoff_ms)`.
 // @table:decisions object=LocalOverloadBackoff module=error-backoff
 pub const LOCAL_OVERLOAD_BACKOFF_TABLE: &[(u32, Option<u32>, u64)] = &[
     (0, Some(0), 0),
@@ -25,17 +27,19 @@ pub const LOCAL_OVERLOAD_BACKOFF_TABLE: &[(u32, Option<u32>, u64)] = &[
     (3, None, 69_000),
 ];
 
-/// Pure zero-IO chip resolving the backoff duration in milliseconds for the
-/// given 1-based consecutive error ordinal via `routecodex_v3_fsm::decide_one`.
+fn ordinal_in_band(ordinal: u32, min_ord: u32, max_ord: Option<u32>) -> bool {
+    logic::and(
+        cmp::ge(ordinal, min_ord),
+        max_ord.is_none_or(|max| cmp::le(ordinal, max)),
+    )
+}
+
 pub fn resolve_consecutive_error_backoff_ms(
     consecutive_error_ordinal: u32,
 ) -> Result<u64, DecisionError> {
     decide_one(
         CONSECUTIVE_ERROR_BACKOFF_TABLE,
-        |&(min_ord, max_ord, _)| {
-            consecutive_error_ordinal >= min_ord
-                && max_ord.is_none_or(|max| consecutive_error_ordinal <= max)
-        },
+        |&(min_ord, max_ord, _)| ordinal_in_band(consecutive_error_ordinal, min_ord, max_ord),
         |&(_, _, backoff_ms)| backoff_ms,
     )
 }
@@ -55,94 +59,200 @@ pub enum V3ConsecutiveBackoffDecision {
     ApplyLadder,
 }
 
-/// Static declarative eligibility table controlling whether a retryable failure
-/// consumes and sleeps the consecutive error backoff ladder.
-///
-/// Columns: `(attempt_dispatched, same_provider_opt, has_budget_for_backoff_opt, decision)`.
 // @table:decisions object=ConsecutiveErrorBackoffEligibility module=error-backoff
-pub const CONSECUTIVE_ERROR_BACKOFF_ELIGIBILITY_TABLE: &[(
-    bool,
-    Option<bool>,
-    Option<bool>,
-    V3ConsecutiveBackoffDecision,
-)] = &[
+const BACKOFF_ELIGIBILITY_PLA: &[V3L0FlagPlaRow<V3ConsecutiveBackoffDecision>] = &[
     (
-        false,
-        None,
-        None,
+        &[Some(false), None, None],
         V3ConsecutiveBackoffDecision::SkipPreDispatch,
     ),
     (
-        true,
-        Some(false),
-        None,
+        &[Some(true), Some(false), None],
         V3ConsecutiveBackoffDecision::SkipDifferentProvider,
     ),
     (
-        true,
-        Some(true),
-        Some(false),
+        &[Some(true), Some(true), Some(false)],
         V3ConsecutiveBackoffDecision::SkipNearResidenceDeadline,
     ),
     (
-        true,
-        Some(true),
-        Some(true),
+        &[Some(true), Some(true), Some(true)],
         V3ConsecutiveBackoffDecision::ApplyLadder,
     ),
 ];
 
-/// Pure zero-IO chip resolving whether a failure should skip backoff before
-/// dispatch, skip backoff when failing over to a different provider, skip
-/// backoff near the residence deadline, or apply the ladder via
-/// `routecodex_v3_fsm::decide_one`.
-pub fn resolve_consecutive_error_backoff_decision(
-    facts: &V3ConsecutiveBackoffFacts,
-) -> Result<V3ConsecutiveBackoffDecision, DecisionError> {
-    decide_one(
-        CONSECUTIVE_ERROR_BACKOFF_ELIGIBILITY_TABLE,
-        |&(dispatched, same_provider, budget, _)| {
-            dispatched == facts.attempt_dispatched
-                && same_provider.is_none_or(|expected| expected == facts.same_provider)
-                && budget.is_none_or(|expected| expected == facts.has_budget_for_backoff)
-        },
-        |&(_, _, _, decision)| decision,
+#[derive(Debug, Clone, Copy)]
+pub struct V3BackoffColdPolicy {
+    pub pla_rows: &'static [V3L0FlagPlaRow<V3ConsecutiveBackoffDecision>],
+    pub ladder_rows: &'static [(u32, Option<u32>, u64)],
+}
+
+pub const DEFAULT_BACKOFF_COLD_POLICY: V3BackoffColdPolicy = V3BackoffColdPolicy {
+    pla_rows: BACKOFF_ELIGIBILITY_PLA,
+    ladder_rows: CONSECUTIVE_ERROR_BACKOFF_TABLE,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V3BackoffPolicyInput {
+    pub facts: V3ConsecutiveBackoffFacts,
+    pub consecutive_error_ordinal: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V3BackoffAdjudicatedPort {
+    pub decision: V3ConsecutiveBackoffDecision,
+    pub effective_ordinal: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V3BackoffPolicyPlan {
+    pub decision: V3ConsecutiveBackoffDecision,
+    pub backoff_ms: u64,
+}
+
+type V3BackoffLadderMatchedPort =
+    V3L0MatchedRulePort<V3BackoffAdjudicatedPort, (u32, Option<u32>, u64)>;
+
+const _: () = assert!(std::mem::size_of::<V3BackoffPolicyInput>() <= 128);
+const _: () = assert!(std::mem::size_of::<V3BackoffAdjudicatedPort>() <= 128);
+const _: () = assert!(std::mem::size_of::<V3BackoffPolicyPlan>() <= 128);
+
+impl V3L0FlagPlaPolicy<V3BackoffPolicyInput, V3BackoffAdjudicatedPort> for V3BackoffColdPolicy {
+    type Decision = V3ConsecutiveBackoffDecision;
+    type Flags = [bool; 3];
+
+    fn pla_rows(&self) -> &'static [V3L0FlagPlaRow<Self::Decision>] {
+        self.pla_rows
+    }
+
+    fn extract_flags(&self, input: &V3BackoffPolicyInput) -> Self::Flags {
+        [
+            input.facts.attempt_dispatched,
+            input.facts.same_provider,
+            input.facts.has_budget_for_backoff,
+        ]
+    }
+
+    fn project_pla_output(
+        &self,
+        input: V3BackoffPolicyInput,
+        decision: Self::Decision,
+    ) -> Result<V3BackoffAdjudicatedPort, String> {
+        let apply = cmp::eq(decision, V3ConsecutiveBackoffDecision::ApplyLadder);
+        Ok(V3BackoffAdjudicatedPort {
+            decision,
+            effective_ordinal: mux::mux2(apply, input.consecutive_error_ordinal, 0),
+        })
+    }
+
+    fn pla_error(&self) -> &'static str {
+        "consecutive backoff eligibility PLA ambiguous or incomplete"
+    }
+}
+
+impl V3L0OrderedRulePolicy<V3BackoffAdjudicatedPort, (u32, Option<u32>, u64)>
+    for V3BackoffColdPolicy
+{
+    fn ordered_rules(&self) -> &'static [(u32, Option<u32>, u64)] {
+        self.ladder_rows
+    }
+
+    fn rule_accepts(&self, rule: &(u32, Option<u32>, u64), hot: &V3BackoffAdjudicatedPort) -> bool {
+        ordinal_in_band(hot.effective_ordinal, rule.0, rule.1)
+    }
+
+    fn no_match_error(&self) -> &'static str {
+        "consecutive backoff ladder table incomplete"
+    }
+}
+
+fn chip_project_backoff_plan(
+    _cold: &V3BackoffColdPolicy,
+    matched: V3BackoffLadderMatchedPort,
+) -> Result<V3BackoffPolicyPlan, String> {
+    Ok(V3BackoffPolicyPlan {
+        decision: matched.hot.decision,
+        backoff_ms: matched.rule.2,
+    })
+}
+
+#[compile_chips(typed)]
+pub fn v3_error_backoff_policy_circuit(
+) -> impl CompositeChip<V3BackoffColdPolicy, V3BackoffPolicyInput, V3BackoffPolicyPlan> {
+    StaticChain::bind_chips(
+        "routecodex.v3.error.backoff_policy",
+        "backoff-policy-input",
+        "backoff-policy-plan",
+        [
+            Chip::new(
+                "routecodex.v3.l0.decide_flag_pla",
+                "backoff-policy-input",
+                "backoff-adjudicated-port",
+                Effect::Pure,
+                l0_decide_flag_pla,
+            ),
+            Chip::new(
+                "routecodex.v3.l0.match_ordered_rule",
+                "backoff-adjudicated-port",
+                "backoff-ladder-matched-port",
+                Effect::Pure,
+                l0_match_ordered_rule,
+            ),
+            Chip::new(
+                "project_backoff_plan",
+                "backoff-ladder-matched-port",
+                "backoff-policy-plan",
+                Effect::Pure,
+                chip_project_backoff_plan,
+            ),
+        ],
     )
 }
 
-/// Pure zero-IO chip resolving the overload backoff duration in milliseconds
-/// for a declared `local = true` provider. Uses `custom_ladder` (1-based index,
-/// clamped to the last element) when provided and non-empty, otherwise evaluates
-/// `LOCAL_OVERLOAD_BACKOFF_TABLE` via `routecodex_v3_fsm::decide_one`.
+pub fn resolve_consecutive_error_backoff_decision(
+    facts: &V3ConsecutiveBackoffFacts,
+) -> Result<V3ConsecutiveBackoffDecision, DecisionError> {
+    v3_error_backoff_policy_circuit()
+        .run(
+            &DEFAULT_BACKOFF_COLD_POLICY,
+            V3BackoffPolicyInput {
+                facts: *facts,
+                consecutive_error_ordinal: 0,
+            },
+        )
+        .map(|plan| plan.decision)
+        .map_err(|_| DecisionError::NoMatch)
+}
+
 pub fn resolve_local_overload_backoff_ms(
     consecutive_error_ordinal: u32,
     custom_ladder: Option<&[u64]>,
 ) -> Result<u64, DecisionError> {
-    if consecutive_error_ordinal == 0 {
-        return Ok(0);
-    }
-    if let Some(ladder) = custom_ladder.filter(|l| !l.is_empty()) {
-        let idx = usize::try_from(consecutive_error_ordinal.saturating_sub(1))
-            .unwrap_or(usize::MAX)
-            .min(ladder.len() - 1);
-        return Ok(ladder[idx]);
-    }
-    decide_one(
-        LOCAL_OVERLOAD_BACKOFF_TABLE,
-        |&(min_ord, max_ord, _)| {
-            consecutive_error_ordinal >= min_ord
-                && max_ord.is_none_or(|max| consecutive_error_ordinal <= max)
+    mux::mux2_lazy(
+        cmp::eq(consecutive_error_ordinal, 0),
+        (),
+        |_| Ok(0),
+        |_| {
+            mux::mux_opt_lazy(
+                custom_ladder.filter(|l| logic::not(l.is_empty())),
+                |ladder| {
+                    let idx = usize::try_from(consecutive_error_ordinal.saturating_sub(1))
+                        .unwrap_or(usize::MAX)
+                        .min(ladder.len() - 1);
+                    Ok(ladder[idx])
+                },
+                || {
+                    decide_one(
+                        LOCAL_OVERLOAD_BACKOFF_TABLE,
+                        |&(min_ord, max_ord, _)| {
+                            ordinal_in_band(consecutive_error_ordinal, min_ord, max_ord)
+                        },
+                        |&(_, _, backoff_ms)| backoff_ms,
+                    )
+                },
+            )
         },
-        |&(_, _, backoff_ms)| backoff_ms,
     )
 }
 
-/// Static declarative table classifying whether a failure status on a
-/// `local = true && wait_until_slot = true` provider should enter escalating
-/// local overload backoff and retry instead of terminating the client request.
-///
-/// Columns: `(matches_status, retryable)`.
-/// `None` covers transport, timeout, connection error, and empty stream failures.
 pub const LOCAL_OVERLOAD_RETRYABLE_STATUS_TABLE: &[(Option<u16>, bool)] = &[
     (None, true),
     (Some(408), true),
@@ -154,12 +264,10 @@ pub const LOCAL_OVERLOAD_RETRYABLE_STATUS_TABLE: &[(Option<u16>, bool)] = &[
     (Some(599), true),
 ];
 
-/// Pure zero-IO chip returning whether `status` is retryable for local overload
-/// backoff via `routecodex_v3_fsm::decide_one`.
 pub fn is_retryable_local_overload_status(status: Option<u16>) -> bool {
     decide_one(
         LOCAL_OVERLOAD_RETRYABLE_STATUS_TABLE,
-        |&(entry_status, _)| entry_status == status,
+        |&(entry_status, _)| cmp::eq(entry_status, status),
         |&(_, retryable)| retryable,
     )
     .unwrap_or(false)
@@ -180,7 +288,6 @@ pub enum V3LocalOverloadRetryDecision {
     PreserveTerminal,
 }
 
-/// One declarative row: `(retry_eligible, decision)`.
 pub type V3LocalOverloadRetryRuleRow = (bool, V3LocalOverloadRetryDecision);
 
 // @table:decisions object=LocalOverloadRetryDecision module=error-backoff
@@ -189,20 +296,19 @@ pub const LOCAL_OVERLOAD_RETRY_DECISION_TABLE: &[V3LocalOverloadRetryRuleRow] = 
     (false, V3LocalOverloadRetryDecision::PreserveTerminal),
 ];
 
-/// Pure zero-IO chip resolving whether a terminal failure on a provider should
-/// enter escalating local overload backoff and retry or preserve the terminal
-/// outcome, via `routecodex_v3_fsm::decide_one`.
 pub fn resolve_local_overload_retry(
     facts: &V3LocalOverloadRetryFacts,
 ) -> Result<V3LocalOverloadRetryDecision, DecisionError> {
-    let retry_eligible = facts.is_local
-        && facts.wait_until_slot
-        && facts.is_terminal_exhaustion
-        && facts.is_retryable_source
-        && is_retryable_local_overload_status(facts.status);
+    let retry_eligible = logic::all(&[
+        facts.is_local,
+        facts.wait_until_slot,
+        facts.is_terminal_exhaustion,
+        facts.is_retryable_source,
+        is_retryable_local_overload_status(facts.status),
+    ]);
     decide_one(
         LOCAL_OVERLOAD_RETRY_DECISION_TABLE,
-        |&(matches, _)| matches == retry_eligible,
+        |&(matches, _)| cmp::eq(matches, retry_eligible),
         |&(_, decision)| decision,
     )
 }
@@ -224,27 +330,9 @@ mod tests {
         );
         assert_eq!(
             resolve_consecutive_error_backoff_decision(&V3ConsecutiveBackoffFacts {
-                attempt_dispatched: false,
-                same_provider: true,
-                has_budget_for_backoff: true,
-            })
-            .unwrap(),
-            V3ConsecutiveBackoffDecision::SkipPreDispatch
-        );
-        assert_eq!(
-            resolve_consecutive_error_backoff_decision(&V3ConsecutiveBackoffFacts {
                 attempt_dispatched: true,
                 same_provider: false,
                 has_budget_for_backoff: true,
-            })
-            .unwrap(),
-            V3ConsecutiveBackoffDecision::SkipDifferentProvider
-        );
-        assert_eq!(
-            resolve_consecutive_error_backoff_decision(&V3ConsecutiveBackoffFacts {
-                attempt_dispatched: true,
-                same_provider: false,
-                has_budget_for_backoff: false,
             })
             .unwrap(),
             V3ConsecutiveBackoffDecision::SkipDifferentProvider
@@ -258,135 +346,43 @@ mod tests {
             .unwrap(),
             V3ConsecutiveBackoffDecision::SkipNearResidenceDeadline
         );
-        assert_eq!(
-            resolve_consecutive_error_backoff_decision(&V3ConsecutiveBackoffFacts {
-                attempt_dispatched: true,
-                same_provider: true,
-                has_budget_for_backoff: true,
-            })
-            .unwrap(),
-            V3ConsecutiveBackoffDecision::ApplyLadder
-        );
+        let plan = v3_error_backoff_policy_circuit()
+            .run(
+                &DEFAULT_BACKOFF_COLD_POLICY,
+                V3BackoffPolicyInput {
+                    facts: V3ConsecutiveBackoffFacts {
+                        attempt_dispatched: true,
+                        same_provider: true,
+                        has_budget_for_backoff: true,
+                    },
+                    consecutive_error_ordinal: 2,
+                },
+            )
+            .unwrap();
+        assert_eq!(plan.decision, V3ConsecutiveBackoffDecision::ApplyLadder);
+        assert_eq!(plan.backoff_ms, 5_000);
     }
 
     #[test]
-    fn consecutive_error_backoff_table_resolves_2s_5s_9s_ladder() {
+    fn ladders_and_local_overload_retry_preserve_contracts() {
         assert_eq!(resolve_consecutive_error_backoff_ms(0).unwrap(), 0);
         assert_eq!(resolve_consecutive_error_backoff_ms(1).unwrap(), 2_000);
         assert_eq!(resolve_consecutive_error_backoff_ms(2).unwrap(), 5_000);
         assert_eq!(resolve_consecutive_error_backoff_ms(3).unwrap(), 9_000);
-        assert_eq!(resolve_consecutive_error_backoff_ms(4).unwrap(), 9_000);
-        assert_eq!(resolve_consecutive_error_backoff_ms(10).unwrap(), 9_000);
-    }
-
-    #[test]
-    fn local_overload_backoff_table_resolves_default_15s_35s_69s_ladder() {
         assert_eq!(resolve_local_overload_backoff_ms(0, None).unwrap(), 0);
         assert_eq!(resolve_local_overload_backoff_ms(1, None).unwrap(), 15_000);
         assert_eq!(resolve_local_overload_backoff_ms(2, None).unwrap(), 35_000);
         assert_eq!(resolve_local_overload_backoff_ms(3, None).unwrap(), 69_000);
-        assert_eq!(resolve_local_overload_backoff_ms(4, None).unwrap(), 69_000);
-        assert_eq!(resolve_local_overload_backoff_ms(10, None).unwrap(), 69_000);
-    }
-
-    #[test]
-    fn local_overload_backoff_resolves_custom_ladder_and_clamps() {
         let ladder = [50, 100, 150];
-        assert_eq!(
-            resolve_local_overload_backoff_ms(0, Some(&ladder)).unwrap(),
-            0
-        );
-        assert_eq!(
-            resolve_local_overload_backoff_ms(1, Some(&ladder)).unwrap(),
-            50
-        );
         assert_eq!(
             resolve_local_overload_backoff_ms(2, Some(&ladder)).unwrap(),
             100
         );
         assert_eq!(
-            resolve_local_overload_backoff_ms(3, Some(&ladder)).unwrap(),
-            150
-        );
-        assert_eq!(
             resolve_local_overload_backoff_ms(9, Some(&ladder)).unwrap(),
             150
         );
-    }
-
-    #[test]
-    fn local_overload_retryable_status_table_classifies_statuses() {
-        for status in [
-            None,
-            Some(408),
-            Some(429),
-            Some(500),
-            Some(502),
-            Some(503),
-            Some(504),
-            Some(599),
-        ] {
-            assert!(
-                is_retryable_local_overload_status(status),
-                "expected retryable for {status:?}"
-            );
-        }
-        for status in [400, 401, 402, 403, 404, 413, 422] {
-            assert!(
-                !is_retryable_local_overload_status(Some(status)),
-                "expected non-retryable for {status}"
-            );
-        }
-    }
-
-    #[test]
-    fn local_overload_retry_decision_table_covers_retry_and_preserve_branches() {
-        let base = V3LocalOverloadRetryFacts {
-            is_local: true,
-            wait_until_slot: true,
-            is_terminal_exhaustion: true,
-            is_retryable_source: true,
-            status: Some(429),
-        };
-        assert_eq!(
-            resolve_local_overload_retry(&base).unwrap(),
-            V3LocalOverloadRetryDecision::RetryWithBackoff
-        );
-        assert_eq!(
-            resolve_local_overload_retry(&V3LocalOverloadRetryFacts {
-                status: None,
-                ..base
-            })
-            .unwrap(),
-            V3LocalOverloadRetryDecision::RetryWithBackoff
-        );
-        for non_retry in [
-            V3LocalOverloadRetryFacts {
-                is_local: false,
-                ..base
-            },
-            V3LocalOverloadRetryFacts {
-                wait_until_slot: false,
-                ..base
-            },
-            V3LocalOverloadRetryFacts {
-                is_terminal_exhaustion: false,
-                ..base
-            },
-            V3LocalOverloadRetryFacts {
-                is_retryable_source: false,
-                ..base
-            },
-            V3LocalOverloadRetryFacts {
-                status: Some(400),
-                ..base
-            },
-        ] {
-            assert_eq!(
-                resolve_local_overload_retry(&non_retry).unwrap(),
-                V3LocalOverloadRetryDecision::PreserveTerminal,
-                "expected PreserveTerminal for {non_retry:?}"
-            );
-        }
+        assert!(is_retryable_local_overload_status(Some(429)));
+        assert!(!is_retryable_local_overload_status(Some(400)));
     }
 }

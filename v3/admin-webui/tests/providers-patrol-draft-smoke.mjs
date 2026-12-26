@@ -181,7 +181,29 @@ async function api(path, options = {}) {
   if (match[2] === "/results") return { results: [] };
   if (match[2] === "/run") return { ok: true, result: { stages: [] } };
   if (!options.method) {
-    return { provider_id: id, stored: true, plan: structuredClone(plans[id]), last_run_epoch_ms: null };
+    return {
+      provider_id: id,
+      stored: true,
+      plan: structuredClone(plans[id]),
+      last_run_epoch_ms: null,
+      patrol_metadata: {
+        min_tick_ms: 1000,
+        max_tick_ms: 30000,
+        idle_tick_ms: 15000,
+        default_interval_secs: 300,
+        min_interval_secs: 30,
+        max_interval_secs: 86400,
+        default_result_limit: 50,
+        max_result_limit: 500,
+      },
+      probe_metadata: {
+        stages: [
+          { id: "l1_contract", label: "L1 contract", default_selected: true },
+          { id: "l2_reachability_auth", label: "L2 reachability + auth", default_selected: true },
+          { id: "l3_semantic", label: "L3 runtime HTTP 2xx", default_selected: true },
+        ],
+      },
+    };
   }
   if (nextMutationGate) {
     const gate = nextMutationGate;

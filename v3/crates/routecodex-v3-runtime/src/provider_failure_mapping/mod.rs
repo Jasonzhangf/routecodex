@@ -106,6 +106,11 @@ fn extract_provider_failure_facts(
             reason,
             ..
         }
+        | V3ProviderError::SseBodyRead {
+            provider_id,
+            reason,
+            ..
+        }
         | V3ProviderError::WebSocketTransport {
             provider_id,
             reason,

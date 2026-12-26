@@ -8,12 +8,14 @@ import { load } from "./inventory.js";
 import { buildWizard, loadRoutes, openProbeFor } from "./wizard.js";
 import { loadPatrol, renderPatrolProviderOptions, selectPatrolProvider } from "./patrol.js";
 import { runImport } from "./bulk-import.js";
+import { ensureProbeMetadata } from "../../probe.js";
 
 wireDrawer();
 initShell("providers", {
   title: "Providers",
   subtitle: "Provider inventory, onboarding, probes and patrol",
 });
+ensureProbeMetadata().catch(() => {});
 
 handlers.load = load;
 handlers.openProbeFor = openProbeFor;

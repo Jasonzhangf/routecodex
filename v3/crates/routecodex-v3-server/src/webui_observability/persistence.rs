@@ -1,5 +1,3 @@
-#[cfg(test)]
-use super::projection::record_v3_observability_event;
 use super::projection::{
     merge_v3_obs_request_meta, resolve_v3_obs_raw_artifact_ref, v3_runtime_usage_is_zero_issue,
 };
@@ -19,8 +17,6 @@ pub(crate) const V3_WEBUI_HISTORY_MAX_BYTES: u64 = 64 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub(crate) struct V3WebuiObservability {
     pub(crate) inner: Arc<std::sync::Mutex<V3WebuiObservabilityInner>>,
-    #[cfg_attr(test, allow(dead_code))] // Production exposes this path to console readers.
-    pub(crate) persistence_path: Option<Arc<std::path::PathBuf>>,
     pub(crate) persistence_writer: Option<V3WebuiObservabilityPersistenceWriter>,
     pub(crate) alarm: Arc<RwLock<Option<String>>>,
 }
@@ -379,28 +375,6 @@ impl V3WebuiObservabilityPersistenceWriter {
         }
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn flush(&self) -> Result<(), String> {
-        let (receipt_sender, receipt_receiver) = mpsc::channel();
-        let sender = self
-            .lifecycle
-            .state
-            .lock()
-            .map_err(|error| format!("observability persistence lifecycle poisoned: {error}"))?
-            .sender
-            .as_ref()
-            .cloned()
-            .ok_or_else(|| "observability persistence writer is closed".to_string())?;
-        sender
-            .send(V3WebuiObservabilityPersistenceCommand::Flush(
-                receipt_sender,
-            ))
-            .map_err(|error| format!("observability persistence writer unavailable: {error}"))?;
-        receipt_receiver
-            .recv()
-            .map_err(|error| format!("observability persistence flush receipt missing: {error}"))?
-    }
-
     pub(crate) async fn flush_for_exec(&self) -> Result<(), String> {
         let (sender, receiver) = mpsc::channel();
         self.lifecycle
@@ -461,27 +435,6 @@ impl V3WebuiObservabilityPersistenceWriter {
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn close(&self) -> Result<(), String> {
-        let (sender, thread) = {
-            let mut state = self.lifecycle.state.lock().map_err(|error| {
-                format!("observability persistence lifecycle poisoned: {error}")
-            })?;
-            if let Some(result) = state.close_result.clone() {
-                return result;
-            }
-            let sender = state
-                .sender
-                .take()
-                .ok_or_else(|| "observability persistence writer was not started".to_string())?;
-            let thread = state.thread.take();
-            (sender, thread)
-        };
-        let result = self.finish_close(sender, thread);
-        self.set_close_result(result.clone())?;
-        result
     }
 
     pub(crate) fn finish_close(
@@ -725,7 +678,6 @@ impl V3WebuiObservability {
         });
         Self {
             inner: Arc::new(std::sync::Mutex::new(V3WebuiObservabilityInner::default())),
-            persistence_path: path.map(Arc::new),
             persistence_writer,
             alarm,
         }
@@ -774,19 +726,6 @@ impl V3WebuiObservability {
         handle
     }
 
-    #[allow(dead_code)] // Available to console readers; unit consumers use explicit paths.
-    pub(crate) fn persistence_path(&self) -> Option<PathBuf> {
-        self.persistence_path.as_deref().cloned()
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn flush_persistence(&self) -> Result<(), String> {
-        match self.persistence_writer.as_ref() {
-            Some(writer) => writer.flush(),
-            None => Ok(()),
-        }
-    }
-
     pub(crate) async fn flush_persistence_for_exec(&self) -> Result<(), String> {
         match self.persistence_writer.as_ref() {
             Some(writer) => writer.flush_for_exec().await,
@@ -823,27 +762,6 @@ impl V3WebuiObservability {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0)
-    }
-
-    /// Record a lifecycle event, upserting the mutable row for requestKey.
-    /// Returns Ok(sequence) on success; Err(e) is explicit and never becomes success.
-    #[cfg(test)]
-    #[allow(dead_code)] // Test convenience API; current tests use observed records directly.
-    pub(crate) fn record(
-        &self,
-        event_type: V3ObsEventType,
-        request_key: &str,
-        scope: V3ObsScope,
-        meta: V3ObsRequestMeta,
-    ) -> Result<u64, String> {
-        record_v3_observability_event(
-            self,
-            event_type,
-            request_key,
-            scope,
-            meta,
-            &crate::V3RuntimeObservability::default(),
-        )
     }
 
     pub(crate) fn is_request_terminal(&self, request_key: &str) -> bool {
@@ -1065,14 +983,6 @@ impl V3WebuiObservability {
             writer.enqueue(row, persistence_attempt_ordinal);
         }
         Ok(1)
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) fn append_persisted_row(
-        path: &std::path::Path,
-        row: &V3ObsRequestRow,
-    ) -> Result<(), String> {
-        Self::append_persisted_row_with_limit(path, row, V3_WEBUI_HISTORY_MAX_BYTES)
     }
 
     pub(crate) fn append_persisted_row_with_limit(

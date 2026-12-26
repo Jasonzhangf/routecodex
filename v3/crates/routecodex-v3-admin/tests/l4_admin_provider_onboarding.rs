@@ -1249,6 +1249,69 @@ async fn patrol_plan_roundtrip_persists_results_history() {
 }
 
 #[tokio::test]
+async fn provider_probe_and_patrol_metadata_are_single_source_projections() {
+    let (base, _state, _home) = bind_test_server().await;
+    let probe: Value = http_client()
+        .get(format!("{base}/api/providers/probe/metadata"))
+        .send()
+        .await
+        .expect("probe metadata response")
+        .json()
+        .await
+        .expect("probe metadata json");
+    let probe_stages = probe
+        .get("stages")
+        .and_then(Value::as_array)
+        .expect("probe metadata stages");
+    assert_eq!(
+        probe_stages
+            .iter()
+            .map(|stage| stage.get("id").and_then(Value::as_str).unwrap_or_default())
+            .collect::<Vec<_>>(),
+        vec!["l1_contract", "l2_reachability_auth", "l3_semantic"]
+    );
+
+    let patrol: Value = http_client()
+        .get(format!("{base}/api/providers/patrol/metadata"))
+        .send()
+        .await
+        .expect("patrol metadata response")
+        .json()
+        .await
+        .expect("patrol metadata json");
+    assert_eq!(
+        patrol.get("default_interval_secs").and_then(Value::as_u64),
+        Some(300)
+    );
+    assert_eq!(
+        patrol.get("min_interval_secs").and_then(Value::as_u64),
+        Some(30)
+    );
+    assert_eq!(
+        patrol.get("max_interval_secs").and_then(Value::as_u64),
+        Some(86_400)
+    );
+
+    let plan_payload: Value = http_client()
+        .get(format!("{base}/api/providers/p1/patrol"))
+        .send()
+        .await
+        .expect("plan response")
+        .json()
+        .await
+        .expect("plan json");
+    assert_eq!(plan_payload.get("probe_metadata"), Some(&probe));
+    assert_eq!(plan_payload.get("patrol_metadata"), Some(&patrol));
+    assert_eq!(
+        plan_payload
+            .get("default_plan")
+            .and_then(|plan| plan.get("interval_secs"))
+            .and_then(Value::as_u64),
+        Some(300)
+    );
+}
+
+#[tokio::test]
 async fn providers_page_and_modules_are_served_with_the_onboarding_surfaces() {
     let (base, _state, _home) = bind_test_server().await;
     let page = http_client()

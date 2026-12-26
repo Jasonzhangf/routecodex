@@ -46,232 +46,30 @@ pub(crate) fn capture_snapshot_stage(manifest: &V3Config05ManifestPublished, sta
         })
 }
 
-#[allow(clippy::enum_variant_names)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum AttemptRecoveryBudgetState {
-    #[default]
-    RecoveryBudgetFresh,
-    RecoveryBudgetCompatUsed,
-    RecoveryBudgetOAuthUsed,
-    RecoveryBudgetExhausted,
-}
+#[path = "attempt_recovery/chip.rs"]
+mod chip;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AttemptRecoveryBudgetOp {
-    UseCompatReplay,
-    UseOAuthReplay,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct AttemptRecoveryBudgetTransition {
-    from: AttemptRecoveryBudgetState,
-    op: AttemptRecoveryBudgetOp,
-    #[allow(dead_code)] // declarative transition metadata for table extraction
-    guard: &'static str,
-    to: AttemptRecoveryBudgetState,
-    #[allow(dead_code)] // declarative transition metadata for table extraction
-    emit: &'static str,
-}
-
-// @table:transitions object=AttemptRecoveryBudget module=runtime initial=RecoveryBudgetFresh terminal=RecoveryBudgetExhausted
-const ATTEMPT_RECOVERY_BUDGET_TRANSITIONS: &[AttemptRecoveryBudgetTransition] = &[
-    AttemptRecoveryBudgetTransition {
-        from: AttemptRecoveryBudgetState::RecoveryBudgetFresh,
-        op: AttemptRecoveryBudgetOp::UseCompatReplay,
-        guard: "fresh_or_oauth_used",
-        to: AttemptRecoveryBudgetState::RecoveryBudgetCompatUsed,
-        emit: "attempt_recovery.compat_used",
-    },
-    AttemptRecoveryBudgetTransition {
-        from: AttemptRecoveryBudgetState::RecoveryBudgetOAuthUsed,
-        op: AttemptRecoveryBudgetOp::UseCompatReplay,
-        guard: "fresh_or_oauth_used",
-        to: AttemptRecoveryBudgetState::RecoveryBudgetExhausted,
-        emit: "attempt_recovery.exhausted",
-    },
-    AttemptRecoveryBudgetTransition {
-        from: AttemptRecoveryBudgetState::RecoveryBudgetFresh,
-        op: AttemptRecoveryBudgetOp::UseOAuthReplay,
-        guard: "fresh_or_compat_used",
-        to: AttemptRecoveryBudgetState::RecoveryBudgetOAuthUsed,
-        emit: "attempt_recovery.oauth_used",
-    },
-    AttemptRecoveryBudgetTransition {
-        from: AttemptRecoveryBudgetState::RecoveryBudgetCompatUsed,
-        op: AttemptRecoveryBudgetOp::UseOAuthReplay,
-        guard: "fresh_or_compat_used",
-        to: AttemptRecoveryBudgetState::RecoveryBudgetExhausted,
-        emit: "attempt_recovery.exhausted",
-    },
-];
-
-fn attempt_recovery_budget_deny_reason(
-    state: AttemptRecoveryBudgetState,
-    op: AttemptRecoveryBudgetOp,
-) -> String {
-    if state == AttemptRecoveryBudgetState::RecoveryBudgetExhausted {
-        return "attempt recovery replay budget exhausted".to_string();
-    }
-    match op {
-        AttemptRecoveryBudgetOp::UseCompatReplay => {
-            "compat replay already used in this episode".to_string()
-        }
-        AttemptRecoveryBudgetOp::UseOAuthReplay => {
-            "oauth replay already used in this episode".to_string()
-        }
-    }
-}
-
-fn evaluate_attempt_recovery_budget_transition(
-    state: AttemptRecoveryBudgetState,
-    op: AttemptRecoveryBudgetOp,
-) -> Result<AttemptRecoveryBudgetState, String> {
-    routecodex_v3_config::table_fsm::decide_one(
-        ATTEMPT_RECOVERY_BUDGET_TRANSITIONS,
-        |row| row.from == state && row.op == op,
-        |row| *row,
-    )
-    .map(|row| row.to)
-    .map_err(|_| attempt_recovery_budget_deny_reason(state, op))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AttemptRecoveryStatusClass {
-    UnsupportedParameterCandidate,
-    Unauthorized,
-    Other,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AttemptRecoveryDecisionOp {
-    None,
-    StripUnsupportedOptionalParameter,
-    RefreshOAuth,
-}
-
-#[derive(Debug, Clone, Copy)]
-#[allow(dead_code)]
-struct AttemptRecoveryActionRule {
-    state: &'static str,
-    fact: &'static str,
-    op: &'static str,
-    complete: Option<bool>,
-    status_class: Option<AttemptRecoveryStatusClass>,
-    has_unsupported_path: Option<bool>,
-    oauth: Option<bool>,
-    budget_op: Option<AttemptRecoveryBudgetOp>,
-    decision_op: AttemptRecoveryDecisionOp,
-}
-
-// @table:decisions object=AttemptRecoveryAction module=failure-policy
-const ATTEMPT_RECOVERY_ACTION_RULES: &[AttemptRecoveryActionRule] = &[
-    AttemptRecoveryActionRule {
-        state: "Incomplete",
-        fact: "incomplete_response",
-        op: "None",
-        complete: Some(false),
-        status_class: None,
-        has_unsupported_path: None,
-        oauth: None,
-        budget_op: None,
-        decision_op: AttemptRecoveryDecisionOp::None,
-    },
-    AttemptRecoveryActionRule {
-        state: "Complete",
-        fact: "http_400_or_422_unsupported_param",
-        op: "StripUnsupportedOptionalParameter",
-        complete: Some(true),
-        status_class: Some(AttemptRecoveryStatusClass::UnsupportedParameterCandidate),
-        has_unsupported_path: Some(true),
-        oauth: None,
-        budget_op: Some(AttemptRecoveryBudgetOp::UseCompatReplay),
-        decision_op: AttemptRecoveryDecisionOp::StripUnsupportedOptionalParameter,
-    },
-    AttemptRecoveryActionRule {
-        state: "Complete",
-        fact: "http_400_or_422_no_unsupported_param",
-        op: "None",
-        complete: Some(true),
-        status_class: Some(AttemptRecoveryStatusClass::UnsupportedParameterCandidate),
-        has_unsupported_path: Some(false),
-        oauth: None,
-        budget_op: None,
-        decision_op: AttemptRecoveryDecisionOp::None,
-    },
-    AttemptRecoveryActionRule {
-        state: "Complete",
-        fact: "http_401_oauth",
-        op: "RefreshOAuth",
-        complete: Some(true),
-        status_class: Some(AttemptRecoveryStatusClass::Unauthorized),
-        has_unsupported_path: None,
-        oauth: Some(true),
-        budget_op: Some(AttemptRecoveryBudgetOp::UseOAuthReplay),
-        decision_op: AttemptRecoveryDecisionOp::RefreshOAuth,
-    },
-    AttemptRecoveryActionRule {
-        state: "Complete",
-        fact: "http_401_non_oauth",
-        op: "None",
-        complete: Some(true),
-        status_class: Some(AttemptRecoveryStatusClass::Unauthorized),
-        has_unsupported_path: None,
-        oauth: Some(false),
-        budget_op: None,
-        decision_op: AttemptRecoveryDecisionOp::None,
-    },
-    AttemptRecoveryActionRule {
-        state: "Complete",
-        fact: "other_status",
-        op: "None",
-        complete: Some(true),
-        status_class: Some(AttemptRecoveryStatusClass::Other),
-        has_unsupported_path: None,
-        oauth: None,
-        budget_op: None,
-        decision_op: AttemptRecoveryDecisionOp::None,
-    },
-];
+use chip::{
+    attempt_recovery_status_class, v3_runtime_attempt_recovery_policy_circuit,
+    AttemptRecoveryBudgetState, AttemptRecoveryDecisionOp, AttemptRecoveryStatusClass,
+    V3AttemptRecoveryHotInput, DEFAULT_ATTEMPT_RECOVERY_COLD_POLICY,
+};
+use pipeline_runtime::ontology::CompositeChip;
 
 #[derive(Default)]
 pub(crate) struct Episode {
     budget: AttemptRecoveryBudgetState,
 }
-// @table:decisions object=AttemptRecoveryStatusClass module=attempt-recovery
-#[rustfmt::skip]
-const ATTEMPT_RECOVERY_STATUS_CLASS_TABLE: &[(u16, AttemptRecoveryStatusClass)] = &[
-    (400, AttemptRecoveryStatusClass::UnsupportedParameterCandidate),
-    (422, AttemptRecoveryStatusClass::UnsupportedParameterCandidate),
-    (401, AttemptRecoveryStatusClass::Unauthorized),
-];
-
-fn attempt_recovery_status_class(status: u16) -> AttemptRecoveryStatusClass {
-    routecodex_v3_config::table_fsm::select(ATTEMPT_RECOVERY_STATUS_CLASS_TABLE, |row| {
-        row.0 == status
-    })
-    .map_or(AttemptRecoveryStatusClass::Other, |row| row.1)
-}
 
 impl Episode {
-    fn try_consume(&mut self, op: AttemptRecoveryBudgetOp) -> bool {
-        match evaluate_attempt_recovery_budget_transition(self.budget, op) {
-            Ok(next) => {
-                self.budget = next;
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
-    fn action_with_rules(
+    fn action(
         &mut self,
-        rules: &[AttemptRecoveryActionRule],
         status: u16,
         complete: bool,
         body: &[u8],
         payload: &Value,
         oauth: bool,
-    ) -> Result<V3AttemptRecoveryAction, routecodex_v3_config::table_fsm::DecisionError> {
+    ) -> V3AttemptRecoveryAction {
         let status_class = attempt_recovery_status_class(status);
         let unsupported_path = (complete
             && status_class == AttemptRecoveryStatusClass::UnsupportedParameterCandidate)
@@ -281,57 +79,28 @@ impl Episode {
                     .and_then(|body| recognize_unsupported_parameter(status, &body, payload))
             })
             .flatten();
-        let has_unsupported_path = unsupported_path.is_some();
-        let rule = routecodex_v3_config::table_fsm::decide_one(
-            rules,
-            |row| {
-                row.complete.is_none_or(|required| required == complete)
-                    && row
-                        .status_class
-                        .is_none_or(|required| required == status_class)
-                    && row
-                        .has_unsupported_path
-                        .is_none_or(|required| required == has_unsupported_path)
-                    && row.oauth.is_none_or(|required| required == oauth)
-            },
-            |row| *row,
-        )?;
-        if let Some(op) = rule.budget_op {
-            if !self.try_consume(op) {
-                return Ok(V3AttemptRecoveryAction::None);
-            }
-        }
-        Ok(match rule.decision_op {
-            AttemptRecoveryDecisionOp::None => V3AttemptRecoveryAction::None,
-            AttemptRecoveryDecisionOp::StripUnsupportedOptionalParameter => {
-                match unsupported_path {
-                    Some(path) => V3AttemptRecoveryAction::StripUnsupportedOptionalParameter {
-                        path: path.as_str().into(),
-                    },
-                    None => V3AttemptRecoveryAction::None,
+        let plan = v3_runtime_attempt_recovery_policy_circuit()
+            .run(
+                &DEFAULT_ATTEMPT_RECOVERY_COLD_POLICY,
+                V3AttemptRecoveryHotInput {
+                    budget: self.budget,
+                    complete,
+                    status_class,
+                    has_unsupported_path: unsupported_path.is_some(),
+                    oauth,
+                },
+            )
+            .expect("attempt recovery policy circuit must resolve uniquely");
+        self.budget = plan.next_budget;
+        match (plan.decision_op, unsupported_path) {
+            (AttemptRecoveryDecisionOp::StripUnsupportedOptionalParameter, Some(path)) => {
+                V3AttemptRecoveryAction::StripUnsupportedOptionalParameter {
+                    path: path.as_str().into(),
                 }
             }
-            AttemptRecoveryDecisionOp::RefreshOAuth => V3AttemptRecoveryAction::RefreshOAuth,
-        })
-    }
-
-    fn action(
-        &mut self,
-        status: u16,
-        complete: bool,
-        body: &[u8],
-        payload: &Value,
-        oauth: bool,
-    ) -> V3AttemptRecoveryAction {
-        self.action_with_rules(
-            ATTEMPT_RECOVERY_ACTION_RULES,
-            status,
-            complete,
-            body,
-            payload,
-            oauth,
-        )
-        .expect("attempt recovery action decision table must resolve uniquely")
+            (AttemptRecoveryDecisionOp::RefreshOAuth, _) => V3AttemptRecoveryAction::RefreshOAuth,
+            _ => V3AttemptRecoveryAction::None,
+        }
     }
 }
 

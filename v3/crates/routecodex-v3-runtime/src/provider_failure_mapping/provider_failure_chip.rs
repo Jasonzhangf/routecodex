@@ -1,7 +1,14 @@
 // @chip:circuit-pure
-//! Pure provider-failure mapping table (zero handwritten if/match).
+//! Pure provider-failure mapping circuit (`v3.runtime.provider_failure_mapping`)
+//! composing shared `L0` chip `routecodex.v3.l0.match_ordered_rule` (zero handwritten if/match).
 
+use appsdk_chip_compiler::compile_chips;
+use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
+use pipeline_runtime::operators::cmp;
 use routecodex_v3_config::table_fsm;
+use routecodex_v3_config::table_fsm::l0_chips::{
+    l0_match_ordered_rule, V3L0MatchedRulePort, V3L0OrderedRulePolicy,
+};
 use routecodex_v3_error::{
     V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink, V3InternalErrorCode,
 };
@@ -82,10 +89,11 @@ const STAGE_INTERNAL_ERROR_CODE_TABLE: &[(&str, V3InternalErrorCode)] = &[
 ];
 
 fn internal_error_code_for_stage(stage: &str) -> V3InternalErrorCode {
-    table_fsm::select(STAGE_INTERNAL_ERROR_CODE_TABLE, |(s, _)| *s == stage)
+    table_fsm::select(STAGE_INTERNAL_ERROR_CODE_TABLE, |(s, _)| cmp::eq(*s, stage))
         .map_or(V3InternalErrorCode::V3StaticHookRegistry, |(_, code)| *code)
 }
 
+#[derive(Clone)]
 pub(super) struct ProviderFailureFacts {
     pub(super) caller_stage: &'static str,
     pub(super) class: ProviderFailureClass,
@@ -134,22 +142,6 @@ impl ProviderFailureFacts {
             irrecoverable_http_code: None,
             upstream_request_id: None,
             external_detail_message: detail,
-        }
-    }
-}
-
-impl Clone for ProviderFailureFacts {
-    fn clone(&self) -> Self {
-        Self {
-            caller_stage: self.caller_stage,
-            class: self.class,
-            display_message: self.display_message.clone(),
-            provider_id: self.provider_id.clone(),
-            http_status: self.http_status,
-            event_code: self.event_code.clone(),
-            irrecoverable_http_code: self.irrecoverable_http_code.clone(),
-            upstream_request_id: self.upstream_request_id.clone(),
-            external_detail_message: self.external_detail_message.clone(),
         }
     }
 }
@@ -287,7 +279,7 @@ fn attach_malformed_sse(
 }
 
 // @table:decisions object=ProviderFailureMapping module=runtime
-struct MappingRow {
+pub(super) struct MappingRow {
     class: ProviderFailureClass,
     source: V3ErrorSourceKind,
     stage: StageKind,
@@ -295,6 +287,7 @@ struct MappingRow {
     external: CodeKind,
     attach: AttachKind,
 }
+
 const ROWS: &[MappingRow] = &[
     MappingRow {
         class: ProviderFailureClass::InvalidRequestPayload,
@@ -480,31 +473,100 @@ const ATTACH_TABLE: &[(
 ];
 
 fn resolve_code(kind: CodeKind, facts: &ProviderFailureFacts) -> String {
-    table_fsm::select(SPECIAL_CODES, |(candidate, _)| *candidate == kind)
+    table_fsm::select(SPECIAL_CODES, |(candidate, _)| cmp::eq(*candidate, kind))
         .map(|(_, resolve)| resolve(facts))
         .unwrap_or_else(|| {
-            table_fsm::select(LITERAL_CODES, |(candidate, _)| *candidate == kind)
+            table_fsm::select(LITERAL_CODES, |(candidate, _)| cmp::eq(*candidate, kind))
                 .map_or_else(String::new, |(_, literal)| (*literal).to_string())
         })
 }
 
-pub(super) fn run_provider_failure_mapping(
-    facts: ProviderFailureFacts,
-) -> ProviderFailureMappedPlan {
-    let row = table_fsm::select(ROWS, |row| row.class == facts.class)
-        .expect("closed provider failure mapping table covers all V3ProviderError variants");
-    let effective_stage = table_fsm::select(STAGE_TABLE, |(kind, _)| *kind == row.stage)
+pub(super) struct V3ProviderFailureMappingColdPolicy {
+    rows: &'static [MappingRow],
+}
+
+const DEFAULT_PROVIDER_FAILURE_MAPPING_COLD: V3ProviderFailureMappingColdPolicy =
+    V3ProviderFailureMappingColdPolicy { rows: ROWS };
+
+pub(super) type ProviderFailureFactsPort = Box<ProviderFailureFacts>;
+pub(super) type ProviderFailurePlanPort = Box<ProviderFailureMappedPlan>;
+type ProviderFailureMatchedPort = V3L0MatchedRulePort<ProviderFailureFactsPort, MappingRow>;
+
+const _: () = assert!(std::mem::size_of::<ProviderFailureFactsPort>() <= 128);
+const _: () = assert!(std::mem::size_of::<ProviderFailureMatchedPort>() <= 128);
+const _: () = assert!(std::mem::size_of::<ProviderFailurePlanPort>() <= 128);
+
+impl V3L0OrderedRulePolicy<ProviderFailureFactsPort, MappingRow>
+    for V3ProviderFailureMappingColdPolicy
+{
+    fn ordered_rules(&self) -> &'static [MappingRow] {
+        self.rows
+    }
+
+    fn rule_accepts(&self, row: &MappingRow, hot: &ProviderFailureFactsPort) -> bool {
+        cmp::eq(row.class, hot.class)
+    }
+
+    fn no_match_error(&self) -> &'static str {
+        "closed provider failure mapping table covers all V3ProviderError variants"
+    }
+}
+
+fn chip_project_provider_failure_plan(
+    _cold: &V3ProviderFailureMappingColdPolicy,
+    matched: ProviderFailureMatchedPort,
+) -> Result<ProviderFailurePlanPort, String> {
+    let row = matched.rule;
+    let facts = matched.hot;
+    let effective_stage = table_fsm::select(STAGE_TABLE, |(kind, _)| cmp::eq(*kind, row.stage))
         .map_or(facts.caller_stage, |(_, resolve)| resolve(&facts));
-    let attachment = table_fsm::select(ATTACH_TABLE, |(kind, _)| *kind == row.attach)
+    let attachment = table_fsm::select(ATTACH_TABLE, |(kind, _)| cmp::eq(*kind, row.attach))
         .map_or(ProviderFailurePlannedAttachment::Plain, |(_, resolve)| {
             resolve(&facts, effective_stage)
         });
-    ProviderFailureMappedPlan {
+    Ok(Box::new(ProviderFailureMappedPlan {
         source_kind: row.source,
         effective_stage,
         direct_code: resolve_code(row.direct, &facts),
         external_code: resolve_code(row.external, &facts),
         display_message: facts.display_message.clone(),
         attachment,
-    }
+    }))
+}
+
+#[compile_chips(typed)]
+pub(super) fn v3_runtime_provider_failure_mapping_circuit() -> impl CompositeChip<
+    V3ProviderFailureMappingColdPolicy,
+    ProviderFailureFactsPort,
+    ProviderFailurePlanPort,
+> {
+    StaticChain::bind_chips(
+        "v3.runtime.provider_failure_mapping",
+        "provider-failure-facts",
+        "provider-failure-mapped-plan",
+        [
+            Chip::new(
+                "routecodex.v3.l0.match_ordered_rule",
+                "provider-failure-facts",
+                "provider-failure-matched-row",
+                Effect::Pure,
+                l0_match_ordered_rule,
+            ),
+            Chip::new(
+                "project_provider_failure_plan",
+                "provider-failure-matched-row",
+                "provider-failure-mapped-plan",
+                Effect::Pure,
+                chip_project_provider_failure_plan,
+            ),
+        ],
+    )
+}
+
+pub(super) fn run_provider_failure_mapping(
+    facts: ProviderFailureFacts,
+) -> ProviderFailureMappedPlan {
+    *v3_runtime_provider_failure_mapping_circuit()
+        .run(&DEFAULT_PROVIDER_FAILURE_MAPPING_COLD, Box::new(facts))
+        .expect("closed provider failure mapping table covers all V3ProviderError variants")
 }

@@ -799,6 +799,7 @@ pub(crate) fn build_v3_runtime_provider_failed_attempt_evidence_from_error(
             ),
         ),
         V3ProviderError::Transport { .. }
+        | V3ProviderError::SseBodyRead { .. }
         | V3ProviderError::InternalTransport { .. }
         | V3ProviderError::WebSocketTransport { .. }
         | V3ProviderError::WebSocketProtocol { .. } => Some(
@@ -1006,6 +1007,7 @@ pub fn provider_runtime_failure(
             "provider_response_empty".to_string()
         }
         V3ProviderError::Transport { .. }
+        | V3ProviderError::SseBodyRead { .. }
         | V3ProviderError::WebSocketTransport { .. }
         | V3ProviderError::ResponseBodyUnreadable { .. } => "provider_transport_error".to_string(),
         // SSE 已经完成 provider response inbound 的协议判定；把这个语义错误码
@@ -1041,7 +1043,8 @@ pub fn provider_runtime_failure(
             _ => None,
         },
         provider_body_read_failure: match &error {
-            V3ProviderError::ResponseBodyUnreadable { reason, origin, .. } => {
+            V3ProviderError::SseBodyRead { reason, origin, .. }
+            | V3ProviderError::ResponseBodyUnreadable { reason, origin, .. } => {
                 Some(V3ProviderBodyReadFailure::new(reason.clone(), *origin))
             }
             _ => None,

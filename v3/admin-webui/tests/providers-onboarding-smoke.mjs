@@ -123,10 +123,10 @@ assert.match(form, /cancel\.addEventListener\("click", \(\) => settle\(false\)\)
 
 const probe = source("./app/probe.js");
 assert.match(probe, /export function createProbeTerminal\(/);
-assert.match(probe, /export const PROBE_STAGES/);
-assert.match(probe, /"l1_contract"/);
-assert.match(probe, /l2_reachability_auth/);
-assert.match(probe, /l3_semantic/);
+assert.match(probe, /export let PROBE_STAGES/);
+assert.match(probe, /\/api\/providers\/probe\/metadata/);
+assert.match(probe, /export async function ensureProbeMetadata/);
+assert.doesNotMatch(probe, /"l1_contract"/, "probe stage ids must come from server metadata, not a local copy");
 for (const event of ["stage_started", "stage_result", "stage_failed", "evidence", "probe_complete"]) {
   assert.match(probe, new RegExp(`"${event}"`), `probe.js must handle the ${event} SSE event`);
 }
@@ -156,7 +156,12 @@ assert.match(
   /import \{ [^}]*createDirtyGuard, createField, createForm, validators \} from "\.\.\/\.\.\/form\.js";/,
   "the wizard must consume app/form.js primitives",
 );
-assert.match(view, /import \{ PROBE_STAGES, createProbeTerminal, probeStageLabel \} from "\.\.\/\.\.\/probe\.js";/);
+assert.match(
+  view,
+  /import \{[^}]*createProbeTerminal[^}]*\} from "\.\.\/\.\.\/probe\.js";/,
+  "provider views must consume the shared probe terminal",
+);
+assert.match(view, /ensureProbeMetadata\(\)/);
 assert.doesNotMatch(
   view,
   /function createField\(/,

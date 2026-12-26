@@ -227,19 +227,6 @@ pub fn build_v3_provider_12_responses_wire_payload(
     )
 }
 
-pub fn build_v3_provider_12_responses_compact_wire_payload(
-    request_id: impl Into<String>,
-    target: V3ResponsesProviderTarget,
-    current_request_body: Value,
-) -> Result<V3Provider12ResponsesWirePayload, V3ProviderError> {
-    build_v3_provider_12_responses_wire_payload_for_endpoint(
-        request_id,
-        target,
-        current_request_body,
-        V3ResponsesRequestEndpoint::Compact,
-    )
-}
-
 fn build_v3_provider_12_responses_wire_payload_for_endpoint(
     request_id: impl Into<String>,
     target: V3ResponsesProviderTarget,
@@ -393,7 +380,8 @@ fn build_responses_wire_payload_with_registry(
         // deepseek thinking 模式下被证实，其他模型即使走同一网关也不追加
         // 未经证明的条目。
         if deepseek_compat
-            && target.compatibility_profile.as_deref() == Some("responses:deepseek-console-go")
+            && target.compatibility_profile.as_deref()
+                == Some(provider_compat_core::DEEPSEEK_CONSOLE_GO_COMPAT_PROFILE)
         {
             // 先做 call/output 配对归一（Console Go Chat 降级契约），再做
             // junction reasoning 合成；两者同属已证实的 opencode-go/Console Go
@@ -1075,24 +1063,17 @@ fn insert_v3_deepseek_interleaved_tool_segment_reasoning(body: &mut Value) {
 }
 
 fn normalize_deepseek_thinking_tool_choice(body: &mut Value, target: &V3ResponsesProviderTarget) {
-    let is_deepseek_target = matches!(
+    let is_deepseek_target = provider_compat_core::is_deepseek_compat_target(
         target.compatibility_profile.as_deref(),
-        Some("chat:deepseek-max" | "responses:deepseek-console-go")
-    ) || is_v3_deepseek_v4_compat_model(&target.canonical_model_id)
-        || is_v3_deepseek_v4_compat_model(&target.wire_model);
+        &target.canonical_model_id,
+        &target.wire_model,
+    );
     if matches!(target.provider_type.as_str(), "openai_chat" | "responses") && is_deepseek_target {
         // The argument wrapper is provider-boundary compatibility and must not
         // depend on the unrelated thinking-mode gate.  In particular, the
         // configured DeepSeek profile covers deepseek-v4.1-flash targets.
         provider_compat_core::apply_deepseek_v4_request_compat(body);
     }
-}
-
-fn is_v3_deepseek_v4_compat_model(model_id: &str) -> bool {
-    matches!(
-        model_id.trim().to_ascii_lowercase().as_str(),
-        "deepseek-v4-flash" | "deepseek-v4.1-flash"
-    )
 }
 
 /// One configured Responses target rejects a native `tool_search_output` whose result is an empty array,

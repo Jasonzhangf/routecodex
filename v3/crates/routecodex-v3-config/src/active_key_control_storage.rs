@@ -17,11 +17,6 @@ const LOCK: &str = ".active-key-control.lock";
 const RECORD: &str = "endpoint.json";
 
 #[cfg(feature = "test-hooks")]
-thread_local! {
-    static FAIL_NEXT_RECORD_SYNC: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
-}
-
-#[cfg(feature = "test-hooks")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum V3ActiveKeyControlLockStage {
     ReadAcquire,
@@ -300,11 +295,6 @@ pub struct V3ActiveKeyControlWrite<'a> {
 }
 
 impl V3ActiveKeyControlWrite<'_> {
-    #[cfg(feature = "test-hooks")]
-    pub fn test_fail_next_record_sync(before_rollback: impl FnOnce() + 'static) {
-        FAIL_NEXT_RECORD_SYNC.set(Some(Box::new(before_rollback)));
-    }
-
     pub fn read(&self) -> io::Result<Vec<u8>> {
         self.address.read_locked(self.parent)
     }
@@ -319,14 +309,7 @@ impl V3ActiveKeyControlWrite<'_> {
             let directory = directories.last().unwrap();
             let name = OsStr::new(RECORD);
             let mut file = native::create_file(directory, name)?;
-            let written = file.write_all(bytes).and_then(|()| {
-                #[cfg(feature = "test-hooks")]
-                if let Some(before_rollback) = FAIL_NEXT_RECORD_SYNC.take() {
-                    before_rollback();
-                    return Err(io::Error::other("injected record sync failure"));
-                }
-                file.sync_all()
-            });
+            let written = file.write_all(bytes).and_then(|()| file.sync_all());
             drop(file);
             if let Err(error) = written {
                 return after_cleanup(

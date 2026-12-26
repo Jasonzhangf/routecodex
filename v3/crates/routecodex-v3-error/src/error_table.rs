@@ -1,9 +1,11 @@
+// @chip:circuit-pure
 //! Err02 source facts. Internal recovery requires the exact registered code,
 //! lane and node. Provider HTTP statuses never select a retry action.
 use super::{
     V3Error01SourceRaised, V3ErrorSourceKind as Kind, V3InternalErrorCode as Code,
     V3InternalErrorLane as Lane,
 };
+use pipeline_runtime::operators::{cmp, mux};
 use routecodex_v3_fsm::ordered;
 use Kind::{RuntimeFailure, TargetPoolExhausted};
 
@@ -164,18 +166,23 @@ pub(crate) fn recovery(source: &V3Error01SourceRaised) -> Option<Flow> {
         error.lane,
         error.node_id,
     );
-    match routecodex_v3_fsm::decide_one(
+    routecodex_v3_fsm::decide_one(
         RECOVERABLE,
         |(kind, code, _)| {
             let registered = code.registry_entry();
             identity == (kind, registered.code, registered.lane, registered.node_id)
         },
         |row| row.2,
-    ) {
-        Ok(flow) => Some(flow),
-        Err(DecisionError::NoMatch) => None,
-        Err(DecisionError::Ambiguous) => panic!("ambiguous Err02 recovery identity"),
-    }
+    )
+    .map(Some)
+    .or_else(|err| {
+        mux::select_result(
+            cmp::eq(err, DecisionError::NoMatch),
+            None,
+            "ambiguous Err02 recovery identity",
+        )
+    })
+    .expect("ambiguous Err02 recovery identity")
 }
 
 pub(crate) fn classify(

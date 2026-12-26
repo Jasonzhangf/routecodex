@@ -551,17 +551,6 @@ fn run_direct_sse_response_frame<T: Send + 'static>(
     payload: Value,
     frame: impl FnOnce(Value) -> crate::shared_parts::V3DirectSourceResult<(Value, T)> + Send + 'static,
 ) -> crate::shared_parts::V3DirectSourceResult<(Value, T)> {
-    #[cfg(feature = "test-hooks")]
-    let payload = if payload
-        .pointer("/response/id")
-        .or_else(|| payload.get("id"))
-        .and_then(Value::as_str)
-        .is_some_and(|id| TEST_DIRECT_SSE_FRAME_FAULT_IDS.lock().unwrap().contains(id))
-    {
-        Value::Null
-    } else {
-        payload
-    };
     crate::operation_runner::response::ResponseStage::Frame.run(payload, frame, |reason| {
         crate::shared_parts::direct_internal_error(
             V3ErrorSourceKind::RuntimeFailure,
@@ -571,20 +560,6 @@ fn run_direct_sse_response_frame<T: Send + 'static>(
             routecodex_v3_error::V3InternalErrorCode::V3DirectResp15ClientPayloadReady,
         )
     })
-}
-
-#[cfg(feature = "test-hooks")]
-static TEST_DIRECT_SSE_FRAME_FAULT_IDS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
-
-#[cfg(feature = "test-hooks")]
-#[doc(hidden)]
-pub fn v3_test_set_direct_sse_frame_fault(response_id: &str, enabled: bool) {
-    let mut faults = TEST_DIRECT_SSE_FRAME_FAULT_IDS.lock().unwrap();
-    if enabled {
-        faults.insert(response_id.to_owned());
-    } else {
-        faults.remove(response_id);
-    }
 }
 
 /// Typed provider-failure source for a complete Direct SSE attempt that carries

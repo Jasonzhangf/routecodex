@@ -531,13 +531,6 @@ impl Default for V3ServerRoutingPolicyManifest {
     }
 }
 
-impl V3ServerRoutingPolicyManifest {
-    pub fn with_turn_route_split(mut self, enabled: bool) -> Self {
-        self.turn_route_split = enabled;
-        self
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3StickySlotWaitHint {
     pub queue_key: String,

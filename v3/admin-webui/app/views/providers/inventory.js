@@ -3,7 +3,7 @@ import { api, badge, el, fmtMs, showStatus } from "../../core.js";
 import { openPanel } from "../../drawer.js";
 import { renderDonut } from "../../charts.js";
 import { confirmDialog } from "../../form.js";
-import { PROBE_STAGES, createProbeTerminal } from "../../probe.js";
+import { PROBE_STAGES, createProbeTerminal, ensureProbeMetadata } from "../../probe.js";
 import { describeApiError, renderModelsSection } from "../provider-models.js";
 import { actionButton, apiRaw, handlers, state } from "./context.js";
 import { loadRoutes } from "./wizard.js";
@@ -240,6 +240,7 @@ async function probeProviders(ids) {
   const host = document.getElementById("probe-host");
   const target = document.getElementById("probe-target");
   host.textContent = "";
+  await ensureProbeMetadata();
   for (const [index, id] of ids.entries()) {
     if (target) target.textContent = `bulk probe ${index + 1}/${ids.length} · provider ${id}`;
     const terminal = createProbeTerminal();
