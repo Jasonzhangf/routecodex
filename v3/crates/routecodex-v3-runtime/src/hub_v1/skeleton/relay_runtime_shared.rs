@@ -1992,7 +1992,7 @@ pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
                 reason: message,
             })
         }
-        Err(V3SseFirstFrameGuardError::ProviderFailure { code, message }) => {
+        Err(V3SseFirstFrameGuardError::ProviderFailure { code, message, .. }) => {
             Err(V3ProviderError::MalformedSse {
                 request_id: request_id.to_string(),
                 provider_id: provider_id.to_string(),

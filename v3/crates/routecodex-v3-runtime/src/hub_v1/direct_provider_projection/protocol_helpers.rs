@@ -558,12 +558,23 @@ pub(crate) async fn guard_initial_direct_sse_provider_failure_with_timeout(
 /// The caller owns only the transport error projection, so timeout, empty
 /// stream, malformed SSE, and provider failure detection cannot drift.
 pub(crate) enum V3SseFirstFrameGuardError {
-    Timeout { before_any_chunk: bool },
-    Empty { before_any_chunk: bool },
+    Timeout {
+        before_any_chunk: bool,
+    },
+    Empty {
+        before_any_chunk: bool,
+    },
     Transport(routecodex_v3_provider_responses::V3ProviderError),
     SseTransport(routecodex_v3_sse::SseTransportError),
-    InvalidEvent { code: &'static str, message: String },
-    ProviderFailure { code: String, message: String },
+    InvalidEvent {
+        code: &'static str,
+        message: String,
+    },
+    ProviderFailure {
+        kind: V3ExternalErrorKind,
+        code: String,
+        message: String,
+    },
 }
 
 pub(crate) async fn guard_v3_provider_sse_first_frame(
@@ -686,7 +697,20 @@ fn classify_v3_sse_first_frame_fields(
             Ok(DirectSseInitialFrameAction::StartClientStream)
         }
         V3ProviderResponsesJsonFrameOutcome::Failure { code, message } => {
-            Err(V3SseFirstFrameGuardError::ProviderFailure { code, message })
+            // A flat failure carries diagnostics, not an application error envelope.
+            let event = parse_v3_provider_sse_json_data(&data).map_err(invalid)?;
+            let kind = ["/error", "/response/error"]
+                .iter()
+                .filter_map(|path| event.as_ref()?.pointer(path))
+                .find(|error| error.is_object())
+                .map_or(V3ExternalErrorKind::Provider, |_| {
+                    V3ExternalErrorKind::ProviderApplicationEvent
+                });
+            Err(V3SseFirstFrameGuardError::ProviderFailure {
+                kind,
+                code,
+                message,
+            })
         }
     }
 }
@@ -751,14 +775,14 @@ async fn guard_initial_direct_sse_provider_failure_with_timeout_and_status(
         Err(V3SseFirstFrameGuardError::InvalidEvent { code, message }) => {
             Err(build_v3_provider_sse_json_error(provider_id, code, message))
         }
-        Err(V3SseFirstFrameGuardError::ProviderFailure { code, message }) => {
+        Err(V3SseFirstFrameGuardError::ProviderFailure { kind, code, message }) => {
             Err(direct_external_error(
                 V3ErrorSourceKind::ProviderFailure,
                 "V3ProviderResp14Raw",
                 code.clone(),
                 message.clone(),
                 V3ExternalErrorLink {
-                    kind: V3ExternalErrorKind::ProviderApplicationEvent,
+                    kind,
                     status: provider_status,
                     code: Some(code),
                     provider_id: Some(provider_id.to_string()),
@@ -782,7 +806,7 @@ pub(crate) fn direct_sse_frame_provider_failure_source(
             V3SseFirstFrameGuardError::InvalidEvent { code, message } => {
                 build_v3_provider_sse_json_error(_provider_id, code, message)
             }
-            V3SseFirstFrameGuardError::ProviderFailure { code, message } => {
+            V3SseFirstFrameGuardError::ProviderFailure { code, message, .. } => {
                 build_v3_provider_sse_json_error(_provider_id, &code, message)
             }
             _ => build_v3_provider_sse_json_error(
