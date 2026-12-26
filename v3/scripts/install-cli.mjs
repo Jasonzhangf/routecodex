@@ -184,10 +184,14 @@ async function buildV3Cli(build) {
     build,
     'V3 CLI distribution gate',
   );
+  const useCiDevProfile =
+    env.ROUTECODEX_CI_EPHEMERAL_RUNNER === '1' && env.ROUTECODEX_FORCE_RELEASE_INSTALL !== '1';
+  const profileArgs = useCiDevProfile ? [] : ['--release'];
+  const profileDir = useCiDevProfile ? 'debug' : 'release';
   await runInterruptibleCommand('cargo', [
     'build',
     '--locked',
-    '--release',
+    ...profileArgs,
     '--manifest-path',
     manifestPath,
     '-p',
@@ -201,15 +205,15 @@ async function buildV3Cli(build) {
     env,
     stdio: 'inherit',
   }, build, 'cargo build for routecodex-v3-cli');
-  const sourceBin = path.join(cargoTargetDir, 'release', binaryName);
+  const sourceBin = path.join(cargoTargetDir, profileDir, binaryName);
   if (!fs.existsSync(sourceBin)) {
     fail(`built V3 CLI binary not found: ${sourceBin}`);
   }
-  const sourceAdminBin = path.join(cargoTargetDir, 'release', adminBinaryName);
+  const sourceAdminBin = path.join(cargoTargetDir, profileDir, adminBinaryName);
   if (!fs.existsSync(sourceAdminBin)) {
     fail(`built V3 Admin binary not found: ${sourceAdminBin}`);
   }
-  const sourceHooksBin = path.join(cargoTargetDir, 'release', hooksBinaryName);
+  const sourceHooksBin = path.join(cargoTargetDir, profileDir, hooksBinaryName);
   if (!fs.existsSync(sourceHooksBin)) {
     fail(`built V3 hooks sidecar binary not found: ${sourceHooksBin}`);
   }

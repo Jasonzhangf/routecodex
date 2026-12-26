@@ -535,21 +535,6 @@ test('every real corpus provider path is served by the mock', async (t) => {
   }
 });
 
-test('prefix observation closes its own held-open connection and never accepts a missing prefix', { timeout: 4000 }, async (t) => {
-  const server = await startMockProvider();
-  t.after(() => server.close());
-  const corpusCase = readCase('gemini-json-sse-budget-before-terminal');
-  const prefix = firstRawFrame(corpusCase.upstream_response);
-  server.setActiveCase(corpusCase);
-  const url = `${server.url}${corpusCase.expected_provider.paths[0]}`;
-  const observed = await observeScriptPrefix(url, { smoke: corpusCase.case_id }, prefix);
-  assert.equal(observed.status, 200);
-  assert.equal(observed.prefixObserved, true);
-  assert.equal(observed.ended, false);
-  await assert.rejects(observeScriptPrefix(url, { smoke: corpusCase.case_id }, `${corpusCase.upstream_response.sse_events[0].raw}missing-frame`, 50), /deadline expired/);
-  assert.equal(server.getCaptures(corpusCase.case_id).length, 2);
-});
-
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

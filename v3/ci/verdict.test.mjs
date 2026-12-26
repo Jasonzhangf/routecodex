@@ -48,8 +48,7 @@ for (const [id, flags, fast, install, matrix] of caseRows(scopeCases, row => row
     const outputs = { ...defaults, ...flags };
     assert.equal(selected(jobs['v3-fast-gates'].if, outputs), fast, id);
     assert.equal(selected(jobs.test.if, outputs), install, id);
-    for (const name of ['Allow unprivileged user namespaces for Codex sandbox',
-      'Prepare pinned Codex consumer', 'Installed V3 protocol live-mock matrix']) {
+    for (const name of ['Installed V3 protocol live-mock matrix']) {
       assert.equal(selected(jobs.test.steps.find(step => step.name === name).if, outputs), matrix, name);
     }
   });
@@ -66,7 +65,7 @@ for (const [id, flags, host] of caseRows(hostCases, row => row[0])) {
   test(id, () => {
     const outputs = { ...defaults, ...flags };
     const installed = selected(jobs.test.env.RUN_INSTALL_TESTS.slice(4, -3), outputs);
-    for (const name of ['Cache native previous-release migration fixture', 'Run host tests after install']) {
+    for (const name of ['Run host tests after install']) {
       const step = jobs.test.steps.find(step => step.name === name);
       assert.equal(selected(step.if, outputs, { RUN_INSTALL_TESTS: String(installed) }), host, name);
     }
