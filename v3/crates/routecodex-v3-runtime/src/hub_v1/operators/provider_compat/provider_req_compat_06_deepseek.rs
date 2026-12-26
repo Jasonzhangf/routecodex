@@ -5,27 +5,20 @@
 
 use serde_json::Value;
 
-const DEEPSEEK_COMPAT_PROFILES: &[(&str, bool)] = &[
-    ("chat:deepseek-max", true),
-    ("responses:deepseek-console-go", true),
-];
-const DEEPSEEK_V4_COMPAT_MODELS: &[(&str, bool)] =
-    &[("deepseek-v4-flash", true), ("deepseek-v4.1-flash", true)];
-
-pub(super) fn is_deepseek_compat_profile(profile: Option<&str>) -> bool {
-    profile.is_some_and(|profile| {
-        routecodex_v3_config::table_fsm::contains_key(DEEPSEEK_COMPAT_PROFILES, profile.trim())
-    })
-}
+pub(super) use provider_compat_core::{
+    is_deepseek_compat_profile, is_deepseek_v4_compat_model as is_v3_deepseek_v4_compat_model,
+};
 
 pub(super) fn normalize_deepseek_tool_choice(
     payload: &mut Value,
     selected: &routecodex_v3_target::V3TargetCandidate,
     provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
 ) {
-    let is_deepseek_target = is_deepseek_compat_profile(selected.compatibility_profile.as_deref())
-        || is_v3_deepseek_v4_compat_model(&selected.model_id)
-        || is_v3_deepseek_v4_compat_model(&selected.wire_model);
+    let is_deepseek_target = provider_compat_core::is_deepseek_compat_target(
+        selected.compatibility_profile.as_deref(),
+        &selected.model_id,
+        &selected.wire_model,
+    );
     if matches!(
         provider_protocol,
         crate::hub_v1::V3HubProviderWireProtocol::OpenAiChat
@@ -34,11 +27,4 @@ pub(super) fn normalize_deepseek_tool_choice(
     {
         provider_compat_core::apply_deepseek_v4_request_compat(payload);
     }
-}
-
-pub(super) fn is_v3_deepseek_v4_compat_model(model_id: &str) -> bool {
-    routecodex_v3_config::table_fsm::contains_key(
-        DEEPSEEK_V4_COMPAT_MODELS,
-        model_id.trim().to_ascii_lowercase().as_str(),
-    )
 }

@@ -1,7 +1,7 @@
 // Providers onboarding wizard and probe terminal.
 import { api, badge, el, fmtMs, showStatus } from "../../core.js";
 import { confirmDialog, createDirtyGuard, createField, createForm, validators } from "../../form.js";
-import { PROBE_STAGES, createProbeTerminal, probeStageLabel } from "../../probe.js";
+import { PROBE_STAGES, createProbeTerminal, ensureProbeMetadata, probeStageLabel } from "../../probe.js";
 import { describeApiError } from "../provider-models.js";
 import { PROVIDER_TYPES, WIZARD_STEPS, actionButton, apiRaw, handlers, inferProviderType, state } from "./context.js";
 import { resultRow } from "./patrol.js";
@@ -268,6 +268,7 @@ export function buildWizard() {
       stepHost.appendChild(stageRow);
       const run = el("button", "btn primary", "Run probe ladder");
       run.addEventListener("click", async () => {
+        await ensureProbeMetadata();
         const stages = [...stageRow.querySelectorAll("input:checked")].map((box) => box.value);
         const candidate = wizardCandidate();
         if (!candidate) return;
@@ -460,7 +461,7 @@ export async function loadRoutes() {
   }
 }
 
-export function openProbeFor(id) {
+export async function openProbeFor(id) {
   const panel = document.getElementById("probe-panel");
   if (!panel) return;
   panel.hidden = false;
@@ -469,9 +470,10 @@ export function openProbeFor(id) {
   host.innerHTML = "";
   host.appendChild(terminal.element);
   const provider = state.providers.find((item) => item.id === id);
-  terminal.run({ id, model: null, stages: PROBE_STAGES });
   const interfaceText = provider && provider.interfaces && provider.interfaces.length
     ? ` · ${provider.interfaces.map((item) => item.id).join(", ")}`
     : "";
   document.getElementById("probe-target").textContent = `provider ${id}${interfaceText}`;
+  await ensureProbeMetadata();
+  terminal.run({ id, model: null, stages: PROBE_STAGES });
 }

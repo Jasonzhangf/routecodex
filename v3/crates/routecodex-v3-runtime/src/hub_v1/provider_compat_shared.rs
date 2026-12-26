@@ -144,10 +144,12 @@ pub(crate) fn build_v3_provider_transport_request_from_parts(
                 body["stream"] = serde_json::Value::Bool(true);
                 stream_intent = V3ResponsesStreamIntent::Sse;
             }
-            if is_v3_deepseek_reasoning_target(&target.canonical_model_id) {
+            if provider_compat_core::is_deepseek_compat_target(
+                target.compatibility_profile.as_deref(),
+                &target.canonical_model_id,
+                &target.wire_model,
+            ) {
                 provider_compat_core::apply_deepseek_v4_thinking_chat_compat(&mut body);
-            }
-            if is_v3_deepseek_v4_compat_target(&target) {
                 provider_compat_core::apply_deepseek_function_call_arguments_compat(&mut body);
             }
             let url = format!("{}/chat/completions", target.base_url.trim_end_matches('/'));
@@ -213,28 +215,7 @@ pub(crate) fn build_v3_provider_transport_request_from_parts(
 /// still needs to be sent back"）。缺失该字段会触发上游 400：
 /// `The reasoning_content in the thinking mode must be passed back to the API`。
 /// 只补缺失字段：已有 reasoning_content（明文或空占位）的消息保持不变。
-fn is_v3_deepseek_reasoning_target(canonical_model_id: &str) -> bool {
-    canonical_model_id.to_ascii_lowercase().contains("deepseek")
-}
-
-const DEEPSEEK_V4_COMPAT_PROFILES: &[(&str, bool)] = &[
-    ("chat:deepseek-max", true),
-    ("responses:deepseek-console-go", true),
-];
-
-fn is_v3_deepseek_v4_compat_target(target: &V3ResponsesProviderTarget) -> bool {
-    target
-        .compatibility_profile
-        .as_deref()
-        .is_some_and(|profile| {
-            routecodex_v3_config::table_fsm::select(DEEPSEEK_V4_COMPAT_PROFILES, |&(row, _)| {
-                row == profile
-            })
-            .is_some()
-        })
-        || target.canonical_model_id == "deepseek-v4-flash"
-        || target.wire_model == "deepseek-v4-flash"
-}
+/// 目标判定统一委托 provider-compat-core，不在本层复制 profile/model 表。
 
 /// gpt 目标判定（请求侧路由决策）：canonical model id 以 `gpt-` 开头（OpenAI 官方
 /// gpt-5.x，Codex 客户端用自己的密文重建 reasoning 历史）。判定真源委托

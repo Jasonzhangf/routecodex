@@ -75,6 +75,32 @@ pub fn apply_deepseek_function_call_arguments_compat(payload: &mut Value) {
     deepseek_console_go::apply_deepseek_function_call_arguments_compat(payload)
 }
 
+pub const DEEPSEEK_MAX_COMPAT_PROFILE: &str = "chat:deepseek-max";
+pub const DEEPSEEK_CONSOLE_GO_COMPAT_PROFILE: &str = "responses:deepseek-console-go";
+const DEEPSEEK_V4_COMPAT_PROFILES: &[(&str, bool)] = &[
+    (DEEPSEEK_MAX_COMPAT_PROFILE, true),
+    (DEEPSEEK_CONSOLE_GO_COMPAT_PROFILE, true),
+];
+const DEEPSEEK_V4_COMPAT_MODELS: &[(&str, bool)] =
+    &[("deepseek-v4-flash", true), ("deepseek-v4.1-flash", true)];
+
+/// Single source for DeepSeek compatibility profile, model, and target checks.
+pub fn is_deepseek_compat_profile(profile: Option<&str>) -> bool {
+    routecodex_v3_fsm::contains_key_opt(DEEPSEEK_V4_COMPAT_PROFILES, profile.map(str::trim))
+}
+pub fn is_deepseek_v4_compat_model(model_id: &str) -> bool {
+    routecodex_v3_fsm::contains_key(
+        DEEPSEEK_V4_COMPAT_MODELS,
+        model_id.trim().to_ascii_lowercase().as_str(),
+    )
+}
+
+pub fn is_deepseek_compat_target(profile: Option<&str>, canonical: &str, wire: &str) -> bool {
+    is_deepseek_compat_profile(profile)
+        || is_deepseek_v4_compat_model(canonical)
+        || is_deepseek_v4_compat_model(wire)
+}
+
 /// cc-sol direct responses reasoning/tag compatibility.
 pub fn apply_cc_sol_response_compat(payload: Value) -> Value {
     cc_sol::apply_response_compat(payload)
@@ -402,9 +428,9 @@ fn profile_rule(profile: Option<&str>, context: &AdapterContext) -> Option<&'sta
         row("chat:minimax", None, Req::Identity, Resp::Minimax),
         row("chat:lmstudio", None, Req::LmStudio, Resp::LmStudio),
         row("responses:lmstudio", None, Req::LmStudio, Resp::LmStudio),
-        row("chat:deepseek-max", CHAT, Req::Identity, Resp::Skip),
+        row(DEEPSEEK_MAX_COMPAT_PROFILE, CHAT, Req::Identity, Resp::Skip),
         row(
-            "responses:deepseek-console-go",
+            DEEPSEEK_CONSOLE_GO_COMPAT_PROFILE,
             RESPONSES,
             Req::ConsoleGo,
             Resp::ConsoleGo,

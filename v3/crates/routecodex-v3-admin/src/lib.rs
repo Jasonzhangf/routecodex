@@ -6,6 +6,7 @@
 pub mod api;
 pub mod auth;
 pub mod metrics;
+pub mod provider_metadata;
 pub mod provider_models;
 pub mod provider_onboarding;
 pub mod provider_patrol;

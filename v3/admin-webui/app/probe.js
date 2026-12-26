@@ -7,16 +7,38 @@
 // module: no bundler, no npm runtime deps.
 // feature_id: v3.admin_provider_onboarding (v3/admin-webui/app/probe.js)
 
-import { copyText, el, fmtMs, showStatus } from "./core.js";
+import { api, copyText, el, fmtMs, showStatus } from "./core.js";
 import { requireAdminSession } from "./shell.js";
 
-export const PROBE_STAGES = ["l1_contract", "l2_reachability_auth", "l3_semantic"];
+export let PROBE_STAGES = [];
+export let PROBE_STAGE_LABELS = {};
+let probeMetadataPromise = null;
 
-export const PROBE_STAGE_LABELS = {
-  l1_contract: "L1 contract (offline candidate validation)",
-  l2_reachability_auth: "L2 reachability + auth",
-  l3_semantic: "L3 semantic minimal chat",
-};
+/** Apply server-owned probe stage metadata to the live module bindings. */
+export function applyProbeMetadata(metadata) {
+  const stages = Array.isArray(metadata?.stages) ? metadata.stages : [];
+  PROBE_STAGES = stages.map((stage) => stage.id);
+  PROBE_STAGE_LABELS = Object.fromEntries(
+    stages.map((stage) => [stage.id, stage.label || stage.id]),
+  );
+  return PROBE_STAGES;
+}
+
+/** Load the single-source probe stage metadata once per page. */
+export async function ensureProbeMetadata() {
+  if (PROBE_STAGES.length) return PROBE_STAGES;
+  if (!probeMetadataPromise) {
+    probeMetadataPromise = (async () => {
+      await requireAdminSession();
+      return applyProbeMetadata(await api("/api/providers/probe/metadata"));
+    })().catch((error) => {
+      probeMetadataPromise = null;
+      showStatus("warn", `probe metadata unavailable: ${error.message}`);
+      return PROBE_STAGES;
+    });
+  }
+  return probeMetadataPromise;
+}
 
 /** Normalise a probe stage id to the ladder order used for row rendering. */
 export function probeStageLabel(stage) {

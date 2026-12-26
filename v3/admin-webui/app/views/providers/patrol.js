@@ -1,7 +1,6 @@
 // Providers patrol plan editor and result history.
 import { api, badge, el, fmtMs, showStatus } from "../../core.js";
 import { confirmDialog, createField, createForm, validators } from "../../form.js";
-import { PROBE_STAGES } from "../../probe.js";
 import { describeApiError } from "../provider-models.js";
 import { state } from "./context.js";
 
@@ -80,14 +79,18 @@ export async function loadPatrol() {
       const readOnlyHost = el("div", "patrol-readonly");
       renderRows(readOnlyHost);
       planHost.appendChild(readOnlyHost);
+      const patrolMetadata = planPayload.patrol_metadata || {};
+      const probeStages = (planPayload.probe_metadata?.stages || []).map((stage) => stage.id);
+      const defaultInterval = patrolMetadata.default_interval_secs;
+      const intervalMin = patrolMetadata.min_interval_secs;
       const enabledBox = el("input");
       enabledBox.type = "checkbox";
       enabledBox.checked = Boolean(plan.enabled);
       const intervalInput = el("input");
       intervalInput.type = "number";
-      intervalInput.min = "30";
-      intervalInput.value = String(plan.interval_secs || 300);
-      const stageBoxes = PROBE_STAGES.map((stage) => {
+      intervalInput.min = String(intervalMin);
+      intervalInput.value = String(plan.interval_secs || defaultInterval);
+      const stageBoxes = probeStages.map((stage) => {
         const box = el("input");
         box.type = "checkbox";
         box.value = stage;
@@ -103,7 +106,7 @@ export async function loadPatrol() {
       intervalLabel.appendChild(intervalInput);
       editor.appendChild(enabledLabel);
       editor.appendChild(intervalLabel);
-      PROBE_STAGES.forEach((stage, index) => {
+      probeStages.forEach((stage, index) => {
         const label = el("label", "hint");
         label.appendChild(stageBoxes[index]);
         label.appendChild(document.createTextNode(` ${stage}`));
