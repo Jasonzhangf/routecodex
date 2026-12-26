@@ -107,6 +107,13 @@ pub enum V3ProviderError {
         provider_id: String,
         reason: String,
     },
+    #[error("provider {provider_id} transport failed for request {request_id}: {reason}")]
+    SseBodyRead {
+        request_id: String,
+        provider_id: String,
+        reason: String,
+        origin: V3ProviderBodyReadFailureOrigin,
+    },
     #[error("provider request {request_id} for {provider_id} was not sent: {reason}")]
     NotSent {
         request_id: String,

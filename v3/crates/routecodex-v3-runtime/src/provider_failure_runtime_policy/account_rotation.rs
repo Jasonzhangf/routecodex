@@ -346,7 +346,9 @@ fn should_rotate(error: &V3ProviderError) -> bool {
     };
     let network = matches!(
         error,
-        V3ProviderError::Transport { .. } | V3ProviderError::WebSocketTransport { .. }
+        V3ProviderError::Transport { .. }
+            | V3ProviderError::SseBodyRead { .. }
+            | V3ProviderError::WebSocketTransport { .. }
     );
     routecodex_v3_error::is_v3_account_rotation_failure(http.as_ref(), application_code, network)
 }

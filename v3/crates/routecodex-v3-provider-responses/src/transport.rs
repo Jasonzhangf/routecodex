@@ -1652,6 +1652,7 @@ impl ProviderResponsesTransport {
             }
             let stream = validated_sse_stream(
                 response.bytes_stream(),
+                status,
                 request_id.clone(),
                 provider_id.clone(),
                 cancellation,
@@ -2271,6 +2272,7 @@ async fn read_json_disguised_as_sse_or_stream(
     let replayed = stream::iter(prefetched.into_iter().map(Ok)).chain(byte_stream);
     let stream = validated_sse_stream(
         replayed,
+        status,
         request_id.clone(),
         provider_id.clone(),
         cancellation,
@@ -2375,6 +2377,7 @@ async fn sniff_2xx_unknown_content_type_response(
         let replayed = stream::iter(prefetched.into_iter().map(Ok)).chain(byte_stream);
         let stream = validated_sse_stream(
             replayed,
+            status,
             request_id.clone(),
             provider_id.clone(),
             cancellation,

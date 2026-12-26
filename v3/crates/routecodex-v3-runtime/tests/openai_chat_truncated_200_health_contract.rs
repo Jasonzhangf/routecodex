@@ -198,6 +198,79 @@ async fn drain(output: &mut routecodex_v3_runtime::V3OpenAiChatRelayRuntimeOutpu
     }
 }
 
+struct InterruptedThenHealthyTransport;
+
+#[async_trait]
+impl ResponsesTransport for InterruptedThenHealthyTransport {
+    async fn send(
+        &self,
+        request: V3Transport13ResponsesHttpRequest,
+    ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
+        use routecodex_v3_provider_responses::{
+            build_v3_transport_13_responses_http_request_from_parts, ReqwestResponsesTransport,
+            V3ProviderAuthHandle, V3ProviderAuthSecretHandle, V3ResponsesStreamIntent,
+        };
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        if request.provider_id().ends_with("_secondary") {
+            return TruncatedThenHealthyTransport {
+                truncated_provider: "chat_chunk_interruption".into(),
+                turn: AtomicUsize::new(0),
+            }
+            .send(request)
+            .await;
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = build_v3_transport_13_responses_http_request_from_parts(
+            request.request_id(),
+            request.provider_id(),
+            format!(
+                "http://{}/v1/chat/completions",
+                listener.local_addr().unwrap()
+            ),
+            V3ProviderAuthHandle {
+                alias: "key1".into(),
+                secret: V3ProviderAuthSecretHandle::ApiKey("fixture".into()),
+            },
+            V3ResponsesStreamIntent::Sse,
+            json!({"stream":true}),
+        )?;
+        let server = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.read_exact(&mut [0; 4]).await.unwrap();
+            // One complete comment chunk, then EOF instead of the zero chunk.
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\ne\r\n: keep-alive\n\n\r\n").await.unwrap();
+            socket.shutdown().await.unwrap();
+        };
+        let transport = ReqwestResponsesTransport::default();
+        let (response, ()) = tokio::join!(transport.send(local), server);
+        response
+    }
+}
+
+#[tokio::test]
+async fn interrupted_chunked_sse_counts_once_before_switch() {
+    let scope = "chat_chunk_interruption";
+    let transport = InterruptedThenHealthyTransport;
+    let (mut output, _) = run(scope, true, &transport).await;
+    let body = drain(&mut output).await;
+    assert_eq!(output.status, 200);
+    assert!(body.contains("healthy"), "{body}");
+    let events = &output
+        .observability
+        .as_ref()
+        .unwrap()
+        .provider_failure_events;
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].external_error_kind.as_deref(), Some("transport"));
+    assert_eq!(
+        events[0].external_error_code.as_deref(),
+        Some("TRANSPORT_ERROR")
+    );
+    assert_eq!(events[0].failure_count, 1, "{events:?}");
+    assert_eq!(events[0].cooldown_until_ms, None);
+}
+
 #[tokio::test]
 async fn openai_chat_truncated_200_keeps_last_candidate_health_neutral() {
     let scope = "openai_chat_truncated_last";

@@ -220,6 +220,7 @@ struct SseState {
 
 pub(crate) fn validated_sse_stream(
     source: impl Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
+    status: u16,
     request_id: String,
     provider_id: String,
     cancellation: Option<V3ProviderCancellation>,
@@ -233,96 +234,78 @@ pub(crate) fn validated_sse_stream(
         provider_id,
         cancellation,
     };
-    Box::pin(stream::unfold(state, |mut state| async move {
+    Box::pin(stream::unfold(state, move |mut state| async move {
         loop {
             if let Some(event) = state.ready.pop_front() {
                 return Some((Ok(event), state));
             }
             if state.ended {
-                let decoder = std::mem::replace(
-                    &mut state.decoder,
-                    SseIncrementalDecoder::new(SseTransportLimits::default()),
-                );
-                return match decoder.finish_with_trailing_frame() {
-                    Ok(None) => None,
-                    Ok(Some(frame)) => {
-                        state.ready.push_back(canonical_sse_frame_bytes(&frame));
-                        Some((Ok(state.ready.pop_front().expect("trailing frame")), state))
-                    }
-                    Err(error) => Some((
-                        Err(map_sse_transport_error(
-                            error,
-                            &state.request_id,
-                            &state.provider_id,
-                        )),
-                        state,
-                    )),
-                };
+                return None;
             }
-
             let next = match state.cancellation.clone() {
-                Some(cancellation) => {
-                    tokio::select! {
-                        _ = cancellation.cancelled() => {
-                            state.ended = true;
-                            return Some((
-                                Err(V3ProviderError::ClientDisconnect {
-                                    request_id: state.request_id.clone(),
-                                    provider_id: state.provider_id.clone(),
-                                }),
-                                state,
-                            ));
-                        }
-                        next = state.source.next() => next,
+                Some(cancellation) => tokio::select! {
+                    _ = cancellation.cancelled() => {
+                        state.ended = true;
+                        let error = map_sse_transport_error(SseTransportError::Aborted, &state);
+                        return Some((Err(error), state));
                     }
-                }
+                    next = state.source.next() => next,
+                },
                 None => state.source.next().await,
             };
-
-            match next {
-                Some(Ok(chunk)) => match state.decoder.push_bytes(chunk) {
-                    Ok(frames) => {
-                        for frame in frames {
-                            state.ready.push_back(canonical_sse_frame_bytes(&frame));
-                        }
-                    }
-                    Err(error) => {
-                        state.ended = true;
-                        return Some((
-                            Err(map_sse_transport_error(
-                                error,
-                                &state.request_id,
-                                &state.provider_id,
-                            )),
-                            state,
-                        ));
-                    }
-                },
+            let frames = match next {
+                Some(Ok(chunk)) => state.decoder.push_bytes(chunk),
                 Some(Err(error)) => {
+                    use crate::V3ProviderBodyReadFailureOrigin::{TimerElapsed, UpstreamReadError};
                     state.ended = true;
-                    return Some((
-                        // A stream read failure after a 2xx is a network
-                        // transport failure, not a response-body failure: it
-                        // must not project as a response-stage 599.
-                        Err(V3ProviderError::Transport {
-                            request_id: state.request_id.clone(),
-                            provider_id: state.provider_id.clone(),
-                            reason: format_v3_provider_transport_error(&error),
-                        }),
-                        state,
-                    ));
+                    let request_id = state.request_id.clone();
+                    let provider_id = state.provider_id.clone();
+                    let reason = format_v3_provider_transport_error(&error);
+                    let origin = [UpstreamReadError, TimerElapsed][usize::from(error.is_timeout())];
+                    let failure = if (200..300).contains(&status) {
+                        V3ProviderError::SseBodyRead {
+                            request_id,
+                            provider_id,
+                            reason,
+                            origin,
+                        }
+                    } else {
+                        V3ProviderError::Transport {
+                            request_id,
+                            provider_id,
+                            reason,
+                        }
+                    };
+                    return Some((Err(failure), state));
                 }
-                None => state.ended = true,
+                None => {
+                    state.ended = true;
+                    let decoder = std::mem::replace(
+                        &mut state.decoder,
+                        SseIncrementalDecoder::new(SseTransportLimits::default()),
+                    );
+                    decoder
+                        .finish_with_trailing_frame()
+                        .map(|frame| frame.into_iter().collect())
+                }
+            };
+            match frames {
+                Ok(frames) => state
+                    .ready
+                    .extend(frames.iter().map(canonical_sse_frame_bytes)),
+                Err(error) => {
+                    state.ended = true;
+                    let failure = map_sse_transport_error(error, &state);
+                    return Some((Err(failure), state));
+                }
             }
         }
     }))
 }
 
-fn map_sse_transport_error(
-    error: SseTransportError,
-    request_id: &str,
-    provider_id: &str,
-) -> V3ProviderError {
+fn map_sse_transport_error(error: SseTransportError, state: &SseState) -> V3ProviderError {
+    let request_id = &state.request_id;
+    let provider_id = &state.provider_id;
     match error {
         SseTransportError::Aborted => V3ProviderError::ClientDisconnect {
             request_id: request_id.to_string(),
@@ -456,7 +439,8 @@ mod tests {
             Ok(Bytes::from_static(b"data: one\n")),
             Ok(Bytes::from_static(b"\ndata: two\n\n")),
         ]);
-        let mut validated = validated_sse_stream(source, "req".into(), "provider".into(), None);
+        let mut validated =
+            validated_sse_stream(source, 200, "req".into(), "provider".into(), None);
         assert_eq!(
             validated.next().await.unwrap().unwrap().as_ref(),
             b"data: one\n\n"
@@ -468,7 +452,7 @@ mod tests {
         assert!(validated.next().await.is_none());
 
         let source = stream::iter([Ok(Bytes::from_static(b"data: terminal"))]);
-        let mut trailing = validated_sse_stream(source, "req".into(), "provider".into(), None);
+        let mut trailing = validated_sse_stream(source, 200, "req".into(), "provider".into(), None);
         assert_eq!(
             trailing.next().await.unwrap().unwrap().as_ref(),
             b"data: terminal\n\n"
@@ -484,7 +468,8 @@ mod tests {
                 "好\r\nx-extra: yes\r\n\r\ndata: [DONE]\n\n".as_bytes(),
             )),
         ]);
-        let mut validated = validated_sse_stream(source, "req".into(), "provider".into(), None);
+        let mut validated =
+            validated_sse_stream(source, 200, "req".into(), "provider".into(), None);
         assert_eq!(
             validated.next().await.unwrap().unwrap(),
             "event: custom\ndata: 你好\nx-extra: yes\n\n".as_bytes()
@@ -501,7 +486,8 @@ mod tests {
         let input = Bytes::from_static(b"data: {}\n\ndata: [DONE]\n\n");
         let base = input.as_ptr() as usize;
         let source = stream::iter([Ok(input.clone())]);
-        let mut validated = validated_sse_stream(source, "req".into(), "provider".into(), None);
+        let mut validated =
+            validated_sse_stream(source, 200, "req".into(), "provider".into(), None);
         let first = validated.next().await.unwrap().unwrap();
         let second = validated.next().await.unwrap().unwrap();
         assert_eq!(first.as_ref(), b"data: {}\n\n");
