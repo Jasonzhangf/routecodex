@@ -150,8 +150,6 @@ pub enum V3VirtualRouterError {
         group_id: String,
         route_object: String,
     },
-    #[error("route group {group_id} non-default pool {pool_id} has no match declaration")]
-    PoolMatchMissing { group_id: String, pool_id: String },
     #[error("routing facts entry protocol is empty or does not match endpoint {0}")]
     InvalidRoutingFacts(String),
 }
@@ -482,18 +480,6 @@ fn resolve_classified_pool_plan(
 ) -> Result<V3Router06RoutePoolResolved, V3VirtualRouterError> {
     let group = route_group_for(manifest, &classified)?;
     let default_pool = non_empty_default_pool(group, &classified.routing_group_id)?;
-
-    for (pool_id, pool) in &group.pools {
-        if pool_id == DEFAULT_ROUTE {
-            continue;
-        }
-        if pool.match_rule.is_none() {
-            return Err(V3VirtualRouterError::PoolMatchMissing {
-                group_id: classified.routing_group_id.clone(),
-                pool_id: pool_id.clone(),
-            });
-        }
-    }
 
     let mut tiers = Vec::with_capacity(tier_plan.len());
     for tier in tier_plan {
