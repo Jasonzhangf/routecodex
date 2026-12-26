@@ -1,0 +1,108 @@
+warning: unused import: `V3ProviderBodyReadFailureOrigin`
+  --> crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs:15:5
+   |
+15 |     V3ProviderBodyReadFailureOrigin, V3ProviderError, V3ProviderFailureAction,
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+    --> crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs:1362:13
+     |
+1362 |         let mut transport_request = recover_post_selection_build_error!(@transport
+     |             ----^^^^^^^^^^^^^^^^^
+     |             |
+     |             help: remove this `mut`
+     |
+     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `routecodex-v3-runtime` (lib) generated 2 warnings (run `cargo fix --lib -p routecodex-v3-runtime` to apply 2 suggestions)
+warning: associated function `new_isolated` is never used
+  --> crates/routecodex-v3-server/tests/support/fa22072_test_home.rs:50:18
+   |
+35 | impl ServerTestLock {
+   | ------------------- associated function in this implementation
+...
+50 |     pub const fn new_isolated() -> Self {
+   |                  ^^^^^^^^^^^^
+   |
+   = note: requested on the command line with `-W dead-code`
+
+warning: field `0` is never read
+   --> crates/routecodex-v3-server/tests/support/fa22072_test_home.rs:131:14
+    |
+131 |     Isolated(OwnedMutexGuard<()>),
+    |     -------- ^^^^^^^^^^^^^^^^^^^
+    |     |
+    |     field in this variant
+    |
+help: consider changing the field to be of unit type to suppress this warning while preserving the field numbering, or remove the field
+    |
+131 -     Isolated(OwnedMutexGuard<()>),
+131 +     Isolated(()),
+    |
+
+warning: associated items `path` and `new` are never used
+   --> crates/routecodex-v3-server/tests/support/fa22072_test_home.rs:186:12
+    |
+151 | impl TestHomeGuard {
+    | ------------------ associated items in this implementation
+...
+186 |     pub fn path(&self) -> &std::path::Path {
+    |            ^^^^
+...
+190 |     pub fn new() -> Self {
+    |            ^^^
+
+warning: fields `auth_env` and `home` are never read
+   --> crates/routecodex-v3-server/tests/refill_timing_public.rs:193:5
+    |
+192 | struct LeasedPublicCase {
+    |        ---------------- fields in this struct
+193 |     auth_env: AuthEnvGuard,
+    |     ^^^^^^^^
+194 |     home: test_home::TestHomeGuard,
+    |     ^^^^
+
+warning: associated function `new` is never used
+   --> crates/routecodex-v3-server/tests/support/fa22072_test_home.rs:190:12
+    |
+151 | impl TestHomeGuard {
+    | ------------------ associated function in this implementation
+...
+190 |     pub fn new() -> Self {
+    |            ^^^
+
+   Compiling routecodex-v3-server v0.1.0 (/Volumes/extension/playground/routecodex/bug0053-fix-20261225/v3/crates/routecodex-v3-server)
+warning: `routecodex-v3-server` (test "server_contracts") generated 5 warnings
+warning: `routecodex-v3-server` (test "bug0053_responses_sse_terminal_after_keepalive") generated 3 warnings (3 duplicates)
+    Finished `test` profile [unoptimized] target(s) in 1.31s
+     Running tests/bug0053_responses_sse_terminal_after_keepalive.rs (v3/target/debug/deps/bug0053_responses_sse_terminal_after_keepalive-424239bcceaae757)
+
+running 2 tests
+test bug0053_client_never_sees_a_silent_eof_after_keepalive ... [bug0053] client status=Some(200) bytes=214 body=": keepalive\n\n: keepalive\n\n: keepalive\n\n: keepalive\n\nevent: error\ndata: {\"code\":null,\"error\":{\"message\":\"slow down\",\"type\":\"rate_limit_error\"},\"message\":\"slow down\",\"param\":null,\"sequence_number\":0,\"type\":\"error\"}\n\n" transport_error=None clean_eof=true
+[bug0053] key=58419:openai-responses-router-bug0053-client-20261225T182756509-1-1 failed="rate_limit_error"
+fixture-home-cleanup absent=true path=/Volumes/extension/playground/routecodex/bug0053-fix-20261225/build-control/temp/fa22072-boundary-82237-1798252076428431000
+ok
+test bug0053_terminal_preserves_rate_limit_category ... [bug0053] client status=Some(200) bytes=214 body=": keepalive\n\n: keepalive\n\n: keepalive\n\n: keepalive\n\nevent: error\ndata: {\"code\":null,\"error\":{\"message\":\"slow down\",\"type\":\"rate_limit_error\"},\"message\":\"slow down\",\"param\":null,\"sequence_number\":0,\"type\":\"error\"}\n\n" transport_error=None clean_eof=true
+[bug0053] key=58423:openai-responses-router-bug0053-client-20261225T182756772-1-1 failed="rate_limit_error"
+fixture-home-cleanup absent=true path=/Volumes/extension/playground/routecodex/bug0053-fix-20261225/build-control/temp/fa22072-boundary-82237-1798252076765125000
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s
+
+     Running tests/server_contracts.rs (v3/target/debug/deps/server_contracts-1c096152a11f8cca)
+
+running 2 tests
+test issue23fe689_provider_terminal_ledger_row::bug0054_gateway_sse::bug0054_client_receives_explicit_failure ... [31m[58427:responses         ][-                   ][-                                   ] ❌ [/v1/responses]       18:27:57 req=openai-responses-router-c8bc12f-client-20261225T182757114-1-1 event=failed status=502 error=V3E3 subcode=network_error node=V3Error06ClientProjected message=network error[0m[2;90m  [sessionID:-]                                                                                    ❌ [/v1/responses]       18:27:57 req=openai-responses-router-c8bc12f-client-20261225T182757114-1-1 event=failed status=502 error=V3E3 subcode=network_error node=V3Error06ClientProjected message=network error[0m
+[bug0054] status=502 Bad Gateway wire="{\"error\":{\"message\":\"slow down\",\"type\":\"rate_limit_error\"},\"type\":\"error\"}"
+[bug0054] key=58427:openai-responses-router-c8bc12f-client-20261225T182757114-1-1 failed="rate_limit_error"
+fixture-home-cleanup absent=true path=/Volumes/extension/playground/routecodex/bug0053-fix-20261225/build-control/temp/fa22072-boundary-82398-1798252077045564000
+ok
+test issue23fe689_provider_terminal_ledger_row::bug0054_gateway_sse::bug0054_terminal_preserves_rate_limit ... [31m[58431:responses         ][-                   ][-                                   ] ❌ [/v1/responses]       18:27:57 req=openai-responses-router-c8bc12f-client-20261225T182757268-1-1 event=failed status=502 error=V3E3 subcode=network_error node=V3Error06ClientProjected message=network error[0m[2;90m  [sessionID:-]                                                                                    ❌ [/v1/responses]       18:27:57 req=openai-responses-router-c8bc12f-client-20261225T182757268-1-1 event=failed status=502 error=V3E3 subcode=network_error node=V3Error06ClientProjected message=network error[0m
+[bug0054] status=502 Bad Gateway wire="{\"error\":{\"message\":\"slow down\",\"type\":\"rate_limit_error\"},\"type\":\"error\"}"
+[bug0054] key=58431:openai-responses-router-c8bc12f-client-20261225T182757268-1-1 failed="rate_limit_error"
+fixture-home-cleanup absent=true path=/Volumes/extension/playground/routecodex/bug0053-fix-20261225/build-control/temp/fa22072-boundary-82398-1798252077261289000
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 90 filtered out; finished in 0.29s

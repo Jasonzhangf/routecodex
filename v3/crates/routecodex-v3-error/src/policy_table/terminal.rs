@@ -132,10 +132,27 @@ fn project(
     let Some(witness) = witness else {
         return Disposition::NoResponse;
     };
-    let status = source
-        .external_error
-        .as_deref()
-        .and_then(V3ExternalErrorLink::provider_http_status);
+    let external = source.external_error.as_deref();
+    // Only an explicit Direct application event can complete a 2xx stream head.
+    let event = external.filter(|link| {
+        source.source_stage == "V3ProviderResp14Raw"
+            && link.kind == crate::V3ExternalErrorKind::ProviderApplicationEvent
+            && link.status == Some(witness.status())
+            && (200..300).contains(&witness.status())
+    });
+    let status = external
+        .and_then(V3ExternalErrorLink::provider_http_status)
+        .or_else(|| event.and_then(|link| link.status));
+    let witness = match event {
+        Some(link) => witness.with_stream_error_body(
+            serde_json::to_vec(&serde_json::json!({
+                "type": "error",
+                "error": {"type": link.code, "message": link.message}
+            }))
+            .expect("typed provider stream error body"),
+        ),
+        None => witness,
+    };
     let rule = routecodex_v3_fsm::ordered(rules, |row| {
         row.source.is_none_or(|kind| kind == source.source_kind)
             && row.exhausted.is_none_or(|value| value == exhausted)

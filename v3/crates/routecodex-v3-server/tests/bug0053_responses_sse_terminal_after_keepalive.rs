@@ -6,8 +6,7 @@
 //!
 //! - `bug0053_client_never_sees_a_silent_eof_after_keepalive`: with a keepalive
 //!   already written, the client must not observe a clean end of stream with no
-//!   failure signal. It must observe a transport failure or an explicit
-//!   terminal/error frame.
+//!   failure signal. Require one complete error event and clean EOF.
 //! - `bug0053_terminal_preserves_rate_limit_category`: the single terminal row
 //!   must keep the rate-limit category instead of degrading it to
 //!   `network_error`, and must keep the typed upstream code.
@@ -242,30 +241,51 @@ async fn replay_after_keepalive() -> (StatusCode, ClientCapture, Value) {
         terminals[0]["event_type"], "request.failed",
         "a gateway SSE error is a failed terminal: {rows:#?}"
     );
+    let started = rows
+        .iter()
+        .find(|row| row["event_type"] == "request.started")
+        .unwrap();
+    let key = started["request_key"].as_str().unwrap();
+    assert!(!key.is_empty());
+    assert_eq!(terminals[0]["request_key"], key);
+    eprintln!(
+        "[bug0053] key={key} failed={}",
+        terminals[0]["meta"]["error_category"]
+    );
     let meta = terminals[0]["meta"].clone();
     drop(home_guard);
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        capture.clean_eof && capture.transport_error.is_none(),
+        "{}",
+        capture.diagnostic()
+    );
     (status, capture, meta)
 }
 
 #[tokio::test]
 async fn bug0053_client_never_sees_a_silent_eof_after_keepalive() {
-    let (_status, capture, _meta) = replay_after_keepalive().await;
-    let body = capture.body_lossy();
-    let explicit_frame = body.split("\n\n").any(|frame| {
-        frame
-            .lines()
-            .any(|line| matches!(line, "event: error" | "event: response.failed"))
-            && frame.contains("data: ")
-    });
-    assert!(
-        capture.transport_error.is_some() || explicit_frame,
-        "after a keepalive, a gateway SSE error must reach the client as a transport failure or an explicit error frame, never a clean EOF: {}",
-        capture.diagnostic()
+    let (_, capture, meta) = replay_after_keepalive().await;
+    let body = std::str::from_utf8(&capture.bytes).unwrap();
+    let error = body
+        .strip_prefix(": keepalive\n\n")
+        .unwrap()
+        .trim_start_matches(": keepalive\n\n")
+        .strip_prefix("event: error\ndata: ")
+        .unwrap()
+        .strip_suffix("\n\n")
+        .unwrap();
+    let event: Value = serde_json::from_str(error).unwrap();
+    assert_eq!(event["type"], "error");
+    assert_eq!(event["message"], "slow down");
+    assert_eq!(
+        event["error"],
+        json!({"type":"rate_limit_error","message":"slow down"})
     );
-    assert!(
-        !capture.clean_eof || explicit_frame,
-        "the client must not see a clean end of stream with only keepalives: {}",
-        capture.diagnostic()
+    assert_eq!(meta["error_category"], "rate_limit_error");
+    assert_eq!(
+        meta["observed_error"]["external_error_code"],
+        "rate_limit_error"
     );
 }
 

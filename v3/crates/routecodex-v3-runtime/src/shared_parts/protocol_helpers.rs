@@ -746,7 +746,20 @@ async fn guard_initial_direct_sse_provider_failure_with_timeout_and_status(
             Err(build_v3_provider_sse_json_error(provider_id, code, message))
         }
         Err(V3SseFirstFrameGuardError::ProviderFailure { code, message }) => {
-            Err(build_v3_provider_sse_json_error(provider_id, &code, message))
+            Err(direct_external_error(
+                V3ErrorSourceKind::ProviderFailure,
+                "V3ProviderResp14Raw",
+                code.clone(),
+                message.clone(),
+                V3ExternalErrorLink {
+                    kind: V3ExternalErrorKind::ProviderApplicationEvent,
+                    status: provider_status,
+                    code: Some(code),
+                    provider_id: Some(provider_id.to_string()),
+                    upstream_request_id: None,
+                    message: Some(message),
+                },
+            ))
         }
     }
 }

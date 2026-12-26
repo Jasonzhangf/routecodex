@@ -53,19 +53,8 @@ async fn bug0054_replay_gateway_sse_error() -> (StatusCode, String, Value) {
         .unwrap();
     let status = response.status();
     let mut wire = Vec::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => wire.extend_from_slice(&chunk),
-            Ok(None) => break,
-            Err(error) => {
-                assert!(
-                    error.is_body() || error.is_decode(),
-                    "the client transport must only break on a real frame fault: {error:?}"
-                );
-                eprintln!("[bug0054] client transport interrupted: {error:?}");
-                break;
-            }
-        }
+    while let Some(chunk) = response.chunk().await.expect("client must reach clean EOF") {
+        wire.extend_from_slice(&chunk);
     }
     let wire = String::from_utf8(wire).unwrap();
     eprintln!("[bug0054] status={status} wire={wire:?}");
@@ -84,6 +73,17 @@ async fn bug0054_replay_gateway_sse_error() -> (StatusCode, String, Value) {
         terminals[0]["event_type"], "request.failed",
         "a gateway SSE error is a failed terminal: {rows:#?}"
     );
+    let started = rows
+        .iter()
+        .find(|row| row["event_type"] == "request.started")
+        .unwrap();
+    let key = started["request_key"].as_str().unwrap();
+    assert!(!key.is_empty());
+    assert_eq!(terminals[0]["request_key"], key);
+    eprintln!(
+        "[bug0054] key={key} failed={}",
+        terminals[0]["meta"]["error_category"]
+    );
     let meta = terminals[0]["meta"].clone();
     drop(home_guard);
     (status, wire, meta)
@@ -91,17 +91,27 @@ async fn bug0054_replay_gateway_sse_error() -> (StatusCode, String, Value) {
 
 #[tokio::test]
 async fn bug0054_client_receives_explicit_failure() {
-    let (status, wire, _meta) = bug0054_replay_gateway_sse_error().await;
-    let explicit_frame = wire.split("\n\n").any(|frame| {
-        frame
-            .lines()
-            .any(|line| matches!(line, "event: error" | "event: response.failed"))
-            && frame.contains("data: ")
-    });
-    assert!(
-        status.is_client_error() || status.is_server_error() || explicit_frame,
-        "a gateway SSE error must reach the client as a non-200 status or an explicit terminal/error frame: \
-         status={status} wire={wire:?}"
+    let (status, wire, meta) = bug0054_replay_gateway_sse_error().await;
+    let data = match status {
+        StatusCode::OK => wire
+            .trim_start_matches(": keepalive\n\n")
+            .strip_prefix("event: error\ndata: ")
+            .unwrap()
+            .strip_suffix("\n\n")
+            .unwrap(),
+        StatusCode::BAD_GATEWAY => wire.as_str(),
+        _ => panic!("unexpected status {status}"),
+    };
+    let event: Value = serde_json::from_str(data).unwrap();
+    assert_eq!(event["type"], "error");
+    assert_eq!(
+        event["error"],
+        json!({"type":"rate_limit_error","message":"slow down"})
+    );
+    assert_eq!(meta["error_category"], "rate_limit_error");
+    assert_eq!(
+        meta["observed_error"]["external_error_code"],
+        "rate_limit_error"
     );
 }
 
