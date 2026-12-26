@@ -55,11 +55,11 @@ pub struct V3Router05RequestClassified {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct V3Router06RoutePoolResolved {
-    pub server_id: String,
-    pub routing_group_id: String,
-    pub facts: V3RouterRequestFacts,
-    pub tiers: Vec<V3Router06SelectionPlanTier>,
-    pub is_compaction: bool,
+    server_id: String,
+    routing_group_id: String,
+    facts: V3RouterRequestFacts,
+    tiers: Vec<V3Router06SelectionPlanTier>,
+    is_compaction: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +81,11 @@ impl V3Router06RoutePoolResolved {
 
     pub fn candidate_count(&self) -> usize {
         self.tiers.iter().map(|tier| tier.targets.len()).sum()
+    }
+
+    pub fn with_is_compaction(mut self, is_compaction: bool) -> Self {
+        self.is_compaction = is_compaction;
+        self
     }
 }
 

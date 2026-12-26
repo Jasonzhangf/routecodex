@@ -5222,10 +5222,10 @@ fn sticky_expand(
             },
         )
         .unwrap();
-    let mut plan = router
+    let plan = router
         .resolve_route_pool_plan(manifest, classified)
-        .unwrap();
-    plan.is_compaction = is_compaction;
+        .unwrap()
+        .with_is_compaction(is_compaction);
     let hit = router.hit_opaque_target_plan_once(plan, 0).unwrap();
     target
         .expand_candidates(manifest, target.classify_kind(hit), 0)
