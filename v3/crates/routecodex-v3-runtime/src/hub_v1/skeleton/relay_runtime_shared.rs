@@ -593,9 +593,11 @@ pub(crate) fn build_v3_runtime_provider_failure_observation_from_policy_event(
             .internal_error
             .as_ref()
             .map(|internal| internal.internal_code.to_owned()),
-        // V3RelayProviderFailurePolicyEvent does not carry the upstream request
-        // id: record an honest unknown rather than a synthesised value.
-        upstream_request_id: None,
+        upstream_request_id: event
+            .diagnostic_source
+            .external_error
+            .as_ref()
+            .and_then(|external| external.upstream_request_id.clone()),
         message: event.message.clone(),
         failure_count: event.health_record.failure_count,
         health_state: event.health_record.state.clone(),

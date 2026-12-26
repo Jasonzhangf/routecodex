@@ -431,13 +431,9 @@ pub(crate) fn empty_provider_attempt_failure_with_response(
     let summary = response
         .map(|value| summarize_empty_provider_attempt(protocol, value))
         .unwrap_or_default();
-    crate::hub_v1::V3ResponsesRelayRuntimeError::ProviderResponseSemanticFailure {
-        status: 502,
-        code: "provider_response_empty".to_string(),
-        message: format!(
-            "provider returned a complete {protocol:?} response with no deliverable business content{summary}"
-        ),
-    }
+    crate::hub_v1::V3ResponsesRelayRuntimeError::EmptyProviderAttempt(format!(
+        "provider returned a complete {protocol:?} response with no deliverable business content{summary}"
+    ))
 }
 
 pub(crate) fn summarize_empty_provider_attempt(

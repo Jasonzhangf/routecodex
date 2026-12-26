@@ -2379,6 +2379,9 @@ where
             }};
         }
         let first_provider_attempt = retry_state.send_attempts() == 1;
+        let upstream_request_id = crate::provider_failure_mapping::upstream_request_id_from_headers(
+            provider_raw.headers(),
+        );
         match provider_raw.into_body() {
             V3ProviderResponseBody::Json(bytes) => {
                 runtime_timing
@@ -2534,6 +2537,14 @@ where
                 let provider_value = match provider_value_result {
                     Ok(value) => value,
                     Err((mut failure, response_processing_code)) => {
+                        if let Some(link) = failure
+                            .attempt_source
+                            .as_mut()
+                            .and_then(|source| source.external_error.as_deref_mut())
+                            .filter(|link| link.upstream_request_id.is_none())
+                        {
+                            link.upstream_request_id = upstream_request_id;
+                        }
                         attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(
                             selected,

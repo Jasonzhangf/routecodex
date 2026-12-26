@@ -590,27 +590,39 @@ pub(super) fn extract_v3_provider_event_error(
     payload: &Value,
 ) -> Option<V3ResponsesRelayRuntimeError> {
     let error = payload.get("error")?;
-    let (code, message) = match error {
+    let (code, message, semantic_code) = match error {
         Value::Object(error) => {
             let message = read_v3_trimmed_string(error.get("message"))
                 .or_else(|| read_v3_trimmed_string(error.get("error")))
                 .or_else(|| read_v3_trimmed_string(error.get("detail")));
-            let code = read_v3_trimmed_string(error.get("code"))
-                .or_else(|| read_v3_trimmed_string(error.get("type")));
-            (code, message)
+            let code = read_v3_trimmed_string(error.get("code"));
+            let semantic = code.is_some();
+            (
+                code.or_else(|| read_v3_trimmed_string(error.get("type"))),
+                message,
+                semantic,
+            )
         }
         Value::String(message) => {
             let message = message.trim();
             if message.is_empty() {
                 return None;
             }
-            (None, Some(message.to_owned()))
+            (None, Some(message.to_owned()), false)
         }
         _ => return None,
     };
     let code = code.unwrap_or_else(|| "provider_error".to_owned());
     let message = message.unwrap_or_else(|| code.clone());
-    Some(V3ResponsesRelayRuntimeError::ProviderApplicationEvent { code, message })
+    Some(if semantic_code {
+        V3ResponsesRelayRuntimeError::ProviderResponseSemanticFailure {
+            status: 502,
+            code,
+            message,
+        }
+    } else {
+        V3ResponsesRelayRuntimeError::ProviderApplicationEvent { code, message }
+    })
 }
 
 #[cfg(test)]

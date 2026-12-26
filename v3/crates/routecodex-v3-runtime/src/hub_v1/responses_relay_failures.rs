@@ -112,6 +112,46 @@ pub(crate) fn provider_runtime_failure(
     failure
 }
 
+fn provider_event_failure(
+    status: u16,
+    code: String,
+    message: String,
+    provider_id: &str,
+    observability: Option<V3RuntimeObservability>,
+    kind: routecodex_v3_error::V3ExternalErrorKind,
+) -> V3ResponsesRelayProviderFailure {
+    let mut failure = make_responses_relay_failure(
+        status,
+        "V3ProviderRespInbound01Raw",
+        code,
+        message,
+        provider_id,
+        observability,
+    );
+    let code = &failure.policy_error_type;
+    let message = &failure.policy_error_message;
+    match crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
+        routecodex_v3_error::V3ErrorSourceKind::ProviderFailure,
+        failure.source_stage,
+        code,
+        message,
+        crate::operation_runner::V3Err01SourceInput::External(
+            routecodex_v3_error::V3ExternalErrorLink {
+                kind,
+                status: None,
+                code: Some(code.clone()),
+                provider_id: Some(provider_id.to_string()),
+                upstream_request_id: None,
+                message: Some(message.clone()),
+            },
+        ),
+    ) {
+        Ok((_, source)) => failure.attempt_source = Some(source),
+        Err(fault) => failure.error_operator_fault = Some(fault),
+    }
+    failure
+}
+
 pub(crate) fn provider_response_stream_relay_failure(
     error: V3ResponsesRelayRuntimeError,
     request_id: &str,
@@ -119,47 +159,37 @@ pub(crate) fn provider_response_stream_relay_failure(
     observability: Option<V3RuntimeObservability>,
 ) -> Result<V3ResponsesRelayProviderFailure, V3ResponsesRelayRuntimeError> {
     Ok(match error {
+        V3ResponsesRelayRuntimeError::EmptyProviderAttempt(message) => {
+            make_responses_relay_failure(
+                502,
+                "V3ProviderRespInbound01Raw",
+                "provider_response_empty".into(),
+                message,
+                provider_id,
+                observability,
+            )
+        }
         V3ResponsesRelayRuntimeError::ProviderResponseSemanticFailure {
             status,
             code,
             message,
-        } => make_responses_relay_failure(
+        } => provider_event_failure(
             status,
-            "V3ProviderRespInbound01Raw",
             code,
             message,
             provider_id,
             observability,
+            routecodex_v3_error::V3ExternalErrorKind::Provider,
         ),
         V3ResponsesRelayRuntimeError::ProviderApplicationEvent { code, message } => {
-            let mut failure = make_responses_relay_failure(
+            provider_event_failure(
                 502,
-                "V3ProviderRespInbound01Raw",
-                code.clone(),
-                message.clone(),
+                code,
+                message,
                 provider_id,
                 observability,
-            );
-            match crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
-                routecodex_v3_error::V3ErrorSourceKind::ProviderFailure,
-                "V3ProviderRespInbound01Raw",
-                &code,
-                &message,
-                crate::operation_runner::V3Err01SourceInput::External(
-                    routecodex_v3_error::V3ExternalErrorLink {
-                        kind: routecodex_v3_error::V3ExternalErrorKind::ProviderApplicationEvent,
-                        status: None,
-                        code: Some(code.clone()),
-                        provider_id: Some(provider_id.to_string()),
-                        upstream_request_id: None,
-                        message: Some(message.clone()),
-                    },
-                ),
-            ) {
-                Ok((_, source)) => failure.attempt_source = Some(source),
-                Err(fault) => failure.error_operator_fault = Some(fault),
-            }
-            failure
+                routecodex_v3_error::V3ExternalErrorKind::ProviderApplicationEvent,
+            )
         }
         V3ResponsesRelayRuntimeError::ProviderJson(reason) => {
             provider_response_codec_or_projection_failure(
@@ -367,6 +397,7 @@ pub(crate) fn is_v3_responses_provider_response_failure(
             | V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(_)
             | V3ResponsesRelayRuntimeError::ProviderResponseProjection(_)
             | V3ResponsesRelayRuntimeError::ProviderResponseEmpty { .. }
+            | V3ResponsesRelayRuntimeError::EmptyProviderAttempt(_)
             | V3ResponsesRelayRuntimeError::ProviderResponseSemanticFailure { .. }
             | V3ResponsesRelayRuntimeError::ProviderApplicationEvent { .. }
             | V3ResponsesRelayRuntimeError::Response(
