@@ -7,6 +7,9 @@
 //! (`crate::provider_probe::execute_stages`), so there is exactly one implementation.
 
 use crate::api::providers::{config_dir, now_ms};
+use crate::provider_metadata::{
+    probe_metadata_json, PatrolMetadata, PATROL_METADATA, PROBE_STAGES,
+};
 use crate::provider_probe::{execute_stages, STAGE_L1, STAGE_L3};
 use crate::AppState;
 use axum::extract::{Path as AxumPath, Query, State};
@@ -25,14 +28,6 @@ use tokio::sync::Notify;
 
 pub const PATROL_RESULTS_FILE: &str = "provider-patrol.jsonl";
 pub const PATROL_PLANS_FILE: &str = "provider-patrol-plans.json";
-
-const MIN_TICK_MS: u64 = 1_000;
-const MAX_TICK_MS: u64 = 30_000;
-const IDLE_TICK_MS: u64 = 15_000;
-const DEFAULT_INTERVAL_SECS: u64 = 300;
-const MAX_INTERVAL_SECS: u64 = 86_400;
-const DEFAULT_RESULT_LIMIT: usize = 50;
-const MAX_RESULT_LIMIT: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PatrolPlan {
@@ -54,7 +49,7 @@ impl PatrolPlan {
         Self {
             provider_id: provider_id.to_string(),
             enabled: false,
-            interval_secs: DEFAULT_INTERVAL_SECS,
+            interval_secs: PATROL_METADATA.default_interval_secs,
             stages: vec![STAGE_L1.to_string(), STAGE_L3.to_string()],
             interface_id: None,
             model: None,
@@ -578,16 +573,20 @@ impl PatrolRuntime {
         let now = now_ms();
         let plans = self.plans.lock().expect("patrol plans lock");
         let last = self.last_run_epoch_ms.lock().expect("patrol last-run lock");
-        let mut soonest = IDLE_TICK_MS;
+        let mut soonest = PATROL_METADATA.idle_tick_ms;
         for plan in plans
             .values()
             .filter(|plan| plan.enabled && plan.interval_secs > 0)
         {
             let interval_ms = plan.interval_secs.saturating_mul(1_000);
             let elapsed = now.saturating_sub(last.get(&plan.provider_id).copied().unwrap_or(0));
-            soonest = soonest.min(interval_ms.saturating_sub(elapsed).max(MIN_TICK_MS));
+            soonest = soonest.min(
+                interval_ms
+                    .saturating_sub(elapsed)
+                    .max(PATROL_METADATA.min_tick_ms),
+            );
         }
-        soonest.clamp(MIN_TICK_MS, MAX_TICK_MS)
+        soonest.clamp(PATROL_METADATA.min_tick_ms, PATROL_METADATA.max_tick_ms)
     }
 }
 
@@ -598,17 +597,19 @@ fn validate_plan(plan: &PatrolPlan) -> Result<(), String> {
     if plan.enabled && plan.interval_secs == 0 {
         return Err("enabled patrol plan requires interval_secs > 0".to_string());
     }
-    if plan.interval_secs > MAX_INTERVAL_SECS {
+    if plan.interval_secs > PATROL_METADATA.max_interval_secs {
         return Err(format!(
-            "patrol interval_secs {} exceeds the {MAX_INTERVAL_SECS}s maximum",
-            plan.interval_secs
+            "patrol interval_secs {} exceeds the {}s maximum",
+            plan.interval_secs, PATROL_METADATA.max_interval_secs
         ));
     }
     if plan.stages.is_empty() {
         return Err("patrol plan requires at least one stage".to_string());
     }
     for stage in &plan.stages {
-        if !matches!(stage.as_str(), STAGE_L1 | STAGE_L3 | "l2_reachability_auth") {
+        if routecodex_v3_config::table_fsm::select(PROBE_STAGES, |row| row.0 == stage.as_str())
+            .is_none()
+        {
             return Err(format!("unknown patrol stage {stage:?}"));
         }
     }
@@ -674,6 +675,7 @@ pub fn spawn_patrol_loop(state: Arc<AppState>) {
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/providers/patrol/metadata", get(patrol_metadata))
         .route("/api/providers/patrol/status", get(patrol_status))
         .route(
             "/api/providers/:id/patrol",
@@ -681,6 +683,10 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/providers/:id/patrol/results", get(get_results))
         .route("/api/providers/:id/patrol/run", post(run_now))
+}
+
+async fn patrol_metadata() -> Json<PatrolMetadata> {
+    Json(PATROL_METADATA)
 }
 
 type ApiError = (StatusCode, Json<Value>);
@@ -732,6 +738,8 @@ async fn get_plan(
         "plan": stored.unwrap_or_else(|| PatrolPlan::default_for(&id)),
         "default_plan": PatrolPlan::default_for(&id),
         "last_run_epoch_ms": state.patrol.last_run_epoch_ms(&id),
+        "patrol_metadata": PATROL_METADATA,
+        "probe_metadata": probe_metadata_json(),
     })))
 }
 
@@ -806,8 +814,8 @@ async fn get_results(
     require_provider(&state, &id)?;
     let limit = query
         .limit
-        .unwrap_or(DEFAULT_RESULT_LIMIT)
-        .clamp(1, MAX_RESULT_LIMIT);
+        .unwrap_or(PATROL_METADATA.default_result_limit)
+        .clamp(1, PATROL_METADATA.max_result_limit);
     let results = state.patrol.results(&id, limit).map_err(|error| {
         api_error(
             StatusCode::INTERNAL_SERVER_ERROR,

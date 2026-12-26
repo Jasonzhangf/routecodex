@@ -358,6 +358,22 @@ globalThis.fetch = async (url) => {
   if (activeKeysResponseOverride && u.includes("/api/routes/active-keys")) {
     return activeKeysResponseOverride(u);
   }
+  if (u.includes("/api/providers/probe/metadata")) {
+    const metadata = {
+      stages: [
+        { id: "l1_contract", label: "L1 contract (offline candidate validation)", default_selected: true },
+        { id: "l2_reachability_auth", label: "L2 reachability + auth", default_selected: true },
+        { id: "l3_semantic", label: "L3 runtime HTTP 2xx", default_selected: true },
+      ],
+    };
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => "application/json" },
+      json: async () => metadata,
+      text: async () => JSON.stringify(metadata),
+    };
+  }
   if (u.includes("/api/providers/probe")) {
     const encoder = new TextEncoder();
     const chunks = [
@@ -421,7 +437,27 @@ globalThis.fetch = async (url) => {
   else if (u.includes("/api/providers/smoke-provider")) body = { provider_id: "smoke-provider", created: false, normalized_type: "openai_chat", path: "/tmp/provider.toml", backup: "/tmp/provider.bak", source_sha256: "abc", revision_seq: 2 };
   else if (u.includes("/api/providers/patrol/status")) body = { plan_count: 1, enabled_count: 1, next_tick_ms: 0, results_path: "" };
   else if (u.includes("/patrol/results")) body = { results: [] };
-  else if (u.includes("/patrol")) body = { stored: false, plan: { enabled: false, interval_secs: 300, stages: ["auth"] } };
+  else if (u.includes("/patrol")) body = {
+    stored: false,
+    plan: { enabled: false, interval_secs: 300, stages: ["l1_contract"] },
+    patrol_metadata: {
+      min_tick_ms: 1000,
+      max_tick_ms: 30000,
+      idle_tick_ms: 15000,
+      default_interval_secs: 300,
+      min_interval_secs: 30,
+      max_interval_secs: 86400,
+      default_result_limit: 50,
+      max_result_limit: 500,
+    },
+    probe_metadata: {
+      stages: [
+        { id: "l1_contract", label: "L1 contract (offline candidate validation)", default_selected: true },
+        { id: "l2_reachability_auth", label: "L2 reachability + auth", default_selected: true },
+        { id: "l3_semantic", label: "L3 runtime HTTP 2xx", default_selected: true },
+      ],
+    },
+  };
   else if (u.includes("/api/providers")) body = [{ id: "patrol-provider", provider_type: "openai_chat", base_url: "https://example.com/v1", models_count: 1, health: { ok: true, latency_ms: 12 } }];
   const raw = JSON.stringify(body);
   return { ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => body, text: async () => raw };

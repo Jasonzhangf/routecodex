@@ -25,7 +25,10 @@ use axum::{
     Json, Router,
 };
 use futures_util::{stream, StreamExt};
-use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
+use routecodex_v3_config::{
+    apply_v3_config_environment_overrides, compile_v3_config_05_manifest,
+    parse_v3_config_02_authoring,
+};
 use routecodex_v3_server::{spawn_v3_server_aggregate, V3ServerAggregateHandle};
 use serde_json::{json, Value};
 use std::{
@@ -400,8 +403,10 @@ async fn start(mode: Mode) -> Entry {
 
     let port = test_ports::free_port();
     let source = config_source(mode, port, upstream_addr);
-    let manifest =
+    let mut manifest =
         compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap();
+    let mut admin_webui = None;
+    apply_v3_config_environment_overrides(&mut manifest, &mut admin_webui).unwrap();
     Entry {
         handle: spawn_v3_server_aggregate(manifest).await.unwrap(),
         upstream_shutdown: upstream_shutdown_tx,

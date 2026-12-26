@@ -190,6 +190,18 @@ pub(crate) fn compile_v3_http_sse_keepalive_ms_from_environment() -> Result<u64,
     resolve_v3_http_sse_keepalive_ms(routecodex_value.as_deref(), legacy_value.as_deref())
 }
 
+/// Apply process-environment overrides after pure config compilation.
+///
+/// Pure manifest compilation is deterministic and owns only authoring-derived
+/// values. The non-pure snapshot loader calls this boundary so environment
+/// overrides still reach runtime listeners and the admin WebUI.
+pub fn apply_v3_config_environment_overrides(
+    manifest: &mut V3Config05ManifestPublished,
+    admin_webui: &mut Option<V3AdminWebuiManifest>,
+) -> Result<(), V3ConfigError> {
+    validate::apply_v3_config_environment_overrides(manifest, admin_webui)
+}
+
 #[cfg(test)]
 mod http_sse_keepalive_environment_tests {
     use super::*;

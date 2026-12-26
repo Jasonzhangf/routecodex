@@ -23,7 +23,10 @@ use axum::{
     Json, Router,
 };
 use futures_util::StreamExt;
-use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
+use routecodex_v3_config::{
+    apply_v3_config_environment_overrides, compile_v3_config_05_manifest,
+    parse_v3_config_02_authoring,
+};
 use routecodex_v3_server::{spawn_v3_server_aggregate, V3ServerAggregateHandle};
 use serde_json::{json, Value};
 use std::{sync::Arc, time::Duration};
@@ -764,5 +767,9 @@ targets = [{{ kind = "provider_model", provider = "controlled", model = "chat-wi
         hub_v1_declaration = hub_v1_test_declaration(),
         server_execution = hub_v1_server_execution("controlled"),
     );
-    compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap()
+    let mut manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap();
+    let mut admin_webui = None;
+    apply_v3_config_environment_overrides(&mut manifest, &mut admin_webui).unwrap();
+    manifest
 }

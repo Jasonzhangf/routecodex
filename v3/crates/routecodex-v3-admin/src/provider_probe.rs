@@ -9,12 +9,14 @@
 //! resolved exactly where the runtime resolves them and never enter this process.
 //! Every emitted evidence string passes through `SecretRedactor`.
 
+use crate::provider_metadata::{probe_metadata_json, PROBE_STAGES};
+pub(crate) use crate::provider_metadata::{STAGE_L1, STAGE_L2, STAGE_L3};
 use crate::AppState;
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use routecodex_v3_config::V2ProviderConfigFile;
 use routecodex_v3_config::V3Config05ManifestPublished;
@@ -37,8 +39,13 @@ use tokio::sync::mpsc;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
+        .route("/api/providers/probe/metadata", get(probe_metadata))
         .route("/api/providers/probe", post(probe_candidate))
         .route("/api/providers/:id/probe", post(probe_existing))
+}
+
+async fn probe_metadata() -> Json<Value> {
+    Json(probe_metadata_json())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -60,9 +67,28 @@ pub struct ProbeRequest {
     pub stages: Option<Vec<String>>,
 }
 
-pub(crate) const STAGE_L1: &str = "l1_contract";
-pub(crate) const STAGE_L2: &str = "l2_reachability_auth";
-pub(crate) const STAGE_L3: &str = "l3_semantic";
+fn provider_probe_stage(stage: &str) -> Option<&'static (&'static str, &'static str, bool)> {
+    routecodex_v3_config::table_fsm::select(PROBE_STAGES, |row| row.0 == stage)
+}
+
+fn selected_stages(request: &ProbeRequest) -> Vec<String> {
+    if let Some(stages) = request.stages.as_ref().filter(|stages| !stages.is_empty()) {
+        return stages
+            .iter()
+            .filter(|stage| provider_probe_stage(stage).is_some_and(|(_, _, selected)| *selected))
+            .cloned()
+            .collect();
+    }
+    PROBE_STAGES
+        .iter()
+        .filter(|row| row.2)
+        .map(|row| row.0.to_string())
+        .collect()
+}
+
+fn stage_label(stage: &str) -> &'static str {
+    provider_probe_stage(stage).map_or("unknown stage", |row| row.1)
+}
 
 async fn probe_candidate(
     State(state): State<AppState>,
@@ -267,42 +293,6 @@ async fn run_probe(
     emitter
         .complete(all_ok, started.elapsed().as_millis() as u64, reports)
         .await;
-}
-
-// @table:decisions object=ProviderProbeStage module=provider-probe
-const PROVIDER_PROBE_STAGES: &[(&str, &str, bool)] = &[
-    (STAGE_L1, "L1 contract (offline candidate validation)", true),
-    (STAGE_L2, "L2 reachability + auth", true),
-    (STAGE_L3, "L3 runtime HTTP 2xx", true),
-];
-
-fn provider_probe_stage(stage: &str) -> Option<&'static (&'static str, &'static str, bool)> {
-    routecodex_v3_config::table_fsm::select(PROVIDER_PROBE_STAGES, |row| row.0 == stage)
-}
-
-fn selected_stages(request: &ProbeRequest) -> Vec<String> {
-    if let Some(stages) = request.stages.as_ref().filter(|stages| !stages.is_empty()) {
-        return stages
-            .iter()
-            .filter(|stage| provider_probe_stage(stage).is_some_and(|(_, _, selected)| *selected))
-            .cloned()
-            .collect();
-    }
-    PROVIDER_PROBE_STAGES
-        .iter()
-        .filter(|row| row.2)
-        .map(|row| row.0.to_string())
-        .collect()
-}
-
-fn stage_label(stage: &str) -> &'static str {
-    owner_probe_stage_label(provider_probe_stage(stage))
-}
-
-fn owner_probe_stage_label(
-    stage: Option<&'static (&'static str, &'static str, bool)>,
-) -> &'static str {
-    stage.map_or("unknown stage", |row| row.1)
 }
 
 /// 单个 probe stage 的执行结果。与 SSE 无关，供 SSE probe 与 patrol 共用同一实现。

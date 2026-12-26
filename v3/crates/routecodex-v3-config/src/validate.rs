@@ -1,8 +1,5 @@
 use crate::types::*;
-use crate::{
-    compile_v3_http_sse_keepalive_ms_from_environment, looks_like_secret_literal, validation,
-    V3ConfigError,
-};
+use crate::{looks_like_secret_literal, validation, V3ConfigError};
 use crate::{memory_raw_capture::compile_memory_raw_capture, runtime_config::compile_runtime};
 mod auth;
 use std::collections::{BTreeMap, BTreeSet};
@@ -43,7 +40,7 @@ pub(crate) fn build_resource_registry(
     let forwarders = compile_forwarders(authoring.forwarders, &providers)?;
     crate::validate_relations::validate_client_aliases(&providers, &forwarders)?;
     let route_groups = compile_route_groups(authoring.route_groups, &providers, &forwarders)?;
-    let http_sse_keepalive_ms = compile_v3_http_sse_keepalive_ms_from_environment()?;
+    let http_sse_keepalive_ms = crate::V3_DEFAULT_HTTP_SSE_KEEPALIVE_MS;
     let servers = compile_servers(
         authoring.servers,
         &route_groups,
@@ -1635,33 +1632,59 @@ use provider_error_policy::{compile_error, validate_selection_weight};
 fn compile_admin_webui(
     authoring: V3AdminWebuiAuthoringConfig,
 ) -> Result<Option<V3AdminWebuiManifest>, V3ConfigError> {
-    // ROUTECODEX_V3_ADMIN_BIND overrides authoring for dev/test scenarios
-    // (e.g., CLI tests that pre-bind port 8777 to verify lifecycle release).
-    let env_bind = std::env::var("ROUTECODEX_V3_ADMIN_BIND").ok();
-    let (enabled, bind, port) = env_bind
-        .as_deref()
-        .map(str::trim)
-        .filter(|val| !val.is_empty())
-        .and_then(|val| val.rsplit_once(':'))
-        .map(|(ip, port_str)| {
-            let port: u16 = port_str.parse().unwrap_or(8777);
-            (true, ip.to_string(), port)
-        })
-        .unwrap_or((authoring.enabled, authoring.bind.clone(), authoring.port));
-    if bind.trim().is_empty() {
+    if authoring.bind.trim().is_empty() {
         return Err(validation("admin_webui bind is empty"));
     }
-    if port == 0 {
+    if authoring.port == 0 {
         return Err(validation("admin_webui port must be non-zero"));
     }
-    if !enabled {
+    if !authoring.enabled {
         return Ok(None);
     }
     Ok(Some(V3AdminWebuiManifest {
         enabled: true,
-        bind,
-        port,
+        bind: authoring.bind,
+        port: authoring.port,
     }))
+}
+
+/// Apply process-environment overrides after pure config compilation.
+///
+/// Pure compile owns all authoring-derived policy and must remain deterministic.
+/// Environment access lives at this explicit boundary, used by the non-pure
+/// snapshot loader and by tests that exercise environment-driven overrides.
+pub(crate) fn apply_v3_config_environment_overrides(
+    manifest: &mut V3Config05ManifestPublished,
+    admin_webui: &mut Option<V3AdminWebuiManifest>,
+) -> Result<(), V3ConfigError> {
+    let http_sse_keepalive_ms = crate::compile_v3_http_sse_keepalive_ms_from_environment()?;
+    for server in manifest.servers.values_mut() {
+        server.http_sse_keepalive_ms = http_sse_keepalive_ms;
+    }
+    // ROUTECODEX_V3_ADMIN_BIND overrides authoring for dev/test scenarios
+    // (e.g., CLI tests that pre-bind port 8777 to verify lifecycle release).
+    let env_bind = std::env::var("ROUTECODEX_V3_ADMIN_BIND").ok();
+    if let Some((bind, port)) = env_bind
+        .as_deref()
+        .map(str::trim)
+        .filter(|val| !val.is_empty())
+        .and_then(|val| val.rsplit_once(':'))
+        .map(|(ip, port_str)| (ip.to_string(), port_str.parse().unwrap_or(8777)))
+    {
+        if bind.trim().is_empty() {
+            return Err(validation("admin_webui bind is empty"));
+        }
+        if port == 0 {
+            return Err(validation("admin_webui port must be non-zero"));
+        }
+        *admin_webui = Some(V3AdminWebuiManifest {
+            enabled: true,
+            bind,
+            port,
+        });
+    }
+    ensure_unique_listen_addresses(&manifest.servers, admin_webui.as_ref())?;
+    Ok(())
 }
 
 fn ensure_unique_listen_addresses(
