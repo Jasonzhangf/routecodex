@@ -26,10 +26,7 @@ pub enum V3ProviderResponseBody {
 impl fmt::Debug for V3ProviderResponseBody {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Json(body) => formatter
-                .debug_struct("Json")
-                .field("byte_len", &body.len())
-                .finish(),
+            Self::Json(body) => write!(formatter, "Json {{ byte_len: {} }}", body.len()),
             Self::Sse(_) => formatter.write_str("Sse(<raw-event-stream>)"),
         }
     }
@@ -37,8 +34,8 @@ impl fmt::Debug for V3ProviderResponseBody {
 
 #[derive(Debug)]
 pub struct V3ProviderResp14Raw {
-    request_id: String,
-    provider_id: String,
+    pub(crate) request_id: String,
+    pub(crate) provider_id: String,
     /// 该 provider target 声明并编译出的 compatibility profile（如
     /// `responses:deepseek-console-go`）；响应侧能力回射按契约门控，
     /// 不得按 provider_id 部署身份分支。
@@ -47,9 +44,9 @@ pub struct V3ProviderResp14Raw {
     sse_first_frame_timeout_ms: Option<u64>,
     /// Elapsed milliseconds spent peeking response headers/prefix before SSE handoff.
     sse_first_frame_elapsed_ms: u64,
-    status: u16,
-    headers: Vec<V3ProviderResponseHeader>,
-    body: V3ProviderResponseBody,
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<V3ProviderResponseHeader>,
+    pub(crate) body: V3ProviderResponseBody,
 }
 
 impl V3ProviderResp14Raw {
@@ -58,17 +55,7 @@ impl V3ProviderResp14Raw {
         provider_id: impl Into<String>,
         status: u16,
         headers: Vec<V3ProviderResponseHeader>,
-        body: Vec<u8>,
-    ) -> Self {
-        Self::from_json_bytes(request_id, provider_id, status, headers, Bytes::from(body))
-    }
-
-    pub fn from_json_bytes(
-        request_id: impl Into<String>,
-        provider_id: impl Into<String>,
-        status: u16,
-        headers: Vec<V3ProviderResponseHeader>,
-        body: Bytes,
+        body: impl Into<Bytes>,
     ) -> Self {
         Self {
             request_id: request_id.into(),
@@ -78,7 +65,7 @@ impl V3ProviderResp14Raw {
             sse_first_frame_elapsed_ms: 0,
             status,
             headers,
-            body: V3ProviderResponseBody::Json(body),
+            body: V3ProviderResponseBody::Json(body.into()),
         }
     }
 
@@ -195,35 +182,8 @@ impl V3ProviderResp14Raw {
         self.body
     }
 
-    pub(crate) fn into_parts(
-        self,
-    ) -> (
-        String,
-        String,
-        u16,
-        Vec<V3ProviderResponseHeader>,
-        V3ProviderResponseBody,
-    ) {
-        (
-            self.request_id,
-            self.provider_id,
-            self.status,
-            self.headers,
-            self.body,
-        )
-    }
-
     pub async fn into_body_bytes(self) -> Result<Vec<u8>, V3ProviderError> {
-        match self.body {
-            V3ProviderResponseBody::Json(body) => Ok(body.to_vec()),
-            V3ProviderResponseBody::Sse(mut stream) => {
-                let mut body = Vec::new();
-                while let Some(event) = stream.next().await {
-                    body.extend(event?);
-                }
-                Ok(body)
-            }
-        }
+        Ok(self.into_body_shared_bytes().await?.to_vec())
     }
 
     pub async fn into_body_shared_bytes(self) -> Result<Bytes, V3ProviderError> {

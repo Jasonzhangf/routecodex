@@ -339,7 +339,8 @@ struct ReplayTemplate {
     request_id: String,
     provider_id: String,
     url: String,
-    body: Value,
+    body: Option<Value>,
+    shared_json_body: Option<Bytes>,
     headers: Vec<V3ProviderRequestHeader>,
     profile: Option<String>,
     intent: V3ResponsesStreamIntent,
@@ -351,7 +352,47 @@ struct ReplayTemplate {
     gemini_auth: Option<routecodex_v3_config::V3ProviderAuthType>,
 }
 impl ReplayTemplate {
+    fn body_materialization_error(&self, error: impl std::fmt::Display) -> V3ProviderError {
+        V3ProviderError::Transport {
+            request_id: self.request_id.clone(),
+            provider_id: self.provider_id.clone(),
+            reason: format!("replay request body decode failed: {error}"),
+        }
+    }
+
+    fn body_mut(&mut self) -> Result<&mut Value, V3ProviderError> {
+        if self.body.is_none() {
+            let bytes =
+                self.shared_json_body
+                    .clone()
+                    .ok_or_else(|| V3ProviderError::Transport {
+                        request_id: self.request_id.clone(),
+                        provider_id: self.provider_id.clone(),
+                        reason: "replay request body is missing".to_owned(),
+                    })?;
+            let parsed = serde_json::from_slice::<Value>(&bytes)
+                .map_err(|error| self.body_materialization_error(error))?;
+            self.body = Some(parsed);
+        }
+        Ok(self.body.as_mut().expect("replay body materialized above"))
+    }
+
     fn build(&self) -> Result<V3Transport13ResponsesRequest, V3ProviderError> {
+        let body = match &self.body {
+            Some(body) => body.clone(),
+            None => {
+                let bytes =
+                    self.shared_json_body
+                        .as_ref()
+                        .ok_or_else(|| V3ProviderError::Transport {
+                            request_id: self.request_id.clone(),
+                            provider_id: self.provider_id.clone(),
+                            reason: "replay request body is missing".to_owned(),
+                        })?;
+                serde_json::from_slice::<Value>(bytes)
+                    .map_err(|error| self.body_materialization_error(error))?
+            }
+        };
         let mut request =
             build_v3_transport_13_responses_http_request_from_parts_with_timeout_and_concurrency(
                 &self.request_id,
@@ -359,7 +400,7 @@ impl ReplayTemplate {
                 &self.url,
                 self.auth.clone(),
                 self.intent,
-                self.body.clone(),
+                body,
                 self.headers.clone(),
                 Some(self.timeout),
                 self.acquire_ms,
@@ -438,11 +479,13 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
         .entry(listener)
         .or_insert_with(|| Arc::new(LearnedCompatDenylist::default()))
         .clone();
+    let shared_json_body = request.shared_json_body();
     let mut template = ReplayTemplate {
         request_id: request.request_id().into(),
         provider_id: request.provider_id().into(),
         url: request.url().into(),
-        body: request.body().clone(),
+        body: shared_json_body.is_none().then(|| request.body().clone()),
+        shared_json_body,
         headers: request
             .provider_headers()
             .iter()
@@ -489,11 +532,12 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
     {
         trigger(control, FlightRecordTrigger::ExplicitDebug);
     }
-    let patched = learned.apply(
-        &selected.provider_id,
-        &selected.model_id,
-        &mut template.body,
-    );
+    let patched = if learned.has_entry(&selected.provider_id, &selected.model_id) {
+        let body = template.body_mut()?;
+        learned.apply(&selected.provider_id, &selected.model_id, body)
+    } else {
+        0
+    };
     let mut request = if patched > 0 || debug_header {
         template.build()?
     } else {
@@ -567,37 +611,39 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
             trigger(control, FlightRecordTrigger::ProviderHttpError);
         }
         let action = match &result {
-            Err(V3ProviderError::HttpStatus { response }) => control
-                .recovery_episodes
-                .lock()
-                .expect("candidate recovery custody")
-                .entry((
-                    selected.provider_id.clone(),
-                    selected.interface_id.clone(),
-                    selected.model_id.clone(),
-                    selected.auth_alias.clone(),
-                ))
-                .or_default()
-                .action(
-                    response.status,
-                    response.body_read_failure.is_none(),
-                    &response.body,
-                    &template.body,
-                    auth.as_ref().is_some_and(|a| a.is_oauth),
-                ),
+            Err(V3ProviderError::HttpStatus { response }) => {
+                let body = template.body_mut()?;
+                control
+                    .recovery_episodes
+                    .lock()
+                    .expect("candidate recovery custody")
+                    .entry((
+                        selected.provider_id.clone(),
+                        selected.interface_id.clone(),
+                        selected.model_id.clone(),
+                        selected.auth_alias.clone(),
+                    ))
+                    .or_default()
+                    .action(
+                        response.status,
+                        response.body_read_failure.is_none(),
+                        &response.body,
+                        body,
+                        auth.as_ref().is_some_and(|a| a.is_oauth),
+                    )
+            }
             _ => V3AttemptRecoveryAction::None,
         };
         let replay = match action {
             V3AttemptRecoveryAction::StripUnsupportedOptionalParameter { path } => {
                 trigger(control, FlightRecordTrigger::CompatSelfHeal);
                 let path = CompatPath::new(path).expect("recognized path");
-                let recorded = learned.learn(
-                    &selected.provider_id,
-                    &selected.model_id,
-                    &path,
-                    &template.body,
-                );
-                if recorded && path.remove(&mut template.body) {
+                let recorded = {
+                    let body = template.body_mut()?;
+                    learned.learn(&selected.provider_id, &selected.model_id, &path, body)
+                        && path.remove(body)
+                };
+                if recorded {
                     trace.compat_patches.push(CompatPatchSummary {
                         path: path.as_str().into(),
                         action: "remove".into(),
@@ -699,7 +745,7 @@ fn retain_response(
                     attempt.provider_response.push(Arc::new(body.clone()));
                 }
             }
-            V3ProviderResp14Raw::from_json_bytes(request_id, provider_id, status, headers, body)
+            V3ProviderResp14Raw::from_json(request_id, provider_id, status, headers, body)
                 .with_compatibility_profile(profile)
                 .with_sse_first_frame_timeout_ms(timeout)
                 .with_sse_first_frame_elapsed_ms(elapsed)

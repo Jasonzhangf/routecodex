@@ -36,6 +36,10 @@ impl V3ProviderSseSemanticObject {
     fn value(&self) -> &serde_json::Value {
         &self.0
     }
+
+    fn into_value(self) -> serde_json::Value {
+        self.0
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -336,25 +340,32 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
                 message: "Direct SSE provider protocol is missing from the execution plan"
                     .to_owned(),
             })?;
+        let event_name = object.event_name().map(str::to_owned);
+        let data_value = object
+            .take_data_value()
+            .expect("SSE object data checked above");
         let original = V3ProviderSseSemanticObject::new(
             normalize_v3_provider_sse_json_value_with_event_name(
                 provider_protocol,
-                data_value.clone(),
-                object.event_name(),
+                data_value,
+                event_name.as_deref(),
             )
             .map_err(|message| SseObjectError::Consumer { message })?,
         );
-        let original_value = original.value();
-        if let (Some(capture), Some(response), Some("response.completed" | "response.done")) = (
-            &self.refill_capture,
-            original_value.get("response"),
-            original_value
-                .get("type")
-                .and_then(serde_json::Value::as_str),
-        ) {
-            capture.capture(response);
+        {
+            let original_value = original.value();
+            if let (Some(capture), Some(response), Some("response.completed" | "response.done")) = (
+                &self.refill_capture,
+                original_value.get("response"),
+                original_value
+                    .get("type")
+                    .and_then(serde_json::Value::as_str),
+            ) {
+                capture.capture(response);
+            }
         }
-        let is_anthropic_tool_event = original_value
+        let is_anthropic_tool_event = original
+            .value()
             .get("type")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|event_type| {
@@ -364,19 +375,31 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
                 )
             });
         if self.tool_thinking_enabled && is_anthropic_tool_event {
+            let original_value = original.into_value();
             let mut anthropic = original_value.clone();
             crate::hub_v1::map_v3_anthropic_tool_thinking_stream_event_at_resp03(
                 &mut anthropic,
                 &mut self.tool_thinking_argument_buffers,
             );
-            if anthropic != *original_value {
+            if anthropic != original_value {
                 object.replace_data_value(anthropic);
                 return Ok(SseObjectConsumerAction::RewriteData);
             }
+            object.replace_data_value(original_value);
             return Ok(SseObjectConsumerAction::Pass);
         }
-        let mut rewritten =
-            project_direct_client_data(original.clone(), provider_protocol, &self.typed_hooks)?;
+        // Non Chat/Responses protocols have no typed client projection: the
+        // old path cloned the normalized value into the projection only to get
+        // an identical clone back. Keep one working copy for the compat and
+        // projection stages instead of paying that extra identity clone.
+        let mut rewritten = match provider_protocol {
+            V3HubProviderWireProtocol::OpenAiChat | V3HubProviderWireProtocol::Responses => {
+                project_direct_client_data(original.clone(), provider_protocol, &self.typed_hooks)?
+            }
+            V3HubProviderWireProtocol::Anthropic
+            | V3HubProviderWireProtocol::Gemini
+            | V3HubProviderWireProtocol::OpenAiImages => original.value().clone(),
+        };
         // Provider-private response compat (chat:*) has exactly one owner: the
         // provider response compat stage. Relay applies it to the projected chat
         // chunk after the typed semantic hook and before Resp03 terminal
@@ -422,7 +445,9 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
         if provider_protocol == V3HubProviderWireProtocol::Responses {
             self.reconcile_responses_sse_item_ids(&mut rewritten);
         }
-        if rewritten == *original_value {
+        let original_value = original.into_value();
+        if rewritten == original_value {
+            object.replace_data_value(original_value);
             return Ok(SseObjectConsumerAction::Pass);
         }
         object.replace_data_value(rewritten);

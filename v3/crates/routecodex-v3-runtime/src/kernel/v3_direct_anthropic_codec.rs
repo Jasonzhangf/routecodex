@@ -602,7 +602,7 @@ targets = [{ kind = "forwarder", id = "anthropic", priority = 1 }]
         let request = V3AnthropicDirectCodec::request_hooks()
             .run(
                 policy_arc.request_body.clone(),
-                policy_arc,
+                policy_arc.as_ref(),
                 key_catalog,
                 &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
                 true,

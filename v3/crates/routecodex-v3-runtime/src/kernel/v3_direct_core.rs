@@ -1311,7 +1311,7 @@ where
         .unwrap_or_else(|| {
             C::request_hooks().run(
                 C::policy_body(&policy).clone(),
-                Arc::clone(&policy),
+                policy.as_ref(),
                 *request_key_catalog,
                 &projection_drop_context,
                 retain_request_cipher,
