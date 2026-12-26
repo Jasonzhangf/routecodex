@@ -98,7 +98,7 @@ capabilities = ["text"]
 selection = {{ strategy = "priority" }}
 targets = [{{ kind = "provider_model", provider = "bug0053", model = "{wire_model}", key = "a", priority = 1 }}]
 [debug]
-log_console = false
+log_console = true
 snapshots = true
 "#,
         declaration = hub_v1_fixture::hub_v1_test_declaration(),
@@ -165,7 +165,7 @@ impl ClientCapture {
     }
 }
 
-async fn replay_after_keepalive() -> (StatusCode, ClientCapture, Value) {
+async fn replay_after_keepalive(gateway: bool) -> (StatusCode, ClientCapture, Value) {
     let (home_guard, _lock) = TEST_LOCK.lock().await;
     let home = std::env::var("HOME").map(PathBuf::from).unwrap();
     let _env = TestEnv::install();
@@ -173,16 +173,18 @@ async fn replay_after_keepalive() -> (StatusCode, ClientCapture, Value) {
     let port = listener.local_addr().unwrap().port();
     let app = Router::new().route(
         "/v1/responses",
-        post(|| async {
+        post(move || async move {
             // Hold the attempt past one client keepalive window so the
             // committed client channel has already written its keepalive.
             tokio::time::sleep(Duration::from_millis(200)).await;
             Response::builder()
                 .status(StatusCode::OK)
                 .header("content-type", "text/event-stream")
-                .body(Body::from(
-                    "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow down\"}}\n\n",
-                ))
+                .body(Body::from(if gateway {
+                    "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"code\":\"gateway_concurrency_limit\",\"message\":\"slow down\"}}\n\n"
+                } else {
+                    "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow down\"}}\n\n"
+                }))
                 .unwrap()
         }),
     );
@@ -263,9 +265,7 @@ async fn replay_after_keepalive() -> (StatusCode, ClientCapture, Value) {
     (status, capture, meta)
 }
 
-#[tokio::test]
-async fn bug0053_client_never_sees_a_silent_eof_after_keepalive() {
-    let (_, capture, meta) = replay_after_keepalive().await;
+fn terminal_after_keepalive(capture: &ClientCapture) -> Value {
     let body = std::str::from_utf8(&capture.bytes).unwrap();
     let error = body
         .strip_prefix(": keepalive\n\n")
@@ -278,6 +278,13 @@ async fn bug0053_client_never_sees_a_silent_eof_after_keepalive() {
     let event: Value = serde_json::from_str(error).unwrap();
     assert_eq!(event["type"], "error");
     assert_eq!(event["message"], "slow down");
+    event
+}
+
+#[tokio::test]
+async fn bug0053_client_never_sees_a_silent_eof_after_keepalive() {
+    let (_, capture, meta) = replay_after_keepalive(false).await;
+    let event = terminal_after_keepalive(&capture);
     assert_eq!(
         event["error"],
         json!({"type":"rate_limit_error","message":"slow down"})
@@ -291,7 +298,7 @@ async fn bug0053_client_never_sees_a_silent_eof_after_keepalive() {
 
 #[tokio::test]
 async fn bug0053_terminal_preserves_rate_limit_category() {
-    let (_status, _capture, meta) = replay_after_keepalive().await;
+    let (_status, _capture, meta) = replay_after_keepalive(false).await;
     assert_eq!(
         meta["observed_error"]["external_error_code"], "rate_limit_error",
         "the typed source must keep the upstream rate-limit code: {meta:#?}"
@@ -300,4 +307,57 @@ async fn bug0053_terminal_preserves_rate_limit_category() {
         meta["error_category"], "rate_limit_error",
         "the terminal category must keep the rate-limit semantics instead of degrading to network_error: {meta:#?}"
     );
+}
+
+#[tokio::test]
+async fn bug0053_gateway_concurrency_limit_after_keepalive() {
+    let (_, capture, meta) = replay_after_keepalive(true).await;
+    assert_eq!(meta["error_category"], "rate_limit_error", "{meta:#?}");
+    assert_eq!(meta["provider_status"], 200);
+    let code = "gateway_concurrency_limit";
+    assert_eq!(meta["observed_error"]["external_error_code"], code);
+    assert_eq!(
+        meta["observed_error"]["action"],
+        "terminal_default_floor_exhausted"
+    );
+    let event = terminal_after_keepalive(&capture);
+    assert_eq!(event["code"], code);
+    assert_eq!(
+        event["error"],
+        json!({"code":code,"type":"rate_limit_error","message":"slow down"})
+    );
+}
+
+#[test]
+fn bug0053_gateway_console_matches_failed_request() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "bug0053_gateway_concurrency_limit_after_keepalive",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    let log = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{log}");
+    let id = log
+        .lines()
+        .find_map(|line| line.strip_prefix("[bug0053] key="))
+        .unwrap()
+        .strip_suffix(" failed=\"rate_limit_error\"")
+        .unwrap()
+        .split_once(':')
+        .unwrap()
+        .1;
+    let marker = format!("req={id} event=failed ");
+    let mut failed = log.lines().filter(|line| line.contains(&marker));
+    assert!(
+        failed
+            .next()
+            .unwrap()
+            .contains(" subcode=rate_limit_error "),
+        "{log}"
+    );
+    assert!(failed.next().is_none(), "{log}");
+    eprintln!("[bug0053] req={id} client=200 clean_eof=true console=ledger=rate_limit_error");
 }

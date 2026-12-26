@@ -189,6 +189,10 @@ async fn bug0054_truncated_upstream_is_not_rate_limit() {
     assert_eq!(meta["provider_status"], 200);
     assert_eq!(meta["error_category"], "network_error");
     assert_eq!(
+        meta["observed_error"]["source_stage"],
+        "V3ProviderReqOutbound09TransportRequest"
+    );
+    assert_eq!(
         meta["observed_error"]["external_error_code"],
         "provider_transport_error"
     );

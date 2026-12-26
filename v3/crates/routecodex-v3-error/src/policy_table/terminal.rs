@@ -116,6 +116,12 @@ const PROJECT_HTTP: &[ProjectionRule] = &[
     },
 ];
 
+// Only Err06 translates a provider subcode to a client category. Attempt
+// policy and external evidence continue to use the original provider code.
+// @table:decisions object=ApplicationEventCategory module=error
+const APPLICATION_EVENT_CATEGORIES: &[(&str, &str)] =
+    &[("gateway_concurrency_limit", "rate_limit_error")];
+
 pub(crate) fn disposition(
     source: &V3Error01SourceRaised,
     exhausted: bool,
@@ -156,17 +162,24 @@ fn project(
             let link: &V3ExternalErrorLink = external.expect("application event row requires link");
             let mut witness = witness;
             let code = link.code.as_deref().unwrap_or(&source.code);
+            let category =
+                routecodex_v3_fsm::ordered(APPLICATION_EVENT_CATEGORIES, |row| row.0 == code)
+                    .map_or(code, |row| row.1);
+            let mut detail = serde_json::json!({"type": category, "message": link.message});
+            if category != code {
+                detail["code"] = serde_json::json!(code);
+            }
             let response = V3ExternalHttpWitness::new(
                 502,
                 vec![("content-type".into(), b"application/json".to_vec())],
                 serde_json::to_vec(&serde_json::json!({
                     "type": "error",
-                    "error": {"type": code, "message": link.message}
+                    "error": detail
                 }))
                 .expect("typed provider stream error body"),
             );
             witness.client_projection = Some(Box::new(crate::V3ApplicationEventProjection {
-                code: code.to_owned(),
+                code: category.to_owned(),
                 response,
             }));
             Disposition::ProjectExternalHttp(witness)

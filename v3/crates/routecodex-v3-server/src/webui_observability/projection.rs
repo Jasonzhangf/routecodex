@@ -83,7 +83,9 @@ pub(crate) fn record_v3_webui_error_projection(
         } else {
             Some(status)
         };
-    let event_code = typed.terminal_disposition.and_then(|terminal| terminal.application_event_code());
+    let event_code = typed
+        .terminal_disposition
+        .and_then(|terminal| terminal.application_event_code());
     let typed_http200_body_failure = typed.diagnostic_source.filter(|source| {
         source.code == "provider_response_body_error"
             && source
@@ -93,7 +95,12 @@ pub(crate) fn record_v3_webui_error_projection(
                 .is_some_and(|status| (200..300).contains(&status))
     });
     let (error_category, error_detail) = match (event_code, typed_http200_body_failure) {
-        (Some(code), _) => (code.to_owned(), typed.diagnostic_source.map_or_else(|| code.to_owned(), |source| source.message.clone())),
+        (Some(code), _) => (
+            code.to_owned(),
+            typed
+                .diagnostic_source
+                .map_or_else(|| code.to_owned(), |source| source.message.clone()),
+        ),
         (None, Some(source)) => (source.code.clone(), source.message.clone()),
         (None, None) => match (body, typed.terminal_disposition) {
             // A real upstream error HTTP status owns the terminal category even
@@ -160,6 +167,9 @@ pub(crate) fn record_v3_webui_error_projection(
             .to_string(),
         error_class: typed.error_class.map(str::to_string),
         chain: build_v3_obs_error_chain(typed.error_chain, typed.error_class, status),
+        source_stage: typed
+            .diagnostic_source
+            .map(|source| source.source_stage.to_owned()),
         internal_code: typed
             .diagnostic_source
             .and_then(|source| source.internal_error.as_ref())
@@ -526,6 +536,7 @@ pub(super) fn merge_v3_obs_error_truth(
                     incoming.chain
                 },
                 internal_code: incoming.internal_code.or(previous.internal_code),
+                source_stage: incoming.source_stage.or(previous.source_stage),
                 external_error_kind: incoming
                     .external_error_kind
                     .or(previous.external_error_kind),
