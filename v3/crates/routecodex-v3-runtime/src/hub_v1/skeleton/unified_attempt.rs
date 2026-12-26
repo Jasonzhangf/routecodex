@@ -509,6 +509,7 @@ pub(crate) struct V3AttemptRetryState {
     active_episode: Option<routecodex_v3_target::V3ActiveKeyEpisode>,
     send_attempts: usize,
     consecutive_errors: u32,
+    last_external_http: Option<routecodex_v3_error::V3ExternalHttpWitness>,
 }
 
 impl V3AttemptRetryState {
@@ -521,7 +522,31 @@ impl V3AttemptRetryState {
             active_episode: None,
             send_attempts,
             consecutive_errors: 0,
+            last_external_http: None,
         }
+    }
+
+    pub(crate) fn last_external_http(&self) -> Option<&routecodex_v3_error::V3ExternalHttpWitness> {
+        self.last_external_http.as_ref()
+    }
+
+    pub(crate) fn last_external_http_mut(
+        &mut self,
+    ) -> &mut Option<routecodex_v3_error::V3ExternalHttpWitness> {
+        &mut self.last_external_http
+    }
+
+    pub(crate) fn take_last_external_http(
+        &mut self,
+    ) -> Option<routecodex_v3_error::V3ExternalHttpWitness> {
+        self.last_external_http.take()
+    }
+
+    pub(crate) fn set_last_external_http(
+        &mut self,
+        witness: Option<routecodex_v3_error::V3ExternalHttpWitness>,
+    ) {
+        self.last_external_http = witness;
     }
 
     pub(crate) fn active_episode(&self) -> Option<&routecodex_v3_target::V3ActiveKeyEpisode> {
@@ -538,13 +563,18 @@ impl V3AttemptRetryState {
         sync_active_episode(&mut self.active_episode, selected);
     }
 
-    pub(crate) fn selected_and_episode_mut(
+    pub(crate) fn selected_episode_http_mut(
         &mut self,
     ) -> (
         &mut Option<V3Target10ConcreteProviderSelected>,
         Option<&mut routecodex_v3_target::V3ActiveKeyEpisode>,
+        &mut Option<routecodex_v3_error::V3ExternalHttpWitness>,
     ) {
-        (&mut self.selected, self.active_episode.as_mut())
+        (
+            &mut self.selected,
+            self.active_episode.as_mut(),
+            &mut self.last_external_http,
+        )
     }
 
     pub(crate) fn send_attempts(&self) -> usize {

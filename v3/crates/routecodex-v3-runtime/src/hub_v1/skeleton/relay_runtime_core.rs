@@ -1694,7 +1694,6 @@ where
         planned_execution_mode,
     );
     trace.push("V3HubReqExecution05Planned");
-    let mut last_external_http = None;
     let mut active_attempt_dispatched;
     let attempt_budget = request_execution_control.attempt_budget();
     retry_state.set_send_attempts(attempt_budget.transport_attempts());
@@ -1726,7 +1725,8 @@ where
             let overload_candidate = $selected.candidate.clone();
             let failure_val = $failure;
             let prev_events_len = failure_events.len();
-            let (retry_selected, active_episode) = retry_state.selected_and_episode_mut();
+            let (retry_selected, active_episode, last_external_http) =
+                retry_state.selected_episode_http_mut();
             let terminal_failure =
                 super::relay_runtime_shared::handle_provider_failure_with_response_code_and_active_keys(
                     &failure_context,
@@ -1734,7 +1734,7 @@ where
                     failure_val,
                     &mut V3RelayProviderFailurePolicyState {
                         trace: &mut trace,
-                        last_external_http: &mut last_external_http,
+                        last_external_http,
                     },
                     retry_selected,
                     failure_events,
@@ -1845,7 +1845,7 @@ where
                     let (failure, failure_obs) = map_relay_plan_stop_to_failure::<C>(
                         stop,
                         &mut request_execution_control,
-                        last_external_http.as_ref(),
+                        retry_state.last_external_http(),
                         transport_intent,
                         attempt_budget.transport_attempts(),
                     )?;
@@ -1884,7 +1884,7 @@ where
                 observability_accumulator,
                 retry_state.send_attempts(),
                 request_execution_control,
-                last_external_http,
+                retry_state.take_last_external_http(),
             );
         }
         let selected_target_provider_id = selected.candidate.provider_id.clone();
@@ -2102,7 +2102,7 @@ where
         active_attempt_dispatched = dispatched;
         let transport_attempt = super::skeleton::unified_attempt::admit_dispatched_attempt(
             active_attempt_dispatched,
-            &mut last_external_http,
+            retry_state.last_external_http_mut(),
             &attempt_budget,
             Some(fsm_driver),
             "relay",
@@ -2121,7 +2121,7 @@ where
             transport_result,
             transport_attempt,
             &provider_request_snapshot,
-            &mut last_external_http,
+            retry_state.last_external_http_mut(),
             &runtime_timing,
             request_id,
             Some("relay_transport_response"),

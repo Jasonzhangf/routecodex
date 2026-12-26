@@ -644,7 +644,6 @@ where
     let mut retry_state =
         crate::hub_v1::skeleton::unified_attempt::V3AttemptRetryState::new(None, 0);
     let mut provider_failure_events = Vec::<V3RuntimeProviderFailureObservation>::new();
-    let mut last_external_http = None::<V3ExternalHttpWitness>;
     let mut initial_selection_time = Some(now_epoch_ms);
     let mut provider_request_snapshot;
     let mut provider_response_snapshot = None;
@@ -720,7 +719,7 @@ where
                     ) => {
                         return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
                         Err(fault),
-                        last_external_http,
+                        retry_state.take_last_external_http(),
                         trace,
                         &hook_registry,
                         None,
@@ -820,7 +819,7 @@ where
                         "V3Target09CandidateSetExpanded",
                         "pinned provider model reached its estimated turn limit",
                     ),
-                    last_external_http.clone(),
+                    retry_state.last_external_http().cloned(),
                     trace,
                     &hook_registry,
                 );
@@ -832,7 +831,7 @@ where
                     "V3Target09CandidateSetExpanded",
                     "routed candidate set missing",
                 ),
-                last_external_http.clone(),
+                retry_state.last_external_http().cloned(),
                 trace,
                 &hook_registry,
             );
@@ -874,7 +873,7 @@ where
                 trace.push("V3Execution11ProtocolDecision");
                 return direct_runtime_helpers_stream::source_failure_output(
                     source,
-                    last_external_http.clone(),
+                    retry_state.last_external_http().cloned(),
                     trace,
                     &hook_registry,
                 );
@@ -893,7 +892,7 @@ where
                             "V3Target09CandidateSetExpanded",
                             "typed Relay handoff requires the captured Target09 candidate set",
                         ),
-                        last_external_http.clone(),
+                        retry_state.last_external_http().cloned(),
                         trace,
                         &hook_registry,
                     )
@@ -945,7 +944,7 @@ where
             Err(failure) => {
                 return direct_runtime_helpers_stream::source_failure_output(
                     failure,
-                    last_external_http.clone(),
+                    retry_state.last_external_http().cloned(),
                     trace,
                     &hook_registry,
                 )
@@ -975,7 +974,8 @@ where
                 C::request_id(&standardized),
             );
         macro_rules! run_direct_core_failure_policy {
-            (@eval $source:expr, $status:expr, $witness:expr, $dispatched:expr) => {
+            (@eval $source:expr, $status:expr, $witness:expr, $dispatched:expr) => {{
+                let failure_witness = $witness.cloned();
                 match run_v3_direct_provider_failure_policy_with_active_keys_and_dispatch(
                     &V3DirectProviderFailurePolicyContext {
                         manifest: Some(manifest),
@@ -992,7 +992,7 @@ where
                     &mut V3DirectProviderFailurePolicyState { trace: &mut trace },
                     active_keys.as_deref(),
                     retry_state.active_episode_mut(),
-                    $witness,
+                    failure_witness.as_ref(),
                     $dispatched,
                 )
                 .await
@@ -1001,13 +1001,13 @@ where
                     Err(failure) => {
                         return direct_runtime_helpers_stream::policy_failure_output_with_observability(
                             failure,
-                            last_external_http,
+                            retry_state.take_last_external_http(),
                             trace,
                             None,
                         );
                     }
                 }
-            };
+            }};
             (
                 @source_or_settle
                 result: $result:expr,
@@ -1029,7 +1029,7 @@ where
                         }
                         return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
                             Err(fault),
-                            last_external_http.clone(),
+                            retry_state.last_external_http().cloned(),
                             trace,
                             &hook_registry,
                             None,
@@ -1054,7 +1054,7 @@ where
                         {
                             return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
                                 Ok(source),
-                                last_external_http.clone(),
+                                retry_state.last_external_http().cloned(),
                                 trace,
                                 &hook_registry,
                                 None,
@@ -1067,7 +1067,7 @@ where
                             source: source,
                             status: $status,
                             transport: $transport,
-                            witness: last_external_http.as_ref(),
+                            witness: retry_state.last_external_http(),
                             dispatched: true,
                             evidence: None,
                             req_snapshot: $req_snapshot,
@@ -1097,8 +1097,8 @@ where
                 let mut policy_result =
                     run_direct_core_failure_policy!(@eval $source, $status, $witness, $dispatched);
                 let overload_status = if $dispatched {
-                    last_external_http
-                        .as_ref()
+                    retry_state
+                        .last_external_http()
                         .map(|w| w.status())
                         .or(Some($status))
                 } else {
@@ -1125,7 +1125,7 @@ where
                     provider_failure_event_sink,
                     &mut provider_failure_events,
                     total_attempts(&accumulator, retry_state.send_attempts()),
-                    last_external_http.clone(),
+                    retry_state.last_external_http().cloned(),
                     &mut trace,
                     $req_snapshot,
                     $resp_snapshot,
@@ -1220,7 +1220,7 @@ where
                     Err(fault) => {
                         return direct_runtime_helpers_stream::source_failure_output(
                             Err(fault),
-                            last_external_http.clone(),
+                            retry_state.last_external_http().cloned(),
                             trace,
                             &crate::hooks::register_responses_direct_hooks(),
                         );
@@ -1234,7 +1234,7 @@ where
                 {
                     return direct_runtime_helpers_stream::source_failure_output(
                         Ok(source),
-                        last_external_http.clone(),
+                        retry_state.last_external_http().cloned(),
                         trace,
                         &crate::hooks::register_responses_direct_hooks(),
                     );
@@ -1258,7 +1258,7 @@ where
                         Err(fault) => {
                             return direct_runtime_helpers_stream::source_failure_output(
                                 Err(fault),
-                                last_external_http.clone(),
+                                retry_state.last_external_http().cloned(),
                                 trace,
                                 &crate::hooks::register_responses_direct_hooks(),
                             );
@@ -1286,7 +1286,7 @@ where
                     source: source,
                     status: 502,
                     transport: "json",
-                    witness: last_external_http.as_ref(),
+                    witness: retry_state.last_external_http(),
                     dispatched: false,
                     evidence: None,
                     req_snapshot: None,
@@ -1441,55 +1441,52 @@ where
             Err(error) => {
                 return direct_runtime_helpers_stream::source_failure_output(
                     runtime_source("V3ProviderHealthStateMutated", error),
-                    last_external_http,
+                    retry_state.take_last_external_http(),
                     trace,
                     &crate::hooks::register_responses_direct_hooks(),
                 )
             }
         };
         if dispatched {
-            retry_state.set_send_attempts(
-                match crate::hub_v1::skeleton::unified_attempt::admit_dispatched_attempt(
-                    true,
-                    &mut last_external_http,
-                    &attempt_budget,
-                    fsm_driver.as_deref_mut(),
-                    "direct-generic",
-                ) {
-                    Ok(attempts) => attempts,
-                    Err(error) => {
-                        if let Err(release_error) = C::release_after_error(
-                            &control,
-                            manifest,
-                            C::server_id(&standardized),
-                            &standardized,
-                            C::request_id(&standardized),
-                            &mut trace,
-                        ) {
-                            return error_output(
-                                release_error,
-                                trace,
-                                &crate::hooks::register_responses_direct_hooks(),
-                            );
-                        }
-                        return direct_runtime_helpers_stream::source_failure_output(
-                            direct_runtime_helpers_stream::direct_attempt_budget_error_source(
-                                error,
-                            ),
-                            None,
+            let attempts = match crate::hub_v1::skeleton::unified_attempt::admit_dispatched_attempt(
+                true,
+                retry_state.last_external_http_mut(),
+                &attempt_budget,
+                fsm_driver.as_deref_mut(),
+                "direct-generic",
+            ) {
+                Ok(attempts) => attempts,
+                Err(error) => {
+                    if let Err(release_error) = C::release_after_error(
+                        &control,
+                        manifest,
+                        C::server_id(&standardized),
+                        &standardized,
+                        C::request_id(&standardized),
+                        &mut trace,
+                    ) {
+                        return error_output(
+                            release_error,
                             trace,
                             &crate::hooks::register_responses_direct_hooks(),
                         );
                     }
-                },
-            );
+                    return direct_runtime_helpers_stream::source_failure_output(
+                        direct_runtime_helpers_stream::direct_attempt_budget_error_source(error),
+                        None,
+                        trace,
+                        &crate::hooks::register_responses_direct_hooks(),
+                    );
+                }
+            };
+            retry_state.set_send_attempts(attempts);
         }
         let provider_raw =
             match crate::hub_v1::skeleton::unified_attempt::settle_transport_result_witness(
                 transport_result,
                 total_attempts(&accumulator, retry_state.send_attempts()),
                 &provider_request_snapshot,
-                &mut last_external_http,
+                retry_state.last_external_http_mut(),
                 &runtime_timing,
                 C::request_id(&standardized),
                 None,
@@ -1534,7 +1531,7 @@ where
                                 Some(total_attempts(&accumulator, retry_state.send_attempts()));
                             return direct_runtime_helpers_stream::source_failure_output_with_observability_and_snapshots(
                                 Err(fault),
-                                last_external_http,
+                                retry_state.take_last_external_http(),
                                 trace,
                                 &hook_registry,
                                 Some(observability),
@@ -1567,7 +1564,7 @@ where
                         source: source,
                         status: failure_status,
                         transport: "json",
-                        witness: last_external_http.as_ref().filter(|_| dispatched),
+                        witness: retry_state.last_external_http().filter(|_| dispatched),
                         dispatched: dispatched,
                         evidence: failed_attempt_evidence,
                         req_snapshot: provider_request_snapshot,
@@ -1596,7 +1593,7 @@ where
                     None,
                     crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
                         None,
-                        last_external_http,
+                        retry_state.take_last_external_http(),
                     ),
                     trace,
                     None,
@@ -1650,7 +1647,7 @@ where
                 });
             }
             if C::ENTRY_PROTOCOL == "responses" {
-                last_external_http = Some(V3ExternalHttpWitness::from_shared_bytes(
+                retry_state.set_last_external_http(Some(V3ExternalHttpWitness::from_shared_bytes(
                     provider_raw.status(),
                     provider_raw
                         .headers()
@@ -1658,7 +1655,7 @@ where
                         .map(|header| (header.name.clone(), header.value.clone()))
                         .collect(),
                     provider_raw.json_body_shared().unwrap_or_default(),
-                ));
+                )));
             }
         }
         if C::ENTRY_PROTOCOL != "responses" && provider_raw.status() >= 400 {
@@ -1679,10 +1676,10 @@ where
                 response_headers,
                 response_body.clone().unwrap_or_default(),
             );
-            last_external_http = Some(match body_read_failure.as_deref() {
+            retry_state.set_last_external_http(Some(match body_read_failure.as_deref() {
                 Some(reason) => witness.with_body_read_failure(reason),
                 None => witness,
-            });
+            }));
             let provider_detail = response_body
                 .and_then(|body| {
                     serde_json::from_slice::<serde_json::Value>(&body)
@@ -1732,7 +1729,7 @@ where
                 Err(fault) => {
                     return direct_runtime_helpers_stream::source_failure_output(
                         Err(fault),
-                        last_external_http.clone(),
+                        retry_state.last_external_http().cloned(),
                         trace,
                         &crate::hooks::register_responses_direct_hooks(),
                     );
@@ -1743,7 +1740,7 @@ where
                 source: source,
                 status: provider_status,
                 transport: "json",
-                witness: last_external_http.as_ref(),
+                witness: retry_state.last_external_http(),
                 dispatched: true,
                 evidence: None,
                 req_snapshot: provider_request_snapshot,
@@ -1765,7 +1762,7 @@ where
                 Err(error) => {
                     return direct_runtime_helpers_stream::source_failure_output(
                         runtime_source("V3DirectResp14ProviderCompat", error),
-                        last_external_http.clone(),
+                        retry_state.last_external_http().cloned(),
                         trace,
                         &crate::hooks::register_responses_direct_hooks(),
                     )
@@ -1971,7 +1968,7 @@ where
                             Err(fault) => {
                                 return direct_runtime_helpers_stream::source_failure_output(
                                     Err(fault),
-                                    last_external_http.clone(),
+                                    retry_state.last_external_http().cloned(),
                                     trace,
                                     &hook_registry,
                                 )
@@ -1984,7 +1981,7 @@ where
                             source: source,
                             status: frame_failure_status,
                             transport: "json",
-                            witness: last_external_http.as_ref(),
+                            witness: retry_state.last_external_http(),
                             dispatched: true,
                             evidence: None,
                             req_snapshot: Some(provider_request_snapshot.value()),
@@ -2046,7 +2043,7 @@ where
         ) {
             return direct_runtime_helpers_stream::source_failure_output(
                 runtime_source(stage, error),
-                last_external_http.clone(),
+                retry_state.last_external_http().cloned(),
                 trace,
                 &hook_registry,
             );
@@ -2075,7 +2072,7 @@ where
                 Err(source) => {
                     return direct_runtime_helpers_stream::source_failure_output(
                         source,
-                        last_external_http.clone(),
+                        retry_state.last_external_http().cloned(),
                         trace,
                         &hook_registry,
                     )
