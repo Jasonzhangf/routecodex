@@ -70,6 +70,7 @@ pub(crate) fn diagnostic(source: &V3Error01SourceRaised, pool: bool) -> Diagnost
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WitnessDispositionRule {
+    ProjectApplicationEvent,
     ProjectExternalHttp,
     ExternalHttp,
 }
@@ -80,6 +81,7 @@ struct ProjectionRule {
     current_status: Option<bool>,
     statuses: std::ops::RangeInclusive<u16>,
     complete: Option<bool>,
+    kind: Option<crate::V3ExternalErrorKind>,
     disposition: WitnessDispositionRule,
 }
 
@@ -91,7 +93,17 @@ const PROJECT_HTTP: &[ProjectionRule] = &[
         current_status: Some(true),
         statuses: 400..=u16::MAX,
         complete: Some(true),
+        kind: Some(crate::V3ExternalErrorKind::Provider),
         disposition: WitnessDispositionRule::ProjectExternalHttp,
+    },
+    ProjectionRule {
+        source: Some(V3ErrorSourceKind::ProviderFailure),
+        exhausted: Some(true),
+        current_status: Some(true),
+        statuses: 200..=299,
+        complete: Some(true),
+        kind: Some(crate::V3ExternalErrorKind::ProviderApplicationEvent),
+        disposition: WitnessDispositionRule::ProjectApplicationEvent,
     },
     ProjectionRule {
         source: None,
@@ -99,9 +111,16 @@ const PROJECT_HTTP: &[ProjectionRule] = &[
         current_status: None,
         statuses: 0..=u16::MAX,
         complete: None,
+        kind: None,
         disposition: WitnessDispositionRule::ExternalHttp,
     },
 ];
+
+// Only Err06 translates a provider subcode to a client category. Attempt
+// policy and external evidence continue to use the original provider code.
+// @table:decisions object=ApplicationEventCategory module=error
+const APPLICATION_EVENT_CATEGORIES: &[(&str, &str)] =
+    &[("gateway_concurrency_limit", "rate_limit_error")];
 
 pub(crate) fn disposition(
     source: &V3Error01SourceRaised,
@@ -120,10 +139,8 @@ fn project(
     let Some(witness) = witness else {
         return Disposition::NoResponse;
     };
-    let status = source
-        .external_error
-        .as_deref()
-        .and_then(V3ExternalErrorLink::provider_http_status);
+    let external = source.external_error.as_deref();
+    let status = external.and_then(|link| link.status);
     let rule = routecodex_v3_fsm::ordered(rules, |row| {
         row.source.is_none_or(|kind| kind == source.source_kind)
             && row.exhausted.is_none_or(|value| value == exhausted)
@@ -134,9 +151,39 @@ fn project(
             && row
                 .complete
                 .is_none_or(|value| value == witness.body_read_failure().is_none())
+            && row
+                .kind
+                .as_ref()
+                .is_none_or(|kind| external.is_some_and(|link| &link.kind == kind))
     })
     .expect("missing HTTP witness disposition");
     match rule.disposition {
+        WitnessDispositionRule::ProjectApplicationEvent => {
+            let link: &V3ExternalErrorLink = external.expect("application event row requires link");
+            let mut witness = witness;
+            let code = link.code.as_deref().unwrap_or(&source.code);
+            let category =
+                routecodex_v3_fsm::ordered(APPLICATION_EVENT_CATEGORIES, |row| row.0 == code)
+                    .map_or(code, |row| row.1);
+            let mut detail = serde_json::json!({"type": category, "message": link.message});
+            if category != code {
+                detail["code"] = serde_json::json!(code);
+            }
+            let response = V3ExternalHttpWitness::new(
+                502,
+                vec![("content-type".into(), b"application/json".to_vec())],
+                serde_json::to_vec(&serde_json::json!({
+                    "type": "error",
+                    "error": detail
+                }))
+                .expect("typed provider stream error body"),
+            );
+            witness.client_projection = Some(Box::new(crate::V3ApplicationEventProjection {
+                code: category.to_owned(),
+                response,
+            }));
+            Disposition::ProjectExternalHttp(witness)
+        }
         WitnessDispositionRule::ProjectExternalHttp => Disposition::ProjectExternalHttp(witness),
         WitnessDispositionRule::ExternalHttp => Disposition::ExternalHttp(witness),
     }

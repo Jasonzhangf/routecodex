@@ -218,7 +218,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             request_tool_thinking_turn_context: Default::default(),
             invocation_source: Some(invocation_source),
             strip_client_response_id:
-                crate::direct_source_error_api::v3_strip_client_response_id_enabled_for_server(
+                crate::hub_v1::direct_provider_projection::v3_strip_client_response_id_enabled_for_server(
                     manifest, server_id,
                 ),
             allowed_execution_modes: Vec::new(),
@@ -399,6 +399,24 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             )
             .await
             .map_err(|error| {
+                // A Gemini candidate terminal belongs to a buffered attempt.
+                // Its native error is not a projectable Responses wire event.
+                const SEMANTIC_EVENTS: &[(V3HubProviderWireProtocol, u16)] =
+                    &[(V3HubProviderWireProtocol::Gemini, 502)];
+                let semantic = routecodex_v3_config::table_fsm::ordered(SEMANTIC_EVENTS, |row| {
+                    row.0 == provider_wire_protocol
+                });
+                let error = match (semantic, error) {
+                    (
+                        Some(&(_, status)),
+                        V3ResponsesRelayRuntimeError::ProviderApplicationEvent { code, message },
+                    ) => V3ResponsesRelayRuntimeError::ProviderResponseSemanticFailure {
+                        status,
+                        code,
+                        message,
+                    },
+                    (_, error) => error,
+                };
                 let failure =
                     provider_response_stream_relay_failure(error, request_id, provider_id, None)
                         .unwrap_or_else(|err| {

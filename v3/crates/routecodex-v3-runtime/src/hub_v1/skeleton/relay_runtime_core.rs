@@ -12,7 +12,7 @@
 
 use super::relay_runtime_shared::{
     guard_relay_sse_first_frame_with_elapsed, provider_response_governance_failure,
-    relay_handoff_entry_state,
+    relay_handoff_entry_state, upstream_request_id_from_headers,
 };
 use super::*;
 use crate::nodes::{V3AttemptStoreError, V3CommittedClientSseBuilder};
@@ -2379,6 +2379,7 @@ where
             }};
         }
         let first_provider_attempt = retry_state.send_attempts() == 1;
+        let upstream_request_id = upstream_request_id_from_headers(provider_raw.headers());
         match provider_raw.into_body() {
             V3ProviderResponseBody::Json(bytes) => {
                 runtime_timing
@@ -2534,6 +2535,14 @@ where
                 let provider_value = match provider_value_result {
                     Ok(value) => value,
                     Err((mut failure, response_processing_code)) => {
+                        if let Some(link) = failure
+                            .attempt_source
+                            .as_mut()
+                            .and_then(|source| source.external_error.as_deref_mut())
+                            .filter(|link| link.upstream_request_id.is_none())
+                        {
+                            link.upstream_request_id = upstream_request_id;
+                        }
                         attach_stream_provider_status_if_applicable(&mut failure, provider_status);
                         fail_or_continue_relay!(
                             selected,
@@ -3450,6 +3459,18 @@ fn attach_stream_provider_status_if_applicable(
     failure: &mut V3RelayProviderFailure,
     provider_status: u16,
 ) {
+    if let Some(event) = failure
+        .attempt_source
+        .as_mut()
+        .and_then(|source| source.external_error.as_deref_mut())
+        .filter(|link| {
+            link.kind == routecodex_v3_error::V3ExternalErrorKind::ProviderApplicationEvent
+        })
+    {
+        event.status = Some(provider_status);
+        failure.provider_status = Some(provider_status);
+        return;
+    }
     let is_transport_code = |code: Option<&str>| {
         code.is_some_and(|code| {
             routecodex_v3_config::table_fsm::contains_key(RELAY_TRANSPORT_ERROR_CODES, code)

@@ -44,7 +44,7 @@ pub(crate) fn prepare_direct_json_response_frame(
         .run(
             body,
             move |body| {
-                crate::shared_parts::enforce_v3_provider_json_attempt_admission(
+                crate::hub_v1::direct_provider_projection::enforce_v3_provider_json_attempt_admission(
                     provider_protocol,
                     &body,
                     &provider_id,
@@ -1944,7 +1944,7 @@ where
                         .and_then(|()| {
                             crate::direct_response_hooks::project_v3_direct_json_response(
                                 &mut body,
-                                crate::shared_parts::v3_strip_client_response_id_enabled_for_server(
+                                crate::hub_v1::direct_provider_projection::v3_strip_client_response_id_enabled_for_server(
                                     manifest,
                                     C::server_id(&standardized),
                                 ),

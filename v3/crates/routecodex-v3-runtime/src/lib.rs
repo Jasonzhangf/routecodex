@@ -60,16 +60,10 @@ pub use foundation::{
 };
 pub use hooks::{register_responses_direct_hooks, V3HookPoint, V3HookRegistry, V3RegisteredHook};
 pub use hub_v1::*;
-pub use kernel::direct_request_key_hooks::{
-    apply_v3_direct_request_key_hook, default_v3_direct_request_key_hook_catalog,
-    V3DirectRequestKeyEdits, V3DirectRequestKeyHook, V3DirectRequestKeyHookCatalog,
-    V3DirectRequestKeyKind, V3DirectRequestKeyMount, V3DirectRequestKeyView,
-    V3DirectRequestProtocol, V3DirectRequestToolInjection, V3DirectRequestToolKey,
-};
 pub use kernel::restore_default_provider_transport_handoff_checkpoints;
 pub use kernel::{
-    default_provider_transport_handoff_checkpoints, default_responses_transport,
-    execute_v3_direct_runtime_kernel_core, execute_v3_direct_runtime_kernel_core_with_active_keys,
+    default_provider_transport_handoff_checkpoints, execute_v3_direct_runtime_kernel_core,
+    execute_v3_direct_runtime_kernel_core_with_active_keys,
     execute_v3_direct_runtime_kernel_core_with_key_catalog,
     execute_v3_responses_direct_dry_run_runtime,
     execute_v3_responses_direct_dry_run_runtime_with_client_identity,
@@ -82,10 +76,15 @@ pub use kernel::{
     V3AnthropicDirectCodec, V3ChatDirectCodec, V3DirectProtocolCodec,
     V3DirectResponseProjectionFuture, V3GeminiDirectCodec, V3ImagesDirect11Policy,
     V3ImagesDirectCodec, V3Req04StandardizedImages, V3ResponsesDirectRuntimeOutput,
-    V3ResponsesDirectRuntimeSharedState, V3ResponsesProtocolExecutionPlan,
-    V3ResponsesProtocolExecutionPlanFailure, V3ResponsesProtocolRelayHandoff,
+    V3ResponsesDirectRuntimeSharedState, V3ResponsesProtocolExecutionPlanFailure,
 };
 pub use nodes::*;
+pub use operation_runner::direct_request_key_hooks::{
+    apply_v3_direct_request_key_hook, default_v3_direct_request_key_hook_catalog,
+    V3DirectRequestKeyEdits, V3DirectRequestKeyHook, V3DirectRequestKeyHookCatalog,
+    V3DirectRequestKeyKind, V3DirectRequestKeyMount, V3DirectRequestKeyView,
+    V3DirectRequestProtocol, V3DirectRequestToolInjection, V3DirectRequestToolKey,
+};
 pub use operation_runner::provider_request::V3DirectOutboundHooks;
 pub use operation_runner::v3_dagpipe_inspect_report;
 pub use provider_failure_runtime_policy::{

@@ -6,6 +6,79 @@ use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use crate::nodes::{
+    V3Execution11ProtocolDecision, V3Req04StandardizedResponses, V3RequestExecutionControl,
+};
+
+#[derive(Debug)]
+pub struct V3ResponsesProtocolRelayHandoff {
+    /// The captured refill when the current round differs from the client input.
+    pub refill_request: Option<(
+        serde_json::Value,
+        crate::operation_runner::V3RequestOriginKind,
+    )>,
+    pub(crate) refill_prefix: V3ResponsesRefillPrefix,
+    pub active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
+    pub target: routecodex_v3_target::V3Target10ConcreteProviderSelected,
+    pub expanded: routecodex_v3_target::V3Target09CandidateSetExpanded,
+    pub request_local_busy_candidates: BTreeSet<String>,
+    pub route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
+    pub route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,
+    pub node_trace: Vec<&'static str>,
+    pub provider_failure_events: Vec<V3RuntimeProviderFailureObservation>,
+    pub observability_accumulator: V3RuntimeObservabilityAccumulator,
+    pub request_execution_control: V3RequestExecutionControl,
+}
+
+impl V3ResponsesProtocolRelayHandoff {
+    pub fn relay_runtime_seeds(&self) -> V3ResponsesRelayRuntimeSeeds {
+        V3ResponsesRelayRuntimeSeeds {
+            request_origin_kind: self.refill_request.as_ref().map(|(_, origin)| *origin),
+            refill_prefix: self.refill_prefix.clone(),
+            active_keys: self.active_keys.clone(),
+            route_policy_pending: self.route_policy_pending.clone(),
+            route_policy_scope: self.route_policy_scope.clone(),
+            observability_accumulator: Some(self.observability_accumulator.clone()),
+            request_execution_control: Some(self.request_execution_control.clone()),
+            request_local_busy_candidates: self.request_local_busy_candidates.clone(),
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct V3ResponsesProtocolExecutionPlan {
+    pub(crate) request_origin_kind: crate::operation_runner::V3RequestOriginKind,
+    pub(crate) refill_prefix: V3ResponsesRefillPrefix,
+    /// Native Normalize output from HTTP preplanning. Relay handoffs have no
+    /// native output and leave this unset; Direct normalizes their raw input.
+    pub(crate) native_ingress: Option<V3Req04StandardizedResponses>,
+    pub decision: V3Execution11ProtocolDecision,
+    pub node_trace: Vec<&'static str>,
+    // Candidate set expanded at Target09 during planning; carried so the
+    // kernel can reselect inside the Target on provider failure without
+    // re-entering the Router (Router re-entry after Target10 is forbidden).
+    pub expanded: routecodex_v3_target::V3Target09CandidateSetExpanded,
+    // Candidate keys whose protocol decision matches the initial `decision.mode`;
+    // initial Relay entry may use this as an admission set, but provider-failure
+    // reselection must not treat it as a Direct/Relay protocol lock.
+    pub protocol_candidate_keys: BTreeSet<String>,
+    pub request_local_busy_candidates: BTreeSet<String>,
+    pub _route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
+    pub _route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,
+}
+
+impl V3ResponsesProtocolExecutionPlan {
+    pub fn relay_runtime_seeds(&self) -> V3ResponsesRelayRuntimeSeeds {
+        V3ResponsesRelayRuntimeSeeds {
+            route_policy_pending: self._route_policy_pending.clone(),
+            route_policy_scope: self._route_policy_scope.clone(),
+            request_local_busy_candidates: self.request_local_busy_candidates.clone(),
+            ..Default::default()
+        }
+    }
+}
+
 pub type V3ResponsesRelayClientStream = crate::nodes::V3CommittedClientSseStream;
 
 pub enum V3ResponsesRelayClientBody {
@@ -1211,6 +1284,12 @@ pub enum V3ResponsesRelayRuntimeError {
     ExecutionControl(String),
     #[error("V3 Responses Relay response execution control failed: {0}")]
     ExecutionControlResponse(String),
+    #[error(
+        "V3 Responses Relay provider semantic failure provider_response_empty status 502: {0}"
+    )]
+    EmptyProviderAttempt(String),
+    #[error("V3 Responses Relay provider application event {code}: {message}")]
+    ProviderApplicationEvent { code: String, message: String },
     #[error("V3 Responses Relay provider semantic failure {code} status {status}: {message}")]
     ProviderResponseSemanticFailure {
         status: u16,

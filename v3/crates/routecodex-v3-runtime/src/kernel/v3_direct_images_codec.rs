@@ -1,4 +1,7 @@
 use crate::direct_response_hooks::{V3DirectResponseCompatContext, V3DirectResponseCompatPlan};
+use crate::hub_v1::direct_provider_projection::{
+    V3ProviderAttemptBody, V3ProviderAttemptPayload, V3ProviderResponseProjection,
+};
 use crate::kernel::v3_direct_protocol_codec::{
     build_direct_transport_handoff_scope, direct_internal_source_error,
     V3DirectResponseProjectionFuture,
@@ -7,10 +10,7 @@ use crate::nodes::V3Server03HttpRequestRaw;
 use crate::operation_runner::provider_request::{
     V3DirectProviderRequest, V3DirectProviderRequestError,
 };
-use crate::shared_parts::{
-    V3DirectSourceError, V3DirectSourceResult, V3ProviderAttemptBody, V3ProviderAttemptPayload,
-    V3ProviderResponseProjection,
-};
+use crate::shared_parts::{V3DirectSourceError, V3DirectSourceResult};
 use crate::{V3DirectOutboundHooks, V3DirectProtocolCodec};
 use provider_compat_core::namespace_identity::NamespaceToolAliases;
 use routecodex_v3_error::V3InternalErrorCode;

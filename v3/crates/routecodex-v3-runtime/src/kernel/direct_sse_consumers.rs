@@ -416,7 +416,7 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
         // ProviderResponseCompat plan block, and the typed projection already
         // ran, matching Relay's ordering exactly.
         if let Some(profile) = self.provider_response_compat_profile.as_deref() {
-            rewritten = crate::shared_parts::apply_direct_provider_response_compat_value(
+            rewritten = crate::hub_v1::direct_provider_projection::apply_direct_provider_response_compat_value(
                 rewritten,
                 profile,
                 provider_protocol,

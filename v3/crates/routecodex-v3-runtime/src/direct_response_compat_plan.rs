@@ -1,4 +1,4 @@
-use crate::hub_v1::V3HubProviderWireProtocol;
+use crate::protocol_contract::V3HubProviderWireProtocol;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3DirectResponseCompatBlock {

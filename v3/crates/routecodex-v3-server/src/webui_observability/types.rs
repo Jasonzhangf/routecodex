@@ -101,6 +101,7 @@ pub(crate) struct V3ObsErrorTruth {
     pub chain: Vec<V3ObsErrorChainNode>,
     /// `V3Error01SourceRaised.internal_error.internal_code`, when the lane exposed it.
     pub internal_code: Option<String>,
+    pub source_stage: Option<String>,
     pub external_error_kind: Option<String>,
     pub external_error_code: Option<String>,
     pub external_error_status: Option<u16>,

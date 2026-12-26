@@ -590,38 +590,73 @@ pub(super) fn extract_v3_provider_event_error(
     payload: &Value,
 ) -> Option<V3ResponsesRelayRuntimeError> {
     let error = payload.get("error")?;
-    let (code, message) = match error {
+    let (code, message, semantic_code) = match error {
         Value::Object(error) => {
             let message = read_v3_trimmed_string(error.get("message"))
                 .or_else(|| read_v3_trimmed_string(error.get("error")))
                 .or_else(|| read_v3_trimmed_string(error.get("detail")));
-            let code = read_v3_trimmed_string(error.get("code"))
-                .or_else(|| read_v3_trimmed_string(error.get("type")));
-            (code, message)
+            let code = read_v3_trimmed_string(error.get("code"));
+            let semantic = code.is_some();
+            (
+                code.or_else(|| read_v3_trimmed_string(error.get("type"))),
+                message,
+                semantic,
+            )
         }
         Value::String(message) => {
             let message = message.trim();
             if message.is_empty() {
                 return None;
             }
-            (None, Some(message.to_owned()))
+            (None, Some(message.to_owned()), false)
         }
         _ => return None,
     };
     let code = code.unwrap_or_else(|| "provider_error".to_owned());
     let message = message.unwrap_or_else(|| code.clone());
-    Some(
+    Some(if semantic_code {
         V3ResponsesRelayRuntimeError::ProviderResponseSemanticFailure {
             status: 502,
             code,
             message,
-        },
-    )
+        }
+    } else {
+        V3ResponsesRelayRuntimeError::ProviderApplicationEvent { code, message }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bug0054_same_code_distinguishes_event_from_local_empty() {
+        let failure =
+            |error| provider_response_stream_relay_failure(error, "req", "provider", None).unwrap();
+        let local = failure(crate::hub_v1::empty_provider_attempt_failure_with_response(
+            V3HubProviderWireProtocol::Responses,
+            None,
+        ));
+        assert_eq!(local.policy_error_type, "provider_response_empty");
+        assert!(local.attempt_source.is_none());
+        let event = failure(
+            extract_v3_provider_event_error(&json!({
+                "type": "error",
+                "error": {"type": "provider_response_empty", "message": "explicit"}
+            }))
+            .unwrap(),
+        );
+        let link = event
+            .attempt_source
+            .expect("explicit event")
+            .external_error
+            .unwrap();
+        assert_eq!(
+            link.kind,
+            routecodex_v3_error::V3ExternalErrorKind::ProviderApplicationEvent
+        );
+        assert_eq!(link.code.as_deref(), Some(local.policy_error_type.as_str()));
+    }
 
     struct RewriteRelayMessageHook<'a> {
         observation: &'a V3RuntimeStreamObservation,
@@ -700,8 +735,7 @@ data: {"type":"response.output_item.done","output_index":0,"item":{"type":"messa
         .expect_err("structured provider errors must remain typed semantic failures");
         assert!(matches!(
             error,
-            V3ResponsesRelayRuntimeError::ProviderResponseSemanticFailure {
-                status: 502,
+            V3ResponsesRelayRuntimeError::ProviderApplicationEvent {
                 ref code,
                 ref message,
             } if code == "invalid_request_error" && message == "prompt is too long"

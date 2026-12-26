@@ -329,25 +329,22 @@ pub struct V3ProviderFailureSessionScope {
 }
 
 impl V3ProviderFailureSessionScope {
+    fn required(value: String, field: &str) -> Result<String, String> {
+        let value = value.trim();
+        (!value.is_empty())
+            .then(|| value.to_owned())
+            .ok_or_else(|| format!("provider failure session scope {field} cannot be empty"))
+    }
+
     pub fn new(
         server_id: impl Into<String>,
         routing_group: impl Into<String>,
         session_id: impl Into<String>,
     ) -> Result<Self, String> {
-        fn required(value: String, field: &str) -> Result<String, String> {
-            let value = value.trim();
-            if value.is_empty() {
-                return Err(format!(
-                    "provider failure session scope {field} cannot be empty"
-                ));
-            }
-            Ok(value.to_string())
-        }
-
         Ok(Self {
-            server_id: required(server_id.into(), "server_id")?,
-            routing_group: required(routing_group.into(), "routing_group")?,
-            session_id: required(session_id.into(), "session_id")?,
+            server_id: Self::required(server_id.into(), "server_id")?,
+            routing_group: Self::required(routing_group.into(), "routing_group")?,
+            session_id: Self::required(session_id.into(), "session_id")?,
             client_session: true,
             route_affinity_key: None,
             transport_pipeline_id: None,
@@ -366,14 +363,7 @@ impl V3ProviderFailureSessionScope {
     /// Sets an explicit route cache affinity key (for example
     /// `prompt_cache_key` on `/v1/responses`) without altering `session_id`.
     pub fn with_route_affinity_key(mut self, key: impl Into<String>) -> Result<Self, String> {
-        let key = key.into();
-        let trimmed = key.trim();
-        if trimmed.is_empty() {
-            return Err(
-                "provider failure session scope route_affinity_key cannot be empty".to_string(),
-            );
-        }
-        self.route_affinity_key = Some(trimmed.to_string());
+        self.route_affinity_key = Some(Self::required(key.into(), "route_affinity_key")?);
         Ok(self)
     }
 
@@ -497,6 +487,13 @@ pub struct V3ExternalHttpWitness {
     headers: Vec<(String, Vec<u8>)>,
     body: Bytes,
     body_read_failure: Option<String>,
+    client_projection: Option<Box<V3ApplicationEventProjection>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct V3ApplicationEventProjection {
+    code: String,
+    response: V3ExternalHttpWitness,
 }
 
 impl V3ExternalHttpWitness {
@@ -510,7 +507,15 @@ impl V3ExternalHttpWitness {
             headers,
             body,
             body_read_failure: None,
+            client_projection: None,
         }
+    }
+
+    /// Wire representation selected by Err06; original evidence stays intact.
+    pub fn client_projection(&self) -> &Self {
+        self.client_projection
+            .as_deref()
+            .map_or(self, |event| &event.response)
     }
 
     /// Mark that the response head was received but its body could not be read
@@ -564,6 +569,19 @@ pub enum V3ProviderTerminalDisposition {
     /// No upstream HTTP response exists at all: the provider was never reached,
     /// or the transport failed before any response head arrived.
     NoResponse,
+}
+
+impl V3ProviderTerminalDisposition {
+    /// Only the explicit, complete application-event row of Error06 sets this.
+    pub fn application_event_code(&self) -> Option<&str> {
+        let Self::ProjectExternalHttp(witness) = self else {
+            return None;
+        };
+        witness
+            .client_projection
+            .as_deref()
+            .map(|event| event.code.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -667,17 +685,12 @@ pub fn build_v3_error_01_source_raised_internal(
 ) -> V3Error01SourceRaised {
     error_table::validate_attachments(&source_kind, true, false)
         .unwrap_or_else(|message| panic!("{message}"));
-    V3Error01SourceRaised {
-        source_kind,
+    let mut source = build_v3_error_01_source_raised(source_kind, source_stage, code, message);
+    source.internal_error = Some(Box::new(build_v3_internal_error_envelope(
+        internal_code,
         source_stage,
-        code: code.into(),
-        message: message.into(),
-        internal_error: Some(Box::new(build_v3_internal_error_envelope(
-            internal_code,
-            source_stage,
-        ))),
-        external_error: None,
-    }
+    )));
+    source
 }
 
 pub fn build_v3_relay_client_frame_store_source(
@@ -708,14 +721,9 @@ pub fn build_v3_error_01_source_raised_external(
 ) -> V3Error01SourceRaised {
     error_table::validate_attachments(&source_kind, false, true)
         .unwrap_or_else(|message| panic!("{message}"));
-    V3Error01SourceRaised {
-        source_kind,
-        source_stage,
-        code: code.into(),
-        message: message.into(),
-        internal_error: None,
-        external_error: Some(Box::new(external_error)),
-    }
+    let mut source = build_v3_error_01_source_raised(source_kind, source_stage, code, message);
+    source.external_error = Some(Box::new(external_error));
+    source
 }
 
 pub fn build_v3_error_02_classified_from_v3_error_01(
@@ -739,15 +747,9 @@ pub fn try_build_v3_error_02_classified_from_v3_error_01(
     })
 }
 
-/// Returns whether provider request/response processing carries an exact
-/// registered internal code that may recover by excluding the failed attempt
-/// and reselecting a later eligible candidate. The diagnostic reason string is
-/// never sufficient.
 pub fn is_v3_recoverable_response_processing_source(source: &V3Error01SourceRaised) -> bool {
     error_table::recovery(source).is_some()
 }
-
-/// Classify historical transient diagnostics without admitting a retry.
 pub fn is_v3_retryable_transient_stage_code(source_stage: &str, code: &str) -> bool {
     // @table:decisions object=TransientStage module=error
     const STAGES: &[(&str, Option<bool>, Option<&str>)] = &[
@@ -776,33 +778,19 @@ pub fn is_v3_retryable_transient_stage_code(source_stage: &str, code: &str) -> b
 
 pub const V3_TRANSIENT_TRANSPORT_HANG_CODE: &str = "provider_response_header_timeout";
 
-/// Canonical prefix for a provider response-header timeout. Direct and relay
-/// policies classify any transport error carrying this reason prefix as the
-/// health-neutral transient transport hang instead of an ordinary provider
-/// transport failure.
 pub const V3_PROVIDER_RESPONSE_HEADER_TIMEOUT_REASON_PREFIX: &str =
     "provider did not return response headers within configured SSE first-frame timeout";
 
-/// Canonical reasons for a provider SSE stream that reached EOF before any
-/// semantic business frame. The upstream already committed a response head
-/// (the SSE stream existed), so this is an empty provider response, not a
-/// request-side transport failure. Matching stays exact on purpose: a truncated
-/// stream that already delivered business content and only missed its semantic
-/// terminal keeps its transport classification.
 pub const V3_PROVIDER_EMPTY_BEFORE_FIRST_FRAME_REASONS: &[&str] = &[
     "provider SSE stream ended before semantic first frame",
     "provider SSE stream ended before first frame",
 ];
 
 /// Returns whether a provider transport reason denotes an SSE stream that ended
-/// before its first semantic frame, i.e. an empty provider response rather than
-/// a request-side transport failure.
+/// before its first semantic frame.
 pub fn is_v3_provider_empty_before_first_frame_reason(reason: &str) -> bool {
     V3_PROVIDER_EMPTY_BEFORE_FIRST_FRAME_REASONS.contains(&reason)
 }
-
-/// Returns whether a provider transport reason denotes the canonical
-/// response-header wait timeout shared by direct and relay failure policies.
 pub fn is_v3_provider_response_header_timeout_reason(reason: &str) -> bool {
     reason.starts_with(V3_PROVIDER_RESPONSE_HEADER_TIMEOUT_REASON_PREFIX)
 }
@@ -822,9 +810,6 @@ pub fn build_v3_error_03_target_local_action_from_v3_error_02(
         action: V3ErrorActionPlan {
             scope,
             reason: classified.source.code.clone(),
-            // Error03 is deliberately parameter-free at this crate boundary;
-            // cooldown duration is supplied by the compiled disposition path
-            // at the runtime health owner.
             duration_ms: None,
             retry_eligible,
             health_affecting,
@@ -958,13 +943,12 @@ impl V3ErrorHandlingCenter {
     }
 
     pub fn project_terminal(decision: V3Error05ExecutionDecision) -> V3Error06ClientProjected {
-        let terminal = decision.try_into_terminal().unwrap_or_else(|decision| {
+        Self::project_terminal_decision(decision.try_into_terminal().unwrap_or_else(|decision| {
             panic!(
                 "nonterminal {:?} Error05 cannot enter V3Error06ClientProjected",
                 decision.action
             )
-        });
-        Self::project_terminal_decision(terminal)
+        }))
     }
 
     pub fn decide_provider(
@@ -1085,10 +1069,6 @@ pub fn project_v3_post_commit_sse_source(
 ) -> V3Error06ClientProjected {
     let projected_status = status;
     if matches!(source.source_kind, V3ErrorSourceKind::ProviderFailure) {
-        // 例外证明：post-commit 阶段 SSE 事件已向客户端提交（200 + 已流出的
-        // 帧），物理上无法 reroute/reselect；此处硬编码 0/false/false 走完整
-        // Error01-06 链用于 post-commit console 观测与标准协议 error closeout；
-        // 不允许把原始 Rust/Hyper body error 直接暴露给客户端。
         let classified = build_v3_error_02_classified_from_v3_error_01(source);
         let action = build_v3_error_03_target_local_action_from_v3_error_02(
             classified,

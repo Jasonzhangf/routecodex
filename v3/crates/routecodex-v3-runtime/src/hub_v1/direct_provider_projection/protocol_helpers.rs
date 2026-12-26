@@ -15,7 +15,6 @@ use routecodex_v3_provider_responses::{
 use routecodex_v3_sse::{
     build_v3_sse_transport_in_01_raw_chunk, SseField, SseIncrementalDecoder, SseTransportLimits,
 };
-use routecodex_v3_target::V3TargetCandidate;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -291,6 +290,8 @@ pub(super) async fn project_provider_raw_to_client_payload_inner(
                 },
             )
         })?;
+    let upstream_request_id =
+        crate::provider_failure_mapping::upstream_request_id_from_headers(raw.headers());
     let provider_body = raw.into_body();
     let (body, stream_observation, response_content_type) = match provider_body {
         V3ProviderResponseBody::Sse(stream) => {
@@ -316,6 +317,7 @@ pub(super) async fn project_provider_raw_to_client_payload_inner(
                 &provider_id,
                 &request_id,
                 Some(status),
+                upstream_request_id,
                 stream,
                 sse_first_frame_timeout_ms,
                 sse_first_frame_elapsed,
@@ -479,6 +481,7 @@ async fn process_direct_sse_stream_with_status(
     provider_id: &str,
     request_id: &str,
     provider_status: Option<u16>,
+    upstream_request_id: Option<String>,
     stream: V3ProviderSseStream,
     sse_first_frame_timeout_ms: Option<u64>,
     sse_first_frame_elapsed: std::time::Duration,
@@ -508,6 +511,7 @@ async fn process_direct_sse_stream_with_status(
     let stream = guard_initial_direct_sse_provider_failure_with_timeout_and_status(
         provider_id,
         provider_status,
+        upstream_request_id,
         stream,
         first_event_timeout,
         compatibility_profile,
@@ -539,6 +543,7 @@ pub(crate) async fn guard_initial_direct_sse_provider_failure_with_timeout(
     guard_initial_direct_sse_provider_failure_with_timeout_and_status(
         provider_id,
         None,
+        None,
         stream,
         first_event_timeout,
         compatibility_profile,
@@ -553,12 +558,23 @@ pub(crate) async fn guard_initial_direct_sse_provider_failure_with_timeout(
 /// The caller owns only the transport error projection, so timeout, empty
 /// stream, malformed SSE, and provider failure detection cannot drift.
 pub(crate) enum V3SseFirstFrameGuardError {
-    Timeout { before_any_chunk: bool },
-    Empty { before_any_chunk: bool },
+    Timeout {
+        before_any_chunk: bool,
+    },
+    Empty {
+        before_any_chunk: bool,
+    },
     Transport(routecodex_v3_provider_responses::V3ProviderError),
     SseTransport(routecodex_v3_sse::SseTransportError),
-    InvalidEvent { code: &'static str, message: String },
-    ProviderFailure { code: String, message: String },
+    InvalidEvent {
+        code: &'static str,
+        message: String,
+    },
+    ProviderFailure {
+        kind: V3ExternalErrorKind,
+        code: String,
+        message: String,
+    },
 }
 
 pub(crate) async fn guard_v3_provider_sse_first_frame(
@@ -681,7 +697,20 @@ fn classify_v3_sse_first_frame_fields(
             Ok(DirectSseInitialFrameAction::StartClientStream)
         }
         V3ProviderResponsesJsonFrameOutcome::Failure { code, message } => {
-            Err(V3SseFirstFrameGuardError::ProviderFailure { code, message })
+            // A flat failure carries diagnostics, not an application error envelope.
+            let event = parse_v3_provider_sse_json_data(&data).map_err(invalid)?;
+            let kind = ["/error", "/response/error"]
+                .iter()
+                .filter_map(|path| event.as_ref()?.pointer(path))
+                .find(|error| error.is_object())
+                .map_or(V3ExternalErrorKind::Provider, |_| {
+                    V3ExternalErrorKind::ProviderApplicationEvent
+                });
+            Err(V3SseFirstFrameGuardError::ProviderFailure {
+                kind,
+                code,
+                message,
+            })
         }
     }
 }
@@ -689,6 +718,7 @@ fn classify_v3_sse_first_frame_fields(
 async fn guard_initial_direct_sse_provider_failure_with_timeout_and_status(
     provider_id: &str,
     provider_status: Option<u16>,
+    upstream_request_id: Option<String>,
     stream: V3ProviderSseStream,
     first_event_timeout: std::time::Duration,
     _compatibility_profile: Option<&str>,
@@ -745,8 +775,21 @@ async fn guard_initial_direct_sse_provider_failure_with_timeout_and_status(
         Err(V3SseFirstFrameGuardError::InvalidEvent { code, message }) => {
             Err(build_v3_provider_sse_json_error(provider_id, code, message))
         }
-        Err(V3SseFirstFrameGuardError::ProviderFailure { code, message }) => {
-            Err(build_v3_provider_sse_json_error(provider_id, &code, message))
+        Err(V3SseFirstFrameGuardError::ProviderFailure { kind, code, message }) => {
+            Err(direct_external_error(
+                V3ErrorSourceKind::ProviderFailure,
+                "V3ProviderResp14Raw",
+                code.clone(),
+                message.clone(),
+                V3ExternalErrorLink {
+                    kind,
+                    status: provider_status,
+                    code: Some(code),
+                    provider_id: Some(provider_id.to_string()),
+                    upstream_request_id,
+                    message: Some(message),
+                },
+            ))
         }
     }
 }
@@ -763,7 +806,7 @@ pub(crate) fn direct_sse_frame_provider_failure_source(
             V3SseFirstFrameGuardError::InvalidEvent { code, message } => {
                 build_v3_provider_sse_json_error(_provider_id, code, message)
             }
-            V3SseFirstFrameGuardError::ProviderFailure { code, message } => {
+            V3SseFirstFrameGuardError::ProviderFailure { code, message, .. } => {
                 build_v3_provider_sse_json_error(_provider_id, &code, message)
             }
             _ => build_v3_provider_sse_json_error(
@@ -773,18 +816,6 @@ pub(crate) fn direct_sse_frame_provider_failure_source(
             ),
         }
     })
-}
-
-/// Canonical concrete-candidate identity string for one Target candidate.
-///
-/// Direct planning, Relay admission and health keys all refer to the same
-/// concrete Target identity; keep one formatter so a candidate key can never
-/// drift between those owners.
-pub(crate) fn v3_provider_candidate_key(candidate: &V3TargetCandidate) -> String {
-    format!(
-        "{}:{}:{}:{}",
-        candidate.provider_id, candidate.interface_id, candidate.auth_alias, candidate.model_id
-    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

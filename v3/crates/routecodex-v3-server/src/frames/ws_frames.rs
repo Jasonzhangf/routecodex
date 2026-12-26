@@ -149,6 +149,7 @@ pub(crate) fn provider_terminal_response(
 fn provider_terminal_http_error_response(
     witness: &routecodex_v3_error::V3ExternalHttpWitness,
 ) -> Response<Body> {
+    let witness = witness.client_projection();
     let connection_headers = witness
         .headers()
         .iter()
@@ -179,6 +180,7 @@ pub(super) fn provider_terminal_sse_error_sidecar(
     entry_protocol: &str,
     witness: &routecodex_v3_error::V3ExternalHttpWitness,
 ) -> Option<V3ClientSseProtocolErrorSidecar> {
+    let witness = witness.client_projection();
     if entry_protocol == "responses" {
         let body = responses_provider_error_body(witness)?;
         let mut event = body.as_object().cloned().unwrap_or_default();
@@ -284,6 +286,7 @@ fn responses_error_string(value: Value) -> Value {
 pub(crate) fn responses_websocket_provider_error_event(
     witness: &routecodex_v3_error::V3ExternalHttpWitness,
 ) -> Option<Value> {
+    let witness = witness.client_projection();
     let body = responses_provider_error_body(witness)?;
     let mut event = match body.get("error") {
         Some(_) => body.as_object().cloned().unwrap_or_default(),
@@ -313,6 +316,81 @@ fn encode_provider_sse_error_event(event_name: Option<&str>, body: &[u8]) -> Opt
     }
     encoded.extend_from_slice(b"\n");
     Some(encoded)
+}
+
+#[cfg(test)]
+#[test]
+fn bug0054_terminal_http_and_ws_consume_one_projection() {
+    use routecodex_v3_error::{
+        build_v3_error_01_source_raised_external, V3ErrorHandlingCenter, V3ErrorSourceKind,
+        V3ExternalErrorKind, V3ExternalErrorLink, V3ExternalHttpWitness,
+        V3ProviderTerminalDisposition as Terminal,
+    };
+    let decide = |kind, status, witness| {
+        let source = build_v3_error_01_source_raised_external(
+            V3ErrorSourceKind::ProviderFailure,
+            "V3ProviderRespInbound01Raw",
+            "provider_response_empty",
+            "explicit",
+            V3ExternalErrorLink {
+                kind,
+                status,
+                code: Some("provider_response_empty".into()),
+                message: Some("explicit".into()),
+                provider_id: Some("provider".into()),
+                upstream_request_id: None,
+            },
+        );
+        V3ErrorHandlingCenter::provider_terminal_disposition_for_source(
+            &source,
+            true,
+            Some(witness),
+        )
+    };
+    let head = V3ExternalHttpWitness::new(
+        200,
+        vec![("content-type".into(), b"text/event-stream".to_vec())],
+        b"original".to_vec(),
+    );
+    assert_eq!(
+        decide(V3ExternalErrorKind::Provider, None, head.clone()),
+        Terminal::ExternalHttp(head.clone())
+    );
+    let real = V3ExternalHttpWitness::new(
+        429,
+        vec![("retry-after".into(), b"30".to_vec())],
+        br#"{"error":{"message":"wait"}}"#.to_vec(),
+    );
+    let Terminal::ProjectExternalHttp(http) =
+        decide(V3ExternalErrorKind::Provider, Some(429), real.clone())
+    else {
+        panic!("real HTTP error must project");
+    };
+    assert_eq!(http, real);
+    let response = provider_terminal_http_error_response(&http);
+    assert_eq!(response.status(), 429);
+    assert_eq!(response.headers()["retry-after"], "30");
+    assert_eq!(
+        responses_websocket_provider_error_event(&http).unwrap()["status"],
+        429
+    );
+    let Terminal::ProjectExternalHttp(event) = decide(
+        V3ExternalErrorKind::ProviderApplicationEvent,
+        Some(200),
+        head.clone(),
+    ) else {
+        panic!("explicit relay event must project");
+    };
+    assert_eq!(event.status(), head.status());
+    assert_eq!(event.body(), head.body());
+    assert_eq!(event.headers(), head.headers());
+    let response = provider_terminal_http_error_response(&event);
+    assert_eq!(response.status(), 502);
+    assert_eq!(response.headers()["content-type"], "application/json");
+    let ws = responses_websocket_provider_error_event(&event).unwrap();
+    assert_eq!(ws["status"], 502);
+    assert_eq!(ws["error"]["type"], "provider_response_empty");
+    assert_eq!(ws["error"]["message"], "explicit");
 }
 
 fn is_hop_by_hop_header(name: &HeaderName) -> bool {

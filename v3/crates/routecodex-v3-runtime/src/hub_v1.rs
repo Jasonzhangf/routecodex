@@ -1,4 +1,5 @@
 mod common;
+pub(crate) mod direct_provider_projection;
 #[path = "hub_v1/relay_failure_output.rs"]
 mod relay_failure_output;
 pub mod skeleton;

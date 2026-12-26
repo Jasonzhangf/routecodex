@@ -134,6 +134,17 @@ fn publish_responses_direct_terminal_outcome(
     // skipped: this lane does not run the Direct frame closeout, so skipping it
     // would leave the request without any terminal row.
     let error_chain = output.error_chain.as_deref();
+    if let Some(category) = output.disposition.application_event_code() {
+        emit_v3_error_console_line_for_state(
+            state,
+            path,
+            request_id,
+            output.status,
+            error_chain.unwrap_or(&[]),
+            (None, Some(category)),
+            None,
+        );
+    }
     if error_chain.is_some() || output.diagnostic_source.is_some() {
         if let Err(error) = webui_observability::record_v3_webui_error_projection(
             &state.webui_observability,

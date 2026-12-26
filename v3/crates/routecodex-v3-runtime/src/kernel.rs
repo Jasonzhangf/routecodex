@@ -1,5 +1,6 @@
 use crate::direct_response_hooks::V3DirectResponseCompatBlock;
 use crate::hooks::{build_v3_provider_error_source, V3HookRegistry};
+use crate::hub_v1::direct_provider_projection::V3ProviderAttemptBody;
 use crate::hub_v1::{
     record_v3_provider_sse_json_event_for_protocol, V3RuntimeObservability,
     V3RuntimeProviderFailureEventSink, V3RuntimeRouteSelectionEventSink,
@@ -10,7 +11,6 @@ use crate::protocol_contract::V3HubProviderWireProtocol;
 use crate::provider_failure_observation::V3RuntimeProviderFailureObservation;
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use crate::runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingState};
-use crate::shared_parts::V3ProviderAttemptBody;
 use crate::shared_parts::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
 use async_trait::async_trait;
 use futures_util::{stream, StreamExt};
@@ -27,10 +27,11 @@ use routecodex_v3_error::{
     V3ExternalErrorLink, V3ExternalHttpWitness, V3ProviderFailureSessionScope,
     V3ProviderTerminalDisposition, V3_TRANSIENT_TRANSPORT_HANG_CODE,
 };
+#[cfg(test)]
+use routecodex_v3_provider_responses::ReqwestResponsesTransport;
 use routecodex_v3_provider_responses::{
-    ReqwestResponsesTransport, ResponsesTransport, V3ProviderAvailabilityReader, V3ProviderError,
-    V3ProviderFailureRecord, V3ProviderResp14Raw, V3ProviderResponseHeader,
-    V3Transport13ResponsesHttpRequest,
+    ResponsesTransport, V3ProviderAvailabilityReader, V3ProviderError, V3ProviderFailureRecord,
+    V3ProviderResp14Raw, V3ProviderResponseHeader, V3Transport13ResponsesHttpRequest,
 };
 use routecodex_v3_sse::{
     build_v3_sse_transport_in_01_raw_chunk,
@@ -40,9 +41,9 @@ use routecodex_v3_sse::{
 use routecodex_v3_target::{V3ActiveKeyEpisode, V3TargetCandidate};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
-pub mod direct_request_key_hooks;
+pub use crate::operation_runner::direct_request_key_hooks;
 #[path = "kernel/direct_runtime_helpers_stream.rs"]
 pub(crate) mod direct_runtime_helpers_stream;
 pub(crate) use crate::direct_thinking_compat::wrap_v3_direct_responses_thinking_tag_consumer_stream;
@@ -106,8 +107,11 @@ pub use v3_direct_anthropic_codec::{
 };
 #[path = "kernel/default_transport.rs"]
 mod default_transport;
+pub use crate::hub_v1::{
+    default_responses_transport, V3ResponsesProtocolExecutionPlan, V3ResponsesProtocolRelayHandoff,
+};
 pub use default_transport::{
-    default_provider_transport_handoff_checkpoints, default_responses_transport,
+    default_provider_transport_handoff_checkpoints,
     restore_default_provider_transport_handoff_checkpoints,
 };
 mod direct_kernel_entrypoints;
@@ -120,8 +124,7 @@ pub use direct_kernel_entrypoints::{
 use direct_state::V3ResponsesDirectRuntimeCoreState;
 pub use direct_state::{
     project_v3_protocol_execution_plan_failure, V3ResponsesDirectRuntimeOutput,
-    V3ResponsesDirectRuntimeSharedState, V3ResponsesProtocolExecutionPlan,
-    V3ResponsesProtocolExecutionPlanFailure, V3ResponsesProtocolRelayHandoff,
+    V3ResponsesDirectRuntimeSharedState, V3ResponsesProtocolExecutionPlanFailure,
 };
 
 pub(crate) fn finalize_direct_runtime_output(
