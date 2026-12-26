@@ -989,15 +989,15 @@ cmd_cleanup() {
 }
 
 cmd_all() {
-  local cleanup_needed=0
+  VERIFY_CLEANUP_NEEDED=0
   cmd_launch
-  cleanup_needed=1
+  VERIFY_CLEANUP_NEEDED=1
   RUN_ID="$(cat "$RUN_BASE/latest")"
   export VERIFY_RUN_ID="$RUN_ID"
-  trap 'if [ "$cleanup_needed" -eq 1 ]; then cmd_cleanup || true; fi' EXIT
+  trap 'if [ "${VERIFY_CLEANUP_NEEDED:-0}" -eq 1 ]; then cmd_cleanup || true; fi' EXIT
   cmd_doctor
   cmd_drive all
-  cleanup_needed=0
+  VERIFY_CLEANUP_NEEDED=0
   trap - EXIT
   cmd_cleanup
 }

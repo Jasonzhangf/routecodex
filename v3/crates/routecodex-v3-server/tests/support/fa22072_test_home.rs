@@ -76,10 +76,7 @@ impl ServerTestLock {
             )
         } else {
             let guard = self.isolated_mutex().clone().lock_owned().await;
-            (
-                TestHomeGuard::new_leased(guard),
-                TestHomeLockToken,
-            )
+            (TestHomeGuard::new_leased(guard), TestHomeLockToken)
         }
     }
 
