@@ -388,10 +388,32 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
             object.replace_data_value(original_value);
             return Ok(SseObjectConsumerAction::Pass);
         }
-        // Non Chat/Responses protocols have no typed client projection: the
-        // old path cloned the normalized value into the projection only to get
-        // an identical clone back. Keep one working copy for the compat and
-        // projection stages instead of paying that extra identity clone.
+        // Non Chat/Responses protocols have no typed client projection. When
+        // none of the optional rewrite stages are active, the projection hooks
+        // can mutate the owned normalized value in place and report whether
+        // anything changed, avoiding a full-tree clone and deep comparison.
+        let zero_copy_projection = !matches!(
+            provider_protocol,
+            V3HubProviderWireProtocol::OpenAiChat | V3HubProviderWireProtocol::Responses
+        ) && self.provider_response_compat_profile.is_none()
+            && !self.tool_thinking_enabled
+            && !self.deepseek_console_go;
+        if zero_copy_projection {
+            let mut rewritten = original.into_value();
+            let changed = crate::direct_response_hooks::apply_v3_direct_response_projection_hooks(
+                &mut rewritten,
+                self.strip_client_response_id,
+                provider_protocol,
+            );
+            object.replace_data_value(rewritten);
+            return Ok(if changed {
+                SseObjectConsumerAction::RewriteData
+            } else {
+                SseObjectConsumerAction::Pass
+            });
+        }
+        // Non Chat/Responses protocols keep one working copy for the compat
+        // and projection stages instead of paying an extra identity clone.
         let mut rewritten = match provider_protocol {
             V3HubProviderWireProtocol::OpenAiChat | V3HubProviderWireProtocol::Responses => {
                 project_direct_client_data(original.clone(), provider_protocol, &self.typed_hooks)?
