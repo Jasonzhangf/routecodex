@@ -140,7 +140,7 @@ pub(crate) fn provider_response_stream_relay_failure(
                 provider_id,
                 observability,
             );
-            match crate::direct_source_error_api::direct_source_error(
+            match crate::provider_failure_runtime_policy::raise_v3_source_via_err01(
                 routecodex_v3_error::V3ErrorSourceKind::ProviderFailure,
                 "V3ProviderRespInbound01Raw",
                 &code,
@@ -156,7 +156,7 @@ pub(crate) fn provider_response_stream_relay_failure(
                     },
                 ),
             ) {
-                Ok(source) => failure.attempt_source = Some(source),
+                Ok((_, source)) => failure.attempt_source = Some(source),
                 Err(fault) => failure.error_operator_fault = Some(fault),
             }
             failure
@@ -571,6 +571,32 @@ pub(super) fn local_error_output_from_projection(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_application_event_preserves_external_source_without_upstream_id() {
+        let failure = provider_response_stream_relay_failure(
+            V3ResponsesRelayRuntimeError::ProviderApplicationEvent {
+                code: "quota_exceeded".into(),
+                message: "quota reached".into(),
+            },
+            "local-request",
+            "provider-a",
+            None,
+        )
+        .expect("provider application event");
+        assert!(failure.error_operator_fault.is_none());
+        let source = failure.attempt_source.expect("Error01 source");
+        let link = source.external_error.expect("external event link");
+        assert_eq!(
+            link.kind,
+            routecodex_v3_error::V3ExternalErrorKind::ProviderApplicationEvent
+        );
+        assert_eq!(link.provider_id.as_deref(), Some("provider-a"));
+        assert_eq!(link.code.as_deref(), Some("quota_exceeded"));
+        assert_eq!(link.message.as_deref(), Some("quota reached"));
+        assert_eq!(link.status, None);
+        assert_eq!(link.upstream_request_id, None);
+    }
 
     #[test]
     fn internal_transport_recovery_preserves_response_source() {
