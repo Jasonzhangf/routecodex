@@ -1,8 +1,10 @@
 //! Provider error projection shared by Relay, Direct and probe consumers.
 
-pub(crate) use crate::provider_failure_mapping::source_code_for_external_provider_error;
 use crate::provider_failure_mapping::{
     run_provider_failure_mapping, ProviderFailurePlannedAttachment,
+};
+pub(crate) use crate::provider_failure_mapping::{
+    source_code_for_external_provider_error, upstream_request_id_from_headers,
 };
 use routecodex_v3_provider_responses::V3ProviderError;
 

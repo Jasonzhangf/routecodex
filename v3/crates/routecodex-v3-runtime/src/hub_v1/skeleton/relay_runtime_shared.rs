@@ -9,6 +9,7 @@
 //! 错误统一以 `String` 表达，调用方（协议 runtime）负责 map_err 到自身错误类型；
 //! 统一失败结构 [`V3RelayProviderFailure`] 替代各协议 `V3*RelayProviderFailure` 副本。
 
+pub(super) use crate::hooks_api::upstream_request_id_from_headers;
 use crate::hub_v1::{
     V3HubEntryProtocol, V3HubProviderWireProtocol, V3RuntimeObservability,
     V3RuntimeProviderFailedAttemptEvidence, V3RuntimeProviderFailureObservation,

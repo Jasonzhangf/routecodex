@@ -12,7 +12,7 @@
 
 use super::relay_runtime_shared::{
     guard_relay_sse_first_frame_with_elapsed, provider_response_governance_failure,
-    relay_handoff_entry_state,
+    relay_handoff_entry_state, upstream_request_id_from_headers,
 };
 use super::*;
 use crate::nodes::{V3AttemptStoreError, V3CommittedClientSseBuilder};
@@ -2379,9 +2379,7 @@ where
             }};
         }
         let first_provider_attempt = retry_state.send_attempts() == 1;
-        let upstream_request_id = crate::provider_failure_mapping::upstream_request_id_from_headers(
-            provider_raw.headers(),
-        );
+        let upstream_request_id = upstream_request_id_from_headers(provider_raw.headers());
         match provider_raw.into_body() {
             V3ProviderResponseBody::Json(bytes) => {
                 runtime_timing
