@@ -11,7 +11,6 @@ mod error_chain_chip;
 mod error_decision;
 pub use routecodex_v3_config::table_fsm;
 pub use table_fsm::{TableFsmEnabledOp, TableFsmOpRule, TableFsmSpec};
-pub(crate) mod field_walker;
 mod lifecycle;
 pub use lifecycle::{
     V3AttemptCleanupReason, V3AttemptCleanupReceipt, V3AttemptScopedResource,

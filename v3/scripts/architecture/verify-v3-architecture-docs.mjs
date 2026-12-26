@@ -155,7 +155,7 @@ for (const [label, map] of [['function', functionMap], ['verification', verifica
   }
   for (const [id, gate] of [
     [tableId, 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib protocol_tables'],
-    [routerId, 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib nodes::tests:: -- --nocapture'],
+    [routerId, 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib diagnostics::tests::virtual_router_dry_run_projects_selected_provider_without_network_or_metadata_leak -- --exact --nocapture'],
     [routerId, 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target --lib tests::context_admission_estimate_is_advisory_ordering -- --exact --nocapture'],
   ]) {
     if (!array(feature(map, id)?.required_gates).includes(gate)) fail(`${label} ${id}: missing ${gate}`);
@@ -176,7 +176,7 @@ const scenarios = [
 // One required anchor per branch keeps deletion of a binding observable.
 const bindings = [
   [tableId, 'protocol_tables', 'whitebox', ['protocol_tables::tests::all_tables_load']],
-  [routerId, 'routing_facts', 'whitebox', ['nodes::tests::estimated_turns_ignore_tool_results_and_only_use_the_protocol_history']],
+  [routerId, 'routing_facts', 'whitebox', ['diagnostics::tests::virtual_router_dry_run_projects_selected_provider_without_network_or_metadata_leak']],
   [routerId, 'context_admission', 'whitebox', ['tests::context_admission_estimate_is_advisory_ordering']],
   [cancelId, 'client_cancel_terminal_public', 'public_blackbox', [
     'client_cancel_terminal_public::client_cancel_before_business_records_one_cancel_and_session_recovers',

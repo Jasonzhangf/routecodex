@@ -13,6 +13,24 @@ fn gemini_generation_merges_object(key: &str) -> bool {
     .is_some()
 }
 
+const GEMINI_GENERATION_CONFIG_MOVES: &[(&str, &str)] = &[
+    ("temperature", "temperature"),
+    ("top_p", "topP"),
+    ("top_k", "topK"),
+    ("max_completion_tokens", "maxOutputTokens"),
+    ("stop", "stopSequences"),
+    ("frequency_penalty", "frequencyPenalty"),
+    ("presence_penalty", "presencePenalty"),
+    ("logprobs", "responseLogprobs"),
+    ("top_logprobs", "logprobs"),
+    ("seed", "seed"),
+];
+
+const GEMINI_THINKING_CONFIG_MOVES: &[(&str, &str)] = &[
+    ("reasoning_include_thoughts", "includeThoughts"),
+    ("reasoning_budget_tokens", "thinkingBudget"),
+];
+
 fn project_gemini_compatible_fields(
     source: &mut Value,
     drops: &mut Vec<V3ProjectionDropRecord>,
@@ -759,28 +777,15 @@ fn restore_gemini_native_request(
         .and_then(Value::as_object)
     {
         let mut mapped = Map::new();
-        let walker = crate::operation_runner::field_walker::chat_to_provider_walker("gemini")?;
-        for (source_path, destination_path) in walker.declared_moves("generation_config_fields") {
-            let source_field = source_path
-                .strip_prefix("request.")
-                .ok_or_else(|| format!("invalid Gemini field move source: {source_path}"))?;
-            let destination_field = destination_path.rsplit('.').next().ok_or_else(|| {
-                format!("invalid Gemini field move destination: {destination_path}")
-            })?;
-            if let Some(value) = row.remove(source_field) {
-                mapped.insert(destination_field.to_string(), value);
+        for (source_field, destination_field) in GEMINI_GENERATION_CONFIG_MOVES {
+            if let Some(value) = row.remove(*source_field) {
+                mapped.insert((*destination_field).to_string(), value);
             }
         }
         let mut thinking = Map::new();
-        for (source_path, destination_path) in walker.declared_moves("thinking_config_fields") {
-            let source_field = source_path
-                .strip_prefix("request.")
-                .ok_or_else(|| format!("invalid Gemini thinking move source: {source_path}"))?;
-            let destination_field = destination_path.rsplit('.').next().ok_or_else(|| {
-                format!("invalid Gemini thinking move destination: {destination_path}")
-            })?;
-            if let Some(value) = row.remove(source_field) {
-                thinking.insert(destination_field.to_string(), value);
+        for (source_field, destination_field) in GEMINI_THINKING_CONFIG_MOVES {
+            if let Some(value) = row.remove(*source_field) {
+                thinking.insert((*destination_field).to_string(), value);
             }
         }
         row.remove("reasoning_thinking_mode");
