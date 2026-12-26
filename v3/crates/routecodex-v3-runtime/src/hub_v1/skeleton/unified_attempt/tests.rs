@@ -163,6 +163,7 @@ fn select(
         excluded_provider_ids: &excluded_providers,
         undispatched_skipped_identities: &skipped_identities,
         blocked_compact_providers: &blocked_compact,
+        allow_sticky_slot_wait: false,
     };
     V3TargetInterpreter::default()
         .select_available_with_health_and_request_scope(

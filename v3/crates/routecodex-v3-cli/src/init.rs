@@ -189,7 +189,6 @@ fn minimal_user_config(
         servers: BTreeMap::from([(
             "default".to_string(),
             V3UserServerAuthoringConfig {
-                enabled: true,
                 bind: bind.to_string(),
                 port,
                 endpoints: vec![
@@ -198,11 +197,6 @@ fn minimal_user_config(
                     "gemini".to_string(),
                     "openai_chat".to_string(),
                 ],
-                features: BTreeMap::new(),
-                execution: None,
-                expose_models: Vec::new(),
-                direct_model_backup_to_default: true,
-                provider_priority_schedule: Default::default(),
                 routes: BTreeMap::from([(
                     "default".to_string(),
                     V3UserRoutePool {
@@ -211,6 +205,7 @@ fn minimal_user_config(
                         tiers: vec![vec![V3UserRouteMember::new(provider, model, None)]],
                     },
                 )]),
+                ..Default::default()
             },
         )]),
     })

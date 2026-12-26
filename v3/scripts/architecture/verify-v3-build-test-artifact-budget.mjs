@@ -11,7 +11,8 @@ export function collectV3BuildTestArtifactBudgetFailures(sources) {
     if (!pattern.test(text)) failures.push(message);
   };
 
-  requireMatch(sources.cargoManifest, /\[profile\.test\][\s\S]*debug\s*=\s*0[\s\S]*incremental\s*=\s*false[\s\S]*codegen-units\s*=\s*16/u, 'V3 test profile must use debug=0, incremental=false, and codegen-units=16');
+  requireMatch(sources.cargoManifest, /\[profile\.test\][^\[]*debug\s*=\s*0[^\[]*incremental\s*=\s*false[^\[]*codegen-units\s*=\s*16/u, 'V3 test profile must use debug=0, incremental=false, and codegen-units=16');
+  requireMatch(sources.cargoManifest, /\[profile\.dev\][^\[]*debug\s*=\s*0[^\[]*incremental\s*=\s*false[^\[]*codegen-units\s*=\s*16/u, 'V3 dev profile must align with test profile (debug=0, incremental=false, codegen-units=16)');
   requireMatch(sources.wrapper, new RegExp(`MAX_DEBUG_BYTES\\s*=\\s*${REQUIRED_BUDGET_BYTES}`), 'V3 test wrapper must hard-code the 2 GiB debug budget');
   requireMatch(sources.wrapper, /function releaseOwnedTestArtifacts|export async function releaseOwnedTestArtifacts/u, 'V3 test wrapper must own test-artifact release');
   requireMatch(sources.wrapper, /function verifyV3DebugBudget|export function verifyV3DebugBudget/u, 'V3 test wrapper must verify the post-test budget');

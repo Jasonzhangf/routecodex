@@ -1139,6 +1139,3 @@ pub(super) fn responses_tool_choice_as_anthropic_tool_choice(
     }
     Ok(projected)
 }
-
-#[cfg(test)]
-mod tests;

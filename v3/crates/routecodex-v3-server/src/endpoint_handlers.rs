@@ -466,126 +466,131 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             &request_headers,
             &console_payload,
         );
-        let provider_failure_event_sink = build_v3_provider_failure_event_sink(&console_context);
-        let route_selection_event_sink = build_v3_route_selection_event_sink(&console_context);
-        // Keep raw provider attempts in the request-scoped recorder so terminal
-        // errors can flush the original wire evidence even when normal debug
-        // snapshot stages are disabled. Successful requests still persist only
-        // explicitly enabled intermediate stages.
-        let plan = responses_protocol_plan.as_ref();
-        let mut output = match execute_v3_responses_relay_runtime_with_default_transport_health(
-            &state.manifest,
-            runtime_input,
-            &state.provider_health,
-            V3ResponsesRelayProviderSnapshotCapture::new(true, true),
-            Some(provider_failure_event_sink.clone()),
-            Some(route_selection_event_sink.clone()),
-            plan.map(|plan| plan.decision.target.clone()),
-            plan.map(|plan| plan.expanded.clone()),
+        return run_with_v3_pending_cancel_guard(console_context.clone(), async {
+            let provider_failure_event_sink = build_v3_provider_failure_event_sink(&console_context);
+            let route_selection_event_sink = build_v3_route_selection_event_sink(&console_context);
+            // Keep raw provider attempts in the request-scoped recorder so terminal
+            // errors can flush the original wire evidence even when normal debug
+            // snapshot stages are disabled. Successful requests still persist only
+            // explicitly enabled intermediate stages.
+            let plan = responses_protocol_plan.as_ref();
+            let mut output = match execute_v3_responses_relay_runtime_with_default_transport_health(
+                &state.manifest,
+                runtime_input,
+                &state.provider_health,
+                V3ResponsesRelayProviderSnapshotCapture::new(true, true),
+                Some(provider_failure_event_sink.clone()),
+                Some(route_selection_event_sink.clone()),
+                plan.map(|plan| plan.decision.target.clone()),
+                plan.map(|plan| plan.expanded.clone()),
+                {
+                    let mut seeds = plan.map_or_else(V3ResponsesRelayRuntimeSeeds::default, |plan| {
+                        plan.relay_runtime_seeds()
+                    });
+                    seeds.request_execution_control = responses_request_execution_control.clone();
+                    seeds.request_purpose = Some(request_purpose);
+                    seeds.client_identity_headers = responses_client_identity_headers(&request_headers);
+                    seeds
+                },
+            )
+            .await
             {
-                let mut seeds = plan.map_or_else(V3ResponsesRelayRuntimeSeeds::default, |plan| {
-                    plan.relay_runtime_seeds()
-                });
-                seeds.request_execution_control = responses_request_execution_control.clone();
-                seeds.request_purpose = Some(request_purpose);
-                seeds.client_identity_headers = responses_client_identity_headers(&request_headers);
-                seeds
-            },
-        )
-        .await
-        {
-            Ok(mut output) => {
-                if let Some(plan) = plan {
-                    prepend_v3_protocol_plan_trace_to_responses_relay_output(
-                        &mut output,
-                        &plan.node_trace,
-                    );
+                Ok(mut output) => {
+                    if let Some(plan) = plan {
+                        prepend_v3_protocol_plan_trace_to_responses_relay_output(
+                            &mut output,
+                            &plan.node_trace,
+                        );
+                    }
+                    output
                 }
-                output
+                Err(error) => project_v3_responses_relay_runtime_failure(error, None),
+            };
+            if output.protocol_direct_handoff.is_none() {
+                publish_v3_responses_closeout_observations(
+                    &state,
+                    Some(&trace_scope),
+                    &entry_protocol,
+                    &path,
+                    &request_id,
+                    &output.node_trace,
+                    output.error_chain.as_deref(),
+                    output.observability.as_ref(),
+                    output.diagnostic_source.as_ref(),
+                    output.diagnostic_cause.as_ref(),
+                );
             }
-            Err(error) => project_v3_responses_relay_runtime_failure(error, None),
-        };
-        if output.protocol_direct_handoff.is_none() {
-            publish_v3_responses_closeout_observations(
-                &state,
-                Some(&trace_scope),
-                &entry_protocol,
-                &path,
-                &request_id,
-                &output.node_trace,
-                output.error_chain.as_deref(),
-                output.observability.as_ref(),
-                output.diagnostic_source.as_ref(),
-                output.diagnostic_cause.as_ref(),
-            );
-        }
-        let closeout_ctx = V3ResponsesCloseoutContext {
-            state: &state,
-            trace_scope: &trace_scope,
-            snapshot_session_id,
-            entry_protocol: &entry_protocol,
-            path: &path,
-            request_id: &request_id,
-            console_context: &console_context,
-            started_at,
-            request_console_project_path: request_console_project_path.as_deref(),
-            front_connection_identity,
-            requested_stream,
-            terminal_evidence,
-            client_keepalive_interval,
-        };
-        if let Some(response) =
-            try_closeout_v3_responses_relay_terminal_disposition(&closeout_ctx, &console_payload, &output)
-        {
-            return response;
-        }
-        if output.protocol_direct_handoff.is_some() {
-            if let Some(response) = capture_v3_responses_relay_provider_snapshots(
-                &state,
-                &entry_protocol,
-                &path,
-                &request_id,
-                &mut output,
+            let closeout_ctx = V3ResponsesCloseoutContext {
+                state: &state,
+                trace_scope: &trace_scope,
+                snapshot_session_id,
+                entry_protocol: &entry_protocol,
+                path: &path,
+                request_id: &request_id,
+                console_context: &console_context,
+                started_at,
+                request_console_project_path: request_console_project_path.as_deref(),
+                front_connection_identity,
+                requested_stream,
+                terminal_evidence,
+                client_keepalive_interval,
+            };
+            if let Some(response) = try_closeout_v3_responses_relay_terminal_disposition(
+                &closeout_ctx,
+                &console_payload,
+                &output,
             ) {
                 return response;
             }
-        }
-        if let Some(handoff) = output.protocol_direct_handoff.take() {
-            let relay_trace = output.node_trace.clone();
-            let mut outcome = execute_responses_direct_server_outcome(
-                &state,
-                &request_headers,
-                method,
-                path.clone(),
-                request_id.clone(),
-                Some(request_identity.pipeline_id.clone()),
-                execution_id,
-                handoff.request_payload.clone(),
-                Some(&handoff.plan),
-                Some(handoff.observability_accumulator),
-                Some(handoff.request_execution_control),
-                Some(provider_failure_event_sink.clone()),
-                Some(route_selection_event_sink.clone()),
-                request_purpose,
-            )
-            .await;
-            outcome.prepend_observations(&relay_trace, handoff.provider_failure_events);
-            outcome.publish_observations(
-                &state,
-                Some(&trace_scope),
-                &entry_protocol,
-                &path,
-                &request_id,
-            );
-            return closeout_v3_responses_direct_server_outcome(
-                &closeout_ctx,
-                outcome,
-                &handoff.request_payload,
-                &console_payload,
-                true,
-            );
-        }
-        return closeout_v3_responses_relay_output(&closeout_ctx, output, &console_payload);
+            if output.protocol_direct_handoff.is_some() {
+                if let Some(response) = capture_v3_responses_relay_provider_snapshots(
+                    &state,
+                    &entry_protocol,
+                    &path,
+                    &request_id,
+                    &mut output,
+                ) {
+                    return response;
+                }
+            }
+            if let Some(handoff) = output.protocol_direct_handoff.take() {
+                let relay_trace = output.node_trace.clone();
+                let mut outcome = execute_responses_direct_server_outcome(
+                    &state,
+                    &request_headers,
+                    method,
+                    path.clone(),
+                    request_id.clone(),
+                    Some(request_identity.pipeline_id.clone()),
+                    execution_id,
+                    handoff.request_payload.clone(),
+                    Some(&handoff.plan),
+                    Some(handoff.observability_accumulator),
+                    Some(handoff.request_execution_control),
+                    Some(provider_failure_event_sink.clone()),
+                    Some(route_selection_event_sink.clone()),
+                    request_purpose,
+                )
+                .await;
+                outcome.prepend_observations(&relay_trace, handoff.provider_failure_events);
+                outcome.publish_observations(
+                    &state,
+                    Some(&trace_scope),
+                    &entry_protocol,
+                    &path,
+                    &request_id,
+                );
+                return closeout_v3_responses_direct_server_outcome(
+                    &closeout_ctx,
+                    outcome,
+                    &handoff.request_payload,
+                    &console_payload,
+                    true,
+                );
+            }
+            closeout_v3_responses_relay_output(&closeout_ctx, output, &console_payload)
+        })
+        .await;
     }
     if entry_protocol == "responses" && execution_mode == V3EntryProtocolExecutionMode::Direct {
         let console_payload = payload.clone();
@@ -597,56 +602,59 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             &request_headers,
             &console_payload,
         );
-        let provider_failure_event_sink = build_v3_provider_failure_event_sink(&console_context);
-        let route_selection_event_sink = build_v3_route_selection_event_sink(&console_context);
-        let outcome = execute_responses_direct_server_outcome(
-            &state,
-            &request_headers,
-            method,
-            path.clone(),
-            request_id.clone(),
-            Some(request_identity.pipeline_id.clone()),
-            execution_id,
-            payload,
-            responses_protocol_plan
-                .as_ref()
-                .map(V3MetadataCenterExecutionPlan::protocol_plan),
-            None,
-            responses_request_execution_control,
-            Some(provider_failure_event_sink.clone()),
-            Some(route_selection_event_sink.clone()),
-            request_purpose,
-        )
-        .await;
-        outcome.publish_observations(
-            &state,
-            Some(&trace_scope),
-            &entry_protocol,
-            &path,
-            &request_id,
-        );
-        let closeout_ctx = V3ResponsesCloseoutContext {
-            state: &state,
-            trace_scope: &trace_scope,
-            snapshot_session_id,
-            entry_protocol: &entry_protocol,
-            path: &path,
-            request_id: &request_id,
-            console_context: &console_context,
-            started_at,
-            request_console_project_path: request_console_project_path.as_deref(),
-            front_connection_identity,
-            requested_stream,
-            terminal_evidence,
-            client_keepalive_interval,
-        };
-        closeout_v3_responses_direct_server_outcome(
-            &closeout_ctx,
-            outcome,
-            &console_payload,
-            &console_payload,
-            false,
-        )
+        run_with_v3_pending_cancel_guard(console_context.clone(), async {
+            let provider_failure_event_sink = build_v3_provider_failure_event_sink(&console_context);
+            let route_selection_event_sink = build_v3_route_selection_event_sink(&console_context);
+            let outcome = execute_responses_direct_server_outcome(
+                &state,
+                &request_headers,
+                method,
+                path.clone(),
+                request_id.clone(),
+                Some(request_identity.pipeline_id.clone()),
+                execution_id,
+                payload,
+                responses_protocol_plan
+                    .as_ref()
+                    .map(V3MetadataCenterExecutionPlan::protocol_plan),
+                None,
+                responses_request_execution_control,
+                Some(provider_failure_event_sink.clone()),
+                Some(route_selection_event_sink.clone()),
+                request_purpose,
+            )
+            .await;
+            outcome.publish_observations(
+                &state,
+                Some(&trace_scope),
+                &entry_protocol,
+                &path,
+                &request_id,
+            );
+            let closeout_ctx = V3ResponsesCloseoutContext {
+                state: &state,
+                trace_scope: &trace_scope,
+                snapshot_session_id,
+                entry_protocol: &entry_protocol,
+                path: &path,
+                request_id: &request_id,
+                console_context: &console_context,
+                started_at,
+                request_console_project_path: request_console_project_path.as_deref(),
+                front_connection_identity,
+                requested_stream,
+                terminal_evidence,
+                client_keepalive_interval,
+            };
+            closeout_v3_responses_direct_server_outcome(
+                &closeout_ctx,
+                outcome,
+                &console_payload,
+                &console_payload,
+                false,
+            )
+        })
+        .await
     } else if execution_mode == V3EntryProtocolExecutionMode::PendingNotImplemented {
         let pending_not_implemented = execution_mode.as_str();
         let Some(pending_owner) = pending_owner_symbol else {

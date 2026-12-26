@@ -44,6 +44,7 @@ pub struct V3RouteTableContext {
     pub has_unprojected_history_images: bool,
     pub has_route_policy_pool: bool,
     pub has_direct_model_match: bool,
+    pub turn_route_split: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +55,7 @@ pub struct V3RouteTableRow {
     pub history_images: Option<bool>,
     pub route_policy_pool: Option<bool>,
     pub direct_model_match: Option<bool>,
+    pub turn_route_split: Option<bool>,
     pub kind: V3RoutePlanKind,
     pub tiers: &'static [V3RouteTierSpec],
 }
@@ -67,6 +69,7 @@ pub const V3_ROUTE_TABLE: &[V3RouteTableRow] = &[
         history_images: None,
         route_policy_pool: None,
         direct_model_match: Some(true),
+        turn_route_split: None,
         kind: V3RoutePlanKind::ImageDirect,
         tiers: &[],
     },
@@ -77,6 +80,7 @@ pub const V3_ROUTE_TABLE: &[V3RouteTableRow] = &[
         history_images: None,
         route_policy_pool: None,
         direct_model_match: Some(false),
+        turn_route_split: None,
         kind: V3RoutePlanKind::ImagePool,
         tiers: &[],
     },
@@ -87,6 +91,7 @@ pub const V3_ROUTE_TABLE: &[V3RouteTableRow] = &[
         history_images: Some(false),
         route_policy_pool: Some(true),
         direct_model_match: None,
+        turn_route_split: None,
         kind: V3RoutePlanKind::RoutePolicyPool,
         tiers: &[],
     },
@@ -97,6 +102,7 @@ pub const V3_ROUTE_TABLE: &[V3RouteTableRow] = &[
         history_images: None,
         route_policy_pool: None,
         direct_model_match: None,
+        turn_route_split: None,
         kind: V3RoutePlanKind::CompactionPool,
         tiers: &[],
     },
@@ -107,8 +113,20 @@ pub const V3_ROUTE_TABLE: &[V3RouteTableRow] = &[
         history_images: None,
         route_policy_pool: None,
         direct_model_match: Some(true),
+        turn_route_split: None,
         kind: V3RoutePlanKind::DirectModelPool,
         tiers: &[],
+    },
+    V3RouteTableRow {
+        openai_images: Some(false),
+        compaction: Some(false),
+        has_image: None,
+        history_images: None,
+        route_policy_pool: None,
+        direct_model_match: Some(false),
+        turn_route_split: Some(false),
+        kind: V3RoutePlanKind::ClassifiedPool,
+        tiers: ONLY_DEFAULT_TIER,
     },
     V3RouteTableRow {
         openai_images: Some(false),
@@ -117,6 +135,7 @@ pub const V3_ROUTE_TABLE: &[V3RouteTableRow] = &[
         history_images: Some(false),
         route_policy_pool: None,
         direct_model_match: Some(false),
+        turn_route_split: Some(true),
         kind: V3RoutePlanKind::ClassifiedPool,
         tiers: ANY_NON_DEFAULT_THEN_DEFAULT,
     },
@@ -127,6 +146,7 @@ pub const V3_ROUTE_TABLE: &[V3RouteTableRow] = &[
         history_images: Some(true),
         route_policy_pool: None,
         direct_model_match: Some(false),
+        turn_route_split: Some(true),
         kind: V3RoutePlanKind::ClassifiedPool,
         tiers: ONLY_DEFAULT_TIER,
     },
@@ -137,6 +157,7 @@ pub const V3_ROUTE_TABLE: &[V3RouteTableRow] = &[
         history_images: None,
         route_policy_pool: None,
         direct_model_match: Some(false),
+        turn_route_split: Some(true),
         kind: V3RoutePlanKind::ClassifiedPool,
         tiers: IMAGE_TIERS,
     },
@@ -153,6 +174,7 @@ fn row_matches(row: &V3RouteTableRow, ctx: &V3RouteTableContext) -> bool {
         && condition(row.history_images, ctx.has_unprojected_history_images)
         && condition(row.route_policy_pool, ctx.has_route_policy_pool)
         && condition(row.direct_model_match, ctx.has_direct_model_match)
+        && condition(row.turn_route_split, ctx.turn_route_split)
 }
 
 pub fn resolve_route_table_row(ctx: &V3RouteTableContext) -> &'static V3RouteTableRow {
@@ -191,6 +213,7 @@ mod tests {
         let ctx = V3RouteTableContext {
             has_route_policy_pool: true,
             has_image: true,
+            turn_route_split: true,
             ..V3RouteTableContext::default()
         };
         assert_eq!(
@@ -198,6 +221,15 @@ mod tests {
             V3RoutePlanKind::ClassifiedPool
         );
         assert_eq!(resolve_route_table_row(&ctx).tiers, IMAGE_TIERS);
+        let ctx = V3RouteTableContext {
+            has_image: true,
+            ..V3RouteTableContext::default()
+        };
+        assert_eq!(
+            resolve_route_table_row(&ctx).kind,
+            V3RoutePlanKind::ClassifiedPool
+        );
+        assert_eq!(resolve_route_table_row(&ctx).tiers, ONLY_DEFAULT_TIER);
         let ctx = V3RouteTableContext {
             is_compaction: true,
             has_route_policy_pool: true,

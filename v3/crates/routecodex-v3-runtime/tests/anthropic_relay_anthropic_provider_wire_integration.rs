@@ -1155,3 +1155,120 @@ targets = [
     )
     .unwrap()
 }
+
+#[tokio::test]
+async fn anthropic_relay_sse_body_generation_time_counts_as_external_not_internal() {
+    ensure_isolated_provider_state_dir();
+    struct DelayedAnthropicSseTransport;
+
+    #[async_trait]
+    impl ResponsesTransport for DelayedAnthropicSseTransport {
+        async fn send(
+            &self,
+            request: V3Transport13ResponsesHttpRequest,
+        ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
+            let stream = futures_util::stream::unfold(0u8, |step| async move {
+                match step {
+                    0 => {
+                        let chunk = Bytes::from_static(
+                            b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_delay\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"MiniMax-M3\",\"content\":[]}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                        );
+                        Some((Ok(chunk), 1))
+                    }
+                    1 => {
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        let chunk = Bytes::from_static(
+                            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"delayed ok\"}}\n\nevent: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+                        );
+                        Some((Ok(chunk), 2))
+                    }
+                    _ => None,
+                }
+            });
+            Ok(V3ProviderResp14Raw::from_sse(
+                request.request_id().to_string(),
+                request.provider_id().to_string(),
+                200,
+                vec![V3ProviderResponseHeader {
+                    name: "content-type".to_string(),
+                    value: b"text/event-stream".to_vec(),
+                }],
+                Box::pin(stream),
+            ))
+        }
+    }
+
+    let manifest = compile_v3_config_05_manifest(
+        parse_v3_config_02_authoring(
+            r#"
+version = 3
+
+[servers.srv_delay_timing]
+bind = "127.0.0.1"
+port = 5555
+routing_group = "srv_delay_timing"
+endpoints = ["anthropic"]
+
+[servers.srv_delay_timing.execution]
+allowed_modes = ["relay"]
+allowed_invocation_sources = ["client"]
+allowed_transports = ["json", "sse"]
+
+[providers.stable]
+type = "anthropic"
+base_url = "http://stable.invalid/anthropic"
+default_model = "MiniMax-M3"
+auth = { type = "api_key", entries = [{ alias = "key1", env = "STABLE_TEST_KEY" }] }
+
+[providers.stable.models.MiniMax-M3]
+wire_name = "MiniMax-M3"
+supports_streaming = true
+capabilities = ["text", "tools", "reasoning"]
+
+[route_groups.srv_delay_timing.pools.default]
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "stable", model = "MiniMax-M3", key = "key1", priority = 1 },
+]
+"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    let output = execute_v3_anthropic_relay_runtime(
+        &manifest,
+        V3AnthropicRelayRuntimeInput {
+            server_id: "srv_delay_timing".to_string(),
+            failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope::new(
+                "srv_delay_timing",
+                "srv_delay_timing",
+                "sess-delay-timing",
+            )
+            .unwrap(),
+            request_id: "req-delay-timing".to_string(),
+            payload: json!({
+                "model": "MiniMax-M3",
+                "stream": true,
+                "max_tokens": 32,
+                "messages": [{"role": "user", "content": "hi"}]
+            }),
+        },
+        &DelayedAnthropicSseTransport,
+    )
+    .await
+    .expect("delayed SSE relay should succeed");
+    let timing = output
+        .observability
+        .expect("observability present")
+        .timing
+        .expect("timing summary present");
+    assert!(
+        timing.external >= std::time::Duration::from_millis(200),
+        "expected SSE body generation time in external, got {timing:?}"
+    );
+    assert!(
+        timing.internal < timing.external,
+        "expected internal < external, got {timing:?}"
+    );
+}

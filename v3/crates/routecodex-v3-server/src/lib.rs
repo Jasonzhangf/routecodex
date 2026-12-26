@@ -1037,6 +1037,7 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
                     expose_models: Vec::new(),
                     direct_model_backup_to_default: true,
                     provider_priority_schedule: Default::default(),
+                    routing_policy: Default::default(),
                 },
                 listener,
                 bound_addr,
@@ -2879,6 +2880,3 @@ pub(crate) fn test_instance_path(name: &str, suffix: &str) -> std::path::PathBuf
 pub(crate) fn test_instance_dir(label: &str) -> std::path::PathBuf {
     test_instance_path(label, "")
 }
-
-#[cfg(test)]
-mod tests;

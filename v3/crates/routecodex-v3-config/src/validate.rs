@@ -654,6 +654,12 @@ fn compile_servers(
                     expose_models: server.expose_models,
                     direct_model_backup_to_default: server.direct_model_backup_to_default,
                     provider_priority_schedule: server.provider_priority_schedule,
+                    routing_policy: V3ServerRoutingPolicyManifest {
+                        turn_route_split: server.turn_route_split,
+                        sticky_policy: server.sticky_policy,
+                        sticky_long_context_tokens: server.sticky_long_context_tokens,
+                        sticky_slot_wait_ms: server.sticky_slot_wait_ms,
+                    },
                 },
             ))
         })
@@ -846,6 +852,12 @@ fn compile_providers(
                 headers: provider.headers,
                 features: provider.features,
                 local: provider.local,
+                supply_kind: provider.supply_kind.unwrap_or(if provider.local {
+                    V3ProviderSupplyKind::Local
+                } else {
+                    V3ProviderSupplyKind::QuotaPool
+                }),
+                cache_stable: provider.cache_stable,
                 request_timeout_ms: provider.request_timeout_ms,
                 sse_first_frame_timeout_ms: Some(
                     provider

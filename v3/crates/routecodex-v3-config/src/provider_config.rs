@@ -6,7 +6,7 @@ use crate::{
     V3ProviderHealthAuthoringConfig, V3ProviderInterfaceAuthoringConfig,
     V3ProviderModelAuthoringConfig, V3ProviderRequestCleanupAuthoringConfig,
     V3ProviderResponsesAuthoringConfig, V3ProviderSemanticErrorPolicyAuthoringConfig,
-    V3ResponsesTransportKind, V3StreamingPolicy, V3WebSearchExecutionMode,
+    V3ProviderSupplyKind, V3ResponsesTransportKind, V3StreamingPolicy, V3WebSearchExecutionMode,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -181,6 +181,8 @@ pub(crate) fn compile_provider_directory(
                 compatibility_profile,
                 features: v3.features,
                 local: provider.local.unwrap_or(false),
+                supply_kind: provider.supply_kind.or(v3.supply_kind),
+                cache_stable: provider.cache_stable.or(v3.cache_stable).unwrap_or(true),
                 request_timeout_ms: provider
                     .timeout
                     .unwrap_or(DEFAULT_PROVIDER_REQUEST_TIMEOUT_MS),
@@ -479,6 +481,18 @@ pub struct V2ProviderConfig {
     /// provider may exceed the remote first-byte budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local: Option<bool>,
+    #[serde(
+        default,
+        alias = "supply_kind",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub supply_kind: Option<V3ProviderSupplyKind>,
+    #[serde(
+        default,
+        alias = "cache_stable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_stable: Option<bool>,
     /// 请求建立和非流式 body 超时（毫秒）；默认 60s。SSE 使用首帧与帧间空闲超时。
     #[serde(default)]
     pub timeout: Option<u64>,
@@ -508,6 +522,18 @@ pub struct V2ProviderV3Config {
     pub provider_request_cleanup: V3ProviderRequestCleanupAuthoringConfig,
     #[serde(default)]
     pub features: BTreeMap<String, bool>,
+    #[serde(
+        default,
+        alias = "supply_kind",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub supply_kind: Option<V3ProviderSupplyKind>,
+    #[serde(
+        default,
+        alias = "cache_stable",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_stable: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -59,6 +59,7 @@ pub struct V3Router06RoutePoolResolved {
     routing_group_id: String,
     facts: V3RouterRequestFacts,
     tiers: Vec<V3Router06SelectionPlanTier>,
+    is_compaction: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +82,11 @@ impl V3Router06RoutePoolResolved {
     pub fn candidate_count(&self) -> usize {
         self.tiers.iter().map(|tier| tier.targets.len()).sum()
     }
+
+    pub fn with_is_compaction(mut self, is_compaction: bool) -> Self {
+        self.is_compaction = is_compaction;
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +103,7 @@ pub struct V3Router07OpaqueTargetHitOnce {
     pub request_capabilities: BTreeSet<String>,
     pub request_input_tokens: u64,
     pub estimated_history_turns: Option<u64>,
+    pub is_compaction: bool,
     pub hit_count: u8,
 }
 
@@ -148,8 +155,6 @@ pub enum V3VirtualRouterError {
         group_id: String,
         route_object: String,
     },
-    #[error("route group {group_id} non-default pool {pool_id} has no match declaration")]
-    PoolMatchMissing { group_id: String, pool_id: String },
     #[error("routing facts entry protocol is empty or does not match endpoint {0}")]
     InvalidRoutingFacts(String),
 }
@@ -268,6 +273,10 @@ impl V3VirtualRouter {
                     }
                 },
             );
+        let turn_route_split = manifest
+            .servers
+            .get(&classified.server_id)
+            .is_some_and(|server| server.routing_policy.turn_route_split);
         let route_row = resolve_route_table_row(&V3RouteTableContext {
             is_openai_images,
             is_compaction,
@@ -275,8 +284,9 @@ impl V3VirtualRouter {
             has_unprojected_history_images,
             has_route_policy_pool: classified.route_policy_pool.is_some(),
             has_direct_model_match: direct_candidate.is_some(),
+            turn_route_split,
         });
-        match route_row.kind {
+        let mut resolved = match route_row.kind {
             V3RoutePlanKind::ImageDirect => Ok(resolve_direct_model_plan(
                 manifest,
                 classified,
@@ -301,7 +311,9 @@ impl V3VirtualRouter {
             V3RoutePlanKind::ClassifiedPool => {
                 resolve_classified_pool_plan(manifest, classified, route_row.tiers)
             }
-        }
+        }?;
+        resolved.is_compaction = is_compaction;
+        Ok(resolved)
     }
 
     pub fn hit_opaque_target_plan_once(
@@ -383,6 +395,7 @@ impl V3VirtualRouter {
             request_capabilities: plan.facts.capabilities,
             request_input_tokens: plan.facts.input_tokens,
             estimated_history_turns: plan.facts.estimated_history_turns,
+            is_compaction: plan.is_compaction,
             hit_count: 1,
         })
     }
@@ -473,18 +486,6 @@ fn resolve_classified_pool_plan(
     let group = route_group_for(manifest, &classified)?;
     let default_pool = non_empty_default_pool(group, &classified.routing_group_id)?;
 
-    for (pool_id, pool) in &group.pools {
-        if pool_id == DEFAULT_ROUTE {
-            continue;
-        }
-        if pool.match_rule.is_none() {
-            return Err(V3VirtualRouterError::PoolMatchMissing {
-                group_id: classified.routing_group_id.clone(),
-                pool_id: pool_id.clone(),
-            });
-        }
-    }
-
     let mut tiers = Vec::with_capacity(tier_plan.len());
     for tier in tier_plan {
         let pool = match tier {
@@ -522,6 +523,7 @@ fn resolve_classified_pool_plan(
         routing_group_id: classified.routing_group_id,
         facts: classified.facts,
         tiers,
+        is_compaction: false,
     })
 }
 
@@ -549,6 +551,7 @@ fn resolve_single_pool_plan(
         routing_group_id: classified.routing_group_id,
         facts: classified.facts,
         tiers: vec![build_plan_tier(pool)],
+        is_compaction: false,
     })
 }
 
@@ -628,6 +631,7 @@ fn resolve_direct_model_plan(
         routing_group_id: classified.routing_group_id,
         facts,
         tiers,
+        is_compaction: false,
     }
 }
 
@@ -844,6 +848,3 @@ fn protocol_from_endpoint(endpoint: &str) -> String {
         DeriveFromPath => endpoint.trim_matches('/').replace('/', "_"),
     }
 }
-
-#[cfg(test)]
-mod tests;

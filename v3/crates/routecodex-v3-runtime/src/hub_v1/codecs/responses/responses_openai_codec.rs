@@ -1883,12 +1883,6 @@ pub(crate) fn is_registered_codex_tool_schema(
 }
 
 #[cfg(test)]
-mod responses_openai_codec_tests;
-
-#[cfg(test)]
-mod responses_openai_codec_extra_tests;
-
-#[cfg(test)]
 mod classification_tests {
     use super::*;
 

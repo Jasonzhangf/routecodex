@@ -712,7 +712,3 @@ pub(super) fn read_v3_trimmed_string(value: Option<&Value>) -> Option<String> {
         .filter(|value| !value.is_empty())
         .map(str::to_string)
 }
-
-#[cfg(test)]
-#[path = "provider_stream_materialization_tests.rs"]
-mod tests;

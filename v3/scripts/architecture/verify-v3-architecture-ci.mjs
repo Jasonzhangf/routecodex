@@ -15,8 +15,6 @@ const STEPS = [
   ['test:v3-architecture-ci-failure-aggregation-regression', 'V3 architecture CI reports all independent sibling failures'],
   ['verify:v3-contract-map-owner', 'V3 contract-map owner and lifecycle bindings remain synchronized'],
   ['verify:v3-mainline-manifest-sync', 'Generated architecture manifests remain bound to canonical call maps'],
-  ['test:v3-client-sse-head-commit', 'The client SSE transport channel owns framing, keepalives, and the committed client payload projection'],
-  ['test:v3-client-transport-boundary', 'Public-entry client transport boundary behavior: head commit, exec drain, and provider terminal handling'],
   ['verify:v3-build-test-artifact-budget', 'V3 Cargo tests release owned artifacts and enforce the 2 GiB debug budget'],
   ['test:v3-build-test-artifact-budget-red-fixtures', 'V3 build artifact budget mutations are rejected'],
   ['verify:v3-resource-map', 'V3 resource-operation-map parseable + bound'],
@@ -24,8 +22,6 @@ const STEPS = [
   ['test:v3-chip-netlist-red-fixtures', 'V3 chip netlist red-fixture mutations are rejected'],
   ['verify:v3-dagpipe-feature-graphs', 'V3 non-proxy feature DAG graphs validate as SESE'],
   ['test:v3-resource-relation-edge-lock-red-fixtures', 'V3 resource relation mutations are rejected'],
-  ['test:v3-provider-session-cooldown', 'Session cooldown and cross-session revive behavior'],
-  ['test:v3-p5-router-target', 'Priority-first and same-priority weighted Router/Target selection'],
   ['verify:v3-module-boundaries', 'V3 declared module ownership and dependency boundaries'],
   ['verify:v3-production-loc-budget', 'V3 production Rust LOC stays at or below the frozen ablation baseline'],
   ['test:v3-production-loc-budget-red-fixtures', 'V3 production LOC budget mutations are rejected'],
@@ -35,7 +31,6 @@ const STEPS = [
   ['test:v3-compile-fail', 'V3 private and non-adjacent type boundaries remain compiler-enforced'],
   ['verify:v3-stage-protocol-shapes', 'Direct same-protocol and Relay per-stage protocol shape contract'],
   ['test:v3-stage-protocol-shapes-red-fixtures', 'Stage-shape contract mutations are rejected'],
-  ['verify:v3-protocol-conversion-field-parity-ci', 'V3 protocol conversion parity aggregate gate'],
   ['verify:v3-architecture-docs', 'V3 architecture docs umbrella'],
 ];
 

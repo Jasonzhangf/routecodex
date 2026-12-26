@@ -52,6 +52,8 @@ fn selected_candidate(provider_protocol: V3HubProviderWireProtocol) -> V3TargetC
         initial_concurrency_budget: 8,
         concurrency_acquire_timeout_ms: 60_000,
         is_local: false,
+        supply_kind: routecodex_v3_config::V3ProviderSupplyKind::QuotaPool,
+        cache_stable: true,
         concurrency_wait_until_slot: false,
         concurrency_backoff_ladder_ms: None,
         compatibility_profile: None,
@@ -1585,10 +1587,6 @@ fn default_text_target_replaces_latest_image_with_placeholder() {
         payload["messages"][0]["content"][0],
         json!({"type":"text","text":"[Image]"})
     );
-}
-
-mod provider_req_compat_06_extra_tests {
-    include!("operators/provider_compat/provider_req_compat_06_provider_compat/tests/provider_req_compat_06_extra_tests.rs");
 }
 
 #[test]

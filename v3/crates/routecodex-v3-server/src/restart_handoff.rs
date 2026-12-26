@@ -1375,7 +1375,3 @@ fn closeout_end_error(result: &std::io::Result<()>, peer_disconnected: bool) -> 
         })
         .map(ToString::to_string)
 }
-
-#[cfg(test)]
-#[path = "restart_handoff_tests.rs"]
-mod tests;

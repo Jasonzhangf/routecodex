@@ -471,6 +471,238 @@ pub struct V3Config03SchemaValidated {
     pub authoring: V3Config02AuthoringParsed,
 }
 
+pub const DEFAULT_STICKY_LONG_CONTEXT_TOKENS: u64 = 24_000;
+pub const DEFAULT_STICKY_SLOT_WAIT_MS: u64 = 4_000;
+
+pub(crate) fn default_sticky_long_context_tokens() -> u64 {
+    DEFAULT_STICKY_LONG_CONTEXT_TOKENS
+}
+
+pub(crate) fn default_sticky_slot_wait_ms() -> u64 {
+    DEFAULT_STICKY_SLOT_WAIT_MS
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum V3ProviderSupplyKind {
+    PayPerToken,
+    #[default]
+    QuotaPool,
+    Local,
+}
+
+impl V3ProviderSupplyKind {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::QuotaPool)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum V3ServerStickyPolicy {
+    CacheLock,
+    #[default]
+    QuotaSticky,
+    LocalFifo,
+}
+
+impl V3ServerStickyPolicy {
+    pub fn is_default(&self) -> bool {
+        matches!(self, Self::QuotaSticky)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct V3ServerRoutingPolicyManifest {
+    pub turn_route_split: bool,
+    pub sticky_policy: V3ServerStickyPolicy,
+    pub sticky_long_context_tokens: u64,
+    pub sticky_slot_wait_ms: u64,
+}
+
+impl Default for V3ServerRoutingPolicyManifest {
+    fn default() -> Self {
+        Self {
+            turn_route_split: false,
+            sticky_policy: V3ServerStickyPolicy::QuotaSticky,
+            sticky_long_context_tokens: DEFAULT_STICKY_LONG_CONTEXT_TOKENS,
+            sticky_slot_wait_ms: DEFAULT_STICKY_SLOT_WAIT_MS,
+        }
+    }
+}
+
+impl V3ServerRoutingPolicyManifest {
+    pub fn with_turn_route_split(mut self, enabled: bool) -> Self {
+        self.turn_route_split = enabled;
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V3StickySlotWaitHint {
+    pub queue_key: String,
+    pub wait_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3StickyOverrideAction {
+    KeepBound,
+    WaitForBoundSlot,
+    NormalTierSelect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct V3StickyOverrideFacts {
+    pub policy: V3ServerStickyPolicy,
+    pub has_live_bound: bool,
+    pub bound_cache_stable: bool,
+    pub is_long_context: bool,
+    pub bound_eligible: bool,
+    pub bound_saturated_waitable: bool,
+}
+
+type StickyOverrideRule = (
+    V3ServerStickyPolicy,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    V3StickyOverrideAction,
+);
+
+// @table:decisions object=StickyOverrideAction module=virtual-router-target
+const STICKY_OVERRIDE_RULES: &[StickyOverrideRule] = &[
+    // cache_lock: pin live cache-stable target regardless of context length.
+    (
+        V3ServerStickyPolicy::CacheLock,
+        Some(true),
+        Some(true),
+        None,
+        Some(true),
+        None,
+        V3StickyOverrideAction::KeepBound,
+    ),
+    (
+        V3ServerStickyPolicy::CacheLock,
+        Some(true),
+        Some(true),
+        None,
+        Some(false),
+        Some(true),
+        V3StickyOverrideAction::WaitForBoundSlot,
+    ),
+    (
+        V3ServerStickyPolicy::CacheLock,
+        None,
+        None,
+        None,
+        None,
+        None,
+        V3StickyOverrideAction::NormalTierSelect,
+    ),
+    // quota_sticky: keep live cache-stable target on long context; short context / compaction / unstable fail back normally.
+    (
+        V3ServerStickyPolicy::QuotaSticky,
+        Some(true),
+        Some(true),
+        Some(true),
+        Some(true),
+        None,
+        V3StickyOverrideAction::KeepBound,
+    ),
+    (
+        V3ServerStickyPolicy::QuotaSticky,
+        Some(true),
+        Some(true),
+        Some(true),
+        Some(false),
+        Some(true),
+        V3StickyOverrideAction::WaitForBoundSlot,
+    ),
+    (
+        V3ServerStickyPolicy::QuotaSticky,
+        None,
+        None,
+        None,
+        None,
+        None,
+        V3StickyOverrideAction::NormalTierSelect,
+    ),
+    // local_fifo: rely on normal tier priority + local FIFO queue.
+    (
+        V3ServerStickyPolicy::LocalFifo,
+        None,
+        None,
+        None,
+        None,
+        None,
+        V3StickyOverrideAction::NormalTierSelect,
+    ),
+];
+
+fn opt_bool_matches(rule: Option<bool>, actual: bool) -> bool {
+    rule.is_none_or(|expected| expected == actual)
+}
+
+pub fn resolve_sticky_override_action(facts: &V3StickyOverrideFacts) -> V3StickyOverrideAction {
+    crate::table_fsm::ordered(STICKY_OVERRIDE_RULES, |row| {
+        row.0 == facts.policy
+            && opt_bool_matches(row.1, facts.has_live_bound)
+            && opt_bool_matches(row.2, facts.bound_cache_stable)
+            && opt_bool_matches(row.3, facts.is_long_context)
+            && opt_bool_matches(row.4, facts.bound_eligible)
+            && opt_bool_matches(row.5, facts.bound_saturated_waitable)
+    })
+    .map(|row| row.6)
+    .expect("sticky override table covers every policy and state")
+}
+
+type AccountRotationSoftDrainRule = (
+    V3ServerStickyPolicy,
+    Option<bool>,
+    Option<bool>,
+    Option<bool>,
+    bool,
+);
+
+// @table:decisions object=AccountRotationSoftDrain module=virtual-router-target
+const ACCOUNT_ROTATION_SOFT_DRAIN_RULES: &[AccountRotationSoftDrainRule] = &[
+    (
+        V3ServerStickyPolicy::CacheLock,
+        Some(true),
+        Some(true),
+        None,
+        true,
+    ),
+    (
+        V3ServerStickyPolicy::QuotaSticky,
+        Some(true),
+        Some(true),
+        Some(true),
+        true,
+    ),
+    (V3ServerStickyPolicy::CacheLock, None, None, None, false),
+    (V3ServerStickyPolicy::QuotaSticky, None, None, None, false),
+    (V3ServerStickyPolicy::LocalFifo, None, None, None, false),
+];
+
+pub fn allow_account_rotation_soft_drain(
+    policy: V3ServerStickyPolicy,
+    is_long_context: bool,
+    cache_stable: bool,
+    matches_live_bound: bool,
+) -> bool {
+    crate::table_fsm::ordered(ACCOUNT_ROTATION_SOFT_DRAIN_RULES, |row| {
+        row.0 == policy
+            && opt_bool_matches(row.1, matches_live_bound)
+            && opt_bool_matches(row.2, cache_stable)
+            && opt_bool_matches(row.3, is_long_context)
+    })
+    .map(|row| row.4)
+    .expect("account rotation soft drain table covers every policy and state")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct V3ServerAuthoringConfig {
@@ -495,6 +727,14 @@ pub struct V3ServerAuthoringConfig {
         skip_serializing_if = "V3ProviderPriorityScheduleAuthoringConfig::is_default"
     )]
     pub provider_priority_schedule: V3ProviderPriorityScheduleAuthoringConfig,
+    #[serde(default = "default_true")]
+    pub turn_route_split: bool,
+    #[serde(default, skip_serializing_if = "V3ServerStickyPolicy::is_default")]
+    pub sticky_policy: V3ServerStickyPolicy,
+    #[serde(default = "default_sticky_long_context_tokens")]
+    pub sticky_long_context_tokens: u64,
+    #[serde(default = "default_sticky_slot_wait_ms")]
+    pub sticky_slot_wait_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -552,6 +792,10 @@ pub struct V3ProviderAuthoringConfig {
     /// first-byte budget below.
     #[serde(default)]
     pub local: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supply_kind: Option<V3ProviderSupplyKind>,
+    #[serde(default = "default_true")]
+    pub cache_stable: bool,
     /// 请求建立及非流式 body 的超时（毫秒）；默认 60_000（60s）。
     /// SSE 收到上游帧后使用独立的帧间空闲超时。
     #[serde(default = "default_provider_request_timeout_ms")]
@@ -1120,6 +1364,7 @@ pub struct V3ServerManifest {
     pub expose_models: Vec<String>,
     pub direct_model_backup_to_default: bool,
     pub provider_priority_schedule: V3ProviderPriorityScheduleAuthoringConfig,
+    pub routing_policy: V3ServerRoutingPolicyManifest,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1159,6 +1404,8 @@ pub struct V3ProviderManifest {
     /// Declares a provider served on this machine. Only such a provider may
     /// exceed the remote first-byte budget.
     pub local: bool,
+    pub supply_kind: V3ProviderSupplyKind,
+    pub cache_stable: bool,
     /// Provider 请求建立和非流式 body 的超时（毫秒）。
     pub request_timeout_ms: u64,
     /// provider SSE 首帧/帧间隔超时（毫秒）；None = 默认 30s。

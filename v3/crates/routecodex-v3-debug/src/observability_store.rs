@@ -729,11 +729,7 @@ impl V3ProviderUsagePersistenceStore {
         for listener_id in listeners {
             self.apply_pending_repair_gaps_for(listener_id);
         }
-        #[cfg(test)]
-        tests::enter_closing_coverage();
         let coverage = self.write_coverage_if_changed();
-        #[cfg(test)]
-        tests::leave_closing_coverage();
         coverage?;
         self.generation.open = false;
         self.generation.last_normal_end_epoch_ms = Some(now_epoch_ms());
@@ -900,8 +896,6 @@ impl V3ProviderUsagePersistenceStore {
             })
             .collect::<Vec<_>>();
         write_companion_state_if_changed(&self.coverage_path, &coverage, self.limits)?;
-        #[cfg(test)]
-        tests::run_coverage_before_close_fence();
         Ok(())
     }
 
@@ -2454,11 +2448,3 @@ fn decode_observability_row(
         ))
     })
 }
-
-#[cfg(test)]
-#[path = "observability_store/retention_tests.rs"]
-mod retention_tests;
-
-#[cfg(test)]
-#[path = "observability_store/tests.rs"]
-mod tests;

@@ -383,6 +383,89 @@ fn local_provider_validates_concurrency_backoff_ladder_and_accepts_valid_values(
 }
 
 #[test]
+fn routing_and_supply_sticky_policy_defaults_and_explicit_values_compile() {
+    use routecodex_v3_config::{
+        parse_v3_user_config_02_routing, V3ProviderSupplyKind, V3ServerStickyPolicy,
+        V3UserServerAuthoringConfig, DEFAULT_STICKY_LONG_CONTEXT_TOKENS,
+        DEFAULT_STICKY_SLOT_WAIT_MS,
+    };
+    let user_parsed = parse_v3_user_config_02_routing(
+        r#"
+version = 3
+[servers.main]
+bind = "127.0.0.1"
+port = 4444
+[servers.main.routes.default]
+tiers = [[{ use = "cc/gpt-5.5", weight = 100 }]]
+"#,
+    )
+    .expect("minimal user config parses");
+    assert!(!user_parsed.servers["main"].turn_route_split);
+    assert!(!V3UserServerAuthoringConfig::default().turn_route_split);
+
+    let default_manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(FULL_CONFIG).unwrap())
+            .expect("default config compiles");
+    let server = &default_manifest.servers["primary"];
+    assert!(server.routing_policy.turn_route_split);
+    assert_eq!(
+        server.routing_policy.sticky_policy,
+        V3ServerStickyPolicy::QuotaSticky
+    );
+    assert_eq!(
+        server.routing_policy.sticky_long_context_tokens,
+        DEFAULT_STICKY_LONG_CONTEXT_TOKENS
+    );
+    assert_eq!(
+        server.routing_policy.sticky_slot_wait_ms,
+        DEFAULT_STICKY_SLOT_WAIT_MS
+    );
+    assert_eq!(
+        default_manifest.providers["cc"].supply_kind,
+        V3ProviderSupplyKind::QuotaPool
+    );
+    assert!(default_manifest.providers["cc"].cache_stable);
+
+    let explicit = FULL_CONFIG
+        .replace(
+            "routing_group = \"primary\"",
+            "routing_group = \"primary\"\nturn_route_split = false\nsticky_policy = \"cache_lock\"\nsticky_long_context_tokens = 12000\nsticky_slot_wait_ms = 2500",
+        )
+        .replace(
+            "concurrency = { max_in_flight = 8, acquire_timeout_ms = 60000, stale_lease_ms = 300000 }",
+            "supply_kind = \"pay_per_token\"\ncache_stable = false\nconcurrency = { max_in_flight = 8, acquire_timeout_ms = 60000, stale_lease_ms = 300000 }",
+        );
+    let explicit_manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&explicit).unwrap())
+            .expect("explicit sticky policy compiles");
+    let srv = &explicit_manifest.servers["primary"];
+    assert!(!srv.routing_policy.turn_route_split);
+    assert_eq!(
+        srv.routing_policy.sticky_policy,
+        V3ServerStickyPolicy::CacheLock
+    );
+    assert_eq!(srv.routing_policy.sticky_long_context_tokens, 12_000);
+    assert_eq!(srv.routing_policy.sticky_slot_wait_ms, 2_500);
+    assert_eq!(
+        explicit_manifest.providers["cc"].supply_kind,
+        V3ProviderSupplyKind::PayPerToken
+    );
+    assert!(!explicit_manifest.providers["cc"].cache_stable);
+
+    let local_cfg = FULL_CONFIG.replace(
+        "concurrency = { max_in_flight = 8, acquire_timeout_ms = 60000, stale_lease_ms = 300000 }",
+        "local = true\nconcurrency = { max_in_flight = 4, acquire_timeout_ms = 60000, stale_lease_ms = 300000 }",
+    );
+    let local_manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&local_cfg).unwrap())
+            .expect("local provider defaults supply_kind to Local");
+    assert_eq!(
+        local_manifest.providers["cc"].supply_kind,
+        V3ProviderSupplyKind::Local
+    );
+}
+
+#[test]
 fn http_sse_keepalive_config_defaults_when_canonical_environment_input_is_absent() {
     assert_eq!(
         resolve_v3_http_sse_keepalive_ms(None, None).unwrap(),

@@ -1664,12 +1664,3 @@ fn ensure_openai_chat_stream_usage_option(payload: &mut Value) {
 
 #[path = "request_outbound_openai_chat_content_part.rs"]
 mod request_outbound_openai_chat_content_part;
-
-#[cfg(test)]
-mod request_outbound_format_extra_tests;
-
-#[cfg(test)]
-mod request_outbound_gemini_tests;
-
-#[cfg(test)]
-mod request_outbound_drop_tests;

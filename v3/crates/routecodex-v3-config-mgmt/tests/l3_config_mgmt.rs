@@ -220,6 +220,8 @@ fn provider_file_write_then_read_roundtrip() {
             models: Default::default(),
             v3: None,
             local: None,
+            supply_kind: None,
+            cache_stable: None,
             timeout: None,
             sse_first_frame_timeout_ms: None,
             headers: Default::default(),
@@ -333,6 +335,10 @@ fn invalid_commit_fails_without_touching_file() {
             expose_models: vec![],
             direct_model_backup_to_default: true,
             provider_priority_schedule: Default::default(),
+            turn_route_split: false,
+            sticky_policy: Default::default(),
+            sticky_long_context_tokens: routecodex_v3_config::DEFAULT_STICKY_LONG_CONTEXT_TOKENS,
+            sticky_slot_wait_ms: routecodex_v3_config::DEFAULT_STICKY_SLOT_WAIT_MS,
         },
     );
     broken

@@ -483,6 +483,7 @@ mod tests {
                     request_capabilities: BTreeSet::from(["text".to_string()]),
                     request_input_tokens: 1,
                     estimated_history_turns: None,
+                    is_compaction: false,
                     hit_count: 1,
                 },
                 candidate: V3TargetCandidate {
@@ -510,6 +511,8 @@ mod tests {
                     initial_concurrency_budget: 8,
                     concurrency_acquire_timeout_ms: 60_000,
                     is_local: false,
+                    supply_kind: routecodex_v3_config::V3ProviderSupplyKind::QuotaPool,
+                    cache_stable: true,
                     concurrency_wait_until_slot: false,
                     concurrency_backoff_ladder_ms: None,
                     compatibility_profile: None,

@@ -460,6 +460,8 @@ fn generate_v2_provider_config_file_writes_camel_case_keys() {
             models: BTreeMap::new(),
             v3: None,
             local: None,
+            supply_kind: None,
+            cache_stable: None,
             timeout: None,
             sse_first_frame_timeout_ms: None,
             headers: BTreeMap::new(),

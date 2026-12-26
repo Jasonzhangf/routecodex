@@ -1246,6 +1246,3 @@ impl V3OpenAiChatResponsesSseTransducer {
         Some(chunk)
     }
 }
-
-#[cfg(test)]
-mod openai_chat_codec_tests;

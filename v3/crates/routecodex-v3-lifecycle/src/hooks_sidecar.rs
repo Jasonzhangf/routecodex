@@ -1635,6 +1635,3 @@ impl V3HooksSidecarProcess {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests;

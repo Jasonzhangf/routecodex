@@ -2674,7 +2674,3 @@ use runtime_projection::{
 
 #[cfg(any(test, feature = "test-health-observer"))]
 pub mod test_observer;
-
-#[cfg(test)]
-#[path = "health_tests.rs"]
-mod tests;

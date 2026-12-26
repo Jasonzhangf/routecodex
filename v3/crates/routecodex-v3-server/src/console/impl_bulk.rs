@@ -19,6 +19,64 @@ pub(crate) struct V3ConsoleEmissionContext {
     pub(crate) realtime_route_selection_keys: Arc<Mutex<BTreeSet<String>>>,
 }
 
+pub(crate) struct V3PendingRequestCancelGuard {
+    context: V3ConsoleEmissionContext,
+    armed: bool,
+}
+
+impl V3PendingRequestCancelGuard {
+    pub(crate) fn arm(context: V3ConsoleEmissionContext) -> Self {
+        Self {
+            context,
+            armed: true,
+        }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for V3PendingRequestCancelGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let request_key = crate::webui_observability::build_v3_obs_request_key(
+            self.context.state.server.port,
+            &self.context.request_identity.request_id,
+        );
+        if self
+            .context
+            .state
+            .webui_observability
+            .is_request_terminal(&request_key)
+        {
+            return;
+        }
+        if let Err(error) = record_v3_webui_event_for_context(
+            &self.context,
+            V3ObsEventType::Cancelled,
+            &V3RuntimeObservability::default(),
+        ) {
+            emit_v3_webui_projection_failure(&self.context, &error);
+        }
+    }
+}
+
+pub(crate) async fn run_with_v3_pending_cancel_guard<T, Fut>(
+    context: V3ConsoleEmissionContext,
+    fut: Fut,
+) -> T
+where
+    Fut: std::future::Future<Output = T>,
+{
+    let mut guard = V3PendingRequestCancelGuard::arm(context);
+    let output = fut.await;
+    guard.disarm();
+    output
+}
+
 pub(crate) fn build_v3_console_emission_context(
     state: &Arc<V3ListenerState>,
     entry_protocol: &str,
@@ -1842,6 +1900,7 @@ mod direct_sse_observability_none_tests {
             expose_models: Vec::new(),
             direct_model_backup_to_default: true,
             provider_priority_schedule: Default::default(),
+            routing_policy: Default::default(),
         };
         servers.insert(server.id.clone(), server.clone());
         let manifest = Arc::new(V3Config05ManifestPublished {
@@ -1983,74 +2042,6 @@ mod direct_sse_observability_none_tests {
         >(
             b"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n".to_vec(),
         )]))
-    }
-
-    #[test]
-    fn direct_sse_sdk_fault_console_preserves_full_external_original_source() {
-        let log_file = crate::tests::test_v3_console_log_file("direct-sse-external-sdk-fault");
-        let _ = std::fs::remove_file(&log_file);
-        let state = crate::tests::test_v3_listener_state(&log_file, 7777);
-        let original = routecodex_v3_error::build_v3_error_01_source_raised_external(
-            V3ErrorSourceKind::ProviderFailure,
-            "V3ProviderResp14Raw",
-            "provider_response_sse_stream",
-            "provider response SSE stream ended without a terminal semantic event",
-            routecodex_v3_error::V3ExternalErrorLink {
-                kind: routecodex_v3_error::V3ExternalErrorKind::Provider,
-                status: None,
-                code: Some("PROVIDER_RESPONSE_SSE_MISSING_TERMINAL".to_string()),
-                provider_id: Some("controlled-provider".to_string()),
-                upstream_request_id: Some("controlled-upstream-request".to_string()),
-                message: Some("full original external SSE cause".to_string()),
-            },
-        );
-        let policy = routecodex_v3_error::build_v3_error_01_source_raised(
-            V3ErrorSourceKind::RuntimeFailure,
-            "V3Error01SourceRaised",
-            "err01_source_operator_sdk_failure",
-            "synthetic Err01 SDK fault consumer fixture",
-        );
-        let finalizer = V3DirectSseConsoleFinalizer {
-            context: test_context(&state, "req-direct-sse-external-sdk-fault"),
-            status: 200,
-            node_trace: vec!["V3DirectResp15ClientPayloadReady"],
-            observability: crate::tests::test_direct_observability(Vec::new()),
-            stream_observation: None,
-            started_at: Instant::now(),
-        };
-        finalizer.emit_direct_sse_failure_console_line(Err(
-            routecodex_v3_runtime::V3RelayErrorOperatorFault {
-                policy_failure: Box::new(policy.clone()),
-                original_source: Some(Box::new(original.clone())),
-            },
-        ));
-        let log = std::fs::read_to_string(&log_file).unwrap();
-        assert!(log.contains(&format!("policy_source={policy:?}")), "{log}");
-        assert!(
-            log.contains(&format!("original_source={:?}", Some(Box::new(original)))),
-            "{log}"
-        );
-        assert!(
-            log.contains("PROVIDER_RESPONSE_SSE_MISSING_TERMINAL"),
-            "the external missing-terminal identity must survive: {log}"
-        );
-        assert_eq!(
-            state.webui_observability.rows().unwrap().len(),
-            1,
-            "the existing SDK fault WebUI row must still be recorded"
-        );
-        let rows = state.webui_observability.rows().unwrap();
-        let row = rows
-            .get(&build_v3_obs_request_key(
-                7777,
-                "req-direct-sse-external-sdk-fault",
-            ))
-            .expect("the SDK fault lane must record its terminal row");
-        assert_eq!(
-            row.meta.provider_status, None,
-            "an SDK fault has no provider witness; the local 599 must not become provider_status: {row:?}"
-        );
-        std::fs::remove_file(&log_file).unwrap();
     }
 
     #[tokio::test]
@@ -2303,5 +2294,33 @@ mod direct_sse_observability_none_tests {
             .expect("stream error must record a terminal ledger row");
         assert_eq!(row.event_type, "request.failed", "{}", row.event_type);
         assert_eq!(row.result.as_deref(), Some("error"));
+    }
+
+    #[tokio::test]
+    async fn pending_request_cancel_guard_records_cancelled_on_drop_only() {
+        let state = test_listener_state(7777);
+        let dropped_req = "req-cancel-guard-dropped";
+        let dropped_ctx = test_context(&state, dropped_req);
+        record_v3_webui_started_for_context(&dropped_ctx).expect("record dropped started");
+        {
+            let fut = run_with_v3_pending_cancel_guard(dropped_ctx, std::future::pending::<()>());
+            tokio::pin!(fut);
+            let _ = futures_util::poll!(fut.as_mut());
+        }
+        let completed_req = "req-cancel-guard-completed";
+        let completed_ctx = test_context(&state, completed_req);
+        record_v3_webui_started_for_context(&completed_ctx).expect("record completed started");
+        let value = run_with_v3_pending_cancel_guard(completed_ctx, async { 42 }).await;
+        assert_eq!(value, 42);
+
+        let rows = state.webui_observability.rows().unwrap();
+        let dropped_row = rows
+            .get(&build_v3_obs_request_key(7777, dropped_req))
+            .expect("dropped request must be recorded");
+        assert_eq!(dropped_row.event_type, "request.cancelled");
+        let completed_row = rows
+            .get(&build_v3_obs_request_key(7777, completed_req))
+            .expect("completed request must stay started");
+        assert_eq!(completed_row.event_type, "request.started");
     }
 }

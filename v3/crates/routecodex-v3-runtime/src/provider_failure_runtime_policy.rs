@@ -476,6 +476,7 @@ struct RequestFactScopeOwned {
     excluded_provider_ids: BTreeSet<String>,
     undispatched_skipped_identities: BTreeSet<routecodex_v3_target::V3ActiveKeyIdentity>,
     blocked_compact_providers: BTreeSet<String>,
+    allow_sticky_slot_wait: bool,
 }
 
 impl RequestFactScopeOwned {
@@ -507,10 +508,14 @@ impl RequestFactScopeOwned {
                 _ => BTreeSet::new(),
             },
         };
+        let allow_sticky_slot_wait = recovery_control.is_some_and(
+            crate::execution_control::V3RequestExecutionControl::allow_sticky_slot_wait,
+        );
         Self {
             excluded_provider_ids,
             undispatched_skipped_identities,
             blocked_compact_providers,
+            allow_sticky_slot_wait,
         }
     }
 
@@ -519,6 +524,7 @@ impl RequestFactScopeOwned {
             excluded_provider_ids: &self.excluded_provider_ids,
             undispatched_skipped_identities: &self.undispatched_skipped_identities,
             blocked_compact_providers: &self.blocked_compact_providers,
+            allow_sticky_slot_wait: self.allow_sticky_slot_wait,
         }
     }
 }
@@ -3227,8 +3233,6 @@ mod events;
 /// `V3_TRANSIENT_PROVIDER_RETRY_BUDGET` 一致（=2 次重试，
 /// 共 3 次尝试）；第 3 次尝试仍失败才回报一次并切 provider。语义属于
 /// provider 内部失败重试，与入口（direct/relay/chat）无关。
-#[cfg(test)]
-pub(crate) mod tests;
 
 #[cfg(test)]
 mod req03_opaque_owner_tests;

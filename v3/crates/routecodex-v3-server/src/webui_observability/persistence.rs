@@ -846,6 +846,15 @@ impl V3WebuiObservability {
         )
     }
 
+    pub(crate) fn is_request_terminal(&self, request_key: &str) -> bool {
+        self.inner.lock().ok().is_some_and(|inner| {
+            inner
+                .requests
+                .get(request_key)
+                .is_some_and(|row| row.result.is_some())
+        })
+    }
+
     pub(crate) fn record_observed(
         &self,
         event_type: V3ObsEventType,

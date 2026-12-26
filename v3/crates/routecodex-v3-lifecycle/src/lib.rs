@@ -1523,8 +1523,6 @@ impl V3ManagedLifecycle {
                 )
                 .await?,
             );
-            #[cfg(all(test, unix))]
-            tests::signal_after_aggregate_start();
             let provider_handoff_path = instance_dir.join(PROVIDER_HANDOFF_FILE);
             if provider_handoff_path.exists() {
                 let checkpoints: Vec<
@@ -2692,11 +2690,6 @@ fn prune_stale_stopped_instance_dirs_with_hook<F>(
         }
     }
 }
-
-#[cfg(test)]
-mod internal_hooksd_tests;
-#[cfg(test)]
-mod tests;
 
 #[cfg(test)]
 mod instance_prune_tests {

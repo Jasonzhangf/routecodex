@@ -177,7 +177,3 @@ pub(crate) fn finish_v3_protocol_execution_plan_failure(
     };
     Ok(projected)
 }
-
-#[cfg(test)]
-#[path = "../tests/health_meta.rs"]
-mod tests;

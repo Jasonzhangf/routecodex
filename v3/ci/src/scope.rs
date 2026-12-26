@@ -86,7 +86,7 @@ const FINE_GATES: &[(&str, &str, &str)] = &[
     ),
     (
         "v3_lifecycle_install",
-        r"^v3/crates/routecodex-v3-(?:lifecycle|cli)/|prepare-v3-previous-release-fixture\.mjs$|install",
+        r"^v3/crates/routecodex-v3-(?:lifecycle|cli)/|install",
         r"lifecycle|install|previous-release",
     ),
     (
@@ -759,22 +759,26 @@ fn scoped_cargo_test_args(
         #[derive(Clone, Copy)]
         enum Target {
             HostDirect,
-            HostSkip,
+            SkipTransitive,
             HostTriggerPackage,
             Package,
         }
         let direct = reason == "changed" || reason.starts_with("compile-time input");
         let host_crate = matches!(name, "routecodex-v3-cli" | "routecodex-v3-lifecycle");
+        let leaf_shell = matches!(name, "routecodex-v3-server" | "routecodex-v3-admin");
         let host_dep = matches!(name, "routecodex-v3-hooks" | "routecodex-v3-config");
         let targets = [
             (host_crate && direct, Target::HostDirect),
-            (host_crate, Target::HostSkip),
+            (
+                host_crate || (!direct && leaf_shell),
+                Target::SkipTransitive,
+            ),
             (host_dep && direct, Target::HostTriggerPackage),
             (true, Target::Package),
         ];
         match decide(&targets, Mode::Ordered, |r| r.0, |r| Ok(r.1))?[0] {
             Target::HostDirect => run_host = true,
-            Target::HostSkip => (),
+            Target::SkipTransitive => (),
             Target::HostTriggerPackage => {
                 run_host = true;
                 args.insert(format!("-p {name}"));

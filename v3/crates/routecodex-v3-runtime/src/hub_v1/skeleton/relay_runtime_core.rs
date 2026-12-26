@@ -1721,6 +1721,7 @@ where
             fail_or_continue_relay!($selected, $failure, $code, false, Some($obs))
         };
         ($selected:expr, $failure:expr, $code:expr, $timed_out:expr, $stream_obs:expr $(,)?) => {{
+            runtime_timing.finish_external_if_active_nonfatal(request_id, "relay_attempt_failure");
             refill.round = None;
             let overload_candidate = $selected.candidate.clone();
             let failure_val = $failure;
@@ -1797,9 +1798,13 @@ where
                     $stream_obs,
                 ));
             }
+            let same_provider = retry_state
+                .selected_provider_id()
+                .is_some_and(|next_provider| next_provider == overload_candidate.provider_id);
             retry_state
                 .backoff(
                     active_attempt_dispatched,
+                    same_provider,
                     request_execution_control
                         .attempt_budget()
                         .residence_deadline(),
@@ -2124,7 +2129,7 @@ where
             retry_state.last_external_http_mut(),
             &runtime_timing,
             request_id,
-            Some("relay_transport_response"),
+            None,
             Some("relay_transport_error"),
         ) {
             Ok(raw) => raw,
@@ -2376,6 +2381,8 @@ where
         let first_provider_attempt = retry_state.send_attempts() == 1;
         match provider_raw.into_body() {
             V3ProviderResponseBody::Json(bytes) => {
+                runtime_timing
+                    .finish_external_if_active_nonfatal(request_id, "relay_json_body_received");
                 let provider_value: Value = match serde_json::from_slice(&bytes) {
                     Ok(value) => value,
                     Err(error) => {
@@ -2517,6 +2524,8 @@ where
                     &selected_target_provider_id,
                 )
                 .await;
+                runtime_timing
+                    .finish_external_if_active_nonfatal(request_id, "relay_sse_materialized");
                 if let Some(error) = take_local_sse_failure(&local_failure) {
                     return Err(V3RelayCoreError::ExecutionControlResponse(
                         error.to_string(),
@@ -2569,6 +2578,8 @@ where
                         }
                     }
                 }
+                runtime_timing
+                    .finish_external_if_active_nonfatal(request_id, "relay_sse_buffered_chunks");
                 if let Some(error) = take_local_sse_failure(&local_failure) {
                     return Err(V3RelayCoreError::ExecutionControlResponse(
                         error.to_string(),
@@ -2709,6 +2720,10 @@ where
                 let guarded_stream = match first_frame_result {
                     Ok(stream) => stream,
                     Err(error @ V3ProviderError::ClientDisconnect { .. }) => {
+                        runtime_timing.finish_external_if_active_nonfatal(
+                            request_id,
+                            "relay_sse_client_disconnect",
+                        );
                         // The client owns this lifecycle termination. Do not feed it
                         // into provider Error01-05, health, retry, or reselect.
                         let failure = provider_runtime_failure(error, &selected_target_provider_id);
@@ -2764,6 +2779,10 @@ where
                             stream,
                             &stream_observation,
                         ).await;
+                    runtime_timing.finish_external_if_active_nonfatal(
+                        request_id,
+                        "relay_sse_to_json_materialized",
+                    );
                     if let Some(error) = take_local_sse_failure(&local_failure) {
                         return Err(V3RelayCoreError::Target(format!(
                             "V3ExecutionAttemptPayloadStore relay local resource failure: {error}"
@@ -3010,6 +3029,8 @@ where
                         }
                     }
                 };
+                runtime_timing
+                    .finish_external_if_active_nonfatal(request_id, "relay_sse_stream_collected");
                 if stream_failure.is_none() && C::ENTRY_PROTOCOL == V3HubEntryProtocol::OpenAiChat {
                     if let Err(error) = compile_v3_hub_relay_response_hooks()
                         .govern_complete_chat_sse(&mut committed_attempt, &namespace_registry)

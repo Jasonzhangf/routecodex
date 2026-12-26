@@ -267,84 +267,89 @@ pub(crate) async fn execute_v3_openai_images_direct_server_outcome(
         request_headers,
         &console_payload,
     );
-    let provider_failure_event_sink = build_v3_provider_failure_event_sink(&console_context);
-    let route_selection_event_sink = build_v3_route_selection_event_sink(&console_context);
-    let raw = build_v3_server_03_http_request_raw_with_purpose_and_scope(
-        state.server.id.clone(),
-        provider_failure_session_scope,
-        request_id.clone(),
-        execution_id,
-        method,
-        path.clone(),
-        request_purpose,
-        Some(state.server.port),
-        Some(request_identity.pipeline_id.clone()),
-        payload,
-    )
-    .with_raw_http_body(raw_http_body);
-    let now_epoch_ms = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-        Ok(duration) => duration.as_millis() as u64,
-        Err(_) => 0,
-    };
-    let output = routecodex_v3_runtime::execute_v3_direct_runtime_kernel_core_with_active_keys::<
-        routecodex_v3_runtime::V3ImagesDirectCodec,
-        _,
-    >(
-        (),
-        &state.manifest,
-        raw,
-        routecodex_v3_runtime::default_responses_transport(),
-        state.provider_health.runtime_health(),
-        now_epoch_ms,
-        true,
-        Some(&provider_failure_event_sink),
-        Some(&route_selection_event_sink),
-        state.active_keys.clone(),
-    )
-    .await;
-    if output.protocol_relay_handoff.is_some() {
-        return error_output_response_for_server(
-            &state.server,
-            &path,
-            &request_id,
-            project_http_input_error(
-                V3HttpBoundaryErrorKind::EndpointNotEnabled,
-                "openai_images is Direct-only and cannot enter Hub Relay",
-            ),
-            None,
+    run_with_v3_pending_cancel_guard(console_context.clone(), async {
+        let provider_failure_event_sink = build_v3_provider_failure_event_sink(&console_context);
+        let route_selection_event_sink = build_v3_route_selection_event_sink(&console_context);
+        let raw = build_v3_server_03_http_request_raw_with_purpose_and_scope(
+            state.server.id.clone(),
+            provider_failure_session_scope,
+            request_id.clone(),
+            execution_id,
+            method,
+            path.clone(),
+            request_purpose,
+            Some(state.server.port),
+            Some(request_identity.pipeline_id.clone()),
+            payload,
+        )
+        .with_raw_http_body(raw_http_body);
+        let now_epoch_ms = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        {
+            Ok(duration) => duration.as_millis() as u64,
+            Err(_) => 0,
+        };
+        let output =
+            routecodex_v3_runtime::execute_v3_direct_runtime_kernel_core_with_active_keys::<
+                routecodex_v3_runtime::V3ImagesDirectCodec,
+                _,
+            >(
+                (),
+                &state.manifest,
+                raw,
+                routecodex_v3_runtime::default_responses_transport(),
+                state.provider_health.runtime_health(),
+                now_epoch_ms,
+                true,
+                Some(&provider_failure_event_sink),
+                Some(&route_selection_event_sink),
+                state.active_keys.clone(),
+            )
+            .await;
+        if output.protocol_relay_handoff.is_some() {
+            return error_output_response_for_server(
+                &state.server,
+                &path,
+                &request_id,
+                project_http_input_error(
+                    V3HttpBoundaryErrorKind::EndpointNotEnabled,
+                    "openai_images is Direct-only and cannot enter Hub Relay",
+                ),
+                None,
+            );
+        }
+        if let Some(disposition) = output.terminal_disposition {
+            return record_and_respond_provider_terminal(
+                state,
+                front_connection_identity,
+                "openai_images",
+                &path,
+                &request_id,
+                output.client_payload.status,
+                output.error_chain.as_deref().unwrap_or(&[]),
+                output.diagnostic_source.as_ref(),
+                disposition,
+                None,
+                true,
+                false,
+            );
+        }
+        let mut frame = build_v3_server_16_http_frame_from_v3_resp_15(
+            output.client_payload,
+            output.node_trace,
+            output.error_chain,
         );
-    }
-    if let Some(disposition) = output.terminal_disposition {
-        return record_and_respond_provider_terminal(
-            state,
-            front_connection_identity,
-            "openai_images",
-            &path,
-            &request_id,
-            output.client_payload.status,
-            output.error_chain.as_deref().unwrap_or(&[]),
-            output.diagnostic_source.as_ref(),
-            disposition,
+        frame.observability = output.observability;
+        frame.stream_observation = output.stream_observation;
+        let stream_console_finalizer =
+            emit_v3_direct_frame_console_lines(&console_context, &frame, started_at);
+        responses_direct_output_response_with_console_for_protocol(
+            frame,
+            stream_console_finalizer,
             None,
-            true,
-            false,
-        );
-    }
-    let mut frame = build_v3_server_16_http_frame_from_v3_resp_15(
-        output.client_payload,
-        output.node_trace,
-        output.error_chain,
-    );
-    frame.observability = output.observability;
-    frame.stream_observation = output.stream_observation;
-    let stream_console_finalizer =
-        emit_v3_direct_frame_console_lines(&console_context, &frame, started_at);
-    responses_direct_output_response_with_console_for_protocol(
-        frame,
-        stream_console_finalizer,
-        None,
-        V3SseClientProtocol::OpenAiChat,
-    )
+            V3SseClientProtocol::OpenAiChat,
+        )
+    })
+    .await
 }
 
 pub(crate) async fn execute_v3_openai_chat_direct_server_outcome(
@@ -371,8 +376,9 @@ pub(crate) async fn execute_v3_openai_chat_direct_server_outcome(
         request_headers,
         &console_payload,
     );
-    let provider_failure_event_sink = build_v3_provider_failure_event_sink(&console_context);
-    let route_selection_event_sink = build_v3_route_selection_event_sink(&console_context);
+    run_with_v3_pending_cancel_guard(console_context.clone(), async {
+        let provider_failure_event_sink = build_v3_provider_failure_event_sink(&console_context);
+        let route_selection_event_sink = build_v3_route_selection_event_sink(&console_context);
     // Same-protocol Direct transport handoff requires the request pipeline
     // identity; without it the provider transport handoff scope is incomplete.
     let raw = build_v3_server_03_http_request_raw_with_purpose_and_scope(
@@ -673,6 +679,8 @@ pub(crate) async fn execute_v3_openai_chat_direct_server_outcome(
         Some(capture) => capture.defer_into(response),
         None => response,
     }
+    })
+    .await
 }
 
 pub(crate) async fn execute_v3_anthropic_direct_server_outcome(
@@ -717,8 +725,9 @@ pub(crate) async fn execute_v3_anthropic_direct_server_outcome(
         request_headers,
         &payload,
     );
-    let failure_sink = build_v3_provider_failure_event_sink(&console_context);
-    let selection_sink = build_v3_route_selection_event_sink(&console_context);
+    run_with_v3_pending_cancel_guard(console_context.clone(), async {
+        let failure_sink = build_v3_provider_failure_event_sink(&console_context);
+        let selection_sink = build_v3_route_selection_event_sink(&console_context);
     let raw = build_v3_server_03_http_request_raw_with_purpose_and_scope(
         state.server.id.clone(),
         failure_session_scope.clone(),
@@ -899,6 +908,8 @@ pub(crate) async fn execute_v3_anthropic_direct_server_outcome(
         Some(capture) => capture.defer_into(response),
         None => response,
     }
+    })
+    .await
 }
 
 pub(crate) async fn execute_v3_gemini_direct_server_outcome(
@@ -929,8 +940,9 @@ pub(crate) async fn execute_v3_gemini_direct_server_outcome(
         request_headers,
         &payload,
     );
-    let failure_sink = build_v3_provider_failure_event_sink(&console_context);
-    let selection_sink = build_v3_route_selection_event_sink(&console_context);
+    run_with_v3_pending_cancel_guard(console_context.clone(), async {
+        let failure_sink = build_v3_provider_failure_event_sink(&console_context);
+        let selection_sink = build_v3_route_selection_event_sink(&console_context);
     let raw = build_v3_server_03_http_request_raw_with_purpose_and_scope(
         state.server.id.clone(),
         failure_session_scope.clone(),
@@ -1126,6 +1138,8 @@ pub(crate) async fn execute_v3_gemini_direct_server_outcome(
         Some(capture) => capture.defer_into(response),
         None => response,
     }
+    })
+    .await
 }
 
 pub(crate) fn gemini_relay_output_response(

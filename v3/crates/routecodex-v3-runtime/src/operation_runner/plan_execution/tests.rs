@@ -744,3 +744,77 @@ fn typed_planning_failure_is_sdk_error_and_keeps_original_source() {
     };
     assert_eq!(source, expected);
 }
+
+#[tokio::test]
+async fn sticky_bound_slot_wait_stays_on_bound_when_released_and_spills_on_timeout() {
+    use routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker;
+    let tracker = V3InFlightTracker::process_shared();
+    let queue_key = format!("sticky-wait-test-{}:k1", std::process::id());
+
+    // Case A: bound slot releases before sticky deadline -> stays on bound provider.
+    let control_hit = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    let guard_hit = tracker.enter(&queue_key);
+    let qk_release = queue_key.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        drop(guard_hit);
+        let _ = qk_release;
+    });
+    let mut attempts_hit = 0usize;
+    let outcome_hit: Result<&'static str, Option<V3SaturatedWaitPolicy>> =
+        run_with_concurrency_wait_shell(
+            Some(&control_hit),
+            None,
+            false,
+            || {
+                attempts_hit += 1;
+                if !control_hit.allow_sticky_slot_wait() {
+                    return Ok("spilled-to-tier1");
+                }
+                if tracker.in_flight(&queue_key) == 0 {
+                    Ok("kept-bound")
+                } else {
+                    Err(Some(V3SaturatedWaitPolicy {
+                        queue_key: queue_key.clone(),
+                        acquire_timeout_ms: 80,
+                        wait_until_slot: false,
+                        sticky_slot_wait_ms: Some(80),
+                    }))
+                }
+            },
+            |err| err.clone(),
+        )
+        .await;
+    assert_eq!(outcome_hit, Ok("kept-bound"));
+    assert!(control_hit.allow_sticky_slot_wait());
+    assert!(attempts_hit >= 2);
+
+    // Case B: bound slot stays busy past sticky deadline -> expires and spills cleanly.
+    let control_spill = crate::execution_control::V3RequestExecutionControl::for_isolated_tests();
+    let _guard_hold = tracker.enter(&queue_key);
+    let outcome_spill: Result<&'static str, Option<V3SaturatedWaitPolicy>> =
+        run_with_concurrency_wait_shell(
+            Some(&control_spill),
+            None,
+            false,
+            || {
+                if !control_spill.allow_sticky_slot_wait() {
+                    return Ok("spilled-to-tier1");
+                }
+                if tracker.in_flight(&queue_key) == 0 {
+                    Ok("kept-bound")
+                } else {
+                    Err(Some(V3SaturatedWaitPolicy {
+                        queue_key: queue_key.clone(),
+                        acquire_timeout_ms: 50,
+                        wait_until_slot: false,
+                        sticky_slot_wait_ms: Some(50),
+                    }))
+                }
+            },
+            |err| err.clone(),
+        )
+        .await;
+    assert_eq!(outcome_spill, Ok("spilled-to-tier1"));
+    assert!(!control_spill.allow_sticky_slot_wait());
+}

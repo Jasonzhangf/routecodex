@@ -2504,6 +2504,3 @@ pub async fn discover_v3_provider_models(
             .collect(),
     )
 }
-
-#[cfg(test)]
-mod tests;

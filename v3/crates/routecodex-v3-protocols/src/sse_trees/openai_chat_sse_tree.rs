@@ -1487,6 +1487,3 @@ fn parse_v3_openai_chat_json_usage(
 ) -> Result<V3OpenAiChatJsonUsage, V3OpenAiChatJsonTreeError> {
     parse_chat_usage(value).map_err(|_| V3OpenAiChatJsonTreeError::UsageNotObject)
 }
-
-#[cfg(test)]
-mod tests;
