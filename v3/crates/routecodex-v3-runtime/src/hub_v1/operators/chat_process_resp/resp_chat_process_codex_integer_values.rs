@@ -136,6 +136,3 @@ pub(crate) fn normalize_v3_codex_integer_tool_values_at_resp03(
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

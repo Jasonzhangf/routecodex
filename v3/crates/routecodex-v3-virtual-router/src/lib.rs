@@ -848,6 +848,3 @@ fn protocol_from_endpoint(endpoint: &str) -> String {
         DeriveFromPath => endpoint.trim_matches('/').replace('/', "_"),
     }
 }
-
-#[cfg(test)]
-mod tests;

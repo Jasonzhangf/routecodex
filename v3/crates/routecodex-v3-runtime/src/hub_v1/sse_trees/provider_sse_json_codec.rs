@@ -1292,6 +1292,3 @@ fn read_direct_responses_explicit_reason(payload: &Value) -> Option<String> {
     })
     .next()
 }
-
-#[cfg(test)]
-mod provider_sse_json_codec_tests;

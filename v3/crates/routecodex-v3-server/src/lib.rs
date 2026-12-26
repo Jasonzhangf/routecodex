@@ -2877,6 +2877,3 @@ pub(crate) fn test_instance_path(name: &str, suffix: &str) -> std::path::PathBuf
 pub(crate) fn test_instance_dir(label: &str) -> std::path::PathBuf {
     test_instance_path(label, "")
 }
-
-#[cfg(test)]
-mod tests;

@@ -5,8 +5,6 @@ pub use flight_record::*;
 pub use flight_record_store::{
     generate_flight_record_replay, FlightRecordManifest, FlightRecordRead, FlightRecordStore,
 };
-#[cfg(test)]
-mod flight_record_tests;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};

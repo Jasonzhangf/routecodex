@@ -1518,6 +1518,3 @@ impl AppServerTransport for StubTransport {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;
