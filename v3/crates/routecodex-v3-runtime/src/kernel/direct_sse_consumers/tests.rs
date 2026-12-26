@@ -586,3 +586,39 @@ fn direct_consumer_separates_duplicate_call_ids_by_item_type_and_keeps_index_reg
     );
     assert_eq!(third_delta.data_value().unwrap()["item_id"], "third_item");
 }
+
+#[test]
+fn direct_consumer_anthropic_and_gemini_projection_use_changed_bit_for_pass_and_rewrite() {
+    let mut anthropic = V3DirectSseContentConsumer::default()
+        .with_provider_protocol(V3HubProviderWireProtocol::Anthropic);
+    let mut clean = SseObjectFrame::from_json(
+        r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":5}}"#,
+    )
+    .unwrap();
+    let before = clean.data_value().unwrap().clone();
+    assert_eq!(
+        anthropic.consume(&mut clean).unwrap(),
+        SseObjectConsumerAction::Pass
+    );
+    assert_eq!(clean.data_value().unwrap(), &before);
+
+    let mut gemini = V3DirectSseContentConsumer::default()
+        .with_provider_protocol(V3HubProviderWireProtocol::Gemini);
+    let mut cipher = SseObjectFrame::from_json(
+        r#"{"candidates":[{"content":{"parts":[{"text":"hi"}]}}],"encrypted_content":"rsn_secret"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        gemini.consume(&mut cipher).unwrap(),
+        SseObjectConsumerAction::RewriteData
+    );
+    assert!(cipher
+        .data_value()
+        .unwrap()
+        .get("encrypted_content")
+        .is_none());
+    assert_eq!(
+        cipher.data_value().unwrap()["candidates"][0]["content"]["parts"][0]["text"],
+        "hi"
+    );
+}

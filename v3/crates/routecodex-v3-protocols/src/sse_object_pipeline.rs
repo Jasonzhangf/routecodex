@@ -50,30 +50,63 @@ impl SseObjectFrame {
 
     pub fn from_frame(frame: &SseTransportIn03ValidatedFrameStream) -> Self {
         let mut event_name = None;
-        let mut data_lines = Vec::new();
+        let mut single_data: Option<&str> = None;
+        let mut data_lines: Option<Vec<String>> = None;
         for field in frame.frame().fields() {
             if let SseField::Named { name, value } = field {
                 match name.as_str() {
                     "event" => event_name = Some(value.clone()),
-                    "data" => data_lines.push(value.clone()),
+                    "data" => {
+                        if let Some(lines) = data_lines.as_mut() {
+                            lines.push(value.clone());
+                        } else if let Some(first) = single_data {
+                            let mut lines = Vec::with_capacity(2);
+                            lines.push(first.to_owned());
+                            lines.push(value.clone());
+                            data_lines = Some(lines);
+                        } else {
+                            single_data = Some(value.as_str());
+                        }
+                    }
                     _ => {}
                 }
             }
         }
-        let data_text = (!data_lines.is_empty()).then(|| data_lines.join("\n"));
-        let done = data_text
-            .as_deref()
-            .is_some_and(|data| data.trim() == "[DONE]");
-        let data_value = data_text
-            .as_deref()
-            .and_then(|data| serde_json::from_str::<Value>(data).ok());
-        let json_valid = done || data_value.is_some() || data_text.is_none();
+        if let Some(single) = single_data {
+            let done = single.trim() == "[DONE]";
+            let data_value = (!done)
+                .then(|| serde_json::from_str::<Value>(single).ok())
+                .flatten();
+            let json_valid = done || data_value.is_some();
+            return Self {
+                event_name,
+                data_value,
+                data_present: true,
+                done,
+                json_valid,
+            };
+        }
+        if let Some(lines) = data_lines {
+            let data_text = lines.join("\n");
+            let done = data_text.trim() == "[DONE]";
+            let data_value = (!done)
+                .then(|| serde_json::from_str::<Value>(&data_text).ok())
+                .flatten();
+            let json_valid = done || data_value.is_some();
+            return Self {
+                event_name,
+                data_value,
+                data_present: true,
+                done,
+                json_valid,
+            };
+        }
         Self {
             event_name,
-            data_value,
-            data_present: data_text.is_some(),
-            done,
-            json_valid,
+            data_value: None,
+            data_present: false,
+            done: false,
+            json_valid: true,
         }
     }
 
@@ -89,6 +122,13 @@ impl SseObjectFrame {
 
     pub fn data_value(&self) -> Option<&Value> {
         self.data_value.as_ref()
+    }
+
+    /// Move the parsed object out so a consumer can reuse its allocation
+    /// instead of cloning the whole JSON tree. Consumers must either pass the
+    /// value back through `replace_data_value` or return `RewriteData`.
+    pub fn take_data_value(&mut self) -> Option<Value> {
+        self.data_value.take()
     }
 
     pub fn has_data(&self) -> bool {

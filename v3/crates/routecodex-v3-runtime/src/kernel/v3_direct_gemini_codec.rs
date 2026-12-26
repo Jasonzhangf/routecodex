@@ -383,7 +383,7 @@ mod tests {
         let request = <V3GeminiDirectCodec as V3DirectProtocolCodec>::request_hooks()
             .run(
                 policy.request_body.clone(),
-                std::sync::Arc::new(policy),
+                &policy,
                 crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog(
                 ),
                 &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
@@ -425,7 +425,7 @@ mod tests {
         let request = <V3GeminiDirectCodec as V3DirectProtocolCodec>::request_hooks()
             .run(
                 policy.request_body.clone(),
-                std::sync::Arc::new(policy.clone()),
+                &policy,
                 crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog(
                 ),
                 &drop_context,
@@ -451,7 +451,7 @@ mod tests {
         let err = <V3GeminiDirectCodec as V3DirectProtocolCodec>::request_hooks()
             .run(
                 invalid.request_body.clone(),
-                std::sync::Arc::new(invalid),
+                &invalid,
                 crate::kernel::direct_request_key_hooks::default_v3_direct_request_key_hook_catalog(
                 ),
                 &crate::projection_drop_log::V3ProjectionDropContext::disabled(),

@@ -89,7 +89,7 @@ mod tests {
     fn witness_head_shares_json_body_allocation() {
         let body = Bytes::from_static(br#"{"error":"limited"}"#);
         let ptr = body.as_ptr();
-        let raw = V3ProviderResp14Raw::from_json_bytes(
+        let raw = V3ProviderResp14Raw::from_json(
             "req".to_string(),
             "provider".to_string(),
             429,

@@ -36,6 +36,10 @@ impl V3ProviderSseSemanticObject {
     fn value(&self) -> &serde_json::Value {
         &self.0
     }
+
+    fn into_value(self) -> serde_json::Value {
+        self.0
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +88,7 @@ pub(crate) struct V3DirectSseTypedHookCatalog {
     responses_rewrite: fn(&mut V3ResponsesSseSemanticObject) -> Result<(), V3ResponsesSseTreeError>,
     chat_notify: for<'a> fn(&V3OpenAiChatSseHookInput<'a>),
     chat_rewrite: fn(&mut V3OpenAiChatSseSemanticObject) -> Result<(), V3OpenAiChatSseTreeError>,
+    notify_registered: bool,
 }
 
 impl std::fmt::Debug for V3DirectSseTypedHookCatalog {
@@ -106,6 +111,7 @@ impl V3DirectSseTypedHookCatalog {
                 crate::hub_v1::scrub_v3_provider_model_identity_instructions_from_typed_sse,
             chat_notify: noop_chat_notify,
             chat_rewrite: noop_chat_rewrite,
+            notify_registered: false,
         }
     }
 
@@ -117,36 +123,41 @@ impl V3DirectSseTypedHookCatalog {
     ) -> Self {
         self.responses_notify = notify;
         self.responses_rewrite = rewrite;
+        self.notify_registered = true;
         self
     }
 
     fn apply_responses(
         &self,
         semantic: &mut V3ResponsesSseSemanticObject,
-        transport: &crate::hub_v1::V3ResponsesSseTransportObject,
+        transport: Option<&crate::hub_v1::V3ResponsesSseTransportObject>,
         protocol: &crate::hub_v1::V3ResponsesSseProtocolMetadata,
     ) -> Result<(), V3ResponsesSseTreeError> {
-        let input = V3ResponsesSseHookInput {
-            transport,
-            protocol,
-            semantic,
-        };
-        (self.responses_notify)(&input);
+        if let Some(transport) = transport {
+            let input = V3ResponsesSseHookInput {
+                transport,
+                protocol,
+                semantic,
+            };
+            (self.responses_notify)(&input);
+        }
         (self.responses_rewrite)(semantic)
     }
 
     fn apply_chat(
         &self,
         semantic: &mut V3OpenAiChatSseSemanticObject,
-        transport: &crate::hub_v1::V3OpenAiChatSseTransportObject,
+        transport: Option<&crate::hub_v1::V3OpenAiChatSseTransportObject>,
         protocol: &crate::hub_v1::V3OpenAiChatSseProtocolMetadata,
     ) -> Result<(), V3OpenAiChatSseTreeError> {
-        let input = V3OpenAiChatSseHookInput {
-            transport,
-            protocol,
-            semantic,
-        };
-        (self.chat_notify)(&input);
+        if let Some(transport) = transport {
+            let input = V3OpenAiChatSseHookInput {
+                transport,
+                protocol,
+                semantic,
+            };
+            (self.chat_notify)(&input);
+        }
         (self.chat_rewrite)(semantic)
     }
 }
@@ -336,25 +347,32 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
                 message: "Direct SSE provider protocol is missing from the execution plan"
                     .to_owned(),
             })?;
+        let event_name = object.event_name().map(str::to_owned);
+        let data_value = object
+            .take_data_value()
+            .expect("SSE object data checked above");
         let original = V3ProviderSseSemanticObject::new(
             normalize_v3_provider_sse_json_value_with_event_name(
                 provider_protocol,
-                data_value.clone(),
-                object.event_name(),
+                data_value,
+                event_name.as_deref(),
             )
             .map_err(|message| SseObjectError::Consumer { message })?,
         );
-        let original_value = original.value();
-        if let (Some(capture), Some(response), Some("response.completed" | "response.done")) = (
-            &self.refill_capture,
-            original_value.get("response"),
-            original_value
-                .get("type")
-                .and_then(serde_json::Value::as_str),
-        ) {
-            capture.capture(response);
+        {
+            let original_value = original.value();
+            if let (Some(capture), Some(response), Some("response.completed" | "response.done")) = (
+                &self.refill_capture,
+                original_value.get("response"),
+                original_value
+                    .get("type")
+                    .and_then(serde_json::Value::as_str),
+            ) {
+                capture.capture(response);
+            }
         }
-        let is_anthropic_tool_event = original_value
+        let is_anthropic_tool_event = original
+            .value()
             .get("type")
             .and_then(serde_json::Value::as_str)
             .is_some_and(|event_type| {
@@ -364,19 +382,53 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
                 )
             });
         if self.tool_thinking_enabled && is_anthropic_tool_event {
+            let original_value = original.into_value();
             let mut anthropic = original_value.clone();
             crate::hub_v1::map_v3_anthropic_tool_thinking_stream_event_at_resp03(
                 &mut anthropic,
                 &mut self.tool_thinking_argument_buffers,
             );
-            if anthropic != *original_value {
+            if anthropic != original_value {
                 object.replace_data_value(anthropic);
                 return Ok(SseObjectConsumerAction::RewriteData);
             }
+            object.replace_data_value(original_value);
             return Ok(SseObjectConsumerAction::Pass);
         }
-        let mut rewritten =
-            project_direct_client_data(original.clone(), provider_protocol, &self.typed_hooks)?;
+        // Non Chat/Responses protocols have no typed client projection. When
+        // none of the optional rewrite stages are active, the projection hooks
+        // can mutate the owned normalized value in place and report whether
+        // anything changed, avoiding a full-tree clone and deep comparison.
+        let zero_copy_projection = !matches!(
+            provider_protocol,
+            V3HubProviderWireProtocol::OpenAiChat | V3HubProviderWireProtocol::Responses
+        ) && self.provider_response_compat_profile.is_none()
+            && !self.tool_thinking_enabled
+            && !self.deepseek_console_go;
+        if zero_copy_projection {
+            let mut rewritten = original.into_value();
+            let changed = crate::direct_response_hooks::apply_v3_direct_response_projection_hooks(
+                &mut rewritten,
+                self.strip_client_response_id,
+                provider_protocol,
+            );
+            object.replace_data_value(rewritten);
+            return Ok(if changed {
+                SseObjectConsumerAction::RewriteData
+            } else {
+                SseObjectConsumerAction::Pass
+            });
+        }
+        // Non Chat/Responses protocols keep one working copy for the compat
+        // and projection stages instead of paying an extra identity clone.
+        let mut rewritten = match provider_protocol {
+            V3HubProviderWireProtocol::OpenAiChat | V3HubProviderWireProtocol::Responses => {
+                project_direct_client_data(original.clone(), provider_protocol, &self.typed_hooks)?
+            }
+            V3HubProviderWireProtocol::Anthropic
+            | V3HubProviderWireProtocol::Gemini
+            | V3HubProviderWireProtocol::OpenAiImages => original.value().clone(),
+        };
         // Provider-private response compat (chat:*) has exactly one owner: the
         // provider response compat stage. Relay applies it to the projected chat
         // chunk after the typed semantic hook and before Resp03 terminal
@@ -422,7 +474,9 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
         if provider_protocol == V3HubProviderWireProtocol::Responses {
             self.reconcile_responses_sse_item_ids(&mut rewritten);
         }
-        if rewritten == *original_value {
+        let original_value = original.into_value();
+        if rewritten == original_value {
+            object.replace_data_value(original_value);
             return Ok(SseObjectConsumerAction::Pass);
         }
         object.replace_data_value(rewritten);
@@ -442,10 +496,12 @@ fn project_direct_typed_protocol_data(
                     message: error.to_string(),
                 }
             })?;
-            let transport = crate::hub_v1::V3OpenAiChatSseTransportObject::new(None, value.clone());
+            let transport = typed_hooks
+                .notify_registered
+                .then(|| crate::hub_v1::V3OpenAiChatSseTransportObject::new(None, value.clone()));
             let protocol = semantic.protocol.clone();
             typed_hooks
-                .apply_chat(&mut semantic, &transport, &protocol)
+                .apply_chat(&mut semantic, transport.as_ref(), &protocol)
                 .map_err(|error| SseObjectError::Consumer {
                     message: error.to_string(),
                 })?;
@@ -457,10 +513,12 @@ fn project_direct_typed_protocol_data(
                     message: error.to_string(),
                 }
             })?;
-            let transport = crate::hub_v1::V3ResponsesSseTransportObject::new(None, value.clone());
+            let transport = typed_hooks
+                .notify_registered
+                .then(|| crate::hub_v1::V3ResponsesSseTransportObject::new(None, value.clone()));
             let protocol = semantic.protocol.clone();
             typed_hooks
-                .apply_responses(&mut semantic, &transport, &protocol)
+                .apply_responses(&mut semantic, transport.as_ref(), &protocol)
                 .map_err(|error| SseObjectError::Consumer {
                     message: error.to_string(),
                 })?;

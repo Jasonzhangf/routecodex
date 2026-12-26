@@ -202,6 +202,30 @@ async fn p5_ws3_400_422_replay_is_failure_neutral_and_learned_by_listener() {
 }
 
 #[tokio::test]
+async fn p5_ws3_replay_template_builds_from_shared_body_without_eager_value_clone() {
+    let (manifest, candidate, health, scope, control) = fixture();
+    let mut request = request(&candidate, payload());
+    let shared = Bytes::from(serde_json::to_vec(request.body()).expect("encode shared body"));
+    request.attach_shared_json_body(shared.clone());
+    assert_eq!(request.shared_json_body(), Some(shared));
+    let transport = Controlled {
+        statuses: Mutex::new([400, 200].into()),
+        bodies: Mutex::default(),
+    };
+    send_with_recovery(
+        &transport, request, &manifest, &candidate, &health, &scope, &control,
+    )
+    .await
+    .expect("replay template must materialize the shared body on demand");
+    let bodies = transport.bodies.lock().unwrap();
+    assert_eq!(bodies.len(), 2);
+    assert_eq!(bodies[0]["model"], "gpt-test");
+    assert_eq!(bodies[0]["metadata"]["optional"], true);
+    assert_eq!(bodies[1]["metadata"]["sibling"], "keep");
+    assert!(bodies[1].pointer("/metadata/optional").is_none());
+}
+
+#[tokio::test]
 async fn p5_ws3_failed_replay_settles_once_and_cannot_strip_recursively() {
     let (manifest, candidate, health, scope, control) = fixture();
     let transport = Controlled {
@@ -557,7 +581,7 @@ async fn p5_ws3_json_retain_shares_wire_bytes_with_flight_record() {
     control.attach_flight_record(record);
     let bytes = Bytes::from_static(br#"{"id":"shared-wire"}"#);
     let ptr = bytes.as_ptr();
-    let raw = V3ProviderResp14Raw::from_json_bytes(
+    let raw = V3ProviderResp14Raw::from_json(
         "ws3".to_string(),
         "primary".to_string(),
         200,

@@ -3,7 +3,6 @@ use super::{
     V3OperationGraph,
 };
 use serde_json::Value;
-use std::sync::Arc;
 
 use crate::direct_source_error_api::{
     direct_plain_error, V3DirectSourceError, V3DirectSourceResult,
@@ -73,7 +72,7 @@ impl<P, S, A> V3DirectOutboundHooks<P, S, A> {
     pub(crate) fn run(
         self,
         input: Value,
-        policy: Arc<P>,
+        policy: &P,
         key_catalog: V3DirectRequestKeyHookCatalog,
         drop_context: &V3ProjectionDropContext,
         retain_request_cipher: bool,
@@ -87,9 +86,9 @@ impl<P, S, A> V3DirectOutboundHooks<P, S, A> {
         } = self;
         run_direct_provider_request_outbound(
             input,
-            |body| project(body, &policy, &key_catalog, drop_context),
-            |body, projected| compat(body, projected, &policy, drop_context),
-            |body, compatible| encode(body, compatible, &policy),
+            |body| project(body, policy, &key_catalog, drop_context),
+            |body, projected| compat(body, projected, policy, drop_context),
+            |body, compatible| encode(body, compatible, policy),
             |wire| transport(wire, retain_request_cipher),
             trace,
         )

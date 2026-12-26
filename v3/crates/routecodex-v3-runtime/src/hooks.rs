@@ -214,7 +214,7 @@ impl V3HookRegistry {
     ) -> Result<V3DirectProviderRequest, V3DirectProviderRequestError> {
         responses_direct_outbound_hooks().run(
             policy.request_body.clone(),
-            std::sync::Arc::new(policy.clone()),
+            policy,
             self.request_key_catalog,
             drop_context,
             retain_request_cipher,

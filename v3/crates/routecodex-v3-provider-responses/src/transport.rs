@@ -1330,7 +1330,13 @@ fn hold_sse_handoff(
     let compatibility_profile = raw.compatibility_profile().map(ToOwned::to_owned);
     let sse_first_frame_timeout_ms = raw.sse_first_frame_timeout_ms();
     let sse_first_frame_elapsed_ms = raw.sse_first_frame_elapsed_ms();
-    let (request_id, provider_id, status, headers, body) = raw.into_parts();
+    let (request_id, provider_id, status, headers, body) = (
+        raw.request_id,
+        raw.provider_id,
+        raw.status,
+        raw.headers,
+        raw.body,
+    );
     let V3ProviderResponseBody::Sse(stream) = body else {
         unreachable!("provider handoff must only wrap an SSE response");
     };

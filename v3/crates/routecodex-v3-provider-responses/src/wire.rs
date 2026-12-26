@@ -423,26 +423,19 @@ fn build_responses_wire_payload_with_registry(
     })
 }
 
-/// Direct 和 Relay 共用的响应密文清理算子。
-/// `preserve_anthropic_signature=true` 仅由 typed Anthropic provider source
-/// 派生，保留 Anthropic thinking/redacted thinking signature。其余场景递归删除
-/// 非工具业务子树中的 `encrypted_content` 字段和 Responses `content` 数组中的
-/// `type=encrypted_content` 协议 part，保证跨 provider 密文不进入客户端。
-/// 工具调用与工具结果可能携带结构化参数或业务字段，必须完整保留。响应侧是密文
-/// 治理的唯一入口；本 hook 只消费判定结果。
-pub fn apply_v3_response_cipher_policy(payload: &mut Value, preserve_anthropic_signature: bool) {
-    if preserve_anthropic_signature {
-        strip_v3_response_anthropic_signature_excluding_protocol_cipher(payload);
+/// Direct/Relay 共用响应密文清理算子；保留 Anthropic 非空 reasoning 签名，
+/// 递归删除非工具业务子树里的跨 provider `encrypted_content` 和协议 part，返回是否改写。
+pub fn apply_v3_response_cipher_policy(payload: &mut Value, preserve_signature: bool) -> bool {
+    if preserve_signature {
+        strip_v3_response_anthropic_signature_excluding_protocol_cipher(payload)
     } else {
-        strip_v3_response_encrypted_fields_recursive(payload, true);
+        strip_v3_response_encrypted_fields_recursive(payload, true)
     }
 }
 
-/// Chat wire（OpenAiChat/Gemini）的 reasoning 业务形状保留：只有 Codex 本地密文
-/// 形状（`rsn_` / `gAAAA` 前缀）会删除，其他 `encrypted_content` 是 provider 业务
-/// 数据，必须原样进入客户端（b878f6c 黑盒契约）。
-pub fn apply_v3_chat_reasoning_cipher_policy(payload: &mut Value) {
-    strip_v3_response_encrypted_fields_recursive(payload, false);
+/// Chat wire（OpenAiChat/Gemini）只删除 Codex 本地 `rsn_`/`gAAAA` 密文，其他业务数据保留。
+pub fn apply_v3_chat_reasoning_cipher_policy(payload: &mut Value) -> bool {
+    strip_v3_response_encrypted_fields_recursive(payload, false)
 }
 
 /// 请求侧密文防御（direct 与 relay 共用，仅用于 Responses wire）：
@@ -472,7 +465,7 @@ pub fn apply_v3_request_cipher_policy(body: &mut Value, retain_request_cipher: b
 /// 响应侧递归删除 reasoning 密文字段。`strip_all=true`（Responses wire）不按密文
 /// 形状判定，删除所有非工具 `encrypted_content`；`strip_all=false`（Chat wire）
 /// 只删除 Codex 本地密文前缀。工具调用与工具结果属于业务数据，必须原样保留。
-fn strip_v3_response_encrypted_fields_recursive(value: &mut Value, strip_all: bool) {
+fn strip_v3_response_encrypted_fields_recursive(value: &mut Value, strip_all: bool) -> bool {
     use CipherLocation::{Envelope, Root};
     // @table:decisions object=ResponseCipherLocation module=response-projection
     #[rustfmt::skip]
@@ -495,7 +488,9 @@ fn strip_v3_response_encrypted_fields_recursive(value: &mut Value, strip_all: bo
     .expect("response envelope declarations must be unique")
     .expect("cipher projection requires a root for each protocol")
     .2;
-    strip_v3_response_encrypted_fields(value, strip_all, location);
+    let mut changed = false;
+    strip_v3_response_encrypted_fields(value, strip_all, location, &mut changed);
+    changed
 }
 
 #[test]
@@ -508,19 +503,19 @@ fn response_cipher_output_uses_only_the_protocol_envelope() {
             "response":{"output":[reasoning,tool]},
             "metadata":{"response":{"output":[reasoning]}}
         });
-        apply_v3_response_cipher_policy(&mut payload, false);
+        assert!(apply_v3_response_cipher_policy(&mut payload, false));
         assert_eq!(payload["response"]["output"], json!([tool]));
         assert_eq!(payload["metadata"]["response"]["output"][0]["id"], "r");
     }
     let mut ordinary = json!({"type":"custom","response":{"output":[reasoning]}});
-    apply_v3_response_cipher_policy(&mut ordinary, false);
+    assert!(apply_v3_response_cipher_policy(&mut ordinary, false));
     assert_eq!(ordinary["response"]["output"][0]["id"], "r");
+    assert!(!apply_v3_response_cipher_policy(&mut ordinary, false));
 }
 
-/// 对 typed Anthropic source 只保留 `type=reasoning` 上的非空字符串签名载体；
-/// 其余非工具对象上的 `encrypted_content` 字段和独立 `type=encrypted_content`
-/// 协议 part 都删除。工具业务子树按现有 owner 边界完整保留。
-fn strip_v3_response_anthropic_signature_excluding_protocol_cipher(value: &mut Value) {
+/// 对 typed Anthropic source 只保留 `type=reasoning` 上的非空签名，工具业务子树完整保留。
+fn strip_v3_response_anthropic_signature_excluding_protocol_cipher(value: &mut Value) -> bool {
+    let mut changed = false;
     match value {
         Value::Object(map) => {
             if map
@@ -528,7 +523,7 @@ fn strip_v3_response_anthropic_signature_excluding_protocol_cipher(value: &mut V
                 .and_then(Value::as_str)
                 .is_some_and(is_v3_responses_tool_business_item)
             {
-                return;
+                return false;
             }
             let is_reasoning = map.get("type").and_then(Value::as_str) == Some("reasoning");
             let keep_signature = is_reasoning
@@ -536,23 +531,26 @@ fn strip_v3_response_anthropic_signature_excluding_protocol_cipher(value: &mut V
                     map.get("encrypted_content"),
                     Some(Value::String(signature)) if !signature.trim().is_empty()
                 );
-            if !keep_signature {
-                map.remove("encrypted_content");
+            if !keep_signature && map.remove("encrypted_content").is_some() {
+                changed = true;
             }
             for child in map.values_mut() {
-                strip_v3_response_anthropic_signature_excluding_protocol_cipher(child);
+                changed |= strip_v3_response_anthropic_signature_excluding_protocol_cipher(child);
             }
         }
         Value::Array(items) => {
+            let before = items.len();
             items.retain(|item| {
                 item.get("type").and_then(Value::as_str) != Some("encrypted_content")
             });
+            changed = before != items.len();
             for item in items {
-                strip_v3_response_anthropic_signature_excluding_protocol_cipher(item);
+                changed |= strip_v3_response_anthropic_signature_excluding_protocol_cipher(item);
             }
         }
         _ => {}
     }
+    changed
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -626,6 +624,7 @@ fn strip_v3_response_encrypted_fields(
     value: &mut Value,
     strip_all: bool,
     location: CipherLocation,
+    mutated: &mut bool,
 ) -> bool {
     match value {
         Value::Object(map) => {
@@ -643,6 +642,7 @@ fn strip_v3_response_encrypted_fields(
             };
             if remove {
                 map.remove("encrypted_content");
+                *mutated = true;
             }
             let mut removed = remove;
             for (key, child) in map.iter_mut() {
@@ -654,7 +654,8 @@ fn strip_v3_response_encrypted_fields(
                     }
                     _ => CipherLocation::Other,
                 };
-                let changed = strip_v3_response_encrypted_fields(child, strip_all, child_location);
+                let changed =
+                    strip_v3_response_encrypted_fields(child, strip_all, child_location, mutated);
                 removed |= child_location == CipherLocation::Content && changed;
             }
             removed
@@ -667,11 +668,17 @@ fn strip_v3_response_encrypted_fields(
                 });
             }
             items.retain_mut(|item| {
-                let removed =
-                    strip_v3_response_encrypted_fields(item, strip_all, CipherLocation::Other);
+                let removed = strip_v3_response_encrypted_fields(
+                    item,
+                    strip_all,
+                    CipherLocation::Other,
+                    mutated,
+                );
                 location != CipherLocation::Output || keep_response_output(item, removed)
             });
-            before != items.len()
+            let changed = before != items.len();
+            *mutated |= changed;
+            changed
         }
         _ => false,
     }

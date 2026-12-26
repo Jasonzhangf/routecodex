@@ -74,26 +74,30 @@ const RESPONSE_CIPHER_RULES: [ResponseCipherRule; 5] = [
     ),
 ];
 
-fn apply_response_cipher_policy(payload: &mut Value, policy: ResponseCipherPolicy) {
+fn apply_response_cipher_policy(payload: &mut Value, policy: ResponseCipherPolicy) -> bool {
     match policy {
         ResponseCipherPolicy::Responses => apply_v3_response_cipher_policy(payload, false),
         ResponseCipherPolicy::Anthropic => apply_v3_response_cipher_policy(payload, true),
         ResponseCipherPolicy::ChatReasoning => apply_v3_chat_reasoning_cipher_policy(payload),
-        ResponseCipherPolicy::Passthrough => {}
+        ResponseCipherPolicy::Passthrough => false,
     }
 }
 
 impl V3HubProviderWireProtocol {
     /// The original wire protocol selects the response policy for both Direct
     /// hooks and Relay Chat Process. Request history has its own policy.
-    pub(crate) fn project_response_cipher(self, payload: &mut Value) {
-        self.project_response_cipher_with(payload, &RESPONSE_CIPHER_RULES);
+    pub(crate) fn project_response_cipher(self, payload: &mut Value) -> bool {
+        self.project_response_cipher_with(payload, &RESPONSE_CIPHER_RULES)
     }
 
-    fn project_response_cipher_with(self, payload: &mut Value, rules: &[ResponseCipherRule]) {
+    fn project_response_cipher_with(
+        self,
+        payload: &mut Value,
+        rules: &[ResponseCipherRule],
+    ) -> bool {
         let rule = routecodex_v3_config::table_fsm::select(rules, |row| row.0 == self)
             .expect("every provider wire protocol has a response cipher rule");
-        apply_response_cipher_policy(payload, rule.1);
+        apply_response_cipher_policy(payload, rule.1)
     }
 }
 
