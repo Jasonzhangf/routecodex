@@ -4635,7 +4635,7 @@ features:
   - docs/design/v3-unified-operation-runner-design.md
   contract:
   - docs/architecture/manifests/v3.operation_runner.lifecycle.manifest.yml
-  - docs/architecture/manifests/v3.operation_runner.field_profiles.v1.yml
+  - docs/architecture/manifests/v3.operation_runner.arc_schema_registry.v1.json
   - docs/architecture/dagpipe/v3.operation_runner.request.graph.json
   - docs/architecture/dagpipe/v3.operation_runner.response.graph.json
   - docs/architecture/dagpipe/v3.operation_runner.error.graph.json

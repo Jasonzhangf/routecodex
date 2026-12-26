@@ -36,16 +36,16 @@ The legacy outbound parity gate still characterizes old projection behavior, inc
 not normative acceptance criteria for the new runner. At each Outbound owner cutover, replace the
 legacy rejection assertions with positive provider-wire forwarding and paired client inverse
 tests, then remove the superseded implementation. A green legacy parity gate does not prove this
-transparency contract; the field-profile gate guards the new design until real-entry tests prove it.
+transparency contract; real-entry tests remain the acceptance proof.
 
 The design fixes the six P1 findings from the earlier unified-operation candidate:
 
 1. Define one fixed Runtime runner with a published Config manifest and MetadataCenter control
    resource wiring, not a second lifecycle graph in documentation.
-2. Make Config declaration-only. Transformation implementation truth is the static reusable
-   field operator library; existing runtime tables and adjacent codecs are the production baseline
-   only and are physically removed at their own cutover. No hand-written mapping defaults or
-   incompatible Anthropic/Gemini container mappings are introduced by this design.
+2. Make Config declaration-only. Protocol conversion implementation truth lives in the runtime
+   hub codecs and stage conversion tables; the field-walker scaffold has been removed. No
+   hand-written mapping defaults or incompatible Anthropic/Gemini container mappings are introduced
+   by this design.
 3. Require operator/compat/fold admission through exact registered operator name+version, not
    non-empty descriptors. The DAGpipe CLI validates syntax only; project `compile()` remains the
    authoritative registry/schema/effect gate.
@@ -286,21 +286,14 @@ lifecycle manifest and resource map. Tool arguments and outputs stay in business
 center stores identity, namespace, kind, paths, and encoding only. These values are never serialized
 into request/response/provider/client metadata, history, or debug snapshots.
 
-## Field mapping truth
+## Conversion truth
 
-Transformation implementation truth is the static reusable field operator library defined by
-`field_operator_library` / `operator_registry.field_operators` in
-[v3.operation_runner.field_profiles.v1.yml](../architecture/manifests/v3.operation_runner.field_profiles.v1.yml).
-Per-protocol config supplies only explicit source-path -> registered `field_operator@version`
-plus typed parameters. The legacy conversion tables under
-`v3/crates/routecodex-v3-runtime/tables` are migration baselines only: they characterize current
-behavior and provide equivalence inputs, but they are not semantic configuration truth and are
-not a second owner. The new field manifest is the single post-cutover semantic configuration
-truth; each legacy table is replaced and physically removed at its own node cutover. The design
-does not duplicate Anthropic or Gemini
-container mapping defaults. If a field has no compatible standard projection, its original path,
-value, encoding, and inverse association remain opaque through the request/response cycle. The
-field does not become a local `598`/`599` or disappear; operators never guess a conversion.
+Protocol conversion implementation truth lives in the runtime hub codecs and the six stage
+conversion tables under `v3/crates/routecodex-v3-runtime/tables`, backed by the shared
+protocol tables and typed field operators. The removed field-walker scaffold no longer owns
+semantic mapping or operator registration. Fields without a compatible standard projection
+remain opaque through the request/response cycle and never become a local `598`/`599` or
+disappear; operators never guess a conversion.
 
 The semantic field matrix is inventory/characterization input for this design, not a second
 executable mapping truth. `docs/architecture/reviews/v3-protocol-semantic-field-matrix.yml`
@@ -469,46 +462,15 @@ stateDiagram-v2
   断开记录 --> [*]: 记录已接受帧，不证明远端执行
 ```
 
-## Field walker and operator library
+## ARC schema registry
 
-The manifest
-[v3.operation_runner.field_profiles.v1.yml](../architecture/manifests/v3.operation_runner.field_profiles.v1.yml)
-is the machine source for the exhaustive walker contract and operator registry. It fixes the four
-directions:
-
-1. client request -> Chat: `normalize_request_losslessly@1`
-2. Chat -> provider standard request: `project_standard_provider_request@1`
-3. provider response -> Chat: `normalize_provider_response@1`
-4. Chat -> client response: `inverse_project_client_response@1`
-
-Every source path from
-[v3-protocol-semantic-field-matrix.yml](../architecture/reviews/v3-protocol-semantic-field-matrix.yml)
-is assigned to exactly one consumer per direction through the `path_consumers` table. Container paths
-own their child paths; a leaf path is never consumed by two operators in the same direction. Tool
-`arguments`/`input` are opaque complete values visited as one path; the walker never reparses their
-JSON text for mapping. Fold operations declare input paths, registered operator@version, typed
-parameters, and exactly one finalize operator/position. Unknown business fields and unmatched
-value shapes remain opaque and return through the same client protocol. Duplicate operator
-ownership, missing registrations, or invalid graph/configuration fail at compile before any
-business request is admitted. Actual provider/transport failures enter the Error chain; local
-projection/wire failures never mutate provider health.
-
-Protocol profiles may reference only source-inventory paths, registered operators, and typed
-parameters. A profile cannot authorize a new source field by declaring its own path or shape child.
-Profiles cannot configure traversal order, node branching, private exits, or a second
-field-semantic truth.
-
-An object branch is declared only when the source protocol type permits the
-container itself to be an object. The pinned OpenAI SDK types used here declare
-Responses `request.input` as `string | ResponseInput` where `ResponseInput` is
-an array, and OpenAI Chat message `content` as `string | array | null`; neither
-declares a direct object branch. Their profiles therefore cover the leaf and
-array branches only. `[]` is an array-item segment and cannot be omitted to
-invent direct descendants such as `request.input.type` or
-`request.messages[].content.type`. Actual nested objects inside array items,
-such as a content part's `image_url` or `file`, retain their exact object paths
-in the source inventory and are consumed once. Opaque tool `arguments`/`input`
-remain complete values and are not reparsed by the walker.
+The compact runtime-bound registry
+[v3.operation_runner.arc_schema_registry.v1.json](../architecture/manifests/v3.operation_runner.arc_schema_registry.v1.json)
+is the machine source that resolves every operation-runner graph `schema_ref` to a concrete
+DAGpipe SDK `ValueType`. Only the raw `source_request` and `client_json` entries may use `Any`,
+because HTTP accepts any syntactically valid JSON value before the protocol owner validates its
+shape. Every other graph boundary resolves to an explicit concrete type. Duplicate or empty
+schema registries fail graph compilation before any business request is admitted.
 
 ## Tool identity and attempt maps
 
