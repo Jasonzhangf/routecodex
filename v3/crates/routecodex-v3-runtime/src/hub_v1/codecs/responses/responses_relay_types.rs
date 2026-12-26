@@ -857,6 +857,11 @@ impl V3LiveSnapProviderSnapshotRecorder {
                 provider_id,
                 ..
             }
+            | V3ProviderError::SseBodyRead {
+                request_id,
+                provider_id,
+                ..
+            }
             | V3ProviderError::WebSocketProtocol {
                 request_id,
                 provider_id,

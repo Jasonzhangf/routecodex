@@ -220,6 +220,7 @@ struct SseState {
 
 pub(crate) fn validated_sse_stream(
     source: impl Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
+    status: u16,
     request_id: String,
     provider_id: String,
     cancellation: Option<V3ProviderCancellation>,
@@ -233,7 +234,7 @@ pub(crate) fn validated_sse_stream(
         provider_id,
         cancellation,
     };
-    Box::pin(stream::unfold(state, |mut state| async move {
+    Box::pin(stream::unfold(state, move |mut state| async move {
         loop {
             if let Some(event) = state.ready.pop_front() {
                 return Some((Ok(event), state));
@@ -299,18 +300,31 @@ pub(crate) fn validated_sse_stream(
                     }
                 },
                 Some(Err(error)) => {
+                    use crate::V3ProviderBodyReadFailureOrigin::{TimerElapsed, UpstreamReadError};
                     state.ended = true;
-                    return Some((
-                        // A stream read failure after a 2xx is a network
-                        // transport failure, not a response-body failure: it
-                        // must not project as a response-stage 599.
-                        Err(V3ProviderError::Transport {
-                            request_id: state.request_id.clone(),
-                            provider_id: state.provider_id.clone(),
-                            reason: format_v3_provider_transport_error(&error),
-                        }),
-                        state,
-                    ));
+                    let request_id = state.request_id.clone();
+                    let provider_id = state.provider_id.clone();
+                    let reason = format_v3_provider_transport_error(&error);
+                    // Preserve network projection and distinguish read timeouts from interruptions.
+                    let failure = if (200..300).contains(&status) {
+                        V3ProviderError::SseBodyRead {
+                            request_id,
+                            provider_id,
+                            reason,
+                            origin: if error.is_timeout() {
+                                TimerElapsed
+                            } else {
+                                UpstreamReadError
+                            },
+                        }
+                    } else {
+                        V3ProviderError::Transport {
+                            request_id,
+                            provider_id,
+                            reason,
+                        }
+                    };
+                    return Some((Err(failure), state));
                 }
                 None => state.ended = true,
             }
@@ -456,7 +470,8 @@ mod tests {
             Ok(Bytes::from_static(b"data: one\n")),
             Ok(Bytes::from_static(b"\ndata: two\n\n")),
         ]);
-        let mut validated = validated_sse_stream(source, "req".into(), "provider".into(), None);
+        let mut validated =
+            validated_sse_stream(source, 200, "req".into(), "provider".into(), None);
         assert_eq!(
             validated.next().await.unwrap().unwrap().as_ref(),
             b"data: one\n\n"
@@ -468,7 +483,7 @@ mod tests {
         assert!(validated.next().await.is_none());
 
         let source = stream::iter([Ok(Bytes::from_static(b"data: terminal"))]);
-        let mut trailing = validated_sse_stream(source, "req".into(), "provider".into(), None);
+        let mut trailing = validated_sse_stream(source, 200, "req".into(), "provider".into(), None);
         assert_eq!(
             trailing.next().await.unwrap().unwrap().as_ref(),
             b"data: terminal\n\n"
@@ -484,7 +499,8 @@ mod tests {
                 "好\r\nx-extra: yes\r\n\r\ndata: [DONE]\n\n".as_bytes(),
             )),
         ]);
-        let mut validated = validated_sse_stream(source, "req".into(), "provider".into(), None);
+        let mut validated =
+            validated_sse_stream(source, 200, "req".into(), "provider".into(), None);
         assert_eq!(
             validated.next().await.unwrap().unwrap(),
             "event: custom\ndata: 你好\nx-extra: yes\n\n".as_bytes()
@@ -501,7 +517,8 @@ mod tests {
         let input = Bytes::from_static(b"data: {}\n\ndata: [DONE]\n\n");
         let base = input.as_ptr() as usize;
         let source = stream::iter([Ok(input.clone())]);
-        let mut validated = validated_sse_stream(source, "req".into(), "provider".into(), None);
+        let mut validated =
+            validated_sse_stream(source, 200, "req".into(), "provider".into(), None);
         let first = validated.next().await.unwrap().unwrap();
         let second = validated.next().await.unwrap().unwrap();
         assert_eq!(first.as_ref(), b"data: {}\n\n");
