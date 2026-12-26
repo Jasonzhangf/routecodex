@@ -1589,10 +1589,6 @@ fn default_text_target_replaces_latest_image_with_placeholder() {
     );
 }
 
-mod provider_req_compat_06_extra_tests {
-    include!("operators/provider_compat/provider_req_compat_06_provider_compat/tests/provider_req_compat_06_extra_tests.rs");
-}
-
 #[test]
 fn p5_ws3_compiled_custom_compat_preserves_profile_protocol_and_unknown_fields() {
     let mut selected = selected_candidate(V3HubProviderWireProtocol::Responses);

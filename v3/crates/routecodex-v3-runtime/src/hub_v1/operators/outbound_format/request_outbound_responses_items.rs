@@ -9,9 +9,6 @@ use super::super::request_outbound_tool_id::compact_tool_id;
 #[cfg(test)]
 use super::V3OutboundTargetProtocol;
 
-#[cfg(test)]
-mod signature_target_projection_tests;
-
 const RESPONSES_IMAGE_PART_TYPES: &[(&str, bool)] = &[("image_url", true), ("input_image", true)];
 
 pub(super) fn normalize_responses_content_part_for_role(

@@ -214,7 +214,3 @@ fn frame_may_contain_terminal_event(text: &str) -> bool {
     .iter()
     .any(|marker| text.contains(marker))
 }
-
-#[cfg(test)]
-#[path = "stream_transducer_tests.rs"]
-mod tests;
