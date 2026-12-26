@@ -257,6 +257,7 @@ pub(crate) fn emit_v3_frame_error_console_line_for_state(
         &frame.error_chain,
         (v3_server_frame_error_body_for_console(frame), None),
         project_path,
+        frame.diagnostic_source.as_ref(),
     );
 }
 
@@ -274,6 +275,7 @@ pub(crate) fn emit_v3_frame_error_console_line_for_context(
         frame.status,
         &frame.error_chain,
         v3_server_frame_error_body_for_console(frame),
+        frame.diagnostic_source.as_ref(),
     );
 }
 
@@ -292,6 +294,7 @@ pub(crate) fn emit_v3_error_console_line_for_context(
     status: u16,
     error_chain: &[&'static str],
     body: Option<&Value>,
+    diagnostic_source: Option<&routecodex_v3_error::V3Error01SourceRaised>,
 ) {
     let identity = context.identity.clone();
     let route = resolve_v3_console_route_projection(observability);
@@ -302,6 +305,7 @@ pub(crate) fn emit_v3_error_console_line_for_context(
         error_chain,
         body,
         None,
+        diagnostic_source,
     );
     let content_str = content.as_str();
     let prefix = format_v3_console_human_prefix_for_observability(
@@ -346,8 +350,15 @@ pub(crate) fn emit_v3_error_console_line_with_port(
     body: Option<&Value>,
     project_path: Option<&str>,
 ) {
-    let content =
-        format_v3_error_console_content(endpoint, request_id, status, error_chain, body, None);
+    let content = format_v3_error_console_content(
+        endpoint,
+        request_id,
+        status,
+        error_chain,
+        body,
+        None,
+        None,
+    );
     let prefix = format_v3_console_human_prefix_for_port(port_label, endpoint, project_path);
     eprintln!(
         "{}",
@@ -363,6 +374,7 @@ pub(crate) fn emit_v3_error_console_line_for_state(
     error_chain: &[&'static str],
     (body, event_code): (Option<&Value>, Option<&str>),
     project_path: Option<&str>,
+    diagnostic_source: Option<&routecodex_v3_error::V3Error01SourceRaised>,
 ) {
     let headline = format_v3_error_console_content(
         endpoint,
@@ -371,6 +383,7 @@ pub(crate) fn emit_v3_error_console_line_for_state(
         error_chain,
         body,
         event_code,
+        diagnostic_source,
     );
     let prefix = format_v3_console_human_prefix_for_port(
         &state.server.port.to_string(),
@@ -389,12 +402,22 @@ pub(crate) fn format_v3_error_console_content(
     error_chain: &[&'static str],
     body: Option<&Value>,
     event_code: Option<&str>,
+    diagnostic_source: Option<&routecodex_v3_error::V3Error01SourceRaised>,
 ) -> String {
+    let body_code = body.and_then(|value| value.pointer("/error/code").and_then(Value::as_str));
+    let body_type = body.and_then(|value| value.pointer("/error/type").and_then(Value::as_str));
+    let typed_source = diagnostic_source.filter(|source| {
+        crate::webui_observability::provider_terminal_source_is_observable(source)
+            && (body_code == Some("network_error") || body_type == Some("network_error"))
+            && source.code != "network_error"
+    });
     let error_code = event_code
-        .or_else(|| body.and_then(|value| value.pointer("/error/code").and_then(Value::as_str)))
-        .or_else(|| body.and_then(|value| value.pointer("/error/type").and_then(Value::as_str)))
+        .or_else(|| typed_source.map(|source| source.code.as_str()))
+        .or(body_code)
+        .or(body_type)
         .unwrap_or("v3_error");
     let message = event_code
+        .or_else(|| typed_source.map(|source| source.message.as_str()))
         .or_else(|| body.and_then(|value| value.pointer("/error/message").and_then(Value::as_str)))
         .unwrap_or("V3 request failed");
     let error_node = error_chain

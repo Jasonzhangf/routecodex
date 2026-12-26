@@ -2592,6 +2592,7 @@ fn record_and_emit_v3_error_projection(
         input.error_chain,
         (input.body, event_code),
         input.project_path,
+        input.diagnostic_source,
     );
     if let Err(error) = webui_observability::record_v3_webui_error_projection(
         &state.webui_observability,
