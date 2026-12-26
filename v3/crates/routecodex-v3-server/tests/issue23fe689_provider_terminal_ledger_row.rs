@@ -1068,6 +1068,10 @@ async fn assert_c8bc12f_responses_relay_variant(variant: C8bc12fResponseVariant)
                 "the final typed source must preserve B's real HTTP 200 upstream status: {rows:#?}"
             );
             assert_eq!(
+                terminal_rows[0]["meta"]["observed_error"]["external_error_code"],
+                "provider_response_body_error"
+            );
+            assert_eq!(
                 terminal_rows[0]["meta"]["error_category"], "provider_response_body_error",
                 "the failed terminal must use the typed HTTP 200 body-processing cause: {rows:#?}"
             );

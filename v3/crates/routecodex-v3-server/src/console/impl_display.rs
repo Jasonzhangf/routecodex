@@ -255,7 +255,7 @@ pub(crate) fn emit_v3_frame_error_console_line_for_state(
         request_id,
         frame.status,
         &frame.error_chain,
-        v3_server_frame_error_body_for_console(frame),
+        (v3_server_frame_error_body_for_console(frame), None),
         project_path,
     );
 }
@@ -301,6 +301,7 @@ pub(crate) fn emit_v3_error_console_line_for_context(
         status,
         error_chain,
         body,
+        None,
     );
     let content_str = content.as_str();
     let prefix = format_v3_console_human_prefix_for_observability(
@@ -360,17 +361,16 @@ pub(crate) fn emit_v3_error_console_line_for_state(
     request_id: &str,
     status: u16,
     error_chain: &[&'static str],
-    body: Option<&Value>,
+    (body, event_code): (Option<&Value>, Option<&str>),
     project_path: Option<&str>,
 ) {
-    let (headline, debug) =
-        format_v3_error_console_headline_and_debug(endpoint, request_id, status, error_chain, body);
+    let headline = format_v3_error_console_content(endpoint, request_id, status, error_chain, body, event_code);
     let prefix = format_v3_console_human_prefix_for_port(
         &state.server.port.to_string(),
         endpoint,
         project_path,
     );
-    let colorized = colorize_v3_error_console_line(&prefix, &headline, &debug, "-");
+    let colorized = colorize_v3_error_console_line(&prefix, &headline, &headline, "-");
     append_v3_human_console_line(state, &colorized);
     eprintln!("{colorized}");
 }
@@ -382,7 +382,7 @@ pub(crate) fn format_v3_error_console_headline_and_debug(
     error_chain: &[&'static str],
     body: Option<&Value>,
 ) -> (String, String) {
-    let content = format_v3_error_console_content(endpoint, request_id, status, error_chain, body);
+    let content = format_v3_error_console_content(endpoint, request_id, status, error_chain, body, None);
     (content.clone(), content)
 }
 
@@ -392,13 +392,14 @@ pub(crate) fn format_v3_error_console_content(
     status: u16,
     error_chain: &[&'static str],
     body: Option<&Value>,
+    event_code: Option<&str>,
 ) -> String {
-    let error_code = body
-        .and_then(|value| value.pointer("/error/code").and_then(Value::as_str))
+    let error_code = event_code
+        .or_else(|| body.and_then(|value| value.pointer("/error/code").and_then(Value::as_str)))
         .or_else(|| body.and_then(|value| value.pointer("/error/type").and_then(Value::as_str)))
         .unwrap_or("v3_error");
-    let message = body
-        .and_then(|value| value.pointer("/error/message").and_then(Value::as_str))
+    let message = event_code.or_else(|| body
+        .and_then(|value| value.pointer("/error/message").and_then(Value::as_str)))
         .unwrap_or("V3 request failed");
     let error_node = error_chain
         .last()

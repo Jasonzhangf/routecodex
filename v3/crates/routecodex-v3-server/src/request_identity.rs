@@ -25,7 +25,7 @@ pub(crate) fn allocate_v3_console_request_identity(
             "request-id-unavailable",
             output.status,
             &output.error_chain,
-            Some(&output.body),
+            (Some(&output.body), None),
             None,
         );
         Box::new(foundation_output_response(output))

@@ -2612,13 +2612,14 @@ fn record_and_emit_v3_error_projection(
             error,
         )));
     }
+    let event_code = input.terminal_disposition.and_then(|terminal| terminal.application_event_code());
     emit_v3_error_console_line_for_state(
         state,
         input.endpoint,
         input.request_id,
         input.status,
         input.error_chain,
-        input.body,
+        (input.body, event_code),
         input.project_path,
     );
     if let Err(error) = webui_observability::record_v3_webui_error_projection(

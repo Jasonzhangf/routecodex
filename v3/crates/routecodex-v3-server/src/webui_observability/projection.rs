@@ -83,20 +83,19 @@ pub(crate) fn record_v3_webui_error_projection(
         } else {
             Some(status)
         };
-    let typed_http200_provider_failure = typed.diagnostic_source.filter(|source| {
-        source.source_kind == routecodex_v3_error::V3ErrorSourceKind::ProviderFailure
+    let event_code = typed.terminal_disposition.and_then(|terminal| terminal.application_event_code());
+    let typed_http200_body_failure = typed.diagnostic_source.filter(|source| {
+        source.code == "provider_response_body_error"
             && source
                 .external_error
                 .as_ref()
                 .and_then(|external| external.status)
                 .is_some_and(|status| (200..300).contains(&status))
     });
-    let (error_category, error_detail) = match typed_http200_provider_failure {
-        // The projected client body is an internal response-processing error or
-        // a gateway 2xx SSE error in this branch. The typed source owns the
-        // real 2xx status and cause.
-        Some(source) => (source.code.clone(), source.message.clone()),
-        None => match (body, typed.terminal_disposition) {
+    let (error_category, error_detail) = match (event_code, typed_http200_body_failure) {
+        (Some(code), _) => (code.to_owned(), typed.diagnostic_source.map_or_else(|| code.to_owned(), |source| source.message.clone())),
+        (None, Some(source)) => (source.code.clone(), source.message.clone()),
+        (None, None) => match (body, typed.terminal_disposition) {
             // A real upstream error HTTP status owns the terminal category even
             // when the internal Error06 projection also carries a proxy status.
             (

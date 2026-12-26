@@ -155,15 +155,20 @@ fn project(
         WitnessDispositionRule::ProjectApplicationEvent => {
             let link: &V3ExternalErrorLink = external.expect("application event row requires link");
             let mut witness = witness;
-            witness.client_projection = Some(Box::new(V3ExternalHttpWitness::new(
+            let code = link.code.as_deref().unwrap_or(&source.code);
+            let response = V3ExternalHttpWitness::new(
                 502,
                 vec![("content-type".into(), b"application/json".to_vec())],
                 serde_json::to_vec(&serde_json::json!({
                     "type": "error",
-                    "error": {"type": link.code, "message": link.message}
+                    "error": {"type": code, "message": link.message}
                 }))
                 .expect("typed provider stream error body"),
-            )));
+            );
+            witness.client_projection = Some(Box::new(crate::V3ApplicationEventProjection {
+                code: code.to_owned(),
+                response,
+            }));
             Disposition::ProjectExternalHttp(witness)
         }
         WitnessDispositionRule::ProjectExternalHttp => Disposition::ProjectExternalHttp(witness),

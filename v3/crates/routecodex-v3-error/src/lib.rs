@@ -635,7 +635,13 @@ pub struct V3ExternalHttpWitness {
     headers: Vec<(String, Vec<u8>)>,
     body: Bytes,
     body_read_failure: Option<String>,
-    client_projection: Option<Box<Self>>,
+    client_projection: Option<Box<V3ApplicationEventProjection>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct V3ApplicationEventProjection {
+    code: String,
+    response: V3ExternalHttpWitness,
 }
 
 impl V3ExternalHttpWitness {
@@ -655,7 +661,7 @@ impl V3ExternalHttpWitness {
 
     /// Wire representation selected by Err06; original evidence stays intact.
     pub fn client_projection(&self) -> &Self {
-        self.client_projection.as_deref().unwrap_or(self)
+        self.client_projection.as_ref().map_or(self, |event| &event.response)
     }
 
     /// Mark that the response head was received but its body could not be read
@@ -709,6 +715,16 @@ pub enum V3ProviderTerminalDisposition {
     /// No upstream HTTP response exists at all: the provider was never reached,
     /// or the transport failed before any response head arrived.
     NoResponse,
+}
+
+impl V3ProviderTerminalDisposition {
+    /// Only the explicit, complete application-event row of Error06 sets this.
+    pub fn application_event_code(&self) -> Option<&str> {
+        let Self::ProjectExternalHttp(witness) = self else {
+            return None;
+        };
+        witness.client_projection.as_ref().map(|event| event.code.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

@@ -13,14 +13,29 @@
 
 use super::*;
 
-async fn bug0054_replay_gateway_sse_error() -> (StatusCode, String, Value) {
+async fn bug0054_replay_gateway_sse_error(truncated: bool) -> (StatusCode, String, Value) {
     let (home_guard, _lock) = TEST_LOCK.lock().await;
     let home = std::env::var("HOME").map(PathBuf::from).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let app = Router::new().route(
         "/v1/chat/completions",
-        post(|| async {
+        post(move || async move {
+            if truncated {
+                // Flush the 200 head before breaking the declared-length body.
+                let chunks = futures_util::StreamExt::chain(
+                    futures_util::stream::once(async { Ok(": ping\n\n") }),
+                    futures_util::stream::once(async {
+                        sleep(Duration::from_millis(250)).await;
+                        Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof))
+                    }),
+                );
+                return Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .header("content-length", "512")
+                    .body(Body::from_stream(chunks))
+                    .unwrap();
+            }
             Response::builder()
                 .status(StatusCode::OK)
                 .header("content-type", "text/event-stream")
@@ -53,8 +68,20 @@ async fn bug0054_replay_gateway_sse_error() -> (StatusCode, String, Value) {
         .unwrap();
     let status = response.status();
     let mut wire = Vec::new();
-    while let Some(chunk) = response.chunk().await.expect("client must reach clean EOF") {
-        wire.extend_from_slice(&chunk);
+    let end = loop {
+        match response.chunk().await {
+            Ok(Some(chunk)) => wire.extend_from_slice(&chunk),
+            result => break result,
+        }
+    };
+    if truncated {
+        let error = end.expect_err("transport break must not reach clean EOF");
+        assert!(
+            !error.is_timeout() && (error.is_body() || error.is_decode()),
+            "{error:?}"
+        );
+    } else {
+        assert!(end.expect("client must reach clean EOF").is_none());
     }
     let wire = String::from_utf8(wire).unwrap();
     eprintln!("[bug0054] status={status} wire={wire:?}");
@@ -80,6 +107,20 @@ async fn bug0054_replay_gateway_sse_error() -> (StatusCode, String, Value) {
     let key = started["request_key"].as_str().unwrap();
     assert!(!key.is_empty());
     assert_eq!(terminals[0]["request_key"], key);
+    assert_eq!(terminals[0]["result"], "error");
+    if truncated {
+        let attempt = rows
+            .iter()
+            .find(|row| {
+                row["request_key"] == key && row["event_type"] == "request.provider_attempt_failed"
+            })
+            .unwrap();
+        assert_eq!(attempt["meta"]["error_category"], "provider_transport_error");
+        assert_eq!(
+            attempt["meta"]["observed_error"]["external_error_code"],
+            "provider_transport_error"
+        );
+    }
     eprintln!(
         "[bug0054] key={key} failed={}",
         terminals[0]["meta"]["error_category"]
@@ -89,20 +130,44 @@ async fn bug0054_replay_gateway_sse_error() -> (StatusCode, String, Value) {
     (status, wire, meta)
 }
 
+#[test]
+fn bug0054_console_matches_gateway_request() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["bug0054_client_receives_explicit_failure", "--nocapture"])
+        .output()
+        .unwrap();
+    let log = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{log}");
+    let (key, category) = log
+        .lines()
+        .find_map(|line| line.strip_prefix("[bug0054] key="))
+        .unwrap()
+        .split_once(" failed=")
+        .unwrap();
+    let (_, id) = key.split_once(':').unwrap();
+    let category: String = serde_json::from_str(category).unwrap();
+    let failed = log
+        .lines()
+        .filter(|line| line.contains(&format!("req={id} event=failed status=502 ")))
+        .collect::<Vec<_>>();
+    assert_eq!(failed.len(), 1, "{log}");
+    assert!(
+        failed[0].contains(&format!(" subcode={category} ")),
+        "{log}"
+    );
+    eprintln!("[bug0054] same request: upstream=200 client=502 console=ledger={category}");
+}
+
 #[tokio::test]
 async fn bug0054_client_receives_explicit_failure() {
-    let (status, wire, meta) = bug0054_replay_gateway_sse_error().await;
-    let data = match status {
-        StatusCode::OK => wire
-            .trim_start_matches(": keepalive\n\n")
-            .strip_prefix("event: error\ndata: ")
-            .unwrap()
-            .strip_suffix("\n\n")
-            .unwrap(),
-        StatusCode::BAD_GATEWAY => wire.as_str(),
-        _ => panic!("unexpected status {status}"),
-    };
-    let event: Value = serde_json::from_str(data).unwrap();
+    let (status, wire, meta) = bug0054_replay_gateway_sse_error(false).await;
+    assert_eq!(meta["provider_status"], 200);
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let event: Value = serde_json::from_str(&wire).unwrap();
     assert_eq!(event["type"], "error");
     assert_eq!(
         event["error"],
@@ -116,8 +181,22 @@ async fn bug0054_client_receives_explicit_failure() {
 }
 
 #[tokio::test]
+async fn bug0054_truncated_upstream_is_not_rate_limit() {
+    let (status, wire, meta) = bug0054_replay_gateway_sse_error(true).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!wire.contains("response.completed"));
+    assert!(!wire.contains("rate_limit_error"));
+    assert_eq!(meta["provider_status"], 200);
+    assert_eq!(meta["error_category"], "network_error");
+    assert_eq!(
+        meta["observed_error"]["external_error_code"],
+        "provider_transport_error"
+    );
+}
+
+#[tokio::test]
 async fn bug0054_terminal_preserves_rate_limit() {
-    let (_status, _wire, meta) = bug0054_replay_gateway_sse_error().await;
+    let (_status, _wire, meta) = bug0054_replay_gateway_sse_error(false).await;
     assert_eq!(
         meta["observed_error"]["external_error_code"], "rate_limit_error",
         "the typed source must keep the upstream rate-limit code: {meta:#?}"
