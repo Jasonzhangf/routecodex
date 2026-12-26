@@ -606,7 +606,7 @@ fn chat_direct_codec_consumes_the_registered_key_catalog() {
         <crate::kernel::V3ChatDirectCodec as crate::kernel::V3DirectProtocolCodec>::request_hooks()
             .run(
                 policy.request_body.clone(),
-                std::sync::Arc::new(policy),
+                &policy,
                 catalog,
                 &crate::projection_drop_log::V3ProjectionDropContext::disabled(),
                 true,
