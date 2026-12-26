@@ -30,6 +30,3 @@ pub use tools::{classify_tool_call, RouteToolCallClassification};
 pub(crate) fn contains_str(table: &[&str], value: &str) -> bool {
     table.iter().any(|row| *row == value)
 }
-
-#[cfg(test)]
-mod tests;

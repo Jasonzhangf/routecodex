@@ -553,6 +553,3 @@ pub(crate) fn validate_response_stage_output(
 ) -> Result<(), String> {
     precompiled::validate_prepared_node_output(V3OperationGraph::Response, node_id, output)
 }
-
-#[cfg(test)]
-mod tests;

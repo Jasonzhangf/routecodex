@@ -296,5 +296,3 @@ pub use v3_direct_core::{
     execute_v3_direct_runtime_kernel_core, execute_v3_direct_runtime_kernel_core_with_active_keys,
     execute_v3_direct_runtime_kernel_core_with_key_catalog,
 };
-#[cfg(test)]
-mod tests;

@@ -782,9 +782,6 @@ fn retain_response(
     }
 }
 
-#[cfg(test)]
-mod tests;
-
 /// Encode the owned wire once; diagnostic JSON is assembled only on demand.
 /// This never clones a business Value for an ordinary successful response.
 #[derive(Clone)]

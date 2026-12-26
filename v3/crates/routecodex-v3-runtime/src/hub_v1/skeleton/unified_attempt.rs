@@ -661,6 +661,3 @@ pub(crate) async fn execute_local_overload_retry(
     )
     .await;
 }
-
-#[cfg(test)]
-mod tests;

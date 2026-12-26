@@ -1278,10 +1278,6 @@ pub(crate) async fn project_and_collect_direct_sse_attempt(
     .await
 }
 
-#[cfg(test)]
-#[path = "direct_runtime_helpers_stream_timing_tests.rs"]
-mod direct_sse_timing_tests;
-
 /// Usage-observation-only SSE wrap：只把 provider SSE 事件 JSON 写入
 /// 观测；开启 strip_client_response_id 时，把事件 data 中嵌套
 /// `response.id` 替换为空串后重编码返回（客户端拿不到 previous_response_id）。

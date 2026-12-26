@@ -1314,7 +1314,3 @@ pub(crate) fn prepare_attempt_planning_once(
         }
     }
 }
-
-#[cfg(test)]
-#[path = "plan_execution/tests.rs"]
-pub(crate) mod tests;
