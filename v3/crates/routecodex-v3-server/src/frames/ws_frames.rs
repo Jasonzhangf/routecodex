@@ -156,19 +156,32 @@ fn provider_terminal_http_error_response(
         .flat_map(|(_, value)| value.split(|byte| *byte == b','))
         .filter_map(|name| HeaderName::from_bytes(name.trim_ascii()).ok())
         .collect::<std::collections::HashSet<_>>();
-    let mut builder = Response::builder()
-        .status(StatusCode::from_u16(witness.status()).expect("provider status"));
+    let status = if witness.is_stream_error() && witness.status() < 400 {
+        502
+    } else {
+        witness.status()
+    };
+    let mut builder =
+        Response::builder().status(StatusCode::from_u16(status).expect("provider status"));
     for (name, value) in witness.headers() {
         let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
             continue;
         };
-        if is_hop_by_hop_header(&name) || connection_headers.contains(&name) {
+        if is_hop_by_hop_header(&name)
+            || connection_headers.contains(&name)
+            || (witness.is_stream_error()
+                && witness.status() < 400
+                && name == axum::http::header::CONTENT_TYPE)
+        {
             continue;
         }
         let Ok(value) = HeaderValue::from_bytes(value) else {
             continue;
         };
         builder = builder.header(name, value);
+    }
+    if witness.is_stream_error() && witness.status() < 400 {
+        builder = builder.header(axum::http::header::CONTENT_TYPE, "application/json");
     }
     builder
         .body(Body::from(witness.body().to_vec()))

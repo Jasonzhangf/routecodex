@@ -17,24 +17,18 @@
 //!  --test bug0053_responses_sse_terminal_after_keepalive -- --nocapture
 //!  --test-threads=1`
 
-use axum::{
-    body::Body,
-    http::StatusCode,
-    response::Response,
-    routing::post,
-    Router,
-};
+use axum::{body::Body, http::StatusCode, response::Response, routing::post, Router};
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_server::spawn_v3_server_aggregate;
 use serde_json::{json, Value};
 use std::{path::PathBuf, time::Duration};
 
+#[path = "support/fa22072_test_home.rs"]
+mod fa22072_test_home;
 #[path = "../../../crates/routecodex-v3-runtime/tests/support/hub_v1_fixture.rs"]
 mod hub_v1_fixture;
 #[path = "../../../crates/routecodex-v3-runtime/tests/support/test_ports.rs"]
 mod test_ports;
-#[path = "support/fa22072_test_home.rs"]
-mod fa22072_test_home;
 
 static TEST_LOCK: fa22072_test_home::ServerTestLock = fa22072_test_home::ServerTestLock::new();
 
@@ -75,7 +69,10 @@ impl Drop for TestEnv {
     }
 }
 
-fn manifest(server_port: u16, upstream_port: u16) -> routecodex_v3_config::V3Config05ManifestPublished {
+fn manifest(
+    server_port: u16,
+    upstream_port: u16,
+) -> routecodex_v3_config::V3Config05ManifestPublished {
     let source = format!(
         r#"
 version = 3
@@ -232,7 +229,10 @@ async fn replay_after_keepalive() -> (StatusCode, ClientCapture, Value) {
     assert!(handle.shutdown().await.is_empty());
     upstream.abort();
     let rows = read_rows_strict(&request_records_path(&home, server_port));
-    let terminals = rows.iter().filter(|row| is_terminal(row)).collect::<Vec<_>>();
+    let terminals = rows
+        .iter()
+        .filter(|row| is_terminal(row))
+        .collect::<Vec<_>>();
     assert_eq!(
         terminals.len(),
         1,

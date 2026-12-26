@@ -123,14 +123,38 @@ pub(crate) fn provider_response_stream_relay_failure(
             status,
             code,
             message,
-        } => make_responses_relay_failure(
-            status,
-            "V3ProviderRespInbound01Raw",
-            code,
-            message,
-            provider_id,
-            observability,
-        ),
+        } => {
+            let mut failure = make_responses_relay_failure(
+                status,
+                "V3ProviderRespInbound01Raw",
+                code.clone(),
+                message.clone(),
+                provider_id,
+                observability,
+            );
+            if code != "provider_response_empty" {
+                match crate::direct_source_error_api::direct_source_error(
+                    routecodex_v3_error::V3ErrorSourceKind::ProviderFailure,
+                    "V3ProviderRespInbound01Raw",
+                    &code,
+                    &message,
+                    crate::operation_runner::V3Err01SourceInput::External(
+                        routecodex_v3_error::V3ExternalErrorLink {
+                            kind: routecodex_v3_error::V3ExternalErrorKind::Provider,
+                            status: None,
+                            code: Some(code.clone()),
+                            provider_id: Some(provider_id.to_string()),
+                            upstream_request_id: None,
+                            message: Some(message.clone()),
+                        },
+                    ),
+                ) {
+                    Ok(source) => failure.attempt_source = Some(source),
+                    Err(fault) => failure.error_operator_fault = Some(fault),
+                }
+            }
+            failure
+        }
         V3ResponsesRelayRuntimeError::ProviderJson(reason) => {
             provider_response_codec_or_projection_failure(
                 reason.to_string(),

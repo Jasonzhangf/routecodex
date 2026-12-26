@@ -80,6 +80,7 @@ struct ProjectionRule {
     current_status: Option<bool>,
     statuses: std::ops::RangeInclusive<u16>,
     complete: Option<bool>,
+    stream_error: Option<bool>,
     disposition: WitnessDispositionRule,
 }
 
@@ -91,6 +92,16 @@ const PROJECT_HTTP: &[ProjectionRule] = &[
         current_status: Some(true),
         statuses: 400..=u16::MAX,
         complete: Some(true),
+        stream_error: None,
+        disposition: WitnessDispositionRule::ProjectExternalHttp,
+    },
+    ProjectionRule {
+        source: Some(V3ErrorSourceKind::ProviderFailure),
+        exhausted: Some(true),
+        current_status: Some(true),
+        statuses: 200..=299,
+        complete: Some(true),
+        stream_error: Some(true),
         disposition: WitnessDispositionRule::ProjectExternalHttp,
     },
     ProjectionRule {
@@ -99,6 +110,7 @@ const PROJECT_HTTP: &[ProjectionRule] = &[
         current_status: None,
         statuses: 0..=u16::MAX,
         complete: None,
+        stream_error: None,
         disposition: WitnessDispositionRule::ExternalHttp,
     },
 ];
@@ -134,6 +146,9 @@ fn project(
             && row
                 .complete
                 .is_none_or(|value| value == witness.body_read_failure().is_none())
+            && row
+                .stream_error
+                .is_none_or(|value| value == witness.is_stream_error())
     })
     .expect("missing HTTP witness disposition");
     match rule.disposition {
