@@ -40,6 +40,9 @@ pub struct V3Target08KindClassified {
     pub route: V3Router07OpaqueTargetHitOnce,
 }
 
+#[cfg(test)]
+mod tests;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3TargetCandidate {
     pub provider_id: String,

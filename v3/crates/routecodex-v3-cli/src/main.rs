@@ -180,9 +180,13 @@ enum ServerCommand {
     },
 }
 
-#[tokio::main]
-async fn main() {
-    if let Err(error) = run_cli().await {
+fn main() {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(8 * 1024 * 1024)
+        .build()
+        .expect("tokio runtime");
+    if let Err(error) = rt.block_on(run_cli()) {
         eprintln!("[RouteCodexV3] command failed: {error}");
         std::process::exit(1);
     }
