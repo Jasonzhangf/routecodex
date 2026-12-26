@@ -769,6 +769,7 @@ pub(crate) async fn await_v3_plan_execution_with_control_deadline<
 
 pub(crate) async fn apply_consecutive_error_backoff(
     attempt_dispatched: bool,
+    same_provider: bool,
     consecutive_errors: &mut u32,
     residence_deadline: std::time::Instant,
 ) {
@@ -776,6 +777,7 @@ pub(crate) async fn apply_consecutive_error_backoff(
         routecodex_v3_error::backoff_chip::resolve_consecutive_error_backoff_decision(
             &routecodex_v3_error::backoff_chip::V3ConsecutiveBackoffFacts {
                 attempt_dispatched,
+                same_provider,
                 has_budget_for_backoff: true,
             },
         );
@@ -800,6 +802,7 @@ pub(crate) async fn apply_consecutive_error_backoff(
         routecodex_v3_error::backoff_chip::resolve_consecutive_error_backoff_decision(
             &routecodex_v3_error::backoff_chip::V3ConsecutiveBackoffFacts {
                 attempt_dispatched,
+                same_provider,
                 has_budget_for_backoff: remaining > backoff,
             },
         );

@@ -19,6 +19,64 @@ pub(crate) struct V3ConsoleEmissionContext {
     pub(crate) realtime_route_selection_keys: Arc<Mutex<BTreeSet<String>>>,
 }
 
+pub(crate) struct V3PendingRequestCancelGuard {
+    context: V3ConsoleEmissionContext,
+    armed: bool,
+}
+
+impl V3PendingRequestCancelGuard {
+    pub(crate) fn arm(context: V3ConsoleEmissionContext) -> Self {
+        Self {
+            context,
+            armed: true,
+        }
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for V3PendingRequestCancelGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let request_key = crate::webui_observability::build_v3_obs_request_key(
+            self.context.state.server.port,
+            &self.context.request_identity.request_id,
+        );
+        if self
+            .context
+            .state
+            .webui_observability
+            .is_request_terminal(&request_key)
+        {
+            return;
+        }
+        if let Err(error) = record_v3_webui_event_for_context(
+            &self.context,
+            V3ObsEventType::Cancelled,
+            &V3RuntimeObservability::default(),
+        ) {
+            emit_v3_webui_projection_failure(&self.context, &error);
+        }
+    }
+}
+
+pub(crate) async fn run_with_v3_pending_cancel_guard<T, Fut>(
+    context: V3ConsoleEmissionContext,
+    fut: Fut,
+) -> T
+where
+    Fut: std::future::Future<Output = T>,
+{
+    let mut guard = V3PendingRequestCancelGuard::arm(context);
+    let output = fut.await;
+    guard.disarm();
+    output
+}
+
 pub(crate) fn build_v3_console_emission_context(
     state: &Arc<V3ListenerState>,
     entry_protocol: &str,
@@ -2304,5 +2362,33 @@ mod direct_sse_observability_none_tests {
             .expect("stream error must record a terminal ledger row");
         assert_eq!(row.event_type, "request.failed", "{}", row.event_type);
         assert_eq!(row.result.as_deref(), Some("error"));
+    }
+
+    #[tokio::test]
+    async fn pending_request_cancel_guard_records_cancelled_on_drop_only() {
+        let state = test_listener_state(7777);
+        let dropped_req = "req-cancel-guard-dropped";
+        let dropped_ctx = test_context(&state, dropped_req);
+        record_v3_webui_started_for_context(&dropped_ctx).expect("record dropped started");
+        {
+            let fut = run_with_v3_pending_cancel_guard(dropped_ctx, std::future::pending::<()>());
+            tokio::pin!(fut);
+            let _ = futures_util::poll!(fut.as_mut());
+        }
+        let completed_req = "req-cancel-guard-completed";
+        let completed_ctx = test_context(&state, completed_req);
+        record_v3_webui_started_for_context(&completed_ctx).expect("record completed started");
+        let value = run_with_v3_pending_cancel_guard(completed_ctx, async { 42 }).await;
+        assert_eq!(value, 42);
+
+        let rows = state.webui_observability.rows().unwrap();
+        let dropped_row = rows
+            .get(&build_v3_obs_request_key(7777, dropped_req))
+            .expect("dropped request must be recorded");
+        assert_eq!(dropped_row.event_type, "request.cancelled");
+        let completed_row = rows
+            .get(&build_v3_obs_request_key(7777, completed_req))
+            .expect("completed request must stay started");
+        assert_eq!(completed_row.event_type, "request.started");
     }
 }

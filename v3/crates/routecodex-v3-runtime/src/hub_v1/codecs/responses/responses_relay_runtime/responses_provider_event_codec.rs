@@ -284,15 +284,35 @@ fn apply_v3_typed_responses_event(
         }
         Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Failed)
         | Some(crate::hub_v1::sse_terminal_fsm::V3UpstreamSseTerminalKind::Cancelled) => {
-            let message = event
-                .pointer("/response/error/message")
-                .or_else(|| event.pointer("/error/message"))
-                .and_then(Value::as_str)
-                .filter(|value| !value.trim().is_empty())
-                .unwrap_or(V3_RESPONSES_RELAY_PROVIDER_EVENT_FAILED_MESSAGE);
-            Err(V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(
-                message.to_owned(),
-            ))
+            let error_obj = event
+                .pointer("/response/error")
+                .or_else(|| event.get("error"))
+                .and_then(Value::as_object);
+            let message = error_obj
+                .and_then(|error| {
+                    read_v3_trimmed_string(error.get("message"))
+                        .or_else(|| read_v3_trimmed_string(error.get("error")))
+                        .or_else(|| read_v3_trimmed_string(error.get("detail")))
+                })
+                .unwrap_or_else(|| V3_RESPONSES_RELAY_PROVIDER_EVENT_FAILED_MESSAGE.to_owned());
+            let structured_code = error_obj.and_then(|error| {
+                read_v3_trimmed_string(error.get("code")).or_else(|| {
+                    read_v3_trimmed_string(error.get("type")).filter(|kind| kind != "error")
+                })
+            });
+            if let Some(code) = structured_code {
+                Err(
+                    V3ResponsesRelayRuntimeError::ProviderResponseSemanticFailure {
+                        status: 502,
+                        code,
+                        message,
+                    },
+                )
+            } else {
+                Err(V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(
+                    message,
+                ))
+            }
         }
         _ => Ok(None),
     }
@@ -575,8 +595,8 @@ pub(super) fn extract_v3_provider_event_error(
             let message = read_v3_trimmed_string(error.get("message"))
                 .or_else(|| read_v3_trimmed_string(error.get("error")))
                 .or_else(|| read_v3_trimmed_string(error.get("detail")));
-            let code = read_v3_trimmed_string(error.get("type"))
-                .or_else(|| read_v3_trimmed_string(error.get("code")));
+            let code = read_v3_trimmed_string(error.get("code"))
+                .or_else(|| read_v3_trimmed_string(error.get("type")));
             (code, message)
         }
         Value::String(message) => {
@@ -976,6 +996,72 @@ data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_keepalive_1\"
         )
         .expect_err("response.failed must remain an explicit provider event failure");
         assert!(error.to_string().contains("upstream model crashed"));
+        assert!(matches!(
+            error,
+            V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(_)
+        ));
+    }
+
+    #[test]
+    fn response_failed_preserves_structured_error_code_for_provider_policy() {
+        let mut reducer = V3ResponsesSseReducerState::default();
+        let error = apply_v3_typed_responses_event(
+            &json!({
+                "type": "response.failed",
+                "response": {
+                    "id": "resp_failed_limit",
+                    "status": "failed",
+                    "error": {
+                        "type": "error",
+                        "code": "gateway_concurrency_limit",
+                        "message": "Concurrency limit exceeded for account, please retry later"
+                    }
+                }
+            }),
+            &mut reducer,
+            &[],
+            None,
+        )
+        .expect_err("structured response.failed must fail");
+        assert!(matches!(
+            &error,
+            V3ResponsesRelayRuntimeError::ProviderResponseSemanticFailure {
+                status: 502,
+                code,
+                message,
+            } if code == "gateway_concurrency_limit"
+                && message.contains("Concurrency limit exceeded")
+        ));
+        let failure =
+            crate::hub_v1::responses_relay_runtime::provider_response_stream_relay_failure(
+                error,
+                "req-omniai-limit",
+                "omniai",
+                None,
+            )
+            .expect("relay failure projection");
+        assert_eq!(failure.policy_error_type, "gateway_concurrency_limit");
+    }
+
+    #[test]
+    fn extract_provider_event_error_prefers_code_over_generic_error_type() {
+        let error = extract_v3_provider_event_error(&json!({
+            "type": "error",
+            "error": {
+                "type": "error",
+                "code": "gateway_concurrency_limit",
+                "message": "Concurrency limit exceeded for account, please retry later"
+            }
+        }))
+        .expect("structured error event");
+        assert!(matches!(
+            error,
+            V3ResponsesRelayRuntimeError::ProviderResponseSemanticFailure {
+                status: 502,
+                code,
+                ..
+            } if code == "gateway_concurrency_limit"
+        ));
     }
 
     #[test]

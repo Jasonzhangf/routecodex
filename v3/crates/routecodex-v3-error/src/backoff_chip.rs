@@ -43,12 +43,14 @@ pub fn resolve_consecutive_error_backoff_ms(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct V3ConsecutiveBackoffFacts {
     pub attempt_dispatched: bool,
+    pub same_provider: bool,
     pub has_budget_for_backoff: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3ConsecutiveBackoffDecision {
     SkipPreDispatch,
+    SkipDifferentProvider,
     SkipNearResidenceDeadline,
     ApplyLadder,
 }
@@ -56,35 +58,55 @@ pub enum V3ConsecutiveBackoffDecision {
 /// Static declarative eligibility table controlling whether a retryable failure
 /// consumes and sleeps the consecutive error backoff ladder.
 ///
-/// Columns: `(attempt_dispatched, has_budget_for_backoff_opt, decision)`.
+/// Columns: `(attempt_dispatched, same_provider_opt, has_budget_for_backoff_opt, decision)`.
 // @table:decisions object=ConsecutiveErrorBackoffEligibility module=error-backoff
 pub const CONSECUTIVE_ERROR_BACKOFF_ELIGIBILITY_TABLE: &[(
     bool,
     Option<bool>,
+    Option<bool>,
     V3ConsecutiveBackoffDecision,
 )] = &[
-    (false, None, V3ConsecutiveBackoffDecision::SkipPreDispatch),
+    (
+        false,
+        None,
+        None,
+        V3ConsecutiveBackoffDecision::SkipPreDispatch,
+    ),
     (
         true,
         Some(false),
+        None,
+        V3ConsecutiveBackoffDecision::SkipDifferentProvider,
+    ),
+    (
+        true,
+        Some(true),
+        Some(false),
         V3ConsecutiveBackoffDecision::SkipNearResidenceDeadline,
     ),
-    (true, Some(true), V3ConsecutiveBackoffDecision::ApplyLadder),
+    (
+        true,
+        Some(true),
+        Some(true),
+        V3ConsecutiveBackoffDecision::ApplyLadder,
+    ),
 ];
 
 /// Pure zero-IO chip resolving whether a failure should skip backoff before
-/// dispatch, skip backoff near the residence deadline, or apply the ladder via
+/// dispatch, skip backoff when failing over to a different provider, skip
+/// backoff near the residence deadline, or apply the ladder via
 /// `routecodex_v3_fsm::decide_one`.
 pub fn resolve_consecutive_error_backoff_decision(
     facts: &V3ConsecutiveBackoffFacts,
 ) -> Result<V3ConsecutiveBackoffDecision, DecisionError> {
     decide_one(
         CONSECUTIVE_ERROR_BACKOFF_ELIGIBILITY_TABLE,
-        |&(dispatched, budget, _)| {
+        |&(dispatched, same_provider, budget, _)| {
             dispatched == facts.attempt_dispatched
+                && same_provider.is_none_or(|expected| expected == facts.same_provider)
                 && budget.is_none_or(|expected| expected == facts.has_budget_for_backoff)
         },
-        |&(_, _, decision)| decision,
+        |&(_, _, _, decision)| decision,
     )
 }
 
@@ -194,6 +216,7 @@ mod tests {
         assert_eq!(
             resolve_consecutive_error_backoff_decision(&V3ConsecutiveBackoffFacts {
                 attempt_dispatched: false,
+                same_provider: false,
                 has_budget_for_backoff: false,
             })
             .unwrap(),
@@ -202,6 +225,7 @@ mod tests {
         assert_eq!(
             resolve_consecutive_error_backoff_decision(&V3ConsecutiveBackoffFacts {
                 attempt_dispatched: false,
+                same_provider: true,
                 has_budget_for_backoff: true,
             })
             .unwrap(),
@@ -210,6 +234,25 @@ mod tests {
         assert_eq!(
             resolve_consecutive_error_backoff_decision(&V3ConsecutiveBackoffFacts {
                 attempt_dispatched: true,
+                same_provider: false,
+                has_budget_for_backoff: true,
+            })
+            .unwrap(),
+            V3ConsecutiveBackoffDecision::SkipDifferentProvider
+        );
+        assert_eq!(
+            resolve_consecutive_error_backoff_decision(&V3ConsecutiveBackoffFacts {
+                attempt_dispatched: true,
+                same_provider: false,
+                has_budget_for_backoff: false,
+            })
+            .unwrap(),
+            V3ConsecutiveBackoffDecision::SkipDifferentProvider
+        );
+        assert_eq!(
+            resolve_consecutive_error_backoff_decision(&V3ConsecutiveBackoffFacts {
+                attempt_dispatched: true,
+                same_provider: true,
                 has_budget_for_backoff: false,
             })
             .unwrap(),
@@ -218,6 +261,7 @@ mod tests {
         assert_eq!(
             resolve_consecutive_error_backoff_decision(&V3ConsecutiveBackoffFacts {
                 attempt_dispatched: true,
+                same_provider: true,
                 has_budget_for_backoff: true,
             })
             .unwrap(),
