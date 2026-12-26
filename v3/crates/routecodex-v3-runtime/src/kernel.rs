@@ -1,5 +1,6 @@
 use crate::direct_response_hooks::V3DirectResponseCompatBlock;
 use crate::hooks::{build_v3_provider_error_source, V3HookRegistry};
+use crate::hub_v1::direct_provider_projection::V3ProviderAttemptBody;
 use crate::hub_v1::{
     record_v3_provider_sse_json_event_for_protocol, V3RuntimeObservability,
     V3RuntimeProviderFailureEventSink, V3RuntimeRouteSelectionEventSink,
@@ -10,7 +11,6 @@ use crate::protocol_contract::V3HubProviderWireProtocol;
 use crate::provider_failure_observation::V3RuntimeProviderFailureObservation;
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use crate::runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingState};
-use crate::hub_v1::direct_provider_projection::V3ProviderAttemptBody;
 use crate::shared_parts::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
 use async_trait::async_trait;
 use futures_util::{stream, StreamExt};
@@ -30,9 +30,8 @@ use routecodex_v3_error::{
 #[cfg(test)]
 use routecodex_v3_provider_responses::ReqwestResponsesTransport;
 use routecodex_v3_provider_responses::{
-    ResponsesTransport, V3ProviderAvailabilityReader, V3ProviderError,
-    V3ProviderFailureRecord, V3ProviderResp14Raw, V3ProviderResponseHeader,
-    V3Transport13ResponsesHttpRequest,
+    ResponsesTransport, V3ProviderAvailabilityReader, V3ProviderError, V3ProviderFailureRecord,
+    V3ProviderResp14Raw, V3ProviderResponseHeader, V3Transport13ResponsesHttpRequest,
 };
 use routecodex_v3_sse::{
     build_v3_sse_transport_in_01_raw_chunk,
@@ -116,7 +115,8 @@ pub use crate::hub_v1::{
     default_responses_transport, V3ResponsesProtocolExecutionPlan, V3ResponsesProtocolRelayHandoff,
 };
 pub use default_transport::{
-    default_provider_transport_handoff_checkpoints, restore_default_provider_transport_handoff_checkpoints,
+    default_provider_transport_handoff_checkpoints,
+    restore_default_provider_transport_handoff_checkpoints,
 };
 mod direct_kernel_entrypoints;
 mod direct_state;

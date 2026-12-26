@@ -6,7 +6,9 @@ use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use crate::nodes::{V3Execution11ProtocolDecision, V3Req04StandardizedResponses, V3RequestExecutionControl};
+use crate::nodes::{
+    V3Execution11ProtocolDecision, V3Req04StandardizedResponses, V3RequestExecutionControl,
+};
 
 #[derive(Debug)]
 pub struct V3ResponsesProtocolRelayHandoff {

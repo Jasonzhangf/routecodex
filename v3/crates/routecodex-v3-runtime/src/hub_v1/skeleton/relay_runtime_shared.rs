@@ -1941,7 +1941,9 @@ pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
             reason: "published provider SSE first-frame timeout is missing".to_string(),
         })?
         .saturating_sub(sse_first_frame_elapsed);
-    use crate::hub_v1::direct_provider_projection::{guard_v3_provider_sse_first_frame, V3SseFirstFrameGuardError};
+    use crate::hub_v1::direct_provider_projection::{
+        guard_v3_provider_sse_first_frame, V3SseFirstFrameGuardError,
+    };
     match guard_v3_provider_sse_first_frame(
         provider_protocol,
         stream,
@@ -1953,9 +1955,7 @@ pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
     .await
     {
         Ok(stream) => Ok(stream),
-        Err(V3SseFirstFrameGuardError::Timeout {
-            before_any_chunk,
-        }) => {
+        Err(V3SseFirstFrameGuardError::Timeout { before_any_chunk }) => {
             timeout.record();
             Err(V3ProviderError::Transport {
                 request_id: request_id.to_string(),
@@ -1968,43 +1968,37 @@ pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
                 },
             })
         }
-        Err(V3SseFirstFrameGuardError::Empty {
-            before_any_chunk,
-        }) => Err(V3ProviderError::Transport {
+        Err(V3SseFirstFrameGuardError::Empty { before_any_chunk }) => {
+            Err(V3ProviderError::Transport {
+                request_id: request_id.to_string(),
+                provider_id: provider_id.to_string(),
+                reason: if before_any_chunk {
+                    "provider SSE stream ended before first frame".to_string()
+                } else {
+                    "provider SSE stream ended before semantic first frame".to_string()
+                },
+            })
+        }
+        Err(V3SseFirstFrameGuardError::Transport(error)) => Err(error),
+        Err(V3SseFirstFrameGuardError::SseTransport(error)) => Err(V3ProviderError::MalformedSse {
             request_id: request_id.to_string(),
             provider_id: provider_id.to_string(),
-            reason: if before_any_chunk {
-                "provider SSE stream ended before first frame".to_string()
-            } else {
-                "provider SSE stream ended before semantic first frame".to_string()
-            },
+            reason: error.to_string(),
         }),
-        Err(V3SseFirstFrameGuardError::Transport(error)) => {
-            Err(error)
-        }
-        Err(V3SseFirstFrameGuardError::SseTransport(error)) => {
+        Err(V3SseFirstFrameGuardError::InvalidEvent { message, .. }) => {
             Err(V3ProviderError::MalformedSse {
                 request_id: request_id.to_string(),
                 provider_id: provider_id.to_string(),
-                reason: error.to_string(),
+                reason: message,
             })
         }
-        Err(V3SseFirstFrameGuardError::InvalidEvent {
-            message,
-            ..
-        }) => Err(V3ProviderError::MalformedSse {
-            request_id: request_id.to_string(),
-            provider_id: provider_id.to_string(),
-            reason: message,
-        }),
-        Err(V3SseFirstFrameGuardError::ProviderFailure {
-            code,
-            message,
-        }) => Err(V3ProviderError::MalformedSse {
-            request_id: request_id.to_string(),
-            provider_id: provider_id.to_string(),
-            reason: format!("provider emitted {code}: {message}"),
-        }),
+        Err(V3SseFirstFrameGuardError::ProviderFailure { code, message }) => {
+            Err(V3ProviderError::MalformedSse {
+                request_id: request_id.to_string(),
+                provider_id: provider_id.to_string(),
+                reason: format!("provider emitted {code}: {message}"),
+            })
+        }
     }
 }
 

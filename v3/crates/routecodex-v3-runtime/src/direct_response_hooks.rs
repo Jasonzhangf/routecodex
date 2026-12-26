@@ -56,7 +56,8 @@ pub(crate) fn apply_v3_direct_response_projection_hooks(
 ) -> bool {
     let mut changed = provider_protocol.project_response_cipher(payload);
     if strip_client_response_id {
-        changed |= crate::hub_v1::direct_provider_projection::strip_v3_response_id_from_json_body(payload);
+        changed |=
+            crate::hub_v1::direct_provider_projection::strip_v3_response_id_from_json_body(payload);
     }
     changed
 }

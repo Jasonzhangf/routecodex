@@ -271,13 +271,14 @@ async fn direct_expired_sse_timeout_releases_owned_trial_without_deferring_it() 
     assert!(acquire(&control));
     assert!(!acquire(&next));
     let first = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"early\"}\n\n".to_vec();
-    let mut stream = crate::hub_v1::direct_provider_projection::observed_sse_client_stream_with_timeout(
-        c.provider_id.clone(),
-        Box::pin(stream::iter([Ok(first.into())]).chain(stream::pending())),
-        V3RuntimeStreamObservation::default(),
-        Duration::from_millis(20),
-        None,
-    );
+    let mut stream =
+        crate::hub_v1::direct_provider_projection::observed_sse_client_stream_with_timeout(
+            c.provider_id.clone(),
+            Box::pin(stream::iter([Ok(first.into())]).chain(stream::pending())),
+            V3RuntimeStreamObservation::default(),
+            Duration::from_millis(20),
+            None,
+        );
     assert!(stream.next().await.unwrap().is_ok());
     let source = expect_ordinary_source(stream.next().await.unwrap());
     assert_eq!(source.code, "provider_response_sse_inter_event_timeout");
