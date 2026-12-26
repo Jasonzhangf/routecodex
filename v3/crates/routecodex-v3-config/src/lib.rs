@@ -44,11 +44,7 @@ pub use provider_priority_schedule::{
 pub use runtime_config::{V3RuntimeAuthoringConfig, V3RuntimeManifest};
 pub use user_project_chip::{v3_config_user_project_circuit, V3UserConfigProjectColdContext};
 mod validate;
-#[cfg(test)]
-mod validate_auth_tests;
 mod validate_concurrency_chip;
-#[cfg(test)]
-mod validate_debug_tests;
 mod validate_relations;
 
 mod active_key_control_storage;

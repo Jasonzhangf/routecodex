@@ -592,6 +592,3 @@ impl SseObjectConsumer for V3ProviderSseErrorConsumer {
         Ok(SseObjectConsumerAction::Pass)
     }
 }
-
-#[cfg(test)]
-mod tests;

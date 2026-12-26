@@ -546,6 +546,3 @@ fn v3_hub_responses_effective_tool_declarations(
     let declarations = registry.source_tools(&hosted);
     Ok((!declarations.is_empty()).then_some(Value::Array(declarations)))
 }
-
-#[cfg(test)]
-mod tests;

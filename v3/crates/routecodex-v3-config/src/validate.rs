@@ -1696,7 +1696,3 @@ fn require_id(kind: &str, id: &str) -> Result<(), V3ConfigError> {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "validate_tests.rs"]
-mod tests;

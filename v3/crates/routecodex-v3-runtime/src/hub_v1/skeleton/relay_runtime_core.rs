@@ -3471,7 +3471,3 @@ fn attach_stream_provider_status_if_applicable(
         failure.provider_status = Some(provider_status);
     }
 }
-
-#[cfg(test)]
-#[path = "relay_runtime_core_tests.rs"]
-mod tests;

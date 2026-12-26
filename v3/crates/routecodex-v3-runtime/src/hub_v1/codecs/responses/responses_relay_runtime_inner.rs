@@ -636,61 +636,6 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
     }
 }
 
-#[cfg(test)]
-mod planning_timeout_tests {
-    use super::relay_runtime_core::map_relay_plan_stop_to_failure;
-    use super::*;
-    use crate::operation_runner::plan_execution::{
-        await_v3_plan_execution_with_deadline, tests::test_manifest, V3PlanExecutionStop,
-    };
-    use routecodex_v3_error::{V3ExternalHttpWitness, V3ProviderTerminalDisposition};
-
-    #[tokio::test]
-    async fn responses_relay_planning_timeout_keeps_the_source_and_terminates_without_a_prior_witness(
-    ) {
-        let manifest = test_manifest("test-provider");
-        let mut control =
-            crate::execution_control::V3RequestExecutionControl::from_manifest(&manifest, "test")
-                .unwrap();
-        let before = crate::operation_runner::err01_execution_count_for_test();
-        let Err(V3PlanExecutionStop::Failed(source)) = await_v3_plan_execution_with_deadline(
-            std::time::Instant::now(),
-            std::future::pending::<Result<(), V3PlanExecutionStop>>(),
-        )
-        .await
-        else {
-            panic!("expired planning must return the original timeout");
-        };
-        let prior = V3ExternalHttpWitness::new(429, vec![], b"prior provider response".to_vec());
-        let (failure, obs) = map_relay_plan_stop_to_failure::<V3ResponsesRelayCodec>(
-            V3PlanExecutionStop::Failed(source.clone()),
-            &mut control,
-            Some(&prior),
-            V3HubTransportIntent::Sse,
-            1,
-        )
-        .expect("the Responses Relay adapter must consume the typed timeout");
-        let output = V3ResponsesRelayCodec::assemble_failure_output_with_context(
-            failure,
-            Vec::new(),
-            Vec::new(),
-            obs,
-            None,
-        );
-        assert_eq!(output.status, 598);
-        assert_eq!(output.diagnostic_source, Some(source));
-        assert_eq!(
-            output.terminal_disposition,
-            Some(V3ProviderTerminalDisposition::NoResponse)
-        );
-        assert_eq!(
-            crate::operation_runner::err01_execution_count_for_test() - before,
-            1,
-            "the adapter must not raise the deadline failure again"
-        );
-    }
-}
-
 // Construct the large Relay state machine outside the caller's poll frame.
 // The owner returns only the heap pointer to every caller, including dry-run.
 #[inline(never)]

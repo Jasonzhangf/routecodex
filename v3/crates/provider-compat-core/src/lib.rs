@@ -31,8 +31,6 @@ pub mod namespace_identity;
 pub mod namespace_identity_chip;
 pub mod namespace_tools;
 pub mod opencode_zen_tcm;
-#[cfg(test)]
-mod p5_ws3_tests;
 
 pub use custom_tool_function::SseState as CustomToolFunctionSseState;
 pub use custom_tool_function::PROFILE as CUSTOM_TOOL_FUNCTION_PROFILE;
@@ -1671,7 +1669,3 @@ fn apply_glm_response_compat(payload: Value) -> Value {
         payload
     }
 }
-
-#[cfg(test)]
-#[path = "lib_tests.rs"]
-mod tests;

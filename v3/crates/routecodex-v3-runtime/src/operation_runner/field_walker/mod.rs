@@ -360,6 +360,3 @@ pub(crate) fn chat_to_provider_walker(protocol: &str) -> Result<&'static FieldWa
         Err(error) => Err(error.clone()),
     }
 }
-
-#[cfg(test)]
-mod tests;

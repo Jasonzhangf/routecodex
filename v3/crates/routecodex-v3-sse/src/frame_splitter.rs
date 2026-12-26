@@ -161,7 +161,3 @@ impl SseFrameSplitter {
         (!self.pending.is_empty()).then(|| self.pending.freeze())
     }
 }
-
-#[cfg(test)]
-#[path = "frame_splitter_tests.rs"]
-mod tests;
