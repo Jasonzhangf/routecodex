@@ -10,11 +10,13 @@ use routecodex_v3_error::{
     V3ErrorHandlingCenter, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
     V3ExternalHttpWitness, V3ProviderFailureSessionScope, V3ProviderTerminalDisposition,
 };
+#[cfg(test)]
+use routecodex_v3_provider_responses::V3ProviderBodyReadFailureOrigin;
 use routecodex_v3_provider_responses::{
     V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader, V3ProviderBodyReadFailure,
-    V3ProviderBodyReadFailureOrigin, V3ProviderError, V3ProviderFailureAction,
-    V3ProviderFailureCooldownScope, V3ProviderFailurePolicy, V3ProviderFailureRecord,
-    V3ProviderHealthStore, V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
+    V3ProviderError, V3ProviderFailureAction, V3ProviderFailureCooldownScope,
+    V3ProviderFailurePolicy, V3ProviderFailureRecord, V3ProviderHealthStore,
+    V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
     V3ProviderSessionAvailabilityReader, V3ResponsesProviderTarget,
 };
 use routecodex_v3_target::{

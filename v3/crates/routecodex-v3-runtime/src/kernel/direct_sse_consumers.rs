@@ -127,38 +127,16 @@ impl V3DirectSseTypedHookCatalog {
         self
     }
 
-    fn apply_responses(
-        &self,
-        semantic: &mut V3ResponsesSseSemanticObject,
-        transport: Option<&crate::hub_v1::V3ResponsesSseTransportObject>,
-        protocol: &crate::hub_v1::V3ResponsesSseProtocolMetadata,
-    ) -> Result<(), V3ResponsesSseTreeError> {
+    fn apply_typed_hook<S, T, E>(
+        semantic: &mut S,
+        transport: Option<&T>,
+        notify: impl FnOnce(&T, &S),
+        rewrite: impl FnOnce(&mut S) -> Result<(), E>,
+    ) -> Result<(), E> {
         if let Some(transport) = transport {
-            let input = V3ResponsesSseHookInput {
-                transport,
-                protocol,
-                semantic,
-            };
-            (self.responses_notify)(&input);
+            notify(transport, semantic);
         }
-        (self.responses_rewrite)(semantic)
-    }
-
-    fn apply_chat(
-        &self,
-        semantic: &mut V3OpenAiChatSseSemanticObject,
-        transport: Option<&crate::hub_v1::V3OpenAiChatSseTransportObject>,
-        protocol: &crate::hub_v1::V3OpenAiChatSseProtocolMetadata,
-    ) -> Result<(), V3OpenAiChatSseTreeError> {
-        if let Some(transport) = transport {
-            let input = V3OpenAiChatSseHookInput {
-                transport,
-                protocol,
-                semantic,
-            };
-            (self.chat_notify)(&input);
-        }
-        (self.chat_rewrite)(semantic)
+        rewrite(semantic)
     }
 }
 
@@ -500,11 +478,22 @@ fn project_direct_typed_protocol_data(
                 .notify_registered
                 .then(|| crate::hub_v1::V3OpenAiChatSseTransportObject::new(None, value.clone()));
             let protocol = semantic.protocol.clone();
-            typed_hooks
-                .apply_chat(&mut semantic, transport.as_ref(), &protocol)
-                .map_err(|error| SseObjectError::Consumer {
-                    message: error.to_string(),
-                })?;
+            V3DirectSseTypedHookCatalog::apply_typed_hook(
+                &mut semantic,
+                transport.as_ref(),
+                |transport, semantic| {
+                    let input = V3OpenAiChatSseHookInput {
+                        transport,
+                        protocol: &protocol,
+                        semantic,
+                    };
+                    (typed_hooks.chat_notify)(&input);
+                },
+                typed_hooks.chat_rewrite,
+            )
+            .map_err(|error| SseObjectError::Consumer {
+                message: error.to_string(),
+            })?;
             Ok(project_v3_openai_chat_sse_chunk_json(&semantic))
         }
         V3HubProviderWireProtocol::Responses => {
@@ -517,11 +506,22 @@ fn project_direct_typed_protocol_data(
                 .notify_registered
                 .then(|| crate::hub_v1::V3ResponsesSseTransportObject::new(None, value.clone()));
             let protocol = semantic.protocol.clone();
-            typed_hooks
-                .apply_responses(&mut semantic, transport.as_ref(), &protocol)
-                .map_err(|error| SseObjectError::Consumer {
-                    message: error.to_string(),
-                })?;
+            V3DirectSseTypedHookCatalog::apply_typed_hook(
+                &mut semantic,
+                transport.as_ref(),
+                |transport, semantic| {
+                    let input = V3ResponsesSseHookInput {
+                        transport,
+                        protocol: &protocol,
+                        semantic,
+                    };
+                    (typed_hooks.responses_notify)(&input);
+                },
+                typed_hooks.responses_rewrite,
+            )
+            .map_err(|error| SseObjectError::Consumer {
+                message: error.to_string(),
+            })?;
             Ok(project_v3_responses_sse_event_json(&semantic))
         }
         V3HubProviderWireProtocol::Anthropic
