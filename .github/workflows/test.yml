@@ -293,23 +293,6 @@ jobs:
           );
           NODE
           ls -R "$sealed_root"
-      - name: Cache native previous-release migration fixture
-        if: env.RUN_INSTALL_TESTS == 'true' && (needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.v3_test_run_host == 'true' || needs.scope.outputs.full_ci == 'true')
-        id: cache_prev_release
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/rcc-v3-previous-release-3ee73753
-          key: ${{ runner.os }}-prev-release-3ee73753f5b638c863f0870994b9aea57ae15e87
-      - name: Prepare native previous-release migration fixture
-        if: steps.cache_prev_release.outcome == 'success' && steps.cache_prev_release.outputs.cache-hit != 'true'
-        run: |
-          node v3/scripts/prepare-v3-previous-release-fixture.mjs | tee /tmp/prev-release.log
-          PREV_BIN="$(grep -E '^ROUTECODEX_V3_PREVIOUS_RELEASE_BINARY=' /tmp/prev-release.log | tail -n1 | cut -d= -f2-)"
-          mkdir -p "$RUNNER_TEMP/rcc-v3-previous-release-3ee73753"
-          cp "$PREV_BIN" "$RUNNER_TEMP/rcc-v3-previous-release-3ee73753/rccv3"
-      - name: Export cached previous-release migration binary
-        if: steps.cache_prev_release.outcome == 'success'
-        run: echo "ROUTECODEX_V3_PREVIOUS_RELEASE_BINARY=$RUNNER_TEMP/rcc-v3-previous-release-3ee73753/rccv3" >> "$GITHUB_ENV"
       - name: Build and install direct V3 CLI binary
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/v3/target
@@ -319,25 +302,6 @@ jobs:
       - name: Empirical public-entry verification
         if: needs.scope.outputs.v3_build == 'true' || needs.scope.outputs.v3_lifecycle_install == 'true' || needs.scope.outputs.full_ci == 'true'
         run: npm run verify:empirical
-      - name: Allow unprivileged user namespaces for Codex sandbox
-        if: needs.scope.outputs.v3_protocol_matrix == 'true' || needs.scope.outputs.full_ci == 'true'
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-      - name: Cache pinned Codex consumer
-        if: needs.scope.outputs.v3_protocol_matrix == 'true' || needs.scope.outputs.full_ci == 'true'
-        id: cache_codex_consumer
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/rcc-codex-consumer
-          key: ${{ runner.os }}-codex-consumer-0.163.0-alpha.10.2
-      - name: Prepare pinned Codex consumer
-        if: needs.scope.outputs.v3_protocol_matrix == 'true' || needs.scope.outputs.full_ci == 'true'
-        run: |
-          if [ "${{ steps.cache_codex_consumer.outputs.cache-hit }}" != "true" ]; then
-            npm install --prefix "$RUNNER_TEMP/rcc-codex-consumer" \
-              --no-save --no-package-lock --no-audit --no-fund \
-              "@openai/codex@0.163.0-alpha.10.2"
-          fi
-          echo "CODEX_CLI_PATH=$RUNNER_TEMP/rcc-codex-consumer/node_modules/.bin/codex" >> "$GITHUB_ENV"
       - name: Installed V3 protocol live-mock matrix
         if: needs.scope.outputs.v3_protocol_matrix == 'true' || needs.scope.outputs.full_ci == 'true'
         id: v3_protocol_matrix
@@ -345,7 +309,7 @@ jobs:
           node v3/scripts/tests/v3-protocol-live-mock-matrix.mjs \
             --binary "$HOME/.local/bin/rccv3" \
             --binary-kind installed \
-            --concurrency 4 \
+            --concurrency 8 \
             --evidence "$RUNNER_TEMP/v3-installed-protocol-matrix"
           test -s "$RUNNER_TEMP/v3-installed-protocol-matrix/baseline-report.json"
       - name: Upload V3 protocol matrix evidence

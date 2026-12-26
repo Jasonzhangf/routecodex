@@ -47,6 +47,7 @@ impl ServerTestLock {
 
     /// Instance-local lease for a private rendezvous while the process-wide
     /// fixture lease is already held by the outer test.
+    #[allow(dead_code)]
     pub const fn new_isolated() -> Self {
         Self {
             process_wide: false,
@@ -71,13 +72,13 @@ impl ServerTestLock {
             let lock_dir = acquire_process_home_lock().await;
             (
                 TestHomeGuard::new_process_leased(lock_dir),
-                TestHomeLockToken::default(),
+                TestHomeLockToken,
             )
         } else {
             let guard = self.isolated_mutex().clone().lock_owned().await;
             (
                 TestHomeGuard::new_leased(guard),
-                TestHomeLockToken::default(),
+                TestHomeLockToken,
             )
         }
     }
@@ -108,7 +109,7 @@ impl ServerTestLock {
             (
                 observed,
                 TestHomeGuard::new_process_leased(lock_dir),
-                TestHomeLockToken::default(),
+                TestHomeLockToken,
             )
         } else {
             let guard = self.isolated_mutex().clone().lock_owned().await;
@@ -116,7 +117,7 @@ impl ServerTestLock {
             (
                 observed,
                 TestHomeGuard::new_leased(guard),
-                TestHomeLockToken::default(),
+                TestHomeLockToken,
             )
         }
     }
@@ -127,6 +128,7 @@ impl ServerTestLock {
 #[derive(Default)]
 pub struct TestHomeLockToken;
 
+#[allow(dead_code)]
 enum TestHomeLease {
     Isolated(OwnedMutexGuard<()>),
     ProcessDirectory(PathBuf),
@@ -183,10 +185,12 @@ impl TestHomeGuard {
             .join(port.to_string())
     }
 
+    #[allow(dead_code)]
     pub fn path(&self) -> &std::path::Path {
         &self.path
     }
 
+    #[allow(dead_code)]
     pub fn new() -> Self {
         let (previous, path) = create_fixture_home();
         Self {
