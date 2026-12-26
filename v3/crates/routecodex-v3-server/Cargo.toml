@@ -53,6 +53,10 @@ name = "bug0053_responses_sse_terminal_after_keepalive"
 path = "tests/bug0053_responses_sse_terminal_after_keepalive.rs"
 
 [[test]]
+name = "bug0054_gateway_sse"
+path = "tests/bug0054_gateway_sse.rs"
+
+[[test]]
 name = "client_cancel_terminal_public"
 path = "tests/client_cancel_terminal_public.rs"
 

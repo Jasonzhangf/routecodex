@@ -11,7 +11,126 @@
 //!   keep the rate-limit signal in `error_category` instead of degrading it to
 //!   `network_error`.
 
-use super::*;
+use axum::{body::Body, http::StatusCode, response::Response, routing::post, Router};
+use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
+use routecodex_v3_server::spawn_v3_server_aggregate;
+use serde_json::{json, Value};
+use std::{path::PathBuf, time::Duration};
+use tokio::time::sleep;
+
+#[path = "../../../crates/routecodex-v3-runtime/tests/support/hub_v1_fixture.rs"]
+mod hub_v1_fixture;
+#[path = "support/fa22072_test_home.rs"]
+mod test_home;
+#[path = "../../../crates/routecodex-v3-runtime/tests/support/test_ports.rs"]
+mod test_ports;
+
+static TEST_LOCK: test_home::ServerTestLock = test_home::ServerTestLock::new();
+
+const C8BC12F_AUTH_ENV: &str = "ISSUE_C8BC12F_CHAT_KEY";
+const C8BC12F_CLIENT_MODEL: &str = "c8bc12f-client";
+const C8BC12F_WIRE_MODEL: &str = "c8bc12f-wire";
+
+struct C8bc12fCleanupGuard {
+    provider_tasks: Vec<tokio::task::AbortHandle>,
+}
+
+impl C8bc12fCleanupGuard {
+    fn new(provider_tasks: Vec<tokio::task::AbortHandle>) -> Self {
+        std::env::set_var(C8BC12F_AUTH_ENV, "c8bc12f-controlled-key");
+        Self { provider_tasks }
+    }
+}
+
+impl Drop for C8bc12fCleanupGuard {
+    fn drop(&mut self) {
+        for task in &self.provider_tasks {
+            task.abort();
+        }
+        std::env::remove_var(C8BC12F_AUTH_ENV);
+    }
+}
+
+fn c8bc12f_manifest_with_provider_count(
+    server_port: u16,
+    provider_a_port: u16,
+    _provider_b_port: u16,
+    _include_provider_b: bool,
+) -> routecodex_v3_config::V3Config05ManifestPublished {
+    let direct_binding = r#"{ entry_protocol = "responses", endpoint_patterns = ["/v1/responses", "/v1/responses/compact"], execution_mode = "direct", protocol_profile_owner = "v3.entry_protocol_registry_contract", implemented = true, forbidden_reentry_behavior = "Responses endpoint must not fall through to relay or pending runtime.", runtime_owner_symbol = "execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug", runtime_owner_path = "v3/crates/routecodex-v3-runtime/src/kernel.rs" }"#;
+    let relay_binding = r#"{ entry_protocol = "responses", endpoint_patterns = ["/v1/responses", "/v1/responses/compact"], execution_mode = "relay", protocol_profile_owner = "v3.hub_relay_runtime_closeout", implemented = true, forbidden_reentry_behavior = "Responses endpoint must enter Hub Relay runtime and must not fall through to Direct/P6 or pending runtime.", runtime_owner_symbol = "execute_v3_responses_relay_runtime_with_default_transport", runtime_owner_path = "v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_runtime.rs" }"#;
+    let declaration = hub_v1_fixture::hub_v1_test_declaration();
+    assert!(
+        declaration.contains(direct_binding),
+        "fixture must expose the expected Responses Direct binding"
+    );
+    let declaration = declaration.replace(direct_binding, relay_binding);
+    let execution = hub_v1_fixture::hub_v1_server_execution("c8bc12f");
+    let source = format!(
+        r#"
+version = 3
+{declaration}
+[servers.c8bc12f]
+bind = "127.0.0.1"
+port = {server_port}
+routing_group = "c8bc12f"
+endpoints = ["responses"]
+{execution}
+[providers.c8bc12f_a]
+type = "openai_chat"
+base_url = "http://127.0.0.1:{provider_a_port}/v1"
+default_model = "{wire_model}"
+auth = {{ type = "api_key", entries = [{{ alias = "a", env = "{auth_env}" }}] }}
+health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
+[providers.c8bc12f_a.models.{wire_model}]
+wire_name = "{wire_model}"
+aliases = ["{client_model}"]
+supports_streaming = true
+capabilities = ["text"]
+[route_groups.c8bc12f.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [{{ kind = "provider_model", provider = "c8bc12f_a", model = "{wire_model}", key = "a", priority = 2 }}]
+[debug]
+log_console = true
+snapshots = true
+"#,
+        wire_model = C8BC12F_WIRE_MODEL,
+        client_model = C8BC12F_CLIENT_MODEL,
+        auth_env = C8BC12F_AUTH_ENV,
+    );
+    compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap()
+}
+
+fn request_records_path(home: &std::path::Path, port: u16) -> PathBuf {
+    home.join(".rcc")
+        .join("logs")
+        .join(format!("server-v3-{port}.request-records.jsonl"))
+}
+
+fn read_rows_strict(path: &std::path::Path) -> Vec<Value> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str::<Value>(line)
+                .unwrap_or_else(|error| panic!("invalid request-record line: {error}: {line}"))
+        })
+        .map(|line| {
+            line.get("row")
+                .cloned()
+                .unwrap_or_else(|| panic!("request-record line has no row: {line}"))
+        })
+        .collect()
+}
+
+fn is_terminal(row: &Value) -> bool {
+    matches!(
+        row["event_type"].as_str(),
+        Some("request.completed" | "request.failed" | "request.cancelled")
+    )
+}
 
 async fn bug0054_replay_gateway_sse_error(truncated: bool) -> (StatusCode, String, Value) {
     let (home_guard, _lock) = TEST_LOCK.lock().await;
@@ -145,7 +264,7 @@ fn bug0054_console_matches_transport_failure() {
 
 fn assert_gateway_console(case: &str, client_status: u16) {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([case, "--nocapture"])
+        .args(["--exact", case, "--nocapture"])
         .output()
         .unwrap();
     let log = format!(

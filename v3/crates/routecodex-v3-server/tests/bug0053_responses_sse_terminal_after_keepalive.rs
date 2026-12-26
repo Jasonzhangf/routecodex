@@ -17,7 +17,10 @@
 //!  --test-threads=1`
 
 use axum::{body::Body, http::StatusCode, response::Response, routing::post, Router};
-use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
+use routecodex_v3_config::{
+    apply_v3_config_environment_overrides, compile_v3_config_05_manifest,
+    parse_v3_config_02_authoring,
+};
 use routecodex_v3_server::spawn_v3_server_aggregate;
 use serde_json::{json, Value};
 use std::{path::PathBuf, time::Duration};
@@ -107,7 +110,11 @@ snapshots = true
         client_model = CLIENT_MODEL,
         auth_env = AUTH_ENV,
     );
-    compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap()
+    let mut manifest =
+        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap();
+    let mut admin_webui = None;
+    apply_v3_config_environment_overrides(&mut manifest, &mut admin_webui).unwrap();
+    manifest
 }
 
 fn request_records_path(home: &std::path::Path, port: u16) -> PathBuf {
