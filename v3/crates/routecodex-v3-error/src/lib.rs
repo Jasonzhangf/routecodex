@@ -661,7 +661,9 @@ impl V3ExternalHttpWitness {
 
     /// Wire representation selected by Err06; original evidence stays intact.
     pub fn client_projection(&self) -> &Self {
-        self.client_projection.as_ref().map_or(self, |event| &event.response)
+        self.client_projection
+            .as_ref()
+            .map_or(self, |event| &event.response)
     }
 
     /// Mark that the response head was received but its body could not be read
@@ -723,7 +725,10 @@ impl V3ProviderTerminalDisposition {
         let Self::ProjectExternalHttp(witness) = self else {
             return None;
         };
-        witness.client_projection.as_ref().map(|event| event.code.as_str())
+        witness
+            .client_projection
+            .as_ref()
+            .map(|event| event.code.as_str())
     }
 }
 

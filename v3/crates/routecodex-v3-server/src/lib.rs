@@ -2612,7 +2612,9 @@ fn record_and_emit_v3_error_projection(
             error,
         )));
     }
-    let event_code = input.terminal_disposition.and_then(|terminal| terminal.application_event_code());
+    let event_code = input
+        .terminal_disposition
+        .and_then(|terminal| terminal.application_event_code());
     emit_v3_error_console_line_for_state(
         state,
         input.endpoint,

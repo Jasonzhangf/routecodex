@@ -364,7 +364,14 @@ pub(crate) fn emit_v3_error_console_line_for_state(
     (body, event_code): (Option<&Value>, Option<&str>),
     project_path: Option<&str>,
 ) {
-    let headline = format_v3_error_console_content(endpoint, request_id, status, error_chain, body, event_code);
+    let headline = format_v3_error_console_content(
+        endpoint,
+        request_id,
+        status,
+        error_chain,
+        body,
+        event_code,
+    );
     let prefix = format_v3_console_human_prefix_for_port(
         &state.server.port.to_string(),
         endpoint,
@@ -382,7 +389,8 @@ pub(crate) fn format_v3_error_console_headline_and_debug(
     error_chain: &[&'static str],
     body: Option<&Value>,
 ) -> (String, String) {
-    let content = format_v3_error_console_content(endpoint, request_id, status, error_chain, body, None);
+    let content =
+        format_v3_error_console_content(endpoint, request_id, status, error_chain, body, None);
     (content.clone(), content)
 }
 
@@ -398,8 +406,8 @@ pub(crate) fn format_v3_error_console_content(
         .or_else(|| body.and_then(|value| value.pointer("/error/code").and_then(Value::as_str)))
         .or_else(|| body.and_then(|value| value.pointer("/error/type").and_then(Value::as_str)))
         .unwrap_or("v3_error");
-    let message = event_code.or_else(|| body
-        .and_then(|value| value.pointer("/error/message").and_then(Value::as_str)))
+    let message = event_code
+        .or_else(|| body.and_then(|value| value.pointer("/error/message").and_then(Value::as_str)))
         .unwrap_or("V3 request failed");
     let error_node = error_chain
         .last()

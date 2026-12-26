@@ -115,7 +115,10 @@ async fn bug0054_replay_gateway_sse_error(truncated: bool) -> (StatusCode, Strin
                 row["request_key"] == key && row["event_type"] == "request.provider_attempt_failed"
             })
             .unwrap();
-        assert_eq!(attempt["meta"]["error_category"], "provider_transport_error");
+        assert_eq!(
+            attempt["meta"]["error_category"],
+            "provider_transport_error"
+        );
         assert_eq!(
             attempt["meta"]["observed_error"]["external_error_code"],
             "provider_transport_error"
