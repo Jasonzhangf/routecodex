@@ -218,7 +218,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             request_tool_thinking_turn_context: Default::default(),
             invocation_source: Some(invocation_source),
             strip_client_response_id:
-                crate::direct_source_error_api::v3_strip_client_response_id_enabled_for_server(
+                crate::hub_v1::direct_provider_projection::v3_strip_client_response_id_enabled_for_server(
                     manifest, server_id,
                 ),
             allowed_execution_modes: Vec::new(),

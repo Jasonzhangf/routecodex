@@ -1,12 +1,11 @@
 use super::{
-    Arc, BTreeSet, V3Error01SourceRaised, V3Error06ClientProjected, V3ErrorActionScope,
+    BTreeSet, V3Error01SourceRaised, V3Error06ClientProjected, V3ErrorActionScope,
     V3ProviderFailureRuntimeHealth, V3ProviderTerminalDisposition, V3RuntimeObservability,
     V3RuntimeObservabilityAccumulator, V3RuntimeProviderFailureEventSink,
-    V3RuntimeProviderFailureObservation, V3RuntimeRouteSelectionEventSink,
-    V3RuntimeStreamObservation,
+    V3RuntimeRouteSelectionEventSink, V3RuntimeStreamObservation,
 };
 
-use crate::hub_v1::V3ResponsesRefillPrefix;
+pub(super) use crate::hub_v1::{V3ResponsesProtocolExecutionPlan, V3ResponsesProtocolRelayHandoff};
 use crate::nodes::*;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct V3ResponsesDirectRefillFacts {
@@ -246,64 +245,6 @@ pub struct V3ResponsesDirectRuntimeOutput {
     pub request_execution_control: Option<V3RequestExecutionControl>,
 }
 
-#[derive(Debug)]
-pub struct V3ResponsesProtocolRelayHandoff {
-    /// The captured refill when the current round differs from the client input.
-    pub refill_request: Option<(
-        serde_json::Value,
-        crate::operation_runner::V3RequestOriginKind,
-    )>,
-    pub(crate) refill_prefix: V3ResponsesRefillPrefix,
-    pub active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
-    pub target: routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    pub expanded: routecodex_v3_target::V3Target09CandidateSetExpanded,
-    pub request_local_busy_candidates: BTreeSet<String>,
-    pub route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
-    pub route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,
-    pub node_trace: Vec<&'static str>,
-    pub provider_failure_events: Vec<V3RuntimeProviderFailureObservation>,
-    pub observability_accumulator: V3RuntimeObservabilityAccumulator,
-    pub request_execution_control: V3RequestExecutionControl,
-}
-
-impl V3ResponsesProtocolRelayHandoff {
-    pub fn relay_runtime_seeds(&self) -> crate::V3ResponsesRelayRuntimeSeeds {
-        crate::V3ResponsesRelayRuntimeSeeds {
-            request_origin_kind: self.refill_request.as_ref().map(|(_, origin)| *origin),
-            refill_prefix: self.refill_prefix.clone(),
-            active_keys: self.active_keys.clone(),
-            route_policy_pending: self.route_policy_pending.clone(),
-            route_policy_scope: self.route_policy_scope.clone(),
-            observability_accumulator: Some(self.observability_accumulator.clone()),
-            request_execution_control: Some(self.request_execution_control.clone()),
-            request_local_busy_candidates: self.request_local_busy_candidates.clone(),
-            ..Default::default()
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct V3ResponsesProtocolExecutionPlan {
-    pub(crate) request_origin_kind: crate::operation_runner::V3RequestOriginKind,
-    pub(crate) refill_prefix: V3ResponsesRefillPrefix,
-    /// Native Normalize output from HTTP preplanning. Relay handoffs have no
-    /// native output and leave this unset; Direct normalizes their raw input.
-    pub(crate) native_ingress: Option<V3Req04StandardizedResponses>,
-    pub decision: V3Execution11ProtocolDecision,
-    pub node_trace: Vec<&'static str>,
-    // Candidate set expanded at Target09 during planning; carried so the
-    // kernel can reselect inside the Target on provider failure without
-    // re-entering the Router (Router re-entry after Target10 is forbidden).
-    pub expanded: routecodex_v3_target::V3Target09CandidateSetExpanded,
-    // Candidate keys whose protocol decision matches the initial `decision.mode`;
-    // initial Relay entry may use this as an admission set, but provider-failure
-    // reselection must not treat it as a Direct/Relay protocol lock.
-    pub protocol_candidate_keys: BTreeSet<String>,
-    pub request_local_busy_candidates: BTreeSet<String>,
-    pub _route_policy_pending: Option<crate::route_policy::V3RoutePolicyPendingGuard>,
-    pub _route_policy_scope: Option<crate::route_policy::V3RoutePolicyScope>,
-}
-
 impl V3ResponsesProtocolExecutionPlan {
     // Routing nodes the plan already executed between Req04 and Target10.
     // The kernel splices these into its trace when starting from this plan so
@@ -316,15 +257,6 @@ impl V3ResponsesProtocolExecutionPlan {
             .take_while(|node| **node != "V3Target10ConcreteProviderSelected")
             .copied()
             .collect()
-    }
-
-    pub fn relay_runtime_seeds(&self) -> crate::V3ResponsesRelayRuntimeSeeds {
-        crate::V3ResponsesRelayRuntimeSeeds {
-            route_policy_pending: self._route_policy_pending.clone(),
-            route_policy_scope: self._route_policy_scope.clone(),
-            request_local_busy_candidates: self.request_local_busy_candidates.clone(),
-            ..Default::default()
-        }
     }
 }
 

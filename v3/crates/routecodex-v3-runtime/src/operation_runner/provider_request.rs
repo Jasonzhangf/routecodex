@@ -8,7 +8,7 @@ use crate::direct_source_error_api::{
     direct_plain_error, V3DirectSourceError, V3DirectSourceResult,
 };
 use crate::projection_drop_log::V3ProjectionDropContext;
-use crate::V3DirectRequestKeyHookCatalog;
+use super::direct_request_key_hooks::V3DirectRequestKeyHookCatalog;
 use provider_compat_core::{namespace_identity::NamespaceToolAliases, CustomToolFunctionBinding};
 use routecodex_v3_error::V3ErrorSourceKind;
 use routecodex_v3_provider_responses::{

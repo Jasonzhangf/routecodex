@@ -1250,7 +1250,7 @@ pub(crate) async fn project_and_collect_direct_sse_attempt(
         stream,
         stream_observation,
         runtime_timing,
-        crate::shared_parts::v3_strip_client_response_id_enabled_for_server(manifest, server_id),
+        crate::hub_v1::direct_provider_projection::v3_strip_client_response_id_enabled_for_server(manifest, server_id),
         compat_plan.provider_protocol,
         compat_plan.has_block(V3DirectResponseCompatBlock::DeepseekConsoleGoResponseShape),
         compat_plan.has_block(V3DirectResponseCompatBlock::ThinkingTags)

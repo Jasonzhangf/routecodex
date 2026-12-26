@@ -271,7 +271,7 @@ async fn direct_expired_sse_timeout_releases_owned_trial_without_deferring_it() 
     assert!(acquire(&control));
     assert!(!acquire(&next));
     let first = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"early\"}\n\n".to_vec();
-    let mut stream = crate::shared_parts::observed_sse_client_stream_with_timeout(
+    let mut stream = crate::hub_v1::direct_provider_projection::observed_sse_client_stream_with_timeout(
         c.provider_id.clone(),
         Box::pin(stream::iter([Ok(first.into())]).chain(stream::pending())),
         V3RuntimeStreamObservation::default(),

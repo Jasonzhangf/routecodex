@@ -13,6 +13,7 @@
 //! 响应投影 -> 客户端帧 + 失败策略循环）在 `crate::kernel::execute_v3_direct_runtime_kernel_core`
 //! 中只实现一份。
 use crate::nodes::{V3ChatDirect11Policy, V3Req04StandardizedChat};
+use crate::hub_v1::direct_provider_projection::V3ProviderResponseProjection;
 use crate::V3DirectOutboundHooks;
 use crate::{
     direct_response_hooks::V3DirectResponseCompatContext, operation_runner::V3Err01SourceInput,
@@ -26,7 +27,7 @@ use std::pin::Pin;
 
 pub type V3DirectResponseProjectionFuture = Pin<
     Box<
-        dyn Future<Output = V3DirectSourceResult<crate::shared_parts::V3ProviderResponseProjection>>
+        dyn Future<Output = V3DirectSourceResult<V3ProviderResponseProjection>>
             + Send,
     >,
 >;

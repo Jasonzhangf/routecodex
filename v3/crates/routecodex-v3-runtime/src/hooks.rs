@@ -19,11 +19,12 @@ use crate::operation_runner::provider_request::{
 };
 use crate::operation_runner::V3Err01SourceInput;
 use crate::projection_drop_log::V3ProjectionDropContext;
-use crate::shared_parts::{
+use crate::hub_v1::direct_provider_projection::{
     project_provider_raw_to_client_payload_for_complete_response_hooks,
-    project_provider_raw_to_client_payload_with_plan_and_projection, V3DirectSourceError,
-    V3DirectSourceResult, V3ProviderAttemptBody, V3ProviderResponseProjection,
+    project_provider_raw_to_client_payload_with_plan_and_projection, V3ProviderAttemptBody,
+    V3ProviderResponseProjection,
 };
+use crate::shared_parts::{V3DirectSourceError, V3DirectSourceResult};
 use provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry;
 use routecodex_v3_error::{
     V3Error01SourceRaised, V3Error05ExecutionDecision, V3ErrorActionScope, V3ErrorSourceKind,
@@ -38,10 +39,7 @@ use serde_json::Value;
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::provider_failure_mapping::run_provider_failure_mapping;
-pub(crate) use crate::provider_failure_mapping::{
-    source_code_for_external_provider_error, ProviderFailurePlannedAttachment,
-};
+pub(crate) use crate::hooks_api::build_v3_provider_error_source;
 
 fn apply_v3_direct_request_key_hook_with_catalog(
     body: Value,
@@ -1066,39 +1064,6 @@ fn chat_direct_provider_transport_hook(
         retain_request_cipher,
         "chat_provider_transport_error",
     )
-}
-
-pub(crate) fn build_v3_provider_error_source(
-    stage: &'static str,
-    error: V3ProviderError,
-) -> crate::shared_parts::V3DirectSourceError {
-    let plan = run_provider_failure_mapping(stage, &error);
-    match plan.attachment {
-        ProviderFailurePlannedAttachment::Plain => crate::shared_parts::direct_plain_error(
-            plan.source_kind,
-            plan.effective_stage,
-            plan.direct_code,
-            plan.display_message,
-        ),
-        ProviderFailurePlannedAttachment::Internal(code) => {
-            crate::shared_parts::direct_source_error(
-                plan.source_kind,
-                plan.effective_stage,
-                plan.direct_code,
-                plan.display_message,
-                crate::operation_runner::V3Err01SourceInput::Internal(code),
-            )
-        }
-        ProviderFailurePlannedAttachment::External(ext) => {
-            crate::shared_parts::direct_external_error(
-                plan.source_kind,
-                plan.effective_stage,
-                plan.direct_code,
-                plan.display_message,
-                ext,
-            )
-        }
-    }
 }
 
 pub(crate) fn responses_direct_error_hook(

@@ -209,7 +209,7 @@ impl V3DirectProtocolCodec for V3AnthropicDirectCodec {
         };
         let tool_thinking_enabled = context.tool_thinking_enabled;
         Box::pin(async move {
-            crate::shared_parts::project_provider_raw_to_client_payload_with_plan_and_projection(
+            crate::hub_v1::direct_provider_projection::project_provider_raw_to_client_payload_with_plan_and_projection(
                 raw,
                 &plan,
                 tool_thinking_enabled,

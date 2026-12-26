@@ -8,7 +8,6 @@ use crate::provider_failure_runtime_policy::{
     V3RelayProviderFailurePolicyState,
 };
 use crate::runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingSummary};
-use crate::V3ResponsesProtocolExecutionPlan;
 use futures_util::StreamExt;
 use routecodex_v3_config::V3Config05ManifestPublished;
 #[cfg(test)]
@@ -30,6 +29,11 @@ use routecodex_v3_sse::{
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
+
+pub fn default_responses_transport() -> &'static ReqwestResponsesTransport {
+    static TRANSPORT: std::sync::OnceLock<ReqwestResponsesTransport> = std::sync::OnceLock::new();
+    TRANSPORT.get_or_init(ReqwestResponsesTransport::default)
+}
 
 #[path = "responses_openai_chat_conversion.rs"]
 mod responses_openai_chat_conversion;
@@ -343,7 +347,7 @@ pub async fn execute_v3_responses_relay_runtime_with_default_transport_health(
             output.client_body = project_v3_responses_relay_client_body(
                 v3_responses_relay_transport_intent_from_stream_field(&input.payload),
                 finalized,
-                crate::direct_source_error_api::v3_strip_client_response_id_enabled_for_server(
+                crate::hub_v1::direct_provider_projection::v3_strip_client_response_id_enabled_for_server(
                     manifest,
                     &input.server_id,
                 ),
@@ -522,7 +526,7 @@ fn project_v3_responses_relay_client_body(
 ) -> Result<V3ResponsesRelayClientBody, V3ResponsesRelayRuntimeError> {
     let mut finalized_response = finalized_response;
     if strip_client_response_id {
-        crate::direct_source_error_api::strip_v3_response_id_from_json_body(
+        crate::hub_v1::direct_provider_projection::strip_v3_response_id_from_json_body(
             &mut finalized_response,
         );
     }

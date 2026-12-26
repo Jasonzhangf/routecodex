@@ -87,4 +87,11 @@ runCase('comments and literals do not create edges', {
   ].join('\n'),
 }, greenEdges, 0, 'ok');
 
-console.log('[test:v3-runtime-module-dag-red-fixtures] ok (4 cases)');
+runCase('root re-export cannot conceal kernel ownership', {
+  ...greenFiles,
+  'lib.rs': 'pub mod hub_v1; pub mod kernel; pub use kernel::{Carrier, transport};',
+  'kernel.rs': 'pub struct Carrier; pub fn transport() {}',
+  'hub_v1.rs': 'pub fn run(_: crate::Carrier) { crate::transport(); }',
+}, {}, 1, 'hub_v1->kernel via crate::Carrier');
+
+console.log('[test:v3-runtime-module-dag-red-fixtures] ok (5 cases)');

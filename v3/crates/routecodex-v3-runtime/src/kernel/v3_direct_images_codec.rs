@@ -7,10 +7,10 @@ use crate::nodes::V3Server03HttpRequestRaw;
 use crate::operation_runner::provider_request::{
     V3DirectProviderRequest, V3DirectProviderRequestError,
 };
-use crate::shared_parts::{
-    V3DirectSourceError, V3DirectSourceResult, V3ProviderAttemptBody, V3ProviderAttemptPayload,
-    V3ProviderResponseProjection,
+use crate::hub_v1::direct_provider_projection::{
+    V3ProviderAttemptBody, V3ProviderAttemptPayload, V3ProviderResponseProjection,
 };
+use crate::shared_parts::{V3DirectSourceError, V3DirectSourceResult};
 use crate::{V3DirectOutboundHooks, V3DirectProtocolCodec};
 use provider_compat_core::namespace_identity::NamespaceToolAliases;
 use routecodex_v3_error::V3InternalErrorCode;

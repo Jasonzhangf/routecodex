@@ -183,6 +183,10 @@ if (baseline.source_root && baseline.source_root !== 'v3/crates/routecodex-v3-ru
 const modules = listRuntimeModules();
 const files = listProductionRustFiles(runtimeSrc);
 const edgeFiles = new Map();
+// A crate-root import can hide a dependency on a kernel definition even
+// when lib.rs or kernel.rs re-exports it via a grouped or wildcard use.
+const kernelDefinitions = new Set();
+const relayRootReferences = new Map();
 const referencePattern = /\bcrate::([A-Za-z_][A-Za-z0-9_]*)/gu;
 
 for (const file of files) {
@@ -190,12 +194,27 @@ for (const file of files) {
   const from = ownerModule(relativePath);
   if (!modules.has(from)) continue;
   const source = codeOnlyRustSource(readFileSync(file, 'utf8'));
+  if (from === 'kernel') {
+    for (const [, name] of source.matchAll(/\bpub(?:\(crate\))?\s+(?:async\s+)?(?:struct|enum|type|trait|fn)\s+(\w+)/gu)) {
+      kernelDefinitions.add(name);
+    }
+  }
   for (const match of source.matchAll(referencePattern)) {
     const to = match[1];
+    if (from === 'hub_v1' && !modules.has(to)) {
+      if (!relayRootReferences.has(to)) relayRootReferences.set(to, []);
+      relayRootReferences.get(to).push(relativePath);
+    }
     if (to === from || !modules.has(to)) continue;
     const edge = `${from}->${to}`;
     if (!edgeFiles.has(edge)) edgeFiles.set(edge, new Set());
     edgeFiles.get(edge).add(relativePath);
+  }
+}
+
+for (const [name, paths] of relayRootReferences) {
+  if (kernelDefinitions.has(name)) {
+    fail(`hub_v1->kernel via crate::${name} (${paths.length} references): ${[...new Set(paths)].join(', ')}`);
   }
 }
 

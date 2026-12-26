@@ -1941,7 +1941,8 @@ pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
             reason: "published provider SSE first-frame timeout is missing".to_string(),
         })?
         .saturating_sub(sse_first_frame_elapsed);
-    match crate::direct_source_error_api::guard_v3_provider_sse_first_frame(
+    use crate::hub_v1::direct_provider_projection::{guard_v3_provider_sse_first_frame, V3SseFirstFrameGuardError};
+    match guard_v3_provider_sse_first_frame(
         provider_protocol,
         stream,
         first_frame_timeout,
@@ -1952,7 +1953,7 @@ pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
     .await
     {
         Ok(stream) => Ok(stream),
-        Err(crate::direct_source_error_api::V3SseFirstFrameGuardError::Timeout {
+        Err(V3SseFirstFrameGuardError::Timeout {
             before_any_chunk,
         }) => {
             timeout.record();
@@ -1967,7 +1968,7 @@ pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
                 },
             })
         }
-        Err(crate::direct_source_error_api::V3SseFirstFrameGuardError::Empty {
+        Err(V3SseFirstFrameGuardError::Empty {
             before_any_chunk,
         }) => Err(V3ProviderError::Transport {
             request_id: request_id.to_string(),
@@ -1978,17 +1979,17 @@ pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
                 "provider SSE stream ended before semantic first frame".to_string()
             },
         }),
-        Err(crate::direct_source_error_api::V3SseFirstFrameGuardError::Transport(error)) => {
+        Err(V3SseFirstFrameGuardError::Transport(error)) => {
             Err(error)
         }
-        Err(crate::direct_source_error_api::V3SseFirstFrameGuardError::SseTransport(error)) => {
+        Err(V3SseFirstFrameGuardError::SseTransport(error)) => {
             Err(V3ProviderError::MalformedSse {
                 request_id: request_id.to_string(),
                 provider_id: provider_id.to_string(),
                 reason: error.to_string(),
             })
         }
-        Err(crate::direct_source_error_api::V3SseFirstFrameGuardError::InvalidEvent {
+        Err(V3SseFirstFrameGuardError::InvalidEvent {
             message,
             ..
         }) => Err(V3ProviderError::MalformedSse {
@@ -1996,7 +1997,7 @@ pub(crate) async fn guard_relay_sse_first_frame_with_elapsed(
             provider_id: provider_id.to_string(),
             reason: message,
         }),
-        Err(crate::direct_source_error_api::V3SseFirstFrameGuardError::ProviderFailure {
+        Err(V3SseFirstFrameGuardError::ProviderFailure {
             code,
             message,
         }) => Err(V3ProviderError::MalformedSse {
