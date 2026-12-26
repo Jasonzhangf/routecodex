@@ -96,193 +96,55 @@ impl std::fmt::Display for V3AttemptStoreError {
 
 impl V3InternalErrorCode {
     pub const fn registry_entry(self) -> V3InternalErrorRegistryEntry {
+        use V3InternalErrorCode as C;
+        use V3InternalErrorLane as L;
+        const fn row(
+            id: C,
+            code: &'static str,
+            lane: L,
+            node_id: &'static str,
+            owner_feature_id: &'static str,
+            module_block: &'static str,
+            title: &'static str,
+        ) -> (usize, V3InternalErrorRegistryEntry) {
+            (
+                id as usize,
+                V3InternalErrorRegistryEntry {
+                    code,
+                    lane,
+                    node_id,
+                    owner_feature_id,
+                    module_block,
+                    title,
+                },
+            )
+        }
         // @table:decisions object=InternalErrorRegistry module=error
         #[rustfmt::skip]
         const ROWS: &[(usize, V3InternalErrorRegistryEntry)] = &[
-            (V3InternalErrorCode::V3Server03HttpRequestRaw as usize, V3InternalErrorRegistryEntry {
-                code: "500-100",
-                lane: V3InternalErrorLane::Request,
-                node_id: "V3Server03HttpRequestRaw",
-                owner_feature_id: "v3.config_server_full_function",
-                module_block: "500-10x",
-                title: "server request adapter internal failure",
-            }),
-            (V3InternalErrorCode::V3Req04StandardizedResponses as usize, V3InternalErrorRegistryEntry {
-                code: "500-110",
-                lane: V3InternalErrorLane::Request,
-                node_id: "V3Req04StandardizedResponses",
-                owner_feature_id: "v3.responses_direct_mvp_architecture",
-                module_block: "500-11x",
-                title: "responses request standardization internal failure",
-            }),
-            (V3InternalErrorCode::V3Req04StandardizedChat as usize, V3InternalErrorRegistryEntry {
-                code: "500-111",
-                lane: V3InternalErrorLane::Request,
-                node_id: "V3Req04StandardizedChat",
-                owner_feature_id: "v3.responses_direct_mvp_architecture",
-                module_block: "500-11x",
-                title: "chat request standardization internal failure",
-            }),
-            (V3InternalErrorCode::V3Router05RequestClassified as usize, V3InternalErrorRegistryEntry {
-                code: "500-120",
-                lane: V3InternalErrorLane::Request,
-                node_id: "V3Router05RequestClassified",
-                owner_feature_id: "v3.responses_direct_mvp_architecture",
-                module_block: "500-12x",
-                title: "router request classification internal failure",
-            }),
-            (V3InternalErrorCode::V3Router06RoutePoolResolved as usize, V3InternalErrorRegistryEntry {
-                code: "500-130",
-                lane: V3InternalErrorLane::Request,
-                node_id: "V3Router06RoutePoolResolved",
-                owner_feature_id: "v3.responses_direct_mvp_architecture",
-                module_block: "500-13x",
-                title: "route pool resolution internal failure",
-            }),
-            (V3InternalErrorCode::V3Router07OpaqueTargetHitOnce as usize, V3InternalErrorRegistryEntry {
-                code: "500-131",
-                lane: V3InternalErrorLane::Request,
-                node_id: "V3Router07OpaqueTargetHitOnce",
-                owner_feature_id: "v3.responses_direct_mvp_architecture",
-                module_block: "500-13x",
-                title: "opaque target hit internal failure",
-            }),
-            (V3InternalErrorCode::V3Target08KindClassified as usize, V3InternalErrorRegistryEntry {
-                code: "500-140",
-                lane: V3InternalErrorLane::Request,
-                node_id: "V3Target08KindClassified",
-                owner_feature_id: "v3.responses_direct_mvp_architecture",
-                module_block: "500-14x",
-                title: "target kind classification internal failure",
-            }),
-            (V3InternalErrorCode::V3Target09CandidateSetExpanded as usize, V3InternalErrorRegistryEntry {
-                code: "500-141",
-                lane: V3InternalErrorLane::Request,
-                node_id: "V3Target09CandidateSetExpanded",
-                owner_feature_id: "v3.responses_direct_mvp_architecture",
-                module_block: "500-14x",
-                title: "target candidate expansion internal failure",
-            }),
-            (V3InternalErrorCode::V3Target10ConcreteProviderSelected as usize, V3InternalErrorRegistryEntry {
-                code: "500-142",
-                lane: V3InternalErrorLane::Request,
-                node_id: "V3Target10ConcreteProviderSelected",
-                owner_feature_id: "v3.responses_direct_mvp_architecture",
-                module_block: "500-14x",
-                title: "concrete provider selection internal failure",
-            }),
-            (V3InternalErrorCode::V3ResponsesDirect11Policy as usize, V3InternalErrorRegistryEntry {
-                code: "500-149",
-                lane: V3InternalErrorLane::Request,
-                node_id: "V3ResponsesDirect11Policy",
-                owner_feature_id: "v3.responses_direct_mvp_architecture",
-                module_block: "500-14x",
-                title: "direct policy internal failure",
-            }),
-            (V3InternalErrorCode::V3Provider12ResponsesWirePayload as usize, V3InternalErrorRegistryEntry {
-                code: "500-150",
-                lane: V3InternalErrorLane::Request,
-                node_id: "V3Provider12ResponsesWirePayload",
-                owner_feature_id: "v3.debug_error_foundation",
-                module_block: "500-15x",
-                title: "provider wire payload internal failure",
-            }),
-            (V3InternalErrorCode::V3Transport13ResponsesHttpRequest as usize, V3InternalErrorRegistryEntry {
-                code: "500-160",
-                lane: V3InternalErrorLane::Request,
-                node_id: "V3Transport13ResponsesHttpRequest",
-                owner_feature_id: "v3.debug_error_foundation",
-                module_block: "500-16x",
-                title: "provider transport request internal failure",
-            }),
-            (V3InternalErrorCode::V3ProviderResp14Raw as usize, V3InternalErrorRegistryEntry {
-                code: "500-200",
-                lane: V3InternalErrorLane::Response,
-                node_id: "V3ProviderResp14Raw",
-                owner_feature_id: "v3.debug_error_foundation",
-                module_block: "500-20x",
-                title: "provider raw response internal failure",
-            }),
-            (V3InternalErrorCode::V3DirectResp14ProviderProjectionPrepared as usize, V3InternalErrorRegistryEntry {
-                code: "500-210",
-                lane: V3InternalErrorLane::Response,
-                node_id: "V3DirectResp14ProviderProjectionPrepared",
-                owner_feature_id: "v3.responses_direct_mvp_architecture",
-                module_block: "500-21x",
-                title: "direct provider projection internal failure",
-            }),
-            (V3InternalErrorCode::V3DirectResp14UnharvestableToolMarkup as usize, V3InternalErrorRegistryEntry {
-                code: "500-211",
-                lane: V3InternalErrorLane::Response,
-                node_id: "V3DirectResp14ProviderProjectionPrepared",
-                owner_feature_id: "v3.debug_error_foundation",
-                module_block: "500-21x",
-                title: "direct unharvestable tool markup internal failure",
-            }),
-            (V3InternalErrorCode::V3HubRelayResp03UnharvestableToolMarkup as usize, V3InternalErrorRegistryEntry {
-                code: "500-231",
-                lane: V3InternalErrorLane::Response,
-                node_id: "V3HubRespChatProcess03Governed",
-                owner_feature_id: "v3.anthropic_control_text_resp03",
-                module_block: "500-23x",
-                title: "relay unharvestable tool markup internal failure",
-            }),
-            (V3InternalErrorCode::V3HubRelayResp03Processing as usize, V3InternalErrorRegistryEntry {
-                code: "500-230",
-                lane: V3InternalErrorLane::Response,
-                node_id: "V3HubRespChatProcess03Governed",
-                owner_feature_id: "v3.anthropic_control_text_resp03",
-                module_block: "500-23x",
-                title: "relay response governance processing failure",
-            }),
-            (V3InternalErrorCode::V3RelayClientFrameProcessing as usize, V3InternalErrorRegistryEntry {
-                code: "500-232",
-                lane: V3InternalErrorLane::Response,
-                node_id: "V3ServerRespOutbound06ClientFrame",
-                owner_feature_id: "v3.unified_operation_runner_design",
-                module_block: "500-23x",
-                title: "relay client frame processing failure",
-            }),
-            (V3InternalErrorCode::V3DirectResp15ClientPayloadReady as usize, V3InternalErrorRegistryEntry {
-                code: "500-220",
-                lane: V3InternalErrorLane::Response,
-                node_id: "V3DirectResp15ClientPayloadReady",
-                owner_feature_id: "v3.responses_direct_mvp_architecture",
-                module_block: "500-22x",
-                title: "direct client payload projection internal failure",
-            }),
-            (V3InternalErrorCode::V3Server16HttpFrame as usize, V3InternalErrorRegistryEntry {
-                code: "500-240",
-                lane: V3InternalErrorLane::Response,
-                node_id: "V3Server16HttpFrame",
-                owner_feature_id: "v3.config_server_full_function",
-                module_block: "500-24x",
-                title: "server HTTP frame internal failure",
-            }),
-            (V3InternalErrorCode::V3DebugArtifact as usize, V3InternalErrorRegistryEntry {
-                code: "500-300",
-                lane: V3InternalErrorLane::Other,
-                node_id: "V3DebugArtifact",
-                owner_feature_id: "v3.debug_error_foundation",
-                module_block: "500-30x",
-                title: "debug artifact internal failure",
-            }),
-            (V3InternalErrorCode::V3ConfigManifestRuntime as usize, V3InternalErrorRegistryEntry {
-                code: "500-320",
-                lane: V3InternalErrorLane::Other,
-                node_id: "V3Config05ManifestPublished",
-                owner_feature_id: "v3.config_server_full_function",
-                module_block: "500-32x",
-                title: "config manifest runtime internal failure",
-            }),
-            (V3InternalErrorCode::V3StaticHookRegistry as usize, V3InternalErrorRegistryEntry {
-                code: "500-330",
-                lane: V3InternalErrorLane::Other,
-                node_id: "V3StaticHookRegistry",
-                owner_feature_id: "v3.debug_error_foundation",
-                module_block: "500-33x",
-                title: "static hook registry internal failure",
-            }),
+            row(C::V3Server03HttpRequestRaw, "500-100", L::Request, "V3Server03HttpRequestRaw", "v3.config_server_full_function", "500-10x", "server request adapter internal failure"),
+            row(C::V3Req04StandardizedResponses, "500-110", L::Request, "V3Req04StandardizedResponses", "v3.responses_direct_mvp_architecture", "500-11x", "responses request standardization internal failure"),
+            row(C::V3Req04StandardizedChat, "500-111", L::Request, "V3Req04StandardizedChat", "v3.responses_direct_mvp_architecture", "500-11x", "chat request standardization internal failure"),
+            row(C::V3Router05RequestClassified, "500-120", L::Request, "V3Router05RequestClassified", "v3.responses_direct_mvp_architecture", "500-12x", "router request classification internal failure"),
+            row(C::V3Router06RoutePoolResolved, "500-130", L::Request, "V3Router06RoutePoolResolved", "v3.responses_direct_mvp_architecture", "500-13x", "route pool resolution internal failure"),
+            row(C::V3Router07OpaqueTargetHitOnce, "500-131", L::Request, "V3Router07OpaqueTargetHitOnce", "v3.responses_direct_mvp_architecture", "500-13x", "opaque target hit internal failure"),
+            row(C::V3Target08KindClassified, "500-140", L::Request, "V3Target08KindClassified", "v3.responses_direct_mvp_architecture", "500-14x", "target kind classification internal failure"),
+            row(C::V3Target09CandidateSetExpanded, "500-141", L::Request, "V3Target09CandidateSetExpanded", "v3.responses_direct_mvp_architecture", "500-14x", "target candidate expansion internal failure"),
+            row(C::V3Target10ConcreteProviderSelected, "500-142", L::Request, "V3Target10ConcreteProviderSelected", "v3.responses_direct_mvp_architecture", "500-14x", "concrete provider selection internal failure"),
+            row(C::V3ResponsesDirect11Policy, "500-149", L::Request, "V3ResponsesDirect11Policy", "v3.responses_direct_mvp_architecture", "500-14x", "direct policy internal failure"),
+            row(C::V3Provider12ResponsesWirePayload, "500-150", L::Request, "V3Provider12ResponsesWirePayload", "v3.debug_error_foundation", "500-15x", "provider wire payload internal failure"),
+            row(C::V3Transport13ResponsesHttpRequest, "500-160", L::Request, "V3Transport13ResponsesHttpRequest", "v3.debug_error_foundation", "500-16x", "provider transport request internal failure"),
+            row(C::V3ProviderResp14Raw, "500-200", L::Response, "V3ProviderResp14Raw", "v3.debug_error_foundation", "500-20x", "provider raw response internal failure"),
+            row(C::V3DirectResp14ProviderProjectionPrepared, "500-210", L::Response, "V3DirectResp14ProviderProjectionPrepared", "v3.responses_direct_mvp_architecture", "500-21x", "direct provider projection internal failure"),
+            row(C::V3DirectResp14UnharvestableToolMarkup, "500-211", L::Response, "V3DirectResp14ProviderProjectionPrepared", "v3.debug_error_foundation", "500-21x", "direct unharvestable tool markup internal failure"),
+            row(C::V3HubRelayResp03UnharvestableToolMarkup, "500-231", L::Response, "V3HubRespChatProcess03Governed", "v3.anthropic_control_text_resp03", "500-23x", "relay unharvestable tool markup internal failure"),
+            row(C::V3HubRelayResp03Processing, "500-230", L::Response, "V3HubRespChatProcess03Governed", "v3.anthropic_control_text_resp03", "500-23x", "relay response governance processing failure"),
+            row(C::V3RelayClientFrameProcessing, "500-232", L::Response, "V3ServerRespOutbound06ClientFrame", "v3.unified_operation_runner_design", "500-23x", "relay client frame processing failure"),
+            row(C::V3DirectResp15ClientPayloadReady, "500-220", L::Response, "V3DirectResp15ClientPayloadReady", "v3.responses_direct_mvp_architecture", "500-22x", "direct client payload projection internal failure"),
+            row(C::V3Server16HttpFrame, "500-240", L::Response, "V3Server16HttpFrame", "v3.config_server_full_function", "500-24x", "server HTTP frame internal failure"),
+            row(C::V3DebugArtifact, "500-300", L::Other, "V3DebugArtifact", "v3.debug_error_foundation", "500-30x", "debug artifact internal failure"),
+            row(C::V3ConfigManifestRuntime, "500-320", L::Other, "V3Config05ManifestPublished", "v3.config_server_full_function", "500-32x", "config manifest runtime internal failure"),
+            row(C::V3StaticHookRegistry, "500-330", L::Other, "V3StaticHookRegistry", "v3.debug_error_foundation", "500-33x", "static hook registry internal failure"),
         ];
         routecodex_v3_fsm::select_id(ROWS, self as usize)
             .expect("missing internal error registry entry")
@@ -1207,36 +1069,12 @@ pub fn raise_v3_sse_provider_failure(
     )
 }
 
-pub fn raise_v3_sse_runtime_failure(
-    source_stage: &'static str,
-    code: impl Into<String>,
-    message: impl Into<String>,
-) -> V3Error01SourceRaised {
-    build_v3_error_01_source_raised(
-        V3ErrorSourceKind::RuntimeFailure,
-        source_stage,
-        code,
-        message,
-    )
-}
-
 pub fn raise_v3_sse_client_disconnect() -> V3Error01SourceRaised {
     build_v3_error_01_source_raised(
         V3ErrorSourceKind::ClientDisconnect,
         "V3ServerRespOutbound06ClientFrame",
         "client_disconnect",
         "client disconnected before provider SSE stream completed",
-    )
-}
-
-/// A provider becoming unavailable after the client SSE response has been
-/// committed is recoverable by the caller: close the stream at EOF so the
-/// caller can replay the same entry. Internal response failures remain
-/// explicit 599 terminals at the server boundary.
-pub fn is_v3_sse_recoverable_disconnect_source(source: &V3Error01SourceRaised) -> bool {
-    matches!(
-        crate::sse_disposition::v3_sse_post_commit_disposition(source),
-        crate::sse_disposition::V3SsePostCommitDisposition::CloseEof
     )
 }
 

@@ -539,16 +539,6 @@ impl V3ProviderUsagePersistenceStore {
         self.write_coverage_if_changed()
     }
 
-    pub fn ensure_statistics_coverage(
-        &mut self,
-        listener_id: u16,
-        started_epoch_ms: u64,
-    ) -> Result<(), V3WebuiObservabilityStoreError> {
-        self.apply_pending_repair_gaps_for(listener_id);
-        self.ensure_statistics_started(listener_id, started_epoch_ms);
-        self.write_coverage_if_changed()
-    }
-
     pub fn mark_detail_started(
         &mut self,
         listener_id: u16,
@@ -1279,11 +1269,6 @@ fn write_provider_usage_facts_atomically(
 thread_local! {
     static V3_PROVIDER_USAGE_FACTS_POST_RENAME_FAILURE: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-fn set_provider_usage_facts_post_rename_failure() {
-    V3_PROVIDER_USAGE_FACTS_POST_RENAME_FAILURE.with(|flag| flag.set(true));
 }
 
 #[cfg(test)]

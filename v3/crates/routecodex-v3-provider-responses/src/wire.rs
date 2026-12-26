@@ -227,19 +227,6 @@ pub fn build_v3_provider_12_responses_wire_payload(
     )
 }
 
-pub fn build_v3_provider_12_responses_compact_wire_payload(
-    request_id: impl Into<String>,
-    target: V3ResponsesProviderTarget,
-    current_request_body: Value,
-) -> Result<V3Provider12ResponsesWirePayload, V3ProviderError> {
-    build_v3_provider_12_responses_wire_payload_for_endpoint(
-        request_id,
-        target,
-        current_request_body,
-        V3ResponsesRequestEndpoint::Compact,
-    )
-}
-
 fn build_v3_provider_12_responses_wire_payload_for_endpoint(
     request_id: impl Into<String>,
     target: V3ResponsesProviderTarget,

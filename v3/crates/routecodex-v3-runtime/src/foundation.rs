@@ -12,43 +12,11 @@ use routecodex_v3_error::{
     v3_http_boundary_error_spec, v3_server_websocket_error_spec, V3Error01SourceRaised,
     V3Error06ClientProjected, V3ErrorActionScope, V3ErrorSourceKind, V3HttpBoundaryErrorKind,
 };
-use routecodex_v3_provider_responses::{
-    V3ProviderAvailabilityReader, V3ProviderAvailabilityRegistry,
-};
+use routecodex_v3_provider_responses::V3ProviderAvailabilityReader;
 use routecodex_v3_target::{V3AvailabilitySchedulingAdapter, V3TargetInterpreter};
 use routecodex_v3_virtual_router::V3VirtualRouter;
 use serde_json::{json, Value};
 use std::sync::Arc;
-
-#[derive(Debug, Clone)]
-pub struct V3P5Runtime<R = V3ProviderAvailabilityRegistry> {
-    manifest: Arc<V3Config05ManifestPublished>,
-    availability: R,
-}
-
-impl V3P5Runtime<V3ProviderAvailabilityRegistry> {
-    pub fn new(manifest: Arc<V3Config05ManifestPublished>) -> Self {
-        let availability = V3ProviderAvailabilityRegistry::from_manifest(&manifest);
-        Self::with_availability(manifest, availability)
-    }
-}
-
-impl<R: V3ProviderAvailabilityReader> V3P5Runtime<R> {
-    pub fn with_availability(manifest: Arc<V3Config05ManifestPublished>, availability: R) -> Self {
-        Self {
-            manifest,
-            availability,
-        }
-    }
-
-    pub fn execute(
-        &self,
-        input: V3Server03HttpRequestRaw,
-        debug: &V3DebugRuntime,
-    ) -> V3FoundationRuntimeOutput {
-        execute_v3_p5_routing_runtime(input, &self.manifest, &self.availability, debug)
-    }
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct V3FoundationRuntimeInput {

@@ -10,7 +10,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod route_table;
-use route_table::{resolve_route_table_row, V3RoutePlanKind, V3RouteTableContext, V3RouteTierSpec};
+use route_table::{
+    protocol_from_endpoint, resolve_round_robin_start, resolve_route_table_row, V3RoutePlanKind,
+    V3RouteTableContext, V3RouteTierSpec,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3RouterRequestFacts {
@@ -81,11 +84,6 @@ impl V3Router06RoutePoolResolved {
 
     pub fn candidate_count(&self) -> usize {
         self.tiers.iter().map(|tier| tier.targets.len()).sum()
-    }
-
-    pub fn with_is_compaction(mut self, is_compaction: bool) -> Self {
-        self.is_compaction = is_compaction;
-        self
     }
 }
 
@@ -704,7 +702,7 @@ fn ordered_target_indices(
             let key = format!("{server_id}:{routing_group_id}:{pool_id}");
             let mut state = selection_state.lock().expect("router selection state lock");
             let cursor = state.cursors.get(&key).copied().unwrap_or_default();
-            let start = cursor % targets.len();
+            let start = resolve_round_robin_start(targets.len(), cursor);
             if advance_state {
                 state.cursors.insert(key, cursor.wrapping_add(1));
             }
@@ -798,53 +796,4 @@ fn semantic_target_key(target: &V3RoutePoolTargetManifest) -> SemanticTargetKey<
         target.key.as_deref(),
         target.interface.as_deref(),
     )
-}
-
-fn protocol_from_endpoint(endpoint: &str) -> String {
-    enum Pattern {
-        Exact(&'static str),
-        ModelAction(&'static str),
-        Any,
-    }
-    enum Protocol {
-        Named(&'static str),
-        DeriveFromPath,
-    }
-    use Pattern::{Any, Exact, ModelAction};
-    use Protocol::{DeriveFromPath, Named};
-
-    // @table:decisions object=RouterEndpoint module=virtual-router
-    const ENDPOINTS: &[(Pattern, i32, Protocol)] = &[
-        (Exact("/v1/responses"), 0, Named("responses")),
-        (Exact("/v1/responses/compact"), 0, Named("responses")),
-        (Exact("/v1/messages"), 0, Named("anthropic")),
-        (Exact("/v1beta/models"), 0, Named("gemini")),
-        (Exact("/v1/chat/completions"), 0, Named("openai_chat")),
-        (Exact("/v1/images/generations"), 0, Named("openai_images")),
-        (Exact("/v1/images/edits"), 0, Named("openai_images")),
-        (ModelAction("/generateContent"), 0, Named("gemini")),
-        (ModelAction(":generateContent"), 0, Named("gemini")),
-        (ModelAction(":streamGenerateContent"), 0, Named("gemini")),
-        (Any, 1, DeriveFromPath),
-    ];
-    let endpoint = endpoint.trim();
-    let decision = precedence(ENDPOINTS, |(pattern, rank, _)| {
-        let matches = match pattern {
-            Exact(path) => endpoint == *path,
-            ModelAction(action) => {
-                endpoint.starts_with("/v1beta/models/") && endpoint.ends_with(action)
-            }
-            Any => true,
-        };
-        matches.then_some(*rank)
-    });
-    // The infallible facts constructor represents invalid facts by an empty
-    // protocol. classify_request_with_facts rejects it before pool selection.
-    let Ok(Some((_, _, plan))) = decision else {
-        return String::new();
-    };
-    match plan {
-        Named(protocol) => (*protocol).to_owned(),
-        DeriveFromPath => endpoint.trim_matches('/').replace('/', "_"),
-    }
 }

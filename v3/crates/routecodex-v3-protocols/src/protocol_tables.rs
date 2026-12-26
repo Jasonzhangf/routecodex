@@ -36,20 +36,6 @@ pub enum V3TableKind {
 }
 
 impl V3TableKind {
-    pub fn from_table_id(table_id: &str) -> Option<Self> {
-        const KINDS: &[V3TableKind] = &[
-            V3TableKind::FinishReason,
-            V3TableKind::Role,
-            V3TableKind::PartType,
-            V3TableKind::Field,
-            V3TableKind::ToolChoice,
-            V3TableKind::Usage,
-            V3TableKind::RequestField,
-            V3TableKind::ProviderResponseEvent,
-        ];
-        table_fsm::select(KINDS, |kind| kind.table_id() == table_id).copied()
-    }
-
     pub fn table_id(self) -> &'static str {
         match self {
             V3TableKind::FinishReason => "finish_reason_map",

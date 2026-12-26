@@ -903,27 +903,6 @@ pub fn build_v3_transport_13_responses_http_request_from_parts(
     )
 }
 
-pub fn build_v3_transport_13_responses_http_request_with_provider_headers_from_parts(
-    request_id: impl Into<String>,
-    provider_id: impl Into<String>,
-    url_text: impl AsRef<str>,
-    auth: V3ProviderAuthHandle,
-    stream_intent: V3ResponsesStreamIntent,
-    body: Value,
-    provider_headers: Vec<V3ProviderRequestHeader>,
-) -> Result<V3Transport13ResponsesHttpRequest, V3ProviderError> {
-    build_v3_transport_13_responses_http_request_from_parts_with_timeout(
-        request_id,
-        provider_id,
-        url_text,
-        auth,
-        stream_intent,
-        body,
-        provider_headers,
-        None,
-    )
-}
-
 /// HTTP request budget for authentication, response headers and non-streaming bodies.
 /// An SSE body uses the first-frame and rolling idle timeouts.
 #[allow(clippy::too_many_arguments)]
@@ -1049,11 +1028,6 @@ impl ProviderResponsesTransport {
             websocket_sessions: Arc::new(Mutex::new(BTreeMap::new())),
             handoff: crate::transport_handoff::V3ProviderTransportAttemptBroker::default(),
         }
-    }
-
-    #[cfg(test)]
-    fn with_http_read_timeout_for_test(timeout: Duration) -> Self {
-        Self::with_http_read_timeout(timeout)
     }
 
     pub fn transport_handoff_broker(

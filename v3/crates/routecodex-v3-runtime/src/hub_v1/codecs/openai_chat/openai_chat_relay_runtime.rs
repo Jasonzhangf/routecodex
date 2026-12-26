@@ -125,24 +125,6 @@ pub async fn execute_v3_openai_chat_relay_runtime_with_default_transport(
         .await
 }
 
-pub async fn execute_v3_openai_chat_relay_runtime_with_default_transport_provider_health_and_execution_mode(
-    manifest: &V3Config05ManifestPublished,
-    input: V3OpenAiChatRelayRuntimeInput,
-    provider_health: V3ProviderFailureRuntimeHealth,
-    execution_mode: V3HubExecutionMode,
-) -> Result<V3OpenAiChatRelayRuntimeOutput, V3OpenAiChatRelayRuntimeError> {
-    execute_v3_openai_chat_relay_runtime_inner(
-        manifest,
-        input,
-        crate::default_responses_transport(),
-        provider_health,
-        execution_mode,
-        None,
-        None,
-    )
-    .await
-}
-
 pub async fn execute_v3_openai_chat_relay_runtime_with_default_transport_provider_health_and_handoff(
     manifest: &V3Config05ManifestPublished,
     input: V3OpenAiChatRelayRuntimeInput,

@@ -57,7 +57,6 @@ pub use foundation::{
     foundation_output_from_error_sdk_result, project_v3_debug_failure,
     project_v3_http_boundary_error_via_sdk, project_v3_server_boundary_error_via_sdk,
     project_v3_server_websocket_error_via_sdk, V3FoundationRuntimeInput, V3FoundationRuntimeOutput,
-    V3P5Runtime,
 };
 pub use hooks::{register_responses_direct_hooks, V3HookPoint, V3HookRegistry, V3RegisteredHook};
 pub use hub_v1::*;
@@ -74,7 +73,6 @@ pub use kernel::{
     execute_v3_direct_runtime_kernel_core_with_key_catalog,
     execute_v3_responses_direct_dry_run_runtime,
     execute_v3_responses_direct_dry_run_runtime_with_client_identity,
-    execute_v3_responses_direct_dry_run_runtime_with_initial_target,
     execute_v3_responses_direct_runtime_kernel,
     execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug,
     execute_v3_responses_direct_runtime_kernel_with_shared_state_default_transport_debug_and_initial_target,

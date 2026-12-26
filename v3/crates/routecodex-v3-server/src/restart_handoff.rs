@@ -96,10 +96,6 @@ pub struct V3FrontFrameSequence {
 }
 
 impl V3FrontFrameSequence {
-    pub fn observe_client(&mut self, sequence: u64) -> V3FrontFrameDecision {
-        observe_next(&mut self.next_client_sequence, sequence)
-    }
-
     pub fn observe_provider(&mut self, sequence: u64) -> V3FrontFrameDecision {
         observe_next(&mut self.next_provider_sequence, sequence)
     }
@@ -234,25 +230,6 @@ impl V3FrontRequestLease {
     }
 }
 
-#[derive(Debug, Default)]
-pub struct V3FrontRequestLeaseRegistry {
-    leases: BTreeMap<V3FrontRequestLeaseKey, V3FrontLeaseState>,
-}
-
-impl V3FrontRequestLeaseRegistry {
-    pub fn insert(&mut self, lease: &V3FrontRequestLease) -> Option<V3FrontLeaseState> {
-        self.leases.insert(lease.key.clone(), lease.state)
-    }
-
-    pub fn state(&self, key: &V3FrontRequestLeaseKey) -> Option<V3FrontLeaseState> {
-        self.leases.get(key).copied()
-    }
-
-    pub fn remove(&mut self, key: &V3FrontRequestLeaseKey) -> Option<V3FrontLeaseState> {
-        self.leases.remove(key)
-    }
-}
-
 /// Stable Front/Transport Broker state.  Runtime Child code may only receive
 /// a checkpoint produced by this broker; it never owns the client socket or
 /// reconstructs a lease from payload/log data.
@@ -265,7 +242,6 @@ pub struct V3FrontTransportBroker {
     connection_leases: Arc<Mutex<BTreeMap<V3FrontConnectionIdentity, V3FrontRequestLease>>>,
     front_sockets: Arc<Mutex<BTreeMap<V3FrontConnectionIdentity, V3StableFrontSocket>>>,
     client_sockets: Arc<Mutex<BTreeMap<V3FrontRequestLeaseKey, V3StableFrontSocket>>>,
-    client_connections: Arc<Mutex<BTreeMap<V3FrontRequestLeaseKey, V3StableFrontConnection>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -284,7 +260,6 @@ impl V3FrontTransportBroker {
             connection_leases: Arc::new(Mutex::new(BTreeMap::new())),
             front_sockets: Arc::new(Mutex::new(BTreeMap::new())),
             client_sockets: Arc::new(Mutex::new(BTreeMap::new())),
-            client_connections: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
 
@@ -440,10 +415,6 @@ impl V3FrontTransportBroker {
                 .lock()
                 .expect("front broker client socket lock")
                 .remove(&lease.key);
-            self.client_connections
-                .lock()
-                .expect("front broker client connection lock")
-                .remove(&lease.key);
             self.checkpoints
                 .lock()
                 .expect("front broker checkpoint lock")
@@ -503,17 +474,6 @@ impl V3FrontTransportBroker {
             .map(|lease| lease.key.clone())
     }
 
-    pub fn lease_for_connection(
-        &self,
-        connection: V3FrontConnectionIdentity,
-    ) -> Option<V3FrontRequestLease> {
-        self.connection_leases
-            .lock()
-            .expect("front broker connection lease lock")
-            .get(&connection)
-            .cloned()
-    }
-
     pub fn observe_provider_frame(
         &self,
         key: &V3FrontRequestLeaseKey,
@@ -550,59 +510,6 @@ impl V3FrontTransportBroker {
             frozen.push(entry.checkpoint.clone());
         }
         frozen
-    }
-
-    pub fn restore_checkpoints(
-        &self,
-        checkpoints: &[V3RuntimeHandoffCheckpoint],
-        now: Instant,
-    ) -> Result<usize, String> {
-        self.restore_checkpoints_at(checkpoints, now, v3_front_epoch_ms())
-    }
-
-    pub fn restore_checkpoints_at(
-        &self,
-        checkpoints: &[V3RuntimeHandoffCheckpoint],
-        now: Instant,
-        restored_at_epoch_ms: u64,
-    ) -> Result<usize, String> {
-        let next_generation = checkpoints
-            .iter()
-            .map(|checkpoint| checkpoint.runtime_generation)
-            .max()
-            .unwrap_or_else(|| self.generation())
-            .saturating_add(1);
-        let mut stored = self
-            .checkpoints
-            .lock()
-            .expect("front broker checkpoint lock");
-        for checkpoint in checkpoints {
-            if checkpoint.key.request_id.trim().is_empty()
-                || checkpoint.key.pipeline_id.trim().is_empty()
-                || checkpoint.key.server_id.trim().is_empty()
-                || checkpoint.key.session_scope.trim().is_empty()
-            {
-                return Err("front handoff checkpoint has incomplete request scope".to_string());
-            }
-            let mut checkpoint = checkpoint.clone();
-            let elapsed_ms = restored_at_epoch_ms.saturating_sub(checkpoint.captured_at_epoch_ms);
-            checkpoint.absolute_remaining_ms =
-                checkpoint.absolute_remaining_ms.saturating_sub(elapsed_ms);
-            checkpoint.idle_remaining_ms = checkpoint.idle_remaining_ms.saturating_sub(elapsed_ms);
-            let lease = V3FrontRequestLease::reattach(&checkpoint, now, next_generation);
-            stored.insert(
-                lease.key.clone(),
-                V3BrokerCheckpoint {
-                    checkpoint: lease.checkpoint(now),
-                    captured_at: now,
-                },
-            );
-        }
-        *self
-            .generation
-            .lock()
-            .expect("front broker generation lock") = next_generation;
-        Ok(checkpoints.len())
     }
 
     pub fn reattach(
@@ -675,51 +582,12 @@ impl V3FrontTransportBroker {
             .map(|entry| entry.checkpoint)
     }
 
-    pub fn register_client_connection(&self, connection: V3StableFrontConnection) {
-        self.client_connections
-            .lock()
-            .expect("front broker client connection lock")
-            .insert(connection.key(), connection);
-    }
-
-    pub fn client_connection(
-        &self,
-        key: &V3FrontRequestLeaseKey,
-    ) -> Option<V3StableFrontConnection> {
-        self.client_connections
-            .lock()
-            .expect("front broker client connection lock")
-            .get(key)
-            .cloned()
-    }
-
     pub fn client_socket(&self, key: &V3FrontRequestLeaseKey) -> Option<V3StableFrontSocket> {
         self.client_sockets
             .lock()
             .expect("front broker client socket lock")
             .get(key)
             .cloned()
-    }
-
-    #[cfg(test)]
-    pub fn reattach_client_connection(
-        &self,
-        old_key: &V3FrontRequestLeaseKey,
-        lease: V3FrontRequestLease,
-    ) -> Result<(), String> {
-        let mut connections = self
-            .client_connections
-            .lock()
-            .expect("front broker client connection lock");
-        let Some(connection) = connections.remove(old_key) else {
-            return Err("front client connection lease key is not registered".to_string());
-        };
-        if connection.rebind_lease(lease.clone()).is_err() {
-            connections.insert(old_key.clone(), connection);
-            return Err("front client connection lease scope mismatch".to_string());
-        }
-        connections.insert(lease.key.clone(), connection);
-        Ok(())
     }
 
     /// Close every accepted client transport before an exec replacement.
@@ -756,162 +624,6 @@ pub(crate) fn v3_front_epoch_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
         .unwrap_or(0)
-}
-
-enum V3StableFrontConnectionCommand {
-    #[cfg(test)]
-    SendClientFrame(Vec<u8>),
-    DetachRuntime,
-    Close(oneshot::Sender<()>),
-}
-
-/// Owns the accepted client socket independently from the runtime attachment.
-/// Runtime Child code receives only the command handle; it never receives the
-/// `TcpStream`. This is the first executable Front skeleton and deliberately
-/// has no provider or protocol parsing responsibility.
-#[derive(Clone, Debug)]
-pub struct V3StableFrontConnection {
-    lease: Arc<Mutex<V3FrontRequestLease>>,
-    command_tx: mpsc::Sender<V3StableFrontConnectionCommand>,
-}
-
-impl V3StableFrontConnection {
-    pub fn spawn(stream: TcpStream, lease: V3FrontRequestLease) -> Self {
-        let (command_tx, mut command_rx) = mpsc::channel(32);
-        tokio::spawn(async move {
-            let mut stream = stream;
-            while let Some(command) = command_rx.recv().await {
-                match command {
-                    #[cfg(test)]
-                    V3StableFrontConnectionCommand::SendClientFrame(frame) => {
-                        if stream.write_all(&frame).await.is_err() {
-                            break;
-                        }
-                        if stream.flush().await.is_err() {
-                            break;
-                        }
-                    }
-                    V3StableFrontConnectionCommand::DetachRuntime => {
-                        // Detaching the Runtime Child must not close or
-                        // otherwise mutate the client connection.
-                    }
-                    V3StableFrontConnectionCommand::Close(ack) => {
-                        let _ = stream.shutdown().await;
-                        let _ = ack.send(());
-                        break;
-                    }
-                }
-            }
-        });
-        Self {
-            lease: Arc::new(Mutex::new(lease)),
-            command_tx,
-        }
-    }
-
-    pub fn key(&self) -> V3FrontRequestLeaseKey {
-        // The lease is immutable in identity for the lifetime of this
-        // connection. Callers must use the typed lease key, never payload or
-        // session-only recovery.
-        self.lease
-            .lock()
-            .expect("stable front lease lock")
-            .key
-            .clone()
-    }
-
-    #[cfg(test)]
-    fn rebind_lease(&self, lease: V3FrontRequestLease) -> Result<(), String> {
-        let mut current = self.lease.lock().expect("stable front lease lock");
-        if current.key.request_id != lease.key.request_id
-            || current.key.pipeline_id != lease.key.pipeline_id
-            || current.key.server_id != lease.key.server_id
-            || current.key.port != lease.key.port
-            || current.key.session_scope != lease.key.session_scope
-            || lease.key.generation <= current.key.generation
-        {
-            return Err("front client connection lease scope mismatch".to_string());
-        }
-        *current = lease;
-        Ok(())
-    }
-
-    pub async fn detach_runtime(&self) -> Result<(), String> {
-        self.command_tx
-            .send(V3StableFrontConnectionCommand::DetachRuntime)
-            .await
-            .map_err(|_| "stable front connection is closed".to_string())
-    }
-
-    #[cfg(test)]
-    pub async fn send_client_frame(&self, sequence: u64, frame: &[u8]) -> Result<(), String> {
-        let frame_decision = {
-            let mut lease = self.lease.lock().expect("stable front lease lock");
-            if lease.deadline.is_expired(Instant::now()) {
-                return Err("stable front request deadline expired".to_string());
-            }
-            evaluate_front_closeout(lease.closeout_state, V3FrontCloseoutOp::SendFrame)?;
-            lease.frame_sequence.observe_client(sequence)
-        };
-        if frame_decision != V3FrontFrameDecision::New {
-            return Err(format!(
-                "client frame sequence rejected: {frame_decision:?}"
-            ));
-        }
-        self.command_tx
-            .send(V3StableFrontConnectionCommand::SendClientFrame(
-                frame.to_vec(),
-            ))
-            .await
-            .map_err(|_| "stable front connection is closed".to_string())
-    }
-
-    #[cfg(test)]
-    pub async fn send_client_terminal(&self, sequence: u64, frame: &[u8]) -> Result<(), String> {
-        let frame_decision = {
-            let mut lease = self.lease.lock().expect("stable front lease lock");
-            if lease.deadline.is_expired(Instant::now()) {
-                return Err("stable front request deadline expired".to_string());
-            }
-            let next_closeout =
-                evaluate_front_closeout(lease.closeout_state, V3FrontCloseoutOp::SendTerminal)?;
-            let frame_decision = lease.frame_sequence.observe_client(sequence);
-            if frame_decision == V3FrontFrameDecision::New {
-                lease.closeout_state = next_closeout;
-            }
-            frame_decision
-        };
-        if frame_decision != V3FrontFrameDecision::New {
-            return Err(format!(
-                "client frame sequence rejected: {frame_decision:?}"
-            ));
-        }
-        self.command_tx
-            .send(V3StableFrontConnectionCommand::SendClientFrame(
-                frame.to_vec(),
-            ))
-            .await
-            .map_err(|_| "stable front connection is closed".to_string())
-    }
-
-    pub async fn close(&self) -> Result<(), String> {
-        {
-            let mut lease = self.lease.lock().expect("stable front lease lock");
-            if let Ok(next) =
-                evaluate_front_closeout(lease.closeout_state, V3FrontCloseoutOp::Close)
-            {
-                lease.closeout_state = next;
-            }
-        }
-        let (ack_tx, ack_rx) = oneshot::channel();
-        self.command_tx
-            .send(V3StableFrontConnectionCommand::Close(ack_tx))
-            .await
-            .map_err(|_| "stable front connection is already closed".to_string())?;
-        ack_rx
-            .await
-            .map_err(|_| "stable front connection close was interrupted".to_string())
-    }
 }
 
 /// Write one response frame to the client socket and record the transport write.

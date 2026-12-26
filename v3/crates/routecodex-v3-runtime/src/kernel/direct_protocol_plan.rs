@@ -515,22 +515,6 @@ pub async fn execute_v3_responses_direct_dry_run_runtime(
     .await
 }
 
-pub async fn execute_v3_responses_direct_dry_run_runtime_with_initial_target(
-    fixture: V3DryRunFixture,
-    manifest: &V3Config05ManifestPublished,
-    debug: &V3DebugRuntime,
-    initial_plan: &V3ResponsesProtocolExecutionPlan,
-) -> crate::V3FoundationRuntimeOutput {
-    execute_v3_responses_direct_dry_run_runtime_with_client_identity(
-        fixture,
-        manifest,
-        debug,
-        Some(initial_plan),
-        Vec::new(),
-    )
-    .await
-}
-
 pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
     fixture: V3DryRunFixture,
     manifest: &V3Config05ManifestPublished,
