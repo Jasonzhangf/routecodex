@@ -32,7 +32,6 @@ pub(crate) fn validate_schema(
 pub(crate) fn build_resource_registry(
     validated: V3Config03SchemaValidated,
 ) -> Result<V3Config04ResourceRegistryBuilt, V3ConfigError> {
-    crate::operation_runner_manifest::validate_and_compile_embedded_operation_runner_manifest()?;
     let authoring = validated.authoring;
     let hub_v1 = compile_hub_v1(authoring.pipelines.hub_v1)?;
     let providers_using_default_model =
