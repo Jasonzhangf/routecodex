@@ -727,7 +727,7 @@ pub struct V3ServerAuthoringConfig {
         skip_serializing_if = "V3ProviderPriorityScheduleAuthoringConfig::is_default"
     )]
     pub provider_priority_schedule: V3ProviderPriorityScheduleAuthoringConfig,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub turn_route_split: bool,
     #[serde(default, skip_serializing_if = "V3ServerStickyPolicy::is_default")]
     pub sticky_policy: V3ServerStickyPolicy,

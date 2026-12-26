@@ -643,7 +643,6 @@ version = 3
 bind = "127.0.0.1"
 port = 5555
 routing_group = "g"
-turn_route_split = true
 endpoints = ["responses"]
 [servers.s.execution]
 allowed_modes = ["direct", "relay"]

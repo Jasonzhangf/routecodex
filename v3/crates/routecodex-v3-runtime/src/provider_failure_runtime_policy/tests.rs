@@ -2122,7 +2122,6 @@ version = 3
 bind = "127.0.0.1"
 port = 5555
 routing_group = "__SCOPE__"
-turn_route_split = true
 endpoints = ["openai_chat", "responses"]
 [providers.multimodal]
 type = "anthropic"

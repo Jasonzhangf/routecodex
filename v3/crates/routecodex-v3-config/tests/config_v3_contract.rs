@@ -385,14 +385,29 @@ fn local_provider_validates_concurrency_backoff_ladder_and_accepts_valid_values(
 #[test]
 fn routing_and_supply_sticky_policy_defaults_and_explicit_values_compile() {
     use routecodex_v3_config::{
-        V3ProviderSupplyKind, V3ServerStickyPolicy, DEFAULT_STICKY_LONG_CONTEXT_TOKENS,
+        parse_v3_user_config_02_routing, V3ProviderSupplyKind, V3ServerStickyPolicy,
+        V3UserServerAuthoringConfig, DEFAULT_STICKY_LONG_CONTEXT_TOKENS,
         DEFAULT_STICKY_SLOT_WAIT_MS,
     };
+    let user_parsed = parse_v3_user_config_02_routing(
+        r#"
+version = 3
+[servers.main]
+bind = "127.0.0.1"
+port = 4444
+[servers.main.routes.default]
+tiers = [[{ use = "cc/gpt-5.5", weight = 100 }]]
+"#,
+    )
+    .expect("minimal user config parses");
+    assert!(!user_parsed.servers["main"].turn_route_split);
+    assert!(!V3UserServerAuthoringConfig::default().turn_route_split);
+
     let default_manifest =
         compile_v3_config_05_manifest(parse_v3_config_02_authoring(FULL_CONFIG).unwrap())
             .expect("default config compiles");
     let server = &default_manifest.servers["primary"];
-    assert!(!server.routing_policy.turn_route_split);
+    assert!(server.routing_policy.turn_route_split);
     assert_eq!(
         server.routing_policy.sticky_policy,
         V3ServerStickyPolicy::QuotaSticky
@@ -414,7 +429,7 @@ fn routing_and_supply_sticky_policy_defaults_and_explicit_values_compile() {
     let explicit = FULL_CONFIG
         .replace(
             "routing_group = \"primary\"",
-            "routing_group = \"primary\"\nturn_route_split = true\nsticky_policy = \"cache_lock\"\nsticky_long_context_tokens = 12000\nsticky_slot_wait_ms = 2500",
+            "routing_group = \"primary\"\nturn_route_split = false\nsticky_policy = \"cache_lock\"\nsticky_long_context_tokens = 12000\nsticky_slot_wait_ms = 2500",
         )
         .replace(
             "concurrency = { max_in_flight = 8, acquire_timeout_ms = 60000, stale_lease_ms = 300000 }",
@@ -424,7 +439,7 @@ fn routing_and_supply_sticky_policy_defaults_and_explicit_values_compile() {
         compile_v3_config_05_manifest(parse_v3_config_02_authoring(&explicit).unwrap())
             .expect("explicit sticky policy compiles");
     let srv = &explicit_manifest.servers["primary"];
-    assert!(srv.routing_policy.turn_route_split);
+    assert!(!srv.routing_policy.turn_route_split);
     assert_eq!(
         srv.routing_policy.sticky_policy,
         V3ServerStickyPolicy::CacheLock
