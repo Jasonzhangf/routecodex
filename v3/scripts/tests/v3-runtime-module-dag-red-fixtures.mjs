@@ -94,4 +94,10 @@ runCase('root re-export cannot conceal kernel ownership', {
   'hub_v1.rs': 'pub fn run(_: crate::Carrier) { crate::transport(); }',
 }, {}, 1, 'hub_v1->kernel via crate::Carrier');
 
-console.log('[test:v3-runtime-module-dag-red-fixtures] ok (5 cases)');
+runCase('root re-export resolves to its defining module', {
+  'lib.rs': 'pub mod shared_parts; pub mod protocol_contract; pub use protocol_contract::Helper;',
+  'shared_parts.rs': 'pub fn run(_: crate::Helper) {}',
+  'protocol_contract.rs': 'pub struct Helper;',
+}, {}, 1, 'new runtime top-level module edge shared_parts->protocol_contract');
+
+console.log('[test:v3-runtime-module-dag-red-fixtures] ok (6 cases)');

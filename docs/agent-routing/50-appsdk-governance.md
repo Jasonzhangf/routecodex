@@ -42,7 +42,7 @@
    npm run verify:v3-runtime-module-dag
    ```
 
-   `verify:v3-runtime-module-dag` 冻结在 [runtime 模块依赖基线](../../architecture/v3-runtime-module-dependency-baseline.json)。新增或增大的顶层模块依赖会失败；删除引用会报告 `reduced`。确需新增依赖时显式更新基线并在审查中说明理由，不能通过批量替换代码绕过。
+   `verify:v3-runtime-module-dag` 冻结在 [runtime 模块依赖基线](../../architecture/v3-runtime-module-dependency-baseline.json)。新增或增大的顶层模块依赖会失败；删除引用会报告 `reduced`。crate 根再导出路径会解析到实际定义模块，不能借 `crate::Symbol` 隐藏跨模块边。确需新增依赖时显式更新基线并在审查中说明理由，不能通过批量替换代码绕过。
 
 6. 若改了受管 Chip、表或接线，再执行 `chip-netlist build --root . --strict --require-registry --enforce-reuse --enforce-zero-branch` 和对应的 `chip-change-gate` 流程；此流程不由普通文档编辑触发。
 
