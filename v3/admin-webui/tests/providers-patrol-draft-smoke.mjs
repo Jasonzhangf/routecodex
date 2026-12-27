@@ -181,10 +181,16 @@ async function api(path, options = {}) {
   if (match[2] === "/results") return { results: [] };
   if (match[2] === "/run") return { ok: true, result: { stages: [] } };
   if (!options.method) {
+    const stored = Object.hasOwn(plans, id);
     return {
       provider_id: id,
-      stored: true,
-      plan: structuredClone(plans[id]),
+      stored,
+      plan: structuredClone(plans[id] || { enabled: false, interval_secs: 300, stages: ["l1_contract"] }),
+      availableOperations: [
+        { op: "save", enabled: true },
+        { op: "delete", enabled: stored, ...(stored ? {} : { reason: "no stored patrol plan" }) },
+        { op: "run", enabled: true },
+      ],
       last_run_epoch_ms: null,
       patrol_metadata: {
         min_tick_ms: 1000,
@@ -230,6 +236,18 @@ const context = vm.createContext({
   PROBE_STAGES: ["l1_contract", "l2_reachability_auth", "l3_semantic"],
   fmtMs: (value) => `${value} ms`,
   badge: (status) => el("span", `badge ${status}`, status),
+  isOpEnabled: (entity, op, legacyFallback = false) => {
+    const ops = entity?.availableOperations;
+    if (Array.isArray(ops) && ops.length > 0) {
+      return Boolean(ops.find((item) => item?.op === op)?.enabled);
+    }
+    return Boolean(legacyFallback);
+  },
+  opReason: (entity, op) => {
+    const ops = entity?.availableOperations;
+    if (!Array.isArray(ops)) return null;
+    return ops.find((item) => item?.op === op)?.reason || null;
+  },
   showStatus: () => {},
   Date,
   Number,
@@ -268,6 +286,12 @@ const initial = readState();
 assert.equal(initial.interval, "300");
 assert.equal(initial.enabled, false);
 assert.deepEqual(initial.stages, [true, true, false]);
+const initialButtons = Object.fromEntries(
+  planHost.querySelectorAll("button").map((button) => [button.textContent, button]),
+);
+assert.equal(initialButtons["Save plan"].disabled, false);
+assert.equal(initialButtons["Delete plan"].disabled, false);
+assert.equal(initialButtons["Run now"].disabled, false);
 
 const number = planHost.querySelector("input[type=number]");
 const boxes = planHost.querySelectorAll("input[type=checkbox]");
@@ -312,6 +336,24 @@ const beta = readState();
 assert.equal(beta.interval, "600");
 assert.equal(beta.enabled, true);
 assert.deepEqual(beta.stages, [true, false, false]);
+
+// Server-owned availableOperations disable a missing stored-plan delete and
+// the disabled operation must not issue an API request.
+state.patrolProvider = "gamma";
+state.patrolDirty = false;
+state.patrolEditorProvider = null;
+await loadPatrol();
+const gammaButtons = Object.fromEntries(
+  planHost.querySelectorAll("button").map((button) => [button.textContent, button]),
+);
+assert.equal(gammaButtons["Save plan"].disabled, false);
+assert.equal(gammaButtons["Delete plan"].disabled, true);
+assert.equal(gammaButtons["Delete plan"].title, "no stored patrol plan");
+assert.equal(gammaButtons["Run now"].disabled, false);
+const callsBeforeDisabledDelete = calls.length;
+gammaButtons["Delete plan"].click();
+await settle();
+assert.equal(calls.length, callsBeforeDisabledDelete, "disabled delete must not issue IO");
 
 // Switching back reloads alpha's stored truth, not the earlier draft.
 state.patrolProvider = "alpha";

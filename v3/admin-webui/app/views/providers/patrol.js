@@ -1,5 +1,5 @@
 // Providers patrol plan editor and result history.
-import { api, badge, el, fmtMs, showStatus } from "../../core.js";
+import { api, badge, el, fmtMs, isOpEnabled, opReason, showStatus } from "../../core.js";
 import { confirmDialog, createField, createForm, validators } from "../../form.js";
 import { describeApiError } from "../provider-models.js";
 import { state } from "./context.js";
@@ -120,8 +120,15 @@ export async function loadPatrol() {
       intervalInput.addEventListener("input", markDirty);
       intervalInput.addEventListener("change", markDirty);
       for (const box of stageBoxes) box.addEventListener("change", markDirty);
+      const setAvailability = (button, op, fallback) => {
+        const enabled = isOpEnabled(planPayload, op, fallback);
+        button.disabled = !enabled;
+        button.title = enabled ? "" : opReason(planPayload, op) || `${op} unavailable`;
+      };
       const save = el("button", "btn primary", "Save plan");
+      setAvailability(save, "save", true);
       save.addEventListener("click", async () => {
+        if (!isOpEnabled(planPayload, "save", true)) return;
         save.disabled = true;
         const savedDraftVersion = draftVersion;
         try {
@@ -145,22 +152,33 @@ export async function loadPatrol() {
         } catch (error) {
           showStatus("err", `patrol plan rejected: ${error.message}`);
         } finally {
-          save.disabled = false;
+          setAvailability(save, "save", true);
         }
       });
       const remove = el("button", "btn", "Delete plan");
+      setAvailability(remove, "delete", true);
       remove.addEventListener("click", async () => {
+        if (!isOpEnabled(planPayload, "delete", true)) return;
         const removedDraftVersion = draftVersion;
-        await api(`/api/providers/${encodeURIComponent(id)}/patrol`, { method: "DELETE" });
-        showStatus("ok", `patrol plan removed for ${id}`);
-        if (state.patrolEditorProvider === id && state.patrolEditorEpoch === epoch && draftVersion === removedDraftVersion) {
-          state.patrolDirty = false;
-          state.patrolEditorProvider = null;
-          loadPatrol();
+        remove.disabled = true;
+        try {
+          await api(`/api/providers/${encodeURIComponent(id)}/patrol`, { method: "DELETE" });
+          showStatus("ok", `patrol plan removed for ${id}`);
+          if (state.patrolEditorProvider === id && state.patrolEditorEpoch === epoch && draftVersion === removedDraftVersion) {
+            state.patrolDirty = false;
+            state.patrolEditorProvider = null;
+            loadPatrol();
+          }
+        } catch (error) {
+          showStatus("err", `patrol plan delete failed: ${error.message}`);
+        } finally {
+          setAvailability(remove, "delete", true);
         }
       });
       const runNow = el("button", "btn", "Run now");
+      setAvailability(runNow, "run", true);
       runNow.addEventListener("click", async () => {
+        if (!isOpEnabled(planPayload, "run", true)) return;
         runNow.disabled = true;
         try {
           const result = await api(`/api/providers/${encodeURIComponent(id)}/patrol/run`, { method: "POST" });
@@ -169,7 +187,7 @@ export async function loadPatrol() {
         } catch (error) {
           showStatus("err", `patrol run failed: ${error.message}`);
         } finally {
-          runNow.disabled = false;
+          setAvailability(runNow, "run", true);
         }
       });
       editor.appendChild(save);
