@@ -532,26 +532,6 @@ async fn process_direct_sse_stream_with_status(
     Ok((client_stream, Some(usage_observation)))
 }
 
-#[cfg(test)]
-pub(crate) async fn guard_initial_direct_sse_provider_failure_with_timeout(
-    provider_id: &str,
-    stream: V3ProviderSseStream,
-    first_event_timeout: std::time::Duration,
-    compatibility_profile: Option<&str>,
-    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
-) -> V3DirectSourceResult<V3ProviderSseStream> {
-    guard_initial_direct_sse_provider_failure_with_timeout_and_status(
-        provider_id,
-        None,
-        None,
-        stream,
-        first_event_timeout,
-        compatibility_profile,
-        provider_protocol,
-    )
-    .await
-}
-
 /// Shared first-frame guard for Direct and Relay provider SSE streams.
 ///
 /// Both paths consume the same incremental decoder and semantic classifier.
@@ -792,30 +772,6 @@ async fn guard_initial_direct_sse_provider_failure_with_timeout_and_status(
             ))
         }
     }
-}
-
-#[cfg(test)]
-pub(crate) fn direct_sse_frame_provider_failure_source(
-    _provider_id: &str,
-    fields: &[SseField],
-    _compatibility_profile: Option<&str>,
-    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
-) -> V3DirectSourceResult<DirectSseInitialFrameAction> {
-    classify_v3_sse_first_frame_fields(provider_protocol, fields, false, true).map_err(|error| {
-        match error {
-            V3SseFirstFrameGuardError::InvalidEvent { code, message } => {
-                build_v3_provider_sse_json_error(_provider_id, code, message)
-            }
-            V3SseFirstFrameGuardError::ProviderFailure { code, message, .. } => {
-                build_v3_provider_sse_json_error(_provider_id, &code, message)
-            }
-            _ => build_v3_provider_sse_json_error(
-                _provider_id,
-                "provider_response_sse_event_invalid",
-                "first-frame classifier returned a transport error".to_string(),
-            ),
-        }
-    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

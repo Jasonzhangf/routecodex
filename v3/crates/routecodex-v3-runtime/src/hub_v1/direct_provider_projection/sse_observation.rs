@@ -10,20 +10,12 @@ use futures_util::{stream, StreamExt};
 use routecodex_v3_error::{
     V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink, V3InternalErrorCode,
 };
-#[cfg(test)]
-use routecodex_v3_provider_responses::V3ProviderResp14Raw;
 use routecodex_v3_provider_responses::{V3ProviderError, V3ProviderSseStream};
 use routecodex_v3_sse::{
     SseField, SseIncrementalDecoder, SseTransportError, SseTransportIn03ValidatedFrameStream,
     SseTransportLimits,
 };
 
-#[cfg(test)]
-use super::protocol_helpers::{
-    project_provider_raw_to_client_payload_inner, V3ProviderResponseProjection,
-};
-#[cfg(test)]
-use super::stream_idle_budget::v3_direct_sse_default_timeout;
 use super::stream_idle_budget::{
     direct_external_error, direct_internal_error, direct_plain_error, V3DirectSourceError,
     V3DirectSourceResult,
@@ -50,46 +42,6 @@ pub(crate) fn build_v3_provider_sse_json_error(
             upstream_request_id: None,
             message: Some(message),
         },
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn observed_sse_client_stream(
-    provider_id: String,
-    stream: V3ProviderSseStream,
-    usage_observation: V3RuntimeStreamObservation,
-    compatibility_profile: Option<&str>,
-    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
-) -> V3ProviderAttemptSseStream {
-    observed_sse_client_stream_with_protocol(
-        provider_id,
-        stream,
-        usage_observation,
-        v3_direct_sse_default_timeout(),
-        compatibility_profile,
-        None,
-        provider_protocol,
-        None,
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn observed_sse_client_stream_with_timeout(
-    provider_id: String,
-    stream: V3ProviderSseStream,
-    usage_observation: V3RuntimeStreamObservation,
-    frame_interval_timeout: std::time::Duration,
-    compatibility_profile: Option<&str>,
-) -> V3ProviderAttemptSseStream {
-    observed_sse_client_stream_with_timeout_and_request_id(
-        provider_id,
-        String::new(),
-        stream,
-        usage_observation,
-        frame_interval_timeout,
-        compatibility_profile,
-        None,
-        crate::hub_v1::V3HubProviderWireProtocol::Responses,
     )
 }
 
@@ -575,28 +527,4 @@ pub(crate) fn sse_transport_source(
             message: Some(error.to_string()),
         },
     )
-}
-
-#[cfg(test)]
-pub(crate) async fn project_provider_raw_to_client_payload(
-    raw: V3ProviderResp14Raw,
-) -> V3DirectSourceResult<V3ProviderResponseProjection> {
-    let profile = raw.compatibility_profile();
-    let capabilities = if profile.is_some_and(|value| {
-        is_cc_sol_thinking_tags_profile(value) || value == "responses:deepseek-console-go"
-    }) {
-        ["reasoning"].as_slice()
-    } else {
-        ["text"].as_slice()
-    };
-    let plan = crate::direct_response_compat_plan::compile_direct_response_compat_plan(
-        crate::direct_response_compat_plan::V3DirectResponseCompatFacts {
-            provider_protocol: crate::hub_v1::V3HubProviderWireProtocol::Responses,
-            canonical_model_id: "test-model",
-            model_capabilities: capabilities,
-            compatibility_profile: profile,
-        },
-    )
-    .expect("test raw compatibility profile must compile");
-    project_provider_raw_to_client_payload_inner(raw, &plan, false, false, false).await
 }

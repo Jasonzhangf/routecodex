@@ -5,8 +5,6 @@ use serde::{Deserialize, Serialize};
 pub(crate) enum V3ObsEventType {
     Started,
     RouteSelected,
-    #[cfg_attr(not(test), allow(dead_code))]
-    ProviderAttemptStarted,
     ProviderAttemptFailed,
     ProviderSwitched,
     Completed,
@@ -19,7 +17,6 @@ impl V3ObsEventType {
         match self {
             Self::Started => "request.started",
             Self::RouteSelected => "request.route_selected",
-            Self::ProviderAttemptStarted => "request.provider_attempt_started",
             Self::ProviderAttemptFailed => "request.provider_attempt_failed",
             Self::ProviderSwitched => "request.provider_switched",
             Self::Completed => "request.completed",

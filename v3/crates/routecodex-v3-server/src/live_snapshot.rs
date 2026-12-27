@@ -611,20 +611,6 @@ impl V3LiveSnapFinalSseResponseCapture {
             .insert(V3LiveSnapPendingClientCapture { core: self.core });
         response
     }
-
-    #[cfg(test)]
-    pub(crate) fn observe_response(self, response: Response<Body>) -> Response<Body> {
-        observe_v3_live_client_wire(self.defer_into(response))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn poison_raw_sse_capture_for_test(&self) {
-        let raw_sse = Arc::clone(&self.core.raw_sse);
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = raw_sse.lock().expect("test capture lock");
-            panic!("poison V3 live snapshot capture mutex for test");
-        }));
-    }
 }
 
 pub(crate) fn capture_v3_live_raw_request(

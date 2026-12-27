@@ -126,11 +126,6 @@ fn take_gemini_native_request_record(source: &mut Value) -> Result<Option<Value>
     Ok(request_record)
 }
 
-#[cfg(test)]
-fn project_gemini_chat_request(source: &mut Value) -> Result<(), String> {
-    project_gemini_chat_request_with_governed_tools(source)
-}
-
 fn project_gemini_chat_request_with_governed_tools(source: &mut Value) -> Result<(), String> {
     use provider_compat_core::namespace_tools::{NamespaceToolIdentityRegistry, ToolKind};
     // Native Gemini input is already in its standard shape.

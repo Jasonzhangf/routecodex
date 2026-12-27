@@ -614,11 +614,6 @@ thread_local! {
 }
 
 #[cfg(test)]
-pub(crate) fn set_v3_webui_force_writer_spawn_failure() {
-    V3_WEBUI_FORCE_WRITER_SPAWN_FAILURE.with(|flag| flag.set(true));
-}
-
-#[cfg(test)]
 pub(crate) fn take_v3_webui_force_writer_spawn_failure() -> bool {
     V3_WEBUI_FORCE_WRITER_SPAWN_FAILURE.with(|flag| flag.replace(false))
 }
@@ -635,13 +630,6 @@ thread_local! {
 #[cfg(test)]
 pub(crate) fn take_v3_webui_test_history_max_bytes() -> Option<u64> {
     V3_WEBUI_TEST_HISTORY_MAX_BYTES.with(|limit| limit.take())
-}
-
-#[cfg(test)]
-pub(crate) fn set_v3_webui_test_fact_limits(
-    limits: routecodex_v3_debug::observability_store::V3ProviderUsagePersistenceLimits,
-) {
-    V3_WEBUI_TEST_FACT_LIMITS.with(|cell| cell.set(Some(limits)));
 }
 
 #[cfg(test)]
@@ -738,14 +726,6 @@ impl V3WebuiObservability {
             Some(writer) => writer.close_async().await,
             None => Ok(()),
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn alarm(&self) -> Option<String> {
-        self.alarm
-            .read()
-            .map(|alarm| alarm.clone())
-            .unwrap_or_else(|error| Some(format!("observability alarm lock poisoned: {error}")))
     }
 
     #[cfg(test)]
@@ -885,7 +865,6 @@ impl V3WebuiObservability {
             }
             // maintain attempt/switch counters and terminal result
             match event_type {
-                V3ObsEventType::ProviderAttemptStarted => row.attempts += 1,
                 V3ObsEventType::ProviderAttemptFailed => {
                     row.failed_attempts += 1;
                     let attempt_index = row.attempts.max(1);

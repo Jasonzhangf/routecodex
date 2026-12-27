@@ -1714,16 +1714,6 @@ pub(crate) fn fit_v3_console_display_width(value: &str, width: usize) -> String 
     console::fit_display_width(value, width)
 }
 
-#[cfg(test)]
-pub(crate) fn v3_console_display_width(value: &str) -> usize {
-    console::display_width(value)
-}
-
-#[cfg(test)]
-pub(crate) fn v3_console_char_display_width(character: char) -> usize {
-    console::char_display_width(character)
-}
-
 // @table:decisions object=ConsoleEntryProtocolLabel module=console
 const CONSOLE_ENTRY_PROTOCOL_LABELS: &[(&str, &str)] = &[
     ("/v1/responses", "responses"),

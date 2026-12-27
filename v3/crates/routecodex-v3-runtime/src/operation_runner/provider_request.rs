@@ -18,8 +18,6 @@ use routecodex_v3_provider_responses::{
 #[derive(Clone, Copy)]
 pub(crate) enum RequestStage {
     Normalize,
-    #[cfg(test)]
-    Resolve,
     Plan,
     Govern,
     #[cfg(test)]
@@ -182,8 +180,6 @@ impl RequestStage {
     pub(crate) const fn node_id(self) -> &'static str {
         match self {
             Self::Normalize => "normalize_request_losslessly",
-            #[cfg(test)]
-            Self::Resolve => "resolve_target",
             Self::Plan => "plan_execution",
             Self::Govern => "govern_chat_request",
             #[cfg(test)]

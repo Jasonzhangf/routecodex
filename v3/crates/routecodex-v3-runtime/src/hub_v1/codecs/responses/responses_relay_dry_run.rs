@@ -1,16 +1,6 @@
 use super::*;
 use serde_json::Value;
 
-#[cfg(test)]
-pub(crate) async fn execute_v3_responses_relay_dry_run_runtime(
-    manifest: &V3Config05ManifestPublished,
-    input: V3ResponsesRelayRuntimeInput,
-) -> crate::V3FoundationRuntimeOutput {
-    execute_v3_responses_relay_dry_run_orchestration_outcome(manifest, input)
-        .await
-        .into_foundation()
-}
-
 pub async fn execute_v3_responses_relay_dry_run_orchestration_outcome(
     manifest: &V3Config05ManifestPublished,
     input: V3ResponsesRelayRuntimeInput,

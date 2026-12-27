@@ -6,15 +6,12 @@ use serde_json::Value;
 use std::fmt;
 
 pub(crate) struct V3ResponsesEntryFacts {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) has_function_call_output: bool,
     pub(crate) has_unpaired_function_call_output: bool,
 }
 
 impl V3ResponsesEntryFacts {
     pub(crate) fn project(payload: &Value) -> Self {
         Self {
-            has_function_call_output: payload_input_has_function_call_output(payload.get("input")),
             has_unpaired_function_call_output: payload_input_has_unpaired_function_call_output(
                 payload.get("input"),
             ),
@@ -69,18 +66,6 @@ pub(crate) fn responses_effective_execution_mode_for_entry_facts(
     .ok()
     .flatten()
     .unwrap_or(configured_mode)
-}
-
-#[cfg(test)]
-pub(crate) fn responses_effective_execution_mode_for_request_purpose(
-    configured_mode: V3EntryProtocolExecutionMode,
-    entry_facts: &V3ResponsesEntryFacts,
-    request_purpose: V3RequestPurpose,
-) -> V3EntryProtocolExecutionMode {
-    if request_purpose.is_compaction() {
-        return configured_mode;
-    }
-    responses_effective_execution_mode_for_entry_facts(configured_mode, entry_facts)
 }
 
 pub(crate) fn responses_control_scope_headers(
@@ -355,18 +340,6 @@ pub(crate) fn resolve_client_scope_and_route_affinity(
         claude_code.as_deref(),
     );
     Ok((session_scope, route_affinity))
-}
-
-pub(crate) fn payload_input_has_function_call_output(input: Option<&Value>) -> bool {
-    match input {
-        Some(Value::Array(items)) => items
-            .iter()
-            .any(|item| item.get("type").and_then(Value::as_str) == Some("function_call_output")),
-        Some(Value::Object(item)) => {
-            item.get("type").and_then(Value::as_str) == Some("function_call_output")
-        }
-        _ => false,
-    }
 }
 
 const RESPONSES_TOOL_CALL_ITEM_TYPES: &[(&str, bool)] = &[

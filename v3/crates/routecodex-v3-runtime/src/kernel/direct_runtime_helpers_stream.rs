@@ -50,32 +50,6 @@ fn direct_sse_terminal_completed(status: Option<&str>, allow_none: bool) -> bool
     }
 }
 
-#[cfg(test)]
-pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream(
-    source: V3ProviderAttemptSseStream,
-    stream_observation: V3RuntimeStreamObservation,
-    runtime_timing: V3RuntimeTimingState,
-    strip_client_response_id: bool,
-    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
-) -> V3SseAttemptStream {
-    wrap_direct_sse_provider_event_json_observation_stream_with_compat(
-        source,
-        stream_observation,
-        runtime_timing,
-        strip_client_response_id,
-        provider_protocol,
-        false,
-        false,
-        None,
-        None,
-        V3DirectSseTypedHookCatalog::default(),
-        false,
-        None,
-        std::collections::HashMap::new(),
-        None,
-    )
-}
-
 pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat(
     source: V3ProviderAttemptSseStream,
     stream_observation: V3RuntimeStreamObservation,
@@ -249,41 +223,6 @@ pub(crate) fn wrap_direct_sse_provider_event_json_observation_stream_with_compat
             }
         },
     ))
-}
-
-#[cfg(test)]
-pub(crate) async fn collect_direct_sse_attempt_after_terminal(
-    stream: V3SseAttemptStream,
-    provider_protocol: V3HubProviderWireProtocol,
-    attempt_budget: crate::nodes::V3AttemptBudget,
-) -> crate::shared_parts::V3DirectSourceResult<crate::nodes::V3CommittedClientSseStream> {
-    collect_direct_sse_attempt_after_terminal_with_memory(
-        stream,
-        provider_protocol,
-        attempt_budget,
-        None,
-        None,
-    )
-    .await
-}
-
-#[cfg(test)]
-pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_memory(
-    stream: V3SseAttemptStream,
-    provider_protocol: V3HubProviderWireProtocol,
-    attempt_budget: crate::nodes::V3AttemptBudget,
-    manifest: Option<&V3Config05ManifestPublished>,
-    request_id: Option<&str>,
-) -> crate::shared_parts::V3DirectSourceResult<crate::nodes::V3CommittedClientSseStream> {
-    collect_direct_sse_attempt_after_terminal_with_hooks(
-        stream,
-        provider_protocol,
-        attempt_budget,
-        manifest,
-        request_id,
-        None,
-    )
-    .await
 }
 
 pub(crate) async fn collect_direct_sse_attempt_after_terminal_with_hooks(
@@ -1188,22 +1127,6 @@ fn materialize_direct_responses_terminal_usage(frame: Bytes) -> Bytes {
         Some(value)
     })
     .into()
-}
-
-#[cfg(test)]
-pub(crate) fn test_direct_sse_attempt_stream(
-    source: V3ClientSseStream,
-    provider_protocol: crate::hub_v1::V3HubProviderWireProtocol,
-) -> V3SseAttemptStream {
-    let source: crate::nodes::V3ProviderAttemptSseInnerStream =
-        Box::pin(source.map(|item| item.map_err(Ok)));
-    wrap_direct_sse_provider_event_json_observation_stream(
-        V3ProviderAttemptSseStream::new(source),
-        V3RuntimeStreamObservation::default(),
-        V3RuntimeTimingState::start(),
-        false,
-        provider_protocol,
-    )
 }
 
 pub(crate) async fn project_and_collect_direct_sse_attempt(

@@ -43,11 +43,6 @@ pub(crate) fn parse_v3_provider_sse_json_data(data: &str) -> Result<Option<Value
 /// 续行补 `data:` 前缀；SSE framing 层会把这种行保留为 field name。只有当
 /// 当前 JSON 仍处于字符串内，或续行明显以 JSON 结构字符开头时，才把它
 /// 恢复为 data；普通 `event`/扩展 field 继续保持非 payload 语义。
-#[cfg(test)]
-pub(crate) fn collect_v3_provider_sse_json_data(fields: &[SseField]) -> String {
-    collect_v3_provider_sse_json_data_cow(fields).into_owned()
-}
-
 /// 常用的单 `data:` 帧直接借用 field 内容，不复制整段 JSON；只有
 /// 多行拼接/续行恢复时才构造 owned 缓冲。
 pub(crate) fn collect_v3_provider_sse_json_data_cow<'a>(fields: &'a [SseField]) -> Cow<'a, str> {

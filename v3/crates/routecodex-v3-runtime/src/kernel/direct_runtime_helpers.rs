@@ -118,32 +118,6 @@ fn direct_policy_failure(
 }
 
 #[cfg(test)]
-pub(crate) fn record_v3_direct_provider_failure_record(
-    provider_health: &V3ProviderFailureRuntimeHealth,
-    manifest: Option<&V3Config05ManifestPublished>,
-    failure_session_scope: &V3ProviderFailureSessionScope,
-    selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    source: &V3Error01SourceRaised,
-    status: u16,
-    now_epoch_ms: u64,
-) -> crate::shared_parts::V3DirectSourceResult<V3ProviderFailureRecord> {
-    provider_health
-        .record_provider_failure_record_from_source_with_policy_for_interface(
-            manifest,
-            failure_session_scope,
-            &selected.candidate.provider_id,
-            &selected.candidate.interface_id,
-            Some(&selected.candidate.provider_type),
-            Some(&selected.candidate.auth_alias),
-            Some(&selected.candidate.model_id),
-            source,
-            status,
-            now_epoch_ms,
-        )
-        .map_err(|error| runtime_source("V3ProviderHealthStateMutated", error))
-}
-
-#[cfg(test)]
 fn run_v3_direct_policy_error_02_to_05_decision_from_projection(
     source_projection: serde_json::Value,
     original_source: &V3Error01SourceRaised,
@@ -515,21 +489,6 @@ pub(crate) fn v3_direct_selection_now_ms(
 ) -> Result<u64, String> {
     crate::provider_failure_runtime_policy::v3_relay_provider_policy_now_epoch_ms()
         .map(|now_ms| provider_health.observation_now_ms(now_ms))
-}
-
-#[cfg(test)]
-pub(crate) async fn run_v3_direct_provider_failure_policy<R: V3ProviderAvailabilityReader>(
-    context: &V3DirectProviderFailurePolicyContext<'_, R>,
-    selected: &routecodex_v3_target::V3Target10ConcreteProviderSelected,
-    source: V3Error01SourceRaised,
-    status: u16,
-    state: &mut V3DirectProviderFailurePolicyState<'_>,
-    witness: Option<&V3ExternalHttpWitness>,
-) -> Result<V3DirectProviderFailurePolicyResult, DirectPolicyFailure> {
-    run_v3_direct_provider_failure_policy_inner(
-        context, selected, source, status, state, None, witness, false, false,
-    )
-    .map(|(result, _)| result)
 }
 
 #[allow(clippy::too_many_arguments)]

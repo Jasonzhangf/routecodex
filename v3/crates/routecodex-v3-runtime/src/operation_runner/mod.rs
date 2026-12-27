@@ -1,5 +1,3 @@
-#[cfg(test)]
-use pipeline_runtime::Identity;
 use pipeline_runtime::{CompiledGraph, Graph, Registry, ValueType};
 use serde::Deserialize;
 use serde_json::Value;
@@ -85,12 +83,6 @@ const CANONICAL_REQUEST_GRAPH_VERSION: &str = "1";
 const CAPTURE_NODE_ID: &str = "capture_client_json";
 const SOURCE_REQUEST_ARC: &str = "source-request";
 const CLIENT_JSON_ARC: &str = "client-json";
-#[cfg(test)]
-const GOVERNED_REQUEST_ARC: &str = "governed-request";
-#[cfg(test)]
-const STANDARD_PROVIDER_REQUEST_ARC: &str = "standard-provider-request";
-#[cfg(test)]
-const PROJECT_STANDARD_NODE_ID: &str = "project_standard_provider_request";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OperationRunnerError {
@@ -140,11 +132,6 @@ impl RuntimeRequestGraphEntry {
     }
 }
 
-#[cfg(test)]
-fn derived_capture_slice_graph_id(canonical_graph_id: &str, selected_node_id: &str) -> String {
-    format!("{canonical_graph_id}.{selected_node_id}")
-}
-
 impl RuntimeRequestGraphEntry {
     pub fn capture_client_json(&self, payload: Value) -> Result<Value, OperationRunnerError> {
         let _ = &self.graph;
@@ -159,31 +146,6 @@ impl RuntimeRequestGraphEntry {
         let _ = (&self.graph, origin.origin_kind);
         Ok(capture_v3_operation_runner_client_json(payload))
     }
-}
-
-#[cfg(test)]
-fn request_graph_identity(graph: &CompiledGraph, execution_id: String) -> Identity {
-    request_graph_identity_with_origin(graph, execution_id, V3RequestOriginKind::ClientEntry)
-}
-
-#[cfg(test)]
-fn request_graph_identity_with_origin(
-    graph: &CompiledGraph,
-    execution_id: String,
-    origin_kind: V3RequestOriginKind,
-) -> Identity {
-    Identity {
-        project_id: "routecodex-v3".to_string(),
-        graph_id: graph.id().to_string(),
-        graph_version: graph.version().to_string(),
-        execution_id,
-        attempt_id: origin_kind.as_str().to_string(),
-    }
-}
-
-#[cfg(test)]
-fn request_capture_identity(graph: &CompiledGraph, execution_id: String) -> Identity {
-    request_graph_identity(graph, execution_id)
 }
 
 #[derive(Deserialize)]
@@ -441,47 +403,6 @@ fn request_capture_graph_slice_from_sources(
         ));
     }
     Ok(slice.graph)
-}
-
-#[cfg(test)]
-fn request_project_standard_graph_slice_from_sources(
-    graph_source: &str,
-    arc_schema_registry_source: &str,
-) -> Result<Graph, OperationRunnerError> {
-    let (graph, registry) =
-        parse_canonical_request_graph(graph_source, arc_schema_registry_source)?;
-    validate_single_node_arc_schemas(
-        &graph,
-        PROJECT_STANDARD_NODE_ID,
-        GOVERNED_REQUEST_ARC,
-        STANDARD_PROVIDER_REQUEST_ARC,
-        ValueType::Object,
-        &registry,
-    )?;
-    let slice = extract_single_node_slice(&graph, PROJECT_STANDARD_NODE_ID)?;
-    if slice.input_id != GOVERNED_REQUEST_ARC || slice.output_id != STANDARD_PROVIDER_REQUEST_ARC {
-        return Err(OperationRunnerError::new(
-            "standard projection slice must map `governed-request` -> `standard-provider-request`",
-        ));
-    }
-    Ok(slice.graph)
-}
-
-#[cfg(test)]
-fn request_project_standard_graph_slice() -> Result<Graph, OperationRunnerError> {
-    request_project_standard_graph_slice_from_sources(REQUEST_GRAPH_JSON, ARC_SCHEMA_REGISTRY_JSON)
-}
-
-#[cfg(test)]
-pub(crate) fn compile_v3_operation_runner_request_project_standard_provider_request(
-    registry: &Registry,
-) -> Result<CompiledGraph, OperationRunnerError> {
-    let graph = request_project_standard_graph_slice()?;
-    Ok(pipeline_runtime::compile(
-        graph,
-        registry,
-        &BTreeSet::new(),
-    )?)
 }
 
 fn request_capture_graph_slice() -> Result<Graph, OperationRunnerError> {

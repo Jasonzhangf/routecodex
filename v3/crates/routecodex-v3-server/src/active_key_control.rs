@@ -25,11 +25,6 @@ thread_local! {
 }
 
 #[cfg(test)]
-pub(crate) fn set_storage_boundary_observer(observer: Option<StorageBoundaryObserver>) {
-    STORAGE_BOUNDARY_OBSERVER.with(|slot| *slot.borrow_mut() = observer);
-}
-
-#[cfg(test)]
 pub(crate) fn take_storage_boundary_observer() -> Option<StorageBoundaryObserver> {
     STORAGE_BOUNDARY_OBSERVER.with(|slot| slot.borrow_mut().take())
 }
@@ -102,11 +97,6 @@ impl V3ActiveKeyControlExecHandoff {
             })
             .collect();
         (!records.is_empty()).then_some(Self { records })
-    }
-
-    #[cfg(test)]
-    fn into_pending_owners(self) -> io::Result<Vec<ActiveKeyControlOwner>> {
-        self.validated_owners(true)
     }
 
     pub fn validate_managed_startup(&self) -> io::Result<()> {
@@ -372,26 +362,6 @@ pub(crate) fn make_record(
         control_addr,
         owner_pid: std::process::id(),
     }
-}
-
-#[cfg(test)]
-fn publish_record(
-    paths: &V3ActiveKeyControlPaths,
-    record: &ActiveKeyControlEndpointRecord,
-) -> io::Result<()> {
-    let bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
-    paths.with_write(|transaction| transaction.publish(&bytes, || {}))
-}
-
-#[cfg(test)]
-async fn publish_record_until(
-    paths: V3ActiveKeyControlPaths,
-    record: ActiveKeyControlEndpointRecord,
-    deadline: Instant,
-    inherited: Option<&mut ActiveKeyControlOwner>,
-    observer: Option<StorageBoundaryObserver>,
-) -> io::Result<ActiveKeyControlOwner> {
-    publish_startup_record(paths, record, deadline, inherited, None, observer).await
 }
 
 pub(crate) async fn publish_startup_record(

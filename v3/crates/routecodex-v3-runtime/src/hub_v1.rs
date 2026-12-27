@@ -39,8 +39,6 @@ pub(crate) use provider_compat_shared::{
 mod relay_runtime_shared;
 pub(crate) use crate::provider_target::build_v3_direct_provider_target;
 #[cfg(test)]
-pub(crate) use relay_runtime_shared::handle_provider_failure_with_response_code_and_active_keys;
-#[cfg(test)]
 pub(crate) use relay_runtime_shared::V3RelayErrorShape;
 pub(crate) use relay_runtime_shared::{
     bind_v3_selected_business_auth_kind, build_v3_relay_observability,
@@ -56,8 +54,6 @@ pub(crate) use relay_runtime_shared::{
 mod relay_request_ingress;
 #[path = "hub_v1/skeleton/relay_runtime_core.rs"]
 mod relay_runtime_core;
-#[cfg(test)]
-pub(crate) use relay_runtime_core::v3_relay_transport_response_timeout;
 pub(crate) use relay_runtime_core::{
     v3_relay_transport_send_timeout, V3RelayCoreError, V3RelayProtocolCodec,
 };

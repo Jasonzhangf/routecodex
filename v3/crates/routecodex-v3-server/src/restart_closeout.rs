@@ -85,11 +85,6 @@ impl V3FrontTransportCloseoutState {
         self.closed.load(Ordering::Acquire)
     }
 
-    #[cfg(test)]
-    pub(crate) fn transport_wrote(&self) -> bool {
-        self.transport_wrote.load(Ordering::Acquire)
-    }
-
     pub(crate) fn is_peer_disconnected(&self) -> bool {
         self.peer_disconnected.load(Ordering::Acquire)
     }

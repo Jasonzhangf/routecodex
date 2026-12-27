@@ -4,8 +4,6 @@ use std::collections::BTreeSet;
 use std::marker::PhantomData;
 
 use routecodex_v3_error::V3ProviderFailureSessionScope;
-#[cfg(test)]
-use routecodex_v3_provider_responses::V3ProviderAvailabilityReader;
 use routecodex_v3_target::V3Target10ConcreteProviderSelected;
 
 use crate::nodes::{V3AttemptSuccessReceipt, V3RequestExecutionControl};
@@ -13,36 +11,6 @@ use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 
 pub(crate) trait V3WireDialect {
     fn candidate_key(selected: &V3Target10ConcreteProviderSelected) -> String;
-
-    #[cfg(test)]
-    fn candidate_is_busy(key: &str, busy_candidates: &BTreeSet<String>) -> bool {
-        busy_candidates.contains(key)
-    }
-
-    #[cfg(test)]
-    fn candidate_is_in_cooldown_pool(
-        selected: &V3Target10ConcreteProviderSelected,
-        health: &V3ProviderFailureRuntimeHealth,
-        now_ms: u64,
-    ) -> bool {
-        !health
-            .availability_for_interface(
-                &selected.candidate.provider_id,
-                &selected.candidate.interface_id,
-                Some(&selected.candidate.auth_alias),
-                Some(&selected.candidate.model_id),
-                now_ms,
-            )
-            .available
-    }
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct V3AttemptCandidateFacts {
-    pub(crate) key: String,
-    pub(crate) busy: bool,
-    pub(crate) in_cooldown_pool: bool,
 }
 
 /// Both execution modes already use the same concrete Target identity.
@@ -69,21 +37,6 @@ impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
 
     pub(crate) fn clear_busy_candidates(&mut self) {
         self.busy_candidates.clear();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn candidate_facts(
-        &self,
-        selected: &V3Target10ConcreteProviderSelected,
-        health: &V3ProviderFailureRuntimeHealth,
-        now_ms: u64,
-    ) -> V3AttemptCandidateFacts {
-        let key = D::candidate_key(selected);
-        V3AttemptCandidateFacts {
-            busy: D::candidate_is_busy(&key, &self.busy_candidates),
-            in_cooldown_pool: D::candidate_is_in_cooldown_pool(selected, health, now_ms),
-            key,
-        }
     }
 
     /// Caller must first finish governance and seal the complete business result.

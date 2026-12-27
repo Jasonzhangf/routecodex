@@ -1,22 +1,13 @@
 use super::*;
-#[cfg(test)]
-use crate::project_v3_debug_failure;
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 #[cfg(test)]
 use crate::provider_failure_runtime_policy::{
-    v3_relay_provider_target_selection_sample, V3RelayProviderFailurePolicyContext,
-    V3RelayProviderFailurePolicyState,
+    V3RelayProviderFailurePolicyContext, V3RelayProviderFailurePolicyState,
 };
 use crate::runtime_timing::{V3RuntimeObservabilityAccumulator, V3RuntimeTimingSummary};
 use futures_util::StreamExt;
 use routecodex_v3_config::V3Config05ManifestPublished;
-#[cfg(test)]
-use routecodex_v3_debug::V3DebugError;
 use routecodex_v3_error::{V3ErrorActionScope, V3ErrorSourceKind, V3ProviderFailureSessionScope};
-#[cfg(test)]
-use routecodex_v3_error::{V3ErrorHandlingCenter, V3_ERROR_CHAIN_NODE_IDS};
-#[cfg(test)]
-use routecodex_v3_provider_responses::V3ProviderAuthHandle;
 use routecodex_v3_provider_responses::{
     ReqwestResponsesTransport, ResponsesTransport, V3ProviderError, V3ProviderHealthListenerScope,
     V3ProviderHealthStore, V3ProviderResp14Raw, V3ProviderResponseBody, V3ProviderResponseHeader,
@@ -1369,20 +1360,6 @@ pub(super) fn project_v3_responses_client_completed_response(
         response,
         Some(&stage_context),
     )
-}
-
-#[cfg(test)]
-pub(super) fn selected_interface_has_responses_contract(
-    manifest: &V3Config05ManifestPublished,
-    provider_id: &str,
-    interface_id: &str,
-) -> bool {
-    manifest
-        .providers
-        .get(provider_id)
-        .and_then(|provider| provider.interfaces.get(interface_id))
-        .and_then(|interface| interface.responses.as_ref())
-        .is_some()
 }
 
 #[cfg(test)]

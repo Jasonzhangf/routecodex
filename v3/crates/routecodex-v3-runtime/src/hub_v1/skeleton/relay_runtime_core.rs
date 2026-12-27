@@ -206,31 +206,6 @@ pub(super) fn guard_v3_relay_sse_payload(
     ))
 }
 
-/// Relay SSE 首帧守卫：provider 返回 SSE 后、投影前 await 首帧。首帧错误/空流/
-/// 挂起超时 -> V3ProviderError，走 provider 失败策略(reselect 切 provider)。
-/// 保证 provider SSE 错误在响应头前被捕获并切 provider，客户端无感、对话不断流。
-#[cfg(test)]
-async fn guard_relay_sse_first_frame(
-    request_id: &str,
-    provider_id: &str,
-    provider_protocol: V3HubProviderWireProtocol,
-    stream: routecodex_v3_provider_responses::V3ProviderSseStream,
-    sse_first_frame_timeout_ms: Option<u64>,
-    allow_responses_incomplete: bool,
-) -> Result<routecodex_v3_provider_responses::V3ProviderSseStream, V3ProviderError> {
-    guard_relay_sse_first_frame_with_elapsed(
-        request_id,
-        provider_id,
-        provider_protocol,
-        stream,
-        sse_first_frame_timeout_ms,
-        std::time::Duration::ZERO,
-        allow_responses_incomplete,
-        &RelayTransportTimeout::default(),
-    )
-    .await
-}
-
 /// The residence deadline can end the wait for the first provider frame.
 /// Once frames arrive, the idle guard owns the read boundary.
 pub(crate) fn guard_v3_provider_sse_attempt_deadline(
@@ -396,8 +371,6 @@ pub(crate) fn guard_v3_provider_sse_idle_with_first_frame_elapsed(
     ))
 }
 
-#[cfg(test)]
-pub(crate) use super::relay_runtime_shared::v3_relay_transport_response_timeout;
 pub(crate) use super::relay_runtime_shared::{
     bind_v3_selected_business_auth_kind, v3_provider_sse_idle_timeout,
     v3_relay_transport_send_timeout, V3RelayCoreError,

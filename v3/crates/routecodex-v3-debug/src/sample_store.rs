@@ -376,33 +376,6 @@ impl V3CodexSampleStore {
         )
     }
 
-    #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
-    fn persist_at(
-        &self,
-        port: u16,
-        entry_protocol: &str,
-        endpoint: &str,
-        request_id: &str,
-        file_name: &str,
-        payload: &Value,
-        force: bool,
-        status: Option<u16>,
-        now: SystemTime,
-    ) -> Result<(), String> {
-        self.persist_with_clock(
-            port,
-            entry_protocol,
-            endpoint,
-            request_id,
-            file_name,
-            payload,
-            force,
-            status,
-            || now,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     fn persist_with_clock<F>(
         &self,

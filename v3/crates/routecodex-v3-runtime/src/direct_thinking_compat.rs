@@ -250,16 +250,6 @@ pub(crate) fn wrap_v3_direct_responses_thinking_tag_consumer_stream(
     )))
 }
 
-#[cfg(test)]
-fn rewrite_v3_direct_thinking_tag_sse_bytes(input: &[u8]) -> Result<Vec<u8>, String> {
-    let mut decoder = SseIncrementalDecoder::new(SseTransportLimits::default());
-    let frames = decoder
-        .push(build_v3_sse_transport_in_01_raw_chunk(input))
-        .map_err(|error| error.to_string())?;
-    decoder.finish().map_err(|error| error.to_string())?;
-    rewrite_v3_direct_thinking_tag_sse_frames(&frames)
-}
-
 pub(crate) fn rewrite_v3_direct_thinking_attempt(
     frames: &[impl AsRef<[u8]>],
 ) -> Option<(Vec<Vec<u8>>, usize)> {

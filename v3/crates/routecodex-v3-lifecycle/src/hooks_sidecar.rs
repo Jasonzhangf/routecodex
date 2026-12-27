@@ -295,69 +295,6 @@ impl V3HooksSidecarSupervisor {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn from_startup(
-        _instance_dir: PathBuf,
-        startup: tokio::task::JoinHandle<Result<Option<V3HooksSidecarProcess>, V3LifecycleError>>,
-    ) -> Self {
-        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            let result = match startup.await {
-                Ok(Ok(Some(sidecar))) => {
-                    wait_for_sidecar_stop(&mut stop_rx).await;
-                    sidecar.stop().await
-                }
-                Ok(Ok(None)) => Ok(()),
-                Ok(Err(error)) => Err(error),
-                Err(error) => Err(V3LifecycleError::Validation(format!(
-                    "hooks sidecar startup task failed: {error}"
-                ))),
-            };
-            let _ = done_tx.send(result);
-        });
-        Self {
-            instance_dir: _instance_dir,
-            stop_tx: Some(stop_tx),
-            readiness_rx: None,
-            done_rx,
-            task,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_readiness_for_test(
-        instance_dir: PathBuf,
-        readiness_rx: tokio::sync::oneshot::Receiver<Option<String>>,
-    ) -> Self {
-        let (stop_tx, _stop_rx) = tokio::sync::watch::channel(false);
-        let (done_tx, done_rx) = tokio::sync::oneshot::channel();
-        let task = tokio::spawn(async move {
-            let _ = done_tx.send(Ok(()));
-        });
-        Self {
-            instance_dir,
-            stop_tx: Some(stop_tx),
-            readiness_rx: Some(Box::pin(readiness_rx)),
-            done_rx,
-            task,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn wait_for_readiness(&mut self) -> Result<Option<String>, V3LifecycleError> {
-        let mut readiness_rx = self.readiness_rx.take().ok_or_else(|| {
-            V3LifecycleError::Validation(
-                "hooks sidecar readiness is unavailable for this supervisor".to_string(),
-            )
-        })?;
-        readiness_rx.as_mut().await.map_err(|_| {
-            V3LifecycleError::Validation(
-                "hooks sidecar supervisor exited before publishing readiness".to_string(),
-            )
-        })
-    }
-
     pub(crate) async fn wait_for_readiness_or_timeout(
         &mut self,
         timeout: Duration,
@@ -698,13 +635,6 @@ fn write_hooks_running_status(
     write_running_status_if_current(instance_dir, instance_id, detail)
 }
 
-#[cfg(test)]
-pub(crate) async fn start_configured_hooks_sidecar(
-    instance_dir: &Path,
-) -> Result<Option<V3HooksSidecarProcess>, V3LifecycleError> {
-    start_configured_hooks_sidecar_with_timeout(instance_dir, SIDECAR_START_TIMEOUT).await
-}
-
 fn hooks_runtime_mode(
     record: &Value,
     record_path: &Path,
@@ -725,14 +655,6 @@ fn hooks_runtime_mode(
             record_path.display()
         ))
     })
-}
-
-#[cfg(test)]
-pub(crate) async fn start_configured_hooks_sidecar_with_timeout(
-    instance_dir: &Path,
-    start_timeout: Duration,
-) -> Result<Option<V3HooksSidecarProcess>, V3LifecycleError> {
-    start_configured_hooks_sidecar_with_timeout_and_cancel(instance_dir, start_timeout, None).await
 }
 
 async fn start_configured_hooks_sidecar_with_timeout_and_cancel(
@@ -1314,13 +1236,6 @@ async fn start_configured_hooks_sidecar_with_timeout_and_cancel(
     }))
 }
 
-#[cfg(test)]
-pub(crate) async fn start_managed_hooks_sidecar(
-    instance_dir: &Path,
-) -> Result<(Option<V3HooksSidecarProcess>, Option<String>), V3LifecycleError> {
-    start_managed_hooks_sidecar_cancelable(instance_dir, None).await
-}
-
 async fn start_managed_hooks_sidecar_cancelable(
     instance_dir: &Path,
     cancel_rx: Option<&mut tokio::sync::watch::Receiver<bool>>,
@@ -1532,62 +1447,6 @@ pub(super) async fn finish_sidecar_start_failure(
 }
 
 impl V3HooksSidecarProcess {
-    #[cfg(test)]
-    pub(crate) fn for_test(
-        child: Child,
-        process_group_id: libc::pid_t,
-        process_record_path: PathBuf,
-    ) -> Self {
-        Self {
-            child,
-            group_leader: None,
-            process_group_id,
-            leader_pid: process_group_id as u32,
-            leader_start_token: process_start_token(process_group_id as u32)
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            process_record_path,
-            control_socket_path: None,
-            control_socket_identity: None,
-            degraded_detail: None,
-            socket_cleanup: None,
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn for_test_with_owned_socket_cleanup(
-        child: Child,
-        process_group_id: libc::pid_t,
-        process_record_path: PathBuf,
-        socket_path: PathBuf,
-        install_root: PathBuf,
-    ) -> Self {
-        let startup_identity = fs::symlink_metadata(&socket_path)
-            .map(|metadata| codexapp_socket_identity(&metadata))
-            .expect("test socket must exist");
-        Self {
-            child,
-            group_leader: None,
-            process_group_id,
-            leader_pid: process_group_id as u32,
-            leader_start_token: process_start_token(process_group_id as u32)
-                .ok()
-                .flatten()
-                .unwrap_or_default(),
-            process_record_path,
-            control_socket_path: None,
-            control_socket_identity: None,
-            degraded_detail: Some("initial termination failed".to_string()),
-            socket_cleanup: Some(CodexAppSocketCleanup {
-                path: socket_path,
-                install_root,
-                pre_start_identity: None,
-                startup_identity: Some(startup_identity),
-            }),
-        }
-    }
-
     pub(crate) async fn stop(mut self) -> Result<(), V3LifecycleError> {
         if let Some(group_leader) = self.group_leader.as_mut() {
             terminate_sidecar(
