@@ -16,7 +16,6 @@ use routecodex_v3_provider_responses::V3ProviderAvailabilityReader;
 use routecodex_v3_target::{V3AvailabilitySchedulingAdapter, V3TargetInterpreter};
 use routecodex_v3_virtual_router::V3VirtualRouter;
 use serde_json::{json, Value};
-use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct V3FoundationRuntimeInput {

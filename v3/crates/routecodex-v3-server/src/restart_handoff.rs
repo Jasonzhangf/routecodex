@@ -2,10 +2,6 @@ use crate::client_transport_observation::{
     V3ClientResponseObservation, V3ClientTransportObservation,
 };
 use crate::restart_closeout::V3FrontTransportCloseoutState;
-use crate::restart_handoff_chip::{
-    v3_server_handoff_closeout_circuit, V3FrontCloseoutFacts, V3FrontCloseoutOp,
-    DEFAULT_FRONT_CLOSEOUT_COLD_POLICY,
-};
 use crate::session_admission::V3ServerRequestActivityPermit;
 use axum::body::Body;
 use axum::extract::ConnectInfo;
@@ -148,16 +144,6 @@ pub enum V3FrontCloseoutState {
     Open,
     TerminalSent,
     Closed,
-}
-
-fn evaluate_front_closeout(
-    state: V3FrontCloseoutState,
-    op: V3FrontCloseoutOp,
-) -> Result<V3FrontCloseoutState, String> {
-    v3_server_handoff_closeout_circuit().run(
-        &DEFAULT_FRONT_CLOSEOUT_COLD_POLICY,
-        V3FrontCloseoutFacts { state, op },
-    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
