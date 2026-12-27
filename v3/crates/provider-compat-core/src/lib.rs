@@ -62,18 +62,10 @@ pub fn apply_custom_tool_function_sse_event_compat(
     custom_tool_function::apply_sse_event_compat(event, state)
 }
 
-/// DeepSeek Console Go request-side 400 compatibility owner.
-pub fn apply_deepseek_v4_request_compat(payload: &mut Value) {
-    deepseek_console_go::apply_deepseek_v4_request_compat(payload)
-}
-
-pub fn apply_deepseek_v4_thinking_chat_compat(payload: &mut Value) {
-    deepseek_console_go::apply_deepseek_v4_thinking_chat_compat(payload)
-}
-
-pub fn apply_deepseek_function_call_arguments_compat(payload: &mut Value) {
-    deepseek_console_go::apply_deepseek_function_call_arguments_compat(payload)
-}
+pub use deepseek_console_go::{
+    apply_deepseek_function_call_arguments_compat, apply_deepseek_v4_request_compat,
+    apply_deepseek_v4_thinking_chat_compat,
+};
 
 pub const DEEPSEEK_MAX_COMPAT_PROFILE: &str = "chat:deepseek-max";
 pub const DEEPSEEK_CONSOLE_GO_COMPAT_PROFILE: &str = "responses:deepseek-console-go";
@@ -95,9 +87,7 @@ pub fn is_deepseek_v4_compat_model(model_id: &str) -> bool {
         model_id.trim().to_ascii_lowercase().as_str(),
     )
 }
-/// Reasoning-text rewrite predicate is intentionally narrower than the general
-/// DeepSeek compatibility model table: only the verified Console Go 400 carrier
-/// receives this rewrite.
+/// Narrower than general DeepSeek compat: only verified Console Go 400 carrier.
 pub fn is_deepseek_v4_reasoning_rewrite_model(model_id: &str) -> bool {
     routecodex_v3_fsm::contains_key(
         DEEPSEEK_V4_REASONING_REWRITE_MODELS,
