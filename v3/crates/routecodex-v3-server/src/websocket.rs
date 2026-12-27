@@ -789,16 +789,6 @@ fn record_responses_websocket_sdk_fault_diagnostic(message: &str) {
         .push(message.to_string());
 }
 
-#[cfg(test)]
-pub(crate) fn take_responses_websocket_sdk_fault_diagnostics() -> Vec<String> {
-    RESPONSES_WEBSOCKET_SDK_FAULT_DIAGNOSTICS
-        .get_or_init(|| std::sync::Mutex::new(Vec::new()))
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .drain(..)
-        .collect()
-}
-
 async fn send_responses_websocket_projected_error(
     _socket: &mut WebSocket,
     projected: routecodex_v3_error::V3Error06ClientProjected,

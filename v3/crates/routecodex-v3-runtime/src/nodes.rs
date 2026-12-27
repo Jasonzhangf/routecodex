@@ -215,9 +215,6 @@ pub struct V3Execution11ProtocolDecision {
 
 pub type V3ClientSseStream =
     Pin<Box<dyn Stream<Item = Result<Vec<u8>, V3Error01SourceRaised>> + Send>>;
-#[cfg(test)]
-pub(crate) type V3ProviderAttemptSseInnerStream =
-    Pin<Box<dyn Stream<Item = crate::shared_parts::V3DirectSourceResult<Vec<u8>>> + Send>>;
 
 pub enum V3ClientBody {
     Json(Value),
@@ -379,25 +376,6 @@ pub(crate) fn build_v3_router_request_facts_for_entry_and_endpoint(
         facts.client_model = None;
     }
     facts
-}
-
-/// relay 目标解析（provider_failure_runtime_policy）使用的 facts 构建：
-/// Hosted web_search declarations contribute native provider routing capability.
-/// RCC does not execute search locally.
-#[cfg(test)]
-pub(crate) fn build_v3_router_request_facts_for_entry_with_manifest(
-    body: &Value,
-    entry_protocol: &str,
-    longcontext_threshold_tokens: Option<u64>,
-    manifest: &routecodex_v3_config::V3Config05ManifestPublished,
-) -> routecodex_v3_virtual_router::V3RouterRequestFacts {
-    build_v3_router_request_facts_for_entry_with_control(
-        body,
-        entry_protocol,
-        longcontext_threshold_tokens,
-        false,
-        Some(manifest),
-    )
 }
 
 fn build_v3_router_request_facts_for_entry_with_control(

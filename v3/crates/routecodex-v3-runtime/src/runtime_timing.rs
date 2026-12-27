@@ -134,11 +134,6 @@ impl V3RuntimeTimingState {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_finished(&self) -> Result<bool, String> {
-        Ok(self.lock()?.finished)
-    }
-
     pub(crate) fn start_external_nonfatal(&self, request_id: &str, stage: &str) {
         if let Err(error) = self.start_external() {
             eprintln!("[runtime-timing] non-fatal warning req={request_id} stage={stage}: {error}");

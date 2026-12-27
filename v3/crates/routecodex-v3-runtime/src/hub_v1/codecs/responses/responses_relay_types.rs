@@ -155,22 +155,6 @@ pub enum V3ResponsesRelayDryRunOutcome {
     DirectHandoff(V3ResponsesProtocolDirectHandoff),
 }
 
-#[cfg(test)]
-impl V3ResponsesRelayDryRunOutcome {
-    pub(crate) fn into_foundation(self) -> crate::V3FoundationRuntimeOutput {
-        match self {
-            Self::Foundation(output) => output,
-            Self::DirectHandoff(_) => project_v3_debug_failure(
-                "V3Execution11ProtocolDecision",
-                V3DebugError::MalformedFixture(
-                    "Responses Relay provider-request dry run requires its Direct handoff owner"
-                        .to_string(),
-                ),
-            ),
-        }
-    }
-}
-
 pub type V3RuntimeProviderFailureEventSink = Arc<
     dyn Fn(&V3RuntimeObservability, &V3RuntimeProviderFailureObservation) + Send + Sync + 'static,
 >;
@@ -392,16 +376,6 @@ impl V3RuntimeStreamObservation {
     ) {
         self.projection_drop_context
             .restamp_response_and_emit(records);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn poison_diagnostics_for_test(&self) {
-        let inner = self.inner.clone();
-        let _ = std::thread::spawn(move || {
-            let _guard = inner.lock().expect("diagnostics lock");
-            panic!("poison diagnostics for terminal-control isolation test");
-        })
-        .join();
     }
 
     pub fn snapshot(&self) -> Result<V3RuntimeStreamObservationSnapshot, String> {
@@ -1183,18 +1157,6 @@ impl V3LiveSnapProviderSnapshotRecorder {
             provider_response: capture_provider_response
                 .then(|| self.provider_response_payload())
                 .flatten(),
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn provider_response_payload_for_selector(&self, selector: &str) -> Option<Value> {
-        if routecodex_v3_debug::should_capture_v3_snapshot_stage(
-            Some(selector),
-            "provider-response",
-        ) {
-            self.provider_response_payload()
-        } else {
-            None
         }
     }
 }

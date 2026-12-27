@@ -9,8 +9,6 @@
 use super::provider_req_compat_06_provider_compat::ProviderReqCompat06ProviderCompat;
 use super::V3ProviderCompatProfileId;
 use crate::projection_drop_log::{V3ProjectionDropContext, V3ProjectionDropRecord};
-#[cfg(test)]
-use serde_json::Value;
 
 /// stage-3 投影结果载体：ProviderReqCompat06 节点 + 本次投影的丢弃记录。
 ///
@@ -49,10 +47,5 @@ impl ProviderReqCompat06ProviderCompat {
         &self,
     ) -> Option<&provider_compat_core::CustomToolFunctionBinding> {
         self.custom_tool_function_binding.as_ref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn provider_semantic_payload(&self) -> &Value {
-        &self.payload.0
     }
 }

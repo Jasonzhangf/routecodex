@@ -1,11 +1,4 @@
-use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use routecodex_v3_config::V3Config05ManifestPublished;
-#[cfg(test)]
-use routecodex_v3_error::{
-    build_v3_provider_failure_action_from_v3_error_02,
-    build_v3_provider_global_error_fingerprint_from_classified, V3Error02Classified,
-    V3ProviderFailureSessionScope,
-};
 use routecodex_v3_provider_responses::{
     build_v3_provider_global_probe_request, v3_provider_auth_handle_from_manifest_entry,
     ReqwestResponsesTransport, V3ProviderAuthHandle, V3ProviderError, V3ResponsesProviderTarget,
@@ -115,45 +108,6 @@ fn build_v3_provider_global_probe_target_at(
             .map(|value| value.acquire_timeout_ms)
             .unwrap_or(60_000),
     })
-}
-
-impl V3ProviderFailureRuntimeHealth {
-    #[cfg(test)]
-    pub(crate) fn record_provider_global_health_for_classified_error(
-        &self,
-        scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        classified: &V3Error02Classified,
-        now_ms: u64,
-    ) -> Result<(), String> {
-        let Some(fingerprint) =
-            build_v3_provider_global_error_fingerprint_from_classified(classified)?
-        else {
-            return Ok(());
-        };
-        let action = build_v3_provider_failure_action_from_v3_error_02(classified);
-        self.record_provider_key_failure_action_for_interface(
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            &action,
-            now_ms,
-        )?;
-        let _ = self.record_provider_failure_in_session_without_health_cooldown_for_interface(
-            scope,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            Some(fingerprint.reason_code.as_str()),
-            now_ms,
-        )?;
-        Ok(())
-    }
 }
 
 pub(crate) async fn probe_v3_provider_global_target_impl(

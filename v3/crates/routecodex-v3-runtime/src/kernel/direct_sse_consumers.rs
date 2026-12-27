@@ -5,11 +5,6 @@ use crate::hub_v1::{
     V3OpenAiChatSseSemanticObject, V3OpenAiChatSseTreeError, V3ResponsesSseHookInput,
     V3ResponsesSseSemanticObject, V3ResponsesSseTreeError,
 };
-#[cfg(test)]
-use crate::hub_v1::{
-    classify_v3_provider_sse_json_data, normalize_v3_provider_sse_json_data_with_event_name,
-    V3ProviderResponsesJsonFrameOutcome,
-};
 use crate::sse_object_pipeline::{
     SseObjectConsumer, SseObjectConsumerAction, SseObjectError, SseObjectFrame,
 };
@@ -115,18 +110,6 @@ impl V3DirectSseTypedHookCatalog {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) const fn with_responses(
-        mut self,
-        notify: for<'a> fn(&V3ResponsesSseHookInput<'a>),
-        rewrite: fn(&mut V3ResponsesSseSemanticObject) -> Result<(), V3ResponsesSseTreeError>,
-    ) -> Self {
-        self.responses_notify = notify;
-        self.responses_rewrite = rewrite;
-        self.notify_registered = true;
-        self
-    }
-
     fn apply_typed_hook<S, T, E>(
         semantic: &mut S,
         transport: Option<&T>,
@@ -157,15 +140,6 @@ fn noop_chat_rewrite(
 }
 
 impl V3DirectSseContentConsumer {
-    #[cfg(test)]
-    pub(crate) fn with_provider_protocol(
-        mut self,
-        provider_protocol: V3HubProviderWireProtocol,
-    ) -> Self {
-        self.provider_protocol = Some(provider_protocol);
-        self
-    }
-
     pub(crate) fn with_typed_hooks(mut self, typed_hooks: V3DirectSseTypedHookCatalog) -> Self {
         self.typed_hooks = typed_hooks;
         self
@@ -173,12 +147,6 @@ impl V3DirectSseContentConsumer {
 
     pub(crate) fn with_tool_thinking(mut self, enabled: bool) -> Self {
         self.tool_thinking_enabled = enabled;
-        self
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_provider_response_compat_profile(mut self, profile: Option<String>) -> Self {
-        self.provider_response_compat_profile = profile;
         self
     }
 
@@ -538,57 +506,4 @@ fn project_direct_client_data(
     let projected =
         project_direct_typed_protocol_data(provider.value(), provider_protocol, typed_hooks)?;
     Ok(V3ClientSseProjectedObject(projected).into_value())
-}
-
-/// Provider semantic-error observation as an SSE object consumer.
-///
-/// The consumer records provider failure facts only. Error01-06 projection
-/// remains owned by the runtime error pipeline and is not reconstructed here.
-#[cfg(test)]
-#[derive(Debug, Clone)]
-pub(crate) struct V3ProviderSseErrorConsumer {
-    pub(crate) provider_protocol: V3HubProviderWireProtocol,
-    pub(crate) failure: Option<(String, String)>,
-}
-
-#[cfg(test)]
-impl V3ProviderSseErrorConsumer {
-    pub(crate) fn new(provider_protocol: V3HubProviderWireProtocol) -> Self {
-        Self {
-            provider_protocol,
-            failure: None,
-        }
-    }
-}
-
-#[cfg(test)]
-impl SseObjectConsumer for V3ProviderSseErrorConsumer {
-    fn consume(
-        &mut self,
-        object: &mut SseObjectFrame,
-    ) -> Result<SseObjectConsumerAction, SseObjectError> {
-        if object.is_done() {
-            return Ok(SseObjectConsumerAction::Pass);
-        }
-        if object.has_data() && !object.is_json_valid() {
-            return Err(SseObjectError::InvalidJson {
-                message: "provider SSE data is not valid JSON".to_owned(),
-            });
-        }
-        let Some(data) = object.normalized_data_json() else {
-            return Ok(SseObjectConsumerAction::Pass);
-        };
-        let data = normalize_v3_provider_sse_json_data_with_event_name(
-            self.provider_protocol,
-            &data,
-            object.event_name(),
-        )
-        .map_err(|message| SseObjectError::Consumer { message })?;
-        let outcome = classify_v3_provider_sse_json_data(self.provider_protocol, &data)
-            .map_err(|message| SseObjectError::Consumer { message })?;
-        if let Some(V3ProviderResponsesJsonFrameOutcome::Failure { code, message }) = outcome {
-            self.failure = Some((code, message));
-        }
-        Ok(SseObjectConsumerAction::Pass)
-    }
 }

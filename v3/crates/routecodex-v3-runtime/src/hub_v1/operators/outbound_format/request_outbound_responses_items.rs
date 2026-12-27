@@ -6,8 +6,6 @@ use serde_json::{json, Map, Value};
 
 use super::super::request_outbound_mcp_names::provider_function_name;
 use super::super::request_outbound_tool_id::compact_tool_id;
-#[cfg(test)]
-use super::V3OutboundTargetProtocol;
 
 const RESPONSES_IMAGE_PART_TYPES: &[(&str, bool)] = &[("image_url", true), ("input_image", true)];
 

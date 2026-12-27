@@ -174,55 +174,12 @@ fn apply_provider_private_request(
     ))
 }
 
-#[cfg(test)]
-pub(crate) fn apply_v3_provider_req_compat_to_provider_payload(
-    payload: Value,
-    selected: &routecodex_v3_target::V3TargetCandidate,
-    provider_protocol: V3HubProviderWireProtocol,
-    profile: &V3ProviderCompatProfileId,
-) -> Result<(Value, Option<CustomToolFunctionBinding>), V3ProviderCompatError> {
-    let (projected, binding, _drops, _restore_plan) =
-        apply_v3_provider_req_compat_to_provider_payload_with_drops(
-            payload,
-            selected,
-            provider_protocol,
-            profile,
-        )?;
-    Ok((projected, binding))
-}
-
 pub(crate) type V3ProviderRequestCompatProjection = (
     Value,
     Option<CustomToolFunctionBinding>,
     Vec<V3ProjectionDropRecord>,
     Option<provider_compat_core::CompatRestorePlan>,
 );
-
-#[cfg(test)]
-fn apply_v3_provider_req_compat_to_provider_payload_with_drops(
-    payload: Value,
-    selected: &V3TargetCandidate,
-    provider_protocol: V3HubProviderWireProtocol,
-    profile: &V3ProviderCompatProfileId,
-) -> Result<V3ProviderRequestCompatProjection, V3ProviderCompatError> {
-    let selected = selected.clone();
-    let selected_profile = profile.clone();
-    let (payload, (binding, drops, restore_plan)) = RequestStage::Compat.run(
-        payload,
-        None,
-        move |payload| {
-            let (payload, binding, drops, restore_plan) = adjust_v3_provider_request(
-                payload,
-                &selected,
-                provider_protocol,
-                &selected_profile,
-            )?;
-            Ok((payload, (binding, drops, restore_plan)))
-        },
-        |error| classify_v3_provider_compat_error("request", profile, error),
-    )?;
-    Ok((payload, binding, drops, restore_plan))
-}
 
 pub(crate) fn adjust_v3_provider_request(
     payload: Value,

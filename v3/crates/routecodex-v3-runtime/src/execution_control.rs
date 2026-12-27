@@ -543,27 +543,6 @@ impl V3RequestExecutionControl {
         Ok(Some(recovered))
     }
 
-    #[cfg(test)]
-    pub(crate) fn settle_business_recovery_failure(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        now_ms: u64,
-        has_alternative: bool,
-    ) -> Result<bool, V3AttemptStoreError> {
-        self.settle_business_recovery_failure_with_signature(
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            now_ms,
-            has_alternative,
-            None,
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn settle_business_recovery_failure_with_signature(
         &self,
@@ -714,11 +693,6 @@ impl V3RequestExecutionControl {
                 )
             })
     }
-
-    #[cfg(test)]
-    pub(crate) fn transport_attempts(&self) -> usize {
-        self.attempt_budget.transport_attempts()
-    }
 }
 
 struct V3AttemptBudgetInner {
@@ -730,19 +704,13 @@ struct V3AttemptBudgetInner {
     deadline: Instant,
 }
 
-enum V3ProcessResidentBytes {
-    Shared(&'static AtomicUsize),
-    #[cfg(test)]
-    Isolated(Arc<AtomicUsize>),
+struct V3ProcessResidentBytes {
+    counter: &'static AtomicUsize,
 }
 
 impl V3ProcessResidentBytes {
     fn counter(&self) -> &AtomicUsize {
-        match self {
-            Self::Shared(counter) => counter,
-            #[cfg(test)]
-            Self::Isolated(counter) => counter,
-        }
+        self.counter
     }
 }
 
@@ -774,7 +742,9 @@ impl V3AttemptBudget {
         };
         Ok(Self::new(
             limits,
-            V3ProcessResidentBytes::Shared(&V3_COMMITTED_SSE_PROCESS_RESIDENT_BYTES),
+            V3ProcessResidentBytes {
+                counter: &V3_COMMITTED_SSE_PROCESS_RESIDENT_BYTES,
+            },
         ))
     }
 
@@ -783,7 +753,9 @@ impl V3AttemptBudget {
     pub(crate) fn process_default() -> Self {
         Self::new(
             V3AttemptStoreLimits::default(),
-            V3ProcessResidentBytes::Shared(&V3_COMMITTED_SSE_PROCESS_RESIDENT_BYTES),
+            V3ProcessResidentBytes {
+                counter: &V3_COMMITTED_SSE_PROCESS_RESIDENT_BYTES,
+            },
         )
     }
 
@@ -799,17 +771,6 @@ impl V3AttemptBudget {
                 deadline: Instant::now() + limits.residence_timeout,
             }),
         }
-    }
-
-    #[cfg(test)]
-    fn new_isolated(
-        limits: V3AttemptStoreLimits,
-        process_resident_bytes: Arc<AtomicUsize>,
-    ) -> Self {
-        Self::new(
-            limits,
-            V3ProcessResidentBytes::Isolated(process_resident_bytes),
-        )
     }
 
     pub(crate) fn residence_deadline(&self) -> Instant {
@@ -874,11 +835,6 @@ impl V3AttemptBudget {
             .process_resident_bytes
             .counter()
             .fetch_sub(bytes, Ordering::AcqRel);
-    }
-
-    #[cfg(test)]
-    fn request_resident_bytes(&self) -> usize {
-        self.inner.request_resident_bytes.load(Ordering::Acquire)
     }
 }
 
@@ -1121,12 +1077,6 @@ pub(crate) struct V3CommittedClientSseBuilder {
 }
 
 impl V3CommittedClientSseBuilder {
-    #[cfg(test)]
-    pub(crate) fn new() -> Self {
-        Self::with_budget(V3AttemptBudget::process_default())
-            .expect("default attempt store budget must begin resident")
-    }
-
     pub(crate) fn with_budget(budget: V3AttemptBudget) -> Result<Self, V3AttemptStoreError> {
         let limits = budget.inner.limits;
         Ok(Self {

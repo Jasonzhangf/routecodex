@@ -770,11 +770,6 @@ impl Default for V3OpenAiChatResponsesSseTransducer {
 }
 
 impl V3OpenAiChatResponsesSseTransducer {
-    #[cfg(test)]
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
     pub(crate) fn new_with_usage_option(include_usage: bool) -> Self {
         Self {
             include_usage,

@@ -18,8 +18,6 @@ use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_debug::{V3DebugError, V3DebugRuntime, V3DryRunFixture};
 #[cfg(test)]
 use routecodex_v3_error::V3Error05ExecutionAction;
-#[cfg(test)]
-use routecodex_v3_error::V3_ERROR_CHAIN_NODE_IDS;
 use routecodex_v3_error::{
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
     V3Error01SourceRaised, V3Error05ExecutionDecision, V3Error06ClientProjected,
@@ -27,8 +25,6 @@ use routecodex_v3_error::{
     V3ExternalErrorLink, V3ExternalHttpWitness, V3ProviderFailureSessionScope,
     V3ProviderTerminalDisposition, V3_TRANSIENT_TRANSPORT_HANG_CODE,
 };
-#[cfg(test)]
-use routecodex_v3_provider_responses::ReqwestResponsesTransport;
 use routecodex_v3_provider_responses::{
     ResponsesTransport, V3ProviderAvailabilityReader, V3ProviderError, V3ProviderFailureRecord,
     V3ProviderResp14Raw, V3ProviderResponseHeader, V3Transport13ResponsesHttpRequest,
@@ -47,31 +43,12 @@ pub use crate::operation_runner::direct_request_key_hooks;
 #[path = "kernel/direct_runtime_helpers_stream.rs"]
 pub(crate) mod direct_runtime_helpers_stream;
 pub(crate) use crate::direct_thinking_compat::wrap_v3_direct_responses_thinking_tag_consumer_stream;
-#[cfg(test)]
-pub(crate) use crate::runtime_timing::V3RuntimeTimingSummary;
-#[cfg(test)]
-use direct_runtime_helpers::record_v3_direct_provider_failure_record;
-#[cfg(test)]
-pub(crate) use direct_runtime_helpers::run_v3_direct_provider_failure_policy;
 pub(crate) use direct_runtime_helpers_stream::wrap_direct_sse_provider_event_json_observation_stream_with_compat as wrap_direct_sse_provider_event_json_observation_stream_with_compat_hook;
-#[cfg(test)]
-pub(crate) use direct_runtime_helpers_stream::{candidate_key, error_output};
-#[cfg(test)]
-pub(crate) use direct_runtime_helpers_stream::{
-    collect_direct_sse_attempt_after_terminal, direct_attempt_store_error_source,
-    sdk_fault_leaf_source, source_failure_output_with_observability_and_snapshots,
-    target_exhausted_output_with_observability, test_direct_sse_attempt_stream,
-    wrap_direct_sse_provider_event_json_observation_stream,
-};
 pub(crate) use direct_runtime_helpers_stream::{
     require_static_hooks, runtime_source, validate_initial_direct_plan,
 };
-#[cfg(test)]
-pub(crate) use direct_state::V3DirectDebugNodePublication;
 #[path = "kernel/direct_protocol_plan.rs"]
 mod direct_protocol_plan;
-#[cfg(test)]
-pub(crate) use direct_protocol_plan::execute_v3_responses_direct_runtime_kernel_with_transport_debug_core;
 pub use direct_protocol_plan::{
     execute_v3_responses_direct_dry_run_runtime,
     execute_v3_responses_direct_dry_run_runtime_with_client_identity,
@@ -284,13 +261,6 @@ mod v3_direct_core;
 use direct_runtime_helpers::{
     build_v3_direct_source_raised_external, v3_direct_retired_continuation_error,
 };
-#[cfg(test)]
-use direct_runtime_helpers::{
-    v3_direct_selection_now_ms, V3DirectProviderFailurePolicyContext,
-    V3DirectProviderFailurePolicyState,
-};
-#[cfg(test)]
-pub(crate) use v3_direct_core::bind_direct_sse_stream_observation;
 pub use v3_direct_core::{
     execute_v3_direct_runtime_kernel_core, execute_v3_direct_runtime_kernel_core_with_active_keys,
     execute_v3_direct_runtime_kernel_core_with_key_catalog,

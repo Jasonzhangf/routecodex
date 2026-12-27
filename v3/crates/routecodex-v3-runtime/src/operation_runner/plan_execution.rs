@@ -106,8 +106,6 @@ pub(crate) enum V3PlanExecutionStop {
 
 pub(crate) enum V3PlanExecutionOutcome {
     Selected {
-        #[cfg_attr(not(test), allow(dead_code))]
-        execution_planned_request: Value,
         plan: V3PlanExecutionCompleted,
     },
     Exhausted {
@@ -416,37 +414,9 @@ impl PlanExecutionOperator {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn run_v3_plan_execution_operator(
-    target_resolved_request: Value,
-    manifest: V3Config05ManifestPublished,
-    target_source: V3PlanExecutionTargetSource,
-    failure_session_scope: V3ProviderFailureSessionScope,
-    provider_health: V3ProviderFailureRuntimeHealth,
-    now_ms: u64,
-    deterministic_sample: u64,
-    preferred_selected: Option<V3Target10ConcreteProviderSelected>,
-    mode_policy: V3PlanExecutionModePolicy,
-) -> Result<V3PlanExecutionOutcome, OperationRunnerError> {
-    run_v3_plan_execution_operator_with_selection_state(
-        target_resolved_request,
-        manifest,
-        target_source,
-        failure_session_scope,
-        provider_health,
-        None,
-        None,
-        now_ms,
-        deterministic_sample,
-        preferred_selected.map(V3PreferredSelection::Fresh),
-        mode_policy,
-        false,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 fn run_v3_plan_execution_operator_with_selection_state(
-    target_resolved_request: Value,
+    _target_resolved_request: Value,
     manifest: V3Config05ManifestPublished,
     target_source: V3PlanExecutionTargetSource,
     failure_session_scope: V3ProviderFailureSessionScope,
@@ -487,7 +457,6 @@ fn run_v3_plan_execution_operator_with_selection_state(
             }
             PlanExecutionOperatorOutput::Selected { expanded, decision } => {
                 V3PlanExecutionOutcome::Selected {
-                    execution_planned_request: target_resolved_request,
                     plan: V3PlanExecutionCompleted {
                         expanded,
                         selected: decision.target.clone(),
@@ -523,30 +492,6 @@ fn run_v3_plan_execution_operator_with_selection_state(
 pub(crate) struct V3PlanExecutionPreplan {
     pub(crate) expanded: V3Target09CandidateSetExpanded,
     pub(crate) protocol_decision: crate::nodes::V3Execution11ProtocolDecision,
-}
-
-#[cfg(test)]
-pub(crate) fn run_v3_plan_execution_preplan_operator(
-    target_resolved_request: Value,
-    manifest: V3Config05ManifestPublished,
-    target_source: V3PlanExecutionTargetSource,
-    failure_session_scope: V3ProviderFailureSessionScope,
-    provider_health: V3ProviderFailureRuntimeHealth,
-    now_ms: u64,
-    deterministic_sample: u64,
-    mode_policy: V3PlanExecutionModePolicy,
-) -> Result<V3PlanExecutionPreplan, V3PlanExecutionStop> {
-    run_v3_plan_execution_preplan_operator_with_active_keys(
-        target_resolved_request,
-        manifest,
-        target_source,
-        failure_session_scope,
-        provider_health,
-        None,
-        now_ms,
-        deterministic_sample,
-        mode_policy,
-    )
 }
 
 pub(crate) fn run_v3_plan_execution_preplan_operator_with_active_keys(
@@ -622,28 +567,6 @@ fn plan_execution_operator_error(message: impl Into<String>) -> V3PlanExecutionS
         Ok((_, source)) => V3PlanExecutionStop::Failed(source),
         Err(fault) => V3PlanExecutionStop::OperatorFault(fault),
     }
-}
-
-#[cfg(test)]
-pub(crate) async fn await_v3_plan_execution_with_deadline<T, E: From<V3PlanExecutionStop>>(
-    deadline: std::time::Instant,
-    planning: impl std::future::Future<Output = Result<T, E>>,
-) -> Result<T, E> {
-    tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), planning)
-        .await
-        .unwrap_or_else(|_| {
-            let stop = match raise_v3_source_via_err01(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3OperationRunnerPlanExecution",
-                PLANNING_RESIDENCE_DEADLINE_EXCEEDED,
-                "target planning exceeded the request residence deadline",
-                V3Err01SourceInput::Plain,
-            ) {
-                Ok((_, source)) => V3PlanExecutionStop::Failed(source),
-                Err(fault) => V3PlanExecutionStop::OperatorFault(fault),
-            };
-            Err(stop.into())
-        })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1167,49 +1090,6 @@ fn concurrency_wait_step_table_covers_all_wait_states() {
         }),
         V3ConcurrencyWaitAction::AwaitSlotUntilDeadline
     );
-}
-
-#[cfg(test)]
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn run_v3_plan_execution_operator_with_probes<'a>(
-    _attempt_budget: crate::execution_control::V3AttemptBudget,
-    target_resolved_request: Value,
-    manifest: &'a V3Config05ManifestPublished,
-    target_source: V3PlanExecutionTargetSource,
-    failure_session_scope: &'a V3ProviderFailureSessionScope,
-    provider_health: &'a V3ProviderFailureRuntimeHealth,
-    request_local_busy_candidates: &'a BTreeSet<String>,
-    now_ms: u64,
-    deterministic_sample: u64,
-    _allow_exhaustion_rescue_probe: bool,
-    preferred_selected: Option<V3Target10ConcreteProviderSelected>,
-    mode_policy: V3PlanExecutionModePolicy,
-) -> std::pin::Pin<
-    Box<
-        impl std::future::Future<
-                Output = Result<(Value, V3PlanExecutionCompleted), V3PlanExecutionStop>,
-            > + Send
-            + 'a,
-    >,
-> {
-    run_v3_plan_execution_operator_with_probes_active_keys(
-        _attempt_budget,
-        target_resolved_request,
-        manifest,
-        target_source,
-        failure_session_scope,
-        provider_health,
-        None,
-        request_local_busy_candidates,
-        None,
-        now_ms,
-        deterministic_sample,
-        _allow_exhaustion_rescue_probe,
-        preferred_selected.map(V3PreferredSelection::Fresh),
-        mode_policy,
-        false,
-    )
 }
 
 #[allow(clippy::too_many_arguments)]

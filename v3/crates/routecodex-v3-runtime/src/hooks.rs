@@ -407,26 +407,6 @@ fn responses_direct_route_hook(
 }
 
 #[cfg(test)]
-pub(crate) fn responses_direct_request_projection_hook(
-    policy: &V3ResponsesDirect11Policy,
-) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    let catalog = default_v3_direct_request_key_hook_catalog();
-    responses_direct_request_projection_hook_with_key_catalog(policy, &catalog)
-}
-
-#[cfg(test)]
-pub(crate) fn responses_direct_request_projection_hook_with_key_catalog(
-    policy: &V3ResponsesDirect11Policy,
-    key_catalog: &V3DirectRequestKeyHookCatalog,
-) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    responses_direct_request_projection_hook_with_key_catalog_and_drop_context(
-        policy,
-        key_catalog,
-        &V3ProjectionDropContext::disabled(),
-    )
-}
-
-#[cfg(test)]
 pub(crate) fn run_direct_wire_in_outbound_graph<
     P: Send + Sync + 'static,
     S: Send + 'static,
@@ -463,21 +443,6 @@ pub(crate) fn run_direct_wire_in_outbound_graph<
     )?;
     *wire.body_mut() = body;
     Ok(wire)
-}
-
-#[cfg(test)]
-pub(crate) fn responses_direct_request_projection_hook_with_key_catalog_and_drop_context(
-    policy: &V3ResponsesDirect11Policy,
-    key_catalog: &V3DirectRequestKeyHookCatalog,
-    drop_context: &V3ProjectionDropContext,
-) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    run_direct_wire_in_outbound_graph(
-        responses_direct_outbound_hooks(),
-        policy.request_body.clone(),
-        std::sync::Arc::new(policy.clone()),
-        key_catalog,
-        drop_context,
-    )
 }
 
 pub(crate) fn responses_direct_outbound_hooks() -> ResponsesOutboundHooks {
@@ -916,41 +881,6 @@ fn provider_error_source(
     stage: &'static str,
 ) -> impl FnOnce(V3ProviderError) -> crate::shared_parts::V3DirectSourceError {
     move |error| build_v3_provider_error_source(stage, error)
-}
-
-#[cfg(test)]
-pub(crate) fn chat_direct_request_projection_hook(
-    policy: &V3ChatDirect11Policy,
-) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    let catalog = default_v3_direct_request_key_hook_catalog();
-    chat_direct_request_projection_hook_with_key_catalog(policy, &catalog)
-}
-
-#[cfg(test)]
-pub(crate) fn chat_direct_request_projection_hook_with_key_catalog(
-    policy: &V3ChatDirect11Policy,
-    key_catalog: &V3DirectRequestKeyHookCatalog,
-) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    chat_direct_request_projection_hook_with_key_catalog_and_drop_context(
-        policy,
-        key_catalog,
-        &V3ProjectionDropContext::disabled(),
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn chat_direct_request_projection_hook_with_key_catalog_and_drop_context(
-    policy: &V3ChatDirect11Policy,
-    key_catalog: &V3DirectRequestKeyHookCatalog,
-    drop_context: &V3ProjectionDropContext,
-) -> V3DirectSourceResult<V3Provider12ResponsesWirePayload> {
-    run_direct_wire_in_outbound_graph(
-        chat_direct_outbound_hooks(),
-        policy.request_body.clone(),
-        std::sync::Arc::new(policy.clone()),
-        key_catalog,
-        drop_context,
-    )
 }
 
 pub(crate) fn chat_direct_outbound_hooks() -> V3DirectOutboundHooks<V3ChatDirect11Policy, (), ()> {

@@ -24,23 +24,6 @@ pub(crate) struct V3ResponsesRelayJsonResponseHookInput<'a> {
     pub(crate) tool_thinking_turn_context: &'a V3ToolThinkingTurnContext,
 }
 
-/// Compatibility entry for callers that do not need refill facts. The typed
-/// invocation source stays `Client`; Runtime-launched refills call the
-/// `_with_invocation_source` owner directly.
-#[cfg(test)]
-pub(crate) fn run_json_response_hooks(
-    input: V3ResponsesRelayJsonResponseHookInput<'_>,
-    trace: &mut Vec<&'static str>,
-) -> Result<
-    (
-        Value,
-        super::resp_chat_process_03_governed::V3ChatProcessGovernedFacts,
-    ),
-    V3ResponsesRelayRuntimeError,
-> {
-    run_json_response_hooks_with_invocation_source(input, V3HubInvocationSource::Client, trace)
-}
-
 pub(crate) fn run_json_response_hooks_with_invocation_source(
     input: V3ResponsesRelayJsonResponseHookInput<'_>,
     invocation_source: V3HubInvocationSource,

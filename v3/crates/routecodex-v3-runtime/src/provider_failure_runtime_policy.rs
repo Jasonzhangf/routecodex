@@ -10,8 +10,6 @@ use routecodex_v3_error::{
     V3ErrorHandlingCenter, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
     V3ExternalHttpWitness, V3ProviderFailureSessionScope, V3ProviderTerminalDisposition,
 };
-#[cfg(test)]
-use routecodex_v3_provider_responses::V3ProviderBodyReadFailureOrigin;
 use routecodex_v3_provider_responses::{
     V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader, V3ProviderBodyReadFailure,
     V3ProviderError, V3ProviderFailureAction, V3ProviderFailureCooldownScope,
@@ -72,39 +70,6 @@ pub(crate) fn provider_runtime_failure_stage(error: &V3ProviderError) -> &'stati
         | V3ProviderError::WebSocketProviderEvent { .. } => "V3ProviderRespInbound01Raw",
         _ => "V3ProviderReqOutbound09TransportRequest",
     }
-}
-
-#[cfg(test)]
-pub(crate) fn is_health_neutral_request_compat_failure(
-    source_stage: &str,
-    error_type: Option<&str>,
-    provider_http_status: Option<u16>,
-    session_turn_limit_rejected: bool,
-    is_response_processing_failure: bool,
-    body_read_failure: bool,
-) -> bool {
-    resolve_provider_health_decision(
-        PROVIDER_HEALTH_DECISION_TABLE,
-        source_stage,
-        error_type,
-        provider_http_status,
-        session_turn_limit_rejected,
-        is_response_processing_failure,
-        body_read_failure
-            .then(|| {
-                V3ProviderBodyReadFailure::new(
-                    "request_compat",
-                    V3ProviderBodyReadFailureOrigin::UpstreamReadError,
-                )
-            })
-            .as_ref(),
-        false,
-        false,
-        false,
-        false,
-    )
-    .expect("provider health decision table must have one winning rule")
-    .request_local
 }
 
 /// A Relay Error-operator contract failure. This is a typed control resource:
@@ -362,25 +327,6 @@ pub(crate) fn project_v3_client_disconnect(
     )
 }
 
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct V3RelayProviderFailureRetryPolicy {
-    pub(crate) same_candidate_retries: usize,
-}
-
-#[cfg(test)]
-impl V3RelayProviderFailureRetryPolicy {
-    pub(crate) fn from_manifest(manifest: &V3Config05ManifestPublished) -> Self {
-        // Every provider failure changes the candidate. RetrySame is retained
-        // only as a config compatibility enum and never grants production
-        // same-candidate retries.
-        let _ = manifest;
-        Self {
-            same_candidate_retries: 0,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct V3RelayProviderFailurePolicyEvent {
     pub(crate) candidate: V3TargetCandidate,
@@ -460,7 +406,7 @@ pub(crate) struct V3RelayProviderTargetResolutionInput<'input> {
 pub(crate) enum V3RelayProviderTargetResolution {
     Selected(V3Target10ConcreteProviderSelected),
     Exhausted,
-    Failed(V3RelayProviderTargetResolutionFailure),
+    Failed,
     #[allow(dead_code)]
     OperatorFault(V3RelayErrorOperatorFault),
 }
@@ -1509,13 +1455,9 @@ impl V3ProviderAvailabilityReader for V3ProviderFailureRuntimeHealth {
 /// Shared Direct + Relay successor-candidate observation table.
 /// Observes eligible untried successors without mutating queue turns or session choices.
 pub(crate) struct V3FailureSuccessorObservation {
-    #[cfg(test)]
-    pub(crate) remaining: usize,
     pub(crate) next_provider_key: Option<String>,
     pub(crate) retry_alternative: Option<V3Target10ConcreteProviderSelected>,
     pub(crate) eligible_active_candidate: Option<(V3TargetCandidate, bool)>,
-    #[cfg(test)]
-    pub(crate) exhausted_attempted_candidates: Vec<String>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1559,13 +1501,9 @@ pub(crate) fn observe_v3_failure_successor_candidates(
                 .map(|candidate| (candidate.clone(), entry.occurrence.pool_id == "default"))
         });
         return V3FailureSuccessorObservation {
-            #[cfg(test)]
-            remaining: identities.len(),
             next_provider_key,
             retry_alternative: None,
             eligible_active_candidate,
-            #[cfg(test)]
-            exhausted_attempted_candidates: Vec::new(),
         };
     }
     match select_v3_target_with_session_then_global(
@@ -1580,22 +1518,14 @@ pub(crate) fn observe_v3_failure_successor_candidates(
         None,
     ) {
         Ok(selected) => V3FailureSuccessorObservation {
-            #[cfg(test)]
-            remaining: 1,
             next_provider_key: Some(v3_relay_provider_candidate_key(&selected.candidate)),
             retry_alternative: Some(selected),
             eligible_active_candidate: None,
-            #[cfg(test)]
-            exhausted_attempted_candidates: Vec::new(),
         },
         Err(_exhausted) => V3FailureSuccessorObservation {
-            #[cfg(test)]
-            remaining: 0,
             next_provider_key: None,
             retry_alternative: None,
             eligible_active_candidate: None,
-            #[cfg(test)]
-            exhausted_attempted_candidates: _exhausted.attempted_candidates,
         },
     }
 }
@@ -1604,68 +1534,6 @@ fn v3_relay_provider_policy_ordinary_error(
     error: impl Into<String>,
 ) -> Result<String, V3RelayErrorOperatorFault> {
     Ok(error.into())
-}
-
-#[cfg(test)]
-pub(crate) async fn run_v3_relay_provider_failure_policy(
-    context: &V3RelayProviderFailurePolicyContext<'_>,
-    selected: V3Target10ConcreteProviderSelected,
-    source_stage: &'static str,
-    status: u16,
-    error_type: Option<String>,
-    message: String,
-    matched_policy_directive: Option<&V3ProviderErrorActionPolicyManifest>,
-    state: &mut V3RelayProviderFailurePolicyState<'_>,
-) -> Result<V3RelayProviderFailurePolicyResult, Result<String, V3RelayErrorOperatorFault>> {
-    run_v3_relay_provider_failure_policy_with_response_source(
-        context,
-        selected,
-        source_stage,
-        status,
-        error_type,
-        message,
-        matched_policy_directive,
-        state,
-        None,
-        None,
-        None,
-        None,
-    )
-    .await
-}
-
-#[cfg(test)]
-pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source(
-    context: &V3RelayProviderFailurePolicyContext<'_>,
-    selected: V3Target10ConcreteProviderSelected,
-    source_stage: &'static str,
-    status: u16,
-    error_type: Option<String>,
-    message: String,
-    matched_policy_directive: Option<&V3ProviderErrorActionPolicyManifest>,
-    state: &mut V3RelayProviderFailurePolicyState<'_>,
-    response_processing_code: Option<routecodex_v3_error::V3InternalErrorCode>,
-    attempt_source: Option<V3Error01SourceRaised>,
-    provider_status: Option<u16>,
-    provider_body_read_failure: Option<&V3ProviderBodyReadFailure>,
-) -> Result<V3RelayProviderFailurePolicyResult, Result<String, V3RelayErrorOperatorFault>> {
-    run_v3_relay_provider_failure_policy_with_response_source_and_active_keys(
-        context,
-        selected,
-        source_stage,
-        status,
-        error_type,
-        message,
-        matched_policy_directive,
-        state,
-        response_processing_code,
-        attempt_source,
-        provider_status,
-        provider_body_read_failure,
-        None,
-        false,
-    )
-    .await
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2918,35 +2786,6 @@ fn build_v3_relay_provider_attempt_source(
     )
 }
 
-#[cfg(test)]
-fn build_v3_relay_provider_error_05_decision(
-    selected: &V3Target10ConcreteProviderSelected,
-    source_projection: Value,
-    source: V3Error01SourceRaised,
-    route_pool_remaining_after_exclusion: usize,
-    default_pool_available: bool,
-) -> Result<(Value, V3Error05ExecutionDecision), V3RelayErrorOperatorFault> {
-    let original_source = source.clone();
-    crate::operation_runner::run_v3_error_02_to_05_decision_operators(
-        source_projection,
-        source,
-        V3ErrorActionScope::ProviderKeyModel {
-            provider_id: selected.candidate.provider_id.clone(),
-            auth_alias: selected.candidate.auth_alias.clone(),
-            model_id: selected.candidate.model_id.clone(),
-        },
-        route_pool_remaining_after_exclusion,
-        default_pool_available,
-    )
-    .map_err(|error| {
-        relay_error_operator_fault(
-            "relay_error_operator_sdk_failure",
-            error.message,
-            Some(original_source),
-        )
-    })
-}
-
 /// REQ03 Router owner: classify request facts and hit one opaque route target.
 /// Target expands/selects concrete candidates afterward; this helper never reads health.
 #[cfg(test)]
@@ -3115,7 +2954,7 @@ fn build_v3_relay_target_candidates(
     )
     .map_err(|error| {
         Box::new(match error {
-            Ok(failure) => V3RelayProviderTargetResolution::Failed(failure),
+            Ok(_) => V3RelayProviderTargetResolution::Failed,
             Err(fault) => V3RelayProviderTargetResolution::OperatorFault(fault),
         })
     })?;
@@ -3126,7 +2965,7 @@ fn build_v3_relay_target_candidates(
     )
     .map_err(|error| {
         Box::new(match error {
-            Ok(failure) => V3RelayProviderTargetResolution::Failed(failure),
+            Ok(_) => V3RelayProviderTargetResolution::Failed,
             Err(fault) => V3RelayProviderTargetResolution::OperatorFault(fault),
         })
     })

@@ -714,18 +714,6 @@ pub(super) fn responses_tool_output_as_anthropic_content(
     })
 }
 
-#[cfg(test)]
-pub(super) fn responses_tools_for_anthropic_wire(
-    object: &Map<String, Value>,
-) -> Result<Vec<Value>, V3AnthropicCodecError> {
-    let mut drops = Vec::new();
-    let registry =
-        NamespaceToolIdentityRegistry::from_request(&Value::Object(object.clone()), "anthropic")
-            .map_err(|reason| V3AnthropicCodecError::AmbiguousToolDispatch { reason })?;
-    responses_tools_for_anthropic_wire_with_drops(object, &registry, &mut drops)
-        .map(|(tools, _)| tools)
-}
-
 pub(super) fn responses_tools_for_anthropic_wire_with_drops(
     object: &Map<String, Value>,
     registry: &NamespaceToolIdentityRegistry,
@@ -812,14 +800,6 @@ pub(super) fn is_unmapped_responses_search_type(tool_type: Option<&str>) -> bool
         )
         .is_some()
     })
-}
-
-#[cfg(test)]
-pub(super) fn responses_tool_as_anthropic_tool(
-    tool: &Map<String, Value>,
-) -> Result<Value, V3AnthropicCodecError> {
-    let mut drops = Vec::new();
-    responses_tool_as_anthropic_tool_with_drops(tool, 0, &mut drops)
 }
 
 pub(super) fn responses_tool_as_anthropic_tool_with_drops(

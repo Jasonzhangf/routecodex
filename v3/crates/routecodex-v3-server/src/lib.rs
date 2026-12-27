@@ -51,10 +51,6 @@ pub use routecodex_v3_runtime::v3_dagpipe_inspect_report;
 pub(crate) use routecodex_v3_runtime::V3RequestPurpose;
 pub(crate) use scope_metadata::*;
 use websocket::responses_websocket_endpoint;
-#[cfg(test)]
-pub(crate) use websocket::{
-    send_responses_websocket_error_sdk_result, take_responses_websocket_sdk_fault_diagnostics,
-};
 use webui_observability::V3WebuiObservability;
 
 use axum::body::{to_bytes, Body};
@@ -71,8 +67,6 @@ use axum::Router;
 use client_sse_transport::{accept_v3_client_sse_transport, V3ClientDisconnectSlot};
 use debug_runtime_degradation::build_v3_debug_runtime_degrading_optional_log_sink;
 use futures_util::stream;
-#[cfg(test)]
-use futures_util::StreamExt;
 use libc::EINTR;
 use listener_accept::{run_v3_listener_accept_loop, V3ListenerAcceptState};
 use responses_direct_server_outcome::{
@@ -293,8 +287,6 @@ impl V3ListenerHandle {
 #[derive(Debug)]
 pub struct V3ServerAggregateHandle {
     pub listeners: Vec<V3ListenerHandle>,
-    #[cfg(test)]
-    responses_handoff_observer: V3ResponsesHandoffObserverSlot,
     probe_lifecycle: aggregate_probe_lifecycle::AggregateProbeLifecycle,
     request_activity_gate: Arc<V3ServerRequestActivityGate>,
     front_transport_broker: V3FrontTransportBroker,
@@ -1255,8 +1247,6 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
     .map_err(std::io::Error::other)?;
     let mut handle = V3ServerAggregateHandle {
         listeners,
-        #[cfg(test)]
-        responses_handoff_observer,
         probe_lifecycle,
         request_activity_gate,
         front_transport_broker,
@@ -2713,23 +2703,6 @@ fn get_failure_session_scope_with_protocol(
     .as_request_local())
 }
 
-#[cfg(test)]
-fn build_v3_provider_failure_session_scope_for_request(
-    server: &V3ServerManifest,
-    headers: &HeaderMap,
-) -> Result<Option<V3ProviderFailureSessionScope>, String> {
-    build_v3_provider_failure_session_scope_for_request_with_protocol(server, None, headers, None)
-}
-
-#[cfg(test)]
-fn get_failure_session_scope(
-    server: &V3ServerManifest,
-    headers: &HeaderMap,
-    request_id: &str,
-) -> Result<V3ProviderFailureSessionScope, String> {
-    get_failure_session_scope_with_protocol(server, None, headers, None, request_id)
-}
-
 /// Record private Chat Relay failure evidence through the shared serializer.
 pub(crate) fn persist_v3_chat_failure_evidence(
     state: &Arc<V3ListenerState>,
@@ -2799,30 +2772,6 @@ pub(crate) fn persist_v3_gemini_relay_failure_evidence(
     );
 }
 
-#[cfg(test)]
-pub(crate) fn persist_v3_responses_relay_failure_sources(
-    state: &Arc<V3ListenerState>,
-    entry_protocol: &str,
-    endpoint: &str,
-    request_id: &str,
-    output: &routecodex_v3_runtime::V3ResponsesRelayRuntimeOutput,
-) {
-    let attempts = output
-        .observability
-        .as_ref()
-        .map_or(&[][..], |observation| {
-            observation.provider_failure_events.as_slice()
-        });
-    persist_v3_chat_failure_evidence_sources(
-        state,
-        entry_protocol,
-        endpoint,
-        request_id,
-        attempts,
-        output.diagnostic_source.as_ref(),
-        output.diagnostic_cause.as_ref(),
-    );
-}
 /// Process-unique temporary path for a test instance.
 ///
 /// A pid-only name is shared by every test in the process and by a repeated or
@@ -2842,10 +2791,4 @@ pub(crate) fn test_instance_path(name: &str, suffix: &str) -> std::path::PathBuf
         "{name}-{}-{seq}-{nanos}{suffix}",
         std::process::id()
     ))
-}
-
-/// Process-unique temporary directory for a test instance.
-#[cfg(test)]
-pub(crate) fn test_instance_dir(label: &str) -> std::path::PathBuf {
-    test_instance_path(label, "")
 }

@@ -35,26 +35,6 @@ pub async fn execute_v3_anthropic_messages_request(
     execute_v3_anthropic_relay_runtime_with_default_transport(manifest, input).await
 }
 
-#[cfg(test)]
-pub(crate) fn append_v3_openai_chat_relay_sse_done(bytes: &[u8]) -> Vec<u8> {
-    let mut frame = Vec::with_capacity(bytes.len() + 24);
-    frame.extend_from_slice(bytes);
-    frame.extend_from_slice(b"\n\ndata: [DONE]\n\n");
-    frame
-}
-
-#[cfg(test)]
-pub(crate) fn build_v3_openai_chat_relay_json_sse_frame(
-    value: &Value,
-) -> Result<Vec<u8>, serde_json::Error> {
-    let bytes = serde_json::to_vec(value)?;
-    let mut frame = Vec::with_capacity(bytes.len() + 32);
-    frame.extend_from_slice(b"data: ");
-    frame.extend_from_slice(&bytes);
-    frame.extend_from_slice(b"\n\n");
-    Ok(append_v3_openai_chat_relay_sse_done(&frame))
-}
-
 pub(crate) fn responses_relay_output_response(
     output: V3ResponsesRelayRuntimeOutput,
     stream_console_finalizer: Option<V3SseConsoleFinalizer>,
