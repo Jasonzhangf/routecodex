@@ -1402,11 +1402,6 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "86ec71a4e6f915fd",
-      "location": "v3/crates/routecodex-v3-server/src/restart_handoff_chip.rs:270"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "8716ffd82895229f",
       "location": "v3/crates/routecodex-v3-admin/src/provider_models.rs:927"
     },
@@ -2604,11 +2599,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "fb2f7789467b2251",
       "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/outbound_format_policy_chip.rs:225"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "fb4c8014735592de",
-      "location": "v3/crates/routecodex-v3-server/src/restart_handoff_chip.rs:270"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
