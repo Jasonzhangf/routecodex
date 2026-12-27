@@ -255,20 +255,34 @@ export function buildWizard() {
     if (step === "probe") {
       stepHost.appendChild(el("p", "hint", "The probe streams the L1/L2/L3 ladder through the runtime's own builder. Every secret is redacted in the evidence."));
       const stageRow = el("div", "actions");
-      for (const stage of PROBE_STAGES) {
-        const label = el("label", "hint");
-        const box = el("input");
-        box.type = "checkbox";
-        box.checked = true;
-        box.value = stage;
-        label.appendChild(box);
-        label.appendChild(document.createTextNode(` ${probeStageLabel(stage)}`));
-        stageRow.appendChild(label);
-      }
       stepHost.appendChild(stageRow);
       const run = el("button", "btn primary", "Run probe ladder");
+      run.disabled = true;
+      const renderStageControls = (stages) => {
+        stageRow.textContent = "";
+        for (const stage of stages) {
+          const label = el("label", "hint");
+          const box = el("input");
+          box.type = "checkbox";
+          box.checked = true;
+          box.value = stage;
+          label.appendChild(box);
+          label.appendChild(document.createTextNode(` ${probeStageLabel(stage)}`));
+          stageRow.appendChild(label);
+        }
+        run.disabled = stages.length === 0;
+      };
+      if (PROBE_STAGES.length) {
+        renderStageControls(PROBE_STAGES);
+      } else {
+        stageRow.appendChild(el("div", "loading", "loading probe stages…"));
+        ensureProbeMetadata().then((stages) => {
+          if (!stageRow.isConnected) return;
+          renderStageControls(stages);
+          if (!stages.length) stageRow.appendChild(el("div", "loading", "probe metadata unavailable"));
+        });
+      }
       run.addEventListener("click", async () => {
-        await ensureProbeMetadata();
         const stages = [...stageRow.querySelectorAll("input:checked")].map((box) => box.value);
         const candidate = wizardCandidate();
         if (!candidate) return;
