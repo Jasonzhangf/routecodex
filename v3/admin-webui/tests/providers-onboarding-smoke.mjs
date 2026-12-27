@@ -185,6 +185,13 @@ assert.match(view, /api\("\/api\/providers\/discover", \{ method: "POST"/);
 assert.match(view, /"\/api\/providers\/routes\/bind"/);
 assert.match(view, /api\("\/api\/providers\/import", \{/);
 assert.match(view, /probeTerminal\.run\(\{ config: candidate, stages \}\)/);
+assert.match(view, /renderStageControls\(PROBE_STAGES\)/);
+assert.match(
+  view,
+  /ensureProbeMetadata\(\)\.then\(/,
+  "the probe step must rebuild stage controls after async metadata resolves",
+);
+assert.match(view, /run\.disabled = stages\.length === 0/);
 assert.match(view, /wizard\?\.open\(\)/);
 assert.match(view, /openProbeFor\(/);
 assert.match(view, /createProbeTerminal\(\)/);

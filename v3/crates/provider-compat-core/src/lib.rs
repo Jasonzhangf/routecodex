@@ -83,6 +83,7 @@ const DEEPSEEK_V4_COMPAT_PROFILES: &[(&str, bool)] = &[
 ];
 const DEEPSEEK_V4_COMPAT_MODELS: &[(&str, bool)] =
     &[("deepseek-v4-flash", true), ("deepseek-v4.1-flash", true)];
+const DEEPSEEK_V4_REASONING_REWRITE_MODELS: &[(&str, bool)] = &[("deepseek-v4-flash", true)];
 
 /// Single source for DeepSeek compatibility profile, model, and target checks.
 pub fn is_deepseek_compat_profile(profile: Option<&str>) -> bool {
@@ -91,6 +92,15 @@ pub fn is_deepseek_compat_profile(profile: Option<&str>) -> bool {
 pub fn is_deepseek_v4_compat_model(model_id: &str) -> bool {
     routecodex_v3_fsm::contains_key(
         DEEPSEEK_V4_COMPAT_MODELS,
+        model_id.trim().to_ascii_lowercase().as_str(),
+    )
+}
+/// Reasoning-text rewrite predicate is intentionally narrower than the general
+/// DeepSeek compatibility model table: only the verified Console Go 400 carrier
+/// receives this rewrite.
+pub fn is_deepseek_v4_reasoning_rewrite_model(model_id: &str) -> bool {
+    routecodex_v3_fsm::contains_key(
+        DEEPSEEK_V4_REASONING_REWRITE_MODELS,
         model_id.trim().to_ascii_lowercase().as_str(),
     )
 }

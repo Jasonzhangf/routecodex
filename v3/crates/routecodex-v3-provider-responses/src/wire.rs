@@ -370,8 +370,10 @@ fn build_responses_wire_payload_with_registry(
         if matches!(cipher_owner, RequestCipherOwner::Provider12) {
             apply_v3_request_cipher_policy(&mut body, false);
         }
-        let deepseek_compat = target.canonical_model_id == "deepseek-v4-flash"
-            || target.wire_model == "deepseek-v4-flash";
+        let deepseek_compat =
+            provider_compat_core::is_deepseek_v4_reasoning_rewrite_model(
+                &target.canonical_model_id,
+            ) || provider_compat_core::is_deepseek_v4_reasoning_rewrite_model(&target.wire_model);
         normalize_v3_request_reasoning_text(&mut body, deepseek_compat);
         // junction 合成 reasoning 只属于已证实的 opencode-go/Console Go 网关：
         // compatibility profile（responses:deepseek-console-go）锁网关契约
