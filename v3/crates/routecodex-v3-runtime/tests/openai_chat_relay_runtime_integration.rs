@@ -368,6 +368,10 @@ async fn shared_relay_first_frame_deadline_projects_typed_failure_after_reselect
         .expect("execution policy")
         .attempt_store
         .residence_timeout_ms = 250;
+    for provider in manifest.providers.values_mut() {
+        provider.request_timeout_ms = 250;
+        provider.sse_first_frame_timeout_ms = Some(250);
+    }
 
     let output = tokio::time::timeout(
         Duration::from_secs(2),
@@ -405,6 +409,119 @@ async fn shared_relay_first_frame_deadline_projects_typed_failure_after_reselect
         output.client_body,
         V3OpenAiChatRelayClientBody::Json(_)
     ));
+}
+
+struct PrimaryPendingSecondarySuccessTransport {
+    provider_ids: Mutex<Vec<String>>,
+}
+
+#[async_trait]
+impl ResponsesTransport for PrimaryPendingSecondarySuccessTransport {
+    async fn send(
+        &self,
+        request: V3Transport13ResponsesHttpRequest,
+    ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
+        let provider_id = request.provider_id().to_string();
+        self.provider_ids.lock().unwrap().push(provider_id.clone());
+        if provider_id.ends_with("_primary") {
+            return Ok(V3ProviderResp14Raw::from_sse(
+                request.request_id().to_string(),
+                provider_id,
+                200,
+                vec![V3ProviderResponseHeader {
+                    name: "content-type".to_string(),
+                    value: b"text/event-stream".to_vec(),
+                }],
+                Box::pin(futures_util::stream::pending()),
+            ));
+        }
+        let frames = vec![
+            Ok::<Vec<u8>, V3ProviderError>(
+                b"data: {\"id\":\"chatcmpl-expired-failover\",\"object\":\"chat.completion.chunk\",\"model\":\"chat-wire-model\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"secondary-after-expiry\"},\"finish_reason\":null}]}\n\n".to_vec(),
+            ),
+            Ok::<Vec<u8>, V3ProviderError>(
+                b"data: {\"id\":\"chatcmpl-expired-failover\",\"object\":\"chat.completion.chunk\",\"model\":\"chat-wire-model\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n".to_vec(),
+            ),
+            Ok::<Vec<u8>, V3ProviderError>(b"data: [DONE]\n\n".to_vec()),
+        ];
+        Ok(V3ProviderResp14Raw::from_sse(
+            request.request_id().to_string(),
+            provider_id,
+            200,
+            vec![V3ProviderResponseHeader {
+                name: "content-type".to_string(),
+                value: b"text/event-stream".to_vec(),
+            }],
+            Box::pin(futures_util::stream::iter(frames).map(|item| item.map(Bytes::from))),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn expired_first_attempt_switches_to_healthy_secondary() {
+    let scope = "openai_chat_expired_residence_failover";
+    let mut manifest = manifest_with_two_providers_for_scope(scope, true);
+    let primary = format!("{scope}_primary");
+    let secondary = format!("{scope}_secondary");
+    manifest
+        .servers
+        .get_mut(scope)
+        .expect("shared relay test server")
+        .execution
+        .as_mut()
+        .expect("execution policy")
+        .attempt_store
+        .residence_timeout_ms = 150;
+    let transport = PrimaryPendingSecondarySuccessTransport {
+        provider_ids: Mutex::new(Vec::new()),
+    };
+
+    let output = tokio::time::timeout(
+        Duration::from_secs(2),
+        execute_v3_openai_chat_relay_runtime(
+            &manifest,
+            V3OpenAiChatRelayRuntimeInput {
+                server_id: scope.into(),
+                failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope::new(
+                    "test-server",
+                    scope,
+                    concat!(module_path!(), ":", line!()),
+                )
+                .expect("test provider failure session scope"),
+                request_id: "req-expired-residence-failover".into(),
+                payload: json!({
+                    "model":"chat-client-alias",
+                    "messages":[{"role":"user","content":"primary hangs past residence"}],
+                    "stream":true
+                }),
+            },
+            &transport,
+        ),
+    )
+    .await
+    .expect("expired primary must switch instead of hanging")
+    .expect("expired primary must fail over to the healthy secondary");
+
+    assert_eq!(output.status, 200, "{output:?}");
+    assert_eq!(
+        transport.provider_ids.lock().unwrap().as_slice(),
+        [primary.as_str(), secondary.as_str()],
+        "expired primary must be followed by the healthy secondary"
+    );
+    assert!(output.node_trace.contains(&"V3TargetLocalReselected"));
+    let stream = match output.client_body {
+        V3OpenAiChatRelayClientBody::Sse(stream) => stream,
+        V3OpenAiChatRelayClientBody::Json(_) => panic!("expected SSE client body"),
+    };
+    let text = stream
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .map(|frame| String::from_utf8(frame.to_vec()))
+        .collect::<Result<String, _>>()
+        .unwrap();
+    assert!(text.contains("secondary-after-expiry"), "{text}");
+    assert!(!text.contains("event: error"), "{text}");
 }
 
 struct PartialClientDisconnectSseTransport {
