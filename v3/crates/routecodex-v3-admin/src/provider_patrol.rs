@@ -702,6 +702,40 @@ fn api_error(status: StatusCode, code: &str, message: impl Into<String>) -> ApiE
     )
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+struct PatrolAvailableOperation {
+    op: &'static str,
+    enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
+}
+
+/// Server-owned enablement for patrol mutations. The WebUI maps these rows
+/// directly to disabled buttons instead of inferring a second local state.
+fn patrol_available_operations(stored: bool) -> Vec<PatrolAvailableOperation> {
+    vec![
+        PatrolAvailableOperation {
+            op: "save",
+            enabled: true,
+            reason: None,
+        },
+        PatrolAvailableOperation {
+            op: "delete",
+            enabled: stored,
+            reason: if stored {
+                None
+            } else {
+                Some("no stored patrol plan")
+            },
+        },
+        PatrolAvailableOperation {
+            op: "run",
+            enabled: true,
+            reason: None,
+        },
+    ]
+}
+
 fn require_provider(state: &AppState, provider_id: &str) -> Result<(), ApiError> {
     read_provider_file(&config_dir(state), provider_id)
         .map(|_| ())
@@ -730,12 +764,14 @@ async fn get_plan(
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     require_provider(&state, &id)?;
-    let stored = state.patrol.stored_plan(&id);
+    let stored_plan = state.patrol.stored_plan(&id);
+    let stored = stored_plan.is_some();
     Ok(Json(json!({
         "ok": true,
         "provider_id": id,
-        "stored": stored.is_some(),
-        "plan": stored.unwrap_or_else(|| PatrolPlan::default_for(&id)),
+        "stored": stored,
+        "plan": stored_plan.unwrap_or_else(|| PatrolPlan::default_for(&id)),
+        "availableOperations": patrol_available_operations(stored),
         "default_plan": PatrolPlan::default_for(&id),
         "last_run_epoch_ms": state.patrol.last_run_epoch_ms(&id),
         "patrol_metadata": PATROL_METADATA,
@@ -845,6 +881,27 @@ async fn run_now(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn patrol_available_operations_are_server_owned_and_gate_delete_by_stored_plan() {
+        let stored = patrol_available_operations(true);
+        assert_eq!(stored.len(), 3);
+        assert!(stored.iter().all(|op| op.enabled));
+        assert_eq!(stored[0].op, "save");
+        assert_eq!(stored[1].op, "delete");
+        assert_eq!(stored[2].op, "run");
+
+        let defaults = patrol_available_operations(false);
+        assert!(defaults[0].enabled);
+        assert!(!defaults[1].enabled);
+        assert_eq!(defaults[1].reason, Some("no stored patrol plan"));
+        assert!(defaults[2].enabled);
+        let json = serde_json::to_value(&defaults).unwrap();
+        assert_eq!(json[1]["op"], "delete");
+        assert_eq!(json[1]["enabled"], false);
+        assert_eq!(json[1]["reason"], "no stored patrol plan");
+        assert!(json[0].get("reason").is_none());
+    }
 
     #[test]
     fn patrol_loop_claim_is_exactly_one_scheduler_per_plan_file_per_process() {
