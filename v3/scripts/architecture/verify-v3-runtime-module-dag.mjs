@@ -183,10 +183,10 @@ if (baseline.source_root && baseline.source_root !== 'v3/crates/routecodex-v3-ru
 const modules = listRuntimeModules();
 const files = listProductionRustFiles(runtimeSrc);
 const edgeFiles = new Map();
-// A crate-root import can hide a dependency on a kernel definition even
-// when lib.rs or kernel.rs re-exports it via a grouped or wildcard use.
-const kernelDefinitions = new Set();
-const relayRootReferences = new Map();
+// A crate-root import can hide a dependency on a definition module even when
+// lib.rs or another module re-exports it via a grouped or wildcard use.
+const scannedSources = [];
+const rootReferences = new Map();
 const referencePattern = /\bcrate::([A-Za-z_][A-Za-z0-9_]*)/gu;
 
 for (const file of files) {
@@ -194,27 +194,47 @@ for (const file of files) {
   const from = ownerModule(relativePath);
   if (!modules.has(from)) continue;
   const source = codeOnlyRustSource(readFileSync(file, 'utf8'));
-  if (from === 'kernel') {
-    for (const [, name] of source.matchAll(/\bpub(?:\(crate\))?\s+(?:async\s+)?(?:struct|enum|type|trait|fn)\s+(\w+)/gu)) {
-      kernelDefinitions.add(name);
-    }
-  }
+  scannedSources.push({ relativePath, from, source });
   for (const match of source.matchAll(referencePattern)) {
     const to = match[1];
-    if (from === 'hub_v1' && !modules.has(to)) {
-      if (!relayRootReferences.has(to)) relayRootReferences.set(to, []);
-      relayRootReferences.get(to).push(relativePath);
+    if (modules.has(to)) {
+      if (to === from) continue;
+      const edge = `${from}->${to}`;
+      if (!edgeFiles.has(edge)) edgeFiles.set(edge, new Set());
+      edgeFiles.get(edge).add(relativePath);
+      continue;
     }
-    if (to === from || !modules.has(to)) continue;
-    const edge = `${from}->${to}`;
-    if (!edgeFiles.has(edge)) edgeFiles.set(edge, new Set());
-    edgeFiles.get(edge).add(relativePath);
+    if (!rootReferences.has(to)) rootReferences.set(to, []);
+    rootReferences.get(to).push({ from, path: relativePath });
   }
 }
 
-for (const [name, paths] of relayRootReferences) {
-  if (kernelDefinitions.has(name)) {
-    fail(`hub_v1->kernel via crate::${name} (${paths.length} references): ${[...new Set(paths)].join(', ')}`);
+// Resolve crate-root symbols to the module that defines them, not the module
+// that merely re-exports them. Unresolved symbols can be external-crate
+// re-exports and are outside the intra-crate module graph.
+for (const [name, occurrences] of rootReferences) {
+  const definitionPattern = new RegExp(
+    `\\bpub(?:\\([^)]*\\))?\\s+(?:async\\s+)?(?:unsafe\\s+)?(?:struct|enum|type|trait|fn|const|static)\\s+${name}\\b`,
+    'gu',
+  );
+  const ownerModules = new Set();
+  for (const { from, source } of scannedSources) {
+    if (definitionPattern.test(source)) ownerModules.add(from);
+    definitionPattern.lastIndex = 0;
+  }
+  if (ownerModules.size === 0) continue;
+  const hubPaths = [];
+  for (const { from, path } of occurrences) {
+    if (from === 'hub_v1') hubPaths.push(path);
+    for (const owner of ownerModules) {
+      if (owner === from) continue;
+      const edge = `${from}->${owner}`;
+      if (!edgeFiles.has(edge)) edgeFiles.set(edge, new Set());
+      edgeFiles.get(edge).add(path);
+    }
+  }
+  if (ownerModules.has('kernel') && hubPaths.length > 0) {
+    fail(`hub_v1->kernel via crate::${name} (${hubPaths.length} references): ${[...new Set(hubPaths)].join(', ')}`);
   }
 }
 
