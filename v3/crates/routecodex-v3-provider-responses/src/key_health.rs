@@ -75,6 +75,10 @@ impl V3ProbeAcquisitionId {
         self.0
     }
 
+    pub(crate) fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
     /// Permits never leave this process. Every live store and every reopen
     /// shares one sequence, while the health lock still owns slot publication.
     pub(crate) fn allocate() -> Result<Self, V3ProviderHealthError> {

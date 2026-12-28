@@ -38,7 +38,7 @@ pub enum V3ProviderHealthAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum V3ProviderHealthScope {
+pub enum V3ProviderFailureScope {
     SelfKey,
     Parent,
 }
@@ -87,7 +87,7 @@ pub struct V3ProviderFailureDispositionRow {
     pub kind: V3ProviderFailureKind,
     pub attempt: V3ProviderAttemptPolicy,
     pub health: V3ProviderHealthAction,
-    pub scope: V3ProviderHealthScope,
+    pub scope: V3ProviderFailureScope,
     pub cooldown: V3ProviderCooldownPolicy,
     pub projection: V3ProviderProjectionPolicy,
 }
@@ -107,7 +107,7 @@ pub const V3_PROVIDER_FAILURE_DISPOSITION_TABLE: &[V3ProviderFailureDispositionR
         kind: V3ProviderFailureKind::Auth,
         attempt: reselect_policy(),
         health: V3ProviderHealthAction::Block,
-        scope: V3ProviderHealthScope::Parent,
+        scope: V3ProviderFailureScope::Parent,
         cooldown: V3ProviderCooldownPolicy::none(),
         projection: V3ProviderProjectionPolicy::ProviderFailure,
     },
@@ -115,7 +115,7 @@ pub const V3_PROVIDER_FAILURE_DISPOSITION_TABLE: &[V3ProviderFailureDispositionR
         kind: V3ProviderFailureKind::QuotaBilling,
         attempt: reselect_policy(),
         health: V3ProviderHealthAction::Block,
-        scope: V3ProviderHealthScope::Parent,
+        scope: V3ProviderFailureScope::Parent,
         cooldown: V3ProviderCooldownPolicy::none(),
         projection: V3ProviderProjectionPolicy::ProviderFailure,
     },
@@ -123,7 +123,7 @@ pub const V3_PROVIDER_FAILURE_DISPOSITION_TABLE: &[V3ProviderFailureDispositionR
         kind: V3ProviderFailureKind::RateLimit,
         attempt: reselect_policy(),
         health: V3ProviderHealthAction::CountCooldown,
-        scope: V3ProviderHealthScope::SelfKey,
+        scope: V3ProviderFailureScope::SelfKey,
         cooldown: V3ProviderCooldownPolicy {
             failure_threshold: 1,
             base_ms: 15_000,
@@ -136,7 +136,7 @@ pub const V3_PROVIDER_FAILURE_DISPOSITION_TABLE: &[V3ProviderFailureDispositionR
         kind: V3ProviderFailureKind::TransientTransport,
         attempt: reselect_policy(),
         health: V3ProviderHealthAction::CountCooldown,
-        scope: V3ProviderHealthScope::SelfKey,
+        scope: V3ProviderFailureScope::SelfKey,
         cooldown: V3ProviderCooldownPolicy {
             failure_threshold: 3,
             base_ms: 5_000,
@@ -149,7 +149,7 @@ pub const V3_PROVIDER_FAILURE_DISPOSITION_TABLE: &[V3ProviderFailureDispositionR
         kind: V3ProviderFailureKind::ProviderServer,
         attempt: reselect_policy(),
         health: V3ProviderHealthAction::CountCooldown,
-        scope: V3ProviderHealthScope::SelfKey,
+        scope: V3ProviderFailureScope::SelfKey,
         cooldown: V3ProviderCooldownPolicy {
             failure_threshold: 3,
             base_ms: 10_000,
@@ -162,7 +162,7 @@ pub const V3_PROVIDER_FAILURE_DISPOSITION_TABLE: &[V3ProviderFailureDispositionR
         kind: V3ProviderFailureKind::ProviderSemantic,
         attempt: reselect_policy(),
         health: V3ProviderHealthAction::CountCooldown,
-        scope: V3ProviderHealthScope::SelfKey,
+        scope: V3ProviderFailureScope::SelfKey,
         cooldown: V3ProviderCooldownPolicy {
             failure_threshold: 3,
             base_ms: 30_000,
@@ -179,7 +179,7 @@ pub const V3_PROVIDER_FAILURE_DISPOSITION_TABLE: &[V3ProviderFailureDispositionR
             backoff_ms: 0,
         },
         health: V3ProviderHealthAction::Ignore,
-        scope: V3ProviderHealthScope::SelfKey,
+        scope: V3ProviderFailureScope::SelfKey,
         cooldown: V3ProviderCooldownPolicy::none(),
         projection: V3ProviderProjectionPolicy::PreserveOriginal,
     },
@@ -276,10 +276,10 @@ impl V3ProviderHealthKey {
         keys
     }
 
-    fn observation_target(&self, scope: V3ProviderHealthScope) -> Self {
+    fn observation_target(&self, scope: V3ProviderFailureScope) -> Self {
         match scope {
-            V3ProviderHealthScope::SelfKey => self.clone(),
-            V3ProviderHealthScope::Parent => self.without_session(),
+            V3ProviderFailureScope::SelfKey => self.clone(),
+            V3ProviderFailureScope::Parent => self.without_session(),
         }
     }
 }
@@ -651,6 +651,19 @@ impl V3ProviderHealthMachine {
         key: &V3ProviderHealthKey,
         now_ms: u64,
     ) -> V3ProviderTrialAcquisition {
+        self.acquire_trial_with_id(key, None, now_ms)
+    }
+
+    /// Acquire one half-open trial while allowing the caller (the Runtime
+    /// permit bridge) to supply the process-local acquisition id. The id is
+    /// still validated against generation and the Probing record, so a stale
+    /// or foreign permit cannot complete the trial.
+    pub fn acquire_trial_with_id(
+        &self,
+        key: &V3ProviderHealthKey,
+        acquisition_id: Option<u64>,
+        now_ms: u64,
+    ) -> V3ProviderTrialAcquisition {
         let mut inner = self.inner.write().expect("health lock poisoned");
         let ancestors = key.ancestors();
         for ancestor in &ancestors {
@@ -679,7 +692,11 @@ impl V3ProviderHealthMachine {
                 if trial_acquisition_id.is_some() {
                     return V3ProviderTrialAcquisition::Contended;
                 }
-                let acquisition_id = self.next_acquisition_id.fetch_add(1, Ordering::Relaxed);
+                let acquisition_id = acquisition_id
+                    .unwrap_or_else(|| self.next_acquisition_id.fetch_add(1, Ordering::Relaxed));
+                if acquisition_id == 0 {
+                    return V3ProviderTrialAcquisition::Contended;
+                }
                 *trial_acquisition_id = Some(acquisition_id);
                 record.bump(now_ms);
                 V3ProviderTrialAcquisition::Acquired(V3ProviderHealthPermit {
@@ -840,6 +857,49 @@ impl V3ProviderHealthMachine {
         record.clear_pending();
         record.bump(now_ms);
         true
+    }
+
+    pub fn snapshot_records(
+        &self,
+        now_ms: u64,
+    ) -> Vec<(V3ProviderHealthKey, V3ProviderHealthRecord)> {
+        let mut inner = self.inner.write().expect("health lock poisoned");
+        for record in inner.records.values_mut() {
+            record.normalize(now_ms);
+        }
+        inner
+            .records
+            .iter()
+            .map(|(key, record)| (key.clone(), record.clone()))
+            .collect()
+    }
+
+    /// Remove one concrete record. Used by the explicit operator release API
+    /// and by config-driven clearing; callers remain responsible for their own
+    /// key matching policy.
+    pub fn remove_record(&self, key: &V3ProviderHealthKey) -> bool {
+        self.inner
+            .write()
+            .expect("health lock poisoned")
+            .records
+            .remove(key)
+            .is_some()
+    }
+
+    pub fn generation_for_key(&self, key: &V3ProviderHealthKey) -> u64 {
+        self.inner
+            .read()
+            .expect("health lock poisoned")
+            .records
+            .iter()
+            .filter(|(record_key, _)| {
+                key.ancestors()
+                    .iter()
+                    .any(|ancestor| ancestor == *record_key)
+            })
+            .map(|(_, record)| record.generation)
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn record_count(&self) -> usize {

@@ -16,7 +16,7 @@ pub use super::health_types::{
     V3HealthParameterClassTag, V3HealthStreakKind, V3MatchedPolicyHot, V3ProviderCorrelationAction,
     V3ProviderCorrelationActionKind,
 };
-use super::manual::V3_COOLDOWN_MANUAL_MAX_MS;
+use super::V3_COOLDOWN_MANUAL_MAX_MS;
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{arith, cmp, logic, lut, mux};
