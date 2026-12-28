@@ -372,32 +372,6 @@ pub struct V3HubRespChatProcess03Governed {
     pub(crate) tool_calls: Vec<V3HubResponseToolCall>,
 }
 
-#[cfg(test)]
-pub fn build_v3_hub_resp_chat_process_03_from_v3_hub_resp_inbound_02(
-    mut input: V3HubRespInbound02Normalized,
-) -> V3HubRespChatProcess03Governed {
-    let protocol = input.semantic_protocol().protocol_name();
-    if crate::protocol_tables::stage_tables::stage_tables().is_ok_and(|tables| {
-        tables.has_rules(
-            crate::protocol_tables::stage_tables::V3Stage::ResponseProcess,
-            protocol,
-        )
-    }) {
-        let payload = std::sync::Arc::make_mut(input.provider_payload_mut());
-        crate::protocol_tables::stage_tables::run_process_stage_static(
-            crate::protocol_tables::stage_tables::V3Stage::ResponseProcess,
-            protocol,
-            payload,
-        )
-        .expect("response process stage table must execute on canonical response");
-    }
-    V3HubRespChatProcess03Governed {
-        previous: input,
-        terminality: V3HubResponseTerminality::Terminal,
-        tool_calls: Vec::new(),
-    }
-}
-
 /// Use the original wire protocol even after normalization to canonical Responses.
 fn strip_v3_resp03_encrypted_reasoning_content(
     mut input: V3HubRespInbound02Normalized,
