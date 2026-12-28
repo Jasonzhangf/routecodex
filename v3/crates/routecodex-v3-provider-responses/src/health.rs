@@ -800,16 +800,6 @@ impl V3ProviderHealthStore {
         _matched_policy_id: Option<&str>,
         policy_override: Option<V3ProviderFailurePolicy>,
     ) -> Result<V3ProviderFailureRecord, V3ProviderHealthError> {
-        if policy_override.is_some_and(|policy| policy.failure_threshold == u32::MAX) {
-            return Ok(V3ProviderFailureRecord {
-                scope_label: "session".to_string(),
-                provider_key: provider_id.to_string(),
-                state: "healthy".to_string(),
-                failure_count: 0,
-                cooldown_until_ms: None,
-                reason: reason.map(ToOwned::to_owned),
-            });
-        }
         let base = health_key(provider_id, interface_id, auth_alias, model_id);
         let key = base.with_session(session_key_for_scope(failure_session_scope));
         let kind = failure_kind_from_fingerprint(failure_fingerprint.as_ref())

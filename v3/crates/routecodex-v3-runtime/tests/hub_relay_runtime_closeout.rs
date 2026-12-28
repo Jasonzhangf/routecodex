@@ -2406,7 +2406,7 @@ async fn responses_relay_shared_health_keeps_subthreshold_provider_routable() {
     assert_eq!(first_event.health_state, "provider_failure_observed");
     assert!(first_event.cooldown_until_ms.is_none());
 
-    for turn in 1..=3 {
+    for turn in 1..=1 {
         let output = execute_v3_responses_relay_runtime_with_health_and_retry_policy(
             &manifest,
             V3ResponsesRelayRuntimeInput {
@@ -2448,12 +2448,87 @@ async fn responses_relay_shared_health_keeps_subthreshold_provider_routable() {
         assert!(events[0].cooldown_until_ms.is_none());
     }
 
+    let output = execute_v3_responses_relay_runtime_with_health_and_retry_policy(
+        &manifest,
+        V3ResponsesRelayRuntimeInput {
+            server_id: server_id.into(),
+            failure_session_scope: failure_session_scope.clone(),
+            request_id: "req-responses-context-reselect-cooled-3".into(),
+            payload: json!({
+                "model":"client-responses",
+                "input":"same large payload",
+                "stream":false
+            }),
+        },
+        &transport,
+        &provider_health,
+        V3ResponsesRelayRetryPolicy {
+            same_candidate_retries: 3,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(output.status, 200);
+    let observability = output
+        .observability
+        .as_ref()
+        .expect("cooled request run must keep route observability");
+    assert_eq!(
+        observability.provider_key.as_deref(),
+        Some("minimax:default:key1:MiniMax-M3")
+    );
+    assert_eq!(observability.provider_failure_events.len(), 1);
+    assert_eq!(observability.provider_failure_events[0].failure_count, 3);
+    assert!(observability.provider_failure_events[0]
+        .cooldown_until_ms
+        .is_some());
+    assert!(!provider_health
+        .store()
+        .availability("limited", Some("key1"), Some("gpt-5.5"), 0)
+        .available);
+
+    let output = execute_v3_responses_relay_runtime_with_health_and_retry_policy(
+        &manifest,
+        V3ResponsesRelayRuntimeInput {
+            server_id: server_id.into(),
+            failure_session_scope: failure_session_scope.clone(),
+            request_id: "req-responses-context-reselect-cooled-4".into(),
+            payload: json!({
+                "model":"client-responses",
+                "input":"same large payload",
+                "stream":false
+            }),
+        },
+        &transport,
+        &provider_health,
+        V3ResponsesRelayRetryPolicy {
+            same_candidate_retries: 3,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(output.status, 200);
+    let observability = output
+        .observability
+        .as_ref()
+        .expect("cooled skip run must keep route observability");
+    assert_eq!(
+        observability.provider_key.as_deref(),
+        Some("minimax:default:key1:MiniMax-M3")
+    );
+    assert!(observability.provider_failure_events.is_empty());
+
     let captures = transport.captures.lock().unwrap();
     let provider_sequence: Vec<&str> = captures
         .iter()
         .map(|(provider_id, _)| provider_id.as_str())
         .collect();
-    assert_eq!(provider_sequence, ["limited", "minimax"].repeat(4));
+    assert_eq!(
+        provider_sequence,
+        [
+            "limited", "minimax", "limited", "minimax", "limited", "minimax", "minimax"
+        ]
+    );
 }
 
 #[tokio::test]

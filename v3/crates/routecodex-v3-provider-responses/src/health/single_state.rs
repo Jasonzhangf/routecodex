@@ -673,7 +673,7 @@ impl V3ProviderHealthMachine {
         }
         let constraints = effective_constraints(&inner.records, key, now_ms);
         match constraints {
-            EffectiveConstraint::Healthy => return V3ProviderTrialAcquisition::NotRequired,
+            EffectiveConstraint::Healthy { .. } => return V3ProviderTrialAcquisition::NotRequired,
             EffectiveConstraint::Blocked { .. } | EffectiveConstraint::Cooling { .. } => {
                 return V3ProviderTrialAcquisition::Contended;
             }
@@ -912,7 +912,7 @@ impl V3ProviderHealthMachine {
 }
 
 enum EffectiveConstraint {
-    Healthy,
+    Healthy { failure_streak: u32 },
     Cooling {
         until_ms: u64,
         failure_kind: V3ProviderFailureKind,
@@ -936,12 +936,12 @@ enum EffectiveConstraint {
 impl EffectiveConstraint {
     fn into_projection(self, key: &V3ProviderHealthKey) -> V3ProviderHealthProjection {
         match self {
-            EffectiveConstraint::Healthy => V3ProviderHealthProjection {
+            EffectiveConstraint::Healthy { failure_streak } => V3ProviderHealthProjection {
                 key: key.clone(),
                 available: true,
                 state: V3ProviderHealthRecordState::Healthy,
                 failure_kind: None,
-                failure_streak: 0,
+                failure_streak,
                 backoff_level: 0,
                 cooldown_until_ms: None,
             },
@@ -1013,13 +1013,16 @@ fn effective_constraints(
     let mut blocked: Option<EffectiveConstraint> = None;
     let mut cooling: Option<EffectiveConstraint> = None;
     let mut probing: Option<EffectiveConstraint> = None;
+    let mut failure_streak = 0;
 
     for ancestor in key.ancestors() {
         let Some(record) = records.get(&ancestor) else {
             continue;
         };
         match &record.state {
-            V3ProviderHealthRecordState::Healthy => {}
+            V3ProviderHealthRecordState::Healthy => {
+                failure_streak = failure_streak.max(record.pending_streak);
+            }
             V3ProviderHealthRecordState::Cooling {
                 until_ms,
                 failure_kind,
@@ -1077,7 +1080,7 @@ fn effective_constraints(
     if let Some(probing) = probing {
         return probing;
     }
-    EffectiveConstraint::Healthy
+    EffectiveConstraint::Healthy { failure_streak }
 }
 
 fn observation_for_record(
