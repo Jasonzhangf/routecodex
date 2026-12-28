@@ -402,14 +402,8 @@ impl V3RequestExecutionDriver {
     }
 
     pub fn mark_planned(&mut self) -> Result<(), OperationRunnerError> {
-        let plan = evaluate_request_execution_transition(
-            self.state,
-            V3RequestExecutionOp::PlanExecution,
-            &V3RequestExecutionOpContext::default(),
-        )
-        .map_err(OperationRunnerError::new)?;
+        self.apply_simple_transition(V3RequestExecutionOp::PlanExecution)?;
         self.control.set_execution_mode();
-        self.state = apply_request_execution_transition(self.state, &plan);
         Ok(())
     }
 
@@ -437,31 +431,24 @@ impl V3RequestExecutionDriver {
     }
 
     pub fn mark_buffering(&mut self) -> Result<(), OperationRunnerError> {
-        let plan = evaluate_request_execution_transition(
-            self.state,
-            V3RequestExecutionOp::BufferResponse,
-            &V3RequestExecutionOpContext::default(),
-        )
-        .map_err(OperationRunnerError::new)?;
-        self.state = apply_request_execution_transition(self.state, &plan);
-        Ok(())
+        self.apply_simple_transition(V3RequestExecutionOp::BufferResponse)
     }
 
     pub fn mark_committing(&mut self) -> Result<(), OperationRunnerError> {
-        let plan = evaluate_request_execution_transition(
-            self.state,
-            V3RequestExecutionOp::CommitClientResponse,
-            &V3RequestExecutionOpContext::default(),
-        )
-        .map_err(OperationRunnerError::new)?;
-        self.state = apply_request_execution_transition(self.state, &plan);
-        Ok(())
+        self.apply_simple_transition(V3RequestExecutionOp::CommitClientResponse)
     }
 
     pub fn raise_attempt_error(&mut self) -> Result<(), OperationRunnerError> {
+        self.apply_simple_transition(V3RequestExecutionOp::RaiseAttemptError)
+    }
+
+    fn apply_simple_transition(
+        &mut self,
+        op: V3RequestExecutionOp,
+    ) -> Result<(), OperationRunnerError> {
         let plan = evaluate_request_execution_transition(
             self.state,
-            V3RequestExecutionOp::RaiseAttemptError,
+            op,
             &V3RequestExecutionOpContext::default(),
         )
         .map_err(OperationRunnerError::new)?;

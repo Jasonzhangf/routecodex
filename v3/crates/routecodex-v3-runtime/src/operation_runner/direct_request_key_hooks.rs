@@ -273,28 +273,11 @@ fn extract_v3_direct_prompt_text(value: &Value) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-fn collect_v3_direct_response_tools(
+fn collect_v3_direct_tools(
     tools_value: Option<&Value>,
     output: &mut Vec<V3DirectRequestToolKey>,
-) {
-    let Some(tools) = tools_value.and_then(Value::as_array) else {
-        return;
-    };
-    for (ordinal, tool) in tools.iter().enumerate() {
-        output.push(V3DirectRequestToolKey {
-            ordinal,
-            name: tool.get("name").and_then(Value::as_str).map(str::to_owned),
-            description: tool
-                .get("description")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        });
-    }
-}
-
-fn collect_v3_direct_chat_tools(
-    tools_value: Option<&Value>,
-    output: &mut Vec<V3DirectRequestToolKey>,
+    name_pointer: &str,
+    description_pointer: &str,
 ) {
     let Some(tools) = tools_value.and_then(Value::as_array) else {
         return;
@@ -303,15 +286,34 @@ fn collect_v3_direct_chat_tools(
         output.push(V3DirectRequestToolKey {
             ordinal,
             name: tool
-                .pointer("/function/name")
+                .pointer(name_pointer)
                 .and_then(Value::as_str)
                 .map(str::to_owned),
             description: tool
-                .pointer("/function/description")
+                .pointer(description_pointer)
                 .and_then(Value::as_str)
                 .map(str::to_owned),
         });
     }
+}
+
+fn collect_v3_direct_response_tools(
+    tools_value: Option<&Value>,
+    output: &mut Vec<V3DirectRequestToolKey>,
+) {
+    collect_v3_direct_tools(tools_value, output, "/name", "/description");
+}
+
+fn collect_v3_direct_chat_tools(
+    tools_value: Option<&Value>,
+    output: &mut Vec<V3DirectRequestToolKey>,
+) {
+    collect_v3_direct_tools(
+        tools_value,
+        output,
+        "/function/name",
+        "/function/description",
+    );
 }
 
 fn collect_v3_direct_anthropic_system(value: Option<&Value>, output: &mut Vec<String>) {
@@ -332,19 +334,7 @@ fn collect_v3_direct_anthropic_tools(
     tools_value: Option<&Value>,
     output: &mut Vec<V3DirectRequestToolKey>,
 ) {
-    let Some(tools) = tools_value.and_then(Value::as_array) else {
-        return;
-    };
-    for (ordinal, tool) in tools.iter().enumerate() {
-        output.push(V3DirectRequestToolKey {
-            ordinal,
-            name: tool.get("name").and_then(Value::as_str).map(str::to_owned),
-            description: tool
-                .get("description")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        });
-    }
+    collect_v3_direct_tools(tools_value, output, "/name", "/description");
 }
 
 fn collect_v3_direct_gemini_system(value: Option<&Value>, output: &mut Vec<String>) {
@@ -445,10 +435,11 @@ fn append_v3_direct_prompt_key(
     Ok(())
 }
 
-fn append_v3_direct_string_field(body: &mut Value, field: &str, append: &str) {
-    let object = body
-        .as_object_mut()
-        .expect("validated direct request object");
+fn append_v3_direct_text_value(
+    object: &mut serde_json::Map<String, Value>,
+    field: &str,
+    append: &str,
+) {
     match object.get_mut(field) {
         Some(Value::String(text)) if !text.is_empty() => {
             text.push_str("\n\n");
@@ -458,6 +449,13 @@ fn append_v3_direct_string_field(body: &mut Value, field: &str, append: &str) {
             object.insert(field.to_owned(), Value::String(append.to_owned()));
         }
     }
+}
+
+fn append_v3_direct_string_field(body: &mut Value, field: &str, append: &str) {
+    let object = body
+        .as_object_mut()
+        .expect("validated direct request object");
+    append_v3_direct_text_value(object, field, append);
 }
 
 fn append_v3_direct_role_item(body: &mut Value, field: &str, role: &str, append: &str) {
@@ -481,15 +479,7 @@ fn append_v3_direct_role_item(body: &mut Value, field: &str, role: &str, append:
 
 fn append_v3_direct_content(item: &mut Value, append: &str) {
     let object = item.as_object_mut().expect("prompt item must be an object");
-    match object.get_mut("content") {
-        Some(Value::String(text)) if !text.is_empty() => {
-            text.push_str("\n\n");
-            text.push_str(append);
-        }
-        _ => {
-            object.insert("content".to_owned(), Value::String(append.to_owned()));
-        }
-    }
+    append_v3_direct_text_value(object, "content", append);
 }
 
 fn append_v3_direct_anthropic_system(body: &mut Value, append: &str) -> Result<(), String> {

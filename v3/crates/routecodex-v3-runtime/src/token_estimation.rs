@@ -212,43 +212,29 @@ fn count_request_extras(body: &Value, count: &mut ByteCount) {
     }
 }
 
-fn current_chat_start(items: &[Value]) -> usize {
-    let Some(mut start) = items
-        .iter()
-        .rposition(routecodex_v3_route_classifier::is_chat_user_entry)
-    else {
+fn current_turn_start(items: &[Value], is_user_entry: fn(&Value) -> bool) -> usize {
+    let Some(mut start) = items.iter().rposition(|item| is_user_entry(item)) else {
         return 0;
     };
-    while start > 0 && routecodex_v3_route_classifier::is_chat_user_entry(&items[start - 1]) {
+    while start > 0 && is_user_entry(&items[start - 1]) {
         start -= 1;
     }
     start
+}
+
+fn current_chat_start(items: &[Value]) -> usize {
+    current_turn_start(items, routecodex_v3_route_classifier::is_chat_user_entry)
 }
 
 fn current_responses_start(items: &[Value]) -> usize {
-    let Some(mut start) = items
-        .iter()
-        .rposition(routecodex_v3_route_classifier::is_responses_user_entry)
-    else {
-        return 0;
-    };
-    while start > 0 && routecodex_v3_route_classifier::is_responses_user_entry(&items[start - 1]) {
-        start -= 1;
-    }
-    start
+    current_turn_start(
+        items,
+        routecodex_v3_route_classifier::is_responses_user_entry,
+    )
 }
 
 fn current_gemini_start(items: &[Value]) -> usize {
-    let Some(mut start) = items
-        .iter()
-        .rposition(routecodex_v3_route_classifier::is_gemini_user_entry)
-    else {
-        return 0;
-    };
-    while start > 0 && routecodex_v3_route_classifier::is_gemini_user_entry(&items[start - 1]) {
-        start -= 1;
-    }
-    start
+    current_turn_start(items, routecodex_v3_route_classifier::is_gemini_user_entry)
 }
 
 fn count_message(message: &Value, count: &mut ByteCount) {
