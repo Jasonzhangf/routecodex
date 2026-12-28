@@ -115,8 +115,7 @@
       ],
       "unsupported_all": "top_k/stop/seed are not representable at Responses top level"
     },
-    "tool_choice": {"unsupported_all": "Responses tool_choice node mapping is deferred"},
-    "usage": {
+        "usage": {
       "rules": [
         {"field": "input_tokens", "op": "direct", "wire": "input_tokens"},
         {"field": "output_tokens", "op": "direct", "wire": "output_tokens"},
@@ -335,8 +334,7 @@
       ],
       "unsupported_all": "top_k/stop/seed are not representable at Responses top level"
     },
-    "tool_choice": {"unsupported_all": "Responses tool_choice node mapping is deferred"},
-    "usage": {
+        "usage": {
       "rules": [
         {"field": "input_tokens", "op": "direct", "wire": "input_tokens"},
         {"field": "output_tokens", "op": "direct", "wire": "output_tokens"},

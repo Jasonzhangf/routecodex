@@ -102,8 +102,7 @@
         {"field": "seed", "op": "direct", "wire": "seed"}
       ]
     },
-        "tool_choice": {"unsupported_all": "OpenAI Chat tool_choice node mapping is deferred"},
-    "usage": {
+            "usage": {
       "rules": [
         {"field": "input_tokens", "op": "direct", "wire": "prompt_tokens"},
         {"field": "output_tokens", "op": "direct", "wire": "completion_tokens"},
@@ -276,8 +275,7 @@
         {"field": "seed", "op": "direct", "wire": "seed"}
       ]
     },
-        "tool_choice": {"unsupported_all": "OpenAI Chat tool_choice node mapping is deferred"},
-    "usage": {
+            "usage": {
       "rules": [
         {"field": "input_tokens", "op": "direct", "wire": "prompt_tokens"},
         {"field": "output_tokens", "op": "direct", "wire": "completion_tokens"},

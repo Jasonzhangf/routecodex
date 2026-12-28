@@ -69,7 +69,6 @@ pub enum NodeKind {
     ToolResult,
     Reasoning,
     Sampling,
-    ToolChoice,
     Usage,
     StreamEvent,
 }
@@ -81,7 +80,7 @@ impl std::fmt::Display for NodeKind {
 }
 
 impl NodeKind {
-    pub const ALL: [NodeKind; 12] = [
+    pub const ALL: [NodeKind; 11] = [
         NodeKind::Request,
         NodeKind::Response,
         NodeKind::Message,
@@ -91,7 +90,6 @@ impl NodeKind {
         NodeKind::ToolResult,
         NodeKind::Reasoning,
         NodeKind::Sampling,
-        NodeKind::ToolChoice,
         NodeKind::Usage,
         NodeKind::StreamEvent,
     ];
@@ -107,7 +105,6 @@ impl NodeKind {
             Self::ToolResult => "tool_result",
             Self::Reasoning => "reasoning",
             Self::Sampling => "sampling",
-            Self::ToolChoice => "tool_choice",
             Self::Usage => "usage",
             Self::StreamEvent => "stream_event",
         }

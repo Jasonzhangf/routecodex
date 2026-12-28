@@ -62,10 +62,6 @@ pub const SCHEMA_NODES: &[NodeSchema] = &[
         ],
     },
     NodeSchema {
-        node: NodeKind::ToolChoice,
-        fields: &["mode", "name", "namespace"],
-    },
-    NodeSchema {
         node: NodeKind::Usage,
         fields: &[
             "input_tokens",
