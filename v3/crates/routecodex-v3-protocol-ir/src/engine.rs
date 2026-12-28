@@ -7317,7 +7317,7 @@ fn decode_tool_choice_wire(
         let value = parse_string(
             protocol,
             Direction::Decode,
-            NodeKind::ToolChoice,
+            NodeKind::Request,
             "tool_choice",
             &raw,
         )?;
@@ -7334,13 +7334,7 @@ fn decode_tool_choice_wire(
             let kind = wire
                 .take("type")
                 .map(|raw| {
-                    parse_string(
-                        protocol,
-                        Direction::Decode,
-                        NodeKind::ToolChoice,
-                        "type",
-                        &raw,
-                    )
+                    parse_string(protocol, Direction::Decode, NodeKind::Request, "type", &raw)
                 })
                 .transpose()?;
             match kind.as_deref() {
@@ -7353,7 +7347,7 @@ fn decode_tool_choice_wire(
                         return Err(ProtocolIrError::InvalidFieldValue {
                             protocol,
                             direction: Direction::Decode,
-                            node: NodeKind::ToolChoice,
+                            node: NodeKind::Request,
                             field: "name".to_owned(),
                             message: "named chat tool_choice requires a tool name".to_owned(),
                         });
@@ -7361,7 +7355,7 @@ fn decode_tool_choice_wire(
                     choice.name = Some(parse_string(
                         protocol,
                         Direction::Decode,
-                        NodeKind::ToolChoice,
+                        NodeKind::Request,
                         "name",
                         &name_raw,
                     )?);
@@ -7372,7 +7366,7 @@ fn decode_tool_choice_wire(
                         let value = parse_string(
                             protocol,
                             Direction::Decode,
-                            NodeKind::ToolChoice,
+                            NodeKind::Request,
                             "mode",
                             &mode_raw,
                         )?;
@@ -7385,13 +7379,7 @@ fn decode_tool_choice_wire(
             let kind = wire
                 .take("type")
                 .map(|raw| {
-                    parse_string(
-                        protocol,
-                        Direction::Decode,
-                        NodeKind::ToolChoice,
-                        "type",
-                        &raw,
-                    )
+                    parse_string(protocol, Direction::Decode, NodeKind::Request, "type", &raw)
                 })
                 .transpose()?;
             match kind.as_deref() {
@@ -7401,7 +7389,7 @@ fn decode_tool_choice_wire(
                         choice.name = Some(parse_string(
                             protocol,
                             Direction::Decode,
-                            NodeKind::ToolChoice,
+                            NodeKind::Request,
                             "name",
                             &name_raw,
                         )?);
@@ -7410,7 +7398,7 @@ fn decode_tool_choice_wire(
                         choice.namespace = Some(parse_string(
                             protocol,
                             Direction::Decode,
-                            NodeKind::ToolChoice,
+                            NodeKind::Request,
                             "namespace",
                             &namespace_raw,
                         )?);
@@ -7419,7 +7407,7 @@ fn decode_tool_choice_wire(
                         return Err(ProtocolIrError::InvalidFieldValue {
                             protocol,
                             direction: Direction::Decode,
-                            node: NodeKind::ToolChoice,
+                            node: NodeKind::Request,
                             field: "name".to_owned(),
                             message: "named responses tool_choice requires a tool name".to_owned(),
                         });
@@ -7431,7 +7419,7 @@ fn decode_tool_choice_wire(
                         let value = parse_string(
                             protocol,
                             Direction::Decode,
-                            NodeKind::ToolChoice,
+                            NodeKind::Request,
                             "mode",
                             &mode_raw,
                         )?;
@@ -7445,7 +7433,7 @@ fn decode_tool_choice_wire(
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
                     direction: Direction::Decode,
-                    node: NodeKind::ToolChoice,
+                    node: NodeKind::Request,
                     field: "type".to_owned(),
                     message: "anthropic tool_choice requires type".to_owned(),
                 });
@@ -7453,7 +7441,7 @@ fn decode_tool_choice_wire(
             let kind = parse_string(
                 protocol,
                 Direction::Decode,
-                NodeKind::ToolChoice,
+                NodeKind::Request,
                 "type",
                 &kind_raw,
             )?;
@@ -7463,7 +7451,7 @@ fn decode_tool_choice_wire(
                     return Err(ProtocolIrError::InvalidFieldValue {
                         protocol,
                         direction: Direction::Decode,
-                        node: NodeKind::ToolChoice,
+                        node: NodeKind::Request,
                         field: "name".to_owned(),
                         message: "anthropic tool tool_choice requires a name".to_owned(),
                     });
@@ -7471,7 +7459,7 @@ fn decode_tool_choice_wire(
                 choice.name = Some(parse_string(
                     protocol,
                     Direction::Decode,
-                    NodeKind::ToolChoice,
+                    NodeKind::Request,
                     "name",
                     &name_raw,
                 )?);
@@ -7492,7 +7480,7 @@ fn decode_tool_choice_wire(
                 let mode = parse_string(
                     protocol,
                     Direction::Decode,
-                    NodeKind::ToolChoice,
+                    NodeKind::Request,
                     "mode",
                     &mode_raw,
                 )?;
@@ -7565,7 +7553,7 @@ fn encode_tool_choice_wire(
         return Err(ProtocolIrError::InvalidFieldValue {
             protocol,
             direction: Direction::Encode,
-            node: NodeKind::ToolChoice,
+            node: NodeKind::Request,
             field: "name".to_owned(),
             message: "named tool_choice requires a tool name".to_owned(),
         });
@@ -7580,7 +7568,7 @@ fn encode_tool_choice_wire(
         diagnostics.push(ConversionDiagnostic::new(
             protocol,
             Direction::Encode,
-            NodeKind::ToolChoice,
+            NodeKind::Request,
             "namespace",
             DiagnosticKind::DroppedOnEncode,
             "tool_choice namespace is only representable by the Responses protocol",
@@ -7609,7 +7597,7 @@ fn encode_tool_choice_wire(
                 diagnostics.push(ConversionDiagnostic::new(
                     protocol,
                     Direction::Encode,
-                    NodeKind::ToolChoice,
+                    NodeKind::Request,
                     "tool_choice",
                     DiagnosticKind::DroppedOnEncode,
                     "scalar tool_choice mode cannot carry tool_choice extensions",
@@ -7644,7 +7632,7 @@ fn encode_tool_choice_wire(
                 diagnostics.push(ConversionDiagnostic::new(
                     protocol,
                     Direction::Encode,
-                    NodeKind::ToolChoice,
+                    NodeKind::Request,
                     "tool_choice",
                     DiagnosticKind::DroppedOnEncode,
                     format!(
