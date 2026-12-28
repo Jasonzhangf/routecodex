@@ -1,4 +1,6 @@
-use routecodex_v3_protocol_ir::{HookRegistry, ProtocolId, ProtocolIrEngine, ProtocolRegistry};
+use routecodex_v3_protocol_ir::{
+    HookRegistry, ProtocolId, ProtocolIrEngine, ProtocolIrError, ProtocolRegistry,
+};
 use serde_json::Value;
 use std::sync::OnceLock;
 
@@ -20,48 +22,74 @@ fn runtime_protocol_ir() -> Result<&'static RuntimeProtocolIr, String> {
         .map_err(Clone::clone)
 }
 
-/// Temporary runtime bridge for the first production switch slice.
+pub(crate) trait ProtocolIrJsonRoundtrip {
+    const LABEL: &'static str;
+
+    fn convert(engine: &ProtocolIrEngine, bytes: &[u8]) -> Result<Vec<u8>, ProtocolIrError>;
+}
+
+pub(crate) struct OpenAiChatRequestRoundtrip;
+
+impl ProtocolIrJsonRoundtrip for OpenAiChatRequestRoundtrip {
+    const LABEL: &'static str = "OpenAI Chat request";
+
+    fn convert(engine: &ProtocolIrEngine, bytes: &[u8]) -> Result<Vec<u8>, ProtocolIrError> {
+        let decoded = engine.decode_request(ProtocolId::OpenaiChat, bytes)?;
+        let encoded = engine.encode_request(ProtocolId::OpenaiChat, decoded.value)?;
+        encoded.to_bytes()
+    }
+}
+
+pub(crate) struct ResponsesResponseRoundtrip;
+
+impl ProtocolIrJsonRoundtrip for ResponsesResponseRoundtrip {
+    const LABEL: &'static str = "Responses response";
+
+    fn convert(engine: &ProtocolIrEngine, bytes: &[u8]) -> Result<Vec<u8>, ProtocolIrError> {
+        let decoded = engine.decode_response(ProtocolId::Responses, bytes)?;
+        let encoded = engine.encode_response(ProtocolId::Responses, decoded.value)?;
+        encoded.to_bytes()
+    }
+}
+
+/// Temporary runtime bridge for per-protocol production switches.
 ///
-/// Decodes OpenAI Chat client JSON into the protocol-ir typed request and
-/// encodes it back to the canonical Chat JSON shape consumed by the remaining
-/// runtime pipeline. This preserves the runtime boundary while moving the
-/// request transformation owner to the unified conversion engine.
-pub(crate) fn normalize_v3_openai_chat_request_via_protocol_ir(
+/// Decodes wire JSON into the protocol-ir typed node and encodes it back to the
+/// canonical JSON shape consumed by the remaining runtime pipeline. This
+/// preserves the runtime boundary while moving transformation ownership to the
+/// unified conversion engine.
+pub(crate) fn normalize_v3_json_via_protocol_ir<S: ProtocolIrJsonRoundtrip>(
     payload: &Value,
 ) -> Result<Value, String> {
     if !payload.is_object() {
-        return Err("protocol IR OpenAI Chat request payload must be an object".to_owned());
+        return Err(format!(
+            "protocol IR {} payload must be an object",
+            S::LABEL
+        ));
     }
-    let bytes = serde_json::to_vec(payload).map_err(|error| {
-        format!("protocol IR OpenAI Chat request serialization failed: {error}")
-    })?;
+    let bytes = serde_json::to_vec(payload)
+        .map_err(|error| format!("protocol IR {} serialization failed: {error}", S::LABEL))?;
     let state = runtime_protocol_ir()?;
     let engine = ProtocolIrEngine::new(&state.registry, &state.hooks);
-    let decoded = match engine.decode_request(ProtocolId::OpenaiChat, &bytes) {
-        Ok(decoded) => decoded,
+    let output = match S::convert(&engine, &bytes) {
+        Ok(output) => output,
         Err(_) => {
-            // Client field-type validation is owned by the existing outbound
-            // typed validation path; keep malformed payloads intact so that
-            // validation still projects its declared typed failure instead of
-            // being narrowed into an inbound decode error.
+            // Client/provided field-type validation is owned by existing
+            // downstream typed validation; keep malformed payloads intact so
+            // that validation still projects its declared typed failure instead
+            // of being narrowed into an inbound decode error.
             return Ok(payload.clone());
         }
     };
-    let encoded = match engine.encode_request(ProtocolId::OpenaiChat, decoded.value) {
-        Ok(encoded) => encoded,
-        Err(_) => return Ok(payload.clone()),
-    };
-    let output = match encoded.to_bytes() {
-        Ok(output) => output,
-        Err(_) => return Ok(payload.clone()),
-    };
     serde_json::from_slice(&output)
-        .map_err(|error| format!("protocol IR OpenAI Chat request output parse failed: {error}"))
+        .map_err(|error| format!("protocol IR {} output parse failed: {error}", S::LABEL))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_v3_openai_chat_request_via_protocol_ir;
+    use super::{
+        normalize_v3_json_via_protocol_ir, OpenAiChatRequestRoundtrip, ResponsesResponseRoundtrip,
+    };
     use serde_json::json;
 
     #[test]
@@ -88,8 +116,8 @@ mod tests {
             "routecodex_chat_extension": {"preserve": "yes"},
             "unknown_root": [1, 2, 3]
         });
-        let normalized =
-            normalize_v3_openai_chat_request_via_protocol_ir(&payload).expect("roundtrip");
+        let normalized = normalize_v3_json_via_protocol_ir::<OpenAiChatRequestRoundtrip>(&payload)
+            .expect("roundtrip");
         assert_eq!(normalized["model"], "gpt-4.1");
         assert_eq!(normalized["stream"], false);
         assert_eq!(normalized["temperature"], 0.2);
@@ -110,15 +138,39 @@ mod tests {
             "stream": "yes",
             "messages": [{"role": "user", "content": "hello"}]
         });
-        let normalized =
-            normalize_v3_openai_chat_request_via_protocol_ir(&payload).expect("passthrough");
+        let normalized = normalize_v3_json_via_protocol_ir::<OpenAiChatRequestRoundtrip>(&payload)
+            .expect("passthrough");
         assert_eq!(normalized, payload);
     }
 
     #[test]
     fn openai_chat_roundtrip_rejects_non_object_payload() {
-        let error = normalize_v3_openai_chat_request_via_protocol_ir(&json!([]))
+        let error = normalize_v3_json_via_protocol_ir::<OpenAiChatRequestRoundtrip>(&json!([]))
             .expect_err("non-object must fail");
         assert!(error.contains("must be an object"));
+    }
+    #[test]
+    fn responses_response_roundtrip_preserves_unknown_and_output_fields() {
+        let payload = json!({
+            "id": "resp_1",
+            "object": "response",
+            "status": "completed",
+            "model": "gpt-5",
+            "output": [{
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": "hello"}]
+            }],
+            "usage": {"input_tokens": 3, "output_tokens": 2, "total_tokens": 5},
+            "x_provider": {"keep": true}
+        });
+        let normalized = normalize_v3_json_via_protocol_ir::<ResponsesResponseRoundtrip>(&payload)
+            .expect("roundtrip");
+        assert_eq!(normalized["id"], "resp_1");
+        assert_eq!(normalized["status"], "completed");
+        assert_eq!(normalized["output"][0]["content"][0]["text"], "hello");
+        assert_eq!(normalized["usage"]["total_tokens"], 5);
+        assert_eq!(normalized["x_provider"]["keep"], true);
     }
 }

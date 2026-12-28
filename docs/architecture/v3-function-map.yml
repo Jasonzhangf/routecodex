@@ -4788,14 +4788,15 @@ features:
   runtime_status: source_controlled_runtime_boundary_verified
 
 - feature_id: v3.unified_protocol_ir
-  status: active_runtime_chat_inbound_switch
+  status: active_runtime_conversion_switch
   change_risk: high
   owner_kind: rust_project_v3_protocol_ir_engine
   owner_scope: Protocol-neutral typed IR, embedded adapter registry, shared
     capability hooks and one declarative conversion engine for inbound/outbound
-    request and response conversion. OpenAI Chat client request inbound now
-    normalizes through the unified engine behind a temporary runtime JSON bridge;
-    runtime routing, transport and provider policy stay outside this owner.
+    request and response conversion. OpenAI Chat client request inbound and
+    Responses provider response normalization now run through the unified engine
+    behind a temporary runtime JSON bridge; runtime routing, transport and
+    provider policy stay outside this owner.
   owner_crates:
   - routecodex-v3-protocol-ir
   owner_files:
@@ -4806,10 +4807,12 @@ features:
   - v3/crates/routecodex-v3-protocol-ir
   - v3/crates/routecodex-v3-runtime/src/hub_v1/protocol_ir_bridge.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_02_normalized.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_inbound_02_normalized.rs
   forbidden_paths:
   - v3/crates/routecodex-v3-protocols/src
   required_gates:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocol-ir
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib
   - npm run verify:v3-architecture-ci
   runtime_status: source_controlled_runtime_boundary_verified
 
