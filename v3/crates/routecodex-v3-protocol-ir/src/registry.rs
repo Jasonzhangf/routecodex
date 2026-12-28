@@ -337,6 +337,69 @@ fn validate_field_rule(
             require_wire(table, direction, node, &rule.field, wire)?;
             require_node(table, direction, node, &rule.field, *nested_node)?;
         }
+        RuleOp::NestedList {
+            wire,
+            inner_wire,
+            node: nested_node,
+        } => {
+            require_wire(table, direction, node, &rule.field, wire)?;
+            require_wire(table, direction, node, &rule.field, inner_wire)?;
+            require_node(table, direction, node, &rule.field, *nested_node)?;
+        }
+        RuleOp::PresenceEnum { values, default } => {
+            if values.is_empty() || default.trim().is_empty() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: presence enum requires values and default",
+                    table.table_id, rule.field
+                )));
+            }
+            for (wire_field, ir_value) in values {
+                if wire_field.trim().is_empty() || ir_value.trim().is_empty() {
+                    return Err(ProtocolIrError::Schema(format!(
+                        "{} {direction}/{node}.{}: presence enum keys and values must not be empty",
+                        table.table_id, rule.field
+                    )));
+                }
+            }
+        }
+        RuleOp::EnumPath { path, values } => {
+            if path.is_empty() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: enum path must not be empty",
+                    table.table_id, rule.field
+                )));
+            }
+            if values.is_empty() {
+                return Err(ProtocolIrError::InvalidEnumMapping {
+                    table_id: table.table_id.clone(),
+                    direction,
+                    node,
+                    field: rule.field.clone(),
+                    message: "enum path mapping must not be empty".to_owned(),
+                });
+            }
+            let mut targets = BTreeSet::new();
+            for (wire_value, ir_value) in values {
+                if wire_value.is_empty() || ir_value.is_empty() {
+                    return Err(ProtocolIrError::InvalidEnumMapping {
+                        table_id: table.table_id.clone(),
+                        direction,
+                        node,
+                        field: rule.field.clone(),
+                        message: "enum path keys and values must not be empty".to_owned(),
+                    });
+                }
+                if direction == Direction::Encode && !targets.insert(ir_value.as_str()) {
+                    return Err(ProtocolIrError::InvalidEnumMapping {
+                        table_id: table.table_id.clone(),
+                        direction,
+                        node,
+                        field: rule.field.clone(),
+                        message: format!("duplicate enum path target {ir_value}"),
+                    });
+                }
+            }
+        }
         RuleOp::ItemList {
             wire,
             discriminant,
@@ -369,7 +432,7 @@ fn validate_field_rule(
                 require_node(table, direction, node, &rule.field, *default_node)?;
             }
         }
-        RuleOp::Content { wire } => {
+        RuleOp::Content { wire, .. } => {
             require_wire(table, direction, node, &rule.field, wire)?;
         }
         RuleOp::TextList {
@@ -494,7 +557,27 @@ fn validate_field_rule(
                             table.table_id, rule.field
                         )));
                     }
+                    if source
+                        .text_object_wire
+                        .as_deref()
+                        .is_some_and(|wire| wire.trim().is_empty())
+                    {
+                        return Err(ProtocolIrError::Schema(format!(
+                            "{} {direction}/{node}.{}: text_object_wire must not be empty",
+                            table.table_id, rule.field
+                        )));
+                    }
                     continue;
+                }
+                if source
+                    .text_object_wire
+                    .as_deref()
+                    .is_some_and(|wire| wire.trim().is_empty())
+                {
+                    return Err(ProtocolIrError::Schema(format!(
+                        "{} {direction}/{node}.{}: text_object_wire must not be empty",
+                        table.table_id, rule.field
+                    )));
                 }
                 let discriminant = source.discriminant.as_deref().unwrap_or("");
                 if discriminant.trim().is_empty() {
@@ -599,9 +682,9 @@ fn validate_item_variant_spec(
                 table.table_id
             )));
         }
-        if content.variants.is_empty() {
+        if content.variants.is_empty() && content.presence_variants.is_empty() {
             return Err(ProtocolIrError::Schema(format!(
-                "{} {direction}/{node}.{field}: content embedded requires variants",
+                "{} {direction}/{node}.{field}: content embedded requires variants or presence_variants",
                 table.table_id
             )));
         }
@@ -609,6 +692,15 @@ fn validate_item_variant_spec(
             if kind.trim().is_empty() {
                 return Err(ProtocolIrError::Schema(format!(
                     "{} {direction}/{node}.{field}: content embedded variant key must not be empty",
+                    table.table_id
+                )));
+            }
+            require_node(table, direction, node, field, *variant_node)?;
+        }
+        for (wire_field, variant_node) in &content.presence_variants {
+            if wire_field.trim().is_empty() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{field}: content embedded presence key must not be empty",
                     table.table_id
                 )));
             }

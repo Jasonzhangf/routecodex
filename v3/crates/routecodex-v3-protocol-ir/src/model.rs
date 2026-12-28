@@ -200,6 +200,8 @@ pub struct ToolDeclaration {
     pub description: Option<String>,
     pub payload: Option<Box<RawValue>>,
     pub extensions: Extensions,
+    pub grouped: bool,
+    pub group_extensions: Extensions,
 }
 
 impl Default for ToolDeclaration {
@@ -210,6 +212,8 @@ impl Default for ToolDeclaration {
             description: None,
             payload: None,
             extensions: Extensions::default(),
+            grouped: false,
+            group_extensions: Extensions::default(),
         }
     }
 }
