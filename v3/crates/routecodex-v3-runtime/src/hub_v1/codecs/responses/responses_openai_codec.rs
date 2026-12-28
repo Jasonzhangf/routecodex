@@ -1,6 +1,5 @@
 use super::V3HubEntryProtocol;
 use crate::protocol_tables::responses_item_extension_field_pairs;
-use crate::protocol_tables::stage_tables::{run_stage_with_context, V3Stage};
 use provider_compat_core::namespace_tools::resolve_responses_tool_declarations;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -40,6 +39,41 @@ pub(super) use tool_output::{
 
 const RESPONSES_REQUEST_EXTENSION_FIELDS: &[(&str, bool)] =
     &[("prompt_cache_key", true), ("store", true), ("text", true)];
+
+const RESPONSES_INBOUND_DROP_FIELDS: &[&str] = &[
+    "input",
+    "previous_response_id",
+    "instructions",
+    "metadata",
+    "client_metadata",
+    "prompt_cache_key",
+    "store",
+    "text",
+    "reasoning",
+];
+const RESPONSES_INBOUND_COPY_FIELDS: &[&str] = &[
+    "tool_choice",
+    "parallel_tool_calls",
+    "user",
+    "temperature",
+    "top_p",
+    "top_k",
+    "logit_bias",
+    "seed",
+    "stream",
+    "response_format",
+    "max_tokens",
+    "stop",
+    "service_tier",
+    "prompt_cache_retention",
+    "background",
+    "conversation",
+    "max_tool_calls",
+    "prompt",
+    "truncation",
+    "web_search_options",
+    "thinking",
+];
 
 const RESPONSES_REASONING_TEXT_FIELDS: &[(&str, bool)] = &[
     ("text", true),
@@ -414,11 +448,6 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
     let root = payload.as_object().ok_or_else(|| {
         "Responses request payload must be an object before OpenAI Chat encoding".to_string()
     })?;
-    let mut stage_context = Map::new();
-    if let Some(top_logprobs) = root.get("top_logprobs") {
-        stage_context.insert("top_logprobs".to_string(), top_logprobs.clone());
-        stage_context.insert("logprobs".to_string(), Value::Bool(true));
-    }
     let mut responses_request_extension = Map::new();
     if let Some(metadata) = root.get("metadata") {
         if !metadata.is_object() {
@@ -436,34 +465,46 @@ pub(super) fn build_v3_chat_canonical_request_from_responses_semantic(
         RESPONSES_REQUEST_EXTENSION_FIELDS,
         |&(key, _)| root.get(key).map(|value| (key.to_string(), value.clone())),
     ));
-    if !responses_request_extension.is_empty() {
-        stage_context.insert(
-            "request_extension".to_string(),
-            json!({"responses_request": Value::Object(responses_request_extension)}),
-        );
-    }
     let mut reasoning_fields = Map::new();
     project_responses_reasoning_to_chat_fields(root, &mut reasoning_fields)?;
-    stage_context.insert(
-        "reasoning_fields".to_string(),
-        Value::Object(reasoning_fields),
-    );
     let (messages, tools) = build_responses_chat_messages_and_tools(
         payload,
         entry_protocol == V3HubEntryProtocol::Responses,
     )?;
-    stage_context.insert("messages".to_string(), Value::Array(messages));
-    if !tools.is_empty() {
-        stage_context.insert("tools".to_string(), Value::Array(tools));
-    } else if let Some(tools) = root.get("tools").filter(|value| !value.is_null()) {
-        stage_context.insert("tools".to_string(), tools.clone());
+    let mut request = root.clone();
+    for key in RESPONSES_INBOUND_DROP_FIELDS {
+        request.remove(*key);
     }
-    run_stage_with_context(
-        V3Stage::RequestInbound,
-        "responses",
-        payload,
-        Some(&stage_context),
-    )
+    for key in RESPONSES_INBOUND_COPY_FIELDS {
+        if let Some(value) = root.get(*key) {
+            request.insert((*key).to_string(), value.clone());
+        }
+    }
+    if !request.contains_key("max_completion_tokens") {
+        if let Some(value) = root.get("max_output_tokens") {
+            request.insert("max_completion_tokens".to_string(), value.clone());
+        }
+    }
+    if let Some(top_logprobs) = root.get("top_logprobs") {
+        request.insert("top_logprobs".to_string(), top_logprobs.clone());
+        request.insert("logprobs".to_string(), Value::Bool(true));
+    }
+    request.insert("messages".to_string(), Value::Array(messages));
+    if !tools.is_empty() {
+        request.insert("tools".to_string(), Value::Array(tools));
+    } else if let Some(tools) = root.get("tools").filter(|value| !value.is_null()) {
+        request.insert("tools".to_string(), tools.clone());
+    }
+    if !responses_request_extension.is_empty() {
+        request.insert(
+            "routecodex_chat_extension".to_string(),
+            json!({"responses_request": Value::Object(responses_request_extension)}),
+        );
+    }
+    for (key, value) in reasoning_fields {
+        request.insert(key, value);
+    }
+    Ok(Value::Object(request))
 }
 
 const RESPONSES_REASONING_ALLOWED_FIELDS: &[(&str, bool)] = &[

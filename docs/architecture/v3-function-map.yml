@@ -4796,9 +4796,10 @@ features:
     request and response conversion. OpenAI Chat client request inbound,
     Responses provider response normalization and Responses client completed
     response outbound now run through the unified engine behind a temporary
-    runtime JSON bridge; Gemini client request inbound final assembly no longer
-    uses legacy stage_tables and is constructed directly pending IR switch;
-    runtime routing, transport and provider policy stay outside this owner.
+    runtime JSON bridge; Gemini and Responses client request inbound final
+    assemblies no longer use legacy stage_tables and are constructed directly
+    pending full IR switch; runtime routing, transport and provider policy stay
+    outside this owner.
   owner_crates:
   - routecodex-v3-protocol-ir
   owner_files:
@@ -4812,6 +4813,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_inbound_02_normalized.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_request_normalization.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs
   forbidden_paths:
   - v3/crates/routecodex-v3-protocols/src
   required_gates:
