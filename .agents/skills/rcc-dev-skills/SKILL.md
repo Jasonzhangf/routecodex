@@ -66,6 +66,7 @@ Review 的触发、角色与提交/集成顺序沿项目 AGENTS.md 和全局宿�
 | AppSDK 治理、验证 Skill 或文档结构 | [AppSDK 治理](../../../docs/agent-routing/50-appsdk-governance.md) |
 | DoR / DoD、变更类型矩阵 | [完成合同](../../../docs/agent-routing/05-foundation-contract.md) |
 | 错误分类、终态与幂等矩阵 | [错误与幂等合同](../../../docs/agent-routing/16-error-and-idempotency-contract.md) |
+| Provider 健康、冷却、恢复、故障处置 | [Provider 健康单状态/单表](references/15-provider-health-single-state.md) |
 | owner、路径或 gate 变化 | [绑定迁移](references/40-owner-registry.md) |
 | 首次偏离与请求/响应 dry-run | [Pipe debug](references/10-pipedebug-flow.md) |
 | 协议、SSE、continuation | [协议边界](references/25-protocol-sse-continuation-boundary.md) |
