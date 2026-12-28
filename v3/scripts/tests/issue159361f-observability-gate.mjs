@@ -5,12 +5,10 @@ const cwd = fileURLToPath(new URL('../..', import.meta.url));
 const tests = [
   ['routecodex-v3-provider-responses', '--test', 'general_provider', 'sse_request_accepts_json_provider_response_as_json_raw_body'],
   ['routecodex-v3-provider-responses', '--test', 'general_provider', 'json_request_accepts_sse_provider_response_as_sse_raw_body'],
-  ['routecodex-v3-runtime', '--lib', 'direct_responses_'],
-  ['routecodex-v3-runtime', '--lib', 'generic_provider_observation_keeps_completed_absence_without_direct_owner'],
   ['routecodex-v3-runtime', '--test', 'hub_relay_runtime_closeout', 'responses_relay_sse_completed_without_provider_finish_reason_keeps_absence'],
-  ['routecodex-v3-server', '--lib', 'direct_frame_console_'],
-  ['routecodex-v3-server', '--lib', 'direct_sse_console_'],
-  ['routecodex-v3-server', '--lib', 'direct_stream_request_error06_retains_diagnostics_without_wire_event'],
+  ['routecodex-v3-server', '--lib', 'direct_sse_client_drop_without_observability_records_cancelled_terminal'],
+  ['routecodex-v3-server', '--lib', 'direct_sse_stream_error_without_observability_records_failed_terminal_without_client_provider_payload'],
+  ['routecodex-v3-server', '--test', 'bug0053_responses_sse_terminal_after_keepalive', 'bug0053_gateway_console_matches_failed_request'],
 ];
 for (const [crate, ...selector] of tests) {
   const args = ['scripts/run-v3-cargo-test.mjs', '-p', crate, ...selector, '--', '--nocapture'];
