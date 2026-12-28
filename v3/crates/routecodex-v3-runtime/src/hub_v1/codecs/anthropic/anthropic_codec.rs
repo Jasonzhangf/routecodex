@@ -1024,23 +1024,56 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
     } else {
         None
     };
-    let mut stage_context = Map::new();
-    stage_context.insert(
-        "response_status".to_string(),
+    let mut response = payload
+        .as_object()
+        .ok_or(V3AnthropicCodecError::PayloadNotObject)?
+        .clone();
+    for key in [
+        "id",
+        "type",
+        "role",
+        "content",
+        "model",
+        "stop_reason",
+        "stop_sequence",
+        "stop_details",
+        "usage",
+    ] {
+        response.remove(key);
+    }
+    response.insert("object".to_string(), Value::String("response".to_string()));
+    response.insert(
+        "id".to_string(),
+        payload
+            .get("id")
+            .cloned()
+            .unwrap_or_else(|| Value::String("resp_anthropic_relay".to_string())),
+    );
+    response.insert(
+        "status".to_string(),
         Value::String(terminal.responses_status.to_string()),
     );
-    stage_context.insert("output_items".to_string(), Value::Array(output_items));
+    response.insert("output".to_string(), Value::Array(output_items));
+    if let Some(model) = payload.get("model") {
+        response.insert("model".to_string(), model.clone());
+    }
+    if let Some(usage) = payload
+        .get("usage")
+        .and_then(project_v3_responses_usage_from_canonical)
+    {
+        response.insert("usage".to_string(), usage);
+    }
     if let Some(reason) = terminal.incomplete_reason {
-        stage_context.insert("incomplete_details".to_string(), json!({"reason": reason}));
+        response.insert("incomplete_details".to_string(), json!({"reason": reason}));
     }
     if let Some(stop_details) = &terminal.stop_details {
-        stage_context.insert("stop_details".to_string(), stop_details.clone());
+        response.insert("stop_details".to_string(), stop_details.clone());
     }
     if let Some(metadata) = context.metadata().cloned() {
-        stage_context.insert("metadata".to_string(), metadata);
+        response.insert("metadata".to_string(), metadata);
     }
     if let Some(stop_sequence) = &terminal.stop_sequence {
-        stage_context.insert(
+        response.insert(
             "stop_sequence".to_string(),
             Value::String(stop_sequence.clone()),
         );
@@ -1057,12 +1090,6 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
             "project_v3_anthropic_message_as_responses_response_with_context",
         ));
     }
-    if let Some(usage) = payload
-        .get("usage")
-        .and_then(project_v3_responses_usage_from_canonical)
-    {
-        stage_context.insert("usage".to_string(), usage);
-    }
     let response_extension = if let Some(serialized) = &native_search_extension {
         Some(json!({ (ANTHROPIC_NATIVE_SEARCH_BLOCKS_RESPONSE_EXTENSION): serialized }))
     } else {
@@ -1077,19 +1104,10 @@ pub fn project_v3_anthropic_message_as_responses_response_with_context(
         }
     };
     if let Some(response_extension) = response_extension {
-        stage_context.insert("response_extension".to_string(), response_extension);
+        response.insert("routecodex_chat_extension".to_string(), response_extension);
     }
-    let response = crate::protocol_tables::stage_tables::run_stage_with_context(
-        crate::protocol_tables::stage_tables::V3Stage::ResponseInbound,
-        "anthropic",
-        payload,
-        Some(&stage_context),
-    )
-    .map_err(|_| V3AnthropicCodecError::MalformedField {
-        field: "response_inbound_stage_map",
-    })?;
     context.record_response_drops(&mut response_drops);
-    Ok(response)
+    Ok(Value::Object(response))
 }
 
 fn require_object(value: &Value) -> Result<&Map<String, Value>, V3AnthropicCodecError> {
