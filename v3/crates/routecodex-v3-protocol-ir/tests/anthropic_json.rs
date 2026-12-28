@@ -141,7 +141,14 @@ fn anthropic_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
             .map(|choice| choice.mode.as_ir_name()),
         Some("auto")
     );
-    assert!(decoded.value.extensions.get("thinking").is_some());
+    let reasoning = decoded
+        .value
+        .reasoning
+        .as_ref()
+        .expect("typed reasoning config");
+    assert_eq!(reasoning.max_tokens, Some(1024));
+    assert!(reasoning.extensions.get("type").is_some());
+    assert!(decoded.value.extensions.get("thinking").is_none());
     assert!(decoded.value.extensions.get("unknown").is_some());
     assert_eq!(decoded.stats.raw_value_clones, 0);
     assert_eq!(decoded.stats.deep_value_copies, 0);

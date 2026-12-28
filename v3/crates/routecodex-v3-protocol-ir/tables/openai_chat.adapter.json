@@ -25,11 +25,10 @@
         {"field": "tools", "op": "list", "wire": "tools", "node": "tool_declaration"},
         {"field": "tool_choice", "op": "tool_choice", "wire": "tool_choice", "shape": "openai_chat"},
         {"field": "response_format", "op": "response_format", "shape": "openai_chat"},
+        {"field": "reasoning", "op": "reasoning", "shape": "openai_chat"},
         {"field": "metadata", "op": "string_map", "wire": "metadata"}
       ],
-      "unsupported": [
-        {"field": "reasoning", "reason": "OpenAI Chat reasoning_effort is preserved as a raw extension in this phase"}
-      ]
+      "unsupported": []
     },
     "response": {
       "rules": [
@@ -201,11 +200,10 @@
         {"field": "tools", "op": "list", "wire": "tools", "node": "tool_declaration"},
         {"field": "tool_choice", "op": "tool_choice", "wire": "tool_choice", "shape": "openai_chat"},
         {"field": "response_format", "op": "response_format", "shape": "openai_chat"},
+        {"field": "reasoning", "op": "reasoning", "shape": "openai_chat"},
         {"field": "metadata", "op": "string_map", "wire": "metadata"}
       ],
-      "unsupported": [
-        {"field": "reasoning", "reason": "OpenAI Chat reasoning_effort is preserved as a raw extension in this phase"}
-      ]
+      "unsupported": []
     },
     "response": {
       "rules": [

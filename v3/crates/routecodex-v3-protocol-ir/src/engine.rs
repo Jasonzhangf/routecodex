@@ -10,8 +10,8 @@ use crate::registry::ProtocolRegistry;
 use crate::schema::schema_for;
 use crate::tables::{
     ContentEmbeddedSpec, FieldRule, ItemStreamSource, ItemVariantSpec, NodeRuleSet, Predicate,
-    ResponseFormatShape, RuleOp, StreamEventVariant, StreamMatch, ToolArgumentsWire,
-    ToolChoiceShape,
+    ReasoningShape, ResponseFormatShape, RuleOp, StreamEventVariant, StreamMatch,
+    ToolArgumentsWire, ToolChoiceShape,
 };
 use crate::types::{Direction, NodeKind, ProtocolId};
 use crate::wire::{Extensions, WireObject};
@@ -1383,6 +1383,58 @@ impl<'a> ProtocolIrEngine<'a> {
                         Some(decode_response_format_wire(protocol, *shape, raw, stats)?);
                 }
             }
+            RuleOp::Reasoning { shape } => {
+                let decoded = match shape {
+                    ReasoningShape::OpenaiChat => take_required(
+                        wire,
+                        "reasoning_effort",
+                        rule,
+                        protocol,
+                        direction,
+                        NodeKind::Request,
+                        stats,
+                    )?
+                    .map(|raw| decode_chat_reasoning_wire(protocol, raw))
+                    .transpose()?,
+                    ReasoningShape::Responses => take_required(
+                        wire,
+                        "reasoning",
+                        rule,
+                        protocol,
+                        direction,
+                        NodeKind::Request,
+                        stats,
+                    )?
+                    .map(|raw| decode_responses_reasoning_wire(protocol, &raw, stats))
+                    .transpose()?,
+                    ReasoningShape::Anthropic => {
+                        let thinking = wire.take("thinking");
+                        if thinking.is_some() {
+                            stats.wire_fields_consumed += 1;
+                        }
+                        let effort = take_path(
+                            wire,
+                            &["output_config".to_owned(), "effort".to_owned()],
+                            stats,
+                        )?;
+                        if thinking.is_none() && effort.is_none() {
+                            None
+                        } else {
+                            Some(decode_anthropic_reasoning_wire(
+                                protocol, thinking, effort, stats,
+                            )?)
+                        }
+                    }
+                    ReasoningShape::Gemini => {
+                        take_gemini_reasoning_wire(&mut value.sampling.extensions, stats)?
+                            .map(|raw| decode_gemini_reasoning_wire(protocol, &raw, stats))
+                            .transpose()?
+                    }
+                };
+                if let Some(reasoning) = decoded {
+                    value.reasoning = Some(reasoning);
+                }
+            }
             RuleOp::Hook {
                 hook_id,
                 wire: wire_keys,
@@ -1715,7 +1767,8 @@ impl<'a> ProtocolIrEngine<'a> {
             | RuleOp::ConstWhen { .. }
             | RuleOp::ToolArguments { .. }
             | RuleOp::ToolChoice { .. }
-            | RuleOp::ResponseFormat { .. } => {
+            | RuleOp::ResponseFormat { .. }
+            | RuleOp::Reasoning { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
                     direction,
@@ -2494,6 +2547,35 @@ impl<'a> ProtocolIrEngine<'a> {
                     }
                 }
             }
+            RuleOp::Reasoning { shape } => {
+                if let Some(reasoning) = request.reasoning.take() {
+                    let wrote = match *shape {
+                        ReasoningShape::Responses => encode_responses_reasoning(
+                            protocol,
+                            reasoning,
+                            diagnostics,
+                            wire,
+                            stats,
+                        )?,
+                        ReasoningShape::OpenaiChat => {
+                            encode_chat_reasoning(protocol, reasoning, diagnostics, wire)?
+                        }
+                        ReasoningShape::Anthropic => encode_anthropic_reasoning(
+                            protocol,
+                            reasoning,
+                            diagnostics,
+                            wire,
+                            stats,
+                        )?,
+                        ReasoningShape::Gemini => {
+                            encode_gemini_reasoning(protocol, reasoning, diagnostics, wire, stats)?
+                        }
+                    };
+                    if wrote {
+                        stats.wire_fields_emitted += 1;
+                    }
+                }
+            }
             RuleOp::Rest
             | RuleOp::Content { .. }
             | RuleOp::ContentPath { .. }
@@ -2819,7 +2901,8 @@ impl<'a> ProtocolIrEngine<'a> {
             | RuleOp::ConstWhen { .. }
             | RuleOp::ToolArguments { .. }
             | RuleOp::ToolChoice { .. }
-            | RuleOp::ResponseFormat { .. } => {
+            | RuleOp::ResponseFormat { .. }
+            | RuleOp::Reasoning { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
                     direction,
@@ -7744,6 +7827,331 @@ fn encode_tool_choice_wire(
             raw_from_serialize(&tool_config)
         }
     }
+}
+
+fn decode_chat_reasoning_wire(
+    protocol: ProtocolId,
+    raw: Box<RawValue>,
+) -> Result<ReasoningConfig, ProtocolIrError> {
+    let effort = parse_string(
+        protocol,
+        Direction::Decode,
+        NodeKind::Request,
+        "reasoning_effort",
+        &raw,
+    )?;
+    Ok(ReasoningConfig {
+        effort: Some(effort),
+        ..ReasoningConfig::default()
+    })
+}
+
+fn decode_reasoning_object(
+    protocol: ProtocolId,
+    raw: &RawValue,
+    effort_key: Option<&str>,
+    budget_key: Option<&str>,
+    summary_key: Option<&str>,
+    lowercase_effort: bool,
+    stats: &mut EngineStats,
+) -> Result<ReasoningConfig, ProtocolIrError> {
+    stats.nested_objects_decoded += 1;
+    let mut object = WireObject::parse(raw.get().as_bytes())?;
+    let mut config = ReasoningConfig::default();
+    if let Some(key) = effort_key {
+        if let Some(raw) = object.take(key) {
+            stats.wire_fields_consumed += 1;
+            let effort = parse_string(
+                protocol,
+                Direction::Decode,
+                NodeKind::ReasoningConfig,
+                "effort",
+                &raw,
+            )?;
+            config.effort = Some(if lowercase_effort {
+                effort.to_ascii_lowercase()
+            } else {
+                effort
+            });
+        }
+    }
+    if let Some(key) = budget_key {
+        if let Some(raw) = object.take(key) {
+            stats.wire_fields_consumed += 1;
+            config.max_tokens = Some(parse_u32(
+                protocol,
+                Direction::Decode,
+                NodeKind::ReasoningConfig,
+                "max_tokens",
+                &raw,
+            )?);
+        }
+    }
+    if let Some(key) = summary_key {
+        if let Some(raw) = object.take(key) {
+            stats.wire_fields_consumed += 1;
+            config.summary = Some(parse_string(
+                protocol,
+                Direction::Decode,
+                NodeKind::ReasoningConfig,
+                "summary",
+                &raw,
+            )?);
+        }
+    }
+    merge_remaining_extensions(&mut config.extensions, object, stats);
+    Ok(config)
+}
+
+fn decode_responses_reasoning_wire(
+    protocol: ProtocolId,
+    raw: &RawValue,
+    stats: &mut EngineStats,
+) -> Result<ReasoningConfig, ProtocolIrError> {
+    decode_reasoning_object(
+        protocol,
+        raw,
+        Some("effort"),
+        None,
+        Some("summary"),
+        false,
+        stats,
+    )
+}
+
+fn decode_anthropic_reasoning_wire(
+    protocol: ProtocolId,
+    thinking: Option<Box<RawValue>>,
+    effort: Option<Box<RawValue>>,
+    stats: &mut EngineStats,
+) -> Result<ReasoningConfig, ProtocolIrError> {
+    let mut config = match thinking {
+        Some(raw) => decode_reasoning_object(
+            protocol,
+            &raw,
+            None,
+            Some("budget_tokens"),
+            None,
+            false,
+            stats,
+        )?,
+        None => ReasoningConfig::default(),
+    };
+    if let Some(raw) = effort {
+        config.effort = Some(parse_string(
+            protocol,
+            Direction::Decode,
+            NodeKind::ReasoningConfig,
+            "effort",
+            &raw,
+        )?);
+    }
+    Ok(config)
+}
+
+fn take_gemini_reasoning_wire(
+    extensions: &mut Extensions,
+    stats: &mut EngineStats,
+) -> Result<Option<Box<RawValue>>, ProtocolIrError> {
+    let thinking = extensions.take("thinkingConfig");
+    if thinking.is_some() {
+        stats.wire_fields_consumed += 1;
+    }
+    Ok(thinking)
+}
+
+fn decode_gemini_reasoning_wire(
+    protocol: ProtocolId,
+    raw: &RawValue,
+    stats: &mut EngineStats,
+) -> Result<ReasoningConfig, ProtocolIrError> {
+    decode_reasoning_object(
+        protocol,
+        raw,
+        Some("thinkingLevel"),
+        Some("thinkingBudget"),
+        None,
+        true,
+        stats,
+    )
+}
+
+fn encode_responses_reasoning(
+    protocol: ProtocolId,
+    reasoning: ReasoningConfig,
+    diagnostics: &mut Vec<ConversionDiagnostic>,
+    wire: &mut WireObject,
+    stats: &mut EngineStats,
+) -> Result<bool, ProtocolIrError> {
+    if reasoning.max_tokens.is_some() {
+        push_reasoning_drop(
+            protocol,
+            diagnostics,
+            "Responses reasoning does not support max_tokens",
+        );
+    }
+    let mut object = WireObject::default();
+    if let Some(effort) = reasoning.effort {
+        object.insert_raw("effort", raw_string(&effort)?);
+    }
+    if let Some(summary) = reasoning.summary {
+        object.insert_raw("summary", raw_string(&summary)?);
+    }
+    for (key, raw) in reasoning.extensions.into_entries() {
+        object.insert_raw(key, raw);
+    }
+    if object.is_empty() {
+        return Ok(false);
+    }
+    stats.nested_objects_encoded += 1;
+    wire.insert_raw("reasoning", raw_from_serialize(&object)?);
+    Ok(true)
+}
+
+fn encode_chat_reasoning(
+    protocol: ProtocolId,
+    reasoning: ReasoningConfig,
+    diagnostics: &mut Vec<ConversionDiagnostic>,
+    wire: &mut WireObject,
+) -> Result<bool, ProtocolIrError> {
+    if reasoning.max_tokens.is_some()
+        || reasoning.summary.is_some()
+        || !reasoning.extensions.is_empty()
+    {
+        push_reasoning_drop(
+            protocol,
+            diagnostics,
+            "OpenAI Chat reasoning only supports reasoning_effort",
+        );
+    }
+    let Some(effort) = reasoning.effort else {
+        return Ok(false);
+    };
+    wire.insert_raw("reasoning_effort", raw_string(&effort)?);
+    Ok(true)
+}
+
+fn encode_anthropic_reasoning(
+    protocol: ProtocolId,
+    reasoning: ReasoningConfig,
+    diagnostics: &mut Vec<ConversionDiagnostic>,
+    wire: &mut WireObject,
+    stats: &mut EngineStats,
+) -> Result<bool, ProtocolIrError> {
+    if reasoning.summary.is_some() {
+        push_reasoning_drop(
+            protocol,
+            diagnostics,
+            "Anthropic thinking configuration does not support summary",
+        );
+    }
+    let ReasoningConfig {
+        effort,
+        max_tokens,
+        summary: _,
+        extensions,
+    } = reasoning;
+    let mut wrote = false;
+    let mut thinking = WireObject::default();
+    for (key, raw) in extensions.into_entries() {
+        thinking.insert_raw(key, raw);
+    }
+    if let Some(budget) = max_tokens {
+        thinking.insert_raw("budget_tokens", raw_from_serialize(&budget)?);
+        if thinking.get("type").is_none() {
+            thinking.insert_raw("type", raw_string("enabled")?);
+        }
+    }
+    if !thinking.is_empty() {
+        stats.nested_objects_encoded += 1;
+        wire.insert_raw("thinking", raw_from_serialize(&thinking)?);
+        wrote = true;
+    }
+    if let Some(effort) = effort {
+        if let Some(mapped) = map_anthropic_reasoning_effort(&effort) {
+            insert_path_raw(
+                wire,
+                &["output_config".to_owned(), "effort".to_owned()],
+                raw_string(mapped)?,
+            )?;
+            wrote = true;
+        } else {
+            push_reasoning_drop(
+                protocol,
+                diagnostics,
+                "Anthropic cannot represent reasoning effort value",
+            );
+        }
+    }
+    Ok(wrote)
+}
+
+fn map_anthropic_reasoning_effort(effort: &str) -> Option<&'static str> {
+    match effort.trim().to_ascii_lowercase().as_str() {
+        "none" | "minimal" | "low" => Some("low"),
+        "medium" => Some("medium"),
+        "high" => Some("high"),
+        "xhigh" => Some("xhigh"),
+        "max" => Some("max"),
+        _ => None,
+    }
+}
+
+fn encode_gemini_reasoning(
+    protocol: ProtocolId,
+    reasoning: ReasoningConfig,
+    diagnostics: &mut Vec<ConversionDiagnostic>,
+    wire: &mut WireObject,
+    stats: &mut EngineStats,
+) -> Result<bool, ProtocolIrError> {
+    if reasoning.summary.is_some() {
+        push_reasoning_drop(
+            protocol,
+            diagnostics,
+            "Gemini thinkingConfig does not support summary",
+        );
+    }
+    let ReasoningConfig {
+        effort,
+        max_tokens,
+        summary: _,
+        extensions,
+    } = reasoning;
+    let mut thinking = WireObject::default();
+    for (key, raw) in extensions.into_entries() {
+        thinking.insert_raw(key, raw);
+    }
+    if let Some(effort) = effort {
+        thinking.insert_raw("thinkingLevel", raw_string(&effort.to_ascii_uppercase())?);
+    }
+    if let Some(budget) = max_tokens {
+        thinking.insert_raw("thinkingBudget", raw_from_serialize(&budget)?);
+    }
+    if thinking.is_empty() {
+        return Ok(false);
+    }
+    stats.nested_objects_encoded += 1;
+    insert_path_raw(
+        wire,
+        &["generationConfig".to_owned(), "thinkingConfig".to_owned()],
+        raw_from_serialize(&thinking)?,
+    )?;
+    Ok(true)
+}
+
+fn push_reasoning_drop(
+    protocol: ProtocolId,
+    diagnostics: &mut Vec<ConversionDiagnostic>,
+    reason: &str,
+) {
+    diagnostics.push(ConversionDiagnostic::new(
+        protocol,
+        Direction::Encode,
+        NodeKind::Request,
+        "reasoning",
+        DiagnosticKind::DroppedOnEncode,
+        reason,
+    ));
 }
 
 fn decode_response_format_wire(

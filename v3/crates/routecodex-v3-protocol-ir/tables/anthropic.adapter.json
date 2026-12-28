@@ -54,11 +54,11 @@
           ]
         },
         {"field": "tools", "op": "list", "wire": "tools", "node": "tool_declaration"},
-        {"field": "tool_choice", "op": "tool_choice", "wire": "tool_choice", "shape": "anthropic"}
+        {"field": "tool_choice", "op": "tool_choice", "wire": "tool_choice", "shape": "anthropic"},
+        {"field": "reasoning", "op": "reasoning", "shape": "anthropic"}
       ],
       "unsupported": [
-        {"field": "response_format", "reason": "Anthropic has no response_format field; raw field is preserved in extensions"},
-        {"field": "reasoning", "reason": "Anthropic thinking configuration mapping is deferred; raw field is preserved in extensions"}
+        {"field": "response_format", "reason": "Anthropic has no response_format field; raw field is preserved in extensions"}
       ]
     },
     "response": {
@@ -342,11 +342,11 @@
           ]
         },
         {"field": "tools", "op": "list", "wire": "tools", "node": "tool_declaration"},
-        {"field": "tool_choice", "op": "tool_choice", "wire": "tool_choice", "shape": "anthropic"}
+        {"field": "tool_choice", "op": "tool_choice", "wire": "tool_choice", "shape": "anthropic"},
+        {"field": "reasoning", "op": "reasoning", "shape": "anthropic"}
       ],
       "unsupported": [
-        {"field": "response_format", "reason": "Anthropic has no response_format field"},
-        {"field": "reasoning", "reason": "Anthropic thinking configuration mapping is deferred"}
+        {"field": "response_format", "reason": "Anthropic has no response_format field"}
       ]
     },
     "response": {

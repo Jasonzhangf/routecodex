@@ -9,7 +9,7 @@
         {"field": "model", "op": "direct", "wire": "model"},
         {"field": "stream", "op": "direct", "wire": "stream"},
         {"field": "sampling", "op": "flatten", "wire": ["temperature", "top_p", "max_output_tokens"], "node": "sampling"},
-        {"field": "reasoning", "op": "nested", "wire": "reasoning", "node": "reasoning_config"},
+        {"field": "reasoning", "op": "reasoning", "shape": "responses"},
         {
           "field": "items",
           "op": "item_list",
@@ -236,7 +236,7 @@
         {"field": "model", "op": "direct", "wire": "model"},
         {"field": "stream", "op": "direct", "wire": "stream"},
         {"field": "sampling", "op": "flatten", "wire": ["temperature", "top_p", "max_output_tokens"], "node": "sampling"},
-        {"field": "reasoning", "op": "nested", "wire": "reasoning", "node": "reasoning_config"},
+        {"field": "reasoning", "op": "reasoning", "shape": "responses"},
         {
           "field": "items",
           "op": "item_list",
