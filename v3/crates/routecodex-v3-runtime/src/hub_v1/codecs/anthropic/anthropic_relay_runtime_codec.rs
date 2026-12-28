@@ -3,9 +3,20 @@ use super::{
     project_v3_responses_reasoning_item_as_anthropic_content, V3AnthropicCodecError,
     V3HubProviderWireProtocol, V3HubTransportIntent,
 };
-use crate::protocol_tables::stage_tables::{run_stage_with_context, V3Stage};
 use crate::protocol_tables::{map_value as table_map_value, V3TableDirection, V3TableKind};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
+
+const ANTHROPIC_RESPONSE_OUTBOUND_DROP_FIELDS: &[&str] = &[
+    "id",
+    "object",
+    "output",
+    "output_text",
+    "status",
+    "incomplete_details",
+    "usage",
+    "metadata",
+    "routecodex_chat_extension",
+];
 
 fn native_search_response_blocks(response: &Value) -> Result<Vec<Value>, V3AnthropicCodecError> {
     response
@@ -201,31 +212,29 @@ fn project_responses_message_to_anthropic(
         .get("id")
         .and_then(Value::as_str)
         .unwrap_or("response");
-    let mut context = Map::new();
-    context.insert(
-        "message_id".to_string(),
-        Value::String(response_id.replacen("resp_", "msg_", 1)),
-    );
-    context.insert(
-        "stop_reason".to_string(),
-        Value::String(responses_stop_reason_as_anthropic_stop_reason(object, has_tool).to_string()),
-    );
-    context.insert("content".to_string(), Value::Array(content));
-    if let Some(usage) = object
+    let message_id = response_id.replacen("resp_", "msg_", 1);
+    let stop_reason = responses_stop_reason_as_anthropic_stop_reason(object, has_tool).to_string();
+    let usage = object
         .get("usage")
-        .and_then(project_v3_anthropic_usage_from_canonical)
-    {
-        context.insert("usage".to_string(), usage);
+        .and_then(project_v3_anthropic_usage_from_canonical);
+    let mut output = object.clone();
+    for key in ANTHROPIC_RESPONSE_OUTBOUND_DROP_FIELDS {
+        output.remove(*key);
     }
-    run_stage_with_context(
-        V3Stage::ResponseOutbound,
-        "anthropic",
-        response,
-        Some(&context),
-    )
-    .map_err(|_| V3AnthropicCodecError::MalformedField {
-        field: "response_outbound_stage_map",
-    })
+    output.insert("type".to_string(), Value::String("message".to_string()));
+    output.insert("role".to_string(), Value::String("assistant".to_string()));
+    for key in ["model", "stop_details", "stop_sequence"] {
+        if let Some(value) = object.get(key) {
+            output.insert(key.to_string(), value.clone());
+        }
+    }
+    output.insert("id".to_string(), Value::String(message_id));
+    output.insert("stop_reason".to_string(), Value::String(stop_reason));
+    output.insert("content".to_string(), Value::Array(content));
+    if let Some(usage) = usage {
+        output.insert("usage".to_string(), usage);
+    }
+    Ok(Value::Object(output))
 }
 
 pub fn project_v3_responses_json_as_anthropic_events(

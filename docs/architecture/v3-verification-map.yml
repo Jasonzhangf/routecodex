@@ -3763,7 +3763,7 @@ features:
   status: active_runtime_conversion_switch
   change_risk: high
   owner_kind: rust_project_v3_protocol_ir_engine
-  owner_scope: Protocol-neutral typed IR, embedded adapter registry, shared capability hooks and one declarative conversion engine; OpenAI Chat request inbound, Responses provider response normalization and Responses client completed response outbound are switched production paths behind the temporary runtime JSON bridge, and Gemini and Responses client request inbound final assemblies, OpenAI Chat provider response to Responses semantic assembly, Responses provider request outbound assembly, and OpenAI Chat client response outbound assembly are being removed from legacy stage_tables.
+  owner_scope: Protocol-neutral typed IR, embedded adapter registry, shared capability hooks and one declarative conversion engine; OpenAI Chat request inbound, Responses provider response normalization and Responses client completed response outbound are switched production paths behind the temporary runtime JSON bridge, and Gemini and Responses client request inbound final assemblies, OpenAI Chat provider response to Responses semantic assembly, Responses provider request outbound assembly, OpenAI Chat client response outbound assembly, and Anthropic client response outbound assembly are being removed from legacy stage_tables.
   owner_modules:
   - v3/crates/routecodex-v3-protocol-ir
   - v3/crates/routecodex-v3-runtime/src/hub_v1/protocol_ir_bridge.rs
@@ -3775,6 +3775,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_chat_conversion.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs
   candidate_test_bindings:
   - node: protocol_ir_phase1
     level: blackbox
