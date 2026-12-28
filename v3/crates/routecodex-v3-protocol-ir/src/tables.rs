@@ -55,6 +55,8 @@ pub enum RuleOp {
     Enum {
         wire: String,
         values: BTreeMap<String, String>,
+        #[serde(default)]
+        preserve_wire: bool,
     },
     Const {
         value: Value,
@@ -63,6 +65,34 @@ pub enum RuleOp {
         wire: String,
         node: NodeKind,
     },
+    List {
+        wire: String,
+        node: NodeKind,
+    },
+    ItemList {
+        wire: String,
+        discriminant: String,
+        variants: BTreeMap<String, NodeKind>,
+        #[serde(default)]
+        default_node: Option<NodeKind>,
+    },
+    Content {
+        wire: String,
+    },
+    TextList {
+        wire: String,
+        text_key: String,
+        #[serde(default)]
+        item_type: Option<String>,
+    },
+    Flatten {
+        wire: Vec<String>,
+        node: NodeKind,
+    },
+    StringMap {
+        wire: String,
+    },
+    Rest,
     Hook {
         hook_id: String,
         wire: Vec<String>,

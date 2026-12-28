@@ -40,11 +40,11 @@ pub const SCHEMA_NODES: &[NodeSchema] = &[
     },
     NodeSchema {
         node: NodeKind::ToolCall,
-        fields: &["id", "name", "namespace", "arguments"],
+        fields: &["kind", "id", "name", "namespace", "arguments"],
     },
     NodeSchema {
         node: NodeKind::ToolResult,
-        fields: &["call_id", "name", "content", "is_error"],
+        fields: &["kind", "call_id", "name", "content", "is_error"],
     },
     NodeSchema {
         node: NodeKind::Reasoning,

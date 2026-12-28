@@ -284,7 +284,11 @@ fn validate_field_rule(
         RuleOp::Direct { wire } => {
             require_wire(table, direction, node, &rule.field, wire)?;
         }
-        RuleOp::Enum { wire, values } => {
+        RuleOp::Enum {
+            wire,
+            values,
+            preserve_wire: _,
+        } => {
             require_wire(table, direction, node, &rule.field, wire)?;
             if values.is_empty() {
                 return Err(ProtocolIrError::InvalidEnumMapping {
@@ -306,7 +310,7 @@ fn validate_field_rule(
                         message: "enum keys and values must not be empty".to_owned(),
                     });
                 }
-                if !targets.insert(ir_value.as_str()) {
+                if direction == Direction::Encode && !targets.insert(ir_value.as_str()) {
                     return Err(ProtocolIrError::InvalidEnumMapping {
                         table_id: table.table_id.clone(),
                         direction,
@@ -323,15 +327,82 @@ fn validate_field_rule(
             node: nested_node,
         } => {
             require_wire(table, direction, node, &rule.field, wire)?;
-            if schema_for(*nested_node).is_none() {
+            require_node(table, direction, node, &rule.field, *nested_node)?;
+        }
+        RuleOp::List {
+            wire,
+            node: nested_node,
+        } => {
+            require_wire(table, direction, node, &rule.field, wire)?;
+            require_node(table, direction, node, &rule.field, *nested_node)?;
+        }
+        RuleOp::ItemList {
+            wire,
+            discriminant,
+            variants,
+            default_node,
+        } => {
+            require_wire(table, direction, node, &rule.field, wire)?;
+            if discriminant.trim().is_empty() {
                 return Err(ProtocolIrError::Schema(format!(
-                    "{} {direction}/{node}.{}: unknown nested node {}",
-                    table.table_id,
-                    rule.field,
-                    nested_node.as_str()
+                    "{} {direction}/{node}.{}: item list discriminant must not be empty",
+                    table.table_id, rule.field
+                )));
+            }
+            if variants.is_empty() && default_node.is_none() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: item list requires variants or default_node",
+                    table.table_id, rule.field
+                )));
+            }
+            for (wire_kind, variant_node) in variants {
+                if wire_kind.trim().is_empty() {
+                    return Err(ProtocolIrError::Schema(format!(
+                        "{} {direction}/{node}.{}: item list variant key must not be empty",
+                        table.table_id, rule.field
+                    )));
+                }
+                require_node(table, direction, node, &rule.field, *variant_node)?;
+            }
+            if let Some(default_node) = default_node {
+                require_node(table, direction, node, &rule.field, *default_node)?;
+            }
+        }
+        RuleOp::Content { wire } => {
+            require_wire(table, direction, node, &rule.field, wire)?;
+        }
+        RuleOp::TextList {
+            wire,
+            text_key,
+            item_type: _,
+        } => {
+            require_wire(table, direction, node, &rule.field, wire)?;
+            if text_key.trim().is_empty() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: text list text_key must not be empty",
+                    table.table_id, rule.field
                 )));
             }
         }
+        RuleOp::Flatten {
+            wire,
+            node: nested_node,
+        } => {
+            if wire.is_empty() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: flatten requires at least one wire field",
+                    table.table_id, rule.field
+                )));
+            }
+            for wire_field in wire {
+                require_wire(table, direction, node, &rule.field, wire_field)?;
+            }
+            require_node(table, direction, node, &rule.field, *nested_node)?;
+        }
+        RuleOp::StringMap { wire } => {
+            require_wire(table, direction, node, &rule.field, wire)?;
+        }
+        RuleOp::Rest => {}
         RuleOp::Hook { hook_id, wire } => {
             if hook_id.trim().is_empty() {
                 return Err(ProtocolIrError::Schema(format!(
@@ -384,6 +455,23 @@ fn require_wire(
         return Err(ProtocolIrError::Schema(format!(
             "{} {direction}/{node}.{field}: wire field must not be empty",
             table.table_id
+        )));
+    }
+    Ok(())
+}
+
+fn require_node(
+    table: &ProtocolAdapterTable,
+    direction: Direction,
+    node: NodeKind,
+    field: &str,
+    nested_node: NodeKind,
+) -> Result<(), ProtocolIrError> {
+    if schema_for(nested_node).is_none() {
+        return Err(ProtocolIrError::Schema(format!(
+            "{} {direction}/{node}.{field}: unknown nested node {}",
+            table.table_id,
+            nested_node.as_str()
         )));
     }
     Ok(())

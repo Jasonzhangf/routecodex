@@ -2,44 +2,138 @@
   "schema_version": 1,
   "table_id": "responses.adapter",
   "protocol": "responses",
-  "capabilities": ["text", "streaming", "reasoning", "usage"],
+  "capabilities": ["text", "streaming", "tools", "reasoning", "usage"],
   "decode": {
     "request": {
       "rules": [
         {"field": "model", "op": "direct", "wire": "model"},
         {"field": "stream", "op": "direct", "wire": "stream"},
-        {"field": "reasoning", "op": "nested", "wire": "reasoning", "node": "reasoning_config"}
+        {"field": "sampling", "op": "flatten", "wire": ["temperature", "top_p", "max_output_tokens"], "node": "sampling"},
+        {"field": "reasoning", "op": "nested", "wire": "reasoning", "node": "reasoning_config"},
+        {
+          "field": "items",
+          "op": "item_list",
+          "wire": "input",
+          "discriminant": "type",
+          "default_node": "message",
+          "variants": {
+            "message": "message",
+            "function_call": "tool_call",
+            "custom_tool_call": "tool_call",
+            "function_call_output": "tool_result",
+            "custom_tool_call_output": "tool_result",
+            "reasoning": "reasoning"
+          }
+        },
+        {"field": "tools", "op": "list", "wire": "tools", "node": "tool_declaration"},
+        {"field": "metadata", "op": "string_map", "wire": "metadata"}
       ],
-      "unsupported_all": "Phase 1 scaffold: Responses request fields outside model/stream/reasoning are not mapped yet"
+      "unsupported": [
+        {"field": "tool_choice", "reason": "Responses tool_choice structured mapping is deferred to a shared tool-choice hook; raw field is preserved in extensions"},
+        {"field": "response_format", "reason": "Responses text.format mapping is deferred; raw field is preserved in extensions"}
+      ]
     },
     "response": {
       "rules": [
         {"field": "id", "op": "direct", "wire": "id"},
         {"field": "model", "op": "direct", "wire": "model"},
         {"field": "status", "op": "enum", "wire": "status", "values": {"queued": "queued", "in_progress": "in_progress", "completed": "completed", "incomplete": "incomplete", "failed": "failed", "cancelled": "cancelled"}},
+        {
+          "field": "items",
+          "op": "item_list",
+          "wire": "output",
+          "discriminant": "type",
+          "variants": {
+            "message": "message",
+            "function_call": "tool_call",
+            "custom_tool_call": "tool_call",
+            "function_call_output": "tool_result",
+            "custom_tool_call_output": "tool_result",
+            "reasoning": "reasoning"
+          }
+        },
         {"field": "usage", "op": "nested", "wire": "usage", "node": "usage"}
       ],
-      "unsupported_all": "Phase 1 scaffold: Responses response items/finish are not mapped yet"
+      "unsupported": [
+        {"field": "finish", "reason": "Responses finish reason is derived from status/incomplete_details in a shared hook; incomplete_details is preserved in extensions"}
+      ]
     },
-    "message": {"unsupported_all": "Phase 1 scaffold: message node not mapped yet"},
-    "content_part": {"unsupported_all": "Phase 1 scaffold: content_part node not mapped yet"},
-    "tool_declaration": {"unsupported_all": "Phase 1 scaffold: tool_declaration node not mapped yet"},
-    "tool_call": {"unsupported_all": "Phase 1 scaffold: tool_call node not mapped yet"},
-    "tool_result": {"unsupported_all": "Phase 1 scaffold: tool_result node not mapped yet"},
-    "reasoning": {"unsupported_all": "Phase 1 scaffold: reasoning node not mapped yet"},
-    "sampling": {"unsupported_all": "Phase 1 scaffold: sampling node not mapped yet"},
+    "message": {
+      "rules": [
+        {"field": "role", "op": "direct", "wire": "role"},
+        {"field": "content", "op": "content", "wire": "content"},
+        {"field": "name", "op": "direct", "wire": "name"}
+      ]
+    },
+    "content_part": {
+      "rules": [
+        {"field": "kind", "op": "enum", "wire": "type", "preserve_wire": true, "values": {"input_text": "text", "output_text": "text", "text": "text", "refusal": "refusal", "input_image": "image", "image_url": "image", "input_audio": "audio", "input_file": "file"}},
+        {"field": "text", "op": "direct", "wire": "text"},
+        {"field": "url", "op": "direct", "wire": "image_url"}
+      ],
+      "unsupported": [
+        {"field": "data", "reason": "Inline media data is preserved through raw content part extensions"},
+        {"field": "media_type", "reason": "Media type is preserved through raw content part extensions"}
+      ]
+    },
+    "tool_declaration": {
+      "rules": [
+        {"field": "kind", "op": "direct", "wire": "type"},
+        {"field": "name", "op": "direct", "wire": "name"},
+        {"field": "description", "op": "direct", "wire": "description"},
+        {"field": "payload", "op": "rest"}
+      ]
+    },
+    "tool_call": {
+      "rules": [
+        {"field": "kind", "op": "enum", "wire": "type", "values": {"function_call": "function", "custom_tool_call": "custom"}},
+        {"field": "id", "op": "direct", "wire": "call_id"},
+        {"field": "name", "op": "direct", "wire": "name"},
+        {"field": "namespace", "op": "direct", "wire": "namespace"},
+        {"field": "arguments", "op": "direct", "wire": "arguments"}
+      ]
+    },
+    "tool_result": {
+      "rules": [
+        {"field": "kind", "op": "enum", "wire": "type", "values": {"function_call_output": "function", "custom_tool_call_output": "custom"}},
+        {"field": "call_id", "op": "direct", "wire": "call_id"},
+        {"field": "name", "op": "direct", "wire": "name"},
+        {"field": "content", "op": "content", "wire": "output"},
+        {"field": "is_error", "op": "direct", "wire": "is_error"}
+      ]
+    },
+    "reasoning": {
+      "rules": [
+        {"field": "id", "op": "direct", "wire": "id"},
+        {"field": "summary", "op": "text_list", "wire": "summary", "text_key": "text", "item_type": "summary_text"},
+        {"field": "content", "op": "text_list", "wire": "content", "text_key": "text", "item_type": "reasoning_text"},
+        {"field": "encrypted_content", "op": "direct", "wire": "encrypted_content"}
+      ],
+      "unsupported_all": "opaque reasoning payloads are preserved through raw extensions"
+    },
+    "sampling": {
+      "rules": [
+        {"field": "temperature", "op": "direct", "wire": "temperature"},
+        {"field": "top_p", "op": "direct", "wire": "top_p"},
+        {"field": "max_output_tokens", "op": "direct", "wire": "max_output_tokens"}
+      ],
+      "unsupported_all": "top_k/stop/seed are not representable at Responses top level"
+    },
     "reasoning_config": {
-      "rules": [{"field": "effort", "op": "direct", "wire": "effort"}],
-      "unsupported_all": "Phase 1 scaffold: only reasoning.effort is mapped"
+      "rules": [
+        {"field": "effort", "op": "direct", "wire": "effort"},
+        {"field": "summary", "op": "direct", "wire": "summary"}
+      ],
+      "unsupported_all": "Responses reasoning max_tokens is not mapped in this phase"
     },
-    "tool_choice": {"unsupported_all": "Phase 1 scaffold: tool_choice node not mapped yet"},
+    "tool_choice": {"unsupported_all": "Responses tool_choice node mapping is deferred"},
     "usage": {
       "rules": [
         {"field": "input_tokens", "op": "direct", "wire": "input_tokens"},
         {"field": "output_tokens", "op": "direct", "wire": "output_tokens"},
         {"field": "total_tokens", "op": "direct", "wire": "total_tokens"}
       ],
-      "unsupported_all": "Phase 1 scaffold: detailed usage tokens are not mapped yet"
+      "unsupported_all": "Detailed usage tokens are preserved as usage extensions"
     },
     "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
   },
@@ -48,38 +142,132 @@
       "rules": [
         {"field": "model", "op": "direct", "wire": "model"},
         {"field": "stream", "op": "direct", "wire": "stream"},
-        {"field": "reasoning", "op": "nested", "wire": "reasoning", "node": "reasoning_config"}
+        {"field": "sampling", "op": "flatten", "wire": ["temperature", "top_p", "max_output_tokens"], "node": "sampling"},
+        {"field": "reasoning", "op": "nested", "wire": "reasoning", "node": "reasoning_config"},
+        {
+          "field": "items",
+          "op": "item_list",
+          "wire": "input",
+          "discriminant": "type",
+          "default_node": "message",
+          "variants": {
+            "message": "message",
+            "function_call": "tool_call",
+            "custom_tool_call": "tool_call",
+            "function_call_output": "tool_result",
+            "custom_tool_call_output": "tool_result",
+            "reasoning": "reasoning"
+          }
+        },
+        {"field": "tools", "op": "list", "wire": "tools", "node": "tool_declaration"},
+        {"field": "metadata", "op": "string_map", "wire": "metadata"}
       ],
-      "unsupported_all": "Phase 1 scaffold: Responses request fields outside model/stream/reasoning are not mapped yet"
+      "unsupported": [
+        {"field": "tool_choice", "reason": "Responses tool_choice structured mapping is deferred to a shared tool-choice hook"},
+        {"field": "response_format", "reason": "Responses text.format mapping is deferred"}
+      ]
     },
     "response": {
       "rules": [
         {"field": "id", "op": "direct", "wire": "id"},
         {"field": "model", "op": "direct", "wire": "model"},
         {"field": "status", "op": "enum", "wire": "status", "values": {"queued": "queued", "in_progress": "in_progress", "completed": "completed", "incomplete": "incomplete", "failed": "failed", "cancelled": "cancelled"}},
+        {
+          "field": "items",
+          "op": "item_list",
+          "wire": "output",
+          "discriminant": "type",
+          "variants": {
+            "message": "message",
+            "function_call": "tool_call",
+            "custom_tool_call": "tool_call",
+            "function_call_output": "tool_result",
+            "custom_tool_call_output": "tool_result",
+            "reasoning": "reasoning"
+          }
+        },
         {"field": "usage", "op": "nested", "wire": "usage", "node": "usage"}
       ],
-      "unsupported_all": "Phase 1 scaffold: Responses response items/finish are not mapped yet"
+      "unsupported": [
+        {"field": "finish", "reason": "Responses finish reason is derived from status/incomplete_details in a shared hook"}
+      ]
     },
-    "message": {"unsupported_all": "Phase 1 scaffold: message node not mapped yet"},
-    "content_part": {"unsupported_all": "Phase 1 scaffold: content_part node not mapped yet"},
-    "tool_declaration": {"unsupported_all": "Phase 1 scaffold: tool_declaration node not mapped yet"},
-    "tool_call": {"unsupported_all": "Phase 1 scaffold: tool_call node not mapped yet"},
-    "tool_result": {"unsupported_all": "Phase 1 scaffold: tool_result node not mapped yet"},
-    "reasoning": {"unsupported_all": "Phase 1 scaffold: reasoning node not mapped yet"},
-    "sampling": {"unsupported_all": "Phase 1 scaffold: sampling node not mapped yet"},
+    "message": {
+      "rules": [
+        {"field": "role", "op": "direct", "wire": "role"},
+        {"field": "content", "op": "content", "wire": "content"},
+        {"field": "name", "op": "direct", "wire": "name"}
+      ]
+    },
+    "content_part": {
+      "rules": [
+        {"field": "kind", "op": "enum", "wire": "type", "values": {"input_text": "text", "refusal": "refusal", "input_image": "image", "input_audio": "audio", "input_file": "file"}},
+        {"field": "text", "op": "direct", "wire": "text"},
+        {"field": "url", "op": "direct", "wire": "image_url"}
+      ],
+      "unsupported": [
+        {"field": "data", "reason": "Inline media data is preserved through raw content part extensions"},
+        {"field": "media_type", "reason": "Media type is preserved through raw content part extensions"}
+      ]
+    },
+    "tool_declaration": {
+      "rules": [
+        {"field": "kind", "op": "direct", "wire": "type"},
+        {"field": "name", "op": "direct", "wire": "name"},
+        {"field": "description", "op": "direct", "wire": "description"},
+        {"field": "payload", "op": "rest"}
+      ]
+    },
+    "tool_call": {
+      "rules": [
+        {"field": "kind", "op": "enum", "wire": "type", "values": {"function_call": "function", "custom_tool_call": "custom"}},
+        {"field": "id", "op": "direct", "wire": "call_id"},
+        {"field": "name", "op": "direct", "wire": "name"},
+        {"field": "namespace", "op": "direct", "wire": "namespace"},
+        {"field": "arguments", "op": "direct", "wire": "arguments"}
+      ]
+    },
+    "tool_result": {
+      "rules": [
+        {"field": "kind", "op": "enum", "wire": "type", "values": {"function_call_output": "function", "custom_tool_call_output": "custom"}},
+        {"field": "call_id", "op": "direct", "wire": "call_id"},
+        {"field": "name", "op": "direct", "wire": "name"},
+        {"field": "content", "op": "content", "wire": "output"},
+        {"field": "is_error", "op": "direct", "wire": "is_error"}
+      ]
+    },
+    "reasoning": {
+      "rules": [
+        {"field": "id", "op": "direct", "wire": "id"},
+        {"field": "summary", "op": "text_list", "wire": "summary", "text_key": "text", "item_type": "summary_text"},
+        {"field": "content", "op": "text_list", "wire": "content", "text_key": "text", "item_type": "reasoning_text"},
+        {"field": "encrypted_content", "op": "direct", "wire": "encrypted_content"}
+      ],
+      "unsupported_all": "opaque reasoning payloads are preserved through raw extensions"
+    },
+    "sampling": {
+      "rules": [
+        {"field": "temperature", "op": "direct", "wire": "temperature"},
+        {"field": "top_p", "op": "direct", "wire": "top_p"},
+        {"field": "max_output_tokens", "op": "direct", "wire": "max_output_tokens"}
+      ],
+      "unsupported_all": "top_k/stop/seed are not representable at Responses top level"
+    },
     "reasoning_config": {
-      "rules": [{"field": "effort", "op": "direct", "wire": "effort"}],
-      "unsupported_all": "Phase 1 scaffold: only reasoning.effort is mapped"
+      "rules": [
+        {"field": "effort", "op": "direct", "wire": "effort"},
+        {"field": "summary", "op": "direct", "wire": "summary"}
+      ],
+      "unsupported_all": "Responses reasoning max_tokens is not mapped in this phase"
     },
-    "tool_choice": {"unsupported_all": "Phase 1 scaffold: tool_choice node not mapped yet"},
+    "tool_choice": {"unsupported_all": "Responses tool_choice node mapping is deferred"},
     "usage": {
       "rules": [
         {"field": "input_tokens", "op": "direct", "wire": "input_tokens"},
         {"field": "output_tokens", "op": "direct", "wire": "output_tokens"},
         {"field": "total_tokens", "op": "direct", "wire": "total_tokens"}
       ],
-      "unsupported_all": "Phase 1 scaffold: detailed usage tokens are not mapped yet"
+      "unsupported_all": "Detailed usage tokens are preserved as usage extensions"
     },
     "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
   }
