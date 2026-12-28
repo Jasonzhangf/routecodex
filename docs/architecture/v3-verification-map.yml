@@ -3745,7 +3745,7 @@ features:
   status: active_table_source
   change_risk: medium
   owner_kind: rust_project_v3_protocol_table_source
-  owner_scope: JSON table infrastructure for inbound/outbound protocol conversion; tables are the source of truth; protocol_tables.rs loads, validates fail-fast and executes transforms via a Rust registry.
+  owner_scope: JSON table infrastructure for inbound/outbound protocol conversion; tables are the source of truth; protocol_tables.rs loads and validates fail-fast for pure lookup; the legacy stage transform engine and six stage maps are deleted.
   owner_modules:
   - v3/crates/routecodex-v3-protocols/src/protocol_tables.rs
   - v3/crates/routecodex-v3-runtime/tables
@@ -3763,7 +3763,7 @@ features:
   status: active_runtime_conversion_switch
   change_risk: high
   owner_kind: rust_project_v3_protocol_ir_engine
-  owner_scope: Protocol-neutral typed IR, embedded adapter registry, shared capability hooks and one declarative conversion engine; OpenAI Chat request inbound, Responses provider response normalization and Responses client completed response outbound are switched production paths behind the temporary runtime JSON bridge, and Gemini and Responses client request inbound final assemblies, OpenAI Chat provider response to Responses semantic assembly, Responses provider request outbound assembly, OpenAI Chat client response outbound assembly, and Anthropic client request inbound, request outbound and response outbound assemblies, Anthropic provider response inbound normalization, Gemini provider response inbound plus Gemini client response outbound assemblies, OpenAI Chat request outbound post-projection normalization, and request process token-limit alias normalization are being removed from legacy stage_tables.
+  owner_scope: Protocol-neutral typed IR, embedded adapter registry, shared capability hooks and one declarative conversion engine; OpenAI Chat request inbound, Responses provider response normalization and Responses client completed response outbound are switched production paths behind the temporary runtime JSON bridge, and Gemini and Responses client request inbound final assemblies, OpenAI Chat provider response to Responses semantic assembly, Responses provider request outbound assembly, OpenAI Chat client response outbound assembly, and Anthropic client request inbound, request outbound and response outbound assemblies, Anthropic provider response inbound normalization, Gemini provider response inbound plus Gemini client response outbound assemblies, OpenAI Chat request outbound post-projection normalization, and request process token-limit alias normalization are being removed from legacy stage_tables; the legacy stage_tables module and six stage map files are deleted and runtime has zero references.
   owner_modules:
   - v3/crates/routecodex-v3-protocol-ir
   - v3/crates/routecodex-v3-runtime/src/hub_v1/protocol_ir_bridge.rs
