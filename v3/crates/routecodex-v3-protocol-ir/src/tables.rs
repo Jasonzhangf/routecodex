@@ -34,6 +34,10 @@ pub struct ItemVariantSpec {
     pub node: NodeKind,
     #[serde(default)]
     pub embedded: Vec<EmbeddedItemList>,
+    #[serde(default)]
+    pub content_embedded: Vec<ContentEmbeddedSpec>,
+    #[serde(default)]
+    pub wrap: Option<ContentWrap>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -41,6 +45,40 @@ pub struct ItemVariantSpec {
 pub struct EmbeddedItemList {
     pub wire: String,
     pub node: NodeKind,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContentEmbeddedSpec {
+    pub wire: String,
+    pub discriminant: String,
+    pub variants: BTreeMap<String, NodeKind>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContentWrap {
+    pub wire_field: String,
+    #[serde(default)]
+    pub inject: BTreeMap<String, Value>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemStreamSource {
+    pub wire: String,
+    #[serde(default)]
+    pub item_field: Option<String>,
+    #[serde(default)]
+    pub index_field: Option<String>,
+    #[serde(default)]
+    pub discriminant: Option<String>,
+    #[serde(default)]
+    pub variants: BTreeMap<String, ItemVariantSpec>,
+    #[serde(default)]
+    pub default_node: Option<NodeKind>,
+    #[serde(default)]
+    pub text_message_role: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -57,6 +95,8 @@ pub struct FieldRule {
     pub required: bool,
     #[serde(default)]
     pub predicate: Option<Predicate>,
+    #[serde(default)]
+    pub omit_when: Option<String>,
     #[serde(flatten)]
     pub op: RuleOp,
 }
@@ -72,6 +112,8 @@ pub enum RuleOp {
         values: BTreeMap<String, String>,
         #[serde(default)]
         preserve_wire: bool,
+        #[serde(default)]
+        preserve_unknown: bool,
     },
     Const {
         value: Value,
@@ -123,6 +165,9 @@ pub enum RuleOp {
         variants: BTreeMap<String, ItemVariantSpec>,
         #[serde(default)]
         default_node: Option<NodeKind>,
+    },
+    ItemStreams {
+        sources: Vec<ItemStreamSource>,
     },
     Rest,
     Hook {
