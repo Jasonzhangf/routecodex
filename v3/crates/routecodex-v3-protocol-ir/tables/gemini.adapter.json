@@ -196,13 +196,15 @@
           "path": ["functionResponse", "id"],
           "omit_when": ""
         },
-        {"field": "name", "op": "path", "path": ["functionResponse", "name"]}
-      ],
-      "unsupported": [
+        {"field": "name", "op": "path", "path": ["functionResponse", "name"]},
         {
           "field": "content",
-          "reason": "Gemini functionResponse.response is preserved in the raw functionResponse extension"
-        },
+          "op": "content_path",
+          "path": ["functionResponse", "response", "output"],
+          "collapse": true
+        }
+      ],
+      "unsupported": [
         {"field": "is_error", "reason": "Gemini functionResponse has no is_error field"}
       ]
     },
@@ -498,13 +500,15 @@
           "path": ["functionResponse", "id"],
           "omit_when": ""
         },
-        {"field": "name", "op": "path", "path": ["functionResponse", "name"]}
-      ],
-      "unsupported": [
+        {"field": "name", "op": "path", "path": ["functionResponse", "name"]},
         {
           "field": "content",
-          "reason": "Gemini functionResponse.response is preserved in the raw functionResponse extension"
-        },
+          "op": "content_path",
+          "path": ["functionResponse", "response", "output"],
+          "collapse": true
+        }
+      ],
+      "unsupported": [
         {"field": "is_error", "reason": "Gemini functionResponse has no is_error field"}
       ]
     },

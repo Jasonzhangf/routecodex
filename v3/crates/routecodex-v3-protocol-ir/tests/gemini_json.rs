@@ -121,15 +121,8 @@ fn gemini_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
     };
     assert_eq!(result.call_id, "call_1");
     assert_eq!(result.name.as_deref(), Some("lookup"));
-    let function_response: Value = serde_json::from_str(
-        result
-            .extensions
-            .get("functionResponse")
-            .expect("raw functionResponse extension")
-            .get(),
-    )
-    .expect("functionResponse value");
-    assert_eq!(function_response["response"]["output"], "result text");
+    assert_eq!(result.content.len(), 1);
+    assert_eq!(content_text(&result.content[0]), "result text");
 
     assert!(decoded.value.extensions.get("toolConfig").is_some());
     assert!(decoded.value.extensions.get("unknown").is_some());

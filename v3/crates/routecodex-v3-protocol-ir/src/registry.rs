@@ -651,6 +651,26 @@ fn validate_field_rule(
                 )));
             }
         }
+        RuleOp::ContentPath { path, .. } => {
+            if node != NodeKind::Message && node != NodeKind::ToolResult {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: content_path is only valid for message/content fields",
+                    table.table_id, rule.field
+                )));
+            }
+            if rule.field != "content" {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: content_path is only valid for content fields",
+                    table.table_id, rule.field
+                )));
+            }
+            if path.is_empty() || path.iter().any(|segment| segment.trim().is_empty()) {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: content_path path must not be empty",
+                    table.table_id, rule.field
+                )));
+            }
+        }
         RuleOp::ItemStream {
             wire,
             item_field,
