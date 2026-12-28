@@ -284,6 +284,7 @@ impl PlanExecutionOperator {
         // not excluded by local capacity state; a real Provider failure switches
         // to the next declared candidate on the following iteration.
         let mut local_skipped_identities = BTreeSet::new();
+        let mut remaining_occurrence_retries = expanded.candidates.len().saturating_mul(2).max(4);
         let mut preferred = self.preferred_selected.clone();
         let selected = loop {
             let was_preferred = preferred.is_some();
@@ -387,15 +388,16 @@ impl PlanExecutionOperator {
                 let saturated_now = tracker.is_blocked_by_local_fifo_or_backoff(&in_flight_key)
                     || tracker.in_flight(&in_flight_key)
                         >= choice.candidate.initial_concurrency_budget as usize;
-                if !((was_preferred || self.request_execution_control.is_none())
-                    && saturated_now
-                    && !failed_retry)
-                {
+                if !(was_preferred && saturated_now && !failed_retry) {
                     if let Some(control) = self.request_execution_control.as_ref() {
                         control.record_undispatched_identity_skip(identity.clone());
                     }
-                    local_skipped_identities.insert(identity);
                 }
+                local_skipped_identities.insert(identity);
+            } else if remaining_occurrence_retries > 0 {
+                remaining_occurrence_retries -= 1;
+            } else {
+                local_skipped_identities.insert(identity);
             }
         };
         let decision = match self.decide_execution_mode(selected) {
@@ -1089,6 +1091,172 @@ fn concurrency_wait_step_table_covers_all_wait_states() {
             deadline_expired: false,
         }),
         V3ConcurrencyWaitAction::AwaitSlotUntilDeadline
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn preplan_soft_drain_sticky_bound_rotated_account_terminates_without_spin() {
+    use routecodex_v3_config::{
+        compile_v3_config_05_manifest, parse_v3_config_02_authoring, V3ProviderAccountRotation,
+    };
+    use routecodex_v3_provider_responses::V3ProviderHealthStore;
+    use routecodex_v3_target::{V3ActiveKeyIdentity, V3RouteAffinityConfig, V3RouteAffinityMode};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let authoring = parse_v3_config_02_authoring(
+        r#"
+version = 3
+
+[servers.test]
+bind = "127.0.0.1"
+port = 4444
+routing_group = "default"
+sticky_policy = "cache_lock"
+sticky_long_context_tokens = 1
+[servers.test.execution]
+allowed_modes = ["direct"]
+allowed_invocation_sources = ["client"]
+allowed_transports = ["json"]
+
+[providers.xingchiapi]
+type = "responses"
+base_url = "http://xingchi.invalid/v1"
+default_model = "gpt-6.3-astra"
+cache_stable = true
+auth = { type = "api_key", entries = [{ alias = "k1", env = "K1" }, { alias = "k2", env = "K2" }] }
+[providers.xingchiapi.models."gpt-6.3-astra"]
+wire_name = "gpt-6.3-astra"
+
+[forwarders.responses]
+model = "client-model"
+selection = { strategy = "priority" }
+targets = [
+  { kind = "provider_model", provider = "xingchiapi", model = "gpt-6.3-astra", key = "k1", priority = 1 },
+  { kind = "provider_model", provider = "xingchiapi", model = "gpt-6.3-astra", key = "k2", priority = 1 }
+]
+
+[route_groups.default.pools.default]
+selection = { strategy = "priority" }
+targets = [{ kind = "forwarder", id = "responses", priority = 1 }]
+"#,
+    )
+    .expect("parse authoring");
+    let mut manifest = compile_v3_config_05_manifest(authoring).expect("compile manifest");
+    manifest
+        .providers
+        .get_mut("xingchiapi")
+        .expect("xingchiapi provider")
+        .account_rotation = Some(V3ProviderAccountRotation {
+        members: vec!["k1".to_string(), "k2".to_string()],
+        period_ms: Some(600),
+        active_size: Some(1),
+    });
+    let provider_health: V3ProviderFailureRuntimeHealth =
+        V3ProviderHealthStore::from_manifest_without_persistence(&manifest).into();
+    let active_keys = Arc::new(V3ActiveKeySelectionState::default());
+    active_keys.enable_route_affinity(V3RouteAffinityConfig {
+        mode: V3RouteAffinityMode::SessionCrossPool,
+        ttl_ms: 3_600_000,
+        max_entries: 64,
+    });
+    active_keys.configure_provider_accounts(&manifest.providers);
+    let session_id = "ha-task-soft-drain";
+    let scope = V3ProviderFailureSessionScope::new("test", "default", session_id)
+        .expect("scope")
+        .with_route_affinity_key(session_id)
+        .expect("affinity key")
+        .with_transport_handoff_scope(format!("pipe:{session_id}"), 4444, 1)
+        .expect("handoff scope");
+    let hit = routecodex_v3_virtual_router::V3Router07OpaqueTargetHitOnce {
+        server_id: "test".to_string(),
+        routing_group_id: "default".to_string(),
+        pool_id: "default".to_string(),
+        route_classification_reason: "pool:default".to_string(),
+        target_index: 0,
+        target_kind: routecodex_v3_config::V3RouteTargetKind::Forwarder,
+        target_id: Some("responses".to_string()),
+        target_plan: vec![
+            routecodex_v3_virtual_router::V3Router07OpaqueTargetPlanEntry {
+                tier_index: 0,
+                pool_id: "default".to_string(),
+                target_index: 0,
+                target_kind: routecodex_v3_config::V3RouteTargetKind::Forwarder,
+                target_id: Some("responses".to_string()),
+                interface: None,
+                priority: 1,
+                weight: 1,
+                direct_provider_model: None,
+            },
+        ],
+        request_client_model: Some("client-model".to_string()),
+        request_capabilities: BTreeSet::new(),
+        request_input_tokens: 1024,
+        estimated_history_turns: Some(1),
+        is_compaction: false,
+        hit_count: 1,
+    };
+    let k1 = V3ActiveKeyIdentity {
+        provider_id: "xingchiapi".to_string(),
+        interface_id: "default".to_string(),
+        auth_alias: "k1".to_string(),
+        model_id: "gpt-6.3-astra".to_string(),
+    };
+    active_keys.record_route_affinity_success("test", "default", "default", session_id, &k1, 100);
+    let provider_id = "xingchiapi".to_string();
+    let t0 = std::time::Instant::now();
+    let initial = active_keys
+        .preview_provider_accounts(std::iter::once(&provider_id), t0)
+        .remove("xingchiapi")
+        .expect("initial xingchiapi account");
+    assert_eq!(initial.alias(), "k1");
+    assert!(active_keys.begin_provider_account_dispatch(&initial, t0));
+    std::thread::sleep(Duration::from_millis(650));
+    let t1 = std::time::Instant::now();
+    let rotated = active_keys
+        .preview_provider_accounts(std::iter::once(&provider_id), t1)
+        .remove("xingchiapi")
+        .expect("rotated xingchiapi account");
+    assert_eq!(rotated.alias(), "k2");
+    // Do NOT call begin_provider_account_dispatch(&rotated, t1): the exact production
+    // trigger is after period rollover when preview sees the rotated window (without k1)
+    // while route affinity still holds k1 and soft_drain keeps k1 eligible with
+    // selected.account_rotation = None.
+
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let res = run_v3_plan_execution_preplan_operator_with_active_keys(
+            serde_json::json!({ "model": "client-model", "input": "hello" }),
+            manifest,
+            V3PlanExecutionTargetSource::OpaqueHit(hit),
+            scope,
+            provider_health,
+            Some(active_keys),
+            200,
+            0,
+            V3PlanExecutionModePolicy::responses_entry(
+                vec!["direct".to_string()],
+                crate::nodes::V3RequestPurpose::Conversation,
+            ),
+        );
+        let chosen = match res {
+            Ok(p) => Ok(p.protocol_decision.target.candidate.auth_alias),
+            Err(V3PlanExecutionStop::Exhausted { exhaustion, .. }) => {
+                Err(format!("exhausted: {:?}", exhaustion.attempted_candidates))
+            }
+            Err(V3PlanExecutionStop::Failed(source)) => Err(format!("failed: {source:?}")),
+            Err(V3PlanExecutionStop::OperatorFault(fault)) => Err(format!("fault: {fault:?}")),
+        };
+        let _ = tx.send(chosen);
+    });
+    let chosen = rx
+        .recv_timeout(Duration::from_millis(500))
+        .expect("preplan must terminate instead of spinning on soft-drained sticky account")
+        .expect("preplan must succeed on soft-drained sticky account");
+    assert_eq!(
+        chosen, "k1",
+        "soft-drained cache_stable sticky-bound account must remain selected"
     );
 }
 

@@ -523,6 +523,7 @@ fn selection_invalidation(
     selected: &V3Target10ConcreteProviderSelected,
     expanded: &V3Target09CandidateSetExpanded,
     keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
+    soft_drain_authorized: bool,
     session: &V3ProviderFailureSessionScope,
     transport_is_offline: bool,
 ) -> Option<V3SelectionInvalidation> {
@@ -541,6 +542,7 @@ fn selection_invalidation(
             (Some(keys), Some(selection)) => {
                 keys.provider_account_selection_current(selection, std::time::Instant::now())
             }
+            (Some(_), None) => soft_drain_authorized,
             (None, _) if !transport_is_offline => {
                 return Some(V3SelectionInvalidation::Unavailable);
             }
@@ -553,7 +555,7 @@ fn selection_invalidation(
                     || &selected.candidate.auth_alias == initial_alias,
                     |window| window.iter().any(|m| m == &selected.candidate.auth_alias),
                 ),
-            _ => false,
+            (None, Some(_)) => false,
         };
         if !current {
             return Some(V3SelectionInvalidation::OccurrenceChanged);
@@ -667,7 +669,14 @@ pub(crate) fn refresh_selected_dispatch(
         }
     };
     if let Some(reason) = expanded.and_then(|expanded| {
-        selection_invalidation(selected, expanded, keys, session, transport_is_offline)
+        selection_invalidation(
+            selected,
+            expanded,
+            keys,
+            authorization != V3DispatchAuthorization::Reject,
+            session,
+            transport_is_offline,
+        )
     }) {
         return Err(reason);
     }
