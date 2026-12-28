@@ -4799,7 +4799,7 @@ features:
     runtime JSON bridge; Gemini and Responses client request inbound final
     assemblies, the OpenAI Chat provider response to Responses semantic
     assembly, Responses provider request outbound assembly, OpenAI Chat
-    client response outbound assembly and Anthropic client request inbound and
+    client response outbound assembly and Anthropic client request inbound, request outbound and
     response outbound assemblies no longer use legacy stage_tables and are
     constructed directly pending full IR switch; runtime routing, transport and
     provider policy stay outside this owner.

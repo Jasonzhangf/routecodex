@@ -416,27 +416,54 @@ pub(crate) fn encode_v3_responses_semantic_as_anthropic_request_with_drops(
         })
         .unwrap_or_default();
     let metadata = responses_metadata_as_anthropic_metadata(responses_request_extension)?;
-    let mut context = Map::new();
-    if let Some(system) = system {
-        context.insert("system".to_string(), system);
+    let mut output = Map::new();
+    if let Some(model) = object.get("model") {
+        output.insert("model".to_string(), model.clone());
     }
-    context.insert("messages".to_string(), Value::Array(messages));
+    if let Some(system) = system {
+        output.insert("system".to_string(), system);
+    }
+    output.insert("messages".to_string(), Value::Array(messages));
     if !tools.is_empty() {
-        context.insert("tools".to_string(), Value::Array(tools));
+        output.insert("tools".to_string(), Value::Array(tools));
     }
     if let Some(tool_choice) = tool_choice {
-        context.insert("tool_choice".to_string(), tool_choice);
+        output.insert("tool_choice".to_string(), tool_choice);
     }
     if let Some(thinking) = thinking {
-        context.insert("thinking".to_string(), thinking);
+        output.insert("thinking".to_string(), thinking);
+    }
+    if let Some(context_management) = object.get("context_management") {
+        output.insert("context_management".to_string(), context_management.clone());
     }
     if !output_config.is_empty() {
-        context.insert("output_config".to_string(), Value::Object(output_config));
+        output.insert("output_config".to_string(), Value::Object(output_config));
+    }
+    for key in ["temperature", "top_p", "top_k", "service_tier"] {
+        if let Some(value) = object.get(key) {
+            output.insert(key.to_string(), value.clone());
+        }
     }
     if let Some(metadata) = metadata {
-        context.insert("metadata".to_string(), metadata);
+        output.insert("metadata".to_string(), metadata);
     }
-    context.insert(
+    if !output.contains_key("max_tokens") {
+        for key in ["max_output_tokens", "max_completion_tokens", "max_tokens"] {
+            if let Some(value) = object.get(key) {
+                output.insert("max_tokens".to_string(), value.clone());
+                break;
+            }
+        }
+    }
+    if !output.contains_key("stop_sequences") {
+        for key in ["stop", "stop_sequences"] {
+            if let Some(value) = object.get(key) {
+                output.insert("stop_sequences".to_string(), value.clone());
+                break;
+            }
+        }
+    }
+    output.insert(
         "stream".to_string(),
         Value::Bool(
             object
@@ -449,24 +476,12 @@ pub(crate) fn encode_v3_responses_semantic_as_anthropic_request_with_drops(
         .get("routecodex_chat_extension")
         .and_then(|extension| extension.get("gemini_native_fields"))
     {
-        context.insert(
-            "gemini_native_extension".to_string(),
+        output.insert(
+            "routecodex_chat_extension".to_string(),
             json!({"gemini_native_fields": extension}),
         );
     }
-    let output = crate::protocol_tables::stage_tables::run_stage_with_context(
-        crate::protocol_tables::stage_tables::V3Stage::RequestOutbound,
-        "anthropic",
-        &Value::Object(object.clone()),
-        Some(&context),
-    )
-    .map_err(|_| V3AnthropicCodecError::MalformedField {
-        field: "request_outbound_stage_map",
-    })?;
-    let output = output
-        .as_object()
-        .ok_or(V3AnthropicCodecError::PayloadNotObject)?;
-    Ok((Value::Object(output.clone()), drops))
+    Ok((Value::Object(output), drops))
 }
 
 fn consume_mapped_gemini_request_root_fields(input: &mut Value) {
