@@ -1757,7 +1757,7 @@ base_url = "http://controlled.invalid/anthropic"
 default_model = "claude-fable-5"
 compatibility_profile = "anthropic:claude-cli"
 auth = { type = "api_key", entries = [{ alias = "key1", env = "MODROUTER_ANTHROPIC_TEST_KEY" }] }
-health = { enabled = false, failure_threshold = 3, cooldown_ms = 30000 }
+health = { enabled = false }
 
 [providers.modrouter_anthropic.models."claude-fable-5"]
 wire_name = "claude-fable-5"

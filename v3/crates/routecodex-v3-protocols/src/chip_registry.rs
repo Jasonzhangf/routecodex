@@ -117,16 +117,6 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
         sealed_ref: "",
     },
     ChipRegistryRow {
-        chip_id: "routecodex.v3.health.record_and_schedule_probe",
-        tier: "L1",
-        cold_policy: "V3HealthColdTable",
-        in_port: "health-hot-observation",
-        out_port: "health-schedule-decision",
-        effect: "Pure",
-        owner: "routecodex-v3-provider-responses",
-        sealed_ref: "",
-    },
-    ChipRegistryRow {
         chip_id: "routecodex.v3.hooks.intent_delivery",
         tier: "L1",
         cold_policy: "V3HooksIntentDeliveryColdPolicy",

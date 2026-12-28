@@ -2565,13 +2565,7 @@ async fn zero_frame_eof_counts_toward_provider_health_and_cools() {
         .providers
         .get_mut(&primary)
         .expect("primary provider must exist");
-    provider.health = Some(routecodex_v3_config::V3ProviderHealthAuthoringConfig {
-        enabled: true,
-        failure_threshold: 3,
-        cooldown_ms: 900_000,
-        probe_interval_ms: Some(5_000),
-        advisory_probe: false,
-    });
+    provider.health = Some(routecodex_v3_config::V3ProviderHealthAuthoringConfig { enabled: true });
     let provider_health =
         V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest);
     // Failure counting is bound to one complete session scope, so every round
@@ -2582,8 +2576,7 @@ async fn zero_frame_eof_counts_toward_provider_health_and_cools() {
         "zero-frame-eof-health-charge",
     )
     .expect("test provider failure session scope");
-    let threshold =
-        routecodex_v3_config::internal::v3_internal_health_policy().recoverable_streak_threshold;
+    let threshold = 3;
     let mut observed_counts = Vec::new();
     for round in 0..threshold {
         let transport = ZeroFrameThenHealthySecondaryTransport {
@@ -2787,19 +2780,12 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_and_recovers_via_
         .expect("default interface must exist")
         .base_url = base_url.clone();
     provider.auth.entries[0].env = Some("ROUTECODEX_V3_POOL_PROBE_TEST_KEY".into());
-    provider.health = Some(routecodex_v3_config::V3ProviderHealthAuthoringConfig {
-        enabled: true,
-        failure_threshold: 3,
-        cooldown_ms: 900_000,
-        probe_interval_ms: Some(5_000),
-        advisory_probe: false,
-    });
+    provider.health = Some(routecodex_v3_config::V3ProviderHealthAuthoringConfig { enabled: true });
     std::env::set_var("ROUTECODEX_V3_POOL_PROBE_TEST_KEY", "routecodex-test-key");
     std::env::set_var("V3_OPENAI_CHAT_SECONDARY_KEY", "secondary-test-key");
     let provider_health =
         V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest);
-    let cooldown_ms =
-        routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms;
+    let cooldown_ms = 10_000;
     // ProviderServer counts three failures, then backs off from a 10s base.
     // Seed five seconds in the past so the identity is Cooling for the first
     // request and becomes Probing once the cooldown deadline elapses.
@@ -3024,8 +3010,7 @@ async fn openai_chat_provider_business_recovery_trial_reselects_and_connects_pro
     std::env::set_var("ROUTECODEX_V3_POOL_PROBE_TEST_KEY", "routecodex-test-key");
     let provider_health =
         V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest);
-    let cooldown_ms =
-        routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms;
+    let cooldown_ms = 10_000;
     let seed_now_ms = probe_now_ms().saturating_sub(cooldown_ms);
     let outage_action =
         routecodex_v3_error::V3ProviderFailureAction::recoverable("controlled network outage");

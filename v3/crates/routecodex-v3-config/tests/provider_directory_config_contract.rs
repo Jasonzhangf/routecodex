@@ -68,7 +68,7 @@ maxTokens = 64000
 maxContextTokens = 200000
 
 [provider.v3]
-health = {{ enabled = true, failure_threshold = 3, cooldown_ms = 900000 }}
+health = {{ enabled = true }}
 provider_request_cleanup = {{ historical_fields = ["reasoning.encrypted_content"] }}
 features = {{ directory_owned = true }}
 {extra}
@@ -118,7 +118,7 @@ fn native_v3_root_loads_referenced_provider_files() {
     assert_eq!(provider.models["gpt-test"].wire_name, "gpt-test");
     assert_eq!(provider.models["gpt-test"].aliases, ["gpt-test-alias"]);
     assert_eq!(provider.compatibility_profile.as_deref(), Some("chat:test"));
-    assert_eq!(provider.health.as_ref().unwrap().cooldown_ms, 900000);
+    assert!(provider.health.as_ref().unwrap().enabled);
     assert_eq!(
         provider.provider_request_cleanup.historical_fields,
         ["reasoning.encrypted_content"]

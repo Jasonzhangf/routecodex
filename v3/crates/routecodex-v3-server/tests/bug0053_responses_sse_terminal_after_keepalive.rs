@@ -90,7 +90,7 @@ type = "responses"
 base_url = "http://127.0.0.1:{upstream_port}/v1"
 default_model = "{wire_model}"
 auth = {{ type = "api_key", entries = [{{ alias = "a", env = "{auth_env}" }}] }}
-health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
+health = {{ enabled = false }}
 responses = {{ process = "direct", streaming = "always" }}
 [providers.bug0053.models."{wire_model}"]
 wire_name = "{wire_model}"

@@ -1,19 +1,12 @@
-pub mod health_chip;
-mod health_plan;
+mod cooldown_ops;
 mod health_types;
 pub mod single_state;
 
-pub use health_chip::{
-    apply_cooldown_transition, classify_failure_action, decide_provider_correlation_action,
-    derive_probe_cooldown_state, enabled_cooldown_operations, evaluate_cooldown_transition,
-    schedule_episode_and_probe, v3_health_record_and_schedule_probe_chain_descriptor,
-    v3_health_record_and_schedule_probe_circuit, V3CooldownEnabledOp, V3CooldownEntryKind,
-    V3CooldownLifecycleState, V3CooldownOp, V3CooldownOpContext, V3CooldownTransitionPlan,
-    V3EpisodePlan, V3HealthColdTable, V3HealthFoldedPort, V3HealthHotEvent, V3HealthRecordHotInput,
-    V3HealthRuleResolvedPort, V3HealthScheduleDecision, V3HealthStreakKind, V3MatchedPolicyHot,
-    V3ProviderCorrelationAction, MAX_PROBE_INTERVAL_MS,
+pub use cooldown_ops::{
+    apply_cooldown_transition, enabled_cooldown_operations, evaluate_cooldown_transition,
+    V3CooldownEnabledOp, V3CooldownOp, V3CooldownOpContext,
 };
-pub use health_plan::{V3HealthStreakCounter, V3StreakMutationPlan};
+pub use health_types::{V3CooldownEntryKind, V3CooldownLifecycleState, V3CooldownTransitionPlan};
 pub use single_state::*;
 
 use crate::key_health::{
@@ -25,7 +18,6 @@ use crate::provider_identity::{V3ProviderIdentityRef, V3ProviderKeyRef};
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{
     V3ProviderErrorFingerprint, V3ProviderFailureAction, V3ProviderFailureSessionScope,
-    V3ProviderHealthScope, V3ProviderRecoveryKind,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -475,15 +467,6 @@ fn blocked_scopes_for_projection(
     scopes
 }
 
-fn state_label(projection: &V3ProviderHealthProjection) -> String {
-    match &projection.state {
-        V3ProviderHealthRecordState::Healthy => "healthy".to_string(),
-        V3ProviderHealthRecordState::Cooling { .. } => "cooling".to_string(),
-        V3ProviderHealthRecordState::Probing { .. } => "probing".to_string(),
-        V3ProviderHealthRecordState::Blocked { .. } => "blocked".to_string(),
-    }
-}
-
 fn failure_streak(projection: &V3ProviderHealthProjection) -> u32 {
     projection.failure_streak
 }
@@ -655,13 +638,6 @@ impl V3ProviderHealthStore {
 
     fn persist_best_effort(&self) {
         let _ = self.flush_persistence();
-    }
-
-    pub fn configured_failure_policy(
-        &self,
-        _provider_id: &str,
-    ) -> Result<V3ProviderFailurePolicy, String> {
-        Ok(V3ProviderFailurePolicy::default())
     }
 
     pub fn interrupt_http_403_streak(
@@ -1075,44 +1051,6 @@ impl V3ProviderHealthStore {
         Ok(())
     }
 
-    pub fn complete_probe_failure(
-        &self,
-        provider_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        now_ms: u64,
-        _cooldown_ms: u64,
-    ) -> Result<V3ProviderKeyHealthProjection, String> {
-        self.complete_probe_failure_for_interface(
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-            now_ms,
-            _cooldown_ms,
-        )
-    }
-
-    pub fn complete_probe_failure_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        now_ms: u64,
-        _cooldown_ms: u64,
-    ) -> Result<V3ProviderKeyHealthProjection, String> {
-        let key = health_key(provider_id, interface_id, Some(auth_alias), Some(model_id));
-        self.machine
-            .record_failure(&key, V3ProviderFailureKind::ProviderServer, now_ms);
-        self.persist_best_effort();
-        self.publish_availability_change();
-        Ok(key_health_projection(
-            &self.projection_for_key(&key, now_ms),
-            self.machine.generation_for_key(&key),
-        ))
-    }
-
     pub fn scheduling_projection_for_key(
         &self,
         provider_id: &str,
@@ -1260,26 +1198,10 @@ impl V3ProviderHealthStore {
         self.availability_from_projection(&key, now_ms)
     }
 
-    pub fn provider_cooldown_probe_keys(
-        &self,
-        _now_ms: u64,
-        _startup: bool,
-    ) -> Result<Vec<crate::V3ProviderCooldownProbeKey>, V3ProviderHealthError> {
-        Ok(Vec::new())
-    }
-
     pub fn provider_cooldown_probe_keys_due(
         &self,
         _now_ms: u64,
     ) -> Result<Vec<(String, Option<String>, Option<String>)>, V3ProviderHealthError> {
-        Ok(Vec::new())
-    }
-
-    pub fn provider_cooldown_probe_keys_with_interface(
-        &self,
-        _now_ms: u64,
-        _startup: bool,
-    ) -> Result<Vec<(String, String, Option<String>, Option<String>)>, V3ProviderHealthError> {
         Ok(Vec::new())
     }
 
@@ -1307,21 +1229,6 @@ impl V3ProviderHealthStore {
         let key = health_key(provider_id, interface_id, auth_alias, model_id);
         let projection = self.projection_for_key(&key, now_unix_ms());
         Ok(projection.cooldown_until_ms)
-    }
-
-    pub fn has_provider_cooldown_probe_pending_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-    ) -> Result<bool, V3ProviderHealthError> {
-        let key = health_key(provider_id, interface_id, auth_alias, model_id);
-        let projection = self.projection_for_key(&key, now_unix_ms());
-        Ok(!matches!(
-            projection.state,
-            V3ProviderHealthRecordState::Healthy
-        ))
     }
 
     pub fn cooldown_entries(&self, now_ms: u64) -> Vec<V3CooldownPoolEntry> {

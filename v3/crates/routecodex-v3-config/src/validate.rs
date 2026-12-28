@@ -905,35 +905,10 @@ use provider_interfaces::{
 };
 
 fn compile_provider_health(
-    provider_id: &str,
+    _provider_id: &str,
     health: Option<V3ProviderHealthAuthoringConfig>,
 ) -> Result<Option<V3ProviderHealthAuthoringConfig>, V3ConfigError> {
-    let Some(health) = health else {
-        return Ok(None);
-    };
-    if health.enabled && health.failure_threshold == 0 {
-        return Err(validation(format!(
-            "provider {provider_id} health failure_threshold must be positive when enabled"
-        )));
-    }
-    if health.enabled && health.cooldown_ms == 0 {
-        return Err(validation(format!(
-            "provider {provider_id} health cooldown_ms must be positive when enabled"
-        )));
-    }
-    if let Some(probe_interval_ms) = health.probe_interval_ms {
-        if probe_interval_ms == 0 {
-            return Err(validation(format!(
-                "provider {provider_id} health probe_interval_ms must be positive when configured"
-            )));
-        }
-        if probe_interval_ms > 30 * 60_000 {
-            return Err(validation(format!(
-                "provider {provider_id} health probe_interval_ms must not exceed 1800000ms"
-            )));
-        }
-    }
-    Ok(Some(health))
+    Ok(health)
 }
 
 fn compile_provider_request_cleanup(

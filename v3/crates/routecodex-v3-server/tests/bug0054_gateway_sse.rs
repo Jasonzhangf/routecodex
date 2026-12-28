@@ -84,7 +84,7 @@ type = "openai_chat"
 base_url = "http://127.0.0.1:{provider_a_port}/v1"
 default_model = "{wire_model}"
 auth = {{ type = "api_key", entries = [{{ alias = "a", env = "{auth_env}" }}] }}
-health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
+health = {{ enabled = false }}
 [providers.c8bc12f_a.models.{wire_model}]
 wire_name = "{wire_model}"
 aliases = ["{client_model}"]

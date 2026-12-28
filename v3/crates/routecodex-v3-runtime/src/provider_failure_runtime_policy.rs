@@ -2744,7 +2744,7 @@ pub(crate) fn provider_failure_policy_from_error_policy_directive(
     {
         1
     } else {
-        routecodex_v3_config::internal::v3_internal_health_policy().recoverable_streak_threshold
+        3
     };
     match scope {
         V3ProviderErrorActionScope::AuthKey | V3ProviderErrorActionScope::ProviderModel => {

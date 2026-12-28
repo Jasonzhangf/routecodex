@@ -1,7 +1,6 @@
-use crate::health::{V3ProviderHealthError, V3ProviderHealthStore};
+use crate::health::V3ProviderHealthStore;
 use crate::provider_identity::V3ProviderKeyRef;
 use serde::Serialize;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct V3ProviderKeyHealthProjection {
@@ -44,7 +43,6 @@ pub struct V3ProviderHealthProbePermit {
     purpose: V3ProviderProbePurpose,
     pub(crate) acquisition_id: V3ProbeAcquisitionId,
     pub(crate) business_cooldown_until_ms: Option<u64>,
-    pub(crate) provider_correlation_trial: bool,
 }
 
 /// Physical probe purpose for one owned acquisition.
@@ -78,26 +76,6 @@ impl V3ProbeAcquisitionId {
     pub(crate) fn from_raw(raw: u64) -> Self {
         Self(raw)
     }
-
-    /// Permits never leave this process. Every live store and every reopen
-    /// shares one sequence, while the health lock still owns slot publication.
-    pub(crate) fn allocate() -> Result<Self, V3ProviderHealthError> {
-        static LAST: AtomicU64 = AtomicU64::new(0);
-        Self::next_number(&LAST).map(Self)
-    }
-
-    pub(crate) fn next_number(last: &AtomicU64) -> Result<u64, V3ProviderHealthError> {
-        let mut current = last.load(Ordering::Relaxed);
-        loop {
-            let next = current
-                .checked_add(1)
-                .ok_or(V3ProviderHealthError::ProbeAcquisitionExhausted)?;
-            match last.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
-                Ok(_) => return Ok(next),
-                Err(observed) => current = observed,
-            }
-        }
-    }
 }
 
 impl V3ProviderHealthProbePermit {
@@ -120,17 +98,7 @@ impl V3ProviderHealthProbePermit {
             purpose,
             acquisition_id,
             business_cooldown_until_ms: None,
-            provider_correlation_trial: false,
         }
-    }
-
-    pub(crate) fn with_provider_correlation_trial(mut self) -> Self {
-        self.provider_correlation_trial = true;
-        self
-    }
-
-    pub fn is_provider_correlation_trial(&self) -> bool {
-        self.provider_correlation_trial
     }
 
     pub fn provider_id(&self) -> &str {
