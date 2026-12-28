@@ -230,6 +230,11 @@ pub enum RuleOp {
         #[serde(default = "default_true")]
         collapse: bool,
     },
+    ContentPath {
+        path: Vec<String>,
+        #[serde(default = "default_true")]
+        collapse: bool,
+    },
     TextList {
         wire: String,
         text_key: String,

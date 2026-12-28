@@ -1318,6 +1318,7 @@ impl<'a> ProtocolIrEngine<'a> {
             }
             RuleOp::Rest
             | RuleOp::Content { .. }
+            | RuleOp::ContentPath { .. }
             | RuleOp::TextList { .. }
             | RuleOp::ToolArguments { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
@@ -1655,6 +1656,7 @@ impl<'a> ProtocolIrEngine<'a> {
             | RuleOp::Flatten { .. }
             | RuleOp::StringMap { .. }
             | RuleOp::Rest
+            | RuleOp::ContentPath { .. }
             | RuleOp::ToolArguments { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
@@ -2404,6 +2406,7 @@ impl<'a> ProtocolIrEngine<'a> {
             }
             RuleOp::Rest
             | RuleOp::Content { .. }
+            | RuleOp::ContentPath { .. }
             | RuleOp::TextList { .. }
             | RuleOp::PresenceEnum { .. }
             | RuleOp::EnumPath { .. }
@@ -2719,6 +2722,7 @@ impl<'a> ProtocolIrEngine<'a> {
             | RuleOp::Flatten { .. }
             | RuleOp::StringMap { .. }
             | RuleOp::Rest
+            | RuleOp::ContentPath { .. }
             | RuleOp::ToolArguments { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
@@ -4073,6 +4077,12 @@ impl<'a> ProtocolIrEngine<'a> {
                             self.decode_content_value(protocol, &raw, diagnostics, stats)?;
                     }
                 }
+                RuleOp::ContentPath { path, .. } => {
+                    if let Some(raw) = take_path(&mut wire, path, stats)? {
+                        result.content =
+                            self.decode_content_value(protocol, &raw, diagnostics, stats)?;
+                    }
+                }
                 RuleOp::Path { path } => {
                     if let Some(raw) = take_path(&mut wire, path, stats)? {
                         match rule.field.as_str() {
@@ -4876,6 +4886,24 @@ impl<'a> ProtocolIrEngine<'a> {
                         self.encode_content_value(protocol, content, diagnostics, stats)?
                     };
                     wire.insert_raw(key.clone(), raw);
+                    stats.wire_fields_emitted += 1;
+                }
+                RuleOp::ContentPath { path, collapse } => {
+                    let content = std::mem::take(&mut result.content);
+                    let raw = if *collapse
+                        && content.len() == 1
+                        && content[0].kind == ContentPartKind::Text
+                        && content[0].extensions.is_empty()
+                    {
+                        if let Some(text) = content[0].text.as_deref() {
+                            raw_string(text)?
+                        } else {
+                            self.encode_content_value(protocol, content, diagnostics, stats)?
+                        }
+                    } else {
+                        self.encode_content_value(protocol, content, diagnostics, stats)?
+                    };
+                    insert_path_raw(&mut wire, path, raw)?;
                     stats.wire_fields_emitted += 1;
                 }
                 RuleOp::Path { path } => {
@@ -6608,21 +6636,37 @@ fn merge_extension_field(
     key: String,
     raw: Box<RawValue>,
 ) -> Result<(), ProtocolIrError> {
-    let should_merge = wire.get(&key).is_some_and(|existing| {
-        existing.get().trim_start().starts_with('{') && raw.get().trim_start().starts_with('{')
-    });
-    if should_merge {
-        let existing = wire.get(&key).expect("checked existing field");
-        let mut base = WireObject::parse(existing.get().as_bytes())?;
-        let extra = WireObject::parse(raw.get().as_bytes())?;
-        for (extra_key, extra_raw) in extra.into_extensions().into_entries() {
-            base.insert_raw(extra_key, extra_raw);
-        }
-        wire.insert_raw(key, raw_from_serialize(&base)?);
+    if let Some(existing) = wire.take(&key) {
+        let merged = merge_extension_raw(&existing, raw)?;
+        wire.insert_raw(key, merged);
     } else {
         wire.insert_raw(key, raw);
     }
     Ok(())
+}
+
+fn merge_extension_raw(
+    existing: &RawValue,
+    extension: Box<RawValue>,
+) -> Result<Box<RawValue>, ProtocolIrError> {
+    let base = existing.get().trim();
+    let ext = extension.get().trim();
+    if base.starts_with('{') && ext.starts_with('{') {
+        let mut target = WireObject::parse(existing.get().as_bytes())?;
+        for (extra_key, extra_raw) in WireObject::parse(extension.get().as_bytes())?
+            .into_extensions()
+            .into_entries()
+        {
+            if let Some(previous) = target.take(&extra_key) {
+                let merged = merge_extension_raw(&previous, extra_raw)?;
+                target.insert_raw(extra_key, merged);
+            } else {
+                target.insert_raw(extra_key, extra_raw);
+            }
+        }
+        return raw_from_serialize(&target);
+    }
+    Ok(extension)
 }
 
 fn item_node_kind(item: &Item) -> Option<NodeKind> {
