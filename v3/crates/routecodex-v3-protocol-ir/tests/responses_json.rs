@@ -83,7 +83,10 @@ fn responses_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
         Some("https://example.com/a.png")
     );
     assert_eq!(
-        user.content[1].extensions.get("detail").map(|raw| raw.get()),
+        user.content[1]
+            .extensions
+            .get("detail")
+            .map(|raw| raw.get()),
         Some("\"high\"")
     );
 
@@ -156,7 +159,10 @@ fn responses_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
     assert_eq!(input[0]["type"], "message");
     assert_eq!(input[0]["content"][0]["type"], "input_text");
     assert_eq!(input[1]["content"][1]["type"], "input_image");
-    assert_eq!(input[1]["content"][1]["image_url"], "https://example.com/a.png");
+    assert_eq!(
+        input[1]["content"][1]["image_url"],
+        "https://example.com/a.png"
+    );
     assert_eq!(input[2]["type"], "reasoning");
     assert_eq!(input[2]["summary"][0]["type"], "summary_text");
     assert_eq!(input[2]["summary"][0]["text"], "plan");
@@ -218,7 +224,10 @@ fn responses_response_full_fixture_roundtrips_items_usage_and_extensions() {
     assert_eq!(message.content[0].kind, ContentPartKind::Text);
     assert_eq!(content_text(&message.content[0]), "Done");
     assert_eq!(
-        message.content[0].extensions.get("type").map(|raw| raw.get()),
+        message.content[0]
+            .extensions
+            .get("type")
+            .map(|raw| raw.get()),
         Some("\"output_text\"")
     );
     let Item::Reasoning(reasoning) = &decoded.value.items[1] else {
@@ -252,7 +261,10 @@ fn responses_response_full_fixture_roundtrips_items_usage_and_extensions() {
     assert_eq!(output[2]["type"], "function_call");
     assert_eq!(output[2]["arguments"], "{\"q\":\"x\"}");
     assert_eq!(json["usage"]["total_tokens"], 17);
-    assert_eq!(json["usage"]["output_tokens_details"]["reasoning_tokens"], 2);
+    assert_eq!(
+        json["usage"]["output_tokens_details"]["reasoning_tokens"],
+        2
+    );
     assert!(json.get("incomplete_details").is_some());
     assert_eq!(json["unknown_resp"], "keep");
 
@@ -289,7 +301,10 @@ fn opaque_items_and_refusal_parts_are_preserved() {
         panic!("unknown output type must stay opaque");
     };
     assert_eq!(kind, "web_search_call");
-    assert_eq!(payload.get(), r#"{"type": "web_search_call", "id": "ws_1", "status": "completed"}"#);
+    assert_eq!(
+        payload.get(),
+        r#"{"type": "web_search_call", "id": "ws_1", "status": "completed"}"#
+    );
     assert!(extensions.is_empty());
     let Item::Message(message) = &decoded.value.items[1] else {
         panic!("second item must be a message");

@@ -1148,8 +1148,7 @@ impl<'a> ProtocolIrEngine<'a> {
                         direction,
                         node: NodeKind::Request,
                         field: rule.field.clone(),
-                        message: "item list encoder is only supported for request items"
-                            .to_owned(),
+                        message: "item list encoder is only supported for request items".to_owned(),
                     });
                 }
                 if !request.items.is_empty() {
@@ -1679,18 +1678,27 @@ impl<'a> ProtocolIrEngine<'a> {
                 continue;
             };
             let item = match node {
-                NodeKind::Message => Item::Message(
-                    self.decode_message_node(protocol, wire, diagnostics, stats)?,
-                ),
-                NodeKind::ToolCall => Item::ToolCall(
-                    self.decode_tool_call_node(protocol, wire, diagnostics, stats)?,
-                ),
-                NodeKind::ToolResult => Item::ToolResult(
-                    self.decode_tool_result_node(protocol, wire, diagnostics, stats)?,
-                ),
-                NodeKind::Reasoning => Item::Reasoning(
-                    self.decode_reasoning_node(protocol, wire, diagnostics, stats)?,
-                ),
+                NodeKind::Message => {
+                    Item::Message(self.decode_message_node(protocol, wire, diagnostics, stats)?)
+                }
+                NodeKind::ToolCall => Item::ToolCall(self.decode_tool_call_node(
+                    protocol,
+                    wire,
+                    diagnostics,
+                    stats,
+                )?),
+                NodeKind::ToolResult => Item::ToolResult(self.decode_tool_result_node(
+                    protocol,
+                    wire,
+                    diagnostics,
+                    stats,
+                )?),
+                NodeKind::Reasoning => Item::Reasoning(self.decode_reasoning_node(
+                    protocol,
+                    wire,
+                    diagnostics,
+                    stats,
+                )?),
                 other => {
                     return Err(ProtocolIrError::Schema(format!(
                         "{}: item list variant uses unsupported node {}",
@@ -1715,12 +1723,7 @@ impl<'a> ProtocolIrEngine<'a> {
         let mut tools = Vec::with_capacity(elements.len());
         for element in elements {
             let wire = WireObject::parse(element.get().as_bytes())?;
-            tools.push(self.decode_tool_declaration_node(
-                protocol,
-                wire,
-                diagnostics,
-                stats,
-            )?);
+            tools.push(self.decode_tool_declaration_node(protocol, wire, diagnostics, stats)?);
         }
         Ok(tools)
     }
@@ -1766,10 +1769,12 @@ impl<'a> ProtocolIrEngine<'a> {
                 continue;
             }
             let mut wire = WireObject::parse(element.get().as_bytes())?;
-            let text = wire.take(text_key).ok_or_else(|| ProtocolIrError::Schema(format!(
-                "{}: text list item missing {text_key}",
-                protocol.as_str()
-            )))?;
+            let text = wire.take(text_key).ok_or_else(|| {
+                ProtocolIrError::Schema(format!(
+                    "{}: text list item missing {text_key}",
+                    protocol.as_str()
+                ))
+            })?;
             texts.push(parse_string(
                 protocol,
                 Direction::Decode,
@@ -2191,8 +2196,7 @@ impl<'a> ProtocolIrEngine<'a> {
                         direction: Direction::Decode,
                         node: NodeKind::ContentPart,
                         field: rule.field.clone(),
-                        message: "content part decoder encountered unsupported table op"
-                            .to_owned(),
+                        message: "content part decoder encountered unsupported table op".to_owned(),
                     });
                 }
             }
@@ -2211,9 +2215,9 @@ impl<'a> ProtocolIrEngine<'a> {
         diagnostics: &mut Vec<ConversionDiagnostic>,
         stats: &mut EngineStats,
     ) -> Result<ToolDeclaration, ProtocolIrError> {
-        let rules = self
-            .registry
-            .node_rules(protocol, Direction::Decode, NodeKind::ToolDeclaration)?;
+        let rules =
+            self.registry
+                .node_rules(protocol, Direction::Decode, NodeKind::ToolDeclaration)?;
         let mut declaration = ToolDeclaration::default();
         let mut has_rest = false;
         for rule in &rules.rules {
@@ -2343,8 +2347,7 @@ impl<'a> ProtocolIrEngine<'a> {
                                     direction: Direction::Decode,
                                     node: NodeKind::ToolCall,
                                     field: field.to_owned(),
-                                    message: "tool call decoder does not support field"
-                                        .to_owned(),
+                                    message: "tool call decoder does not support field".to_owned(),
                                 });
                             }
                         }
@@ -2533,8 +2536,7 @@ impl<'a> ProtocolIrEngine<'a> {
                         direction: Direction::Decode,
                         node: NodeKind::ToolResult,
                         field: rule.field.clone(),
-                        message: "tool result decoder encountered unsupported table op"
-                            .to_owned(),
+                        message: "tool result decoder encountered unsupported table op".to_owned(),
                     });
                 }
             }
@@ -2601,7 +2603,8 @@ impl<'a> ProtocolIrEngine<'a> {
                                     direction: Direction::Decode,
                                     node: NodeKind::Reasoning,
                                     field: field.to_owned(),
-                                    message: "reasoning text list field is not supported".to_owned(),
+                                    message: "reasoning text list field is not supported"
+                                        .to_owned(),
                                 });
                             }
                         }
@@ -2773,7 +2776,9 @@ impl<'a> ProtocolIrEngine<'a> {
                         ));
                     }
                 }
-                RuleOp::Enum { wire: key, values, .. } => {
+                RuleOp::Enum {
+                    wire: key, values, ..
+                } => {
                     let kind = part.kind.as_ir_name();
                     let wire_value = map_enum_encode(
                         protocol,
@@ -2793,8 +2798,7 @@ impl<'a> ProtocolIrEngine<'a> {
                         direction: Direction::Encode,
                         node: NodeKind::ContentPart,
                         field: rule.field.clone(),
-                        message: "content part encoder encountered unsupported table op"
-                            .to_owned(),
+                        message: "content part encoder encountered unsupported table op".to_owned(),
                     });
                 }
             }
@@ -2813,9 +2817,9 @@ impl<'a> ProtocolIrEngine<'a> {
         diagnostics: &mut Vec<ConversionDiagnostic>,
         stats: &mut EngineStats,
     ) -> Result<WireObject, ProtocolIrError> {
-        let rules = self
-            .registry
-            .node_rules(protocol, Direction::Encode, NodeKind::ToolDeclaration)?;
+        let rules =
+            self.registry
+                .node_rules(protocol, Direction::Encode, NodeKind::ToolDeclaration)?;
         self.collect_node_unsupported_diagnostics(
             protocol,
             NodeKind::ToolDeclaration,
@@ -2935,7 +2939,9 @@ impl<'a> ProtocolIrEngine<'a> {
                         ));
                     }
                 }
-                RuleOp::Enum { wire: key, values, .. } => {
+                RuleOp::Enum {
+                    wire: key, values, ..
+                } => {
                     let kind = call.kind.as_ir_name();
                     let wire_value = map_enum_encode(
                         protocol,
@@ -3024,7 +3030,9 @@ impl<'a> ProtocolIrEngine<'a> {
                         ));
                     }
                 }
-                RuleOp::Enum { wire: key, values, .. } => {
+                RuleOp::Enum {
+                    wire: key, values, ..
+                } => {
                     let kind = result.kind.as_ir_name();
                     let wire_value = map_enum_encode(
                         protocol,
