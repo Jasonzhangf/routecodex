@@ -12,6 +12,45 @@ const RESPONSES_TOOL_ASSOCIATION_FIELDS: &[(&str, bool)] = &[
     ("fields", true),
     ("parameters_json_schema_present", true),
 ];
+const RESPONSES_OUTBOUND_COPY_FIELDS: &[&str] = &[
+    "tools",
+    "tool_choice",
+    "routecodex_chat_extension",
+    "instructions",
+    "temperature",
+    "top_p",
+    "top_k",
+    "max_output_tokens",
+    "max_completion_tokens",
+    "max_tokens",
+    "top_logprobs",
+    "logprobs",
+    "stream",
+    "stream_options",
+    "parallel_tool_calls",
+    "user",
+    "logit_bias",
+    "seed",
+    "response_format",
+    "include",
+    "reasoning",
+    "thinking",
+    "metadata",
+    "safety_identifier",
+    "moderation",
+    "stop",
+    "service_tier",
+    "prompt_cache_key",
+    "prompt_cache_retention",
+    "store",
+    "background",
+    "conversation",
+    "max_tool_calls",
+    "prompt",
+    "text",
+    "truncation",
+    "web_search_options",
+];
 
 /// Gemini's URL action carries transport intent. The other standard protocols
 /// represent that same intent in the provider request's `stream` field.
@@ -137,17 +176,20 @@ fn build_v3_openai_responses_request_from_projected_chat_canonical(
         .get("messages")
         .and_then(Value::as_array)
         .ok_or_else(|| "Responses provider wire requires Chat canonical messages".to_string())?;
-    let mut stage_context = Map::new();
-    stage_context.insert(
-        "input_from_messages".to_string(),
+    let mut responses_payload = Map::new();
+    if let Some(model) = projected_source.get("model") {
+        responses_payload.insert("model".to_string(), model.clone());
+    }
+    responses_payload.insert(
+        "input".to_string(),
         build_responses_input_from_chat_messages(messages)?,
     );
-    let responses_payload = run_stage_with_context(
-        V3Stage::RequestOutbound,
-        "responses",
-        &projected_source,
-        Some(&stage_context),
-    )?;
+    for key in RESPONSES_OUTBOUND_COPY_FIELDS {
+        if let Some(value) = projected_source.get(*key) {
+            responses_payload.insert((*key).to_string(), value.clone());
+        }
+    }
+    let responses_payload = Value::Object(responses_payload);
     Ok((
         normalize_responses_payload_for_provider_standard(&responses_payload)?,
         drops,
