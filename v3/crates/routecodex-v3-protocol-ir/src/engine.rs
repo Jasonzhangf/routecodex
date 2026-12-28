@@ -155,6 +155,7 @@ impl<'a> ProtocolIrEngine<'a> {
             .registry
             .node_rules(protocol, Direction::Decode, NodeKind::Response)?;
         let mut value = CanonicalResponse::default();
+        value.status_present = false;
         let mut diagnostics = Vec::new();
         let mut stats = EngineStats::default();
         let mut remaining = wire;
@@ -1562,6 +1563,9 @@ impl<'a> ProtocolIrEngine<'a> {
                         &raw,
                         values,
                     )?;
+                    if rule.field == "status" {
+                        value.status_present = true;
+                    }
                     self.apply_response_value(
                         protocol,
                         &rule.field,
@@ -2632,6 +2636,9 @@ impl<'a> ProtocolIrEngine<'a> {
                 preserve_wire: _,
                 preserve_unknown: _,
             } => {
+                if rule.field == "status" && !response.status_present {
+                    return Ok(());
+                }
                 if let Some(raw) = encode_response_value(protocol, &rule.field, response)? {
                     let wire_value = map_enum_encode(
                         protocol,
@@ -8526,7 +8533,7 @@ fn response_field_present(response: &CanonicalResponse, field: &str) -> bool {
     match field {
         "id" => response.id.is_some(),
         "model" => response.model.is_some(),
-        "status" => true,
+        "status" => response.status_present,
         "items" => !response.items.is_empty() || response.items_present,
         "finish" => response.finish.is_some(),
         "usage" => response.usage.is_some(),

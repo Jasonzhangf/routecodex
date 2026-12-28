@@ -380,6 +380,23 @@ fn responses_empty_output_array_roundtrips_with_incomplete_details() {
 }
 
 #[test]
+fn responses_missing_status_roundtrips_without_synthesizing_completed() {
+    let (registry, hooks) = engine_parts();
+    let engine = ProtocolIrEngine::new(&registry, &hooks);
+    let decoded = engine
+        .decode_response(ProtocolId::Responses, br#"{"output":[]}"#)
+        .expect("decode statusless response");
+    assert!(!decoded.value.status_present);
+    let encoded = engine
+        .encode_response(ProtocolId::Responses, decoded.value)
+        .expect("encode statusless response");
+    let bytes = encoded.to_bytes().expect("bytes");
+    let json = parse_value(&bytes);
+    assert!(json.get("status").is_none());
+    assert_eq!(json["output"], serde_json::json!([]));
+}
+
+#[test]
 fn unsupported_typed_ir_fields_emit_explicit_diagnostics() {
     let (registry, hooks) = engine_parts();
     let engine = ProtocolIrEngine::new(&registry, &hooks);
