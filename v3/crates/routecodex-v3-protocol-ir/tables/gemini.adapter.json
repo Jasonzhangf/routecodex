@@ -61,11 +61,11 @@
           "wire": "tools",
           "inner_wire": "functionDeclarations",
           "node": "tool_declaration"
-        }
+        },
+        {"field": "tool_choice", "op": "tool_choice", "wire": "toolConfig", "shape": "gemini"}
       ],
       "unsupported": [
         {"field": "stream", "reason": "Gemini streaming is selected by the endpoint, not a request field"},
-        {"field": "tool_choice", "reason": "Gemini toolConfig mapping is deferred; raw field is preserved"},
         {"field": "response_format", "reason": "Gemini response_format mapping is deferred"},
         {"field": "reasoning", "reason": "Gemini thinking configuration mapping is deferred"},
         {"field": "metadata", "reason": "Gemini request metadata is preserved in extensions"}
@@ -371,11 +371,11 @@
           "wire": "tools",
           "inner_wire": "functionDeclarations",
           "node": "tool_declaration"
-        }
+        },
+        {"field": "tool_choice", "op": "tool_choice", "wire": "toolConfig", "shape": "gemini"}
       ],
       "unsupported": [
         {"field": "stream", "reason": "Gemini streaming is selected by the endpoint, not a request field"},
-        {"field": "tool_choice", "reason": "Gemini toolConfig mapping is deferred; raw field is preserved"},
         {"field": "response_format", "reason": "Gemini response_format mapping is deferred"},
         {"field": "reasoning", "reason": "Gemini thinking configuration mapping is deferred"},
         {"field": "metadata", "reason": "Gemini request metadata is preserved in extensions"}

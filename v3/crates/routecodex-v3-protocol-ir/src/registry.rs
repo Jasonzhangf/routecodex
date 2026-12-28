@@ -663,6 +663,20 @@ fn validate_field_rule(
                 )));
             }
         }
+        RuleOp::ToolChoice { wire, .. } => {
+            if node != NodeKind::Request || rule.field != "tool_choice" {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: tool_choice is only valid for request.tool_choice",
+                    table.table_id, rule.field
+                )));
+            }
+            if wire.trim().is_empty() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: tool_choice wire must not be empty",
+                    table.table_id, rule.field
+                )));
+            }
+        }
         RuleOp::ContentUrl { path } => {
             if node != NodeKind::ContentPart || rule.field != "url" {
                 return Err(ProtocolIrError::Schema(format!(
