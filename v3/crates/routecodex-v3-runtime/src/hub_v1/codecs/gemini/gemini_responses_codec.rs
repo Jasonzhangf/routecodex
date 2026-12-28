@@ -107,19 +107,26 @@ pub(crate) fn project_gemini_response(payload: &Value, request_id: &str) -> Resu
         Some(id) => id.to_string(),
         None => format!("resp_{request_id}"),
     };
-    payload
+    let object = payload
         .as_object()
         .ok_or("Gemini response requires an object")?;
-    let mut stage_context = serde_json::Map::new();
-    stage_context.insert("response_id".into(), json!(response_id));
-    stage_context.insert("finish_reason".into(), json!(terminal.finish_reason));
-    match terminal.incomplete_reason {
+    let mut output = object.clone();
+    output.remove("candidates");
+    output.remove("usageMetadata");
+    output.insert("object".into(), Value::String("response".into()));
+    output.insert("id".into(), Value::String(response_id.clone()));
+    let (output_items, candidate_outcomes) =
+        project_gemini_response_output(&terminal, &response_id)?;
+    output.insert("output".into(), output_items);
+    output.insert("gemini_candidate_outcomes".into(), candidate_outcomes);
+    output.insert("finishReason".into(), json!(terminal.finish_reason));
+    match &terminal.incomplete_reason {
         Some(reason) => {
-            stage_context.insert("status".into(), json!("incomplete"));
-            stage_context.insert("incomplete_details".into(), json!({"reason": reason}));
+            output.insert("status".into(), json!("incomplete"));
+            output.insert("incomplete_details".into(), json!({"reason": reason}));
         }
         None => {
-            stage_context.insert("status".into(), json!("completed"));
+            output.insert("status".into(), json!("completed"));
         }
     }
     if let Some(usage) = payload.get("usageMetadata") {
@@ -130,18 +137,9 @@ pub(crate) fn project_gemini_response(payload: &Value, request_id: &str) -> Resu
         ) {
             canonical_usage[target] = (*value).clone();
         }
-        stage_context.insert("usage".into(), canonical_usage);
+        output.insert("usage".into(), canonical_usage);
     }
-    let (output_items, candidate_outcomes) =
-        project_gemini_response_output(&terminal, &response_id)?;
-    stage_context.insert("output_items".into(), output_items);
-    stage_context.insert("gemini_candidate_outcomes".into(), candidate_outcomes);
-    crate::protocol_tables::stage_tables::run_stage_with_context(
-        crate::protocol_tables::stage_tables::V3Stage::ResponseInbound,
-        "gemini",
-        payload,
-        Some(&stage_context),
-    )
+    Ok(Value::Object(output))
 }
 
 /// Adjacent client projection. Input must be the final governed Responses
@@ -263,28 +261,33 @@ pub(crate) fn project_responses_to_gemini_client(
     let root = payload
         .as_object()
         .ok_or("governed response must be an object")?;
-    let mut stage_context = serde_json::Map::new();
-    if source != super::V3HubProviderWireProtocol::Gemini {
-        if let Some(id) = payload.get("id") {
-            stage_context.insert("response_id".into(), id.clone());
-        }
+    let mut output = root.clone();
+    for key in [
+        "id",
+        "object",
+        "output",
+        "output_text",
+        "status",
+        "incomplete_details",
+        "usage",
+        "gemini_candidate_outcomes",
+        "finishReason",
+    ] {
+        output.remove(key);
     }
-    if let Some(usage) = payload.get("usage") {
-        stage_context.insert(
-            "usage_metadata".into(),
-            project_gemini_usage_metadata(usage),
-        );
-    }
-    stage_context.insert(
+    output.insert(
         "candidates".into(),
         project_gemini_response_candidates(root, source)?,
     );
-    crate::protocol_tables::stage_tables::run_stage_with_context(
-        crate::protocol_tables::stage_tables::V3Stage::ResponseOutbound,
-        "gemini",
-        payload,
-        Some(&stage_context),
-    )
+    if let Some(usage) = payload.get("usage") {
+        output.insert("usageMetadata".into(), project_gemini_usage_metadata(usage));
+    }
+    if source != super::V3HubProviderWireProtocol::Gemini {
+        if let Some(id) = payload.get("id") {
+            output.insert("responseId".into(), id.clone());
+        }
+    }
+    Ok(Value::Object(output))
 }
 
 fn gemini_parts_from_governed_item(
