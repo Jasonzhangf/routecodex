@@ -28,7 +28,7 @@ fn chat_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
         .expect("decode full chat request");
 
     assert_eq!(decoded.value.model.as_deref(), Some("gpt-4.1"));
-    assert!(decoded.value.stream);
+    assert_eq!(decoded.value.stream, Some(true));
     assert_eq!(decoded.value.sampling.temperature, Some(0.3));
     assert_eq!(decoded.value.sampling.top_p, Some(0.95));
     assert_eq!(decoded.value.sampling.top_k, Some(20));
@@ -281,4 +281,33 @@ fn chat_unknown_role_item_stays_opaque_and_roundtrips() {
     assert_eq!(json["messages"][0]["role"], "function");
     assert_eq!(json["messages"][0]["content"], "legacy result");
     assert_eq!(json["messages"][1]["content"], "hi");
+}
+
+#[test]
+fn chat_request_stream_presence_roundtrips() {
+    let (registry, hooks) = engine_parts();
+    let engine = ProtocolIrEngine::new(&registry, &hooks);
+
+    let explicit =
+        br#"{"model":"gpt-4.1","stream":false,"messages":[{"role":"user","content":"hi"}]}"#;
+    let decoded = engine
+        .decode_request(ProtocolId::OpenaiChat, explicit)
+        .expect("decode explicit false stream");
+    assert_eq!(decoded.value.stream, Some(false));
+    let encoded = engine
+        .encode_request(ProtocolId::OpenaiChat, decoded.value)
+        .expect("encode explicit false stream");
+    let json = parse_value(&encoded.to_bytes().expect("bytes"));
+    assert_eq!(json["stream"], false);
+
+    let implicit = br#"{"model":"gpt-4.1","messages":[{"role":"user","content":"hi"}]}"#;
+    let decoded = engine
+        .decode_request(ProtocolId::OpenaiChat, implicit)
+        .expect("decode absent stream");
+    assert_eq!(decoded.value.stream, None);
+    let encoded = engine
+        .encode_request(ProtocolId::OpenaiChat, decoded.value)
+        .expect("encode absent stream");
+    let json = parse_value(&encoded.to_bytes().expect("bytes"));
+    assert!(json.get("stream").is_none());
 }

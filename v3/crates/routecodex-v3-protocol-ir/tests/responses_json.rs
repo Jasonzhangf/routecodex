@@ -28,7 +28,7 @@ fn responses_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
         .expect("decode full request");
 
     assert_eq!(decoded.value.model.as_deref(), Some("gpt-5.1"));
-    assert!(decoded.value.stream);
+    assert_eq!(decoded.value.stream, Some(true));
     assert_eq!(decoded.value.sampling.temperature, Some(0.2));
     assert_eq!(decoded.value.sampling.top_p, Some(0.9));
     assert_eq!(decoded.value.sampling.max_output_tokens, Some(256));

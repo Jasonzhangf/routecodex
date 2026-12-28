@@ -2035,8 +2035,13 @@ impl<'a> ProtocolIrEngine<'a> {
                 )?)
             }
             "stream" => {
-                value.stream =
-                    parse_bool(protocol, Direction::Decode, NodeKind::Request, field, &raw)?
+                value.stream = Some(parse_bool(
+                    protocol,
+                    Direction::Decode,
+                    NodeKind::Request,
+                    field,
+                    &raw,
+                )?)
             }
             "sampling" => {
                 let nested: WireObject = serde_json::from_str(raw.get())?;
@@ -7248,40 +7253,23 @@ fn encode_usage_value(
     field: &str,
     value: &Usage,
 ) -> Result<Option<Box<RawValue>>, ProtocolIrError> {
-    let direction = Direction::Encode;
-    let node = NodeKind::Usage;
-    let raw = match field {
-        "input_tokens" => value
-            .input_tokens
-            .map(|item| raw_from_serialize(&item))
-            .transpose()?,
-        "output_tokens" => value
-            .output_tokens
-            .map(|item| raw_from_serialize(&item))
-            .transpose()?,
-        "total_tokens" => value
-            .total_tokens
-            .map(|item| raw_from_serialize(&item))
-            .transpose()?,
-        "reasoning_tokens" => value
-            .reasoning_tokens
-            .map(|item| raw_from_serialize(&item))
-            .transpose()?,
-        "cached_input_tokens" => value
-            .cached_input_tokens
-            .map(|item| raw_from_serialize(&item))
-            .transpose()?,
+    let count = match field {
+        "input_tokens" => value.input_tokens,
+        "output_tokens" => value.output_tokens,
+        "total_tokens" => value.total_tokens,
+        "reasoning_tokens" => value.reasoning_tokens,
+        "cached_input_tokens" => value.cached_input_tokens,
         _ => {
-            return Err(ProtocolIrError::InvalidFieldValue {
+            return Err(typed_field_not_implemented(
                 protocol,
-                direction,
-                node,
-                field: field.to_owned(),
-                message: "typed usage field encoder is not implemented".to_owned(),
-            });
+                Direction::Encode,
+                NodeKind::Usage,
+                field,
+                "typed usage field encoder is not implemented",
+            ));
         }
     };
-    Ok(raw)
+    optional_raw(count)
 }
 
 fn tool_choice_mode_from_wire(shape: ToolChoiceShape, value: &str) -> ToolChoiceMode {
@@ -8415,33 +8403,17 @@ fn encode_request_value(
     field: &str,
     request: &CanonicalRequest,
 ) -> Result<Option<Box<RawValue>>, ProtocolIrError> {
-    let direction = Direction::Encode;
-    let node = NodeKind::Request;
-    let raw = match field {
-        "model" => request
-            .model
-            .as_ref()
-            .map(|value| raw_string(value))
-            .transpose()?,
-        "stream" => {
-            if request.stream {
-                Some(raw_from_serialize(&true)?)
-            } else {
-                None
-            }
-        }
-        _ => {
-            return Err(ProtocolIrError::InvalidFieldValue {
-                protocol,
-                direction,
-                node,
-                field: field.to_owned(),
-                message: "typed request field encoder is not implemented for direct/hook rule"
-                    .to_owned(),
-            });
-        }
-    };
-    Ok(raw)
+    match field {
+        "model" => optional_raw(request.model.as_ref()),
+        "stream" => optional_raw(request.stream),
+        _ => Err(typed_field_not_implemented(
+            protocol,
+            Direction::Encode,
+            NodeKind::Request,
+            field,
+            "typed request field encoder is not implemented for direct/hook rule",
+        )),
+    }
 }
 
 fn encode_response_value(
@@ -8449,37 +8421,41 @@ fn encode_response_value(
     field: &str,
     response: &CanonicalResponse,
 ) -> Result<Option<Box<RawValue>>, ProtocolIrError> {
-    let direction = Direction::Encode;
-    let node = NodeKind::Response;
-    let raw = match field {
-        "id" => response
-            .id
-            .as_ref()
-            .map(|value| raw_string(value))
-            .transpose()?,
-        "model" => response
-            .model
-            .as_ref()
-            .map(|value| raw_string(value))
-            .transpose()?,
-        "status" => Some(raw_string(response.status.as_ir_name())?),
-        "finish" => response
-            .finish
-            .as_ref()
-            .map(|value| raw_string(value.as_ir_name()))
-            .transpose()?,
-        _ => {
-            return Err(ProtocolIrError::InvalidFieldValue {
-                protocol,
-                direction,
-                node,
-                field: field.to_owned(),
-                message: "typed response field encoder is not implemented for direct/hook rule"
-                    .to_owned(),
-            });
-        }
-    };
-    Ok(raw)
+    match field {
+        "id" => optional_raw(response.id.as_ref()),
+        "model" => optional_raw(response.model.as_ref()),
+        "status" => Ok(Some(raw_string(response.status.as_ir_name())?)),
+        "finish" => optional_raw(response.finish.as_ref().map(FinishReason::as_ir_name)),
+        _ => Err(typed_field_not_implemented(
+            protocol,
+            Direction::Encode,
+            NodeKind::Response,
+            field,
+            "typed response field encoder is not implemented for direct/hook rule",
+        )),
+    }
+}
+
+fn optional_raw<T: serde::Serialize>(
+    value: Option<T>,
+) -> Result<Option<Box<RawValue>>, ProtocolIrError> {
+    value.map(|item| raw_from_serialize(&item)).transpose()
+}
+
+fn typed_field_not_implemented(
+    protocol: ProtocolId,
+    direction: Direction,
+    node: NodeKind,
+    field: &str,
+    message: &'static str,
+) -> ProtocolIrError {
+    ProtocolIrError::InvalidFieldValue {
+        protocol,
+        direction,
+        node,
+        field: field.to_owned(),
+        message: message.to_owned(),
+    }
 }
 
 fn map_enum_decode(
@@ -8525,18 +8501,20 @@ fn map_enum_encode(
 }
 
 fn request_field_present(request: &CanonicalRequest, field: &str) -> bool {
-    match field {
-        "model" => request.model.is_some(),
-        "items" => !request.items.is_empty(),
-        "tools" => !request.tools.is_empty(),
-        "tool_choice" => request.tool_choice.is_some(),
-        "sampling" => request.sampling != Sampling::default(),
-        "reasoning" => request.reasoning.is_some(),
-        "response_format" => request.response_format.is_some(),
-        "stream" => request.stream,
-        "metadata" => !request.metadata.is_empty(),
-        _ => false,
-    }
+    let presence = [
+        ("model", request.model.is_some()),
+        ("items", !request.items.is_empty()),
+        ("tools", !request.tools.is_empty()),
+        ("tool_choice", request.tool_choice.is_some()),
+        ("sampling", request.sampling != Sampling::default()),
+        ("reasoning", request.reasoning.is_some()),
+        ("response_format", request.response_format.is_some()),
+        ("stream", request.stream.is_some()),
+        ("metadata", !request.metadata.is_empty()),
+    ];
+    presence
+        .iter()
+        .any(|(name, present)| *name == field && *present)
 }
 
 fn response_field_present(response: &CanonicalResponse, field: &str) -> bool {

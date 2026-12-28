@@ -28,7 +28,7 @@ fn anthropic_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
         .expect("decode full anthropic request");
 
     assert_eq!(decoded.value.model.as_deref(), Some("claude-sonnet-4-5"));
-    assert!(decoded.value.stream);
+    assert_eq!(decoded.value.stream, Some(true));
     assert_eq!(decoded.value.sampling.temperature, Some(0.2));
     assert_eq!(decoded.value.sampling.top_p, Some(0.9));
     assert_eq!(decoded.value.sampling.top_k, Some(10));

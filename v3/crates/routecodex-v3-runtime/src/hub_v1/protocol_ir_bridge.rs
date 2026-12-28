@@ -1,6 +1,4 @@
-use routecodex_v3_protocol_ir::{
-    HookRegistry, ProtocolId, ProtocolIrEngine, ProtocolRegistry,
-};
+use routecodex_v3_protocol_ir::{HookRegistry, ProtocolId, ProtocolIrEngine, ProtocolRegistry};
 use serde_json::Value;
 use std::sync::OnceLock;
 
@@ -14,9 +12,8 @@ fn runtime_protocol_ir() -> Result<&'static RuntimeProtocolIr, String> {
     INSTANCE
         .get_or_init(|| {
             let hooks = HookRegistry::new();
-            let registry = ProtocolRegistry::load_embedded(&hooks).map_err(|error| {
-                format!("protocol IR registry load failed: {error}")
-            })?;
+            let registry = ProtocolRegistry::load_embedded(&hooks)
+                .map_err(|error| format!("protocol IR registry load failed: {error}"))?;
             Ok(RuntimeProtocolIr { registry, hooks })
         })
         .as_ref()
@@ -35,8 +32,9 @@ pub(crate) fn normalize_v3_openai_chat_request_via_protocol_ir(
     if !payload.is_object() {
         return Err("protocol IR OpenAI Chat request payload must be an object".to_owned());
     }
-    let bytes = serde_json::to_vec(payload)
-        .map_err(|error| format!("protocol IR OpenAI Chat request serialization failed: {error}"))?;
+    let bytes = serde_json::to_vec(payload).map_err(|error| {
+        format!("protocol IR OpenAI Chat request serialization failed: {error}")
+    })?;
     let state = runtime_protocol_ir()?;
     let engine = ProtocolIrEngine::new(&state.registry, &state.hooks);
     let decoded = match engine.decode_request(ProtocolId::OpenaiChat, &bytes) {
@@ -57,9 +55,8 @@ pub(crate) fn normalize_v3_openai_chat_request_via_protocol_ir(
         Ok(output) => output,
         Err(_) => return Ok(payload.clone()),
     };
-    serde_json::from_slice(&output).map_err(|error| {
-        format!("protocol IR OpenAI Chat request output parse failed: {error}")
-    })
+    serde_json::from_slice(&output)
+        .map_err(|error| format!("protocol IR OpenAI Chat request output parse failed: {error}"))
 }
 
 #[cfg(test)]
@@ -94,6 +91,7 @@ mod tests {
         let normalized =
             normalize_v3_openai_chat_request_via_protocol_ir(&payload).expect("roundtrip");
         assert_eq!(normalized["model"], "gpt-4.1");
+        assert_eq!(normalized["stream"], false);
         assert_eq!(normalized["temperature"], 0.2);
         assert_eq!(normalized["max_tokens"], 256);
         assert_eq!(normalized["messages"][0]["content"], "hello");

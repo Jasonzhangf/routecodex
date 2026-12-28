@@ -304,7 +304,7 @@ pub struct CanonicalRequest {
     pub sampling: Sampling,
     pub reasoning: Option<ReasoningConfig>,
     pub response_format: Option<ResponseFormat>,
-    pub stream: bool,
+    pub stream: Option<bool>,
     pub metadata: Vec<(String, String)>,
     pub extensions: Extensions,
 }
