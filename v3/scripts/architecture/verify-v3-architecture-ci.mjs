@@ -24,6 +24,7 @@ const STEPS = [
   ['test:v3-resource-relation-edge-lock-red-fixtures', 'V3 resource relation mutations are rejected'],
   ['verify:v3-module-boundaries', 'V3 declared module ownership and dependency boundaries'],
   ['verify:v3-production-loc-budget', 'V3 production Rust LOC stays at or below the frozen ablation baseline'],
+  ['test:v3-protocol-ir', 'Unified protocol IR phase 1 crate tests'],
   ['test:v3-production-loc-budget-red-fixtures', 'V3 production LOC budget mutations are rejected'],
   ['verify:v3-runtime-module-dag', 'V3 runtime internal top-level module dependency graph stays within baseline'],
   ['test:v3-runtime-module-dag-red-fixtures', 'V3 runtime module dependency mutations are rejected'],

@@ -1,0 +1,444 @@
+use crate::diagnostics::ProtocolIrError;
+use crate::hooks::HookRegistry;
+use crate::schema::{field_is_declared, schema_for, SCHEMA_NODES};
+use crate::tables::{
+    DirectionTables, FieldRule, NodeRuleSet, Predicate, ProtocolAdapterTable, RuleOp,
+};
+use crate::types::{Direction, NodeKind, ProtocolId};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+const OPENAI_CHAT_TABLE: &str = include_str!("../tables/openai_chat.adapter.json");
+const RESPONSES_TABLE: &str = include_str!("../tables/responses.adapter.json");
+const ANTHROPIC_TABLE: &str = include_str!("../tables/anthropic.adapter.json");
+const GEMINI_TABLE: &str = include_str!("../tables/gemini.adapter.json");
+
+#[derive(Debug, Clone)]
+pub struct ProtocolRegistry {
+    tables: BTreeMap<ProtocolId, Arc<ProtocolAdapterTable>>,
+}
+
+impl ProtocolRegistry {
+    pub fn load_embedded(hooks: &HookRegistry) -> Result<Self, ProtocolIrError> {
+        Self::from_json_tables(
+            [
+                OPENAI_CHAT_TABLE,
+                RESPONSES_TABLE,
+                ANTHROPIC_TABLE,
+                GEMINI_TABLE,
+            ],
+            hooks,
+        )
+    }
+
+    pub fn from_json_tables<'a>(
+        tables: impl IntoIterator<Item = &'a str>,
+        hooks: &HookRegistry,
+    ) -> Result<Self, ProtocolIrError> {
+        let mut parsed = Vec::new();
+        for source in tables {
+            let table: ProtocolAdapterTable = serde_json::from_str(source)?;
+            parsed.push(table);
+        }
+        Self::from_tables(parsed, hooks)
+    }
+
+    pub fn from_tables(
+        tables: impl IntoIterator<Item = ProtocolAdapterTable>,
+        hooks: &HookRegistry,
+    ) -> Result<Self, ProtocolIrError> {
+        let mut registry = BTreeMap::new();
+        let mut table_ids = BTreeSet::new();
+        for table in tables {
+            if !table_ids.insert(table.table_id.clone()) {
+                return Err(ProtocolIrError::Registry(format!(
+                    "duplicate adapter table id {}",
+                    table.table_id
+                )));
+            }
+            validate_table(&table, hooks)?;
+            let protocol = table.protocol;
+            if registry.insert(protocol, Arc::new(table)).is_some() {
+                return Err(ProtocolIrError::Registry(format!(
+                    "multiple adapter tables declared for protocol {}",
+                    protocol.as_str()
+                )));
+            }
+        }
+        for protocol in ProtocolId::ALL {
+            if !registry.contains_key(&protocol) {
+                return Err(ProtocolIrError::Registry(format!(
+                    "missing adapter table for protocol {}",
+                    protocol.as_str()
+                )));
+            }
+        }
+        Ok(Self { tables: registry })
+    }
+
+    pub fn table(&self, protocol: ProtocolId) -> Result<&ProtocolAdapterTable, ProtocolIrError> {
+        self.tables.get(&protocol).map(Arc::as_ref).ok_or_else(|| {
+            ProtocolIrError::Registry(format!(
+                "missing adapter table for protocol {}",
+                protocol.as_str()
+            ))
+        })
+    }
+
+    pub fn node_rules(
+        &self,
+        protocol: ProtocolId,
+        direction: Direction,
+        node: NodeKind,
+    ) -> Result<&NodeRuleSet, ProtocolIrError> {
+        let table = self.table(protocol)?;
+        let nodes = match direction {
+            Direction::Decode => &table.decode,
+            Direction::Encode => &table.encode,
+        };
+        nodes
+            .get(&node)
+            .ok_or_else(|| ProtocolIrError::MissingNodeTable {
+                table_id: table.table_id.clone(),
+                node,
+                direction,
+            })
+    }
+
+    pub fn supports_capability(&self, protocol: ProtocolId, capability: &str) -> bool {
+        self.table(protocol)
+            .map(|table| table.capabilities.iter().any(|entry| entry == capability))
+            .unwrap_or(false)
+    }
+
+    pub fn protocols(&self) -> impl Iterator<Item = ProtocolId> + '_ {
+        self.tables.keys().copied()
+    }
+}
+
+fn validate_table(
+    table: &ProtocolAdapterTable,
+    hooks: &HookRegistry,
+) -> Result<(), ProtocolIrError> {
+    if table.schema_version != 1 {
+        return Err(ProtocolIrError::Schema(format!(
+            "{}: unsupported schema_version {}",
+            table.table_id, table.schema_version
+        )));
+    }
+    if table.table_id.trim().is_empty() {
+        return Err(ProtocolIrError::Schema(
+            "adapter table_id must not be empty".to_owned(),
+        ));
+    }
+    let mut seen_capabilities = BTreeSet::new();
+    for capability in &table.capabilities {
+        if capability.trim().is_empty() {
+            return Err(ProtocolIrError::Schema(format!(
+                "{}: capability must not be empty",
+                table.table_id
+            )));
+        }
+        if !seen_capabilities.insert(capability.as_str()) {
+            return Err(ProtocolIrError::Schema(format!(
+                "{}: duplicate capability {capability}",
+                table.table_id
+            )));
+        }
+    }
+    for direction in Direction::ALL {
+        let nodes = match direction {
+            Direction::Decode => &table.decode,
+            Direction::Encode => &table.encode,
+        };
+        validate_direction(table, direction, nodes, hooks)?;
+        hooks.validate_table_with_direction(table, direction)?;
+    }
+    Ok(())
+}
+
+fn validate_direction(
+    table: &ProtocolAdapterTable,
+    direction: Direction,
+    nodes: &DirectionTables,
+    hooks: &HookRegistry,
+) -> Result<(), ProtocolIrError> {
+    let schema_nodes: BTreeSet<NodeKind> = SCHEMA_NODES.iter().map(|entry| entry.node).collect();
+    for node in nodes.keys() {
+        if !schema_nodes.contains(node) {
+            return Err(ProtocolIrError::Schema(format!(
+                "{} {direction}: unknown node {}",
+                table.table_id,
+                node.as_str()
+            )));
+        }
+    }
+    for schema in SCHEMA_NODES {
+        let rule_set =
+            nodes
+                .get(&schema.node)
+                .ok_or_else(|| ProtocolIrError::MissingNodeTable {
+                    table_id: table.table_id.clone(),
+                    node: schema.node,
+                    direction,
+                })?;
+        validate_node_rules(table, direction, schema.node, rule_set, hooks)?;
+    }
+    Ok(())
+}
+
+fn validate_node_rules(
+    table: &ProtocolAdapterTable,
+    direction: Direction,
+    node: NodeKind,
+    rule_set: &NodeRuleSet,
+    hooks: &HookRegistry,
+) -> Result<(), ProtocolIrError> {
+    let schema = schema_for(node).ok_or_else(|| {
+        ProtocolIrError::Schema(format!(
+            "{}: missing schema for node {}",
+            table.table_id,
+            node.as_str()
+        ))
+    })?;
+    let mut declared = BTreeSet::new();
+    for rule in &rule_set.rules {
+        if !field_is_declared(node, &rule.field) {
+            return Err(ProtocolIrError::UnknownField {
+                table_id: table.table_id.clone(),
+                direction,
+                node,
+                field: rule.field.clone(),
+            });
+        }
+        if !declared.insert(rule.field.as_str()) {
+            return Err(ProtocolIrError::DuplicateField {
+                table_id: table.table_id.clone(),
+                direction,
+                node,
+                field: rule.field.clone(),
+            });
+        }
+        validate_field_rule(table, direction, node, rule, hooks)?;
+    }
+    for unsupported in &rule_set.unsupported {
+        if !field_is_declared(node, &unsupported.field) {
+            return Err(ProtocolIrError::UnknownField {
+                table_id: table.table_id.clone(),
+                direction,
+                node,
+                field: unsupported.field.clone(),
+            });
+        }
+        if !declared.insert(unsupported.field.as_str()) {
+            return Err(ProtocolIrError::DuplicateField {
+                table_id: table.table_id.clone(),
+                direction,
+                node,
+                field: unsupported.field.clone(),
+            });
+        }
+        if unsupported.reason.trim().is_empty() {
+            return Err(ProtocolIrError::Schema(format!(
+                "{} {direction}/{node}: unsupported field {} requires a reason",
+                table.table_id, unsupported.field
+            )));
+        }
+    }
+    if let Some(reason) = &rule_set.unsupported_all {
+        if reason.trim().is_empty() {
+            return Err(ProtocolIrError::Schema(format!(
+                "{} {direction}/{node}: unsupported_all requires a reason",
+                table.table_id
+            )));
+        }
+    }
+    let missing: Vec<&str> = schema
+        .fields
+        .iter()
+        .copied()
+        .filter(|field| !declared.contains(field))
+        .collect();
+    if !missing.is_empty() && rule_set.unsupported_all.is_none() {
+        return Err(ProtocolIrError::IncompleteNodeTable {
+            table_id: table.table_id.clone(),
+            direction,
+            node,
+            message: format!("missing declarations for fields: {}", missing.join(", ")),
+        });
+    }
+    Ok(())
+}
+
+fn validate_field_rule(
+    table: &ProtocolAdapterTable,
+    direction: Direction,
+    node: NodeKind,
+    rule: &FieldRule,
+    hooks: &HookRegistry,
+) -> Result<(), ProtocolIrError> {
+    if let Some(predicate) = &rule.predicate {
+        validate_predicate(table, direction, node, &rule.field, predicate)?;
+    }
+    match &rule.op {
+        RuleOp::Direct { wire } => {
+            require_wire(table, direction, node, &rule.field, wire)?;
+        }
+        RuleOp::Enum { wire, values } => {
+            require_wire(table, direction, node, &rule.field, wire)?;
+            if values.is_empty() {
+                return Err(ProtocolIrError::InvalidEnumMapping {
+                    table_id: table.table_id.clone(),
+                    direction,
+                    node,
+                    field: rule.field.clone(),
+                    message: "enum mapping must not be empty".to_owned(),
+                });
+            }
+            let mut targets = BTreeSet::new();
+            for (wire_value, ir_value) in values {
+                if wire_value.is_empty() || ir_value.is_empty() {
+                    return Err(ProtocolIrError::InvalidEnumMapping {
+                        table_id: table.table_id.clone(),
+                        direction,
+                        node,
+                        field: rule.field.clone(),
+                        message: "enum keys and values must not be empty".to_owned(),
+                    });
+                }
+                if !targets.insert(ir_value.as_str()) {
+                    return Err(ProtocolIrError::InvalidEnumMapping {
+                        table_id: table.table_id.clone(),
+                        direction,
+                        node,
+                        field: rule.field.clone(),
+                        message: format!("duplicate enum target {ir_value}"),
+                    });
+                }
+            }
+        }
+        RuleOp::Const { .. } => {}
+        RuleOp::Nested {
+            wire,
+            node: nested_node,
+        } => {
+            require_wire(table, direction, node, &rule.field, wire)?;
+            if schema_for(*nested_node).is_none() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: unknown nested node {}",
+                    table.table_id,
+                    rule.field,
+                    nested_node.as_str()
+                )));
+            }
+        }
+        RuleOp::Hook { hook_id, wire } => {
+            if hook_id.trim().is_empty() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: hook_id must not be empty",
+                    table.table_id, rule.field
+                )));
+            }
+            if wire.is_empty() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: hook requires at least one wire field",
+                    table.table_id, rule.field
+                )));
+            }
+            for wire_field in wire {
+                require_wire(table, direction, node, &rule.field, wire_field)?;
+            }
+            if !hooks.contains(hook_id) {
+                return Err(ProtocolIrError::UnknownHook {
+                    table_id: table.table_id.clone(),
+                    direction,
+                    node,
+                    field: rule.field.clone(),
+                    hook_id: hook_id.clone(),
+                });
+            }
+        }
+        RuleOp::Unsupported { reason, wire } => {
+            if reason.trim().is_empty() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: unsupported rule requires a reason",
+                    table.table_id, rule.field
+                )));
+            }
+            if let Some(wire_field) = wire {
+                require_wire(table, direction, node, &rule.field, wire_field)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn require_wire(
+    table: &ProtocolAdapterTable,
+    direction: Direction,
+    node: NodeKind,
+    field: &str,
+    wire: &str,
+) -> Result<(), ProtocolIrError> {
+    if wire.trim().is_empty() {
+        return Err(ProtocolIrError::Schema(format!(
+            "{} {direction}/{node}.{field}: wire field must not be empty",
+            table.table_id
+        )));
+    }
+    Ok(())
+}
+
+fn validate_predicate(
+    table: &ProtocolAdapterTable,
+    direction: Direction,
+    node: NodeKind,
+    field: &str,
+    predicate: &Predicate,
+) -> Result<(), ProtocolIrError> {
+    let invalid = |message: &str| {
+        Err(ProtocolIrError::InvalidPredicate {
+            table_id: table.table_id.clone(),
+            direction,
+            node,
+            field: field.to_owned(),
+            message: message.to_owned(),
+        })
+    };
+    match predicate {
+        Predicate::WireFieldPresent { wire } => {
+            if wire.trim().is_empty() {
+                invalid("wire field must not be empty")
+            } else {
+                Ok(())
+            }
+        }
+        Predicate::WireFieldEquals { wire, value } => {
+            if wire.trim().is_empty() {
+                invalid("wire field must not be empty")
+            } else if value.is_empty() {
+                invalid("wire field value must not be empty")
+            } else {
+                Ok(())
+            }
+        }
+        Predicate::NodeKind { .. } => Ok(()),
+        Predicate::TargetCapability { capability, .. } => {
+            if capability.trim().is_empty() {
+                invalid("capability must not be empty")
+            } else {
+                Ok(())
+            }
+        }
+    }
+}
+
+impl HookRegistry {
+    fn validate_table_with_direction(
+        &self,
+        table: &ProtocolAdapterTable,
+        direction: Direction,
+    ) -> Result<(), ProtocolIrError> {
+        self.validate_table(table, direction)
+    }
+}

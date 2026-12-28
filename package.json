@@ -60,6 +60,7 @@
     "render:architecture-wiki-pages": "npm run render:architecture-mainline-chain-manifests && node scripts/architecture/render-architecture-wiki-pages.mjs",
     "render:architecture-wiki-html": "node scripts/architecture/render-architecture-wiki-html.mjs",
     "verify:v3-architecture-docs": "npm --prefix v3 run verify:v3-architecture-docs",
+    "test:v3-protocol-ir": "npm --prefix v3 run test:v3-protocol-ir",
     "verify:webui-smoke": "npm --prefix v3 run verify:webui-smoke",
     "test:v3-managed-server-lifecycle": "npm --prefix v3 run test:v3-managed-server-lifecycle",
     "test:v3-anthropic-relay-runtime-integration": "npm --prefix v3 run test:v3-anthropic-relay-runtime-integration",

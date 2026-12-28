@@ -14,6 +14,7 @@ members = [
   "crates/routecodex-v3-target",
   "crates/routecodex-v3-sse",
   "crates/routecodex-v3-provider-responses",
+  "crates/routecodex-v3-protocol-ir",
   "crates/routecodex-v3-protocols",
   "crates/routecodex-v3-runtime",
   "crates/routecodex-v3-server",

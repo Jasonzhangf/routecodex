@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "table_id": "responses.adapter",
+  "protocol": "responses",
+  "capabilities": ["text", "streaming", "reasoning", "usage"],
+  "decode": {
+    "request": {
+      "rules": [
+        {"field": "model", "op": "direct", "wire": "model"},
+        {"field": "stream", "op": "direct", "wire": "stream"},
+        {"field": "reasoning", "op": "nested", "wire": "reasoning", "node": "reasoning_config"}
+      ],
+      "unsupported_all": "Phase 1 scaffold: Responses request fields outside model/stream/reasoning are not mapped yet"
+    },
+    "response": {
+      "rules": [
+        {"field": "id", "op": "direct", "wire": "id"},
+        {"field": "model", "op": "direct", "wire": "model"},
+        {"field": "status", "op": "enum", "wire": "status", "values": {"queued": "queued", "in_progress": "in_progress", "completed": "completed", "incomplete": "incomplete", "failed": "failed", "cancelled": "cancelled"}},
+        {"field": "usage", "op": "nested", "wire": "usage", "node": "usage"}
+      ],
+      "unsupported_all": "Phase 1 scaffold: Responses response items/finish are not mapped yet"
+    },
+    "message": {"unsupported_all": "Phase 1 scaffold: message node not mapped yet"},
+    "content_part": {"unsupported_all": "Phase 1 scaffold: content_part node not mapped yet"},
+    "tool_declaration": {"unsupported_all": "Phase 1 scaffold: tool_declaration node not mapped yet"},
+    "tool_call": {"unsupported_all": "Phase 1 scaffold: tool_call node not mapped yet"},
+    "tool_result": {"unsupported_all": "Phase 1 scaffold: tool_result node not mapped yet"},
+    "reasoning": {"unsupported_all": "Phase 1 scaffold: reasoning node not mapped yet"},
+    "sampling": {"unsupported_all": "Phase 1 scaffold: sampling node not mapped yet"},
+    "reasoning_config": {
+      "rules": [{"field": "effort", "op": "direct", "wire": "effort"}],
+      "unsupported_all": "Phase 1 scaffold: only reasoning.effort is mapped"
+    },
+    "tool_choice": {"unsupported_all": "Phase 1 scaffold: tool_choice node not mapped yet"},
+    "usage": {
+      "rules": [
+        {"field": "input_tokens", "op": "direct", "wire": "input_tokens"},
+        {"field": "output_tokens", "op": "direct", "wire": "output_tokens"},
+        {"field": "total_tokens", "op": "direct", "wire": "total_tokens"}
+      ],
+      "unsupported_all": "Phase 1 scaffold: detailed usage tokens are not mapped yet"
+    },
+    "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
+  },
+  "encode": {
+    "request": {
+      "rules": [
+        {"field": "model", "op": "direct", "wire": "model"},
+        {"field": "stream", "op": "direct", "wire": "stream"},
+        {"field": "reasoning", "op": "nested", "wire": "reasoning", "node": "reasoning_config"}
+      ],
+      "unsupported_all": "Phase 1 scaffold: Responses request fields outside model/stream/reasoning are not mapped yet"
+    },
+    "response": {
+      "rules": [
+        {"field": "id", "op": "direct", "wire": "id"},
+        {"field": "model", "op": "direct", "wire": "model"},
+        {"field": "status", "op": "enum", "wire": "status", "values": {"queued": "queued", "in_progress": "in_progress", "completed": "completed", "incomplete": "incomplete", "failed": "failed", "cancelled": "cancelled"}},
+        {"field": "usage", "op": "nested", "wire": "usage", "node": "usage"}
+      ],
+      "unsupported_all": "Phase 1 scaffold: Responses response items/finish are not mapped yet"
+    },
+    "message": {"unsupported_all": "Phase 1 scaffold: message node not mapped yet"},
+    "content_part": {"unsupported_all": "Phase 1 scaffold: content_part node not mapped yet"},
+    "tool_declaration": {"unsupported_all": "Phase 1 scaffold: tool_declaration node not mapped yet"},
+    "tool_call": {"unsupported_all": "Phase 1 scaffold: tool_call node not mapped yet"},
+    "tool_result": {"unsupported_all": "Phase 1 scaffold: tool_result node not mapped yet"},
+    "reasoning": {"unsupported_all": "Phase 1 scaffold: reasoning node not mapped yet"},
+    "sampling": {"unsupported_all": "Phase 1 scaffold: sampling node not mapped yet"},
+    "reasoning_config": {
+      "rules": [{"field": "effort", "op": "direct", "wire": "effort"}],
+      "unsupported_all": "Phase 1 scaffold: only reasoning.effort is mapped"
+    },
+    "tool_choice": {"unsupported_all": "Phase 1 scaffold: tool_choice node not mapped yet"},
+    "usage": {
+      "rules": [
+        {"field": "input_tokens", "op": "direct", "wire": "input_tokens"},
+        {"field": "output_tokens", "op": "direct", "wire": "output_tokens"},
+        {"field": "total_tokens", "op": "direct", "wire": "total_tokens"}
+      ],
+      "unsupported_all": "Phase 1 scaffold: detailed usage tokens are not mapped yet"
+    },
+    "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
+  }
+}
