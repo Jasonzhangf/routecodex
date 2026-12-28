@@ -102,8 +102,7 @@
         {"field": "seed", "op": "direct", "wire": "seed"}
       ]
     },
-    "reasoning_config": {"unsupported_all": "OpenAI Chat reasoning config mapping is deferred"},
-    "tool_choice": {"unsupported_all": "OpenAI Chat tool_choice node mapping is deferred"},
+        "tool_choice": {"unsupported_all": "OpenAI Chat tool_choice node mapping is deferred"},
     "usage": {
       "rules": [
         {"field": "input_tokens", "op": "direct", "wire": "prompt_tokens"},
@@ -277,8 +276,7 @@
         {"field": "seed", "op": "direct", "wire": "seed"}
       ]
     },
-    "reasoning_config": {"unsupported_all": "OpenAI Chat reasoning config mapping is deferred"},
-    "tool_choice": {"unsupported_all": "OpenAI Chat tool_choice node mapping is deferred"},
+        "tool_choice": {"unsupported_all": "OpenAI Chat tool_choice node mapping is deferred"},
     "usage": {
       "rules": [
         {"field": "input_tokens", "op": "direct", "wire": "prompt_tokens"},

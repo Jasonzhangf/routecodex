@@ -224,8 +224,7 @@
         {"field": "seed", "op": "direct", "wire": "seed"}
       ]
     },
-    "reasoning_config": {"unsupported_all": "Gemini thinkingConfig mapping is deferred"},
-    "tool_choice": {"unsupported_all": "Gemini toolConfig mapping is deferred"},
+        "tool_choice": {"unsupported_all": "Gemini toolConfig mapping is deferred"},
     "usage": {
       "rules": [
         {"field": "input_tokens", "op": "direct", "wire": "promptTokenCount"},
@@ -528,8 +527,7 @@
         {"field": "seed", "op": "direct", "wire": "seed"}
       ]
     },
-    "reasoning_config": {"unsupported_all": "Gemini thinkingConfig mapping is deferred"},
-    "tool_choice": {"unsupported_all": "Gemini toolConfig mapping is deferred"},
+        "tool_choice": {"unsupported_all": "Gemini toolConfig mapping is deferred"},
     "usage": {
       "rules": [
         {"field": "input_tokens", "op": "direct", "wire": "promptTokenCount"},
