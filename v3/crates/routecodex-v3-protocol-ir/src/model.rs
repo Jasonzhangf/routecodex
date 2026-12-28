@@ -229,6 +229,7 @@ pub struct Reasoning {
 pub struct Message {
     pub role: Role,
     pub content: Vec<ContentPart>,
+    pub content_was_null: bool,
     pub name: Option<String>,
     pub extensions: Extensions,
 }
@@ -238,6 +239,7 @@ impl Default for Message {
         Self {
             role: Role::User,
             content: Vec::new(),
+            content_was_null: false,
             name: None,
             extensions: Extensions::default(),
         }
@@ -304,7 +306,7 @@ pub struct CanonicalRequest {
     pub sampling: Sampling,
     pub reasoning: Option<ReasoningConfig>,
     pub response_format: Option<ResponseFormat>,
-    pub stream: bool,
+    pub stream: Option<bool>,
     pub metadata: Vec<(String, String)>,
     pub extensions: Extensions,
 }

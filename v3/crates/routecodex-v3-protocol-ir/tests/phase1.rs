@@ -38,7 +38,7 @@ fn responses_request_roundtrip_preserves_extensions_without_value_trees() {
         .decode_request(ProtocolId::Responses, input)
         .expect("decode request");
     assert_eq!(decoded.value.model.as_deref(), Some("gpt-5"));
-    assert!(decoded.value.stream);
+    assert_eq!(decoded.value.stream, Some(true));
     assert_eq!(
         decoded
             .value

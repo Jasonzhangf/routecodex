@@ -15,6 +15,8 @@ pub use common::{
 pub use common::{V3HubExecutionMode, V3HubProviderWireProtocol};
 mod protocol_content_layout;
 pub(crate) use protocol_content_layout::protocol_content_layout;
+#[path = "hub_v1/protocol_ir_bridge.rs"]
+mod protocol_ir_bridge;
 mod provider_compat_error;
 pub(crate) use provider_compat_error::classify_v3_provider_compat_error;
 pub(crate) use provider_compat_error::provider_request_payload_source;
