@@ -147,6 +147,7 @@ pub struct V3ProviderHealthListenerScope {
 pub struct V3ProviderHealthStore {
     machine: V3ProviderHealthMachine,
     disabled_providers: BTreeSet<String>,
+    health_disabled_providers: BTreeSet<String>,
     persistence_path: Option<PathBuf>,
     persistence_alarm: Arc<RwLock<Option<String>>>,
     availability_generation: Arc<tokio::sync::watch::Sender<u64>>,
@@ -157,6 +158,7 @@ impl Default for V3ProviderHealthStore {
         Self {
             machine: V3ProviderHealthMachine::new(),
             disabled_providers: BTreeSet::new(),
+            health_disabled_providers: BTreeSet::new(),
             persistence_path: None,
             persistence_alarm: Arc::new(RwLock::new(None)),
             availability_generation: Arc::new(tokio::sync::watch::channel(0).0),
@@ -529,12 +531,17 @@ impl V3ProviderHealthStore {
         let disabled_providers = manifest
             .providers
             .values()
+            .filter(|provider| !provider.enabled)
+            .map(|provider| provider.id.clone())
+            .collect::<BTreeSet<_>>();
+        let health_disabled_providers = manifest
+            .providers
+            .values()
             .filter(|provider| {
-                !provider.enabled
-                    || provider
-                        .health
-                        .as_ref()
-                        .is_some_and(|health| !health.enabled)
+                provider
+                    .health
+                    .as_ref()
+                    .is_some_and(|health| !health.enabled)
             })
             .map(|provider| provider.id.clone())
             .collect::<BTreeSet<_>>();
@@ -568,13 +575,16 @@ impl V3ProviderHealthStore {
             None => V3ProviderHealthMachine::new(),
         };
         for (key, _) in machine.snapshot_records(now_ms) {
-            if disabled_providers.contains(&key.provider_id) {
+            if disabled_providers.contains(&key.provider_id)
+                || health_disabled_providers.contains(&key.provider_id)
+            {
                 machine.remove_record(&key);
             }
         }
         Self {
             machine,
             disabled_providers,
+            health_disabled_providers,
             persistence_path,
             persistence_alarm: Arc::new(RwLock::new(alarm)),
             availability_generation: Arc::new(tokio::sync::watch::channel(0).0),
@@ -665,13 +675,18 @@ impl V3ProviderHealthStore {
     ) -> V3ProviderAvailabilityProjection {
         let projection = self.projection_for_key(key, now_ms);
         let disabled = self.disabled_providers.contains(&key.provider_id);
+        let health_disabled = self.health_disabled_providers.contains(&key.provider_id);
         V3ProviderAvailabilityProjection {
             provider_id: key.provider_id.clone(),
             interface_id: key.interface_id.clone(),
             auth_alias: key.auth_alias.clone(),
             model_id: key.model_id.clone(),
-            available: projection.available && !disabled,
-            blocked_scopes: blocked_scopes_for_projection(&projection, disabled),
+            available: !disabled && (health_disabled || projection.available),
+            blocked_scopes: if health_disabled && !disabled {
+                Vec::new()
+            } else {
+                blocked_scopes_for_projection(&projection, disabled)
+            },
         }
     }
 
@@ -725,6 +740,12 @@ impl V3ProviderHealthStore {
         _matched_policy: Option<V3ProviderMatchedPolicyRule<'_>>,
     ) -> Result<V3ProviderKeyHealthProjection, String> {
         let key = health_key(provider_id, interface_id, Some(auth_alias), Some(model_id));
+        if self.health_disabled_providers.contains(provider_id) {
+            return Ok(key_health_projection(
+                &self.projection_for_key(&key, now_ms),
+                self.machine.generation_for_key(&key),
+            ));
+        }
         let kind = failure_kind_from_action(action);
         self.machine.record_failure(&key, kind, now_ms);
         self.persist_best_effort();
@@ -746,6 +767,9 @@ impl V3ProviderHealthStore {
         _matched_policy: Option<V3ProviderMatchedPolicyRule<'_>>,
     ) -> Result<Option<V3ProviderKeyHealthProjection>, String> {
         let key = health_key(provider_id, interface_id, Some(auth_alias), Some(model_id));
+        if self.health_disabled_providers.contains(provider_id) {
+            return Ok(None);
+        }
         let current = self.projection_for_key(&key, now_ms);
         if matches!(current.state, V3ProviderHealthRecordState::Healthy) {
             return Ok(None);
@@ -801,6 +825,16 @@ impl V3ProviderHealthStore {
         policy_override: Option<V3ProviderFailurePolicy>,
     ) -> Result<V3ProviderFailureRecord, V3ProviderHealthError> {
         let base = health_key(provider_id, interface_id, auth_alias, model_id);
+        if self.health_disabled_providers.contains(provider_id) {
+            return Ok(V3ProviderFailureRecord {
+                scope_label: "session".to_string(),
+                provider_key: provider_id.to_string(),
+                state: "healthy".to_string(),
+                failure_count: 0,
+                cooldown_until_ms: None,
+                reason: reason.map(ToOwned::to_owned),
+            });
+        }
         let key = base.with_session(session_key_for_scope(failure_session_scope));
         let kind = failure_kind_from_fingerprint(failure_fingerprint.as_ref())
             .or_else(|| {
@@ -1075,6 +1109,7 @@ impl V3ProviderHealthStore {
         let key = health_key(provider_id, interface_id, Some(auth_alias), Some(model_id));
         let projection = self.projection_for_key(&key, now_ms);
         let disabled = self.disabled_providers.contains(provider_id);
+        let health_disabled = self.health_disabled_providers.contains(provider_id);
         let score_milli = 1000;
         Ok(V3ProviderSchedulingProjection {
             provider_id: provider_id.to_string(),
@@ -1087,8 +1122,12 @@ impl V3ProviderHealthStore {
             base_weight,
             effective_weight_milli: u64::from(base_weight.max(1))
                 .saturating_mul(u64::from(score_milli)),
-            available: projection.available && !disabled,
-            blocked_scopes: blocked_scopes_for_projection(&projection, disabled),
+            available: !disabled && (health_disabled || projection.available),
+            blocked_scopes: if health_disabled && !disabled {
+                Vec::new()
+            } else {
+                blocked_scopes_for_projection(&projection, disabled)
+            },
             score_generation: self.machine.generation_for_key(&key),
         })
     }

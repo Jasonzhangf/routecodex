@@ -912,7 +912,9 @@ impl V3ProviderHealthMachine {
 }
 
 enum EffectiveConstraint {
-    Healthy { failure_streak: u32 },
+    Healthy {
+        failure_streak: u32,
+    },
     Cooling {
         until_ms: u64,
         failure_kind: V3ProviderFailureKind,

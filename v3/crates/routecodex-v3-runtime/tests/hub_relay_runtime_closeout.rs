@@ -2482,10 +2482,12 @@ async fn responses_relay_shared_health_keeps_subthreshold_provider_routable() {
     assert!(observability.provider_failure_events[0]
         .cooldown_until_ms
         .is_some());
-    assert!(!provider_health
-        .store()
-        .availability("limited", Some("key1"), Some("gpt-5.5"), 0)
-        .available);
+    assert!(
+        !provider_health
+            .store()
+            .availability("limited", Some("key1"), Some("gpt-5.5"), 0)
+            .available
+    );
 
     let output = execute_v3_responses_relay_runtime_with_health_and_retry_policy(
         &manifest,
@@ -2525,9 +2527,7 @@ async fn responses_relay_shared_health_keeps_subthreshold_provider_routable() {
         .collect();
     assert_eq!(
         provider_sequence,
-        [
-            "limited", "minimax", "limited", "minimax", "limited", "minimax", "minimax"
-        ]
+        ["limited", "minimax", "limited", "minimax", "limited", "minimax", "minimax"]
     );
 }
 
