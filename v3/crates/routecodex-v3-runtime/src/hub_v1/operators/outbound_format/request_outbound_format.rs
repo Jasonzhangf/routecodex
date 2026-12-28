@@ -1,6 +1,5 @@
 use super::ResponsesTextFormatClass;
 use super::V3HubEntryProtocol;
-use crate::protocol_tables::stage_tables::{run_stage, run_stage_with_context, V3Stage};
 use serde_json::{json, Map, Value};
 
 const RESPONSES_TOOL_ASSOCIATION_FIELDS: &[(&str, bool)] = &[
@@ -594,23 +593,6 @@ fn project_outbound_payload_for_target_protocol_inner_with_drops(
         preserve_responses_custom_tools,
         &mut drops,
     )?;
-    let projected = if matches!(target_protocol, V3OutboundTargetProtocol::Gemini) {
-        let identity_table = crate::protocol_tables::stage_tables::stage_tables()
-            .and_then(|tables| tables.rules(V3Stage::RequestOutbound, "gemini"))
-            .is_ok_and(|rules| {
-                !rules.is_empty()
-                    && rules.iter().all(|rule| {
-                        rule.op == crate::protocol_tables::stage_tables::V3StageOp::Preserve
-                    })
-            });
-        if identity_table {
-            projected
-        } else {
-            run_stage(V3Stage::RequestOutbound, "gemini", &projected)?
-        }
-    } else {
-        projected
-    };
     Ok((projected, drops))
 }
 
@@ -1420,21 +1402,21 @@ fn normalize_openai_chat_messages_payload(
     let has_reasoning_effort = normalized
         .as_object()
         .is_some_and(|row| row.contains_key("reasoning_effort"));
-    let mut stage_context = Map::new();
-    if let Some(effort) = normalized
+    let promoted_effort = normalized
         .as_object_mut()
-        .and_then(project_openai_chat_reasoning_effort_from_reasoning)
-    {
+        .and_then(project_openai_chat_reasoning_effort_from_reasoning);
+    if let Some(effort) = promoted_effort {
         if !has_reasoning_effort {
-            stage_context.insert("reasoning_effort".to_string(), effort);
+            if let Some(row) = normalized.as_object_mut() {
+                row.insert("reasoning_effort".to_string(), effort);
+            }
         }
     }
-    normalized = run_stage_with_context(
-        V3Stage::RequestOutbound,
-        "openai_chat",
-        &normalized,
-        Some(&stage_context),
-    )?;
+    if let Some(row) = normalized.as_object_mut() {
+        if let Some(value) = row.remove("max_output_tokens") {
+            row.entry("max_completion_tokens").or_insert(value);
+        }
+    }
     let instructions = normalized
         .as_object_mut()
         .and_then(|row| row.remove("instructions"))
