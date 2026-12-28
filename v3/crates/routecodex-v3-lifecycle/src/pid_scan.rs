@@ -591,25 +591,22 @@ pub(crate) fn process_start_token(pid: u32) -> Result<Option<String>, V3Lifecycl
     Ok(Some(token))
 }
 
-pub(crate) fn format_pid_list(pids: &[u32]) -> String {
-    if pids.is_empty() {
+fn format_number_list<T: ToString>(values: impl Iterator<Item = T>, is_empty: bool) -> String {
+    if is_empty {
         return "none".to_string();
     }
-    pids.iter()
-        .map(u32::to_string)
+    values
+        .map(|value| value.to_string())
         .collect::<Vec<_>>()
         .join(",")
 }
 
+pub(crate) fn format_pid_list(pids: &[u32]) -> String {
+    format_number_list(pids.iter(), pids.is_empty())
+}
+
 pub(crate) fn format_u16_set(values: &BTreeSet<u16>) -> String {
-    if values.is_empty() {
-        return "none".to_string();
-    }
-    values
-        .iter()
-        .map(u16::to_string)
-        .collect::<Vec<_>>()
-        .join(",")
+    format_number_list(values.iter(), values.is_empty())
 }
 
 #[cfg(test)]

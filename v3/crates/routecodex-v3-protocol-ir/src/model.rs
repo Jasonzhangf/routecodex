@@ -1,139 +1,74 @@
 use crate::wire::Extensions;
 use serde_json::value::RawValue;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Role {
-    System,
-    Developer,
-    User,
-    Assistant,
-    Tool,
-    Other(String),
+macro_rules! ir_string_enum {
+    ($(#[$meta:meta])* $vis:vis enum $name:ident { $($variant:ident => $wire:literal,)* @other $other:ident(String) }) => {
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        $(#[$meta])*
+        $vis enum $name {
+            $($variant,)*
+            $other(String),
+        }
+
+        impl $name {
+            pub fn from_ir_name(value: &str) -> Self {
+                match value {
+                    $($wire => Self::$variant,)*
+                    other => Self::$other(other.to_owned()),
+                }
+            }
+
+            pub fn as_ir_name(&self) -> &str {
+                match self {
+                    $(Self::$variant => $wire,)*
+                    Self::$other(value) => value,
+                }
+            }
+        }
+    };
 }
 
-impl Role {
-    pub fn from_ir_name(value: &str) -> Self {
-        match value {
-            "system" => Self::System,
-            "developer" => Self::Developer,
-            "user" => Self::User,
-            "assistant" => Self::Assistant,
-            "tool" => Self::Tool,
-            other => Self::Other(other.to_owned()),
-        }
-    }
-
-    pub fn as_ir_name(&self) -> &str {
-        match self {
-            Self::System => "system",
-            Self::Developer => "developer",
-            Self::User => "user",
-            Self::Assistant => "assistant",
-            Self::Tool => "tool",
-            Self::Other(value) => value,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FinishReason {
-    Stop,
-    Length,
-    ToolCalls,
-    ContentFilter,
-    Other(String),
-}
-
-impl FinishReason {
-    pub fn from_ir_name(value: &str) -> Self {
-        match value {
-            "stop" => Self::Stop,
-            "length" => Self::Length,
-            "tool_calls" => Self::ToolCalls,
-            "content_filter" => Self::ContentFilter,
-            other => Self::Other(other.to_owned()),
-        }
-    }
-
-    pub fn as_ir_name(&self) -> &str {
-        match self {
-            Self::Stop => "stop",
-            Self::Length => "length",
-            Self::ToolCalls => "tool_calls",
-            Self::ContentFilter => "content_filter",
-            Self::Other(value) => value,
-        }
+ir_string_enum! {
+    pub enum Role {
+        System => "system",
+        Developer => "developer",
+        User => "user",
+        Assistant => "assistant",
+        Tool => "tool",
+        @other Other(String)
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResponseStatus {
-    Queued,
-    InProgress,
-    Completed,
-    Incomplete,
-    Failed,
-    Cancelled,
-    Other(String),
-}
-
-impl ResponseStatus {
-    pub fn from_ir_name(value: &str) -> Self {
-        match value {
-            "queued" => Self::Queued,
-            "in_progress" => Self::InProgress,
-            "completed" => Self::Completed,
-            "incomplete" => Self::Incomplete,
-            "failed" => Self::Failed,
-            "cancelled" => Self::Cancelled,
-            other => Self::Other(other.to_owned()),
-        }
-    }
-
-    pub fn as_ir_name(&self) -> &str {
-        match self {
-            Self::Queued => "queued",
-            Self::InProgress => "in_progress",
-            Self::Completed => "completed",
-            Self::Incomplete => "incomplete",
-            Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
-            Self::Other(value) => value,
-        }
+ir_string_enum! {
+    pub enum FinishReason {
+        Stop => "stop",
+        Length => "length",
+        ToolCalls => "tool_calls",
+        ContentFilter => "content_filter",
+        @other Other(String)
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ContentPartKind {
-    Text,
-    Image,
-    Audio,
-    File,
-    Refusal,
-    Other(String),
+ir_string_enum! {
+    pub enum ResponseStatus {
+        Queued => "queued",
+        InProgress => "in_progress",
+        Completed => "completed",
+        Incomplete => "incomplete",
+        Failed => "failed",
+        Cancelled => "cancelled",
+        @other Other(String)
+    }
 }
 
-impl ContentPartKind {
-    pub fn from_ir_name(value: &str) -> Self {
-        match value {
-            "text" => Self::Text,
-            "image" => Self::Image,
-            "audio" => Self::Audio,
-            "file" => Self::File,
-            "refusal" => Self::Refusal,
-            other => Self::Other(other.to_owned()),
-        }
-    }
-
-    pub fn as_ir_name(&self) -> &str {
-        match self {
-            Self::Text => "text",
-            Self::Image => "image",
-            Self::Audio => "audio",
-            Self::File => "file",
-            Self::Refusal => "refusal",
-            Self::Other(value) => value,
-        }
+ir_string_enum! {
+    pub enum ContentPartKind {
+        Text => "text",
+        Image => "image",
+        Audio => "audio",
+        File => "file",
+        Refusal => "refusal",
+        @other Other(String)
     }
 }
 
@@ -160,11 +95,14 @@ impl Default for ContentPart {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ToolKind {
+    #[default]
     Function,
     Custom,
-    Hosted { kind: String },
+    Hosted {
+        kind: String,
+    },
     Other(String),
 }
 
@@ -197,6 +135,8 @@ pub struct ToolDeclaration {
     pub description: Option<String>,
     pub payload: Option<Box<RawValue>>,
     pub extensions: Extensions,
+    pub grouped: bool,
+    pub group_extensions: Extensions,
 }
 
 impl Default for ToolDeclaration {
@@ -207,38 +147,19 @@ impl Default for ToolDeclaration {
             description: None,
             payload: None,
             extensions: Extensions::default(),
+            grouped: false,
+            group_extensions: Extensions::default(),
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ToolChoiceMode {
-    Auto,
-    None,
-    Required,
-    Named,
-    Other(String),
-}
-
-impl ToolChoiceMode {
-    pub fn from_ir_name(value: &str) -> Self {
-        match value {
-            "auto" => Self::Auto,
-            "none" => Self::None,
-            "required" => Self::Required,
-            "named" => Self::Named,
-            other => Self::Other(other.to_owned()),
-        }
-    }
-
-    pub fn as_ir_name(&self) -> &str {
-        match self {
-            Self::Auto => "auto",
-            Self::None => "none",
-            Self::Required => "required",
-            Self::Named => "named",
-            Self::Other(value) => value,
-        }
+ir_string_enum! {
+    pub enum ToolChoiceMode {
+        Auto => "auto",
+        None => "none",
+        Required => "required",
+        Named => "named",
+        @other Other(String)
     }
 }
 
@@ -263,6 +184,7 @@ impl Default for ToolChoice {
 
 #[derive(Debug, Clone)]
 pub struct ToolCall {
+    pub kind: ToolKind,
     pub id: String,
     pub name: String,
     pub namespace: Option<String>,
@@ -270,8 +192,22 @@ pub struct ToolCall {
     pub extensions: Extensions,
 }
 
+impl Default for ToolCall {
+    fn default() -> Self {
+        Self {
+            kind: ToolKind::Function,
+            id: String::new(),
+            name: String::new(),
+            namespace: None,
+            arguments: None,
+            extensions: Extensions::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ToolResult {
+    pub kind: ToolKind,
     pub call_id: String,
     pub name: Option<String>,
     pub content: Vec<ContentPart>,

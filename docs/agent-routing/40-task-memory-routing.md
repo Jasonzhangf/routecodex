@@ -32,6 +32,6 @@
 
 ## 入口
 
-- `.appsdk/skills/project-memory/SKILL.md`
-- `.appsdk/docs/design/project-memory.md`
-- `.appsdk/contracts/memory/memory-entry.schema.json`
+- `project-memory` CLI：`~/.local/bin/project-memory`（`entry` 写入、`query` 检索、`verify` 校验）
+- 真源文件：`memory/index.md`、`memory/{plan,path,knowledge,lesson}.jsonl`、`MEMORY.md`、`note.md`
+- 记忆条目详情：`memory/L3/*.md`（由 `project-memory entry` 生成并维护索引）

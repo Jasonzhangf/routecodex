@@ -440,13 +440,29 @@ async fn run_managed_hooks_sidecar(
                             return sidecar.stop().await;
                         }
                         let exit = status.map_err(V3LifecycleError::Io)?;
-                        degrade_after_sidecar_exit(&instance_dir, &instance_id, sidecar, exit).await
+                        degrade_after_sidecar_loss(
+                            &instance_dir,
+                            &instance_id,
+                            sidecar,
+                            sidecar_unavailable_detail(format!(
+                                "hooks sidecar exited after readiness: {exit}"
+                            )),
+                        )
+                        .await
                     }
                     _ = wait_for_sidecar_control_loss(control_socket_path, control_socket_identity) => {
                         if *supervisor_stop_rx.borrow() {
                             return sidecar.stop().await;
                         }
-                        degrade_after_sidecar_control_loss(&instance_dir, &instance_id, sidecar).await
+                        degrade_after_sidecar_loss(
+                            &instance_dir,
+                            &instance_id,
+                            sidecar,
+                            sidecar_unavailable_detail(
+                                "hooks sidecar control socket became unavailable after readiness",
+                            ),
+                        )
+                        .await
                     }
                 }
             } else {
@@ -457,7 +473,15 @@ async fn run_managed_hooks_sidecar(
                             return sidecar.stop().await;
                         }
                         let exit = status.map_err(V3LifecycleError::Io)?;
-                        degrade_after_sidecar_exit(&instance_dir, &instance_id, sidecar, exit).await
+                        degrade_after_sidecar_loss(
+                            &instance_dir,
+                            &instance_id,
+                            sidecar,
+                            sidecar_unavailable_detail(format!(
+                                "hooks sidecar exited after readiness: {exit}"
+                            )),
+                        )
+                        .await
                     }
                 }
             }
@@ -482,37 +506,19 @@ async fn run_managed_hooks_sidecar(
     }
 }
 
-async fn degrade_after_sidecar_exit(
-    instance_dir: &Path,
-    instance_id: &str,
-    sidecar: V3HooksSidecarProcess,
-    exit: std::process::ExitStatus,
-) -> Result<(), V3LifecycleError> {
-    let detail = Some(format!(
-        "hooks sidecar unavailable: {}: hooks sidecar exited after readiness: {exit}",
+fn sidecar_unavailable_detail(suffix: impl std::fmt::Display) -> Option<String> {
+    Some(format!(
+        "hooks sidecar unavailable: {}: {suffix}",
         hooks_unavailable(HooksUnavailableReason::Crashed)
-    ));
-    let cleanup_result = sidecar.stop().await;
-    let status_result = write_hooks_running_status(instance_dir, instance_id, detail);
-    match (status_result, cleanup_result) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(status_error), Ok(())) => Err(status_error),
-        (Ok(()), Err(cleanup_error)) => Err(cleanup_error),
-        (Err(status_error), Err(cleanup_error)) => Err(V3LifecycleError::Validation(format!(
-            "{status_error}; hooks sidecar cleanup failed: {cleanup_error}"
-        ))),
-    }
+    ))
 }
 
-async fn degrade_after_sidecar_control_loss(
+async fn degrade_after_sidecar_loss(
     instance_dir: &Path,
     instance_id: &str,
     sidecar: V3HooksSidecarProcess,
+    detail: Option<String>,
 ) -> Result<(), V3LifecycleError> {
-    let detail = Some(format!(
-        "hooks sidecar unavailable: {}: hooks sidecar control socket became unavailable after readiness",
-        hooks_unavailable(HooksUnavailableReason::Crashed)
-    ));
     let cleanup_result = sidecar.stop().await;
     let status_result = write_hooks_running_status(instance_dir, instance_id, detail);
     match (status_result, cleanup_result) {

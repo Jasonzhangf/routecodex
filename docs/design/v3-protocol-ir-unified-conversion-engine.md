@@ -1,6 +1,6 @@
 # V3 统一协议转换引擎与类型化 Protocol IR 设计
 
-- 状态：已确认设计，待实施（2026-12-27）
+- 状态：四协议 JSON 适配已完成并合入，SSE 第二阶段与生产切换待实施（2026-12-28）
 - 决策来源：RouteCodex 当前会话用户逐项确认（grill-me 设计对齐）
 - 需求编号：`routecodex-v3-unified-protocol-ir`
 - 范围：V3 协议转换层（Relay/Direct 共用的请求、响应、流式事件语义转换）
@@ -126,3 +126,15 @@
 - **迁移回归**：每个协议独立切换并保留差分、fixture、黑盒与零拷贝门槛；临时桥明确删除期限，禁止无限期双轨。
 - **表治理漂移**：JSON 真源 + 编译期嵌入 + 加载期完备性/一致性 fail-fast；旧表和旧引擎在迁移完成后物理删除。
 - **模块边界**：新 crate 只依赖低层公共类型，禁止依赖 runtime/provider；runtime 只通过其公开 API 使用 IR 和引擎。
+
+## 7. 实施进度（2026-12-28）
+
+- 已落地 `v3/crates/routecodex-v3-protocol-ir`：类型化 IR、单引擎、单注册表、schema/完备性校验、共享 hook 入口、decode/encode 零拷贝统计与通用结构算子。
+- 四协议 JSON 适配表和全能力 fixture 均已合入：
+  - Responses：PR #988；
+  - OpenAI Chat：PR #991；
+  - Anthropic：PR #992；
+  - Gemini：PR #993。
+- 每个协议都有 request/response 全能力 fixture 与 roundtrip/未知字段扩展保留断言，并断言 `raw_value_clones=0`、`deep_value_copies=0`。
+- 实现阶段新增的通用引擎能力包括 `NestedList`、`PresenceEnum`、`EnumPath`、`ContentEmbeddedSpec.presence_variants`、`ItemStreamSource.text_object_wire`、`Content.collapse`、`ToolResult` 路径字段与扩展合并。
+- 下一步按第 5.2 节执行：逐协议语义差分对等、现有黑盒回归、零拷贝分配门禁、生产路径切换与旧实现删除，随后把 SSE 事件接入同一注册表和引擎并最终删除 `stage_tables`、`protocol_tables`、`sse_table_engine`。

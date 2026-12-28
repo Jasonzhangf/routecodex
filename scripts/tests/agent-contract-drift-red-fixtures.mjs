@@ -10,16 +10,22 @@ mkdirSync(tempParent, { recursive: true });
 
 const cases = [
   {
-    name: 'Provider correlation threshold regresses from 3 distinct keys to stale 11 distinct keys',
+    name: 'Provider health contract loses the single disposition table marker',
     file: 'docs/agent-routing/15-transparent-proxy-contract.md',
-    from: '3 distinct keys',
-    to: '11 distinct keys',
+    from: 'V3_PROVIDER_FAILURE_DISPOSITION_TABLE',
+    to: 'LEGACY_HEALTH_DISPOSITION_TABLE',
   },
   {
-    name: 'Precool contract references stale requirement version v7 instead of active v8',
+    name: 'Provider health contract regresses to retired stage policy',
     file: 'docs/agent-routing/15-transparent-proxy-contract.md',
-    from: 'routecodex-precool-observation-and-healthy-alternative` v8',
-    to: 'routecodex-precool-observation-and-healthy-alternative` v7',
+    from: 'There is no parallel score, EWMA, stage, correlation, independent session/auth-key/global cooldown, or probe ladder.',
+    to: 'Provider-level Stage 1 is restored for 3 distinct keys.',
+  },
+  {
+    name: 'Precool contract references stale requirement version v8 instead of active v9',
+    file: 'docs/agent-routing/15-transparent-proxy-contract.md',
+    from: 'routecodex-precool-observation-and-healthy-alternative` v9',
+    to: 'routecodex-precool-observation-and-healthy-alternative` v8',
   },
 ];
 

@@ -105,8 +105,8 @@ pub(super) async fn terminate_sidecar(
     )))
 }
 
-fn signal_process(process_id: u32, signal: libc::c_int) -> Result<(), V3LifecycleError> {
-    let result = unsafe { libc::kill(process_id as libc::pid_t, signal) };
+fn send_signal(process_id: libc::pid_t, signal: libc::c_int) -> Result<(), V3LifecycleError> {
+    let result = unsafe { libc::kill(process_id, signal) };
     if result == 0 {
         return Ok(());
     }
@@ -115,6 +115,10 @@ fn signal_process(process_id: u32, signal: libc::c_int) -> Result<(), V3Lifecycl
         return Ok(());
     }
     Err(V3LifecycleError::Io(error))
+}
+
+fn signal_process(process_id: u32, signal: libc::c_int) -> Result<(), V3LifecycleError> {
+    send_signal(process_id as libc::pid_t, signal)
 }
 
 async fn wait_for_sidecar_graceful_shutdown(
@@ -260,15 +264,7 @@ fn signal_process_group(
     process_group_id: libc::pid_t,
     signal: libc::c_int,
 ) -> Result<(), V3LifecycleError> {
-    let result = unsafe { libc::kill(-process_group_id, signal) };
-    if result == 0 {
-        return Ok(());
-    }
-    let error = std::io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ESRCH) {
-        return Ok(());
-    }
-    Err(V3LifecycleError::Io(error))
+    send_signal(-process_group_id, signal)
 }
 
 fn process_group_exists(process_group_id: libc::pid_t) -> Result<bool, V3LifecycleError> {
