@@ -13,6 +13,7 @@ use crate::tables::{
 };
 use crate::types::{Direction, NodeKind, ProtocolId};
 use crate::wire::{Extensions, WireObject};
+use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -5484,6 +5485,23 @@ fn parse_optional_string(raw: &RawValue) -> Option<String> {
     }
 }
 
+fn parse_scalar<T: DeserializeOwned>(
+    protocol: ProtocolId,
+    direction: Direction,
+    node: NodeKind,
+    field: &str,
+    raw: &RawValue,
+    expected: &str,
+) -> Result<T, ProtocolIrError> {
+    serde_json::from_str::<T>(raw.get()).map_err(|error| ProtocolIrError::InvalidFieldValue {
+        protocol,
+        direction,
+        node,
+        field: field.to_owned(),
+        message: format!("expected {expected}: {error}"),
+    })
+}
+
 fn parse_string(
     protocol: ProtocolId,
     direction: Direction,
@@ -5491,13 +5509,7 @@ fn parse_string(
     field: &str,
     raw: &RawValue,
 ) -> Result<String, ProtocolIrError> {
-    serde_json::from_str::<String>(raw.get()).map_err(|error| ProtocolIrError::InvalidFieldValue {
-        protocol,
-        direction,
-        node,
-        field: field.to_owned(),
-        message: format!("expected string: {error}"),
-    })
+    parse_scalar(protocol, direction, node, field, raw, "string")
 }
 
 fn parse_bool(
@@ -5507,13 +5519,7 @@ fn parse_bool(
     field: &str,
     raw: &RawValue,
 ) -> Result<bool, ProtocolIrError> {
-    serde_json::from_str::<bool>(raw.get()).map_err(|error| ProtocolIrError::InvalidFieldValue {
-        protocol,
-        direction,
-        node,
-        field: field.to_owned(),
-        message: format!("expected bool: {error}"),
-    })
+    parse_scalar(protocol, direction, node, field, raw, "bool")
 }
 
 fn parse_u32(
@@ -5523,13 +5529,7 @@ fn parse_u32(
     field: &str,
     raw: &RawValue,
 ) -> Result<u32, ProtocolIrError> {
-    serde_json::from_str::<u32>(raw.get()).map_err(|error| ProtocolIrError::InvalidFieldValue {
-        protocol,
-        direction,
-        node,
-        field: field.to_owned(),
-        message: format!("expected u32: {error}"),
-    })
+    parse_scalar(protocol, direction, node, field, raw, "u32")
 }
 
 fn parse_u64(
@@ -5539,13 +5539,7 @@ fn parse_u64(
     field: &str,
     raw: &RawValue,
 ) -> Result<u64, ProtocolIrError> {
-    serde_json::from_str::<u64>(raw.get()).map_err(|error| ProtocolIrError::InvalidFieldValue {
-        protocol,
-        direction,
-        node,
-        field: field.to_owned(),
-        message: format!("expected u64: {error}"),
-    })
+    parse_scalar(protocol, direction, node, field, raw, "u64")
 }
 
 fn parse_i64(
@@ -5555,13 +5549,7 @@ fn parse_i64(
     field: &str,
     raw: &RawValue,
 ) -> Result<i64, ProtocolIrError> {
-    serde_json::from_str::<i64>(raw.get()).map_err(|error| ProtocolIrError::InvalidFieldValue {
-        protocol,
-        direction,
-        node,
-        field: field.to_owned(),
-        message: format!("expected i64: {error}"),
-    })
+    parse_scalar(protocol, direction, node, field, raw, "i64")
 }
 
 fn parse_f64(
@@ -5571,13 +5559,7 @@ fn parse_f64(
     field: &str,
     raw: &RawValue,
 ) -> Result<f64, ProtocolIrError> {
-    serde_json::from_str::<f64>(raw.get()).map_err(|error| ProtocolIrError::InvalidFieldValue {
-        protocol,
-        direction,
-        node,
-        field: field.to_owned(),
-        message: format!("expected number: {error}"),
-    })
+    parse_scalar(protocol, direction, node, field, raw, "number")
 }
 
 fn parse_string_vec(
@@ -5587,15 +5569,7 @@ fn parse_string_vec(
     field: &str,
     raw: &RawValue,
 ) -> Result<Vec<String>, ProtocolIrError> {
-    serde_json::from_str::<Vec<String>>(raw.get()).map_err(|error| {
-        ProtocolIrError::InvalidFieldValue {
-            protocol,
-            direction,
-            node,
-            field: field.to_owned(),
-            message: format!("expected string array: {error}"),
-        }
-    })
+    parse_scalar(protocol, direction, node, field, raw, "string array")
 }
 
 fn apply_sampling_value(

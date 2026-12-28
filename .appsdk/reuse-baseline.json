@@ -78,7 +78,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "05f484b25f3ed6f1",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:1553"
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:2091"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -248,7 +248,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "14508068cf39844c",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:60"
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:63"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -313,7 +313,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "19c28c46614a40e1",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:221"
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:224"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -467,6 +467,11 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "28ce8cc3c6967304",
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:5391"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "293e145f2418e9d5",
       "location": "v3/crates/routecodex-v3-lifecycle/src/exec_handoff_chip.rs:457"
     },
@@ -572,6 +577,11 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "2fe5a3877cda0105",
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:5413"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "310a72e2506633fe",
       "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/outbound_format_policy_chip.rs:300"
     },
@@ -579,11 +589,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "3276081a590cc82a",
       "location": "v3/crates/routecodex-v3-config/src/user_project_chip.rs:74"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "32bbf421ec6b9b4f",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:2102"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -602,13 +607,13 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "35b32f148cceeb2d",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:2206"
+      "fingerprint": "36ec16632ea0c965",
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:2433"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "376732cbbf033388",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:2294"
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:3022"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -688,7 +693,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "3eb72bdfdfb1e369",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:3704"
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:5680"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -862,18 +867,13 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "52ea47a96e3574cc",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:2102"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "5463f6d3b5f15025",
       "location": "v3/crates/routecodex-v3-protocols/src/tool_markup/alternate_value_chip.rs:130"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "54a2555951ecc58f",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:3599"
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:5575"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1029,11 +1029,6 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "69caf610a4e5d142",
       "location": "v3/crates/routecodex-v3-runtime/src/operation_runner/lifecycle.rs:234"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "6a64e86459f417ee",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:2726"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1358,7 +1353,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "8be91488644a29c5",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:1578"
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:2116"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1388,7 +1383,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "8eed6f5c5c3962ff",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:758"
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:1022"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1453,7 +1448,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "93ac9e8d0b098cf8",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:1037"
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:1301"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1518,7 +1513,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "9a807f7e05769d76",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:3704"
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:5680"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -1872,6 +1867,11 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "c00082795e4a7b75",
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:4987"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "c01822b407a44cf5",
       "location": "v3/crates/routecodex-v3-protocols/src/sse_trees/anthropic_stopped_delta_policy.rs:106"
     },
@@ -1917,8 +1917,8 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "c30ad37ef00d949c",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:2011"
+      "fingerprint": "c4489421a48d22dd",
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:5391"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -2077,8 +2077,18 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "d37aae033019af07",
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:5391"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "d3c3b03215c756d7",
       "location": "v3/crates/routecodex-v3-runtime/src/attempt_recovery/chip.rs:314"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "d3c422d29ed7ed91",
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:3841"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -2154,6 +2164,11 @@
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "dab8c22114d4390d",
       "location": "v3/crates/routecodex-v3-runtime/src/hub_v1/operators/provider_compat/provider_request_dry_run.rs:33"
+    },
+    {
+      "code": "REUSE_CODE_DUPLICATE",
+      "fingerprint": "dd6504ca3c221fcf",
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:5370"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -2258,7 +2273,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "e64d649f4cd8ebd0",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:758"
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:1022"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -2363,7 +2378,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "ed98c60689aa0988",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:94"
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:97"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -2428,7 +2443,7 @@
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "f1a999d2babc0c40",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:695"
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:959"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
@@ -2577,18 +2592,13 @@
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
-      "fingerprint": "fd84cd1e4c817ca2",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:2808"
-    },
-    {
-      "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "fe3e06cedade50c4",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:1553"
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:2091"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
       "fingerprint": "ff0f6cebb1cf36fa",
-      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:811"
+      "location": "v3/crates/routecodex-v3-protocol-ir/src/engine.rs:1075"
     },
     {
       "code": "REUSE_CODE_DUPLICATE",
