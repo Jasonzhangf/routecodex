@@ -176,12 +176,92 @@ fn responses_stream_events_decode_encode_nested_response_and_fallback() {
     match &item.value.event {
         StreamEvent::ItemAdded {
             index,
-            item: Item::Opaque { kind, payload, .. },
+            item: Item::Message(message),
         } => {
             assert_eq!(*index, 0);
-            assert_eq!(kind, "message");
-            assert!(payload.get().contains("\"role\":\"assistant\""));
+            assert_eq!(message.role.as_ir_name(), "assistant");
+            assert!(message.content.is_empty());
         }
+        other => panic!("expected typed message item_added, got {other:?}"),
+    }
+    let encoded = engine
+        .encode_stream_event(ProtocolId::Responses, item.value)
+        .expect("encode responses item added");
+    let encoded_json = parse_value(&encoded.to_bytes().expect("encoded bytes"));
+    assert_eq!(encoded_json["type"], "response.output_item.added");
+    assert_eq!(encoded_json["item"]["type"], "message");
+    assert_eq!(encoded_json["item"]["role"], "assistant");
+
+    let tool_item = engine
+        .decode_stream_event(
+            ProtocolId::Responses,
+            br#"{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","call_id":"call_1","name":"lookup","arguments":"{\"q\":\"x\"}"}}"#,
+        )
+        .expect("decode responses function call item");
+    match &tool_item.value.event {
+        StreamEvent::ItemAdded {
+            item: Item::ToolCall(call),
+            ..
+        } => {
+            assert_eq!(call.id, "call_1");
+            assert_eq!(call.name, "lookup");
+            assert_eq!(
+                call.arguments
+                    .as_ref()
+                    .and_then(|arguments| serde_json::from_str::<String>(arguments.get()).ok())
+                    .as_deref(),
+                Some("{\"q\":\"x\"}")
+            );
+        }
+        other => panic!("expected typed tool_call item_added, got {other:?}"),
+    }
+
+    let tool_result = engine
+        .decode_stream_event(
+            ProtocolId::Responses,
+            br#"{"type":"response.output_item.done","output_index":2,"item":{"type":"function_call_output","call_id":"call_1","output":"ok"}}"#,
+        )
+        .expect("decode responses function call output");
+    match &tool_result.value.event {
+        StreamEvent::ItemDone {
+            item: Some(Item::ToolResult(result)),
+            ..
+        } => {
+            assert_eq!(result.call_id, "call_1");
+            assert_eq!(result.content.len(), 1);
+            assert_eq!(result.content[0].text.as_deref(), Some("ok"));
+        }
+        other => panic!("expected typed tool_result item_done, got {other:?}"),
+    }
+
+    let reasoning = engine
+        .decode_stream_event(
+            ProtocolId::Responses,
+            br#"{"type":"response.output_item.done","output_index":3,"item":{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"because"}]}}"#,
+        )
+        .expect("decode responses reasoning item");
+    match &reasoning.value.event {
+        StreamEvent::ItemDone {
+            item: Some(Item::Reasoning(reasoning)),
+            ..
+        } => {
+            assert_eq!(reasoning.id.as_deref(), Some("rs_1"));
+            assert_eq!(reasoning.summary, vec!["because".to_owned()]);
+        }
+        other => panic!("expected typed reasoning item_done, got {other:?}"),
+    }
+
+    let unknown_item = engine
+        .decode_stream_event(
+            ProtocolId::Responses,
+            br#"{"type":"response.output_item.added","output_index":4,"item":{"type":"web_search_call","id":"ws_1"}}"#,
+        )
+        .expect("decode unknown responses item");
+    match &unknown_item.value.event {
+        StreamEvent::ItemAdded {
+            item: Item::Opaque { kind, .. },
+            ..
+        } => assert_eq!(kind, "web_search_call"),
         other => panic!("expected opaque item_added, got {other:?}"),
     }
 
@@ -249,6 +329,34 @@ fn anthropic_stream_events_decode_encode_text_thinking_tool_and_error() {
         }
         other => panic!("expected response_started, got {other:?}"),
     }
+
+    let block = engine
+        .decode_stream_event(
+            ProtocolId::Anthropic,
+            br#"{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{"q":"x"}}}"#,
+        )
+        .expect("decode anthropic content_block_start");
+    match &block.value.event {
+        StreamEvent::ItemAdded {
+            index: 2,
+            item: Item::ToolCall(call),
+        } => {
+            assert_eq!(call.id, "toolu_1");
+            assert_eq!(call.name, "lookup");
+            assert!(call
+                .arguments
+                .as_ref()
+                .is_some_and(|arguments| arguments.get().contains("\"q\":\"x\"")));
+        }
+        other => panic!("expected typed tool_call item_added, got {other:?}"),
+    }
+    let encoded = engine
+        .encode_stream_event(ProtocolId::Anthropic, block.value)
+        .expect("encode anthropic content_block_start");
+    let encoded_json = parse_value(&encoded.to_bytes().expect("encoded bytes"));
+    assert_eq!(encoded_json["type"], "content_block_start");
+    assert_eq!(encoded_json["content_block"]["type"], "tool_use");
+    assert_eq!(encoded_json["content_block"]["id"], "toolu_1");
 
     let text = engine
         .decode_stream_event(

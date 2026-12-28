@@ -80,6 +80,12 @@ pub struct StreamEventVariant {
     #[serde(default)]
     pub item_kind_const: Option<String>,
     #[serde(default)]
+    pub item_discriminant: Option<String>,
+    #[serde(default)]
+    pub item_variants: BTreeMap<String, NodeKind>,
+    #[serde(default)]
+    pub item_node: Option<NodeKind>,
+    #[serde(default)]
     pub default_index: Option<usize>,
     #[serde(default)]
     pub default_part_index: Option<usize>,
