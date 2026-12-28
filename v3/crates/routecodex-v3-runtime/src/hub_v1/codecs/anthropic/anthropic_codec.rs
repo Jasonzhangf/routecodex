@@ -237,24 +237,78 @@ pub fn encode_v3_anthropic_request_as_responses_semantic(
     }
     let routecodex_chat_extension =
         (!chat_extension.is_empty()).then_some(Value::Object(chat_extension));
-    let mut context = Map::new();
-    if let Some(instructions) = instructions {
-        context.insert("instructions".to_string(), instructions);
+    let mut output = object.clone();
+    for key in [
+        "messages",
+        "system",
+        "max_tokens",
+        "stop_sequences",
+        "thinking",
+        "output_config",
+        "metadata",
+    ] {
+        output.remove(key);
     }
-    context.insert("input".to_string(), input_items);
+    if let Some(model) = object.get("model") {
+        output.insert("model".to_string(), model.clone());
+    }
+    if let Some(instructions) = instructions {
+        output.insert("instructions".to_string(), instructions);
+    }
+    output.insert("input".to_string(), input_items);
     if let Some(tools) = tools {
-        context.insert("tools".to_string(), tools);
+        output.insert("tools".to_string(), tools);
     }
     if let Some(tool_choice) = tool_choice {
-        context.insert("tool_choice".to_string(), tool_choice);
+        output.insert("tool_choice".to_string(), tool_choice);
+    }
+    if let Some(thinking) = object.get("thinking") {
+        for (source, target) in [
+            ("type", "reasoning_thinking_mode"),
+            ("budget_tokens", "reasoning_budget_tokens"),
+            ("display", "reasoning_display_policy"),
+        ] {
+            if let Some(value) = thinking.get(source) {
+                output.insert(target.to_string(), value.clone());
+            }
+        }
+    }
+    if let Some(effort) = object
+        .get("output_config")
+        .and_then(Value::as_object)
+        .and_then(|output_config| output_config.get("effort"))
+    {
+        output.insert("reasoning_effort".to_string(), effort.clone());
+    }
+    for key in [
+        "context_management",
+        "temperature",
+        "top_p",
+        "top_k",
+        "user",
+        "parallel_tool_calls",
+    ] {
+        if let Some(value) = object.get(key) {
+            output.insert(key.to_string(), value.clone());
+        }
     }
     if let Some(routecodex_chat_extension) = routecodex_chat_extension {
-        context.insert(
+        output.insert(
             "routecodex_chat_extension".to_string(),
             routecodex_chat_extension,
         );
     }
-    context.insert(
+    if !output.contains_key("max_output_tokens") {
+        if let Some(max_tokens) = object.get("max_tokens") {
+            output.insert("max_output_tokens".to_string(), max_tokens.clone());
+        }
+    }
+    if !output.contains_key("stop") {
+        if let Some(stop_sequences) = object.get("stop_sequences") {
+            output.insert("stop".to_string(), stop_sequences.clone());
+        }
+    }
+    output.insert(
         "stream".to_string(),
         Value::Bool(
             object
@@ -263,16 +317,7 @@ pub fn encode_v3_anthropic_request_as_responses_semantic(
                 .unwrap_or(false),
         ),
     );
-    let output = crate::protocol_tables::stage_tables::run_stage_with_context(
-        crate::protocol_tables::stage_tables::V3Stage::RequestInbound,
-        "anthropic",
-        &input,
-        Some(&context),
-    )
-    .map_err(|_| V3AnthropicCodecError::MalformedField {
-        field: "request_inbound_stage_map",
-    })?;
-    Ok(output)
+    Ok(Value::Object(output))
 }
 
 pub fn encode_v3_responses_semantic_as_anthropic_request(

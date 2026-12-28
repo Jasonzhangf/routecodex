@@ -4799,10 +4799,10 @@ features:
     runtime JSON bridge; Gemini and Responses client request inbound final
     assemblies, the OpenAI Chat provider response to Responses semantic
     assembly, Responses provider request outbound assembly, OpenAI Chat
-    client response outbound assembly and Anthropic client response outbound
-    assembly no longer use legacy stage_tables and are constructed directly
-    pending full IR switch; runtime routing, transport and provider policy stay
-    outside this owner.
+    client response outbound assembly and Anthropic client request inbound and
+    response outbound assemblies no longer use legacy stage_tables and are
+    constructed directly pending full IR switch; runtime routing, transport and
+    provider policy stay outside this owner.
   owner_crates:
   - routecodex-v3-protocol-ir
   owner_files:
@@ -4821,6 +4821,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
   forbidden_paths:
   - v3/crates/routecodex-v3-protocols/src
   required_gates:
