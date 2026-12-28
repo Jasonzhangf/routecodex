@@ -9,7 +9,7 @@
   "nonempty_total": 188865,
   "crates": {
     "routecodex-v3-runtime": {
-      "current": 75506,
+      "current": 75531,
       "target": 39500
     },
     "routecodex-v3-server": {
