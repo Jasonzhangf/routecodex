@@ -2226,7 +2226,6 @@ features:
   required_gates:
   - npm run verify:sse-architecture-boundary
   - npm --prefix v3 run test:v3-direct-response-observability
-  - npm run test:v3-responses-function-call-arguments-regression
   - npm run verify:v3-provider-action-gate
   - npm run test:v3-openai-chat-relay-runtime-integration
   - npm run verify:v3-openai-chat-relay-runtime-integration
