@@ -131,7 +131,21 @@
         {"field": "text", "op": "direct", "wire": "text"},
         {"field": "url", "op": "path", "path": ["source", "url"]},
         {"field": "data", "op": "path", "path": ["source", "data"]},
-        {"field": "media_type", "op": "path", "path": ["source", "media_type"]}
+        {"field": "media_type", "op": "path", "path": ["source", "media_type"]},
+        {
+          "field": "kind",
+          "op": "const_when",
+          "path": ["source", "type"],
+          "present_field": "data",
+          "value": "base64"
+        },
+        {
+          "field": "kind",
+          "op": "const_when",
+          "path": ["source", "type"],
+          "present_field": "url",
+          "value": "url"
+        }
       ]
     },
     "tool_declaration": {
@@ -402,7 +416,21 @@
         {"field": "text", "op": "direct", "wire": "text"},
         {"field": "url", "op": "path", "path": ["source", "url"]},
         {"field": "data", "op": "path", "path": ["source", "data"]},
-        {"field": "media_type", "op": "path", "path": ["source", "media_type"]}
+        {"field": "media_type", "op": "path", "path": ["source", "media_type"]},
+        {
+          "field": "kind",
+          "op": "const_when",
+          "path": ["source", "type"],
+          "present_field": "data",
+          "value": "base64"
+        },
+        {
+          "field": "kind",
+          "op": "const_when",
+          "path": ["source", "type"],
+          "present_field": "url",
+          "value": "url"
+        }
       ]
     },
     "tool_declaration": {

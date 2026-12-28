@@ -1319,6 +1319,8 @@ impl<'a> ProtocolIrEngine<'a> {
             RuleOp::Rest
             | RuleOp::Content { .. }
             | RuleOp::ContentPath { .. }
+            | RuleOp::ContentUrl { .. }
+            | RuleOp::ConstWhen { .. }
             | RuleOp::TextList { .. }
             | RuleOp::ToolArguments { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
@@ -1657,6 +1659,8 @@ impl<'a> ProtocolIrEngine<'a> {
             | RuleOp::StringMap { .. }
             | RuleOp::Rest
             | RuleOp::ContentPath { .. }
+            | RuleOp::ContentUrl { .. }
+            | RuleOp::ConstWhen { .. }
             | RuleOp::ToolArguments { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
@@ -2407,6 +2411,8 @@ impl<'a> ProtocolIrEngine<'a> {
             RuleOp::Rest
             | RuleOp::Content { .. }
             | RuleOp::ContentPath { .. }
+            | RuleOp::ContentUrl { .. }
+            | RuleOp::ConstWhen { .. }
             | RuleOp::TextList { .. }
             | RuleOp::PresenceEnum { .. }
             | RuleOp::EnumPath { .. }
@@ -2723,6 +2729,8 @@ impl<'a> ProtocolIrEngine<'a> {
             | RuleOp::StringMap { .. }
             | RuleOp::Rest
             | RuleOp::ContentPath { .. }
+            | RuleOp::ContentUrl { .. }
+            | RuleOp::ConstWhen { .. }
             | RuleOp::ToolArguments { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
@@ -3645,6 +3653,24 @@ impl<'a> ProtocolIrEngine<'a> {
                         }
                     }
                 }
+                RuleOp::ContentUrl { path } => {
+                    if let Some(raw) = take_path(&mut wire, path, stats)? {
+                        let string = parse_string(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::ContentPart,
+                            "url",
+                            &raw,
+                        )?;
+                        if let Some((media_type, data)) = parse_data_uri(&string) {
+                            part.media_type = media_type;
+                            part.data = Some(data);
+                        } else {
+                            part.url = Some(string);
+                        }
+                    }
+                }
+                RuleOp::ConstWhen { .. } => {}
                 RuleOp::PresenceEnum { values, default } => {
                     let mut kind = default.as_str();
                     for (wire_field, mapped_kind) in values {
@@ -4499,6 +4525,40 @@ impl<'a> ProtocolIrEngine<'a> {
                     }
                 }
                 RuleOp::PresenceEnum { .. } => {}
+                RuleOp::ContentUrl { path } => {
+                    let value = if let Some(url) = part.url.as_deref() {
+                        Some(url.to_owned())
+                    } else {
+                        part.data.as_deref().map(|data| {
+                            let media_type = part
+                                .media_type
+                                .as_deref()
+                                .unwrap_or("application/octet-stream");
+                            format!("data:{media_type};base64,{data}")
+                        })
+                    };
+                    if let Some(value) = value {
+                        insert_path_raw(&mut wire, path, raw_string(&value)?)?;
+                        stats.wire_fields_emitted += 1;
+                    } else if rule.required {
+                        return Err(missing_required(
+                            protocol,
+                            Direction::Encode,
+                            NodeKind::ContentPart,
+                            rule,
+                        ));
+                    }
+                }
+                RuleOp::ConstWhen {
+                    path,
+                    present_field,
+                    value,
+                } => {
+                    if content_part_field_present(&part, present_field) {
+                        insert_path_raw(&mut wire, path, raw_string(value)?)?;
+                        stats.wire_fields_emitted += 1;
+                    }
+                }
                 RuleOp::Unsupported { .. } | RuleOp::Const { .. } => {}
                 _ => {
                     return Err(ProtocolIrError::InvalidFieldValue {
@@ -6823,6 +6883,19 @@ fn merge_remaining_extensions(
     for (key, value) in remaining.into_extensions().into_entries() {
         extensions.insert_raw(key, value);
     }
+}
+
+fn parse_data_uri(value: &str) -> Option<(Option<String>, String)> {
+    let rest = value.strip_prefix("data:")?;
+    let (meta, payload) = rest.split_once(',')?;
+    let lowered = meta.to_ascii_lowercase();
+    let media = lowered.strip_suffix(";base64")?;
+    let media_type = if media.is_empty() {
+        None
+    } else {
+        Some(media.to_owned())
+    };
+    Some((media_type, payload.to_owned()))
 }
 
 fn normalize_tool_arguments_decode(raw: Box<RawValue>) -> Box<RawValue> {

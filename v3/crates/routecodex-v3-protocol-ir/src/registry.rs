@@ -211,13 +211,25 @@ fn validate_node_rules(
                 field: rule.field.clone(),
             });
         }
-        if !declared.insert(rule.field.as_str()) {
+        if !declared.insert(rule.field.as_str()) && !matches!(rule.op, RuleOp::ConstWhen { .. }) {
             return Err(ProtocolIrError::DuplicateField {
                 table_id: table.table_id.clone(),
                 direction,
                 node,
                 field: rule.field.clone(),
             });
+        }
+        if matches!(rule.op, RuleOp::ContentUrl { .. }) {
+            for implicit in ["data", "media_type"] {
+                if !declared.insert(implicit) {
+                    return Err(ProtocolIrError::DuplicateField {
+                        table_id: table.table_id.clone(),
+                        direction,
+                        node,
+                        field: implicit.to_owned(),
+                    });
+                }
+            }
         }
         validate_field_rule(table, direction, node, rule, hooks)?;
     }
@@ -647,6 +659,46 @@ fn validate_field_rule(
             {
                 return Err(ProtocolIrError::Schema(format!(
                     "{} {direction}/{node}.{}: malformed wrapper field must not be empty",
+                    table.table_id, rule.field
+                )));
+            }
+        }
+        RuleOp::ContentUrl { path } => {
+            if node != NodeKind::ContentPart || rule.field != "url" {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: content_url is only valid for content_part.url",
+                    table.table_id, rule.field
+                )));
+            }
+            if path.is_empty() || path.iter().any(|segment| segment.trim().is_empty()) {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: content_url path must not be empty",
+                    table.table_id, rule.field
+                )));
+            }
+        }
+        RuleOp::ConstWhen {
+            path,
+            present_field,
+            value,
+        } => {
+            if node != NodeKind::ContentPart
+                || !field_is_declared(NodeKind::ContentPart, present_field)
+            {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: const_when is only valid for declared content_part fields",
+                    table.table_id, rule.field
+                )));
+            }
+            if path.is_empty() || path.iter().any(|segment| segment.trim().is_empty()) {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: const_when path must not be empty",
+                    table.table_id, rule.field
+                )));
+            }
+            if value.is_empty() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: const_when value must not be empty",
                     table.table_id, rule.field
                 )));
             }

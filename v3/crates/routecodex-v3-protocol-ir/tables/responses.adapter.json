@@ -69,11 +69,7 @@
       "rules": [
         {"field": "kind", "op": "enum", "wire": "type", "preserve_wire": true, "values": {"input_text": "text", "output_text": "text", "text": "text", "refusal": "refusal", "input_image": "image", "image_url": "image", "input_audio": "audio", "input_file": "file"}},
         {"field": "text", "op": "direct", "wire": "text"},
-        {"field": "url", "op": "direct", "wire": "image_url"}
-      ],
-      "unsupported": [
-        {"field": "data", "reason": "Inline media data is preserved through raw content part extensions"},
-        {"field": "media_type", "reason": "Media type is preserved through raw content part extensions"}
+        {"field": "url", "op": "content_url", "path": ["image_url"]}
       ]
     },
     "tool_declaration": {
@@ -300,11 +296,7 @@
       "rules": [
         {"field": "kind", "op": "enum", "wire": "type", "values": {"input_text": "text", "refusal": "refusal", "input_image": "image", "input_audio": "audio", "input_file": "file"}},
         {"field": "text", "op": "direct", "wire": "text"},
-        {"field": "url", "op": "direct", "wire": "image_url"}
-      ],
-      "unsupported": [
-        {"field": "data", "reason": "Inline media data is preserved through raw content part extensions"},
-        {"field": "media_type", "reason": "Media type is preserved through raw content part extensions"}
+        {"field": "url", "op": "content_url", "path": ["image_url"]}
       ]
     },
     "tool_declaration": {
