@@ -198,8 +198,11 @@ pub(crate) fn guard_managed_listener_pids(
                     && control.instance_id == published.instance_id
                     && !cached.start_nonce.is_empty()
                     && cached.start_nonce == control.start_nonce
-                    && Path::new(&control.socket_path)
-                        == managed_control_socket_path(&published.instance_id)
+                    && Path::new(&control.socket_path).is_absolute()
+                    && control_socket_matches_instance(
+                        Path::new(&control.socket_path),
+                        &published.instance_id,
+                    )
                     && same_path
                     && same_managed_listener_set(&published.listeners, &declaration.listeners)
                 {
@@ -607,4 +610,139 @@ pub(crate) fn format_u16_set(values: &BTreeSet<u16>) -> String {
         .map(u16::to_string)
         .collect::<Vec<_>>()
         .join(",")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    fn write_owned_instance_records(
+        state_root: &Path,
+        instance_id: &str,
+        config_path: &Path,
+        listeners: Vec<V3ManagedListenerDeclaration>,
+        socket_path: &str,
+        pid: u32,
+    ) -> V3ManagedInstanceDeclaration {
+        let inst_dir = state_root.join("instances").join(instance_id);
+        fs::create_dir_all(&inst_dir).expect("create instance dir");
+        let declaration = V3ManagedInstanceDeclaration {
+            schema_version: SCHEMA_VERSION,
+            instance_id: instance_id.to_string(),
+            config_path: config_path.to_string_lossy().into_owned(),
+            config_digest: "digest-test".to_string(),
+            executable_path: "/tmp/rccv3".to_string(),
+            listeners,
+        };
+        let pid_cache = V3ManagedPidCache {
+            schema_version: SCHEMA_VERSION,
+            instance_id: instance_id.to_string(),
+            pid,
+            start_nonce: "nonce-test".to_string(),
+            started_at_epoch_ms: 1,
+            process_start_token: process_start_token(pid).expect("read process start token"),
+            retained_control: None,
+        };
+        let control = V3ManagedControlRecord {
+            schema_version: SCHEMA_VERSION,
+            instance_id: instance_id.to_string(),
+            socket_path: socket_path.to_string(),
+            start_nonce: "nonce-test".to_string(),
+        };
+        write_json_atomic(&inst_dir.join("instance.json"), &declaration)
+            .expect("write instance.json");
+        write_json_atomic(&inst_dir.join("pid.cache"), &pid_cache).expect("write pid.cache");
+        write_json_atomic(&inst_dir.join("control.json"), &control).expect("write control.json");
+        declaration
+    }
+
+    #[test]
+    fn guard_managed_listener_pids_allows_own_admin_webui_across_tmpdir_and_rejects_mismatches() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_path = dir.path().join("config.toml");
+        fs::write(&config_path, b"version = 3\n").expect("write config");
+        let biz_listener = TcpListener::bind("127.0.0.1:0").expect("bind biz port");
+        let admin_listener = TcpListener::bind("127.0.0.1:0").expect("bind admin port");
+        let biz_port = biz_listener.local_addr().expect("biz addr").port();
+        let admin_port = admin_listener.local_addr().expect("admin addr").port();
+        let pid = std::process::id();
+        let target_ports = BTreeSet::from([biz_port]);
+        let listeners = vec![
+            V3ManagedListenerDeclaration {
+                server_id: "routecodex_v3_4444".to_string(),
+                bind: "127.0.0.1".to_string(),
+                port: biz_port,
+            },
+            V3ManagedListenerDeclaration {
+                server_id: "admin_webui".to_string(),
+                bind: "127.0.0.1".to_string(),
+                port: admin_port,
+            },
+        ];
+
+        // Case 1: Matching owned instance whose control socket lives under a different TMPDIR.
+        let matching_state = dir.path().join("state-matching");
+        let other_tmpdir_sock = "/var/folders/other-tmp/routecodex-v3-own-admin.sock";
+        let declaration = write_owned_instance_records(
+            &matching_state,
+            "v3-own-admin",
+            &config_path,
+            listeners.clone(),
+            other_tmpdir_sock,
+            pid,
+        );
+        guard_managed_listener_pids(&matching_state, &declaration, &[pid], &target_ports)
+            .expect("owned admin_webui port must be allowed even when TMPDIR differs");
+
+        // Case 2: Mismatched socket filename must still be rejected.
+        let bad_sock_state = dir.path().join("state-bad-sock");
+        let declaration_bad_sock = write_owned_instance_records(
+            &bad_sock_state,
+            "v3-own-admin",
+            &config_path,
+            listeners,
+            "/var/folders/other-tmp/routecodex-v3-different.sock",
+            pid,
+        );
+        let err = guard_managed_listener_pids(
+            &bad_sock_state,
+            &declaration_bad_sock,
+            &[pid],
+            &target_ports,
+        )
+        .expect_err("mismatched control socket must be rejected");
+        assert!(err.to_string().contains("refusing to signal listener PID"));
+
+        // Case 3: Extra non-admin_webui port must still be rejected.
+        let extra_biz_state = dir.path().join("state-extra-biz");
+        let extra_biz_listeners = vec![
+            V3ManagedListenerDeclaration {
+                server_id: "routecodex_v3_4444".to_string(),
+                bind: "127.0.0.1".to_string(),
+                port: biz_port,
+            },
+            V3ManagedListenerDeclaration {
+                server_id: "responses_v3_7777".to_string(),
+                bind: "127.0.0.1".to_string(),
+                port: admin_port,
+            },
+        ];
+        let declaration_extra_biz = write_owned_instance_records(
+            &extra_biz_state,
+            "v3-own-admin",
+            &config_path,
+            extra_biz_listeners,
+            other_tmpdir_sock,
+            pid,
+        );
+        let err = guard_managed_listener_pids(
+            &extra_biz_state,
+            &declaration_extra_biz,
+            &[pid],
+            &target_ports,
+        )
+        .expect_err("extra non-admin listener port must be rejected");
+        assert!(err.to_string().contains("refusing to signal listener PID"));
+    }
 }
