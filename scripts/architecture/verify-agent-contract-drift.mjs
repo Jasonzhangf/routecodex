@@ -49,19 +49,6 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function parseCjkNumber(value) {
-  if (/^\d+$/u.test(value)) return Number(value);
-  const digits = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
-  if (value.length === 1) return digits[value] ?? NaN;
-  if (value.startsWith('十')) return 10 + (digits[value.slice(1)] ?? 0);
-  if (value.endsWith('十')) return (digits[value[0]] ?? 0) * 10;
-  if (value.includes('十')) {
-    const [left, right] = value.split('十');
-    return (digits[left] ?? 0) * 10 + (digits[right] ?? 0);
-  }
-  return NaN;
-}
-
 const failures = [];
 
 if (!fs.existsSync(requirementsPath)) {
@@ -116,63 +103,44 @@ for (const [surface, id] of requiredVersionAnchors) {
   }
 }
 
-// Critical numeric thresholds must be derived from the active requirement text,
-// not maintained as a second hand-written policy. First regression case:
-// 3 distinct keys vs the stale 11 distinct keys Provider-correlation clause.
+// Provider health is governed by the active single-state/single-table contract.
+// The contract surface must stay aligned with the ledger and must not retain
+// retired score/stage/streak/cooldown clauses.
 const precoolId = 'routecodex-precool-observation-and-healthy-alternative';
 const precool = requirements.get(precoolId);
 if (!precool || precool.status !== 'active') {
-  fail(`cannot verify ${precoolId} thresholds because its latest ledger entry is not active`);
+  fail(`cannot verify ${precoolId} single-state contract because its latest ledger entry is not active`);
 } else {
-  const keyCountMatch = precool.text.match(/连续\s*(\d+)\s*个不同\s*key/u);
-  if (!keyCountMatch) {
-    fail(`${precoolId}: active ledger text does not declare a Provider-correlation distinct-key threshold`);
-  } else {
-    const expected = Number(keyCountMatch[1]);
-    const providerStageLines = [];
-    for (const [surface, text] of surfaceTexts) {
-      for (const line of text.split(/\r?\n/u)) {
-        if (!/Provider-level\s+Stage\s+1/iu.test(line)) continue;
-        providerStageLines.push({ surface, line });
-        const counts = [...line.matchAll(/(\d+)\s+distinct\s+keys/giu)].map((match) => Number(match[1]));
-        if (counts.length === 0) {
-          fail(`${surface}: Provider-level Stage 1 clause must state the current ${expected} distinct keys threshold`);
-        }
-        for (const count of counts) {
-          if (count !== expected) {
-            fail(`${surface}: Provider-level Stage 1 clause says ${count} distinct keys, but active ${precoolId} requires ${expected}`);
-          }
-        }
-      }
-    }
-    if (providerStageLines.length === 0) {
-      fail(`no contract surface contains the Provider-level Stage 1 clause for ${expected} distinct keys`);
+  const contractMarkers = [
+    ['four-state machine', /Healthy\s*\/\s*Cooling\s*\/\s*Probing\s*\/\s*Blocked/u],
+    ['single disposition table', /V3_PROVIDER_FAILURE_DISPOSITION_TABLE/u],
+    ['single health config switch', /provider\.health\.enabled/u],
+  ];
+  for (const [label, pattern] of contractMarkers) {
+    if (!pattern.test(precool.text)) {
+      fail(`${precoolId}: active ledger text is missing ${label}`);
     }
   }
 
-  const singleKeyMatch = precool.text.match(/均以连续([一二三四五六七八九十\d]+)次作为单\s*key/u);
-  if (!singleKeyMatch) {
-    fail(`${precoolId}: active ledger text does not declare a single-key consecutive-error threshold`);
-  } else {
-    const expected = parseCjkNumber(singleKeyMatch[1]);
-    if (!Number.isFinite(expected)) {
-      fail(`${precoolId}: cannot parse single-key consecutive-error threshold from ledger text`);
-    } else {
-      let matched = 0;
-      for (const [surface, text] of surfaceTexts) {
-        for (const line of text.split(/\r?\n/u)) {
-          if (!/unified\s+\d+-consecutive-error\s+threshold/iu.test(line)) continue;
-          matched += 1;
-          const counts = [...line.matchAll(/unified\s+(\d+)-consecutive-error\s+threshold/giu)].map((match) => Number(match[1]));
-          for (const count of counts) {
-            if (count !== expected) {
-              fail(`${surface}: unified consecutive-error threshold says ${count}, but active ${precoolId} requires ${expected}`);
-            }
-          }
-        }
-      }
-      if (matched === 0) {
-        fail(`no contract surface contains the unified ${expected}-consecutive-error threshold clause`);
+  const contractSurface = 'docs/agent-routing/15-transparent-proxy-contract.md';
+  const contractText = surfaceTexts.get(contractSurface) ?? read(contractSurface);
+  for (const [label, pattern] of contractMarkers) {
+    if (!pattern.test(contractText)) {
+      fail(`${contractSurface}: missing ${label}`);
+    }
+  }
+
+  const legacyHealthPatterns = [
+    ['Provider-level Stage 1', /Provider-level\s+Stage\s+1/iu],
+    ['Stage 2', /Stage\s*2/u],
+    ['unified consecutive-error threshold', /unified\s+\d+-consecutive-error\s+threshold/iu],
+    ['score_milli', /score_milli/u],
+    ['ten responses within 120 seconds', /ten responses within 120 seconds/iu],
+  ];
+  for (const [surface, text] of surfaceTexts) {
+    for (const [label, pattern] of legacyHealthPatterns) {
+      if (pattern.test(text)) {
+        fail(`${surface}: contains retired provider-health policy ${label}`);
       }
     }
   }

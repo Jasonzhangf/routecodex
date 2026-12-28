@@ -147,6 +147,10 @@ _Empty._
 - tags: `admission`, `capacity`, `request-path`, `transparent-proxy`, `user-directive`
 - details: [L3/memory-2ebe76f46d75752b.md](L3/memory-2ebe76f46d75752b.md)
 
+### cooled-pool-fastest-recovery-business-probe
+- tags: `direct`, `health`, `ontology`, `target`
+- details: [L3/memory-912d56dd4a707f91.md](L3/memory-912d56dd4a707f91.md)
+
 ### 历史 sticky 需求已全部 superseded
 - tags: `routing`, `sticky`, `superseded`, `user-audited`
 - details: [L3/memory-e0d25c51dbf404b9.md](L3/memory-e0d25c51dbf404b9.md)
@@ -207,6 +211,10 @@ _Empty._
 - tags: `architecture`, `chat-process`, `direct`, `hooks`, `owner`, `payload`, `relay`
 - details: [L3/plan.routecodex.payload-rewrite-owners.md](L3/plan.routecodex.payload-rewrite-owners.md)
 
+### Provider 健康单状态/单表唯一实现
+- tags: `cooldown`, `failure-disposition`, `latest-20261227`, `provider-health`, `single-state`, `single-table`, `user-audited`
+- details: [L3/plan.routecodex.provider-health-single-state.md](L3/plan.routecodex.provider-health-single-state.md)
+
 ### rcc-dev-skills 待补齐流程
 - tags: `cooldown`, `devsail`, `latest-20261110`, `rcc-dev-skills`, `routing`, `skill-gap`, `user-audited`
 - details: [L3/plan.routecodex.rcc-dev-skills-gap-fill.md](L3/plan.routecodex.rcc-dev-skills-gap-fill.md)
@@ -254,6 +262,14 @@ _Empty._
 ### 生产 RCC 升级必须逐次取得明确批准
 - tags: `approval`, `incident`, `runtime-lifecycle`
 - details: [L3/routecodex-unapproved-runtime-upgrade.md](L3/routecodex-unapproved-runtime-upgrade.md)
+
+### 路由粘性缓存优先与请求通畅目标（四入口与待改造方案）
+- tags: `affinity`, `cache`, `claude-code`, `codex`, `dsh`, `humanagent`, `routing`, `session`, `sticky`
+- details: [L3/routing-sticky-cache-affinity-priority.md](L3/routing-sticky-cache-affinity-priority.md)
+
+### V3 路由缓存亲和 Ontology（对象/行为/关系与可执行门禁）
+- tags: `affinity`, `cache`, `claude-code`, `codex`, `dsh`, `humanagent`, `ontology`, `routing`, `sticky`
+- details: [L3/v3-route-cache-affinity-ontology.md](L3/v3-route-cache-affinity-ontology.md)
 
 ### 冷却候选可见性历史导航
 - tags: `cooldown`, `error-chain`, `request-independence`, `vr`

@@ -1,6 +1,6 @@
 # V3 Provider Health Single-State Single-Table Design
 
-状态：agreed design, implementation pending
+状态：implemented and merged（PR #986 single-state engine；PR #989 legacy cleanup；main `aa6946e300`）
 日期：2026-12-27
 分支：`refactor/provider-health-single-state-20261227`
 Owner crate：`routecodex-v3-provider-responses`（health state/table/persistence）
