@@ -188,10 +188,9 @@ fn normalize_v3_hub_req_inbound_02_payload(
     if input.entry_protocol == V3HubEntryProtocol::OpenAiChat {
         let source_payload = std::mem::replace(&mut input.payload.0, Arc::new(Value::Null));
         let source_payload = Arc::try_unwrap(source_payload).unwrap_or_else(|arc| (*arc).clone());
-        let normalized =
-            super::protocol_ir_bridge::normalize_v3_openai_chat_request_via_protocol_ir(
-                &source_payload,
-            )?;
+        let normalized = super::protocol_ir_bridge::normalize_v3_json_via_protocol_ir::<
+            super::protocol_ir_bridge::OpenAiChatRequestRoundtrip,
+        >(&source_payload)?;
         input.payload.0 = Arc::new(normalized);
         return Ok(V3HubReqInbound02Normalized {
             previous: input,
