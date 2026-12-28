@@ -232,7 +232,79 @@
         }
       ]
     },
-    "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
+    "stream_event": {
+      "stream_variants": [
+        {
+          "kind": "response_completed",
+          "match": {"type": "path_present", "path": "candidates.0.finishReason"},
+          "id": "responseId",
+          "model": "modelVersion",
+          "finish": "candidates.0.finishReason",
+          "finish_values": {
+            "STOP": "stop",
+            "MAX_TOKENS": "length",
+            "SAFETY": "content_filter",
+            "RECITATION": "content_filter",
+            "BLOCKLIST": "content_filter",
+            "PROHIBITED_CONTENT": "content_filter",
+            "SPII": "content_filter",
+            "IMAGE_SAFETY": "content_filter",
+            "MODEL_ARMOR": "content_filter"
+          },
+          "usage": "usageMetadata"
+        },
+        {
+          "kind": "reasoning_delta",
+          "match": {
+            "type": "all",
+            "matches": [
+              {"type": "path_equals", "path": "candidates.0.content.parts.0.thought", "value": "true"},
+              {"type": "path_present", "path": "candidates.0.content.parts.0.text"}
+            ]
+          },
+          "index": "candidates.0.index",
+          "delta": "candidates.0.content.parts.0.text"
+        },
+        {
+          "kind": "tool_call_delta",
+          "match": {"type": "path_present", "path": "candidates.0.content.parts.0.functionCall"},
+          "index": "candidates.0.index",
+          "call_id": "candidates.0.content.parts.0.functionCall.id",
+          "name": "candidates.0.content.parts.0.functionCall.name",
+          "arguments_delta": "candidates.0.content.parts.0.functionCall.args"
+        },
+        {
+          "kind": "content_delta",
+          "match": {
+            "type": "all",
+            "matches": [
+              {"type": "path_present", "path": "candidates.0.content.parts.0.text"},
+              {"type": "path_absent", "path": "candidates.0.content.parts.0.thought"}
+            ]
+          },
+          "index": "candidates.0.index",
+          "delta": "candidates.0.content.parts.0.text"
+        },
+        {
+          "kind": "usage",
+          "match": {"type": "path_present", "path": "usageMetadata"},
+          "usage": "usageMetadata"
+        },
+        {
+          "kind": "response_started",
+          "match": {"type": "path_present", "path": "responseId"},
+          "id": "responseId",
+          "model": "modelVersion"
+        },
+        {
+          "kind": "error",
+          "match": {"type": "path_present", "path": "error"},
+          "code": "error.status",
+          "message": "error.message",
+          "error_type": "error.status"
+        }
+      ]
+    }
   },
   "encode": {
     "request": {
@@ -457,6 +529,67 @@
         }
       ]
     },
-    "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
+    "stream_event": {
+      "stream_variants": [
+        {
+          "kind": "response_started",
+          "match": {"type": "always"},
+          "id": "responseId",
+          "model": "modelVersion"
+        },
+        {
+          "kind": "content_delta",
+          "match": {"type": "always"},
+          "index": "candidates.0.index",
+          "delta": "candidates.0.content.parts.0.text",
+          "const_fields": {"candidates.0.content.role": "model"}
+        },
+        {
+          "kind": "reasoning_delta",
+          "match": {"type": "always"},
+          "index": "candidates.0.index",
+          "delta": "candidates.0.content.parts.0.text",
+          "const_fields": {
+            "candidates.0.content.role": "model",
+            "candidates.0.content.parts.0.thought": true
+          }
+        },
+        {
+          "kind": "tool_call_delta",
+          "match": {"type": "always"},
+          "index": "candidates.0.index",
+          "call_id": "candidates.0.content.parts.0.functionCall.id",
+          "name": "candidates.0.content.parts.0.functionCall.name",
+          "arguments_delta": "candidates.0.content.parts.0.functionCall.args",
+          "arguments_delta_json": true,
+          "const_fields": {"candidates.0.content.role": "model"}
+        },
+        {
+          "kind": "response_completed",
+          "match": {"type": "always"},
+          "id": "responseId",
+          "model": "modelVersion",
+          "finish": "candidates.0.finishReason",
+          "finish_values": {
+            "STOP": "stop",
+            "MAX_TOKENS": "length",
+            "SAFETY": "content_filter"
+          },
+          "usage": "usageMetadata"
+        },
+        {
+          "kind": "usage",
+          "match": {"type": "always"},
+          "usage": "usageMetadata"
+        },
+        {
+          "kind": "error",
+          "match": {"type": "always"},
+          "code": "error.status",
+          "message": "error.message",
+          "error_type": "error.status"
+        }
+      ]
+    }
   }
 }

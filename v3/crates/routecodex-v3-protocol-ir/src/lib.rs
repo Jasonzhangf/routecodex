@@ -25,4 +25,4 @@ pub use model::{
 };
 pub use registry::ProtocolRegistry;
 pub use types::{Direction, NodeKind, ProtocolId};
-pub use wire::WireObject;
+pub use wire::{Extensions, WireObject};

@@ -191,7 +191,85 @@
         {"field": "reasoning_tokens", "reason": "Anthropic usage has no reasoning_tokens field"}
       ]
     },
-    "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
+    "stream_event": {
+      "stream_variants": [
+        {
+          "kind": "content_delta",
+          "match": {
+            "type": "all",
+            "matches": [
+              {"type": "path_equals", "path": "type", "value": "content_block_delta"},
+              {"type": "path_equals", "path": "delta.type", "value": "text_delta"}
+            ]
+          },
+          "index": "index",
+          "delta": "delta.text"
+        },
+        {
+          "kind": "reasoning_delta",
+          "match": {
+            "type": "all",
+            "matches": [
+              {"type": "path_equals", "path": "type", "value": "content_block_delta"},
+              {"type": "path_equals", "path": "delta.type", "value": "thinking_delta"}
+            ]
+          },
+          "index": "index",
+          "delta": "delta.thinking"
+        },
+        {
+          "kind": "tool_call_delta",
+          "match": {
+            "type": "all",
+            "matches": [
+              {"type": "path_equals", "path": "type", "value": "content_block_delta"},
+              {"type": "path_equals", "path": "delta.type", "value": "input_json_delta"}
+            ]
+          },
+          "index": "index",
+          "arguments_delta": "delta.partial_json"
+        },
+        {
+          "kind": "response_completed",
+          "match": {"type": "path_equals", "path": "type", "value": "message_delta"},
+          "finish": "delta.stop_reason",
+          "finish_values": {
+            "end_turn": "stop",
+            "max_tokens": "length",
+            "tool_use": "tool_calls",
+            "stop_sequence": "stop",
+            "pause_turn": "stop",
+            "refusal": "content_filter"
+          },
+          "usage": "usage"
+        },
+        {
+          "kind": "item_added",
+          "match": {"type": "path_equals", "path": "type", "value": "content_block_start"},
+          "index": "index",
+          "item": "content_block",
+          "item_kind": "content_block.type"
+        },
+        {
+          "kind": "item_done",
+          "match": {"type": "path_equals", "path": "type", "value": "content_block_stop"},
+          "index": "index"
+        },
+        {
+          "kind": "response_started",
+          "match": {"type": "path_equals", "path": "type", "value": "message_start"},
+          "id": "message.id",
+          "model": "message.model"
+        },
+        {
+          "kind": "error",
+          "match": {"type": "path_equals", "path": "type", "value": "error"},
+          "code": "error.type",
+          "message": "error.message",
+          "error_type": "error.type"
+        }
+      ]
+    }
   },
   "encode": {
     "request": {
@@ -378,6 +456,75 @@
         {"field": "reasoning_tokens", "reason": "Anthropic usage has no reasoning_tokens field"}
       ]
     },
-    "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
+    "stream_event": {
+      "stream_variants": [
+        {
+          "kind": "response_started",
+          "match": {"type": "always"},
+          "emit_type": "message_start",
+          "id": "message.id",
+          "model": "message.model"
+        },
+        {
+          "kind": "content_delta",
+          "match": {"type": "always"},
+          "emit_type": "content_block_delta",
+          "index": "index",
+          "delta": "delta.text",
+          "const_fields": {"delta.type": "text_delta"}
+        },
+        {
+          "kind": "reasoning_delta",
+          "match": {"type": "always"},
+          "emit_type": "content_block_delta",
+          "index": "index",
+          "delta": "delta.thinking",
+          "const_fields": {"delta.type": "thinking_delta"}
+        },
+        {
+          "kind": "tool_call_delta",
+          "match": {"type": "always"},
+          "emit_type": "content_block_delta",
+          "index": "index",
+          "arguments_delta": "delta.partial_json",
+          "const_fields": {"delta.type": "input_json_delta"}
+        },
+        {
+          "kind": "item_added",
+          "match": {"type": "always"},
+          "emit_type": "content_block_start",
+          "index": "index",
+          "item": "content_block",
+          "item_kind": "content_block.type"
+        },
+        {
+          "kind": "item_done",
+          "match": {"type": "always"},
+          "emit_type": "content_block_stop",
+          "index": "index"
+        },
+        {
+          "kind": "response_completed",
+          "match": {"type": "always"},
+          "emit_type": "message_delta",
+          "finish": "delta.stop_reason",
+          "finish_values": {
+            "end_turn": "stop",
+            "max_tokens": "length",
+            "tool_use": "tool_calls",
+            "refusal": "content_filter"
+          },
+          "usage": "usage"
+        },
+        {
+          "kind": "error",
+          "match": {"type": "always"},
+          "emit_type": "error",
+          "code": "error.type",
+          "message": "error.message",
+          "error_type": "error.type"
+        }
+      ]
+    }
   }
 }

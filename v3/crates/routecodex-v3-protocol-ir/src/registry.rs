@@ -253,19 +253,139 @@ fn validate_node_rules(
             )));
         }
     }
+    if !rule_set.stream_variants.is_empty() {
+        if node != NodeKind::StreamEvent {
+            return Err(ProtocolIrError::Schema(format!(
+                "{} {direction}/{node}: stream_variants is only valid for stream_event",
+                table.table_id
+            )));
+        }
+        validate_stream_variants(table, direction, &rule_set.stream_variants)?;
+    }
     let missing: Vec<&str> = schema
         .fields
         .iter()
         .copied()
         .filter(|field| !declared.contains(field))
         .collect();
-    if !missing.is_empty() && rule_set.unsupported_all.is_none() {
+    if !missing.is_empty()
+        && rule_set.unsupported_all.is_none()
+        && rule_set.stream_variants.is_empty()
+    {
         return Err(ProtocolIrError::IncompleteNodeTable {
             table_id: table.table_id.clone(),
             direction,
             node,
             message: format!("missing declarations for fields: {}", missing.join(", ")),
         });
+    }
+    Ok(())
+}
+
+fn validate_stream_variants(
+    table: &ProtocolAdapterTable,
+    direction: Direction,
+    variants: &[crate::tables::StreamEventVariant],
+) -> Result<(), ProtocolIrError> {
+    let allowed_kinds = [
+        "response_started",
+        "item_added",
+        "content_delta",
+        "tool_call_delta",
+        "reasoning_delta",
+        "item_done",
+        "usage",
+        "response_completed",
+        "error",
+        "extension",
+    ];
+    for variant in variants {
+        if !allowed_kinds.contains(&variant.kind.as_str()) {
+            return Err(ProtocolIrError::Schema(format!(
+                "{} {direction}/stream_event: unknown canonical stream event kind {}",
+                table.table_id, variant.kind
+            )));
+        }
+        let missing_required = match variant.kind.as_str() {
+            "content_delta" | "reasoning_delta" => variant.delta.is_none(),
+            "tool_call_delta" => variant.arguments_delta.is_none(),
+            "usage" => variant.usage.is_none(),
+            "item_added" => variant.item.is_none(),
+            "response_completed" => variant.response.is_none() && variant.finish.is_none(),
+            "error" => variant.message.is_none(),
+            _ => false,
+        };
+        if missing_required {
+            return Err(ProtocolIrError::Schema(format!(
+                "{} {direction}/stream_event: variant {} is missing required field mapping",
+                table.table_id, variant.kind
+            )));
+        }
+        if direction == Direction::Encode {
+            let mut targets = BTreeSet::new();
+            for ir_value in variant.finish_values.values() {
+                if !targets.insert(ir_value.as_str()) {
+                    return Err(ProtocolIrError::Schema(format!(
+                        "{} {direction}/stream_event: duplicate finish target {ir_value}",
+                        table.table_id
+                    )));
+                }
+            }
+        }
+        validate_stream_match(table, direction, &variant.match_rule)?;
+    }
+    Ok(())
+}
+
+fn validate_stream_match(
+    table: &ProtocolAdapterTable,
+    direction: Direction,
+    rule: &crate::tables::StreamMatch,
+) -> Result<(), ProtocolIrError> {
+    use crate::tables::StreamMatch;
+    let check_path = |path: &str| -> Result<(), ProtocolIrError> {
+        if path.trim().is_empty() {
+            return Err(ProtocolIrError::Schema(format!(
+                "{} {direction}/stream_event: stream match path must not be empty",
+                table.table_id
+            )));
+        }
+        Ok(())
+    };
+    match rule {
+        StreamMatch::PathEquals { path, value } => {
+            check_path(path)?;
+            if value.is_empty() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/stream_event: stream match value must not be empty",
+                    table.table_id
+                )));
+            }
+        }
+        StreamMatch::PathPresent { path } | StreamMatch::PathAbsent { path } => check_path(path)?,
+        StreamMatch::AllPresent { paths } => {
+            if paths.is_empty() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/stream_event: all_present requires paths",
+                    table.table_id
+                )));
+            }
+            for path in paths {
+                check_path(path)?;
+            }
+        }
+        StreamMatch::All { matches } => {
+            if matches.is_empty() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/stream_event: all match requires matches",
+                    table.table_id
+                )));
+            }
+            for nested in matches {
+                validate_stream_match(table, direction, nested)?;
+            }
+        }
+        StreamMatch::Always => {}
     }
     Ok(())
 }

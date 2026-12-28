@@ -117,7 +117,71 @@
       ],
       "unsupported_all": "Detailed usage tokens are preserved as usage extensions"
     },
-    "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
+    "stream_event": {
+      "stream_variants": [
+        {
+          "kind": "response_completed",
+          "match": {"type": "all_present", "paths": ["choices.0.finish_reason"]},
+          "id": "id",
+          "model": "model",
+          "finish": "choices.0.finish_reason",
+          "usage": "usage"
+        },
+        {
+          "kind": "response_started",
+          "match": {
+            "type": "all",
+            "matches": [
+              {"type": "path_equals", "path": "choices.0.delta.role", "value": "assistant"},
+              {"type": "path_absent", "path": "choices.0.delta.content"},
+              {"type": "path_absent", "path": "choices.0.delta.reasoning_content"},
+              {"type": "path_absent", "path": "choices.0.delta.reasoning"},
+              {"type": "path_absent", "path": "choices.0.delta.tool_calls"}
+            ]
+          },
+          "id": "id",
+          "model": "model"
+        },
+        {
+          "kind": "reasoning_delta",
+          "match": {"type": "path_present", "path": "choices.0.delta.reasoning_content"},
+          "index": "choices.0.index",
+          "delta": "choices.0.delta.reasoning_content"
+        },
+        {
+          "kind": "reasoning_delta",
+          "match": {"type": "path_present", "path": "choices.0.delta.reasoning"},
+          "index": "choices.0.index",
+          "delta": "choices.0.delta.reasoning"
+        },
+        {
+          "kind": "content_delta",
+          "match": {"type": "path_present", "path": "choices.0.delta.content"},
+          "index": "choices.0.index",
+          "delta": "choices.0.delta.content"
+        },
+        {
+          "kind": "tool_call_delta",
+          "match": {"type": "path_present", "path": "choices.0.delta.tool_calls.0"},
+          "index": "choices.0.delta.tool_calls.0.index",
+          "call_id": "choices.0.delta.tool_calls.0.id",
+          "name": "choices.0.delta.tool_calls.0.function.name",
+          "arguments_delta": "choices.0.delta.tool_calls.0.function.arguments"
+        },
+        {
+          "kind": "error",
+          "match": {"type": "path_present", "path": "error"},
+          "code": "error.code",
+          "message": "error.message",
+          "error_type": "error.type"
+        },
+        {
+          "kind": "usage",
+          "match": {"type": "path_present", "path": "usage"},
+          "usage": "usage"
+        }
+      ]
+    }
   },
   "encode": {
     "request": {
@@ -233,6 +297,56 @@
       ],
       "unsupported_all": "Detailed usage tokens are preserved as usage extensions"
     },
-    "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
+    "stream_event": {
+      "stream_variants": [
+        {
+          "kind": "response_started",
+          "match": {"type": "always"},
+          "id": "id",
+          "model": "model",
+          "const_fields": {"choices.0.delta.role": "assistant"}
+        },
+        {
+          "kind": "content_delta",
+          "match": {"type": "always"},
+          "index": "choices.0.index",
+          "delta": "choices.0.delta.content"
+        },
+        {
+          "kind": "reasoning_delta",
+          "match": {"type": "always"},
+          "index": "choices.0.index",
+          "delta": "choices.0.delta.reasoning_content"
+        },
+        {
+          "kind": "tool_call_delta",
+          "match": {"type": "always"},
+          "index": "choices.0.delta.tool_calls.0.index",
+          "call_id": "choices.0.delta.tool_calls.0.id",
+          "name": "choices.0.delta.tool_calls.0.function.name",
+          "arguments_delta": "choices.0.delta.tool_calls.0.function.arguments"
+        },
+        {
+          "kind": "response_completed",
+          "match": {"type": "always"},
+          "id": "id",
+          "model": "model",
+          "finish": "choices.0.finish_reason",
+          "usage": "usage"
+        },
+        {
+          "kind": "usage",
+          "match": {"type": "always"},
+          "usage": "usage"
+        },
+        {
+          "kind": "error",
+          "match": {"type": "always"},
+          "code": "error.code",
+          "message": "error.message",
+          "error_type": "error.type"
+        }
+      ]
+    }
   }
 }

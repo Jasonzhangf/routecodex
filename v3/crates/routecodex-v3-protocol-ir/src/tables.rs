@@ -26,6 +26,74 @@ pub struct NodeRuleSet {
     pub unsupported_all: Option<String>,
     #[serde(default)]
     pub unsupported: Vec<UnsupportedField>,
+    /// Phase 2 SSE event variants. Only `stream_event` nodes use this list.
+    #[serde(default)]
+    pub stream_variants: Vec<StreamEventVariant>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreamEventVariant {
+    pub kind: String,
+    #[serde(rename = "match")]
+    pub match_rule: StreamMatch,
+    #[serde(default)]
+    pub emit_type: Option<String>,
+    #[serde(default)]
+    pub const_fields: BTreeMap<String, Value>,
+    #[serde(default)]
+    pub arguments_delta_json: bool,
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub index: Option<String>,
+    #[serde(default)]
+    pub part_index: Option<String>,
+    #[serde(default)]
+    pub delta: Option<String>,
+    #[serde(default)]
+    pub call_id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub arguments_delta: Option<String>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub error_type: Option<String>,
+    #[serde(default)]
+    pub usage: Option<String>,
+    #[serde(default)]
+    pub response: Option<String>,
+    #[serde(default)]
+    pub finish: Option<String>,
+    #[serde(default)]
+    pub finish_values: BTreeMap<String, String>,
+    #[serde(default)]
+    pub item: Option<String>,
+    #[serde(default)]
+    pub item_kind: Option<String>,
+    #[serde(default)]
+    pub item_kind_const: Option<String>,
+    #[serde(default)]
+    pub default_index: Option<usize>,
+    #[serde(default)]
+    pub default_part_index: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum StreamMatch {
+    PathEquals { path: String, value: String },
+    PathPresent { path: String },
+    PathAbsent { path: String },
+    AllPresent { paths: Vec<String> },
+    All { matches: Vec<StreamMatch> },
+    Always,
 }
 
 #[derive(Debug, Clone, Deserialize)]

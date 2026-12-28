@@ -135,7 +135,86 @@
       ],
       "unsupported_all": "Detailed usage tokens are preserved as usage extensions"
     },
-    "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
+    "stream_event": {
+      "stream_variants": [
+        {
+          "kind": "response_completed",
+          "match": {"type": "path_equals", "path": "type", "value": "response.completed"},
+          "response": "response"
+        },
+        {
+          "kind": "response_completed",
+          "match": {"type": "path_equals", "path": "type", "value": "response.incomplete"},
+          "response": "response"
+        },
+        {
+          "kind": "content_delta",
+          "match": {"type": "path_equals", "path": "type", "value": "response.output_text.delta"},
+          "index": "output_index",
+          "part_index": "content_index",
+          "delta": "delta"
+        },
+        {
+          "kind": "reasoning_delta",
+          "match": {"type": "path_equals", "path": "type", "value": "response.reasoning_summary_text.delta"},
+          "index": "output_index",
+          "delta": "delta"
+        },
+        {
+          "kind": "reasoning_delta",
+          "match": {"type": "path_equals", "path": "type", "value": "response.reasoning_text.delta"},
+          "index": "output_index",
+          "delta": "delta"
+        },
+        {
+          "kind": "tool_call_delta",
+          "match": {"type": "path_equals", "path": "type", "value": "response.function_call_arguments.delta"},
+          "index": "output_index",
+          "call_id": "item_id",
+          "arguments_delta": "delta"
+        },
+        {
+          "kind": "item_added",
+          "match": {"type": "path_equals", "path": "type", "value": "response.output_item.added"},
+          "index": "output_index",
+          "item": "item",
+          "item_kind": "item.type"
+        },
+        {
+          "kind": "item_done",
+          "match": {"type": "path_equals", "path": "type", "value": "response.output_item.done"},
+          "index": "output_index",
+          "item": "item",
+          "item_kind": "item.type"
+        },
+        {
+          "kind": "response_started",
+          "match": {"type": "path_equals", "path": "type", "value": "response.created"},
+          "id": "response.id",
+          "model": "response.model"
+        },
+        {
+          "kind": "response_started",
+          "match": {"type": "path_equals", "path": "type", "value": "response.in_progress"},
+          "id": "response.id",
+          "model": "response.model"
+        },
+        {
+          "kind": "error",
+          "match": {"type": "path_equals", "path": "type", "value": "error"},
+          "code": "code",
+          "message": "message",
+          "error_type": "param"
+        },
+        {
+          "kind": "error",
+          "match": {"type": "path_equals", "path": "type", "value": "response.failed"},
+          "code": "response.error.code",
+          "message": "response.error.message",
+          "error_type": "response.error.type"
+        }
+      ]
+    }
   },
   "encode": {
     "request": {
@@ -269,6 +348,69 @@
       ],
       "unsupported_all": "Detailed usage tokens are preserved as usage extensions"
     },
-    "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
+    "stream_event": {
+      "stream_variants": [
+        {
+          "kind": "response_started",
+          "match": {"type": "always"},
+          "emit_type": "response.created",
+          "id": "response.id",
+          "model": "response.model"
+        },
+        {
+          "kind": "content_delta",
+          "match": {"type": "always"},
+          "emit_type": "response.output_text.delta",
+          "index": "output_index",
+          "part_index": "content_index",
+          "delta": "delta"
+        },
+        {
+          "kind": "reasoning_delta",
+          "match": {"type": "always"},
+          "emit_type": "response.reasoning_summary_text.delta",
+          "index": "output_index",
+          "delta": "delta"
+        },
+        {
+          "kind": "tool_call_delta",
+          "match": {"type": "always"},
+          "emit_type": "response.function_call_arguments.delta",
+          "index": "output_index",
+          "call_id": "item_id",
+          "arguments_delta": "delta"
+        },
+        {
+          "kind": "item_added",
+          "match": {"type": "always"},
+          "emit_type": "response.output_item.added",
+          "index": "output_index",
+          "item": "item",
+          "item_kind": "item.type"
+        },
+        {
+          "kind": "item_done",
+          "match": {"type": "always"},
+          "emit_type": "response.output_item.done",
+          "index": "output_index",
+          "item": "item",
+          "item_kind": "item.type"
+        },
+        {
+          "kind": "response_completed",
+          "match": {"type": "always"},
+          "emit_type": "response.completed",
+          "response": "response"
+        },
+        {
+          "kind": "error",
+          "match": {"type": "always"},
+          "emit_type": "error",
+          "code": "code",
+          "message": "message",
+          "error_type": "param"
+        }
+      ]
+    }
   }
 }
