@@ -24,32 +24,6 @@ fn issue2f2ab62_internal_defaults_compile_with_supported_error_semantics() {
         }, V3ProviderDispositionStepManifest::Project { reason_code, public_code: None }]
             if reason_code == "provider_failure"
     ));
-    let health_policy = routecodex_v3_config::internal::v3_internal_health_policy();
-    assert_eq!(health_policy.initial_score_milli, 100);
-    assert_eq!(health_policy.http_403_streak_threshold, 5);
-    assert_eq!(health_policy.auth_quota_streak_threshold, 5);
-    assert_eq!(health_policy.auth_quota_cooldown_ms, 3_600_000);
-    assert_eq!(health_policy.auth_quota_score_delta_milli, -20);
-    assert_eq!(health_policy.recoverable_streak_threshold, 5);
-    assert_eq!(health_policy.recoverable_cooldown_ms, 3_600_000);
-    assert_eq!(health_policy.tiered_stage1_cooldown_ms, 1_800_000);
-    assert_eq!(health_policy.tiered_stage2_cooldown_ms, 3_600_000);
-    assert_eq!(health_policy.provider_correlation_key_threshold, 11);
-    assert_eq!(
-        health_policy.provider_correlation_stage1_cooldown_ms,
-        1_800_000
-    );
-    assert_eq!(
-        health_policy.provider_correlation_stage2_cooldown_ms,
-        3_600_000
-    );
-    assert_eq!(health_policy.recoverable_score_delta_milli, -5);
-    assert_eq!(health_policy.rate_limit_short_cooldown_ms, 15_000);
-    assert_eq!(health_policy.rate_limit_burst_threshold, 10);
-    assert_eq!(health_policy.rate_limit_window_ms, 120_000);
-    assert_eq!(health_policy.rate_limit_429_score_delta_milli, -30);
-    assert_eq!(health_policy.success_recovery_delta_milli, 25);
-    assert_eq!(health_policy.score_clamp_milli, [10, 150]);
 }
 
 #[test]
@@ -125,7 +99,7 @@ default_model = "gpt-5.5"
 auth = { type = "api_key", entries = [{ alias = "key1", env = "CC_API_KEY" }] }
 responses = { process = "chat", streaming = "always" }
 concurrency = { max_in_flight = 8, acquire_timeout_ms = 60000, stale_lease_ms = 300000 }
-health = { enabled = true, failure_threshold = 3, cooldown_ms = 900000 }
+health = { enabled = true }
 provider_request_cleanup = { historical_fields = ["reasoning.encrypted_content"] }
 
 [[providers.cc.semantic_error_policy]]
@@ -523,13 +497,12 @@ fn parses_full_config_v3_without_interpreting_targets() {
         vec!["cc-gpt-5.6"]
     );
     assert_eq!(manifest.providers["asxs"].auth.entries.len(), 2);
-    assert_eq!(
+    assert!(
         manifest.providers["cc"]
             .health
             .as_ref()
             .expect("health declaration")
-            .failure_threshold,
-        3
+            .enabled
     );
     assert_eq!(
         manifest.providers["cc"]
@@ -2019,25 +1992,29 @@ fn rejects_ambiguous_cross_provider_alias_invalid_health_and_unknown_endpoint() 
         .to_string()
         .contains("ambiguous client alias cc-gpt-5.6"));
 
-    let invalid_health = FULL_CONFIG.replace("failure_threshold = 3", "failure_threshold = 0");
-    let error =
-        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&invalid_health).unwrap())
-            .unwrap_err();
-    assert!(error.to_string().contains("health failure_threshold"));
-
-    for (probe_interval, expected) in [
-        ("0", "health probe_interval_ms must be positive"),
-        ("1800001", "health probe_interval_ms must not exceed"),
+    for (retired_health, expected) in [
+        (
+            "health = { enabled = true, failure_threshold = 3 }",
+            "failure_threshold",
+        ),
+        (
+            "health = { enabled = true, cooldown_ms = 900000 }",
+            "cooldown_ms",
+        ),
+        (
+            "health = { enabled = true, probe_interval_ms = 5000 }",
+            "probe_interval_ms",
+        ),
+        (
+            "health = { enabled = true, advisory_probe = true }",
+            "advisory_probe",
+        ),
     ] {
-        let invalid_probe = FULL_CONFIG.replace(
-            "health = { enabled = true, failure_threshold = 3, cooldown_ms = 900000 }",
-            &format!(
-                "health = {{ enabled = true, failure_threshold = 3, cooldown_ms = 900000, probe_interval_ms = {probe_interval} }}"
-            ),
-        );
-        let error =
-            compile_v3_config_05_manifest(parse_v3_config_02_authoring(&invalid_probe).unwrap())
-                .unwrap_err();
+        let invalid_health = FULL_CONFIG.replace("health = { enabled = true }", retired_health);
+        let error = match parse_v3_config_02_authoring(&invalid_health) {
+            Ok(authoring) => compile_v3_config_05_manifest(authoring).unwrap_err(),
+            Err(error) => error.into(),
+        };
         assert!(error.to_string().contains(expected), "{error}");
     }
 

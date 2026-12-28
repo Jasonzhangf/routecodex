@@ -34,8 +34,6 @@ struct InternalConfig {
     observability: Observability,
     #[serde(default)]
     chat_process: ChatProcess,
-    #[serde(default)]
-    health_policy: V3InternalHealthPolicy,
 }
 
 pub fn v3_internal_user_config_authoring() -> crate::V3Config02AuthoringParsed {
@@ -58,30 +56,6 @@ pub fn v3_internal_user_config_authoring() -> crate::V3Config02AuthoringParsed {
         authoring
     });
     AUTHORING.clone()
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct V3InternalHealthPolicy {
-    pub initial_score_milli: u32,
-    pub http_403_streak_threshold: u32,
-    pub auth_quota_streak_threshold: u32,
-    pub auth_quota_cooldown_ms: u64,
-    pub auth_quota_score_delta_milli: i32,
-    pub recoverable_streak_threshold: u32,
-    pub recoverable_cooldown_ms: u64,
-    pub tiered_stage1_cooldown_ms: u64,
-    pub tiered_stage2_cooldown_ms: u64,
-    pub provider_correlation_key_threshold: u32,
-    pub provider_correlation_stage1_cooldown_ms: u64,
-    pub provider_correlation_stage2_cooldown_ms: u64,
-    pub recoverable_score_delta_milli: i32,
-    pub rate_limit_429_score_delta_milli: i32,
-    pub success_recovery_delta_milli: i32,
-    pub score_clamp_milli: [u32; 2],
-    pub rate_limit_short_cooldown_ms: u64,
-    pub rate_limit_burst_threshold: u32,
-    pub rate_limit_window_ms: u64,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -183,10 +157,6 @@ static INTERNAL_CONFIG: LazyLock<InternalConfig> = LazyLock::new(|| {
     validate_internal_config(&config);
     config
 });
-
-pub fn v3_internal_health_policy() -> &'static V3InternalHealthPolicy {
-    &INTERNAL_CONFIG.health_policy
-}
 
 pub fn v3_internal_chat_process_refill_policy() -> &'static V3InternalChatProcessRefillPolicy {
     static POLICY: LazyLock<V3InternalChatProcessRefillPolicy> =
@@ -371,24 +341,6 @@ fn validate_internal_config(config: &InternalConfig) {
             "internal.toml [hidden_models] future_family_prefix and future_min_version must be declared together"
         ),
     }
-    let health = &config.health_policy;
-    assert!(health.http_403_streak_threshold > 0);
-    assert!(health.auth_quota_streak_threshold > 0);
-    assert!(health.recoverable_streak_threshold > 0);
-    assert!(health.auth_quota_cooldown_ms > 0);
-    assert!(health.rate_limit_short_cooldown_ms > 0);
-    assert!(health.rate_limit_burst_threshold > 0);
-    assert!(health.rate_limit_window_ms > 0);
-    assert!(health.rate_limit_short_cooldown_ms < health.recoverable_cooldown_ms);
-    assert!(health.auth_quota_score_delta_milli < 0);
-    assert!(health.recoverable_score_delta_milli < 0);
-    assert!(health.rate_limit_429_score_delta_milli <= -30);
-    assert!(health.rate_limit_429_score_delta_milli <= health.recoverable_score_delta_milli);
-    assert!(health.success_recovery_delta_milli > 0);
-    assert_eq!(health.score_clamp_milli, [10, 150]);
-    assert!(health.initial_score_milli > 0);
-    assert!(health.score_clamp_milli[0] <= health.initial_score_milli);
-    assert!(health.initial_score_milli <= health.score_clamp_milli[1]);
 }
 
 /// 家族名 key（对应 `internal.toml` `[model_families]` 的 key）。
@@ -539,10 +491,7 @@ mod tests {
     #[test]
     fn invalid_internal_assets_fail_fast() {
         fn parse(raw: &str) -> InternalConfig {
-            let mut config: InternalConfig = toml::from_str(raw).expect("syntactically valid");
-            // Keep the health section valid so only the selected catalog defect can fail.
-            config.health_policy = v3_internal_health_policy().clone();
-            config
+            toml::from_str(raw).expect("syntactically valid")
         }
         let missing_family = parse("[builtin_catalog_models]\nids = [\"gpt-5.5\"]\n[hidden_models]\nexact = [\"gpt-5.6\"]\n");
         let missing_builtin_defaults = parse("[model_families.gpt]\nprefix = \"gpt-\"\n[builtin_catalog_models]\nids = [\"gpt-5.5\"]\n[hidden_models]\nexact = [\"gpt-5.6\"]\n");
@@ -586,53 +535,11 @@ mod tests {
                 "retired [error_handling] section must be rejected: {retired_error_handling}"
             );
         }
-        let mut invalid_initial_score_zero: InternalConfig =
-            toml::from_str(INTERNAL_CONFIG_TOML).expect("embedded internal.toml must parse");
-        invalid_initial_score_zero.health_policy.initial_score_milli = 0;
-        let mut invalid_initial_score_low: InternalConfig =
-            toml::from_str(INTERNAL_CONFIG_TOML).expect("embedded internal.toml must parse");
-        invalid_initial_score_low.health_policy.initial_score_milli = 5;
-        let mut invalid_initial_score_high: InternalConfig =
-            toml::from_str(INTERNAL_CONFIG_TOML).expect("embedded internal.toml must parse");
-        invalid_initial_score_high.health_policy.initial_score_milli = 151;
-        let mut invalid_auth_delta: InternalConfig =
-            toml::from_str(INTERNAL_CONFIG_TOML).expect("embedded internal.toml must parse");
-        invalid_auth_delta
-            .health_policy
-            .auth_quota_score_delta_milli = 0;
-        let mut invalid_recoverable_delta: InternalConfig =
-            toml::from_str(INTERNAL_CONFIG_TOML).expect("embedded internal.toml must parse");
-        invalid_recoverable_delta
-            .health_policy
-            .recoverable_score_delta_milli = 1;
-        let mut invalid_rate_limit_delta: InternalConfig =
-            toml::from_str(INTERNAL_CONFIG_TOML).expect("embedded internal.toml must parse");
-        invalid_rate_limit_delta
-            .health_policy
-            .rate_limit_429_score_delta_milli = -10;
-        let mut invalid_burst_threshold: InternalConfig =
-            toml::from_str(INTERNAL_CONFIG_TOML).expect("embedded internal.toml must parse");
-        invalid_burst_threshold
-            .health_policy
-            .rate_limit_burst_threshold = 0;
-        let mut invalid_rate_limit_window: InternalConfig =
-            toml::from_str(INTERNAL_CONFIG_TOML).expect("embedded internal.toml must parse");
-        invalid_rate_limit_window.health_policy.rate_limit_window_ms = 0;
-        for invalid in [
-            invalid_initial_score_zero,
-            invalid_initial_score_low,
-            invalid_initial_score_high,
-            invalid_auth_delta,
-            invalid_recoverable_delta,
-            invalid_rate_limit_delta,
-            invalid_burst_threshold,
-            invalid_rate_limit_window,
-        ] {
-            assert!(
-                std::panic::catch_unwind(|| validate_internal_config(&invalid)).is_err(),
-                "invalid health_policy score delta must fail fast"
-            );
-        }
+        assert!(
+            toml::from_str::<InternalConfig>("[health_policy]\ninitial_score_milli = 100\n")
+                .is_err(),
+            "retired internal health_policy section must be rejected"
+        );
         let missing_description = "[model_families.gpt]\nprefix = \"gpt-\"\n[builtin_catalog_models]\nids = [\"gpt-5.5\"]\n[[builtin_catalog_models.defaults]]\nmodel_id = \"gpt-5.5\"\ncapabilities = [\"text\"]\nreasoning_efforts = [\"low\"]\n[hidden_models]\nexact = [\"gpt-5.6\"]\n";
         assert!(
             toml::from_str::<InternalConfig>(missing_description).is_err(),

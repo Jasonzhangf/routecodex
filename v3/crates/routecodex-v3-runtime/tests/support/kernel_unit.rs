@@ -890,8 +890,7 @@ fn direct_protocol_plan_uses_exact_identity_cooldown_across_sessions() {
     let session_b = test_failure_session_scope_for(routing_group, "session-b");
     let now = 1_000_000;
 
-    let recoverable_threshold =
-        routecodex_v3_config::internal::v3_internal_health_policy().recoverable_streak_threshold;
+    let recoverable_threshold = 3;
     for offset in 0..recoverable_threshold {
         provider_health
             .store()
@@ -1905,8 +1904,6 @@ auth = {{ type = "api_key", entries = [{{ alias = "key", env = "TCP_FIRST_KEY" }
 wire_name = "wire-first"
 [providers.tcp_first.health]
 enabled = true
-failure_threshold = 3
-cooldown_ms = 900000
 
 [providers.tcp_second]
 type = "responses"
@@ -1917,8 +1914,6 @@ auth = {{ type = "api_key", entries = [{{ alias = "key", env = "TCP_SECOND_KEY" 
 wire_name = "wire-second"
 [providers.tcp_second.health]
 enabled = true
-failure_threshold = 3
-cooldown_ms = 900000
 
 [forwarders.tcp]
 model = "client-model"

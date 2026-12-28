@@ -325,7 +325,7 @@ type = "responses"
 base_url = "http://{upstream_addr}/v1"
 default_model = "{CLIENT_MODEL}"
 auth = {{type="api_key",entries=[{{alias="key",env="{AUTH_ENV}"}}]}}
-health = {{enabled=true,failure_threshold=1,cooldown_ms=5000}}
+health = {{enabled=true}}
 responses = {{process="{process}",streaming="always"}}
 request_timeout_ms = 5000
 sse_first_frame_timeout_ms = 5000
@@ -357,7 +357,7 @@ type = "openai_chat"
 base_url = "http://{upstream_addr}/v1"
 default_model = "{CLIENT_MODEL}"
 auth = {{type="api_key",entries=[{{alias="key",env="{AUTH_ENV}"}}]}}
-health = {{enabled=true,failure_threshold=1,cooldown_ms=5000}}
+health = {{enabled=true}}
 request_timeout_ms = 5000
 sse_first_frame_timeout_ms = 5000
 [providers.test.models.{CLIENT_MODEL}]

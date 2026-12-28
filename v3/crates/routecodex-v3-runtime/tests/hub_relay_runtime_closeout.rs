@@ -2406,7 +2406,7 @@ async fn responses_relay_shared_health_keeps_subthreshold_provider_routable() {
     assert_eq!(first_event.health_state, "provider_failure_observed");
     assert!(first_event.cooldown_until_ms.is_none());
 
-    for turn in 1..=3 {
+    for turn in 1..=1 {
         let output = execute_v3_responses_relay_runtime_with_health_and_retry_policy(
             &manifest,
             V3ResponsesRelayRuntimeInput {
@@ -2448,12 +2448,87 @@ async fn responses_relay_shared_health_keeps_subthreshold_provider_routable() {
         assert!(events[0].cooldown_until_ms.is_none());
     }
 
+    let output = execute_v3_responses_relay_runtime_with_health_and_retry_policy(
+        &manifest,
+        V3ResponsesRelayRuntimeInput {
+            server_id: server_id.into(),
+            failure_session_scope: failure_session_scope.clone(),
+            request_id: "req-responses-context-reselect-cooled-3".into(),
+            payload: json!({
+                "model":"client-responses",
+                "input":"same large payload",
+                "stream":false
+            }),
+        },
+        &transport,
+        &provider_health,
+        V3ResponsesRelayRetryPolicy {
+            same_candidate_retries: 3,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(output.status, 200);
+    let observability = output
+        .observability
+        .as_ref()
+        .expect("cooled request run must keep route observability");
+    assert_eq!(
+        observability.provider_key.as_deref(),
+        Some("minimax:default:key1:MiniMax-M3")
+    );
+    assert_eq!(observability.provider_failure_events.len(), 1);
+    assert_eq!(observability.provider_failure_events[0].failure_count, 3);
+    assert!(observability.provider_failure_events[0]
+        .cooldown_until_ms
+        .is_some());
+    assert!(
+        !provider_health
+            .store()
+            .availability("limited", Some("key1"), Some("gpt-5.5"), 0)
+            .available
+    );
+
+    let output = execute_v3_responses_relay_runtime_with_health_and_retry_policy(
+        &manifest,
+        V3ResponsesRelayRuntimeInput {
+            server_id: server_id.into(),
+            failure_session_scope: failure_session_scope.clone(),
+            request_id: "req-responses-context-reselect-cooled-4".into(),
+            payload: json!({
+                "model":"client-responses",
+                "input":"same large payload",
+                "stream":false
+            }),
+        },
+        &transport,
+        &provider_health,
+        V3ResponsesRelayRetryPolicy {
+            same_candidate_retries: 3,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(output.status, 200);
+    let observability = output
+        .observability
+        .as_ref()
+        .expect("cooled skip run must keep route observability");
+    assert_eq!(
+        observability.provider_key.as_deref(),
+        Some("minimax:default:key1:MiniMax-M3")
+    );
+    assert!(observability.provider_failure_events.is_empty());
+
     let captures = transport.captures.lock().unwrap();
     let provider_sequence: Vec<&str> = captures
         .iter()
         .map(|(provider_id, _)| provider_id.as_str())
         .collect();
-    assert_eq!(provider_sequence, ["limited", "minimax"].repeat(4));
+    assert_eq!(
+        provider_sequence,
+        ["limited", "minimax", "limited", "minimax", "limited", "minimax", "minimax"]
+    );
 }
 
 #[tokio::test]
@@ -2954,7 +3029,7 @@ async fn responses_relay_event_payload_json_error_is_not_transport_malformed_sse
 }
 
 #[test]
-fn provider_key_failure_uses_aggressive_probe_ladder_and_recovers() {
+fn provider_key_failure_uses_single_state_backoff_and_recovers() {
     let store = V3ProviderHealthStore::from_manifest_without_persistence(
         &responses_single_limited_manifest(),
     );
@@ -2964,18 +3039,10 @@ fn provider_key_failure_uses_aggressive_probe_ladder_and_recovers() {
         "provider-key-cooldown",
     )
     .expect("test provider failure session scope");
-
     let action = routecodex_v3_error::V3ProviderFailureAction::recoverable("controlled failure");
-    for _ in 0..5 {
+    for _ in 0..3 {
         store
             .record_provider_failure_action("limited", "key1", "gpt-5.5", &action, 1_000)
-            .unwrap();
-    }
-    let stage2_start_ms = 1_000
-        + routecodex_v3_config::internal::v3_internal_health_policy().tiered_stage1_cooldown_ms;
-    for _ in 0..5 {
-        store
-            .record_provider_failure_action("limited", "key1", "gpt-5.5", &action, stage2_start_ms)
             .unwrap();
     }
     assert!(
@@ -2985,32 +3052,44 @@ fn provider_key_failure_uses_aggressive_probe_ladder_and_recovers() {
                 "limited",
                 Some("key1"),
                 Some("gpt-5.5"),
-                stage2_start_ms + 4_999,
+                10_999,
             )
             .available
     );
     assert!(
         store
-            .availability(
+            .availability("limited", Some("key1"), Some("other-model"), 10_999,)
+            .available
+    );
+
+    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
+        store
+            .acquire_provider_business_recovery_trial_for_interface(
+                "limited",
+                "default",
+                Some("key1"),
+                Some("gpt-5.5"),
+                11_000,
+            )
+            .unwrap()
+    else {
+        panic!("expected business recovery trial at first cooldown expiry");
+    };
+    store
+        .complete_provider_cooldown_probe_failure_with_permit(&permit, 11_000)
+        .unwrap();
+    assert!(
+        !store
+            .availability_for_session(
+                &failure_session_scope,
                 "limited",
                 Some("key1"),
-                Some("other-model"),
-                stage2_start_ms + 4_999,
+                Some("gpt-5.5"),
+                30_999,
             )
             .available
     );
 
-    let exact_key = (
-        "limited".to_string(),
-        Some("key1".to_string()),
-        Some("gpt-5.5".to_string()),
-    );
-    assert!(store
-        .provider_cooldown_probe_keys_due(stage2_start_ms + 5_000)
-        .unwrap()
-        .contains(&exact_key));
-    let expired_at = stage2_start_ms
-        + routecodex_v3_config::internal::v3_internal_health_policy().recoverable_cooldown_ms;
     let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
         store
             .acquire_provider_business_recovery_trial_for_interface(
@@ -3018,64 +3097,14 @@ fn provider_key_failure_uses_aggressive_probe_ladder_and_recovers() {
                 "default",
                 Some("key1"),
                 Some("gpt-5.5"),
-                expired_at,
+                31_000,
             )
             .unwrap()
     else {
-        panic!("expected business recovery trial at expiry");
-    };
-    store
-        .complete_provider_cooldown_probe_failure_with_permit(&permit, expired_at)
-        .unwrap();
-    assert!(store
-        .provider_cooldown_probe_keys_due(expired_at + 9_999)
-        .unwrap()
-        .is_empty());
-    assert!(store
-        .provider_cooldown_probe_keys_due(expired_at + 10_000)
-        .unwrap()
-        .contains(&exact_key));
-
-    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
-        store
-            .acquire_provider_business_recovery_trial_for_interface(
-                "limited",
-                "default",
-                Some("key1"),
-                Some("gpt-5.5"),
-                expired_at + 10_000,
-            )
-            .unwrap()
-    else {
-        panic!("expected business recovery trial at 10s step");
-    };
-    store
-        .complete_provider_cooldown_probe_failure_with_permit(&permit, expired_at + 10_000)
-        .unwrap();
-    assert!(store
-        .provider_cooldown_probe_keys_due(expired_at + 39_999)
-        .unwrap()
-        .is_empty());
-    assert!(store
-        .provider_cooldown_probe_keys_due(expired_at + 40_000)
-        .unwrap()
-        .contains(&exact_key));
-
-    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
-        store
-            .acquire_provider_business_recovery_trial_for_interface(
-                "limited",
-                "default",
-                Some("key1"),
-                Some("gpt-5.5"),
-                expired_at + 40_000,
-            )
-            .unwrap()
-    else {
-        panic!("expected business recovery trial at 30s step");
+        panic!("expected business recovery trial after second backoff");
     };
     assert!(store
-        .complete_provider_business_recovery_success_with_permit(&permit, expired_at + 40_000)
+        .complete_provider_business_recovery_success_with_permit(&permit, 31_001)
         .unwrap());
     assert!(
         store
@@ -3084,44 +3113,10 @@ fn provider_key_failure_uses_aggressive_probe_ladder_and_recovers() {
                 "limited",
                 Some("key1"),
                 Some("gpt-5.5"),
-                expired_at + 40_001,
+                31_002,
             )
             .available
     );
-
-    let re_fail_at = expired_at + 50_000;
-    for _ in 0..5 {
-        store
-            .record_provider_failure_action(
-                "limited",
-                "key1",
-                "gpt-5.5",
-                &routecodex_v3_error::V3ProviderFailureAction::recoverable(
-                    "fast recovery stage 1 failed again",
-                ),
-                re_fail_at,
-            )
-            .unwrap();
-    }
-    let re_fail_stage2 = re_fail_at
-        + routecodex_v3_config::internal::v3_internal_health_policy().tiered_stage1_cooldown_ms;
-    for _ in 0..5 {
-        store
-            .record_provider_failure_action(
-                "limited",
-                "key1",
-                "gpt-5.5",
-                &routecodex_v3_error::V3ProviderFailureAction::recoverable(
-                    "fast recovery stage 2 failed again",
-                ),
-                re_fail_stage2,
-            )
-            .unwrap();
-    }
-    assert!(store
-        .provider_cooldown_probe_keys_due(re_fail_stage2 + 5_000)
-        .unwrap()
-        .contains(&exact_key));
 }
 
 #[tokio::test]

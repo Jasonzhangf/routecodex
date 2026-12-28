@@ -204,7 +204,7 @@ type = "responses"
 base_url = "{provider_base_url}"
 default_model = "test"
 auth = {{ type = "api_key", entries = [{{ alias = "key", env = "V3_P6_TEST_KEY" }}] }}
-health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
+health = {{ enabled = false }}
 responses = {{ process = "chat", streaming = "always" }}
 [providers.test.models.test]
 wire_name = "wire-test"
@@ -260,7 +260,7 @@ type = "responses"
 base_url = "{provider_base_url}"
 default_model = "test"
 auth = {{ type = "api_key", entries = [{{ alias = "key", env = "V3_P6_TEST_KEY" }}] }}
-health = {{ enabled = false, failure_threshold = 1, cooldown_ms = 5000 }}
+health = {{ enabled = false }}
 responses = {{ process = "chat", streaming = "always" }}
 [providers.test.models.test]
 wire_name = "wire-test"

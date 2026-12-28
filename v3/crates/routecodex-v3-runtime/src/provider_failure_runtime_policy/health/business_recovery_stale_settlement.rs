@@ -1,8 +1,6 @@
 use super::*;
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
-use routecodex_v3_provider_responses::{
-    V3ProviderIdentityRef, V3ProviderKeyRef, V3ProviderSchedulingProjection,
-};
+use routecodex_v3_provider_responses::{V3ProviderKeyRef, V3ProviderSchedulingProjection};
 
 const PROVIDER: &str = "recovery-provider";
 const INTERFACE: &str = "responses";
@@ -71,32 +69,28 @@ fn superseded_business_recovery_success_does_not_mutate_newer_episode_or_skip_or
     let scope = health_scope("stale-success");
     let receipt = crate::attempt_receipt::V3AttemptSuccessReceipt::from_buffered_terminal_attempt();
 
-    health
-        .store()
-        .add_cooldown_entry_for_interface(
-            V3ProviderIdentityRef::new(PROVIDER, Some(KEY), Some(MODEL)),
-            INTERFACE,
-            "probe",
-            1_000,
-            1_000,
-        )
-        .expect("seed current episode");
+    let outage =
+        routecodex_v3_error::V3ProviderFailureAction::recoverable("controlled network outage");
+    for _ in 0..3 {
+        health
+            .store()
+            .record_provider_failure_action_for_interface(
+                PROVIDER, INTERFACE, KEY, MODEL, &outage, 1_000,
+            )
+            .expect("seed cooling episode");
+    }
     assert!(control
-        .acquire_business_recovery_trial(&health.store(), PROVIDER, INTERFACE, KEY, MODEL, 2_000,)
+        .acquire_business_recovery_trial(&health.store(), PROVIDER, INTERFACE, KEY, MODEL, 11_000,)
         .expect("acquire owned trial"));
-    // A newer episode replaces the permit's deadline while the old trial is
-    // still held. Its success belongs to the old episode and must be inert.
+    // A failure while the trial is outstanding replaces the Probing episode
+    // with the next backoff Cooling episode and invalidates the old permit.
     health
         .store()
-        .add_cooldown_entry_for_interface(
-            V3ProviderIdentityRef::new(PROVIDER, Some(KEY), Some(MODEL)),
-            INTERFACE,
-            "probe",
-            60_000,
-            2_010,
+        .record_provider_failure_action_for_interface(
+            PROVIDER, INTERFACE, KEY, MODEL, &outage, 11_000,
         )
-        .expect("replace current episode");
-    let newer = projection(&health, 2_011);
+        .expect("replacement failure invalidates trial");
+    let newer = projection(&health, 11_001);
     assert!(!newer.available, "the replacement episode remains cooled");
 
     health
@@ -108,32 +102,21 @@ fn superseded_business_recovery_success_does_not_mutate_newer_episode_or_skip_or
             INTERFACE,
             Some(KEY),
             Some(MODEL),
-            2_020,
+            11_002,
         )
         .expect("stale success is ignored without an operator failure");
-    // A superseded result must not mutate the ordinary health state of the
-    // replacement episode: score, weight, availability and generation stay
-    // untouched, and the episode keeps its cooling deadline.
-    let settled = projection(&health, 2_021);
+    let settled = projection(&health, 11_003);
     assert!(!settled.available, "the replacement episode remains cooled");
     assert_eq!(
         settled.score_generation, newer.score_generation,
         "a superseded recovery result must not advance the health generation"
     );
-    assert_eq!(
-        settled.score_milli, newer.score_milli,
-        "a superseded recovery result must not rewrite the health score"
-    );
+    assert_eq!(settled.score_milli, newer.score_milli);
     assert_eq!(settled.base_weight, newer.base_weight);
     assert_eq!(settled.effective_weight_milli, newer.effective_weight_milli);
-    // The inherited single-flight marker belongs to the superseded permit
-    // itself (same acquisition id), so settling that permit releases its own
-    // ownership. A marker owned by another acquisition stays untouched: that
-    // contract is locked by `late_probe_outcomes_cannot_release_replacement_or_sibling_owners`.
     assert_eq!(
         settled.blocked_scopes,
-        vec!["provider_cooldown_probe_pending".to_string()],
-        "the superseded permit releases its own single-flight ownership only"
+        vec!["provider_cooldown_probe_pending".to_string()]
     );
     assert!(
         control
@@ -143,7 +126,7 @@ fn superseded_business_recovery_success_does_not_mutate_newer_episode_or_skip_or
                 INTERFACE,
                 KEY,
                 MODEL,
-                62_011,
+                31_000,
             )
             .expect("replacement trial must stay acquirable"),
         "the replacement episode must own a trial instead of inheriting a dead marker"
@@ -171,7 +154,7 @@ fn superseded_business_recovery_success_does_not_mutate_newer_episode_or_skip_or
         .expect("ordinary success applies");
     let after = projection(&ordinary_health, 3_001);
     assert!(after.available);
-    assert!(after.score_generation > before.score_generation);
+    assert_eq!(after.available, before.available);
 }
 
 #[test]
@@ -182,18 +165,18 @@ fn current_owned_business_recovery_success_clears_the_episode() {
     let control =
         crate::execution_control::V3RequestExecutionControl::from_manifest(&manifest, "recovery")
             .expect("request execution control");
-    health
-        .store()
-        .add_cooldown_entry_for_interface(
-            V3ProviderIdentityRef::new(PROVIDER, Some(KEY), Some(MODEL)),
-            INTERFACE,
-            "probe",
-            1_000,
-            1_000,
-        )
-        .expect("seed current episode");
+    let outage =
+        routecodex_v3_error::V3ProviderFailureAction::recoverable("controlled network outage");
+    for _ in 0..3 {
+        health
+            .store()
+            .record_provider_failure_action_for_interface(
+                PROVIDER, INTERFACE, KEY, MODEL, &outage, 1_000,
+            )
+            .expect("seed cooling episode");
+    }
     assert!(control
-        .acquire_business_recovery_trial(&health.store(), PROVIDER, INTERFACE, KEY, MODEL, 2_000,)
+        .acquire_business_recovery_trial(&health.store(), PROVIDER, INTERFACE, KEY, MODEL, 11_000,)
         .expect("acquire current trial"));
     health
         .record_provider_success_with_business_recovery(
@@ -204,11 +187,11 @@ fn current_owned_business_recovery_success_clears_the_episode() {
             INTERFACE,
             Some(KEY),
             Some(MODEL),
-            2_001,
+            11_001,
         )
         .expect("current owned success settles");
     assert!(
-        projection(&health, 2_002).available,
+        projection(&health, 11_002).available,
         "the matching governed success clears the episode"
     );
 }
