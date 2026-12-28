@@ -248,7 +248,13 @@
           "match": {"type": "path_equals", "path": "type", "value": "content_block_start"},
           "index": "index",
           "item": "content_block",
-          "item_kind": "content_block.type"
+          "item_kind": "content_block.type",
+          "item_discriminant": "type",
+          "item_variants": {
+            "tool_use": "tool_call",
+            "thinking": "reasoning",
+            "redacted_thinking": "reasoning"
+          }
         },
         {
           "kind": "item_done",
@@ -495,7 +501,13 @@
           "emit_type": "content_block_start",
           "index": "index",
           "item": "content_block",
-          "item_kind": "content_block.type"
+          "item_kind": "content_block.type",
+          "item_discriminant": "type",
+          "item_variants": {
+            "tool_use": "tool_call",
+            "thinking": "reasoning",
+            "redacted_thinking": "reasoning"
+          }
         },
         {
           "kind": "item_done",

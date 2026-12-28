@@ -607,20 +607,25 @@ impl<'a> ProtocolIrEngine<'a> {
                 let kind = if let Some(const_kind) = &variant.item_kind_const {
                     Some(const_kind.clone())
                 } else {
-                    take_stream_optional_string(
+                    peek_stream_optional_string(
                         protocol,
                         wire,
                         variant.item_kind.as_deref(),
                         "item_kind",
-                        stats,
                     )?
                 };
                 let raw_item = take_stream_path_opt(wire, variant.item.as_deref(), stats)?;
-                let item = raw_item.map(|raw| Item::Opaque {
-                    kind: kind.unwrap_or_else(|| "opaque".to_owned()),
-                    payload: raw,
-                    extensions: Extensions::new(),
-                });
+                let item = match raw_item {
+                    Some(raw) => Some(self.decode_stream_item(
+                        protocol,
+                        variant,
+                        raw,
+                        kind,
+                        diagnostics,
+                        stats,
+                    )?),
+                    None => None,
+                };
                 let _ = field;
                 if variant.kind == "item_added" {
                     let item = item.ok_or_else(|| ProtocolIrError::MissingRequiredField {
@@ -660,6 +665,127 @@ impl<'a> ProtocolIrEngine<'a> {
             },
             other => other,
         })
+    }
+
+    fn decode_stream_item(
+        &self,
+        protocol: ProtocolId,
+        variant: &StreamEventVariant,
+        raw: Box<RawValue>,
+        fallback_kind: Option<String>,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<Item, ProtocolIrError> {
+        let mut opaque_kind = fallback_kind;
+        let mut target_node = variant.item_node;
+        if target_node.is_none() {
+            if let Some(path) = variant.item_discriminant.as_deref() {
+                let item_wire = WireObject::parse(raw.get().as_bytes())?;
+                let discriminant = read_path_raw(&item_wire, &split_stream_path(path)?)?
+                    .as_deref()
+                    .and_then(parse_optional_string);
+                if opaque_kind.is_none() {
+                    opaque_kind = discriminant.clone();
+                }
+                if let Some(value) = discriminant {
+                    target_node = variant.item_variants.get(&value).copied();
+                }
+            }
+        }
+        let Some(node) = target_node else {
+            return Ok(Item::Opaque {
+                kind: opaque_kind.unwrap_or_else(|| "opaque".to_owned()),
+                payload: raw,
+                extensions: Extensions::new(),
+            });
+        };
+        stats.nested_objects_decoded += 1;
+        let decode_result = match node {
+            NodeKind::Message => {
+                let wire = WireObject::parse(raw.get().as_bytes())?;
+                self.decode_message_node(protocol, wire, diagnostics, stats)
+                    .map(Item::Message)
+            }
+            NodeKind::ToolCall => {
+                let wire = WireObject::parse(raw.get().as_bytes())?;
+                self.decode_tool_call_node(protocol, wire, diagnostics, stats)
+                    .map(Item::ToolCall)
+            }
+            NodeKind::ToolResult => {
+                let wire = WireObject::parse(raw.get().as_bytes())?;
+                self.decode_tool_result_node(protocol, wire, diagnostics, stats)
+                    .map(Item::ToolResult)
+            }
+            NodeKind::Reasoning => {
+                let wire = WireObject::parse(raw.get().as_bytes())?;
+                self.decode_reasoning_node(protocol, wire, diagnostics, stats)
+                    .map(Item::Reasoning)
+            }
+            other => {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{}: stream item uses unsupported node {}",
+                    protocol.as_str(),
+                    other.as_str()
+                )));
+            }
+        };
+        match decode_result {
+            Ok(item) => Ok(item),
+            Err(_) => {
+                diagnostics.push(ConversionDiagnostic::new(
+                    protocol,
+                    Direction::Decode,
+                    NodeKind::StreamEvent,
+                    "item",
+                    DiagnosticKind::UnsupportedField,
+                    format!(
+                        "stream item could not be decoded as {} and is preserved opaquely",
+                        node.as_str()
+                    ),
+                ));
+                Ok(Item::Opaque {
+                    kind: opaque_kind.unwrap_or_else(|| node.as_str().to_owned()),
+                    payload: raw,
+                    extensions: Extensions::new(),
+                })
+            }
+        }
+    }
+
+    fn encode_stream_item(
+        &self,
+        protocol: ProtocolId,
+        item: &Item,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<Option<Box<RawValue>>, ProtocolIrError> {
+        match item {
+            Item::Opaque { payload, .. } => Ok(Some(payload.clone())),
+            Item::Message(message) => {
+                stats.nested_objects_encoded += 1;
+                let wire =
+                    self.encode_message_node(protocol, message.clone(), diagnostics, stats)?;
+                Ok(Some(raw_from_serialize(&wire)?))
+            }
+            Item::ToolCall(call) => {
+                stats.nested_objects_encoded += 1;
+                let wire =
+                    self.encode_tool_call_node(protocol, call.clone(), diagnostics, stats)?;
+                Ok(Some(raw_from_serialize(&wire)?))
+            }
+            Item::ToolResult(result) => {
+                stats.nested_objects_encoded += 1;
+                let wire =
+                    self.encode_tool_result_node(protocol, result.clone(), diagnostics, stats)?;
+                Ok(Some(raw_from_serialize(&wire)?))
+            }
+            Item::Reasoning(reasoning) => {
+                stats.nested_objects_encoded += 1;
+                let wire =
+                    self.encode_reasoning_node(protocol, reasoning.clone(), diagnostics, stats)?;
+                Ok(Some(raw_from_serialize(&wire)?))
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -835,20 +961,10 @@ impl<'a> ProtocolIrEngine<'a> {
                     stats,
                 )?;
                 if let Some(path) = variant.item.as_deref() {
-                    match item {
-                        Item::Opaque { payload, .. } => {
-                            insert_stream_path(wire, path, payload.clone(), stats)?;
-                        }
-                        _ => {
-                            diagnostics.push(ConversionDiagnostic::new(
-                                protocol,
-                                Direction::Encode,
-                                NodeKind::StreamEvent,
-                                "item",
-                                DiagnosticKind::DroppedOnEncode,
-                                "typed stream item encoding is not implemented yet",
-                            ));
-                        }
+                    if let Some(raw) =
+                        self.encode_stream_item(protocol, item, diagnostics, stats)?
+                    {
+                        insert_stream_path(wire, path, raw, stats)?;
                     }
                 }
             }
@@ -864,20 +980,10 @@ impl<'a> ProtocolIrEngine<'a> {
                     stats,
                 )?;
                 if let (Some(path), Some(item)) = (variant.item.as_deref(), item) {
-                    match item {
-                        Item::Opaque { payload, .. } => {
-                            insert_stream_path(wire, path, payload.clone(), stats)?;
-                        }
-                        _ => {
-                            diagnostics.push(ConversionDiagnostic::new(
-                                protocol,
-                                Direction::Encode,
-                                NodeKind::StreamEvent,
-                                "item",
-                                DiagnosticKind::DroppedOnEncode,
-                                "typed stream item encoding is not implemented yet",
-                            ));
-                        }
+                    if let Some(raw) =
+                        self.encode_stream_item(protocol, item, diagnostics, stats)?
+                    {
+                        insert_stream_path(wire, path, raw, stats)?;
                     }
                 }
             }
@@ -5878,6 +5984,30 @@ fn stream_path_node_empty(node: &PathNode) -> bool {
     }
 }
 
+fn peek_stream_optional_string(
+    protocol: ProtocolId,
+    wire: &WireObject,
+    path: Option<&str>,
+    field: &str,
+) -> Result<Option<String>, ProtocolIrError> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let Some(raw) = read_path_raw(wire, &split_stream_path(path)?)? else {
+        return Ok(None);
+    };
+    if raw.get().trim() == "null" {
+        return Ok(None);
+    }
+    Ok(Some(parse_string(
+        protocol,
+        Direction::Decode,
+        NodeKind::StreamEvent,
+        field,
+        &raw,
+    )?))
+}
+
 fn take_stream_optional_string(
     protocol: ProtocolId,
     wire: &mut WireObject,
@@ -5936,10 +6066,7 @@ fn put_stream_string(
     value: Option<&str>,
     stats: &mut EngineStats,
 ) -> Result<(), ProtocolIrError> {
-    let (Some(path), Some(value)) = (path, value) else {
-        return Ok(());
-    };
-    insert_stream_path(wire, path, raw_string(value)?, stats)
+    put_stream_json(wire, path, value, stats)
 }
 
 fn put_stream_index(
@@ -5948,10 +6075,19 @@ fn put_stream_index(
     value: Option<usize>,
     stats: &mut EngineStats,
 ) -> Result<(), ProtocolIrError> {
+    put_stream_json(wire, path, value.as_ref(), stats)
+}
+
+fn put_stream_json<T: serde::Serialize + ?Sized>(
+    wire: &mut WireObject,
+    path: Option<&str>,
+    value: Option<&T>,
+    stats: &mut EngineStats,
+) -> Result<(), ProtocolIrError> {
     let (Some(path), Some(value)) = (path, value) else {
         return Ok(());
     };
-    insert_stream_path(wire, path, raw_from_serialize(&value)?, stats)
+    insert_stream_path(wire, path, raw_from_serialize(value)?, stats)
 }
 
 fn insert_stream_path(
@@ -6602,7 +6738,9 @@ fn raw_string(value: &str) -> Result<Box<RawValue>, ProtocolIrError> {
     Ok(serde_json::value::to_raw_value(&value)?)
 }
 
-fn raw_from_serialize<T: serde::Serialize>(value: &T) -> Result<Box<RawValue>, ProtocolIrError> {
+fn raw_from_serialize<T: serde::Serialize + ?Sized>(
+    value: &T,
+) -> Result<Box<RawValue>, ProtocolIrError> {
     Ok(serde_json::value::to_raw_value(value)?)
 }
 

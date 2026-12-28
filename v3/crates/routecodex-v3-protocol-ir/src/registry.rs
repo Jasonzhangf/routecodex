@@ -321,6 +321,28 @@ fn validate_stream_variants(
                 table.table_id, variant.kind
             )));
         }
+        let item_nodes = variant
+            .item_node
+            .iter()
+            .chain(variant.item_variants.values());
+        for node in item_nodes {
+            if !matches!(
+                node,
+                NodeKind::Message | NodeKind::ToolCall | NodeKind::ToolResult | NodeKind::Reasoning
+            ) {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/stream_event: item mapping uses non-item node {}",
+                    table.table_id,
+                    node.as_str()
+                )));
+            }
+        }
+        if variant.item_discriminant.is_some() && variant.item_variants.is_empty() {
+            return Err(ProtocolIrError::Schema(format!(
+                "{} {direction}/stream_event: item_discriminant requires item_variants",
+                table.table_id
+            )));
+        }
         if direction == Direction::Encode {
             let mut targets = BTreeSet::new();
             for ir_value in variant.finish_values.values() {

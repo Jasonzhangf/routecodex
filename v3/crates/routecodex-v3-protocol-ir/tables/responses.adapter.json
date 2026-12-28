@@ -178,14 +178,32 @@
           "match": {"type": "path_equals", "path": "type", "value": "response.output_item.added"},
           "index": "output_index",
           "item": "item",
-          "item_kind": "item.type"
+          "item_kind": "item.type",
+          "item_discriminant": "type",
+          "item_variants": {
+            "message": "message",
+            "function_call": "tool_call",
+            "custom_tool_call": "tool_call",
+            "function_call_output": "tool_result",
+            "custom_tool_call_output": "tool_result",
+            "reasoning": "reasoning"
+          }
         },
         {
           "kind": "item_done",
           "match": {"type": "path_equals", "path": "type", "value": "response.output_item.done"},
           "index": "output_index",
           "item": "item",
-          "item_kind": "item.type"
+          "item_kind": "item.type",
+          "item_discriminant": "type",
+          "item_variants": {
+            "message": "message",
+            "function_call": "tool_call",
+            "custom_tool_call": "tool_call",
+            "function_call_output": "tool_result",
+            "custom_tool_call_output": "tool_result",
+            "reasoning": "reasoning"
+          }
         },
         {
           "kind": "response_started",
@@ -386,7 +404,16 @@
           "emit_type": "response.output_item.added",
           "index": "output_index",
           "item": "item",
-          "item_kind": "item.type"
+          "item_kind": "item.type",
+          "item_discriminant": "type",
+          "item_variants": {
+            "message": "message",
+            "function_call": "tool_call",
+            "custom_tool_call": "tool_call",
+            "function_call_output": "tool_result",
+            "custom_tool_call_output": "tool_result",
+            "reasoning": "reasoning"
+          }
         },
         {
           "kind": "item_done",
@@ -394,7 +421,16 @@
           "emit_type": "response.output_item.done",
           "index": "output_index",
           "item": "item",
-          "item_kind": "item.type"
+          "item_kind": "item.type",
+          "item_discriminant": "type",
+          "item_variants": {
+            "message": "message",
+            "function_call": "tool_call",
+            "custom_tool_call": "tool_call",
+            "function_call_output": "tool_result",
+            "custom_tool_call_output": "tool_result",
+            "reasoning": "reasoning"
+          }
         },
         {
           "kind": "response_completed",
