@@ -229,6 +229,7 @@ pub struct Reasoning {
 pub struct Message {
     pub role: Role,
     pub content: Vec<ContentPart>,
+    pub content_was_null: bool,
     pub name: Option<String>,
     pub extensions: Extensions,
 }
@@ -238,6 +239,7 @@ impl Default for Message {
         Self {
             role: Role::User,
             content: Vec::new(),
+            content_was_null: false,
             name: None,
             extensions: Extensions::default(),
         }

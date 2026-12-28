@@ -152,7 +152,7 @@ fn chat_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
     );
     assert_eq!(messages[1]["content"][1]["image_url"]["detail"], "high");
     assert_eq!(messages[2]["role"], "assistant");
-    assert!(messages[2].get("content").is_none());
+    assert!(messages[2]["content"].is_null());
     assert_eq!(messages[2]["tool_calls"][0]["type"], "function");
     assert_eq!(messages[2]["tool_calls"][0]["function"]["name"], "lookup");
     assert_eq!(messages[3]["role"], "tool");
@@ -310,4 +310,38 @@ fn chat_request_stream_presence_roundtrips() {
         .expect("encode absent stream");
     let json = parse_value(&encoded.to_bytes().expect("bytes"));
     assert!(json.get("stream").is_none());
+}
+
+#[test]
+fn chat_message_null_content_roundtrips_verbatim() {
+    let (registry, hooks) = engine_parts();
+    let engine = ProtocolIrEngine::new(&registry, &hooks);
+    let input = br#"{
+      "model": "gpt-4.1",
+      "messages": [
+        {"role": "user", "content": "lookup alpha and beta"},
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [{
+            "id": "prior_a",
+            "type": "function",
+            "function": {"name": "lookup", "arguments": "{\"q\":\"old\"}"}
+          }]
+        },
+        {"role": "tool", "tool_call_id": "prior_a", "content": "old-result"}
+      ]
+    }"#;
+    let decoded = engine
+        .decode_request(ProtocolId::OpenaiChat, input)
+        .expect("decode null content history");
+    let encoded = engine
+        .encode_request(ProtocolId::OpenaiChat, decoded.value)
+        .expect("encode null content history");
+    let json = parse_value(&encoded.to_bytes().expect("bytes"));
+    assert!(json["messages"][1]
+        .as_object()
+        .expect("assistant")
+        .contains_key("content"));
+    assert!(json["messages"][1]["content"].is_null());
 }

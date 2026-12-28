@@ -3558,6 +3558,7 @@ impl<'a> ProtocolIrEngine<'a> {
                 } => {
                     if let Some(raw) = wire.take(key) {
                         stats.wire_fields_consumed += 1;
+                        message.content_was_null = raw.get().trim() == "null";
                         message.content =
                             self.decode_content_value(protocol, &raw, diagnostics, stats)?;
                     }
@@ -4429,7 +4430,10 @@ impl<'a> ProtocolIrEngine<'a> {
                 } => {
                     let content = std::mem::take(&mut message.content);
                     if content.is_empty() {
-                        if rule.required {
+                        if message.content_was_null && protocol == ProtocolId::OpenaiChat {
+                            wire.insert_raw(key.clone(), null_raw()?);
+                            stats.wire_fields_emitted += 1;
+                        } else if rule.required {
                             let raw =
                                 self.encode_content_value(protocol, content, diagnostics, stats)?;
                             wire.insert_raw(key.clone(), raw);
@@ -5313,6 +5317,7 @@ impl<'a> ProtocolIrEngine<'a> {
             return Ok(vec![Item::Message(Message {
                 role: Role::from_ir_name(role),
                 content,
+                content_was_null: false,
                 name: None,
                 extensions: message_extensions,
             })]);
@@ -5871,8 +5876,7 @@ impl<'a> ProtocolIrEngine<'a> {
         let message = Message {
             role: Role::from_ir_name(&self.message_ir_role_for_variant(protocol, variant_key)),
             content: Vec::new(),
-            name: None,
-            extensions: Extensions::default(),
+            ..Message::default()
         };
         let mut wire = self.encode_message_node(protocol, message, diagnostics, stats)?;
         wire.insert_raw(content.wire.clone(), raw_from_serialize(&blocks)?);
