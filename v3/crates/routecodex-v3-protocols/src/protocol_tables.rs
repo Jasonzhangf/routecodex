@@ -9,7 +9,6 @@
 //! 本模块只承载查表语义，不承载任何协议转换实现；codec 通过本模块的查询函数
 //! 读取映射，禁止绕过表直接手写映射逻辑。
 
-pub use crate::stage_tables;
 use routecodex_v3_config::table_fsm;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};

@@ -4769,8 +4769,9 @@ features:
     Tables under v3/crates/routecodex-v3-runtime/tables/ are the source of truth
     for protocol value/field maps; protocol_tables.rs loads, validates
     (fail-fast on schema violation, inbound uniqueness, outbound fold legality)
-    and executes transforms via a Rust transform registry. No lifecycle ownership;
-    pure lookup behavior.
+    for pure lookup; the legacy stage transform engine and its six stage maps
+    were deleted after unified protocol IR took over runtime conversion. No
+    lifecycle ownership; pure lookup behavior.
   owner_crates:
   - routecodex-v3-protocols
   - routecodex-v3-runtime
@@ -4806,7 +4807,8 @@ features:
     normalization, and request process token-limit alias normalization no
     longer use legacy stage_tables and are constructed directly pending full
     IR switch; runtime routing, transport and provider policy stay outside this
-    owner.
+    owner. The legacy stage_tables module and its six stage map JSON files are
+    deleted; routecodex-v3-runtime has zero stage_tables references.
   owner_crates:
   - routecodex-v3-protocol-ir
   owner_files:
