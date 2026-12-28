@@ -1,6 +1,6 @@
 use routecodex_v3_protocol_ir::{
     ContentPart, ContentPartKind, DiagnosticKind, HookRegistry, Item, NodeKind, ProtocolId,
-    ProtocolIrEngine, ProtocolRegistry, Role, ToolKind,
+    ProtocolIrEngine, ProtocolRegistry, ResponseFormat, Role, ToolKind,
 };
 use serde_json::Value;
 
@@ -139,7 +139,10 @@ fn responses_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
             .map(|choice| choice.mode.as_ir_name()),
         Some("auto")
     );
-    assert!(decoded.value.extensions.get("response_format").is_some());
+    assert!(matches!(
+        decoded.value.response_format,
+        Some(ResponseFormat::JsonObject { .. })
+    ));
     assert!(decoded.value.extensions.get("unknown_field").is_some());
     assert_eq!(decoded.stats.raw_value_clones, 0);
     assert_eq!(decoded.stats.deep_value_copies, 0);
@@ -159,7 +162,7 @@ fn responses_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
     assert_eq!(json["reasoning"]["summary"], "auto");
     assert_eq!(json["metadata"]["trace"], "abc");
     assert_eq!(json["tool_choice"], "auto");
-    assert_eq!(json["response_format"]["type"], "json_object");
+    assert_eq!(json["text"]["format"]["type"], "json_object");
     assert_eq!(json["unknown_field"]["keep"][2], 3);
     let input = json["input"].as_array().expect("input array");
     assert_eq!(input.len(), 7);
@@ -362,11 +365,13 @@ fn unsupported_typed_ir_fields_emit_explicit_diagnostics() {
     let engine = ProtocolIrEngine::new(&registry, &hooks);
     let request = routecodex_v3_protocol_ir::CanonicalRequest {
         model: Some("gpt-5".to_owned()),
-        response_format: Some(routecodex_v3_protocol_ir::ResponseFormat::Text),
+        response_format: Some(routecodex_v3_protocol_ir::ResponseFormat::Text {
+            extensions: routecodex_v3_protocol_ir::Extensions::new(),
+        }),
         ..Default::default()
     };
     let encoded = engine
-        .encode_request(ProtocolId::Responses, request)
+        .encode_request(ProtocolId::Anthropic, request)
         .expect("encode request");
     assert!(encoded.diagnostics.iter().any(|diagnostic| {
         diagnostic.kind == DiagnosticKind::DroppedOnEncode

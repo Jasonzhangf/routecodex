@@ -67,6 +67,6 @@
   "reasoning": {"effort": "high", "summary": "auto"},
   "metadata": {"trace": "abc", "tenant": "t1"},
   "tool_choice": "auto",
-  "response_format": {"type": "json_object"},
+  "text": {"format": {"type": "json_object"}},
   "unknown_field": {"keep": [1, 2, 3]}
 }

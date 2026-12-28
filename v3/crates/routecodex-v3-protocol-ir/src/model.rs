@@ -278,12 +278,19 @@ pub struct ReasoningConfig {
 
 #[derive(Debug, Clone)]
 pub enum ResponseFormat {
-    Text,
-    JsonObject,
+    Text {
+        extensions: Extensions,
+    },
+    JsonObject {
+        extensions: Extensions,
+    },
     JsonSchema {
-        name: String,
+        name: Option<String>,
+        description: Option<String>,
         schema: Box<RawValue>,
         strict: Option<bool>,
+        extensions: Extensions,
+        schema_extensions: Extensions,
     },
     Other(Box<RawValue>),
 }

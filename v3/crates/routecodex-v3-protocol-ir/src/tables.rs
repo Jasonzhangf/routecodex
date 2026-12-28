@@ -247,6 +247,9 @@ pub enum RuleOp {
         wire: String,
         shape: ToolChoiceShape,
     },
+    ResponseFormat {
+        shape: ResponseFormatShape,
+    },
     TextList {
         wire: String,
         text_key: String,
@@ -311,6 +314,14 @@ pub enum ToolChoiceShape {
     OpenaiChat,
     Responses,
     Anthropic,
+    Gemini,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponseFormatShape {
+    OpenaiChat,
+    Responses,
     Gemini,
 }
 

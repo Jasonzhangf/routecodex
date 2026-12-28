@@ -2,15 +2,16 @@ use crate::diagnostics::{ConversionDiagnostic, DiagnosticKind, ProtocolIrError};
 use crate::hooks::HookRegistry;
 use crate::model::{
     CanonicalRequest, CanonicalResponse, CanonicalStreamEvent, ContentPart, ContentPartKind,
-    FinishReason, Item, Message, Reasoning, ReasoningConfig, ResponseStatus, Role, Sampling,
-    StreamEvent, ToolCall, ToolChoice, ToolChoiceMode, ToolDeclaration, ToolKind, ToolResult,
-    Usage,
+    FinishReason, Item, Message, Reasoning, ReasoningConfig, ResponseFormat, ResponseStatus, Role,
+    Sampling, StreamEvent, ToolCall, ToolChoice, ToolChoiceMode, ToolDeclaration, ToolKind,
+    ToolResult, Usage,
 };
 use crate::registry::ProtocolRegistry;
 use crate::schema::schema_for;
 use crate::tables::{
     ContentEmbeddedSpec, FieldRule, ItemStreamSource, ItemVariantSpec, NodeRuleSet, Predicate,
-    RuleOp, StreamEventVariant, StreamMatch, ToolArgumentsWire, ToolChoiceShape,
+    ResponseFormatShape, RuleOp, StreamEventVariant, StreamMatch, ToolArgumentsWire,
+    ToolChoiceShape,
 };
 use crate::types::{Direction, NodeKind, ProtocolId};
 use crate::wire::{Extensions, WireObject};
@@ -129,7 +130,12 @@ impl<'a> ProtocolIrEngine<'a> {
             &mut diagnostics,
         );
         for (key, raw) in request.extensions.into_entries() {
-            wire.insert_raw(key, raw);
+            if let Some(existing) = wire.take(&key) {
+                let merged = merge_extension_raw(&existing, raw)?;
+                wire.insert_raw(key, merged);
+            } else {
+                wire.insert_raw(key, raw);
+            }
             stats.wire_fields_preserved += 1;
         }
         Ok(EncodeOutcome {
@@ -1354,6 +1360,29 @@ impl<'a> ProtocolIrEngine<'a> {
                     )?);
                 }
             }
+            RuleOp::ResponseFormat { shape } => {
+                let raw = match shape {
+                    ResponseFormatShape::OpenaiChat => take_required(
+                        wire,
+                        "response_format",
+                        rule,
+                        protocol,
+                        direction,
+                        NodeKind::Request,
+                        stats,
+                    )?,
+                    ResponseFormatShape::Responses => {
+                        take_path(wire, &["text".to_owned(), "format".to_owned()], stats)?
+                    }
+                    ResponseFormatShape::Gemini => {
+                        take_gemini_response_format_wire(&mut value.sampling.extensions, stats)?
+                    }
+                };
+                if let Some(raw) = raw {
+                    value.response_format =
+                        Some(decode_response_format_wire(protocol, *shape, raw, stats)?);
+                }
+            }
             RuleOp::Hook {
                 hook_id,
                 wire: wire_keys,
@@ -1685,7 +1714,8 @@ impl<'a> ProtocolIrEngine<'a> {
             | RuleOp::ContentUrl { .. }
             | RuleOp::ConstWhen { .. }
             | RuleOp::ToolArguments { .. }
-            | RuleOp::ToolChoice { .. } => {
+            | RuleOp::ToolChoice { .. }
+            | RuleOp::ResponseFormat { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
                     direction,
@@ -2450,6 +2480,20 @@ impl<'a> ProtocolIrEngine<'a> {
                     ));
                 }
             }
+            RuleOp::ResponseFormat { shape } => {
+                if let Some(format) = request.response_format.take() {
+                    if encode_response_format_into(
+                        protocol,
+                        *shape,
+                        format,
+                        wire,
+                        diagnostics,
+                        stats,
+                    )? {
+                        stats.wire_fields_emitted += 1;
+                    }
+                }
+            }
             RuleOp::Rest
             | RuleOp::Content { .. }
             | RuleOp::ContentPath { .. }
@@ -2774,7 +2818,8 @@ impl<'a> ProtocolIrEngine<'a> {
             | RuleOp::ContentUrl { .. }
             | RuleOp::ConstWhen { .. }
             | RuleOp::ToolArguments { .. }
-            | RuleOp::ToolChoice { .. } => {
+            | RuleOp::ToolChoice { .. }
+            | RuleOp::ResponseFormat { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
                     direction,
@@ -7697,6 +7742,430 @@ fn encode_tool_choice_wire(
             }
             tool_config.insert_raw("functionCallingConfig", raw_from_serialize(&fcc)?);
             raw_from_serialize(&tool_config)
+        }
+    }
+}
+
+fn decode_response_format_wire(
+    protocol: ProtocolId,
+    shape: ResponseFormatShape,
+    raw: Box<RawValue>,
+    stats: &mut EngineStats,
+) -> Result<ResponseFormat, ProtocolIrError> {
+    match shape {
+        ResponseFormatShape::Gemini => decode_gemini_response_format(protocol, raw, stats),
+        ResponseFormatShape::OpenaiChat | ResponseFormatShape::Responses => {
+            decode_openai_response_format(protocol, shape, raw, stats)
+        }
+    }
+}
+
+fn take_optional_typed_field<T: DeserializeOwned>(wire: &mut WireObject, key: &str) -> Option<T> {
+    let value = wire
+        .get(key)
+        .and_then(|raw| serde_json::from_str::<T>(raw.get()).ok())?;
+    wire.take(key)?;
+    Some(value)
+}
+
+fn decode_openai_response_format(
+    _protocol: ProtocolId,
+    shape: ResponseFormatShape,
+    raw: Box<RawValue>,
+    stats: &mut EngineStats,
+) -> Result<ResponseFormat, ProtocolIrError> {
+    let trimmed = raw.get().trim();
+    if !trimmed.starts_with('{') {
+        return Ok(ResponseFormat::Other(raw));
+    }
+    stats.nested_objects_decoded += 1;
+    let mut wire = WireObject::parse(trimmed.as_bytes())?;
+    let kind = wire
+        .take("type")
+        .and_then(|raw| serde_json::from_str::<String>(raw.get()).ok());
+    let Some(kind) = kind else {
+        return Ok(ResponseFormat::Other(raw));
+    };
+    match kind.as_str() {
+        "text" => Ok(ResponseFormat::Text {
+            extensions: wire.into_extensions(),
+        }),
+        "json_object" => Ok(ResponseFormat::JsonObject {
+            extensions: wire.into_extensions(),
+        }),
+        "json_schema" if shape == ResponseFormatShape::OpenaiChat => {
+            let Some(nested_raw) = wire.take("json_schema") else {
+                return Ok(ResponseFormat::Other(raw));
+            };
+            if !nested_raw.get().trim().starts_with('{') {
+                return Ok(ResponseFormat::Other(raw));
+            }
+            stats.nested_objects_decoded += 1;
+            let mut nested = WireObject::parse(nested_raw.get().as_bytes())?;
+            let name = take_optional_typed_field::<String>(&mut nested, "name");
+            let description = take_optional_typed_field::<String>(&mut nested, "description");
+            let strict = take_optional_typed_field::<bool>(&mut nested, "strict");
+            let Some(schema) = nested.take("schema") else {
+                return Ok(ResponseFormat::Other(raw));
+            };
+            Ok(ResponseFormat::JsonSchema {
+                name,
+                description,
+                schema,
+                strict,
+                extensions: wire.into_extensions(),
+                schema_extensions: nested.into_extensions(),
+            })
+        }
+        "json_schema" => {
+            let name = take_optional_typed_field::<String>(&mut wire, "name");
+            let description = take_optional_typed_field::<String>(&mut wire, "description");
+            let strict = take_optional_typed_field::<bool>(&mut wire, "strict");
+            let Some(schema) = wire.take("schema") else {
+                return Ok(ResponseFormat::Other(raw));
+            };
+            Ok(ResponseFormat::JsonSchema {
+                name,
+                description,
+                schema,
+                strict,
+                extensions: wire.into_extensions(),
+                schema_extensions: Extensions::new(),
+            })
+        }
+        _ => Ok(ResponseFormat::Other(raw)),
+    }
+}
+
+fn decode_gemini_response_format(
+    _protocol: ProtocolId,
+    raw: Box<RawValue>,
+    stats: &mut EngineStats,
+) -> Result<ResponseFormat, ProtocolIrError> {
+    let trimmed = raw.get().trim();
+    if !trimmed.starts_with('{') {
+        return Ok(ResponseFormat::Other(raw));
+    }
+    stats.nested_objects_decoded += 1;
+    let mut wire = WireObject::parse(trimmed.as_bytes())?;
+    let mime = take_optional_typed_field::<String>(&mut wire, "responseMimeType");
+    let schema = wire.take("responseSchema");
+    match (mime.as_deref(), schema) {
+        (Some("text/plain"), None) => Ok(ResponseFormat::Text {
+            extensions: Extensions::new(),
+        }),
+        (Some("application/json"), None) => Ok(ResponseFormat::JsonObject {
+            extensions: Extensions::new(),
+        }),
+        (Some("application/json"), Some(schema)) => Ok(ResponseFormat::JsonSchema {
+            name: gemini_schema_title(&schema),
+            description: None,
+            schema,
+            strict: None,
+            extensions: Extensions::new(),
+            schema_extensions: Extensions::new(),
+        }),
+        (_, schema) => match schema {
+            Some(schema) => {
+                let mut wire = WireObject::default();
+                if let Some(mime) = mime {
+                    wire.insert_raw("responseMimeType", raw_string(&mime)?);
+                }
+                wire.insert_raw("responseSchema", schema);
+                Ok(ResponseFormat::Other(raw_from_serialize(&wire)?))
+            }
+            None => Ok(ResponseFormat::Other(raw)),
+        },
+    }
+}
+
+fn gemini_schema_title(schema: &RawValue) -> Option<String> {
+    let trimmed = schema.get().trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let object = WireObject::parse(trimmed.as_bytes()).ok()?;
+    let raw = object.get("title")?;
+    serde_json::from_str::<String>(raw.get()).ok()
+}
+
+fn take_gemini_response_format_wire(
+    extensions: &mut Extensions,
+    stats: &mut EngineStats,
+) -> Result<Option<Box<RawValue>>, ProtocolIrError> {
+    let mime = extensions.take("responseMimeType");
+    let schema = extensions.take("responseSchema");
+    if mime.is_none() && schema.is_none() {
+        return Ok(None);
+    }
+    let mut wire = WireObject::default();
+    if let Some(mime) = mime {
+        stats.wire_fields_consumed += 1;
+        wire.insert_raw("responseMimeType", mime);
+    }
+    if let Some(schema) = schema {
+        stats.wire_fields_consumed += 1;
+        wire.insert_raw("responseSchema", schema);
+    }
+    Ok(Some(raw_from_serialize(&wire)?))
+}
+
+fn push_response_format_drop(
+    protocol: ProtocolId,
+    diagnostics: &mut Vec<ConversionDiagnostic>,
+    reason: &str,
+) {
+    diagnostics.push(ConversionDiagnostic::new(
+        protocol,
+        Direction::Encode,
+        NodeKind::Request,
+        "response_format",
+        DiagnosticKind::DroppedOnEncode,
+        reason,
+    ));
+}
+
+fn encode_openai_response_format(
+    protocol: ProtocolId,
+    shape: ResponseFormatShape,
+    format: ResponseFormat,
+    diagnostics: &mut Vec<ConversionDiagnostic>,
+    stats: &mut EngineStats,
+) -> Result<Option<Box<RawValue>>, ProtocolIrError> {
+    match format {
+        ResponseFormat::Text { extensions } => {
+            let mut wire = WireObject::from_entries(extensions.into_entries());
+            wire.insert_raw("type", raw_string("text")?);
+            Ok(Some(raw_from_serialize(&wire)?))
+        }
+        ResponseFormat::JsonObject { extensions } => {
+            let mut wire = WireObject::from_entries(extensions.into_entries());
+            wire.insert_raw("type", raw_string("json_object")?);
+            Ok(Some(raw_from_serialize(&wire)?))
+        }
+        ResponseFormat::JsonSchema {
+            name,
+            description,
+            schema,
+            strict,
+            extensions,
+            schema_extensions,
+        } => {
+            let mut outer = WireObject::from_entries(extensions.into_entries());
+            let mut format_wire = if shape == ResponseFormatShape::OpenaiChat {
+                stats.nested_objects_encoded += 1;
+                let mut inner = WireObject::from_entries(schema_extensions.into_entries());
+                if let Some(name) = name {
+                    inner.insert_raw("name", raw_string(&name)?);
+                }
+                if let Some(description) = description {
+                    inner.insert_raw("description", raw_string(&description)?);
+                }
+                inner.insert_raw("schema", schema);
+                if let Some(strict) = strict {
+                    inner.insert_raw("strict", raw_from_serialize(&strict)?);
+                }
+                let nested = raw_from_serialize(&inner)?;
+                outer.insert_raw("json_schema", nested);
+                outer
+            } else {
+                let mut flat = outer;
+                for (key, raw) in schema_extensions.into_entries() {
+                    flat.insert_raw(key, raw);
+                }
+                if let Some(name) = name {
+                    flat.insert_raw("name", raw_string(&name)?);
+                }
+                if let Some(description) = description {
+                    flat.insert_raw("description", raw_string(&description)?);
+                }
+                flat.insert_raw("schema", schema);
+                if let Some(strict) = strict {
+                    flat.insert_raw("strict", raw_from_serialize(&strict)?);
+                }
+                flat
+            };
+            format_wire.insert_raw("type", raw_string("json_schema")?);
+            Ok(Some(raw_from_serialize(&format_wire)?))
+        }
+        ResponseFormat::Other(raw) => {
+            let trimmed = raw.get().trim();
+            let valid_object = trimmed.starts_with('{')
+                && WireObject::parse(trimmed.as_bytes())
+                    .ok()
+                    .is_some_and(|object| {
+                        object
+                            .get("type")
+                            .and_then(|value| serde_json::from_str::<String>(value.get()).ok())
+                            .is_some()
+                    });
+            if valid_object {
+                Ok(Some(raw))
+            } else {
+                push_response_format_drop(
+                    protocol,
+                    diagnostics,
+                    "response_format opaque payload is not a recognizable format object for this protocol",
+                );
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn encode_gemini_response_format(
+    protocol: ProtocolId,
+    format: ResponseFormat,
+    wire: &mut WireObject,
+    diagnostics: &mut Vec<ConversionDiagnostic>,
+) -> Result<bool, ProtocolIrError> {
+    match format {
+        ResponseFormat::Text { extensions } => {
+            if !extensions.is_empty() {
+                push_response_format_drop(
+                    protocol,
+                    diagnostics,
+                    "Gemini cannot represent response_format extensions on scalar text format",
+                );
+            }
+            insert_path_raw(
+                wire,
+                &["generationConfig".to_owned(), "responseMimeType".to_owned()],
+                raw_string("text/plain")?,
+            )?;
+            Ok(true)
+        }
+        ResponseFormat::JsonObject { extensions } => {
+            if !extensions.is_empty() {
+                push_response_format_drop(
+                    protocol,
+                    diagnostics,
+                    "Gemini cannot represent response_format extensions on json_object format",
+                );
+            }
+            insert_path_raw(
+                wire,
+                &["generationConfig".to_owned(), "responseMimeType".to_owned()],
+                raw_string("application/json")?,
+            )?;
+            Ok(true)
+        }
+        ResponseFormat::JsonSchema {
+            name,
+            description,
+            schema,
+            strict,
+            extensions,
+            schema_extensions,
+        } => {
+            if name.is_some()
+                || description.is_some()
+                || strict.is_some()
+                || !extensions.is_empty()
+                || !schema_extensions.is_empty()
+            {
+                push_response_format_drop(
+                    protocol,
+                    diagnostics,
+                    "Gemini responseSchema cannot represent response_format name/description/strict/extensions; schema payload is preserved",
+                );
+            }
+            insert_path_raw(
+                wire,
+                &["generationConfig".to_owned(), "responseMimeType".to_owned()],
+                raw_string("application/json")?,
+            )?;
+            insert_path_raw(
+                wire,
+                &["generationConfig".to_owned(), "responseSchema".to_owned()],
+                schema,
+            )?;
+            Ok(true)
+        }
+        ResponseFormat::Other(raw) => {
+            let trimmed = raw.get().trim();
+            if trimmed.starts_with('{') {
+                let mut object = WireObject::parse(trimmed.as_bytes())?;
+                let mime = object.take("responseMimeType");
+                let schema = object.take("responseSchema");
+                if mime.is_none() && schema.is_none() {
+                    push_response_format_drop(
+                        protocol,
+                        diagnostics,
+                        "Gemini cannot represent opaque response_format payload",
+                    );
+                    return Ok(false);
+                }
+                if !object.is_empty() {
+                    push_response_format_drop(
+                        protocol,
+                        diagnostics,
+                        "Gemini response_format opaque payload has unsupported fields",
+                    );
+                }
+                if let Some(mime) = mime {
+                    insert_path_raw(
+                        wire,
+                        &["generationConfig".to_owned(), "responseMimeType".to_owned()],
+                        mime,
+                    )?;
+                }
+                if let Some(schema) = schema {
+                    insert_path_raw(
+                        wire,
+                        &["generationConfig".to_owned(), "responseSchema".to_owned()],
+                        schema,
+                    )?;
+                }
+                Ok(true)
+            } else if trimmed.starts_with('"') {
+                insert_path_raw(
+                    wire,
+                    &["generationConfig".to_owned(), "responseMimeType".to_owned()],
+                    raw,
+                )?;
+                Ok(true)
+            } else {
+                push_response_format_drop(
+                    protocol,
+                    diagnostics,
+                    "Gemini cannot represent opaque response_format payload",
+                );
+                Ok(false)
+            }
+        }
+    }
+}
+
+fn encode_response_format_into(
+    protocol: ProtocolId,
+    shape: ResponseFormatShape,
+    format: ResponseFormat,
+    wire: &mut WireObject,
+    diagnostics: &mut Vec<ConversionDiagnostic>,
+    stats: &mut EngineStats,
+) -> Result<bool, ProtocolIrError> {
+    match shape {
+        ResponseFormatShape::OpenaiChat => {
+            let Some(raw) =
+                encode_openai_response_format(protocol, shape, format, diagnostics, stats)?
+            else {
+                return Ok(false);
+            };
+            wire.insert_raw("response_format", raw);
+            Ok(true)
+        }
+        ResponseFormatShape::Responses => {
+            let Some(raw) =
+                encode_openai_response_format(protocol, shape, format, diagnostics, stats)?
+            else {
+                return Ok(false);
+            };
+            insert_path_raw(wire, &["text".to_owned(), "format".to_owned()], raw)?;
+            Ok(true)
+        }
+        ResponseFormatShape::Gemini => {
+            encode_gemini_response_format(protocol, format, wire, diagnostics)
         }
     }
 }

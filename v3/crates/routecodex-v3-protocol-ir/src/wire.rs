@@ -59,6 +59,14 @@ impl Extensions {
             .map(|(_, value)| value.as_ref())
     }
 
+    pub fn take(&mut self, key: &str) -> Option<Box<RawValue>> {
+        let index = self
+            .entries
+            .iter()
+            .position(|(entry_key, _)| entry_key == key)?;
+        Some(self.entries.remove(index).1)
+    }
+
     pub fn insert_raw(&mut self, key: impl Into<String>, value: Box<RawValue>) {
         raw_insert(&mut self.entries, key, value);
     }

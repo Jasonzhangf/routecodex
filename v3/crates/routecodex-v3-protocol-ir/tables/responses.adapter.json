@@ -27,10 +27,10 @@
         },
         {"field": "tools", "op": "list", "wire": "tools", "node": "tool_declaration"},
         {"field": "tool_choice", "op": "tool_choice", "wire": "tool_choice", "shape": "responses"},
+        {"field": "response_format", "op": "response_format", "shape": "responses"},
         {"field": "metadata", "op": "string_map", "wire": "metadata"}
       ],
       "unsupported": [
-        {"field": "response_format", "reason": "Responses text.format mapping is deferred; raw field is preserved in extensions"}
       ]
     },
     "response": {
@@ -254,10 +254,10 @@
         },
         {"field": "tools", "op": "list", "wire": "tools", "node": "tool_declaration"},
         {"field": "tool_choice", "op": "tool_choice", "wire": "tool_choice", "shape": "responses"},
+        {"field": "response_format", "op": "response_format", "shape": "responses"},
         {"field": "metadata", "op": "string_map", "wire": "metadata"}
       ],
       "unsupported": [
-        {"field": "response_format", "reason": "Responses text.format mapping is deferred"}
       ]
     },
     "response": {

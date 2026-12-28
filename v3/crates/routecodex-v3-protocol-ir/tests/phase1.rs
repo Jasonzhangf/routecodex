@@ -1,6 +1,6 @@
 use routecodex_v3_protocol_ir::{
-    ConversionDiagnostic, DiagnosticKind, Direction, HookRegistry, NodeKind, ProtocolId,
-    ProtocolIrEngine, ProtocolRegistry, ResponseFormat, SharedHook, ToolDeclaration,
+    ConversionDiagnostic, DiagnosticKind, Direction, Extensions, HookRegistry, NodeKind,
+    ProtocolId, ProtocolIrEngine, ProtocolRegistry, ResponseFormat, SharedHook, ToolDeclaration,
 };
 use serde_json::value::RawValue;
 use std::sync::Arc;
@@ -94,12 +94,14 @@ fn responses_response_roundtrip_enum_and_usage() {
 }
 
 #[test]
-fn responses_encode_reports_explicit_dropped_diagnostics() {
+fn unsupported_target_reports_explicit_dropped_diagnostics() {
     let (registry, hooks) = engine_parts();
     let engine = ProtocolIrEngine::new(&registry, &hooks);
     let request = routecodex_v3_protocol_ir::CanonicalRequest {
         model: Some("gpt-5".to_owned()),
-        response_format: Some(ResponseFormat::JsonObject),
+        response_format: Some(ResponseFormat::JsonObject {
+            extensions: Extensions::new(),
+        }),
         tools: vec![ToolDeclaration {
             name: Some("lookup".to_owned()),
             ..ToolDeclaration::default()
@@ -107,7 +109,7 @@ fn responses_encode_reports_explicit_dropped_diagnostics() {
         ..Default::default()
     };
     let encoded = engine
-        .encode_request(ProtocolId::Responses, request)
+        .encode_request(ProtocolId::Anthropic, request)
         .expect("encode request");
     let dropped: Vec<&ConversionDiagnostic> = encoded
         .diagnostics
