@@ -1,9 +1,5 @@
 use super::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
-use crate::protocol_tables::{
-    map_value as table_map_value,
-    stage_tables::{run_stage_with_context, V3Stage},
-    V3TableDirection, V3TableKind,
-};
+use crate::protocol_tables::{map_value as table_map_value, V3TableDirection, V3TableKind};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -114,27 +110,29 @@ pub(crate) fn project_v3_openai_chat_client_response_with_source_terminal(
     canonical
         .as_object()
         .ok_or_else(|| "canonical response must be an object".to_string())?;
-    let mut stage_context = Map::new();
+    let choices = project_openai_chat_choices_from_canonical_output(
+        canonical,
+        source_terminal_reason,
+        source_terminal_completed,
+    )?;
+    let mut response = Map::new();
+    let id = canonical
+        .get("id")
+        .cloned()
+        .unwrap_or_else(|| json!("chatcmpl_relay"));
+    response.insert("id".to_string(), id);
+    response.insert("object".to_string(), json!("chat.completion"));
+    if let Some(model) = canonical.get("model") {
+        response.insert("model".to_string(), model.clone());
+    }
+    response.insert("choices".to_string(), choices);
     if let Some(usage) = canonical
         .get("usage")
         .and_then(project_v3_chat_usage_from_canonical)
     {
-        stage_context.insert("usage".to_string(), usage);
+        response.insert("usage".to_string(), usage);
     }
-    stage_context.insert(
-        "choices".to_string(),
-        project_openai_chat_choices_from_canonical_output(
-            canonical,
-            source_terminal_reason,
-            source_terminal_completed,
-        )?,
-    );
-    run_stage_with_context(
-        V3Stage::ResponseOutbound,
-        "openai_chat",
-        canonical,
-        Some(&stage_context),
-    )
+    Ok(Value::Object(response))
 }
 
 fn project_openai_chat_choices_from_canonical_output(
