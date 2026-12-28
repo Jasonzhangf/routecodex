@@ -79,7 +79,7 @@ Use `rcc-dev-skills` as the sole V3 development workflow; generic skills supply 
 
 ## Worktree and LayerFS Hard Constraints
 
-- 所有 Git 工作树必须建在 `/Volumes/extension/worktrees/routecodex/` 之下；禁止在 `/tmp`、`/private/tmp` 或 home 盘新建工作树或临时目录；临时目录指向树内 `build-control/temp` 或显式 `RCC_TMP_ROOT`。
+- 所有 Git 工作树必须建在 `/Volumes/extension/playground/routecodex/` 之下；禁止在 `/tmp`、`/private/tmp` 或 home 盘新建工作树或临时目录；临时目录指向树内 `build-control/temp` 或显式 `RCC_TMP_ROOT`。
 - 新 worktree 仅在项目总数 `<= 20` 时创建；复用需显式 owner handoff 且确认无未交付内容；每个工作线一个 writer，不动他人资源或共享 base。
 - Git main 由 master 管理；LayerFS publish 前必须通过实际候选上的项目本地 CI；完整同步、回收和残留资源盘点见 `docs/agent-routing/70-worktree-and-layerfs.md` 与 `docs/agent-routing/60-delivery-lifecycle.md`。
 
