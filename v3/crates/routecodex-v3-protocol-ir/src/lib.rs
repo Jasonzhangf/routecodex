@@ -1,0 +1,27 @@
+//! Protocol-neutral typed IR, unified conversion engine and protocol adapter registry.
+//!
+//! This crate is the phase-one foundation for the RouteCodex V3 protocol conversion
+//! architecture. It owns the canonical typed model and table engine only; runtime
+//! routing, transport, provider compatibility policy and control state stay outside.
+
+pub mod diagnostics;
+pub mod engine;
+pub mod hooks;
+pub mod model;
+pub mod registry;
+pub mod schema;
+pub mod tables;
+pub mod types;
+pub mod wire;
+
+pub use diagnostics::{ConversionDiagnostic, DiagnosticKind, ProtocolIrError};
+pub use engine::{DecodeOutcome, EncodeOutcome, EngineStats, ProtocolIrEngine};
+pub use hooks::{HookRegistry, SharedHook};
+pub use model::{
+    CanonicalRequest, CanonicalResponse, CanonicalStreamEvent, ContentPart, FinishReason, Item,
+    Message, Reasoning, ReasoningConfig, ResponseFormat, ResponseStatus, Role, Sampling,
+    StreamEvent, ToolCall, ToolChoice, ToolDeclaration, ToolResult, Usage,
+};
+pub use registry::ProtocolRegistry;
+pub use types::{Direction, NodeKind, ProtocolId};
+pub use wire::WireObject;

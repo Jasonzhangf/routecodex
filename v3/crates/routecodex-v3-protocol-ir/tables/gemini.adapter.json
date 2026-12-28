@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "table_id": "gemini.adapter",
+  "protocol": "gemini",
+  "capabilities": [],
+  "decode": {
+    "request": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "response": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "message": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "content_part": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "tool_declaration": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "tool_call": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "tool_result": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "reasoning": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "sampling": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "reasoning_config": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "tool_choice": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "usage": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "stream_event": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"}
+  },
+  "encode": {
+    "request": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "response": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "message": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "content_part": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "tool_declaration": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "tool_call": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "tool_result": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "reasoning": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "sampling": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "reasoning_config": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "tool_choice": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "usage": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
+    "stream_event": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"}
+  }
+}

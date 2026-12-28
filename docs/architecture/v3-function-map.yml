@@ -4802,6 +4802,30 @@ features:
   - npm run verify:v3-architecture-ci
   runtime_status: source_controlled_runtime_boundary_verified
 
+- feature_id: v3.unified_protocol_ir
+  status: active_phase1_scaffold
+  change_risk: high
+  owner_kind: rust_project_v3_protocol_ir_engine
+  owner_scope: Protocol-neutral typed IR, embedded adapter registry, shared
+    capability hooks and one declarative conversion engine for inbound/outbound
+    request and response conversion. Phase 1 is an isolated crate that does not
+    switch production paths; runtime routing, transport and provider policy stay
+    outside this owner.
+  owner_crates:
+  - routecodex-v3-protocol-ir
+  owner_files:
+  - v3/crates/routecodex-v3-protocol-ir/src/lib.rs
+  - v3/crates/routecodex-v3-protocol-ir/tables
+  allowed_paths:
+  - v3/crates/routecodex-v3-protocol-ir
+  forbidden_paths:
+  - v3/crates/routecodex-v3-runtime/src
+  - v3/crates/routecodex-v3-protocols/src
+  required_gates:
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocol-ir
+  - npm run verify:v3-architecture-ci
+  runtime_status: source_controlled_runtime_boundary_verified
+
 - feature_id: v3.history_image_cleanup
   status: active_success_receipt_projection
   change_risk: medium

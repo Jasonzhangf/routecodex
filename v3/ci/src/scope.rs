@@ -399,7 +399,7 @@ const REQUIREMENT_GATES: &[(&[&str], &[Binding])] = &[
     (
         &["routecodex-v3-unified-protocol-ir"],
         &[(
-            "v3.protocol_tables",
+            "v3.unified_protocol_ir",
             "verify:v3-architecture-ci",
             &["v3_architecture"],
             Execution::Dedicated,

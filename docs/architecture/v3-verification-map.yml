@@ -3760,6 +3760,23 @@ features:
   - npm run verify:v3-architecture-ci
   completion_rule:
     source: protocol_tables unit tests and architecture CI pass; tables fail-fast on schema violation and never enter provider/client payload.
+- feature_id: v3.unified_protocol_ir
+  status: active_phase1_scaffold
+  change_risk: high
+  owner_kind: rust_project_v3_protocol_ir_engine
+  owner_scope: Protocol-neutral typed IR, embedded adapter registry, shared capability hooks and one declarative conversion engine; phase 1 stays isolated and does not change production runtime paths.
+  owner_modules:
+  - v3/crates/routecodex-v3-protocol-ir
+  candidate_test_bindings:
+  - node: protocol_ir_phase1
+    level: blackbox
+    cargo_package: routecodex-v3-protocol-ir
+    tests: [embedded_tables_cover_all_protocols_and_nodes]
+  required_gates:
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocol-ir
+  - npm run verify:v3-architecture-ci
+  completion_rule:
+    source: protocol-ir crate tests and architecture CI pass; completeness failures are fail-fast at registry load and no production path is switched in phase 1.
 - feature_id: v3.history_image_cleanup
   status: active_success_receipt_projection
   change_risk: medium
