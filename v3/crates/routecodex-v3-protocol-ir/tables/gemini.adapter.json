@@ -176,7 +176,12 @@
           "omit_when": ""
         },
         {"field": "name", "op": "path", "path": ["functionCall", "name"]},
-        {"field": "arguments", "op": "path", "path": ["functionCall", "args"]}
+        {
+          "field": "arguments",
+          "op": "tool_arguments",
+          "path": ["functionCall", "args"],
+          "wire_shape": "json_value"
+        }
       ],
       "unsupported": [
         {"field": "namespace", "reason": "Gemini functionCall has no namespace field"}
@@ -473,7 +478,12 @@
           "omit_when": ""
         },
         {"field": "name", "op": "path", "path": ["functionCall", "name"]},
-        {"field": "arguments", "op": "path", "path": ["functionCall", "args"]}
+        {
+          "field": "arguments",
+          "op": "tool_arguments",
+          "path": ["functionCall", "args"],
+          "wire_shape": "json_value"
+        }
       ],
       "unsupported": [
         {"field": "namespace", "reason": "Gemini functionCall has no namespace field"}

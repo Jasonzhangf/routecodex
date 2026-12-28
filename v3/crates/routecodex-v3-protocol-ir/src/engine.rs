@@ -9,7 +9,7 @@ use crate::registry::ProtocolRegistry;
 use crate::schema::schema_for;
 use crate::tables::{
     ContentEmbeddedSpec, FieldRule, ItemStreamSource, ItemVariantSpec, NodeRuleSet, Predicate,
-    RuleOp, StreamEventVariant, StreamMatch,
+    RuleOp, StreamEventVariant, StreamMatch, ToolArgumentsWire,
 };
 use crate::types::{Direction, NodeKind, ProtocolId};
 use crate::wire::{Extensions, WireObject};
@@ -1316,7 +1316,10 @@ impl<'a> ProtocolIrEngine<'a> {
                     )?;
                 }
             }
-            RuleOp::Rest | RuleOp::Content { .. } | RuleOp::TextList { .. } => {
+            RuleOp::Rest
+            | RuleOp::Content { .. }
+            | RuleOp::TextList { .. }
+            | RuleOp::ToolArguments { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
                     direction,
@@ -1651,7 +1654,8 @@ impl<'a> ProtocolIrEngine<'a> {
             | RuleOp::TextList { .. }
             | RuleOp::Flatten { .. }
             | RuleOp::StringMap { .. }
-            | RuleOp::Rest => {
+            | RuleOp::Rest
+            | RuleOp::ToolArguments { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
                     direction,
@@ -2402,7 +2406,8 @@ impl<'a> ProtocolIrEngine<'a> {
             | RuleOp::Content { .. }
             | RuleOp::TextList { .. }
             | RuleOp::PresenceEnum { .. }
-            | RuleOp::EnumPath { .. } => {
+            | RuleOp::EnumPath { .. }
+            | RuleOp::ToolArguments { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
                     direction,
@@ -2713,7 +2718,8 @@ impl<'a> ProtocolIrEngine<'a> {
             | RuleOp::TextList { .. }
             | RuleOp::Flatten { .. }
             | RuleOp::StringMap { .. }
-            | RuleOp::Rest => {
+            | RuleOp::Rest
+            | RuleOp::ToolArguments { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
                     direction,
@@ -3912,7 +3918,9 @@ impl<'a> ProtocolIrEngine<'a> {
                                     &raw,
                                 )?);
                             }
-                            "arguments" => call.arguments = Some(raw),
+                            "arguments" => {
+                                call.arguments = Some(normalize_tool_arguments_decode(raw))
+                            }
                             field => {
                                 return Err(ProtocolIrError::InvalidFieldValue {
                                     protocol,
@@ -3924,6 +3932,11 @@ impl<'a> ProtocolIrEngine<'a> {
                                 });
                             }
                         }
+                    }
+                }
+                RuleOp::ToolArguments { path, .. } => {
+                    if let Some(raw) = take_path(&mut wire, path, stats)? {
+                        call.arguments = Some(normalize_tool_arguments_decode(raw));
                     }
                 }
                 RuleOp::Unsupported {
@@ -4680,6 +4693,40 @@ impl<'a> ProtocolIrEngine<'a> {
                     )?;
                     wire.insert_raw(key.clone(), raw_string(&wire_value)?);
                     stats.wire_fields_emitted += 1;
+                }
+                RuleOp::ToolArguments {
+                    path,
+                    wire_shape,
+                    malformed_wrapper_field,
+                } => {
+                    let raw = match rule.field.as_str() {
+                        "arguments" => call.arguments.take(),
+                        field => {
+                            return Err(ProtocolIrError::InvalidFieldValue {
+                                protocol,
+                                direction: Direction::Encode,
+                                node: NodeKind::ToolCall,
+                                field: field.to_owned(),
+                                message: "tool arguments encoder does not support field".to_owned(),
+                            });
+                        }
+                    };
+                    if let Some(raw) = raw {
+                        let encoded = encode_tool_arguments(
+                            raw,
+                            *wire_shape,
+                            malformed_wrapper_field.as_deref(),
+                        )?;
+                        insert_path_raw(&mut wire, path, encoded)?;
+                        stats.wire_fields_emitted += 1;
+                    } else if rule.required {
+                        return Err(missing_required(
+                            protocol,
+                            Direction::Encode,
+                            NodeKind::ToolCall,
+                            rule,
+                        ));
+                    }
                 }
                 RuleOp::Path { path } => {
                     let raw = match rule.field.as_str() {
@@ -6731,6 +6778,51 @@ fn merge_remaining_extensions(
     stats.wire_fields_preserved += count;
     for (key, value) in remaining.into_extensions().into_entries() {
         extensions.insert_raw(key, value);
+    }
+}
+
+fn normalize_tool_arguments_decode(raw: Box<RawValue>) -> Box<RawValue> {
+    let trimmed = raw.get().trim_start();
+    if !trimmed.starts_with('"') {
+        return raw;
+    }
+    let Ok(text) = serde_json::from_str::<String>(raw.get()) else {
+        return raw;
+    };
+    serde_json::from_str::<Box<RawValue>>(&text).unwrap_or(raw)
+}
+
+fn encode_tool_arguments(
+    raw: Box<RawValue>,
+    wire_shape: ToolArgumentsWire,
+    malformed_wrapper_field: Option<&str>,
+) -> Result<Box<RawValue>, ProtocolIrError> {
+    let is_string = raw.get().trim_start().starts_with('"');
+    match wire_shape {
+        ToolArgumentsWire::JsonString => {
+            if is_string {
+                Ok(raw)
+            } else {
+                raw_string(raw.get())
+            }
+        }
+        ToolArgumentsWire::JsonValue => {
+            if !is_string {
+                return Ok(raw);
+            }
+            let Ok(text) = serde_json::from_str::<String>(raw.get()) else {
+                return Ok(raw);
+            };
+            if let Ok(parsed) = serde_json::from_str::<Box<RawValue>>(&text) {
+                return Ok(parsed);
+            }
+            let Some(field) = malformed_wrapper_field else {
+                return Ok(raw);
+            };
+            let mut wire = WireObject::default();
+            wire.insert_raw(field.to_owned(), raw);
+            raw_from_serialize(&wire)
+        }
     }
 }
 

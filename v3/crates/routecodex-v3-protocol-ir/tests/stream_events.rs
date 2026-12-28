@@ -206,10 +206,7 @@ fn responses_stream_events_decode_encode_nested_response_and_fallback() {
             assert_eq!(call.id, "call_1");
             assert_eq!(call.name, "lookup");
             assert_eq!(
-                call.arguments
-                    .as_ref()
-                    .and_then(|arguments| serde_json::from_str::<String>(arguments.get()).ok())
-                    .as_deref(),
+                call.arguments.as_ref().map(|arguments| arguments.get()),
                 Some("{\"q\":\"x\"}")
             );
         }

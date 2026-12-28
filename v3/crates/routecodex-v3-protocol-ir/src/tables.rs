@@ -246,6 +246,12 @@ pub enum RuleOp {
     Path {
         path: Vec<String>,
     },
+    ToolArguments {
+        path: Vec<String>,
+        wire_shape: ToolArgumentsWire,
+        #[serde(default)]
+        malformed_wrapper_field: Option<String>,
+    },
     PeekPath {
         path: Vec<String>,
     },
@@ -273,6 +279,13 @@ pub enum RuleOp {
         #[serde(default)]
         wire: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolArgumentsWire {
+    JsonString,
+    JsonValue,
 }
 
 #[derive(Debug, Clone, Deserialize)]

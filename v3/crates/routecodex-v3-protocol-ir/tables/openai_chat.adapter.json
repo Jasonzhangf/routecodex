@@ -83,7 +83,7 @@
         {"field": "kind", "op": "enum", "wire": "type", "values": {"function": "function"}},
         {"field": "id", "op": "direct", "wire": "id"},
         {"field": "name", "op": "path", "path": ["function", "name"]},
-        {"field": "arguments", "op": "path", "path": ["function", "arguments"]},
+        {"field": "arguments", "op": "tool_arguments", "path": ["function", "arguments"], "wire_shape": "json_string"},
         {"field": "namespace", "op": "direct", "wire": "namespace"}
       ]
     },
@@ -263,7 +263,7 @@
         {"field": "kind", "op": "enum", "wire": "type", "values": {"function": "function"}},
         {"field": "id", "op": "direct", "wire": "id"},
         {"field": "name", "op": "path", "path": ["function", "name"]},
-        {"field": "arguments", "op": "path", "path": ["function", "arguments"]},
+        {"field": "arguments", "op": "tool_arguments", "path": ["function", "arguments"], "wire_shape": "json_string"},
         {"field": "namespace", "op": "direct", "wire": "namespace"}
       ]
     },
