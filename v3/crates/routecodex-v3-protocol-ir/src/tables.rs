@@ -235,6 +235,14 @@ pub enum RuleOp {
         #[serde(default = "default_true")]
         collapse: bool,
     },
+    ContentUrl {
+        path: Vec<String>,
+    },
+    ConstWhen {
+        path: Vec<String>,
+        present_field: String,
+        value: String,
+    },
     TextList {
         wire: String,
         text_key: String,
