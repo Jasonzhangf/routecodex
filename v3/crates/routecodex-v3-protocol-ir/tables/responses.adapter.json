@@ -115,13 +115,6 @@
       ],
       "unsupported_all": "top_k/stop/seed are not representable at Responses top level"
     },
-    "reasoning_config": {
-      "rules": [
-        {"field": "effort", "op": "direct", "wire": "effort"},
-        {"field": "summary", "op": "direct", "wire": "summary"}
-      ],
-      "unsupported_all": "Responses reasoning max_tokens is not mapped in this phase"
-    },
     "tool_choice": {"unsupported_all": "Responses tool_choice node mapping is deferred"},
     "usage": {
       "rules": [
@@ -341,13 +334,6 @@
         {"field": "max_output_tokens", "op": "direct", "wire": "max_output_tokens"}
       ],
       "unsupported_all": "top_k/stop/seed are not representable at Responses top level"
-    },
-    "reasoning_config": {
-      "rules": [
-        {"field": "effort", "op": "direct", "wire": "effort"},
-        {"field": "summary", "op": "direct", "wire": "summary"}
-      ],
-      "unsupported_all": "Responses reasoning max_tokens is not mapped in this phase"
     },
     "tool_choice": {"unsupported_all": "Responses tool_choice node mapping is deferred"},
     "usage": {

@@ -192,8 +192,7 @@
         {"field": "seed", "reason": "Anthropic sampling has no seed field"}
       ]
     },
-    "reasoning_config": {"unsupported_all": "Anthropic thinking configuration mapping is deferred"},
-    "tool_choice": {"unsupported_all": "Anthropic tool_choice node mapping is deferred"},
+        "tool_choice": {"unsupported_all": "Anthropic tool_choice node mapping is deferred"},
     "usage": {
       "rules": [
         {"field": "input_tokens", "op": "direct", "wire": "input_tokens"},
@@ -477,8 +476,7 @@
         {"field": "seed", "reason": "Anthropic sampling has no seed field"}
       ]
     },
-    "reasoning_config": {"unsupported_all": "Anthropic thinking configuration mapping is deferred"},
-    "tool_choice": {"unsupported_all": "Anthropic tool_choice node mapping is deferred"},
+        "tool_choice": {"unsupported_all": "Anthropic tool_choice node mapping is deferred"},
     "usage": {
       "rules": [
         {"field": "input_tokens", "op": "direct", "wire": "input_tokens"},

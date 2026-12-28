@@ -1865,10 +1865,6 @@ impl<'a> ProtocolIrEngine<'a> {
             ("sampling", NodeKind::Sampling) => {
                 value.sampling = self.decode_sampling_node(protocol, wire, diagnostics, stats)?;
             }
-            ("reasoning", NodeKind::ReasoningConfig) => {
-                value.reasoning =
-                    Some(self.decode_reasoning_config_node(protocol, wire, diagnostics, stats)?);
-            }
             _ => {
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
@@ -1965,59 +1961,6 @@ impl<'a> ProtocolIrEngine<'a> {
         Ok(value)
     }
 
-    fn decode_reasoning_config_node(
-        &self,
-        protocol: ProtocolId,
-        mut wire: WireObject,
-        diagnostics: &mut Vec<ConversionDiagnostic>,
-        stats: &mut EngineStats,
-    ) -> Result<ReasoningConfig, ProtocolIrError> {
-        let rules =
-            self.registry
-                .node_rules(protocol, Direction::Decode, NodeKind::ReasoningConfig)?;
-        let mut value = ReasoningConfig::default();
-        for rule in &rules.rules {
-            if !self.predicate_matches(protocol, rule, &wire)? {
-                continue;
-            }
-            match &rule.op {
-                RuleOp::Direct { wire: key } => {
-                    if let Some(raw) = take_required(
-                        &mut wire,
-                        key,
-                        rule,
-                        protocol,
-                        Direction::Decode,
-                        NodeKind::ReasoningConfig,
-                        stats,
-                    )? {
-                        apply_reasoning_config_value(protocol, &rule.field, raw, &mut value)?;
-                    }
-                }
-                RuleOp::Unsupported {
-                    reason,
-                    wire: Some(key),
-                } => {
-                    if let Some(raw) = wire.take(key) {
-                        stats.wire_fields_consumed += 1;
-                        value.extensions.insert_raw(key.clone(), raw);
-                        diagnostics.push(ConversionDiagnostic::new(
-                            protocol,
-                            Direction::Decode,
-                            NodeKind::ReasoningConfig,
-                            &rule.field,
-                            DiagnosticKind::UnsupportedField,
-                            reason,
-                        ));
-                    }
-                }
-                _ => {}
-            }
-        }
-        merge_remaining_extensions(&mut value.extensions, wire, stats);
-        Ok(value)
-    }
-
     fn decode_usage_node(
         &self,
         protocol: ProtocolId,
@@ -2101,14 +2044,13 @@ impl<'a> ProtocolIrEngine<'a> {
                 value.sampling = self.decode_sampling_node(protocol, nested, diagnostics, stats)?;
             }
             "reasoning" => {
-                let nested: WireObject = serde_json::from_str(raw.get())?;
-                stats.nested_objects_decoded += 1;
-                value.reasoning = Some(self.decode_reasoning_config_node(
+                return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
-                    nested,
-                    diagnostics,
-                    stats,
-                )?);
+                    direction: Direction::Decode,
+                    node: NodeKind::Request,
+                    field: field.to_owned(),
+                    message: "reasoning fields must use the reasoning table op".to_owned(),
+                });
             }
             "response_format" => {
                 return Err(ProtocolIrError::InvalidFieldValue {
@@ -2995,18 +2937,6 @@ impl<'a> ProtocolIrEngine<'a> {
                     Ok(Some(serde_json::value::to_raw_value(&wire)?))
                 }
             }
-            ("reasoning", NodeKind::ReasoningConfig) => {
-                let Some(config) = request.reasoning.take() else {
-                    return Ok(None);
-                };
-                stats.nested_objects_encoded += 1;
-                let wire = self.encode_reasoning_config_node(protocol, config, stats)?;
-                if wire.is_empty() {
-                    Ok(None)
-                } else {
-                    Ok(Some(serde_json::value::to_raw_value(&wire)?))
-                }
-            }
             _ => Err(ProtocolIrError::InvalidFieldValue {
                 protocol,
                 direction: Direction::Encode,
@@ -3072,32 +3002,6 @@ impl<'a> ProtocolIrEngine<'a> {
             }
         }
         for (key, raw) in sampling.extensions.into_entries() {
-            wire.insert_raw(key, raw);
-            stats.wire_fields_preserved += 1;
-        }
-        Ok(wire)
-    }
-
-    fn encode_reasoning_config_node(
-        &self,
-        protocol: ProtocolId,
-        reasoning: ReasoningConfig,
-        stats: &mut EngineStats,
-    ) -> Result<WireObject, ProtocolIrError> {
-        let rules =
-            self.registry
-                .node_rules(protocol, Direction::Encode, NodeKind::ReasoningConfig)?;
-        let mut wire = WireObject::default();
-        for rule in &rules.rules {
-            if let RuleOp::Direct { wire: key } = &rule.op {
-                if let Some(raw) = encode_reasoning_config_value(protocol, &rule.field, &reasoning)?
-                {
-                    wire.insert_raw(key.clone(), raw);
-                    stats.wire_fields_emitted += 1;
-                }
-            }
-        }
-        for (key, raw) in reasoning.extensions.into_entries() {
             wire.insert_raw(key, raw);
             stats.wire_fields_preserved += 1;
         }
@@ -7302,66 +7206,6 @@ fn encode_sampling_value(
     Ok(raw)
 }
 
-fn apply_reasoning_config_value(
-    protocol: ProtocolId,
-    field: &str,
-    raw: Box<RawValue>,
-    value: &mut ReasoningConfig,
-) -> Result<(), ProtocolIrError> {
-    let direction = Direction::Decode;
-    let node = NodeKind::ReasoningConfig;
-    match field {
-        "effort" => value.effort = Some(parse_string(protocol, direction, node, field, &raw)?),
-        "max_tokens" => value.max_tokens = Some(parse_u32(protocol, direction, node, field, &raw)?),
-        "summary" => value.summary = Some(parse_string(protocol, direction, node, field, &raw)?),
-        _ => {
-            return Err(ProtocolIrError::InvalidFieldValue {
-                protocol,
-                direction,
-                node,
-                field: field.to_owned(),
-                message: "typed reasoning field decoder is not implemented".to_owned(),
-            });
-        }
-    }
-    Ok(())
-}
-
-fn encode_reasoning_config_value(
-    protocol: ProtocolId,
-    field: &str,
-    value: &ReasoningConfig,
-) -> Result<Option<Box<RawValue>>, ProtocolIrError> {
-    let direction = Direction::Encode;
-    let node = NodeKind::ReasoningConfig;
-    let raw = match field {
-        "effort" => value
-            .effort
-            .as_ref()
-            .map(|item| raw_string(item))
-            .transpose()?,
-        "max_tokens" => value
-            .max_tokens
-            .map(|item| raw_from_serialize(&item))
-            .transpose()?,
-        "summary" => value
-            .summary
-            .as_ref()
-            .map(|item| raw_string(item))
-            .transpose()?,
-        _ => {
-            return Err(ProtocolIrError::InvalidFieldValue {
-                protocol,
-                direction,
-                node,
-                field: field.to_owned(),
-                message: "typed reasoning field encoder is not implemented".to_owned(),
-            });
-        }
-    };
-    Ok(raw)
-}
-
 fn apply_usage_value(
     protocol: ProtocolId,
     field: &str,
@@ -7864,7 +7708,7 @@ fn decode_reasoning_object(
             let effort = parse_string(
                 protocol,
                 Direction::Decode,
-                NodeKind::ReasoningConfig,
+                NodeKind::Request,
                 "effort",
                 &raw,
             )?;
@@ -7881,7 +7725,7 @@ fn decode_reasoning_object(
             config.max_tokens = Some(parse_u32(
                 protocol,
                 Direction::Decode,
-                NodeKind::ReasoningConfig,
+                NodeKind::Request,
                 "max_tokens",
                 &raw,
             )?);
@@ -7893,7 +7737,7 @@ fn decode_reasoning_object(
             config.summary = Some(parse_string(
                 protocol,
                 Direction::Decode,
-                NodeKind::ReasoningConfig,
+                NodeKind::Request,
                 "summary",
                 &raw,
             )?);
@@ -7941,7 +7785,7 @@ fn decode_anthropic_reasoning_wire(
         config.effort = Some(parse_string(
             protocol,
             Direction::Decode,
-            NodeKind::ReasoningConfig,
+            NodeKind::Request,
             "effort",
             &raw,
         )?);

@@ -62,10 +62,6 @@ pub const SCHEMA_NODES: &[NodeSchema] = &[
         ],
     },
     NodeSchema {
-        node: NodeKind::ReasoningConfig,
-        fields: &["effort", "max_tokens", "summary"],
-    },
-    NodeSchema {
         node: NodeKind::ToolChoice,
         fields: &["mode", "name", "namespace"],
     },
