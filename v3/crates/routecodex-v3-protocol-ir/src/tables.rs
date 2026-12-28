@@ -52,7 +52,10 @@ pub struct EmbeddedItemList {
 pub struct ContentEmbeddedSpec {
     pub wire: String,
     pub discriminant: String,
+    #[serde(default)]
     pub variants: BTreeMap<String, NodeKind>,
+    #[serde(default)]
+    pub presence_variants: BTreeMap<String, NodeKind>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -79,6 +82,8 @@ pub struct ItemStreamSource {
     pub default_node: Option<NodeKind>,
     #[serde(default)]
     pub text_message_role: Option<String>,
+    #[serde(default)]
+    pub text_object_wire: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -126,6 +131,19 @@ pub enum RuleOp {
         wire: String,
         node: NodeKind,
     },
+    NestedList {
+        wire: String,
+        inner_wire: String,
+        node: NodeKind,
+    },
+    PresenceEnum {
+        values: BTreeMap<String, String>,
+        default: String,
+    },
+    EnumPath {
+        path: Vec<String>,
+        values: BTreeMap<String, String>,
+    },
     ItemList {
         wire: String,
         discriminant: String,
@@ -135,6 +153,8 @@ pub enum RuleOp {
     },
     Content {
         wire: String,
+        #[serde(default = "default_true")]
+        collapse: bool,
     },
     TextList {
         wire: String,
@@ -198,6 +218,10 @@ pub enum Predicate {
         protocol: ProtocolId,
         capability: String,
     },
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl NodeRuleSet {

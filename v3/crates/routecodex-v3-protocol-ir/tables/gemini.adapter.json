@@ -2,35 +2,461 @@
   "schema_version": 1,
   "table_id": "gemini.adapter",
   "protocol": "gemini",
-  "capabilities": [],
+  "capabilities": ["text", "streaming", "tools", "reasoning", "usage"],
   "decode": {
-    "request": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "response": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "message": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "content_part": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "tool_declaration": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "tool_call": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "tool_result": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "reasoning": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "sampling": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "reasoning_config": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "tool_choice": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "usage": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "stream_event": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"}
+    "request": {
+      "rules": [
+        {"field": "model", "op": "direct", "wire": "model"},
+        {
+          "field": "items",
+          "op": "item_streams",
+          "sources": [
+            {
+              "wire": "systemInstruction",
+              "text_message_role": "system",
+              "text_object_wire": "parts"
+            },
+            {
+              "wire": "contents",
+              "discriminant": "role",
+              "variants": {
+                "user": {
+                  "node": "message",
+                  "content_embedded": [
+                    {
+                      "wire": "parts",
+                      "discriminant": "thought",
+                      "variants": {"true": "reasoning"},
+                      "presence_variants": {
+                        "functionCall": "tool_call",
+                        "functionResponse": "tool_result"
+                      }
+                    }
+                  ]
+                },
+                "model": {
+                  "node": "message",
+                  "content_embedded": [
+                    {
+                      "wire": "parts",
+                      "discriminant": "thought",
+                      "variants": {"true": "reasoning"},
+                      "presence_variants": {"functionCall": "tool_call"}
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "field": "sampling",
+          "op": "nested",
+          "wire": "generationConfig",
+          "node": "sampling"
+        },
+        {
+          "field": "tools",
+          "op": "nested_list",
+          "wire": "tools",
+          "inner_wire": "functionDeclarations",
+          "node": "tool_declaration"
+        }
+      ],
+      "unsupported": [
+        {"field": "stream", "reason": "Gemini streaming is selected by the endpoint, not a request field"},
+        {"field": "tool_choice", "reason": "Gemini toolConfig mapping is deferred; raw field is preserved"},
+        {"field": "response_format", "reason": "Gemini response_format mapping is deferred"},
+        {"field": "reasoning", "reason": "Gemini thinking configuration mapping is deferred"},
+        {"field": "metadata", "reason": "Gemini request metadata is preserved in extensions"}
+      ]
+    },
+    "response": {
+      "rules": [
+        {"field": "id", "op": "direct", "wire": "responseId"},
+        {"field": "model", "op": "direct", "wire": "modelVersion"},
+        {"field": "status", "op": "const", "value": "completed"},
+        {
+          "field": "finish",
+          "op": "enum_path",
+          "path": ["candidates", "0", "finishReason"],
+          "values": {
+            "STOP": "stop",
+            "MAX_TOKENS": "length",
+            "SAFETY": "content_filter",
+            "RECITATION": "content_filter",
+            "BLOCKLIST": "content_filter",
+            "PROHIBITED_CONTENT": "content_filter",
+            "SPII": "content_filter",
+            "IMAGE_SAFETY": "content_filter",
+            "MODEL_ARMOR": "content_filter"
+          }
+        },
+        {
+          "field": "usage",
+          "op": "nested",
+          "wire": "usageMetadata",
+          "node": "usage"
+        },
+        {
+          "field": "items",
+          "op": "item_stream",
+          "wire": "candidates",
+          "item_field": "content",
+          "index_field": "index",
+          "discriminant": "role",
+          "variants": {
+            "model": {
+              "node": "message",
+              "content_embedded": [
+                {
+                  "wire": "parts",
+                  "discriminant": "thought",
+                  "variants": {"true": "reasoning"},
+                  "presence_variants": {
+                    "functionCall": "tool_call",
+                    "functionResponse": "tool_result"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "message": {
+      "rules": [
+        {
+          "field": "role",
+          "op": "enum",
+          "wire": "role",
+          "values": {"user": "user", "model": "assistant"}
+        },
+        {"field": "content", "op": "content", "wire": "parts", "collapse": false}
+      ],
+      "unsupported": [
+        {"field": "name", "reason": "Gemini content has no message name field"}
+      ]
+    },
+    "content_part": {
+      "rules": [
+        {
+          "field": "kind",
+          "op": "presence_enum",
+          "values": {
+            "inlineData": "image",
+            "fileData": "file",
+            "text": "text"
+          },
+          "default": "text"
+        },
+        {"field": "text", "op": "direct", "wire": "text"},
+        {"field": "data", "op": "path", "path": ["inlineData", "data"]},
+        {"field": "media_type", "op": "path", "path": ["inlineData", "mimeType"]}
+      ],
+      "unsupported": [
+        {"field": "url", "reason": "Gemini fileData is preserved as an opaque extension block"}
+      ]
+    },
+    "tool_declaration": {
+      "rules": [
+        {"field": "kind", "op": "const", "value": "function"},
+        {"field": "name", "op": "direct", "wire": "name"},
+        {"field": "description", "op": "direct", "wire": "description"},
+        {"field": "payload", "op": "rest"}
+      ]
+    },
+    "tool_call": {
+      "rules": [
+        {"field": "kind", "op": "const", "value": "function"},
+        {
+          "field": "id",
+          "op": "path",
+          "path": ["functionCall", "id"],
+          "omit_when": ""
+        },
+        {"field": "name", "op": "path", "path": ["functionCall", "name"]},
+        {"field": "arguments", "op": "path", "path": ["functionCall", "args"]}
+      ],
+      "unsupported": [
+        {"field": "namespace", "reason": "Gemini functionCall has no namespace field"}
+      ]
+    },
+    "tool_result": {
+      "rules": [
+        {"field": "kind", "op": "const", "value": "function"},
+        {
+          "field": "call_id",
+          "op": "path",
+          "path": ["functionResponse", "id"],
+          "omit_when": ""
+        },
+        {"field": "name", "op": "path", "path": ["functionResponse", "name"]}
+      ],
+      "unsupported": [
+        {
+          "field": "content",
+          "reason": "Gemini functionResponse.response is preserved in the raw functionResponse extension"
+        },
+        {"field": "is_error", "reason": "Gemini functionResponse has no is_error field"}
+      ]
+    },
+    "reasoning": {
+      "rules": [
+        {"field": "opaque", "op": "rest"}
+      ],
+      "unsupported_all": "Gemini thought parts are preserved in the opaque payload"
+    },
+    "sampling": {
+      "rules": [
+        {"field": "temperature", "op": "direct", "wire": "temperature"},
+        {"field": "top_p", "op": "direct", "wire": "topP"},
+        {"field": "top_k", "op": "direct", "wire": "topK"},
+        {"field": "max_output_tokens", "op": "direct", "wire": "maxOutputTokens"},
+        {"field": "stop", "op": "direct", "wire": "stopSequences"},
+        {"field": "seed", "op": "direct", "wire": "seed"}
+      ]
+    },
+    "reasoning_config": {"unsupported_all": "Gemini thinkingConfig mapping is deferred"},
+    "tool_choice": {"unsupported_all": "Gemini toolConfig mapping is deferred"},
+    "usage": {
+      "rules": [
+        {"field": "input_tokens", "op": "direct", "wire": "promptTokenCount"},
+        {"field": "output_tokens", "op": "direct", "wire": "candidatesTokenCount"},
+        {"field": "total_tokens", "op": "direct", "wire": "totalTokenCount"},
+        {"field": "reasoning_tokens", "op": "direct", "wire": "thoughtsTokenCount"},
+        {
+          "field": "cached_input_tokens",
+          "op": "direct",
+          "wire": "cachedContentTokenCount"
+        }
+      ]
+    },
+    "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
   },
   "encode": {
-    "request": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "response": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "message": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "content_part": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "tool_declaration": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "tool_call": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "tool_result": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "reasoning": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "sampling": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "reasoning_config": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "tool_choice": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "usage": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"},
-    "stream_event": {"unsupported_all": "Phase 1 scaffold: Gemini adapter not implemented"}
+    "request": {
+      "rules": [
+        {"field": "model", "op": "direct", "wire": "model"},
+        {
+          "field": "items",
+          "op": "item_streams",
+          "sources": [
+            {
+              "wire": "systemInstruction",
+              "text_message_role": "system",
+              "text_object_wire": "parts"
+            },
+            {
+              "wire": "contents",
+              "discriminant": "role",
+              "variants": {
+                "user": {
+                  "node": "message",
+                  "content_embedded": [
+                    {
+                      "wire": "parts",
+                      "discriminant": "thought",
+                      "variants": {"true": "reasoning"},
+                      "presence_variants": {
+                        "functionCall": "tool_call",
+                        "functionResponse": "tool_result"
+                      }
+                    }
+                  ]
+                },
+                "model": {
+                  "node": "message",
+                  "content_embedded": [
+                    {
+                      "wire": "parts",
+                      "discriminant": "thought",
+                      "variants": {"true": "reasoning"},
+                      "presence_variants": {"functionCall": "tool_call"}
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        {
+          "field": "sampling",
+          "op": "nested",
+          "wire": "generationConfig",
+          "node": "sampling"
+        },
+        {
+          "field": "tools",
+          "op": "nested_list",
+          "wire": "tools",
+          "inner_wire": "functionDeclarations",
+          "node": "tool_declaration"
+        }
+      ],
+      "unsupported": [
+        {"field": "stream", "reason": "Gemini streaming is selected by the endpoint, not a request field"},
+        {"field": "tool_choice", "reason": "Gemini toolConfig mapping is deferred; raw field is preserved"},
+        {"field": "response_format", "reason": "Gemini response_format mapping is deferred"},
+        {"field": "reasoning", "reason": "Gemini thinking configuration mapping is deferred"},
+        {"field": "metadata", "reason": "Gemini request metadata is preserved in extensions"}
+      ]
+    },
+    "response": {
+      "rules": [
+        {"field": "id", "op": "direct", "wire": "responseId"},
+        {"field": "model", "op": "direct", "wire": "modelVersion"},
+        {"field": "status", "op": "const", "value": "completed"},
+        {
+          "field": "usage",
+          "op": "nested",
+          "wire": "usageMetadata",
+          "node": "usage"
+        },
+        {
+          "field": "items",
+          "op": "item_stream",
+          "wire": "candidates",
+          "item_field": "content",
+          "index_field": "index",
+          "discriminant": "role",
+          "variants": {
+            "model": {
+              "node": "message",
+              "content_embedded": [
+                {
+                  "wire": "parts",
+                  "discriminant": "thought",
+                  "variants": {"true": "reasoning"},
+                  "presence_variants": {
+                    "functionCall": "tool_call",
+                    "functionResponse": "tool_result"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        {
+          "field": "finish",
+          "op": "enum_path",
+          "path": ["candidates", "0", "finishReason"],
+          "values": {
+            "STOP": "stop",
+            "MAX_TOKENS": "length",
+            "SAFETY": "content_filter"
+          }
+        }
+      ]
+    },
+    "message": {
+      "rules": [
+        {
+          "field": "role",
+          "op": "enum",
+          "wire": "role",
+          "values": {"user": "user", "model": "assistant"}
+        },
+        {"field": "content", "op": "content", "wire": "parts", "collapse": false}
+      ],
+      "unsupported": [
+        {"field": "name", "reason": "Gemini content has no message name field"}
+      ]
+    },
+    "content_part": {
+      "rules": [
+        {
+          "field": "kind",
+          "op": "presence_enum",
+          "values": {
+            "inlineData": "image",
+            "fileData": "file",
+            "text": "text"
+          },
+          "default": "text"
+        },
+        {"field": "text", "op": "direct", "wire": "text"},
+        {"field": "data", "op": "path", "path": ["inlineData", "data"]},
+        {"field": "media_type", "op": "path", "path": ["inlineData", "mimeType"]}
+      ],
+      "unsupported": [
+        {"field": "url", "reason": "Gemini fileData is preserved as an opaque extension block"}
+      ]
+    },
+    "tool_declaration": {
+      "rules": [
+        {"field": "kind", "op": "const", "value": "function"},
+        {"field": "name", "op": "direct", "wire": "name"},
+        {"field": "description", "op": "direct", "wire": "description"},
+        {"field": "payload", "op": "rest"}
+      ]
+    },
+    "tool_call": {
+      "rules": [
+        {"field": "kind", "op": "const", "value": "function"},
+        {
+          "field": "id",
+          "op": "path",
+          "path": ["functionCall", "id"],
+          "omit_when": ""
+        },
+        {"field": "name", "op": "path", "path": ["functionCall", "name"]},
+        {"field": "arguments", "op": "path", "path": ["functionCall", "args"]}
+      ],
+      "unsupported": [
+        {"field": "namespace", "reason": "Gemini functionCall has no namespace field"}
+      ]
+    },
+    "tool_result": {
+      "rules": [
+        {"field": "kind", "op": "const", "value": "function"},
+        {
+          "field": "call_id",
+          "op": "path",
+          "path": ["functionResponse", "id"],
+          "omit_when": ""
+        },
+        {"field": "name", "op": "path", "path": ["functionResponse", "name"]}
+      ],
+      "unsupported": [
+        {
+          "field": "content",
+          "reason": "Gemini functionResponse.response is preserved in the raw functionResponse extension"
+        },
+        {"field": "is_error", "reason": "Gemini functionResponse has no is_error field"}
+      ]
+    },
+    "reasoning": {
+      "rules": [
+        {"field": "opaque", "op": "rest"}
+      ],
+      "unsupported_all": "Gemini thought parts are preserved in the opaque payload"
+    },
+    "sampling": {
+      "rules": [
+        {"field": "temperature", "op": "direct", "wire": "temperature"},
+        {"field": "top_p", "op": "direct", "wire": "topP"},
+        {"field": "top_k", "op": "direct", "wire": "topK"},
+        {"field": "max_output_tokens", "op": "direct", "wire": "maxOutputTokens"},
+        {"field": "stop", "op": "direct", "wire": "stopSequences"},
+        {"field": "seed", "op": "direct", "wire": "seed"}
+      ]
+    },
+    "reasoning_config": {"unsupported_all": "Gemini thinkingConfig mapping is deferred"},
+    "tool_choice": {"unsupported_all": "Gemini toolConfig mapping is deferred"},
+    "usage": {
+      "rules": [
+        {"field": "input_tokens", "op": "direct", "wire": "promptTokenCount"},
+        {"field": "output_tokens", "op": "direct", "wire": "candidatesTokenCount"},
+        {"field": "total_tokens", "op": "direct", "wire": "totalTokenCount"},
+        {"field": "reasoning_tokens", "op": "direct", "wire": "thoughtsTokenCount"},
+        {
+          "field": "cached_input_tokens",
+          "op": "direct",
+          "wire": "cachedContentTokenCount"
+        }
+      ]
+    },
+    "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
   }
 }

@@ -16,6 +16,10 @@ impl Extensions {
         Self::default()
     }
 
+    pub fn from_entries(entries: Vec<(String, Box<RawValue>)>) -> Self {
+        Self { entries }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
