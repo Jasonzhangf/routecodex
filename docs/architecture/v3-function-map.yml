@@ -4797,7 +4797,8 @@ features:
     Responses provider response normalization and Responses client completed
     response outbound now run through the unified engine behind a temporary
     runtime JSON bridge; Gemini and Responses client request inbound final
-    assemblies no longer use legacy stage_tables and are constructed directly
+    assemblies, and the OpenAI Chat provider response to Responses semantic
+    assembly, no longer use legacy stage_tables and are constructed directly
     pending full IR switch; runtime routing, transport and provider policy stay
     outside this owner.
   owner_crates:
@@ -4814,6 +4815,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_request_normalization.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_chat_conversion.rs
   forbidden_paths:
   - v3/crates/routecodex-v3-protocols/src
   required_gates:

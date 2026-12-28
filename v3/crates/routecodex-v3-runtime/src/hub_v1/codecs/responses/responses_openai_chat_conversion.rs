@@ -1,5 +1,4 @@
 use super::*;
-use crate::protocol_tables::stage_tables::{run_stage_with_context, V3Stage};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -153,21 +152,47 @@ pub(crate) fn build_v3_responses_provider_response_from_openai_chat_payload(
     // Relay projector uses this same resolver.
     let tool_call_projection =
         V3OpenAiChatToolCallProjection::from_request(provider_semantic_body)?;
-    let mut stage_context =
+    let projected =
         project_openai_chat_choices_to_responses_output(choices, &tool_call_projection)?;
+    let mut response = Map::new();
+    let id = payload
+        .get("id")
+        .cloned()
+        .unwrap_or_else(|| json!("resp_openai_chat_relay"));
+    response.insert("id".to_string(), id);
+    response.insert("object".to_string(), json!("response"));
+    if let Some(model) = payload.get("model") {
+        response.insert("model".to_string(), model.clone());
+    }
+    if let Some(created_at) = payload.get("created_at") {
+        response.insert("created_at".to_string(), created_at.clone());
+    } else if let Some(created) = payload.get("created") {
+        response.insert("created_at".to_string(), created.clone());
+    }
+    let status = projected.get("status").ok_or_else(|| {
+        V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(
+            "OpenAI Chat provider response projection missing status".to_string(),
+        )
+    })?;
+    response.insert("status".to_string(), status.clone());
+    let output = projected.get("output_items").ok_or_else(|| {
+        V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(
+            "OpenAI Chat provider response projection missing output items".to_string(),
+        )
+    })?;
+    response.insert("output".to_string(), output.clone());
+    for key in ["output_text", "incomplete_details"] {
+        if let Some(value) = projected.get(key) {
+            response.insert(key.to_string(), value.clone());
+        }
+    }
     if let Some(usage) = payload
         .get("usage")
         .and_then(project_v3_responses_usage_from_canonical)
     {
-        stage_context.insert("usage".to_string(), usage);
+        response.insert("usage".to_string(), usage);
     }
-    run_stage_with_context(
-        V3Stage::ResponseInbound,
-        "openai_chat",
-        payload,
-        Some(&stage_context),
-    )
-    .map_err(V3ResponsesRelayRuntimeError::ProviderResponseEventCodec)
+    Ok(Value::Object(response))
 }
 
 fn project_openai_chat_choices_to_responses_output(
