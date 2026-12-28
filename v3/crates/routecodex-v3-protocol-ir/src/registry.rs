@@ -402,6 +402,72 @@ fn validate_field_rule(
         RuleOp::StringMap { wire } => {
             require_wire(table, direction, node, &rule.field, wire)?;
         }
+        RuleOp::Path { path } | RuleOp::PeekPath { path } => {
+            if path.is_empty() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: path must not be empty",
+                    table.table_id, rule.field
+                )));
+            }
+            for segment in path {
+                if segment.trim().is_empty() {
+                    return Err(ProtocolIrError::Schema(format!(
+                        "{} {direction}/{node}.{}: path segment must not be empty",
+                        table.table_id, rule.field
+                    )));
+                }
+            }
+        }
+        RuleOp::ItemStream {
+            wire,
+            item_field,
+            index_field,
+            discriminant,
+            variants,
+            default_node,
+        } => {
+            require_wire(table, direction, node, &rule.field, wire)?;
+            if discriminant.trim().is_empty() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: item stream discriminant must not be empty",
+                    table.table_id, rule.field
+                )));
+            }
+            if item_field
+                .as_deref()
+                .is_some_and(|value| value.trim().is_empty())
+                || index_field
+                    .as_deref()
+                    .is_some_and(|value| value.trim().is_empty())
+            {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: item stream wrapper fields must not be empty",
+                    table.table_id, rule.field
+                )));
+            }
+            if variants.is_empty() && default_node.is_none() {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: item stream requires variants or default_node",
+                    table.table_id, rule.field
+                )));
+            }
+            for (variant_key, variant) in variants {
+                if variant_key.trim().is_empty() {
+                    return Err(ProtocolIrError::Schema(format!(
+                        "{} {direction}/{node}.{}: item stream variant key must not be empty",
+                        table.table_id, rule.field
+                    )));
+                }
+                require_node(table, direction, node, &rule.field, variant.node)?;
+                for embedded in &variant.embedded {
+                    require_wire(table, direction, node, &rule.field, &embedded.wire)?;
+                    require_node(table, direction, node, &rule.field, embedded.node)?;
+                }
+            }
+            if let Some(default_node) = default_node {
+                require_node(table, direction, node, &rule.field, *default_node)?;
+            }
+        }
         RuleOp::Rest => {}
         RuleOp::Hook { hook_id, wire } => {
             if hook_id.trim().is_empty() {

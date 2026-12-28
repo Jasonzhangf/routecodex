@@ -346,8 +346,7 @@ fn responses_string_input_becomes_user_message() {
     let json = parse_value(&bytes);
     assert_eq!(json["input"][0]["type"], "message");
     assert_eq!(json["input"][0]["role"], "user");
-    assert_eq!(json["input"][0]["content"][0]["type"], "input_text");
-    assert_eq!(json["input"][0]["content"][0]["text"], "hello");
+    assert_eq!(json["input"][0]["content"], "hello");
 }
 
 #[test]

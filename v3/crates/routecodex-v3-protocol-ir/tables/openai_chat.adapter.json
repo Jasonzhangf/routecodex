@@ -2,35 +2,237 @@
   "schema_version": 1,
   "table_id": "openai_chat.adapter",
   "protocol": "openai_chat",
-  "capabilities": [],
+  "capabilities": ["text", "streaming", "tools", "reasoning", "usage"],
   "decode": {
-    "request": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "response": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "message": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "content_part": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "tool_declaration": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "tool_call": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "tool_result": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "reasoning": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "sampling": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "reasoning_config": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "tool_choice": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "usage": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "stream_event": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"}
+    "request": {
+      "rules": [
+        {"field": "model", "op": "direct", "wire": "model"},
+        {"field": "stream", "op": "direct", "wire": "stream"},
+        {"field": "sampling", "op": "flatten", "wire": ["temperature", "top_p", "top_k", "max_tokens", "stop", "seed"], "node": "sampling"},
+        {
+          "field": "items",
+          "op": "item_stream",
+          "wire": "messages",
+          "discriminant": "role",
+          "variants": {
+            "system": {"node": "message"},
+            "developer": {"node": "message"},
+            "user": {"node": "message"},
+            "assistant": {"node": "message", "embedded": [{"wire": "tool_calls", "node": "tool_call"}]},
+            "tool": {"node": "tool_result"}
+          }
+        },
+        {"field": "tools", "op": "list", "wire": "tools", "node": "tool_declaration"},
+        {"field": "metadata", "op": "string_map", "wire": "metadata"}
+      ],
+      "unsupported": [
+        {"field": "tool_choice", "reason": "OpenAI Chat tool_choice structured mapping is deferred; raw field is preserved in extensions"},
+        {"field": "response_format", "reason": "OpenAI Chat response_format structured mapping is deferred; raw field is preserved in extensions"},
+        {"field": "reasoning", "reason": "OpenAI Chat reasoning_effort is preserved as a raw extension in this phase"}
+      ]
+    },
+    "response": {
+      "rules": [
+        {"field": "id", "op": "direct", "wire": "id"},
+        {"field": "model", "op": "direct", "wire": "model"},
+        {"field": "status", "op": "const", "value": "completed"},
+        {"field": "finish", "op": "peek_path", "path": ["choices", "0", "finish_reason"]},
+        {"field": "usage", "op": "nested", "wire": "usage", "node": "usage"},
+        {
+          "field": "items",
+          "op": "item_stream",
+          "wire": "choices",
+          "item_field": "message",
+          "index_field": "index",
+          "discriminant": "role",
+          "default_node": "message",
+          "variants": {
+            "assistant": {"node": "message", "embedded": [{"wire": "tool_calls", "node": "tool_call"}]}
+          }
+        }
+      ]
+    },
+    "message": {
+      "rules": [
+        {"field": "role", "op": "direct", "wire": "role"},
+        {"field": "content", "op": "content", "wire": "content"},
+        {"field": "name", "op": "direct", "wire": "name"}
+      ]
+    },
+    "content_part": {
+      "rules": [
+        {"field": "kind", "op": "enum", "wire": "type", "preserve_wire": true, "values": {"text": "text", "image_url": "image", "input_audio": "audio", "file": "file", "refusal": "refusal", "output_text": "text", "input_text": "text"}},
+        {"field": "text", "op": "direct", "wire": "text"},
+        {"field": "url", "op": "path", "path": ["image_url", "url"]}
+      ],
+      "unsupported": [
+        {"field": "data", "reason": "Inline media data is preserved through raw content part extensions"},
+        {"field": "media_type", "reason": "Media type is preserved through raw content part extensions"}
+      ]
+    },
+    "tool_declaration": {
+      "rules": [
+        {"field": "kind", "op": "direct", "wire": "type"},
+        {"field": "name", "op": "path", "path": ["function", "name"]},
+        {"field": "description", "op": "path", "path": ["function", "description"]},
+        {"field": "payload", "op": "rest"}
+      ]
+    },
+    "tool_call": {
+      "rules": [
+        {"field": "kind", "op": "enum", "wire": "type", "values": {"function": "function"}},
+        {"field": "id", "op": "direct", "wire": "id"},
+        {"field": "name", "op": "path", "path": ["function", "name"]},
+        {"field": "arguments", "op": "path", "path": ["function", "arguments"]},
+        {"field": "namespace", "op": "direct", "wire": "namespace"}
+      ]
+    },
+    "tool_result": {
+      "rules": [
+        {"field": "kind", "op": "enum", "wire": "role", "values": {"tool": "function"}},
+        {"field": "call_id", "op": "direct", "wire": "tool_call_id"},
+        {"field": "name", "op": "direct", "wire": "name"},
+        {"field": "content", "op": "content", "wire": "content"},
+        {"field": "is_error", "op": "direct", "wire": "is_error"}
+      ]
+    },
+    "reasoning": {"unsupported_all": "OpenAI Chat reasoning item exact node mapping is deferred"},
+    "sampling": {
+      "rules": [
+        {"field": "temperature", "op": "direct", "wire": "temperature"},
+        {"field": "top_p", "op": "direct", "wire": "top_p"},
+        {"field": "top_k", "op": "direct", "wire": "top_k"},
+        {"field": "max_output_tokens", "op": "direct", "wire": "max_tokens"},
+        {"field": "stop", "op": "direct", "wire": "stop"},
+        {"field": "seed", "op": "direct", "wire": "seed"}
+      ]
+    },
+    "reasoning_config": {"unsupported_all": "OpenAI Chat reasoning config mapping is deferred"},
+    "tool_choice": {"unsupported_all": "OpenAI Chat tool_choice node mapping is deferred"},
+    "usage": {
+      "rules": [
+        {"field": "input_tokens", "op": "direct", "wire": "prompt_tokens"},
+        {"field": "output_tokens", "op": "direct", "wire": "completion_tokens"},
+        {"field": "total_tokens", "op": "direct", "wire": "total_tokens"}
+      ],
+      "unsupported_all": "Detailed usage tokens are preserved as usage extensions"
+    },
+    "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
   },
   "encode": {
-    "request": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "response": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "message": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "content_part": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "tool_declaration": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "tool_call": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "tool_result": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "reasoning": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "sampling": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "reasoning_config": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "tool_choice": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "usage": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"},
-    "stream_event": {"unsupported_all": "Phase 1 scaffold: OpenAI Chat adapter not implemented"}
+    "request": {
+      "rules": [
+        {"field": "model", "op": "direct", "wire": "model"},
+        {"field": "stream", "op": "direct", "wire": "stream"},
+        {"field": "sampling", "op": "flatten", "wire": ["temperature", "top_p", "top_k", "max_tokens", "stop", "seed"], "node": "sampling"},
+        {
+          "field": "items",
+          "op": "item_stream",
+          "wire": "messages",
+          "discriminant": "role",
+          "variants": {
+            "system": {"node": "message"},
+            "developer": {"node": "message"},
+            "user": {"node": "message"},
+            "assistant": {"node": "message", "embedded": [{"wire": "tool_calls", "node": "tool_call"}]},
+            "tool": {"node": "tool_result"}
+          }
+        },
+        {"field": "tools", "op": "list", "wire": "tools", "node": "tool_declaration"},
+        {"field": "metadata", "op": "string_map", "wire": "metadata"}
+      ],
+      "unsupported": [
+        {"field": "tool_choice", "reason": "OpenAI Chat tool_choice structured mapping is deferred"},
+        {"field": "response_format", "reason": "OpenAI Chat response_format structured mapping is deferred"},
+        {"field": "reasoning", "reason": "OpenAI Chat reasoning_effort is preserved as a raw extension in this phase"}
+      ]
+    },
+    "response": {
+      "rules": [
+        {"field": "id", "op": "direct", "wire": "id"},
+        {"field": "model", "op": "direct", "wire": "model"},
+        {"field": "status", "op": "const", "value": "completed"},
+        {"field": "usage", "op": "nested", "wire": "usage", "node": "usage"},
+        {
+          "field": "items",
+          "op": "item_stream",
+          "wire": "choices",
+          "item_field": "message",
+          "index_field": "index",
+          "discriminant": "role",
+          "default_node": "message",
+          "variants": {
+            "assistant": {"node": "message", "embedded": [{"wire": "tool_calls", "node": "tool_call"}]}
+          }
+        },
+        {"field": "finish", "op": "peek_path", "path": ["choices", "0", "finish_reason"]}
+      ]
+    },
+    "message": {
+      "rules": [
+        {"field": "role", "op": "direct", "wire": "role"},
+        {"field": "content", "op": "content", "wire": "content"},
+        {"field": "name", "op": "direct", "wire": "name"}
+      ]
+    },
+    "content_part": {
+      "rules": [
+        {"field": "kind", "op": "enum", "wire": "type", "values": {"text": "text", "image_url": "image", "input_audio": "audio", "file": "file", "refusal": "refusal"}},
+        {"field": "text", "op": "direct", "wire": "text"},
+        {"field": "url", "op": "path", "path": ["image_url", "url"]}
+      ],
+      "unsupported": [
+        {"field": "data", "reason": "Inline media data is preserved through raw content part extensions"},
+        {"field": "media_type", "reason": "Media type is preserved through raw content part extensions"}
+      ]
+    },
+    "tool_declaration": {
+      "rules": [
+        {"field": "kind", "op": "direct", "wire": "type"},
+        {"field": "payload", "op": "rest"},
+        {"field": "name", "op": "path", "path": ["function", "name"]},
+        {"field": "description", "op": "path", "path": ["function", "description"]}
+      ]
+    },
+    "tool_call": {
+      "rules": [
+        {"field": "kind", "op": "enum", "wire": "type", "values": {"function": "function"}},
+        {"field": "id", "op": "direct", "wire": "id"},
+        {"field": "name", "op": "path", "path": ["function", "name"]},
+        {"field": "arguments", "op": "path", "path": ["function", "arguments"]},
+        {"field": "namespace", "op": "direct", "wire": "namespace"}
+      ]
+    },
+    "tool_result": {
+      "rules": [
+        {"field": "kind", "op": "enum", "wire": "role", "values": {"tool": "function"}},
+        {"field": "call_id", "op": "direct", "wire": "tool_call_id"},
+        {"field": "name", "op": "direct", "wire": "name"},
+        {"field": "content", "op": "content", "wire": "content"},
+        {"field": "is_error", "op": "direct", "wire": "is_error"}
+      ]
+    },
+    "reasoning": {"unsupported_all": "OpenAI Chat reasoning item exact node mapping is deferred"},
+    "sampling": {
+      "rules": [
+        {"field": "temperature", "op": "direct", "wire": "temperature"},
+        {"field": "top_p", "op": "direct", "wire": "top_p"},
+        {"field": "top_k", "op": "direct", "wire": "top_k"},
+        {"field": "max_output_tokens", "op": "direct", "wire": "max_tokens"},
+        {"field": "stop", "op": "direct", "wire": "stop"},
+        {"field": "seed", "op": "direct", "wire": "seed"}
+      ]
+    },
+    "reasoning_config": {"unsupported_all": "OpenAI Chat reasoning config mapping is deferred"},
+    "tool_choice": {"unsupported_all": "OpenAI Chat tool_choice node mapping is deferred"},
+    "usage": {
+      "rules": [
+        {"field": "input_tokens", "op": "direct", "wire": "prompt_tokens"},
+        {"field": "output_tokens", "op": "direct", "wire": "completion_tokens"},
+        {"field": "total_tokens", "op": "direct", "wire": "total_tokens"}
+      ],
+      "unsupported_all": "Detailed usage tokens are preserved as usage extensions"
+    },
+    "stream_event": {"unsupported_all": "Phase 1 scaffold: stream_event node not mapped yet"}
   }
 }

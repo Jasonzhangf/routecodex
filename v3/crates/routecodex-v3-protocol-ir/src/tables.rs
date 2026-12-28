@@ -30,6 +30,21 @@ pub struct NodeRuleSet {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ItemVariantSpec {
+    pub node: NodeKind,
+    #[serde(default)]
+    pub embedded: Vec<EmbeddedItemList>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EmbeddedItemList {
+    pub wire: String,
+    pub node: NodeKind,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UnsupportedField {
     pub field: String,
     pub reason: String,
@@ -91,6 +106,23 @@ pub enum RuleOp {
     },
     StringMap {
         wire: String,
+    },
+    Path {
+        path: Vec<String>,
+    },
+    PeekPath {
+        path: Vec<String>,
+    },
+    ItemStream {
+        wire: String,
+        #[serde(default)]
+        item_field: Option<String>,
+        #[serde(default)]
+        index_field: Option<String>,
+        discriminant: String,
+        variants: BTreeMap<String, ItemVariantSpec>,
+        #[serde(default)]
+        default_node: Option<NodeKind>,
     },
     Rest,
     Hook {
