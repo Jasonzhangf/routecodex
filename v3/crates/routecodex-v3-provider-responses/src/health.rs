@@ -47,39 +47,6 @@ pub struct V3ProviderAvailabilityProjection {
     pub blocked_scopes: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum V3ProviderFailureCooldownScope {
-    Session,
-    ProviderKeyModel,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub struct V3ProviderFailurePolicy {
-    pub failure_threshold: u32,
-    pub cooldown_ms: u64,
-    pub probe_interval_ms: u64,
-    pub max_probe_interval_ms: Option<u64>,
-    pub long_probe_backoff: bool,
-    pub until_restart: bool,
-    pub advisory_probe: bool,
-    pub cooldown_scope: V3ProviderFailureCooldownScope,
-}
-
-impl Default for V3ProviderFailurePolicy {
-    fn default() -> Self {
-        Self {
-            failure_threshold: 1,
-            cooldown_ms: 5_000,
-            probe_interval_ms: 5_000,
-            max_probe_interval_ms: None,
-            long_probe_backoff: false,
-            until_restart: false,
-            advisory_probe: false,
-            cooldown_scope: V3ProviderFailureCooldownScope::ProviderKeyModel,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct V3ProviderFailureRecord {
     pub scope_label: String,
@@ -261,13 +228,6 @@ impl V3ProviderAvailabilityReader for V3ProviderAvailabilityRegistry {
         self.store
             .availability(provider_id, auth_alias, model_id, now_ms)
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct V3ProviderMatchedPolicyRule<'a> {
-    pub policy_id: &'a str,
-    pub failure_threshold: u32,
-    pub cooldown_ms: u64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -452,8 +412,8 @@ fn blocked_scopes_for_projection(
     }
     if !projection.available {
         let label = match &projection.state {
-            V3ProviderHealthRecordState::Cooling { .. } => "provider_cooldown_probe_pending",
-            V3ProviderHealthRecordState::Probing { .. } => "provider_cooldown_probe_pending",
+            V3ProviderHealthRecordState::Cooling { .. } => "provider_health_cooling",
+            V3ProviderHealthRecordState::Probing { .. } => "provider_health_probing",
             V3ProviderHealthRecordState::Blocked {
                 source: V3ProviderBlockSource::Manual,
                 ..
@@ -717,28 +677,6 @@ impl V3ProviderHealthStore {
         action: &V3ProviderFailureAction,
         now_ms: u64,
     ) -> Result<V3ProviderKeyHealthProjection, String> {
-        self.record_provider_failure_action_with_matched_policy_for_interface(
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            action,
-            now_ms,
-            None,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_provider_failure_action_with_matched_policy_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        action: &V3ProviderFailureAction,
-        now_ms: u64,
-        _matched_policy: Option<V3ProviderMatchedPolicyRule<'_>>,
-    ) -> Result<V3ProviderKeyHealthProjection, String> {
         let key = health_key(provider_id, interface_id, Some(auth_alias), Some(model_id));
         if self.health_disabled_providers.contains(provider_id) {
             return Ok(key_health_projection(
@@ -756,7 +694,7 @@ impl V3ProviderHealthStore {
         ))
     }
 
-    pub fn record_provider_failure_action_if_cooled_with_matched_policy_for_interface(
+    pub fn record_provider_failure_action_if_cooled_for_interface(
         &self,
         provider_id: &str,
         interface_id: &str,
@@ -764,7 +702,6 @@ impl V3ProviderHealthStore {
         model_id: &str,
         action: &V3ProviderFailureAction,
         now_ms: u64,
-        _matched_policy: Option<V3ProviderMatchedPolicyRule<'_>>,
     ) -> Result<Option<V3ProviderKeyHealthProjection>, String> {
         let key = health_key(provider_id, interface_id, Some(auth_alias), Some(model_id));
         if self.health_disabled_providers.contains(provider_id) {
@@ -784,7 +721,7 @@ impl V3ProviderHealthStore {
         )))
     }
 
-    pub fn record_provider_failure_in_session_with_policy_for_interface(
+    pub fn record_provider_failure_in_session_for_interface(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
         provider_id: &str,
@@ -794,35 +731,6 @@ impl V3ProviderHealthStore {
         reason: Option<&str>,
         failure_fingerprint: Option<V3ProviderErrorFingerprint>,
         now_ms: u64,
-        policy_override: Option<V3ProviderFailurePolicy>,
-    ) -> Result<V3ProviderFailureRecord, V3ProviderHealthError> {
-        self.record_provider_failure_in_session_with_matched_policy_for_interface(
-            failure_session_scope,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            reason,
-            failure_fingerprint,
-            now_ms,
-            None,
-            policy_override,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn record_provider_failure_in_session_with_matched_policy_for_interface(
-        &self,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        reason: Option<&str>,
-        failure_fingerprint: Option<V3ProviderErrorFingerprint>,
-        now_ms: u64,
-        _matched_policy_id: Option<&str>,
-        policy_override: Option<V3ProviderFailurePolicy>,
     ) -> Result<V3ProviderFailureRecord, V3ProviderHealthError> {
         let base = health_key(provider_id, interface_id, auth_alias, model_id);
         if self.health_disabled_providers.contains(provider_id) {
@@ -837,19 +745,6 @@ impl V3ProviderHealthStore {
         }
         let key = base.with_session(session_key_for_scope(failure_session_scope));
         let kind = failure_kind_from_fingerprint(failure_fingerprint.as_ref())
-            .or_else(|| {
-                policy_override.and_then(|policy| {
-                    policy.until_restart.then_some(
-                        if reason
-                            .is_some_and(|reason| reason.to_ascii_lowercase().contains("billing"))
-                        {
-                            V3ProviderFailureKind::QuotaBilling
-                        } else {
-                            V3ProviderFailureKind::Auth
-                        },
-                    )
-                })
-            })
             .unwrap_or(V3ProviderFailureKind::ProviderServer);
         let observation = self.machine.record_failure(&key, kind, now_ms);
         self.persist_best_effort();
@@ -1015,7 +910,7 @@ impl V3ProviderHealthStore {
         Ok(completed)
     }
 
-    pub fn complete_provider_cooldown_probe_failure_for_interface(
+    pub fn complete_provider_recovery_trial_failure_for_interface(
         &self,
         provider_id: &str,
         interface_id: &str,
@@ -1031,17 +926,17 @@ impl V3ProviderHealthStore {
         Ok(())
     }
 
-    pub fn complete_provider_cooldown_probe_failure_with_permit(
+    pub fn complete_provider_recovery_trial_failure_with_permit(
         &self,
         permit: &V3ProviderHealthProbePermit,
         now_ms: u64,
     ) -> Result<(), V3ProviderHealthError> {
-        self.complete_provider_cooldown_probe_failure_with_permit_and_signature(
+        self.complete_provider_recovery_trial_failure_with_permit_and_signature(
             permit, None, now_ms,
         )
     }
 
-    pub fn complete_provider_cooldown_probe_failure_with_permit_and_signature(
+    pub fn complete_provider_recovery_trial_failure_with_permit_and_signature(
         &self,
         permit: &V3ProviderHealthProbePermit,
         error_signature: Option<&str>,
@@ -1062,7 +957,7 @@ impl V3ProviderHealthStore {
         Ok(())
     }
 
-    pub fn cancel_provider_cooldown_probe(
+    pub fn cancel_provider_recovery_trial(
         &self,
         permit: &V3ProviderHealthProbePermit,
     ) -> Result<(), V3ProviderHealthError> {
@@ -1225,39 +1120,6 @@ impl V3ProviderHealthStore {
         let key = health_key(provider_id, interface_id, auth_alias, model_id)
             .with_session(session_key_for_scope(failure_session_scope));
         self.availability_from_projection(&key, now_ms)
-    }
-
-    pub fn provider_cooldown_probe_keys_due(
-        &self,
-        _now_ms: u64,
-    ) -> Result<Vec<(String, Option<String>, Option<String>)>, V3ProviderHealthError> {
-        Ok(Vec::new())
-    }
-
-    pub fn provider_cooldown_probe_next_deadline_ms(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-    ) -> Result<Option<u64>, V3ProviderHealthError> {
-        self.provider_cooldown_probe_next_deadline_ms_for_interface(
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-        )
-    }
-
-    pub fn provider_cooldown_probe_next_deadline_ms_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-    ) -> Result<Option<u64>, V3ProviderHealthError> {
-        let key = health_key(provider_id, interface_id, auth_alias, model_id);
-        let projection = self.projection_for_key(&key, now_unix_ms());
-        Ok(projection.cooldown_until_ms)
     }
 
     pub fn cooldown_entries(&self, now_ms: u64) -> Vec<V3CooldownPoolEntry> {

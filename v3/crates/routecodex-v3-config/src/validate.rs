@@ -1,6 +1,6 @@
 use crate::types::*;
-use crate::{looks_like_secret_literal, validation, V3ConfigError};
 use crate::{memory_raw_capture::compile_memory_raw_capture, runtime_config::compile_runtime};
+use crate::{validation, V3ConfigError};
 mod auth;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -35,8 +35,7 @@ pub(crate) fn build_resource_registry(
         collect_providers_using_default_model(&authoring.forwarders, &authoring.route_groups);
     let compiled_providers =
         compile_providers(authoring.providers, &providers_using_default_model)?;
-    let providers = compiled_providers.providers;
-    let provider_error_action_policies = compiled_providers.provider_error_action_policies;
+    let providers = compiled_providers;
     let forwarders = compile_forwarders(authoring.forwarders, &providers)?;
     crate::validate_relations::validate_client_aliases(&providers, &forwarders)?;
     let route_groups = compile_route_groups(authoring.route_groups, &providers, &forwarders)?;
@@ -67,7 +66,7 @@ pub(crate) fn build_resource_registry(
         route_groups,
         features,
         debug: compile_debug(authoring.debug)?,
-        error: compile_error(authoring.error, provider_error_action_policies)?,
+        error: compile_error(authoring.error)?,
         admin_webui,
         memory_raw_capture: compile_memory_raw_capture(authoring.memory_raw_capture)?,
         runtime: compile_runtime(authoring.runtime)?,
@@ -677,17 +676,11 @@ fn compile_server_execution(
     })
 }
 
-struct V3CompiledProviders {
-    providers: BTreeMap<String, V3ProviderManifest>,
-    provider_error_action_policies: Vec<V3ProviderErrorActionPolicyAuthoringConfig>,
-}
-
 fn compile_providers(
     authoring: BTreeMap<String, V3ProviderAuthoringConfig>,
     providers_using_default_model: &BTreeSet<String>,
-) -> Result<V3CompiledProviders, V3ConfigError> {
+) -> Result<BTreeMap<String, V3ProviderManifest>, V3ConfigError> {
     let mut providers = BTreeMap::new();
-    let mut provider_error_action_policies = Vec::new();
     for (id, provider) in authoring {
         require_id("provider", &id)?;
         if !provider.legacy_provider_type.trim().is_empty() {
@@ -799,7 +792,6 @@ fn compile_providers(
         let provider_type = default_interface.provider_type.clone();
         let base_url = default_interface.base_url.clone();
         let responses = default_interface.responses.clone();
-        let semantic_policy_provider_type = (interfaces.len() == 1).then(|| provider_type.clone());
         let health = compile_provider_health(&id, provider.health)?;
         let provider_request_cleanup =
             compile_provider_request_cleanup(&id, provider.provider_request_cleanup)?;
@@ -812,21 +804,6 @@ fn compile_providers(
                 .compatibility_profile
                 .or_else(|| resolve_v3_native_provider_default_compatibility_profile(&id)),
         );
-        let semantic_error_policy = provider.semantic_error_policy;
-        provider_error_action_policies.extend(semantic_error_policy.into_iter().map(|policy| {
-            V3ProviderErrorActionPolicyAuthoringConfig {
-                policy_id: policy.policy_id,
-                scope: V3ProviderErrorPolicyScopeAuthoringConfig {
-                    provider_id: Some(id.clone()),
-                    provider_type: semantic_policy_provider_type.clone(),
-                    model_id: None,
-                    routing_group: None,
-                },
-                matcher: policy.matcher,
-                path: policy.path,
-                action: policy.action,
-            }
-        }));
         providers.insert(
             id.clone(),
             V3ProviderManifest {
@@ -863,10 +840,7 @@ fn compile_providers(
             },
         );
     }
-    Ok(V3CompiledProviders {
-        providers,
-        provider_error_action_policies,
-    })
+    Ok(providers)
 }
 
 fn collect_providers_using_default_model(
@@ -1600,9 +1574,9 @@ pub(crate) fn compile_debug(
     })
 }
 
-mod provider_error_policy;
+mod error_policy;
 
-use provider_error_policy::{compile_error, validate_selection_weight};
+use error_policy::{compile_error, validate_selection_weight};
 
 fn compile_admin_webui(
     authoring: V3AdminWebuiAuthoringConfig,

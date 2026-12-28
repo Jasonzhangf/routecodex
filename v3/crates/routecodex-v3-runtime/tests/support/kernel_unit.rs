@@ -2,8 +2,8 @@ use super::*;
 use async_trait::async_trait;
 use routecodex_v3_config::*;
 use routecodex_v3_provider_responses::{
-    V3ProviderAvailabilityReader, V3ProviderError, V3ProviderFailureCooldownScope,
-    V3ProviderFailurePolicy, V3ProviderHttpFailure, V3ProviderResp14Raw, V3ProviderResponseHeader,
+    V3ProviderAvailabilityReader, V3ProviderError,
+    V3ProviderHttpFailure, V3ProviderResp14Raw, V3ProviderResponseHeader,
     V3Transport13ResponsesHttpRequest,
 };
 use serde_json::json;
@@ -894,7 +894,7 @@ fn direct_protocol_plan_uses_exact_identity_cooldown_across_sessions() {
     for offset in 0..recoverable_threshold {
         provider_health
             .store()
-            .record_provider_failure_in_session_with_policy_for_interface(
+            .record_provider_failure_in_session_for_interface(
                 &session_a,
                 "first",
                 "default",
@@ -903,16 +903,6 @@ fn direct_protocol_plan_uses_exact_identity_cooldown_across_sessions() {
                 Some("controlled protocol plan cooldown"),
                 None,
                 now + u64::from(offset),
-                Some(V3ProviderFailurePolicy {
-                    failure_threshold: recoverable_threshold,
-                    cooldown_ms: 3_600_000,
-                    probe_interval_ms: 900_000,
-                    max_probe_interval_ms: None,
-                    long_probe_backoff: false,
-                    until_restart: false,
-                    advisory_probe: false,
-                    cooldown_scope: V3ProviderFailureCooldownScope::ProviderKeyModel,
-                }),
             )
             .expect("session A failure should be recorded");
     }

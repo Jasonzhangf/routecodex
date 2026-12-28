@@ -116,7 +116,7 @@ fn superseded_business_recovery_success_does_not_mutate_newer_episode_or_skip_or
     assert_eq!(settled.effective_weight_milli, newer.effective_weight_milli);
     assert_eq!(
         settled.blocked_scopes,
-        vec!["provider_cooldown_probe_pending".to_string()]
+        vec!["provider_health_cooling".to_string()]
     );
     assert!(
         control

@@ -1,3 +1,4 @@
+mod diagnostic_probe;
 mod error;
 mod health;
 pub mod in_flight_tracker;
@@ -5,9 +6,8 @@ pub mod key_health;
 mod opencode_zen_headers;
 pub mod probe;
 mod provider_auth;
-mod provider_cooldown_probe;
 mod provider_identity;
-pub use provider_cooldown_probe::V3ProviderCooldownProbeKey;
+pub use diagnostic_probe::V3ProviderDiagnosticProbeKey;
 pub mod raw_response;
 mod shared;
 pub mod transport;
@@ -24,9 +24,8 @@ pub use health::{
     provider_correlation_signature, V3CooldownEnabledOp, V3CooldownEntryKind,
     V3CooldownLifecycleState, V3CooldownOp, V3CooldownOpContext, V3CooldownTransitionPlan,
     V3ProviderAllAvailable, V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader,
-    V3ProviderAvailabilityRegistry, V3ProviderFailureCooldownScope, V3ProviderFailurePolicy,
-    V3ProviderFailureRecord, V3ProviderHealthError, V3ProviderHealthListenerScope,
-    V3ProviderHealthStore, V3ProviderMatchedPolicyRule, V3ProviderSessionAvailabilityReader,
+    V3ProviderAvailabilityRegistry, V3ProviderFailureRecord, V3ProviderHealthError,
+    V3ProviderHealthListenerScope, V3ProviderHealthStore, V3ProviderSessionAvailabilityReader,
     V3_COOLDOWN_MANUAL_MAX_MS,
 };
 pub use key_health::{

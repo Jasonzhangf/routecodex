@@ -1084,13 +1084,10 @@ data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"late
             "{case} failed-attempt bytes crossed the Broker boundary: {client_error}"
         );
 
-        let probe_keys = provider_health
-            .store()
-            .provider_cooldown_probe_keys_due(u64::MAX)
-            .expect("isolated failure probe inventory");
+        let cooldown_entries = provider_health.store().cooldown_entries(u64::MAX);
         assert!(
-            probe_keys.is_empty(),
-            "{case} response-processing failure must not create a cooldown probe: {probe_keys:?}"
+            cooldown_entries.is_empty(),
+            "{case} response-processing failure must not create a cooldown: {cooldown_entries:?}"
         );
         for identity in [server_id.to_string(), format!("{server_id}_spare")] {
             assert!(
@@ -1140,8 +1137,7 @@ data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"late
         assert!(
             provider_health
                 .store()
-                .provider_cooldown_probe_keys_due(u64::MAX)
-                .expect("isolated failure probe inventory")
+                .cooldown_entries(u64::MAX)
                 .is_empty(),
             "{case} repeated response-processing failure must stay health-neutral"
         );
@@ -1202,8 +1198,7 @@ async fn malformed_then_terminal_sse_keeps_fresh_request_immediate() {
             .all(|attempt| attempt.wait_ms.is_none()));
         assert!(provider_health
             .store()
-            .provider_cooldown_probe_keys_due(u64::MAX)
-            .expect("provider cooldown probe inventory")
+            .cooldown_entries(u64::MAX)
             .is_empty());
         assert!(
             provider_health
@@ -1877,13 +1872,12 @@ fn manifest_with_action_gate_spare(
 
 fn manifest_with_two_providers_for_scope(
     scope: &str,
-    reselect_before_same_candidate_retry: bool,
+    _reselect_before_same_candidate_retry: bool,
 ) -> routecodex_v3_config::V3Config05ManifestPublished {
     ensure_gemini_relay_test_state_dir();
     let source = format!(
         r#"
 version = 3
-{error_section}
 
 {hub_v1_declaration}
 
@@ -1934,11 +1928,6 @@ targets = [
 "#,
         hub_v1_declaration = hub_v1_test_declaration(),
         server_execution = hub_v1_server_execution(scope),
-        error_section = if reselect_before_same_candidate_retry {
-            "[error]\nprovider_error_default_path = [\n  { step = \"wait_retry\", retry_mode = \"reselect_before_client_projection\", max_attempts = 1, backoff_ms = 0 },\n  { step = \"cooldown\", scope = \"provider_model\", duration_ms = 900000 },\n  { step = \"project\", reason_code = \"provider_failure\" }\n]"
-        } else {
-            ""
-        },
     );
     compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap()
 }

@@ -48,7 +48,7 @@ pub const OBJECTS: &[ObjectRule] = &[
     ObjectRule::new(
         "HealthIdentity",
         "complete_health_key",
-        "V3ProviderHealthStore::adaptive_history",
+        "V3ProviderHealthStore::machine",
         "V3ProviderSchedulingReader",
         "routecodex-v3-provider-responses",
         true,
@@ -56,7 +56,7 @@ pub const OBJECTS: &[ObjectRule] = &[
     ObjectRule::new(
         "CooldownEpisode",
         "cooldown_probe_key",
-        "V3ProviderHealthStore::provider_cooldown_probes",
+        "V3ProviderHealthStore::machine",
         "V3ProviderAvailabilityReader",
         "routecodex-v3-provider-responses",
         true,
@@ -64,7 +64,7 @@ pub const OBJECTS: &[ObjectRule] = &[
     ObjectRule::new(
         "RecoveryTrialPermit",
         "acquisition_id",
-        "V3ProviderCooldownProbeState::active_probe",
+        "V3ProviderHealthPermit",
         "V3ProviderHealthProbePermit",
         "routecodex-v3-provider-responses",
         true,

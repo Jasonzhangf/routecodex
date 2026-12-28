@@ -3,7 +3,7 @@
 //! diagnostics and never schedules background health probes.
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub struct V3ProviderCooldownProbeKey {
+pub struct V3ProviderDiagnosticProbeKey {
     pub provider_id: String,
     pub interface_id: String,
     pub auth_alias: Option<String>,

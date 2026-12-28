@@ -458,7 +458,6 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
         failure.status,
         failure_error_type(&failure),
         provider_failure_message(&failure),
-        None,
         state,
         response_processing_code,
         active_source,
@@ -626,8 +625,7 @@ pub fn provider_http_failure(
     body: &[u8],
     _provider_id: &str,
 ) -> V3RelayProviderFailure {
-    let body =
-        crate::provider_error_policy_matching::decode_provider_http_error(status, body, true);
+    let body = crate::provider_http_error::decode_provider_http_error(status, body, true);
     V3RelayProviderFailure {
         status,
         provider_status: Some(status),

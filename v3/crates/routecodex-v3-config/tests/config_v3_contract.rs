@@ -2,8 +2,7 @@
 use routecodex_v3_config::{
     compile_v3_config_05_manifest, default_v3_config_path, parse_v3_config_02_authoring,
     resolve_v3_http_sse_keepalive_ms, V3ConfigStore, V3HubFixedNode, V3HubHookPhase,
-    V3HubHookRequirement, V3ProviderDispositionStepManifest, V3ProviderErrorRetryMode,
-    V3RouteTargetKind, V3SelectionStrategy, V3_DEFAULT_HTTP_SSE_KEEPALIVE_MS,
+    V3HubHookRequirement, V3RouteTargetKind, V3SelectionStrategy, V3_DEFAULT_HTTP_SSE_KEEPALIVE_MS,
 };
 use std::fs;
 
@@ -14,49 +13,21 @@ fn issue2f2ab62_internal_defaults_compile_with_supported_error_semantics() {
     let mut authoring = parse_v3_config_02_authoring(FULL_CONFIG).unwrap();
     authoring.error = routecodex_v3_config::internal::v3_internal_user_config_authoring().error;
     let manifest = compile_v3_config_05_manifest(authoring).unwrap();
-    assert!(matches!(
-        &manifest.error.provider_error_default_path[..],
-        [V3ProviderDispositionStepManifest::WaitRetry {
-            retry_mode: V3ProviderErrorRetryMode::ReselectBeforeClientProjection,
-            max_attempts: 1, backoff_ms: 0, ..
-        }, V3ProviderDispositionStepManifest::Cooldown {
-            duration_ms: Some(5000), ..
-        }, V3ProviderDispositionStepManifest::Project { reason_code, public_code: None }]
-            if reason_code == "provider_failure"
-    ));
+    assert!(manifest.error.policies.is_empty());
+    assert!(!FULL_CONFIG.contains("semantic_error_policy"));
 }
 
 #[test]
-fn issue2f2ab62_rejects_retired_client_error_projection_policy() {
-    for declaration in [
-        "client_error_projection_policy = []",
-        "client_error_projection_policy = [{ policy_id = 'retired', match = { reason_code = 'provider_failure' }, projection = { public_code = 'upstream_failure', message_mode = 'code_only' } }]",
+fn rejects_retired_provider_error_disposition_dsl() {
+    for source in [
+        "version = 3\n[error]\nprovider_error_default_path = [{ step = 'project', reason_code = 'provider_failure' }]\n",
+        "version = 3\n[[error.provider_error_action_policy]]\npolicy_id = 'retired'\n",
+        "version = 3\n[servers.primary]\nbind = '127.0.0.1'\nport = 4444\nrouting_group = 'primary'\nendpoints = ['responses']\n[providers.p]\ntype = 'responses'\nbase_url = 'http://p.invalid/v1'\ndefault_model = 'm'\nauth = { type = 'api_key', entries = [{ alias = 'k', env = 'P_KEY' }] }\n[[providers.p.semantic_error_policy]]\npolicy_id = 'retired'\n",
     ] {
-        let source = format!("version = 3\n[error]\n{declaration}\n");
-        let error = parse_v3_config_02_authoring(&source).expect_err("retired policy must be rejected");
-        assert!(error.to_string().contains("unknown field `client_error_projection_policy`"), "{error}");
+        let error = parse_v3_config_02_authoring(source)
+            .expect_err("retired provider error disposition DSL must be rejected");
+        assert!(error.to_string().contains("unknown field"), "{error}");
     }
-}
-
-#[test]
-fn issue2f2ab62_rejects_retired_project_status() {
-    let source = "version = 3\n[error]\nprovider_error_default_path = [{ step = 'project', reason_code = 'provider_failure', status = 503 }]";
-    let error = parse_v3_config_02_authoring(source).expect_err("retired status must be rejected");
-    assert!(
-        error.to_string().contains("unknown field `status`"),
-        "{error}"
-    );
-}
-
-#[test]
-fn issue2f2ab62_rejects_retired_project_message_mode() {
-    let source = "version = 3\n[error]\nprovider_error_default_path = [{ step = 'project', reason_code = 'provider_failure', message_mode = 'code_only' }]";
-    let error =
-        parse_v3_config_02_authoring(source).expect_err("retired message_mode must be rejected");
-    assert!(
-        error.to_string().contains("unknown field `message_mode`"),
-        "{error}"
-    );
 }
 
 const FULL_CONFIG: &str = r#"
@@ -101,24 +72,6 @@ responses = { process = "chat", streaming = "always" }
 concurrency = { max_in_flight = 8, acquire_timeout_ms = 60000, stale_lease_ms = 300000 }
 health = { enabled = true }
 provider_request_cleanup = { historical_fields = ["reasoning.encrypted_content"] }
-
-[[providers.cc.semantic_error_policy]]
-policy_id = "cc_200_diagnostic_zero_usage"
-
-[providers.cc.semantic_error_policy.match]
-http_status = 200
-
-[providers.cc.semantic_error_policy.match.sse]
-finish_reason = "stop"
-usage_total_tokens = 0
-content_contains_any = ["provider diagnostic text"]
-
-[providers.cc.semantic_error_policy.action]
-kind = "periodic_recovery"
-reason_code = "provider_diagnostic_zero_usage"
-retry_mode = "reselect_before_client_projection"
-cooldown_ms = 300000
-disable_scope = "provider_model"
 
 [providers.cc.models."gpt-5.5"]
 wire_name = "gpt-5.5"
@@ -538,30 +491,6 @@ fn parses_full_config_v3_without_interpreting_targets() {
         manifest.error.policies["provider_unavailable"].max_attempts,
         Some(3)
     );
-    let provider_error_policy = &manifest.error.provider_error_action_policy[0];
-    assert_eq!(
-        provider_error_policy.policy_id,
-        "cc_200_diagnostic_zero_usage"
-    );
-    assert_eq!(
-        provider_error_policy.scope.provider_id.as_deref(),
-        Some("cc")
-    );
-    assert_eq!(
-        provider_error_policy.scope.provider_type.as_deref(),
-        Some("responses")
-    );
-    assert_eq!(provider_error_policy.matcher.http_status, Some(200));
-    assert_eq!(
-        provider_error_policy.matcher.finish_reason.as_deref(),
-        Some("stop")
-    );
-    assert_eq!(provider_error_policy.matcher.usage_total_tokens, Some(0));
-    assert_eq!(
-        provider_error_policy.action.kind.as_str(),
-        "periodic_recovery"
-    );
-    assert_eq!(provider_error_policy.action.cooldown_ms, Some(300000));
 
     let route_target = &manifest.route_groups["primary"].pools["default"].targets[0];
     assert_eq!(route_target.kind, V3RouteTargetKind::Forwarder);
@@ -1255,144 +1184,6 @@ fn rejects_unknown_fields_and_secret_literals() {
 }
 
 #[test]
-fn validates_provider_error_policy_manifest_rules() {
-    let missing_scope = format!(
-        r#"{FULL_CONFIG}
-
-[[error.provider_error_action_policy]]
-policy_id = "global_unscoped_text_matcher"
-
-[error.provider_error_action_policy.match]
-content_contains_any = ["provider diagnostic text"]
-
-[error.provider_error_action_policy.action]
-kind = "recoverable_no_penalty"
-reason_code = "provider_diagnostic"
-retry_mode = "reselect_before_client_projection"
-"#
-    );
-    let error =
-        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&missing_scope).unwrap())
-            .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("text matcher requires provider-specific scope"),
-        "{error}"
-    );
-
-    let missing_cooldown = FULL_CONFIG.replace("cooldown_ms = 300000\n", "");
-    let error =
-        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&missing_cooldown).unwrap())
-            .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("periodic_recovery requires cooldown_ms"),
-        "{error}"
-    );
-
-    let secret_text = FULL_CONFIG.replace("provider diagnostic text", "sk-secret-value");
-    let error = compile_v3_config_05_manifest(parse_v3_config_02_authoring(&secret_text).unwrap())
-        .unwrap_err();
-    assert!(error.to_string().contains("content matcher"), "{error}");
-}
-
-#[test]
-fn compiles_manifest_disposition_path_and_rejects_invalid_step_order() {
-    let path_config = format!(
-        r#"{FULL_CONFIG}
-
-[[error.provider_error_action_policy]]
-policy_id = "subscription_invalid_global"
-
-[error.provider_error_action_policy.match]
-http_status = 401
-provider_code = "missing_token"
-
-[[error.provider_error_action_policy.path]]
-step = "wait_retry"
-retry_mode = "reselect_before_client_projection"
-max_attempts = 3
-backoff_ms = 100
-
-[[error.provider_error_action_policy.path]]
-step = "cooldown"
-scope = "provider_instance"
-duration_ms = 3600000
-provider_global_failure = true
-
-[[error.provider_error_action_policy.path]]
-step = "project"
-reason_code = "subscription_invalid_without_token"
-"#
-    );
-    let manifest =
-        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&path_config).unwrap()).unwrap();
-    let policy = manifest
-        .error
-        .provider_error_action_policy
-        .iter()
-        .find(|policy| policy.policy_id == "subscription_invalid_global")
-        .unwrap();
-    assert_eq!(policy.path.len(), 3);
-    assert!(policy.action.provider_global_failure);
-
-    let ambiguous = path_config.replacen(
-        "[[error.provider_error_action_policy.path]]",
-        "[error.provider_error_action_policy.action]\nkind = \"periodic_recovery\"\nreason_code = \"ambiguous\"\nretry_mode = \"none\"\ncooldown_ms = 3600000\n\n[[error.provider_error_action_policy.path]]",
-        1,
-    );
-    let error = compile_v3_config_05_manifest(parse_v3_config_02_authoring(&ambiguous).unwrap())
-        .unwrap_err();
-    assert!(
-        error.to_string().contains("both action and path"),
-        "{error}"
-    );
-
-    let invalid = path_config.replace(
-        "step = \"cooldown\"\nscope = \"provider_instance\"\nduration_ms = 3600000\nprovider_global_failure = true",
-        "step = \"project\"\nreason_code = \"early_project\"",
-    );
-    let error =
-        compile_v3_config_05_manifest(parse_v3_config_02_authoring(&invalid).unwrap()).unwrap_err();
-    assert!(
-        error.to_string().contains("project must be the final step"),
-        "{error}"
-    );
-}
-
-#[test]
-fn rejects_duplicate_provider_error_policy_ids_across_provider_local_and_global_surfaces() {
-    let duplicate = format!(
-        r#"{FULL_CONFIG}
-
-[[error.provider_error_action_policy]]
-policy_id = "cc_200_diagnostic_zero_usage"
-
-[error.provider_error_action_policy.scope]
-provider_id = "cc"
-
-[error.provider_error_action_policy.match]
-http_status = 503
-
-[error.provider_error_action_policy.action]
-kind = "recoverable_no_penalty"
-reason_code = "provider_unavailable"
-retry_mode = "reselect_before_client_projection"
-"#
-    );
-    let error = compile_v3_config_05_manifest(parse_v3_config_02_authoring(&duplicate).unwrap())
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("duplicate provider error action policy cc_200_diagnostic_zero_usage"),
-        "{error}"
-    );
-}
-
-#[test]
 fn validates_provider_model_and_forwarder_references() {
     let invalid = FULL_CONFIG.replace(
         "provider = \"cc\", model = \"gpt-5.5\", key = \"key1\"",
@@ -1761,47 +1552,6 @@ fn enforces_hook_resource_and_optional_contracts() {
 }
 
 #[test]
-fn provider_response_error_policy_accepts_full_path_and_injects_provider_scope() {
-    let raw = FULL_CONFIG.replace(
-        "[[providers.cc.semantic_error_policy]]\npolicy_id = \"cc_200_diagnostic_zero_usage\"",
-        "[[providers.cc.response_error_policy]]\npolicy_id = \"cc_200_diagnostic_zero_usage\"",
-    )
-    .replace(
-        "[providers.cc.semantic_error_policy.match]",
-        "[providers.cc.response_error_policy.match]",
-    )
-    .replace(
-        "[providers.cc.semantic_error_policy.match.sse]",
-        "[providers.cc.response_error_policy.match.sse]",
-    )
-    .replace(
-        "[providers.cc.semantic_error_policy.action]\nkind = \"periodic_recovery\"\nreason_code = \"provider_diagnostic_zero_usage\"\nretry_mode = \"reselect_before_client_projection\"\ncooldown_ms = 300000\ndisable_scope = \"provider_model\"",
-        "[[providers.cc.response_error_policy.path]]\nstep = \"wait_retry\"\nretry_mode = \"retry_same\"\nmax_attempts = 3\nbackoff_ms = 1000\nbackoff_multiplier = 2\n\n[[providers.cc.response_error_policy.path]]\nstep = \"cooldown\"\nscope = \"provider_model\"\nduration_ms = 300000\n\n[[providers.cc.response_error_policy.path]]\nstep = \"project\"\nreason_code = \"provider_diagnostic_zero_usage\"\npublic_code = \"upstream_overloaded\"",
-    );
-    let manifest = compile_v3_config_05_manifest(parse_v3_config_02_authoring(&raw).unwrap())
-        .expect("provider-local full path must compile");
-    let policy = &manifest.error.provider_error_action_policy[0];
-    assert_eq!(policy.scope.provider_id.as_deref(), Some("cc"));
-    assert_eq!(policy.scope.provider_type.as_deref(), Some("responses"));
-    assert!(matches!(
-        policy.path.first(),
-        Some(V3ProviderDispositionStepManifest::WaitRetry {
-            retry_mode: V3ProviderErrorRetryMode::RetrySame,
-            max_attempts: 3,
-            backoff_ms: 1000,
-            backoff_multiplier: Some(2),
-        })
-    ));
-    assert!(matches!(
-        policy.path.last(),
-        Some(V3ProviderDispositionStepManifest::Project {
-            public_code: Some(code),
-            ..
-        }) if code == "upstream_overloaded"
-    ));
-}
-
-#[test]
 fn p5_ws2_validate_preserves_unknown_capability_and_execution_declarations() {
     let unknown_capability = FULL_CONFIG.replace(
         "capabilities = [\"text\", \"reasoning\", \"tools\"]",
@@ -2124,62 +1874,6 @@ allowed_transports = ["json", "sse"]
 "#;
 
 #[test]
-fn path_only_provider_error_policy_compiles_project_step_fields_into_action() {
-    let source = r#"
-version = 3
-[servers.__SCOPE__]
-bind = "127.0.0.1"
-port = 5555
-routing_group = "__SCOPE__"
-endpoints = ["responses"]
-[providers.first]
-type = "responses"
-base_url = "http://first.invalid/v1"
-default_model = "gpt-test"
-auth = { type = "api_key", entries = [{ alias = "key1", env = "FIRST_KEY" }] }
-[providers.first.models.gpt-test]
-wire_name = "gpt-test"
-capabilities = ["text", "tools"]
-[route_groups.__SCOPE__.pools.default]
-selection = { strategy = "priority" }
-targets = [
-  { kind = "provider_model", provider = "first", model = "gpt-test", key = "key1", priority = 1 }
-]
-[[error.provider_error_action_policy]]
-policy_id = "path_only"
-scope = { provider_type = "responses", model_id = "gpt-test" }
-match = { http_status = 429 }
-
-[[error.provider_error_action_policy.path]]
-step = "project"
-reason_code = "path_rate_limit"
-public_code = "E_PATH_RATE_LIMIT"
-"#
-    .replace("__SCOPE__", "path_only_policy");
-    let authoring = parse_v3_config_02_authoring(&source).unwrap();
-    let manifest = compile_v3_config_05_manifest(authoring).unwrap();
-    let policy = manifest
-        .error
-        .provider_error_action_policy
-        .iter()
-        .find(|policy| policy.policy_id == "path_only")
-        .expect("path-only policy must compile");
-    assert_eq!(policy.action.reason_code, "path_rate_limit");
-    let project = policy
-        .path
-        .iter()
-        .find_map(|step| match step {
-            routecodex_v3_config::V3ProviderDispositionStepManifest::Project {
-                reason_code,
-                public_code,
-            } => Some((reason_code.as_str(), public_code.as_deref())),
-            _ => None,
-        })
-        .expect("path must carry the project step");
-    assert_eq!(project, ("path_rate_limit", Some("E_PATH_RATE_LIMIT")));
-}
-
-#[test]
 fn v3_native_inline_opencode_go_defaults_to_deepseek_console_go_compat_profile() {
     // v3-native inline provider 与 v2 provider-directory 路径共享同一份
     // compatibility profile 默认映射：opencode-go 未显式声明
@@ -2340,18 +2034,6 @@ auth = { type = "api_key", entries = [{ alias = "key1", env = "MULTI_KEY" }] }
 capabilities = ["text"]
 supports_streaming = true
 
-[[providers.multi.semantic_error_policy]]
-policy_id = "multi_diagnostic"
-[providers.multi.semantic_error_policy.match]
-http_status = 200
-content_contains_any = ["diagnostic"]
-[providers.multi.semantic_error_policy.action]
-kind = "periodic_recovery"
-reason_code = "provider_diagnostic"
-retry_mode = "reselect_before_client_projection"
-cooldown_ms = 300000
-disable_scope = "provider_model"
-
 [providers.multi.interfaces.responses]
 enabled = true
 type = "responses"
@@ -2375,17 +2057,6 @@ targets = [{ kind = "provider_model", provider = "multi", model = "gpt-test", ke
     assert_eq!(target.key.as_deref(), Some("key1"));
     assert_eq!(target.model.as_deref(), Some("gpt-test"));
     assert_eq!(target.priority, Some(7));
-
-    let provider_policy = manifest
-        .error
-        .provider_error_action_policy
-        .iter()
-        .find(|policy| policy.policy_id == "multi_diagnostic")
-        .expect("provider semantic policy must compile");
-    assert_eq!(
-        provider_policy.scope.provider_type, None,
-        "a provider-wide policy for multiple interfaces must not pin the default interface protocol"
-    );
 }
 
 #[test]
@@ -2466,22 +2137,6 @@ targets = [{ kind = "provider_model", provider = "multi", model = "gpt-test", pr
         error
             .to_string()
             .contains("cannot declare interfaces together with type/baseURL/responses"),
-        "unexpected error: {error}"
-    );
-}
-
-#[test]
-fn provider_error_policy_rejects_failure_threshold_combined_with_until_restart() {
-    let source = format!(
-        "{FULL_CONFIG}\n\n[error]\nprovider_error_default_path = [\n  {{ step = \"wait_retry\", retry_mode = \"reselect_before_client_projection\", max_attempts = 1, backoff_ms = 0 }},\n  {{ step = \"cooldown\", scope = \"provider_model\", until_restart = true, provider_global_failure = false, failure_threshold = 3 }},\n  {{ step = \"project\", reason_code = \"provider_failure\" }},\n]\n"
-    );
-    let authoring = parse_v3_config_02_authoring(&source).unwrap();
-    let error = compile_v3_config_05_manifest(authoring)
-        .expect_err("until_restart=true must reject failure_threshold");
-    assert!(
-        error
-            .to_string()
-            .contains("failure_threshold cannot be combined with until_restart=true"),
         "unexpected error: {error}"
     );
 }

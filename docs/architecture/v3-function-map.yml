@@ -76,34 +76,29 @@ features:
 - feature_id: v3.provider_key_health_model_granularity
   status: source_controlled_runtime_pending_live_replay
   change_risk: high
-  owner_kind: rust_v3_provider_key_health
+  owner_kind: rust_v3_provider_single_state_health
   owner_crates:
   - routecodex-v3-provider-responses
   owner_files:
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/runtime_projection.rs
-  - v3/crates/routecodex-v3-provider-responses/tests/provider_key_health_contract.rs
-  - v3/crates/routecodex-v3-provider-responses/tests/trial_success_reset.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
+  - v3/crates/routecodex-v3-provider-responses/src/key_health.rs
   resource_bindings:
   - v3.provider.key_health_state
   entry_symbols:
-  - V3ProviderHealthStore::record_provider_failure_action
-  - V3ProviderHealthStore::record_provider_key_success
-  - V3ProviderHealthStore::complete_probe_failure
-  - V3ProviderHealthStore::scheduling_projection
-  - V3ProviderHealthStore::provider_cooldown_probe_keys
+  - V3ProviderHealthStore::record_provider_failure_action_for_interface
+  - V3ProviderHealthStore::record_provider_key_success_for_interface
+  - V3ProviderHealthStore::scheduling_projection_for_key_with_interface
+  - V3ProviderHealthStore::complete_provider_recovery_trial_failure_with_permit
   - V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface
   - V3ProviderHealthStore::complete_provider_business_recovery_success_with_permit
   - V3ProviderHealthStore::complete_provider_business_recovery_success_in_session
   allowed_paths:
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/runtime_projection.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
   - v3/crates/routecodex-v3-provider-responses/src/key_health.rs
-  - v3/crates/routecodex-v3-provider-responses/tests/provider_key_health_contract.rs
-  - v3/crates/routecodex-v3-provider-responses/tests/trial_success_reset.rs
   - docs/architecture
-  - docs/design/v3-provider-health-scoring-cooldown-design.md
-  - docs/goals/v3-provider-health-scoring-cooldown-plan.md
+  - docs/design/v3-provider-health-single-state-design.md
   forbidden_paths:
   - request.normal_payload
   - response.client_payload
@@ -111,33 +106,27 @@ features:
   - v3/crates/routecodex-v3-target/src/lib.rs
   required_gates:
   - npm run test:v3-provider-health-contract
-  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-provider-responses --test trial_success_reset
   - npm run verify:v3-resource-map
   - npm run verify:v3-module-boundaries
-  - npm run verify:v3-provider-key-health-model-binding
-  - npm run test:v3-provider-key-health-model-binding-red-fixtures
   - git diff --check
 - feature_id: v3.provider_global_cooldown_persistence
   status: source_active_live_verification_required
+  owner_kind: rust_v3_provider_single_state_health
   owner_crate: routecodex-v3-provider-responses
   owner_files:
-  - v3/crates/routecodex-v3-provider-responses/src/global_cooldown.rs
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/persistence.rs
-  - v3/crates/routecodex-v3-provider-responses/tests/provider_global_cooldown_persistence_contract.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
   resource_bindings:
   - v3.provider.global_cooldown_persistence
   entry_symbols:
-  - V3ProviderCooldownCoordinator::load
-  - V3ProviderCooldownCoordinator::persisted_entries
-  - V3ProviderCooldownCoordinator::reset_probe_schedule_for_startup
-  - V3ProviderCooldownCoordinator::replace_entries
+  - V3ProviderHealthStore::from_manifest_for_listener
+  - V3ProviderHealthStore::flush_persistence
+  - V3ProviderHealthStore::availability_for_session_for_interface
+  - V3ProviderHealthStore::from_manifest
   allowed_paths:
   - v3/crates/routecodex-v3-server/tests/issued9fd985_port_local_health.rs
-  - v3/crates/routecodex-v3-provider-responses/src/global_cooldown.rs
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/persistence.rs
-  - v3/crates/routecodex-v3-provider-responses/tests/provider_global_cooldown_persistence_contract.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
   - v3/crates/routecodex-v3-server/tests/multi_listener_server.rs
   - v3/crates/routecodex-v3-server/tests/multi_listener_server/issue127_disabled_health.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
@@ -145,9 +134,7 @@ features:
   - docs/architecture
   required_gates:
   - npm run test:v3-compile-fail
-  - npm run test:v3-provider-global-cooldown-persistence
-  - npm run test:v3-port-local-provider-health
-  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server issue127_disabled_health_persistence_direct_public_blackbox -- --nocapture
+  - npm run test:v3-provider-health-contract
   - npm run verify:v3-resource-map
   - npm run verify:v3-module-boundaries
   - git diff --check
@@ -718,7 +705,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_state.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs
-  - v3/crates/routecodex-v3-runtime/src/provider_error_policy_matching.rs
+  - v3/crates/routecodex-v3-runtime/src/provider_http_error.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
   - v3/crates/routecodex-v3-runtime/src/operation_runner/error_decision.rs
   - v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err01_source_raised.rs
@@ -836,10 +823,10 @@ features:
   - V3ProviderHealthStore::availability
   - V3ProviderHealthStore::availability_for_session
   - V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface
-  - V3ProviderHealthStore::cancel_provider_cooldown_probe
+  - V3ProviderHealthStore::cancel_provider_recovery_trial
   - V3ProviderHealthStore::complete_provider_business_recovery_success_with_permit
   - V3ProviderHealthStore::complete_provider_business_recovery_success_in_session
-  - V3ProviderHealthStore::complete_provider_cooldown_probe_failure_with_permit
+  - V3ProviderHealthStore::complete_provider_recovery_trial_failure_with_permit
   - V3ProviderHealthStore::record_provider_key_success
   - V3ProviderFailureRuntimeHealth::diagnose_provider_once
   - V3ProviderFailureRuntimeHealth::aggregate_provider_probe_lifecycle
@@ -4939,20 +4926,20 @@ features:
   - routecodex-v3-server
   owner_files:
   - v3/crates/routecodex-v3-provider-responses/src/key_health.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/runtime_projection.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health_tests.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
   - v3/crates/routecodex-v3-provider-responses/src/probe.rs
   - v3/crates/provider-compat-core/src/opencode_zen_tcm.rs
   - v3/crates/routecodex-v3-cli/tests/provider_account_pool_blackbox.rs
   - v3/crates/routecodex-v3-error/src/lib.rs
   - v3/crates/routecodex-v3-error/src/subscription.rs
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/runtime_projection.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/health_chip.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/probe_schedule.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/rate_limit.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/manual.rs
-  - v3/crates/routecodex-v3-provider-responses/src/provider_cooldown_probe.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health.rs
+  - v3/crates/routecodex-v3-provider-responses/src/probe.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/cooldown_ops.rs
+  - v3/crates/routecodex-v3-provider-responses/src/diagnostic_probe.rs
   - v3/crates/routecodex-v3-provider-responses/src/in_flight_tracker.rs
   - v3/crates/routecodex-v3-provider-responses/src/transport.rs
   - v3/crates/routecodex-v3-provider-responses/src/transport/probe.rs
@@ -5027,10 +5014,10 @@ features:
   - V3ProviderHealthStore::record_provider_key_success
   - V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface
   - V3ProviderHealthStore::provider_cooldown_probe_next_deadline_ms
-  - V3ProviderHealthStore::cancel_provider_cooldown_probe
+  - V3ProviderHealthStore::cancel_provider_recovery_trial
   - V3ProviderHealthStore::complete_provider_business_recovery_success_with_permit
   - V3ProviderHealthStore::complete_provider_business_recovery_success_in_session
-  - V3ProviderHealthStore::complete_provider_cooldown_probe_failure_with_permit
+  - V3ProviderHealthStore::complete_provider_recovery_trial_failure_with_permit
   - V3ExecutionControl::acquire_business_recovery_trial
   - V3ExecutionControl::settle_business_recovery_success
   - V3ExecutionControl::settle_business_recovery_failure
@@ -5074,15 +5061,15 @@ features:
   - v3/crates/routecodex-v3-cli/tests/provider_account_pool_blackbox.rs
   - v3/crates/routecodex-v3-error/src/lib.rs
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/runtime_projection.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health_tests.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/persistence.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/health_chip.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/probe_schedule.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/rate_limit.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/manual.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health.rs
   - v3/crates/routecodex-v3-provider-responses/src/probe.rs
-  - v3/crates/routecodex-v3-provider-responses/src/provider_cooldown_probe.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/cooldown_ops.rs
+  - v3/crates/routecodex-v3-provider-responses/src/probe.rs
+  - v3/crates/routecodex-v3-provider-responses/src/diagnostic_probe.rs
   - v3/crates/routecodex-v3-provider-responses/src/in_flight_tracker.rs
   - v3/crates/routecodex-v3-provider-responses/src/transport.rs
   - v3/crates/routecodex-v3-provider-responses/src/transport/probe.rs
@@ -5207,7 +5194,6 @@ features:
   - v3-provider-action-gate-50
   - v3-provider-action-gate-51
   entry_symbols:
-  - V3ProviderSemanticErrorPolicyAuthoringConfig
   - V3ProviderFailureDirective
   - run_v3_relay_provider_failure_policy
   - v3_provider_attempt_has_deliverable_business_content
@@ -5622,7 +5608,7 @@ features:
   - v3/crates/routecodex-v3-error/src/lib.rs
   - v3/crates/routecodex-v3-error/src/subscription.rs
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/runtime_projection.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
   - v3/crates/routecodex-v3-provider-responses/src/lib.rs
   - v3/crates/routecodex-v3-target/src/lib.rs
   - v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
@@ -5658,7 +5644,7 @@ features:
   - v3/crates/routecodex-v3-server/tests/no_first_failure_cooldown_blackbox.rs
   - v3/crates/routecodex-v3-provider-responses/src/key_health.rs
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/runtime_projection.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
   - v3/crates/routecodex-v3-provider-responses/src/lib.rs
   - v3/crates/routecodex-v3-provider-responses/tests/**
   - v3/crates/routecodex-v3-target/src/lib.rs
@@ -6346,8 +6332,8 @@ features:
   - routecodex-v3-provider-responses
   owner_files:
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/persistence.rs
-  - v3/crates/routecodex-v3-provider-responses/src/global_cooldown.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health.rs
   resource_bindings:
   - v3.provider.health_state
   - v3.provider.health_persistence_queue
@@ -6358,8 +6344,8 @@ features:
   - V3ProviderHealthPersistenceWriter::flush_snapshot
   allowed_paths:
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/persistence.rs
-  - v3/crates/routecodex-v3-provider-responses/src/global_cooldown.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health.rs
   - v3/crates/routecodex-v3-provider-responses/tests
   - docs/architecture
   forbidden_paths:

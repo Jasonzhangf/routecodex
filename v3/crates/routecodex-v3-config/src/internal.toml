@@ -22,13 +22,6 @@ responses_direct = true
 debug_events = true
 strip_client_response_id = true
 
-[error]
-provider_error_default_path = [
-  { step = "wait_retry", retry_mode = "reselect_before_client_projection", max_attempts = 1, backoff_ms = 0 },
-  { step = "cooldown", scope = "provider_model", duration_ms = 5000, provider_global_failure = false },
-  { step = "project", reason_code = "provider_failure" },
-]
-
 [route_groups.routecodex_v3_4444]
 compact_route_object = "compact-default"
 route_policies = [

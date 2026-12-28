@@ -461,9 +461,9 @@ chains:
     from_node: V3ProviderHealthStore
     to_node: V3ProviderCooldownCoordinator
     caller_symbol: start_provider_health_persistence
-    caller_file: v3/crates/routecodex-v3-provider-responses/src/health/persistence.rs
+    caller_file: v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
     callee_symbol: V3ProviderCooldownCoordinator::load
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/global_cooldown.rs
+    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
     status: anchored
     owner_feature_id: v3.provider_global_cooldown_persistence
     resource_flow:
@@ -7823,7 +7823,7 @@ chains:
     caller_symbol: V3ExecutionControl::acquire_business_recovery_trial
     caller_file: v3/crates/routecodex-v3-runtime/src/execution_control.rs
     callee_symbol: V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health/probe_schedule.rs
+    callee_file: v3/crates/routecodex-v3-provider-responses/src/probe.rs
     status: anchored
     owner_feature_id: v3.provider_global_subscription_probe
     resource_flow:
@@ -7903,7 +7903,7 @@ chains:
     caller_symbol: V3ProviderFailureRuntimeHealth::aggregate_provider_probe_scheduler
     caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs
     callee_symbol: V3ProviderHealthStore::provider_cooldown_probe_keys_with_interface
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health/probe_schedule.rs
+    callee_file: v3/crates/routecodex-v3-provider-responses/src/probe.rs
     status: anchored
     owner_feature_id: v3.provider_global_subscription_probe
     resource_flow:
@@ -8006,7 +8006,7 @@ chains:
     to_node: V3ProviderHealthStore
     caller_symbol: V3ExecutionControl::settle_business_recovery_failure
     caller_file: v3/crates/routecodex-v3-runtime/src/execution_control.rs
-    callee_symbol: V3ProviderHealthStore::complete_provider_cooldown_probe_failure_with_permit
+    callee_symbol: V3ProviderHealthStore::complete_provider_recovery_trial_failure_with_permit
     callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
     status: anchored
     owner_feature_id: v3.provider_global_subscription_probe
@@ -8021,8 +8021,8 @@ chains:
     to_node: V3ProviderHealthStore
     caller_symbol: V3ProviderProbeCancellationGuard::drop
     caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-    callee_symbol: V3ProviderHealthStore::cancel_provider_cooldown_probe
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health/probe_schedule.rs
+    callee_symbol: V3ProviderHealthStore::cancel_provider_recovery_trial
+    callee_file: v3/crates/routecodex-v3-provider-responses/src/probe.rs
     status: anchored
     owner_feature_id: v3.provider_global_subscription_probe
     resource_flow:
@@ -8053,7 +8053,7 @@ chains:
     to_node: V3ProviderHealthStore
     caller_symbol: V3ExecutionControl::settle_business_recovery_failure
     caller_file: v3/crates/routecodex-v3-runtime/src/execution_control.rs
-    callee_symbol: V3ProviderHealthStore::complete_provider_cooldown_probe_failure_with_permit
+    callee_symbol: V3ProviderHealthStore::complete_provider_recovery_trial_failure_with_permit
     callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
     status: anchored
     owner_feature_id: v3.provider_global_subscription_probe
@@ -9088,9 +9088,9 @@ chains:
     from_node: V3ExecutionControl06SuccessCommitted
     to_node: V3ExecutionControl07PersistenceQueued
     caller_symbol: persist_cooldown_state
-    caller_file: v3/crates/routecodex-v3-provider-responses/src/health/persistence.rs
+    caller_file: v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
     callee_symbol: V3ProviderHealthPersistenceTicket::enqueue
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health/persistence.rs
+    callee_file: v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
     status: anchored
     edge_kind: bounded_health_persistence_queue_after_write_guard_consumption
     owner_feature_id: v3.provider_health_persistence_isolation

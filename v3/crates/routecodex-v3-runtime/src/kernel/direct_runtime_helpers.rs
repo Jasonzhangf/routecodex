@@ -355,7 +355,7 @@ targets = [
                     base_weight,
                 );
                 p.available = false;
-                p.blocked_scopes = vec!["provider_key_health_cooldown".to_string()];
+                p.blocked_scopes = vec!["provider_health_cooling".to_string()];
                 p
             }
 
@@ -581,9 +581,7 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
         selected,
         active_keys,
         deterministic_sample: context.deterministic_sample,
-        matched_policy: None,
         source_stage,
-        status,
         error_type: error_type_owned.as_deref(),
         message: &message_owned,
         health_error_code_override: None,

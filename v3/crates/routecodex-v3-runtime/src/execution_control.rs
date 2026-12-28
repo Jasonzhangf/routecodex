@@ -163,7 +163,7 @@ struct V3BusinessRecoveryTrialGuard {
 
 impl Drop for V3BusinessRecoveryTrialGuard {
     fn drop(&mut self) {
-        let _ = self.store.cancel_provider_cooldown_probe(&self.permit);
+        let _ = self.store.cancel_provider_recovery_trial(&self.permit);
     }
 }
 
@@ -566,7 +566,7 @@ impl V3RequestExecutionControl {
         if has_alternative {
             trial
                 .store
-                .complete_provider_cooldown_probe_failure_with_permit_and_signature(
+                .complete_provider_recovery_trial_failure_with_permit_and_signature(
                     &trial.permit,
                     error_signature,
                     now_ms,
@@ -576,7 +576,7 @@ impl V3RequestExecutionControl {
             // Terminal failures release custody without penalizing the identity.
             trial
                 .store
-                .cancel_provider_cooldown_probe(&trial.permit)
+                .cancel_provider_recovery_trial(&trial.permit)
                 .map_err(|error| V3AttemptStoreError::InvalidAttemptState(error.to_string()))?;
         }
         Ok(true)
