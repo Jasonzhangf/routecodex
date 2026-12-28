@@ -1,6 +1,6 @@
 use routecodex_v3_protocol_ir::{
     ContentPartKind, FinishReason, HookRegistry, Item, ProtocolId, ProtocolIrEngine,
-    ProtocolRegistry, Role, ToolKind,
+    ProtocolRegistry, ResponseFormat, Role, ToolKind,
 };
 use serde_json::Value;
 
@@ -40,12 +40,10 @@ fn gemini_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
         .extensions
         .get("candidateCount")
         .is_some());
-    assert!(decoded
-        .value
-        .sampling
-        .extensions
-        .get("responseMimeType")
-        .is_some());
+    assert!(matches!(
+        decoded.value.response_format,
+        Some(ResponseFormat::JsonObject { .. })
+    ));
 
     assert_eq!(decoded.value.tools.len(), 2);
     assert_eq!(decoded.value.tools[0].kind, ToolKind::Function);

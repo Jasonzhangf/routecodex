@@ -1,6 +1,6 @@
 use routecodex_v3_protocol_ir::{
     ContentPart, ContentPartKind, FinishReason, HookRegistry, Item, ProtocolId, ProtocolIrEngine,
-    ProtocolRegistry, Role, ToolKind,
+    ProtocolRegistry, ResponseFormat, Role, ToolKind,
 };
 use serde_json::Value;
 
@@ -114,7 +114,10 @@ fn chat_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
             .map(|choice| choice.mode.as_ir_name()),
         Some("auto")
     );
-    assert!(decoded.value.extensions.get("response_format").is_some());
+    assert!(matches!(
+        decoded.value.response_format,
+        Some(ResponseFormat::JsonObject { .. })
+    ));
     assert!(decoded.value.extensions.get("user").is_some());
     assert!(decoded.value.extensions.get("unknown").is_some());
     assert_eq!(decoded.stats.raw_value_clones, 0);

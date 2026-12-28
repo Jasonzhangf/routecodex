@@ -677,6 +677,14 @@ fn validate_field_rule(
                 )));
             }
         }
+        RuleOp::ResponseFormat { .. } => {
+            if node != NodeKind::Request || rule.field != "response_format" {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: response_format is only valid for request.response_format",
+                    table.table_id, rule.field
+                )));
+            }
+        }
         RuleOp::ContentUrl { path } => {
             if node != NodeKind::ContentPart || rule.field != "url" {
                 return Err(ProtocolIrError::Schema(format!(
