@@ -15,9 +15,7 @@
 //!   part/MIME 合成为文本或媒体，也不把 no-id functionResponse 改写为 user 角色。
 
 use crate::protocol_tables::{
-    map_field as table_map_field, map_value as table_map_value,
-    stage_tables::{run_stage_with_context, V3Stage},
-    V3TableDirection, V3TableKind,
+    map_field as table_map_field, map_value as table_map_value, V3TableDirection, V3TableKind,
 };
 use serde_json::{json, Map, Value};
 
@@ -44,8 +42,8 @@ const GEMINI_THINKING_FIELDS: [&str; 4] = [
 
 /// 把 Gemini 客户端请求归一化为 canonical Chat payload（`messages` + 已登记标量）。
 ///
-/// 字段路由与处理顺序由 `request_inbound_stage_map.json` 的 gemini 行声明；
-/// 本函数只校验输入并驱动阶段表。
+/// 字段路由与处理顺序按已登记的 Gemini 映射直接构造 canonical Chat payload；
+/// 本函数只校验输入、查表并组装已登记字段与 native residual。
 pub fn build_v3_chat_canonical_request_from_gemini_payload(
     payload: &Value,
 ) -> Result<Value, String> {
@@ -58,7 +56,6 @@ pub fn build_v3_chat_canonical_request_from_gemini_payload(
         .ok_or_else(|| {
             "Gemini request contents must be an array before Chat canonicalization".to_string()
         })?;
-    let mut stage_context = Map::new();
     let mut messages = Vec::new();
     if let Some(system_instruction) = root.get("systemInstruction") {
         if let (Some(content), Some(parts)) = (
@@ -87,23 +84,11 @@ pub fn build_v3_chat_canonical_request_from_gemini_payload(
             })?;
         append_gemini_content_turn(&mut messages, content_index, content, hub_role, parts)?;
     }
-    stage_context.insert("messages".to_string(), Value::Array(messages));
-
     let mut generation_fields = Map::new();
     apply_gemini_generation_config(root.get("generationConfig"), &mut generation_fields)?;
-    stage_context.insert(
-        "generation_fields".to_string(),
-        Value::Object(generation_fields.clone()),
-    );
 
     let (tools, tool_declarations) = build_gemini_canonical_tools_with_bindings(root.get("tools"))?;
-    if let Some(tools) = tools {
-        stage_context.insert("tools".to_string(), tools);
-    }
     let tool_config = build_gemini_canonical_tool_choice_with_bindings(root.get("toolConfig"))?;
-    if let Some(tool_choice) = tool_config.choice.clone() {
-        stage_context.insert("tool_choice".to_string(), tool_choice);
-    }
 
     let mut request_fields = root.clone();
     request_fields.remove("contents");
@@ -155,8 +140,22 @@ pub fn build_v3_chat_canonical_request_from_gemini_payload(
                 .unwrap_or_else(|| Value::Object(Map::new())),
         );
     }
+    let mut request = Map::new();
+    if let Some(model) = root.get("model") {
+        request.insert("model".to_string(), model.clone());
+    }
+    request.insert("messages".to_string(), Value::Array(messages));
+    if let Some(tools) = tools {
+        request.insert("tools".to_string(), tools);
+    }
+    if let Some(tool_choice) = tool_config.choice.clone() {
+        request.insert("tool_choice".to_string(), tool_choice);
+    }
+    for (key, value) in generation_fields {
+        request.insert(key, value);
+    }
     if !request_fields.is_empty() {
-        stage_context.insert(
+        request.insert(
             "routecodex_chat_extension".to_string(),
             json!({GEMINI_NATIVE_FIELDS_KEY: [{
                 "kind": "request",
@@ -164,12 +163,7 @@ pub fn build_v3_chat_canonical_request_from_gemini_payload(
             }]}),
         );
     }
-    let request = run_stage_with_context(
-        V3Stage::RequestInbound,
-        V3_GEMINI_PROTOCOL,
-        payload,
-        Some(&stage_context),
-    )?;
+    let request = Value::Object(request);
     let has_messages = request
         .get("messages")
         .and_then(Value::as_array)
