@@ -92,7 +92,7 @@ fn chat_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
     assert_eq!(call.name, "lookup");
     assert_eq!(
         call.arguments.as_ref().map(|raw| raw.get()),
-        Some("\"{\\\"q\\\":\\\"rust\\\"}\"")
+        Some("{\"q\":\"rust\"}")
     );
 
     let Item::ToolResult(result) = &decoded.value.items[4] else {
@@ -191,7 +191,7 @@ fn chat_response_full_fixture_roundtrips_choices_tool_calls_and_usage() {
     assert_eq!(call.name, "lookup");
     assert_eq!(
         call.arguments.as_ref().map(|raw| raw.get()),
-        Some("\"{\\\"q\\\":\\\"x\\\"}\"")
+        Some("{\"q\":\"x\"}")
     );
     let usage = decoded.value.usage.as_ref().expect("usage");
     assert_eq!(usage.input_tokens, Some(10));

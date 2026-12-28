@@ -624,6 +624,33 @@ fn validate_field_rule(
                 }
             }
         }
+        RuleOp::ToolArguments {
+            path,
+            malformed_wrapper_field,
+            ..
+        } => {
+            if node != NodeKind::ToolCall || rule.field != "arguments" {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: tool_arguments is only valid for tool_call.arguments",
+                    table.table_id, rule.field
+                )));
+            }
+            if path.is_empty() || path.iter().any(|segment| segment.trim().is_empty()) {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: tool_arguments path must not be empty",
+                    table.table_id, rule.field
+                )));
+            }
+            if malformed_wrapper_field
+                .as_deref()
+                .is_some_and(|field| field.trim().is_empty())
+            {
+                return Err(ProtocolIrError::Schema(format!(
+                    "{} {direction}/{node}.{}: malformed wrapper field must not be empty",
+                    table.table_id, rule.field
+                )));
+            }
+        }
         RuleOp::ItemStream {
             wire,
             item_field,

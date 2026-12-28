@@ -90,7 +90,7 @@
         {"field": "id", "op": "direct", "wire": "call_id"},
         {"field": "name", "op": "direct", "wire": "name"},
         {"field": "namespace", "op": "direct", "wire": "namespace"},
-        {"field": "arguments", "op": "direct", "wire": "arguments"}
+        {"field": "arguments", "op": "tool_arguments", "path": ["arguments"], "wire_shape": "json_string"}
       ]
     },
     "tool_result": {
@@ -321,7 +321,7 @@
         {"field": "id", "op": "direct", "wire": "call_id"},
         {"field": "name", "op": "direct", "wire": "name"},
         {"field": "namespace", "op": "direct", "wire": "namespace"},
-        {"field": "arguments", "op": "direct", "wire": "arguments"}
+        {"field": "arguments", "op": "tool_arguments", "path": ["arguments"], "wire_shape": "json_string"}
       ]
     },
     "tool_result": {

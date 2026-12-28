@@ -106,7 +106,7 @@ fn responses_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
     assert_eq!(call.name, "lookup");
     assert_eq!(
         call.arguments.as_ref().map(|raw| raw.get()),
-        Some("\"{\\\"q\\\":\\\"rust\\\"}\"")
+        Some("{\"q\":\"rust\"}")
     );
 
     let Item::ToolResult(result) = &decoded.value.items[4] else {

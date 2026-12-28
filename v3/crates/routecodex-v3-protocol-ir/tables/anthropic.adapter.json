@@ -148,7 +148,7 @@
         {"field": "id", "op": "direct", "wire": "id"},
         {"field": "name", "op": "direct", "wire": "name"},
         {"field": "namespace", "op": "direct", "wire": "namespace"},
-        {"field": "arguments", "op": "direct", "wire": "input"}
+        {"field": "arguments", "op": "tool_arguments", "path": ["input"], "wire_shape": "json_value", "malformed_wrapper_field": "input"}
       ]
     },
     "tool_result": {
@@ -419,7 +419,7 @@
         {"field": "id", "op": "direct", "wire": "id"},
         {"field": "name", "op": "direct", "wire": "name"},
         {"field": "namespace", "op": "direct", "wire": "namespace"},
-        {"field": "arguments", "op": "direct", "wire": "input"}
+        {"field": "arguments", "op": "tool_arguments", "path": ["input"], "wire_shape": "json_value", "malformed_wrapper_field": "input"}
       ]
     },
     "tool_result": {
