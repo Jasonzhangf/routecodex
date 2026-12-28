@@ -1,8 +1,9 @@
 use crate::diagnostics::{ConversionDiagnostic, DiagnosticKind, ProtocolIrError};
 use crate::hooks::HookRegistry;
 use crate::model::{
-    CanonicalRequest, CanonicalResponse, FinishReason, ReasoningConfig, ResponseStatus, Sampling,
-    Usage,
+    CanonicalRequest, CanonicalResponse, ContentPart, ContentPartKind, FinishReason, Item, Message,
+    Reasoning, ReasoningConfig, ResponseStatus, Role, Sampling, ToolCall, ToolDeclaration,
+    ToolKind, ToolResult, Usage,
 };
 use crate::registry::ProtocolRegistry;
 use crate::schema::schema_for;
@@ -250,6 +251,7 @@ impl<'a> ProtocolIrEngine<'a> {
             RuleOp::Enum {
                 wire: wire_key,
                 values,
+                preserve_wire: _,
             } => {
                 if let Some(raw) = take_required(
                     wire,
@@ -305,6 +307,112 @@ impl<'a> ProtocolIrEngine<'a> {
                         stats,
                     )?;
                 }
+            }
+            RuleOp::List {
+                wire: wire_key,
+                node: nested_node,
+            } => {
+                if let Some(raw) = take_required(
+                    wire,
+                    wire_key,
+                    rule,
+                    protocol,
+                    direction,
+                    NodeKind::Request,
+                    stats,
+                )? {
+                    match (rule.field.as_str(), *nested_node) {
+                        ("tools", NodeKind::ToolDeclaration) => {
+                            value.tools =
+                                self.decode_tool_list(protocol, &raw, diagnostics, stats)?;
+                        }
+                        (field, node) => {
+                            return Err(ProtocolIrError::InvalidFieldValue {
+                                protocol,
+                                direction,
+                                node: NodeKind::Request,
+                                field: field.to_owned(),
+                                message: format!(
+                                    "request list decoder for node {} is not implemented",
+                                    node.as_str()
+                                ),
+                            });
+                        }
+                    }
+                }
+            }
+            RuleOp::ItemList {
+                wire: wire_key,
+                discriminant,
+                variants,
+                default_node,
+            } => {
+                if let Some(raw) = take_required(
+                    wire,
+                    wire_key,
+                    rule,
+                    protocol,
+                    direction,
+                    NodeKind::Request,
+                    stats,
+                )? {
+                    if rule.field != "items" {
+                        return Err(ProtocolIrError::InvalidFieldValue {
+                            protocol,
+                            direction,
+                            node: NodeKind::Request,
+                            field: rule.field.clone(),
+                            message: "item list decoder is only supported for request items"
+                                .to_owned(),
+                        });
+                    }
+                    value.items = self.decode_item_list(
+                        protocol,
+                        &raw,
+                        discriminant,
+                        variants,
+                        *default_node,
+                        diagnostics,
+                        stats,
+                    )?;
+                }
+            }
+            RuleOp::Flatten {
+                wire: wire_keys,
+                node: nested_node,
+            } => {
+                self.decode_spread_sampling(
+                    protocol,
+                    rule,
+                    wire,
+                    value,
+                    diagnostics,
+                    stats,
+                    wire_keys,
+                    *nested_node,
+                )?;
+            }
+            RuleOp::StringMap { wire: wire_key } => {
+                if let Some(raw) = take_required(
+                    wire,
+                    wire_key,
+                    rule,
+                    protocol,
+                    direction,
+                    NodeKind::Request,
+                    stats,
+                )? {
+                    value.metadata = self.decode_string_map(&raw)?;
+                }
+            }
+            RuleOp::Rest | RuleOp::Content { .. } | RuleOp::TextList { .. } => {
+                return Err(ProtocolIrError::InvalidFieldValue {
+                    protocol,
+                    direction,
+                    node: NodeKind::Request,
+                    field: rule.field.clone(),
+                    message: "table op is not valid on request fields".to_owned(),
+                });
             }
             RuleOp::Hook {
                 hook_id,
@@ -404,6 +512,7 @@ impl<'a> ProtocolIrEngine<'a> {
             RuleOp::Enum {
                 wire: wire_key,
                 values,
+                preserve_wire: _,
             } => {
                 if let Some(raw) = take_required(
                     wire,
@@ -459,6 +568,56 @@ impl<'a> ProtocolIrEngine<'a> {
                         stats,
                     )?;
                 }
+            }
+            RuleOp::ItemList {
+                wire: wire_key,
+                discriminant,
+                variants,
+                default_node,
+            } => {
+                if let Some(raw) = take_required(
+                    wire,
+                    wire_key,
+                    rule,
+                    protocol,
+                    direction,
+                    NodeKind::Response,
+                    stats,
+                )? {
+                    if rule.field != "items" {
+                        return Err(ProtocolIrError::InvalidFieldValue {
+                            protocol,
+                            direction,
+                            node: NodeKind::Response,
+                            field: rule.field.clone(),
+                            message: "item list decoder is only supported for response items"
+                                .to_owned(),
+                        });
+                    }
+                    value.items = self.decode_item_list(
+                        protocol,
+                        &raw,
+                        discriminant,
+                        variants,
+                        *default_node,
+                        diagnostics,
+                        stats,
+                    )?;
+                }
+            }
+            RuleOp::List { .. }
+            | RuleOp::Content { .. }
+            | RuleOp::TextList { .. }
+            | RuleOp::Flatten { .. }
+            | RuleOp::StringMap { .. }
+            | RuleOp::Rest => {
+                return Err(ProtocolIrError::InvalidFieldValue {
+                    protocol,
+                    direction,
+                    node: NodeKind::Response,
+                    field: rule.field.clone(),
+                    message: "table op is not valid on response fields".to_owned(),
+                });
             }
             RuleOp::Hook {
                 hook_id,
@@ -641,11 +800,7 @@ impl<'a> ProtocolIrEngine<'a> {
                         ));
                     }
                 }
-                RuleOp::Enum { .. }
-                | RuleOp::Const { .. }
-                | RuleOp::Nested { .. }
-                | RuleOp::Hook { .. }
-                | RuleOp::Unsupported { wire: None, .. } => {}
+                _ => {}
             }
         }
         merge_remaining_extensions(&mut value.extensions, wire, stats);
@@ -698,11 +853,7 @@ impl<'a> ProtocolIrEngine<'a> {
                         ));
                     }
                 }
-                RuleOp::Enum { .. }
-                | RuleOp::Const { .. }
-                | RuleOp::Nested { .. }
-                | RuleOp::Hook { .. }
-                | RuleOp::Unsupported { wire: None, .. } => {}
+                _ => {}
             }
         }
         merge_remaining_extensions(&mut value.extensions, wire, stats);
@@ -755,11 +906,7 @@ impl<'a> ProtocolIrEngine<'a> {
                         ));
                     }
                 }
-                RuleOp::Enum { .. }
-                | RuleOp::Const { .. }
-                | RuleOp::Nested { .. }
-                | RuleOp::Hook { .. }
-                | RuleOp::Unsupported { wire: None, .. } => {}
+                _ => {}
             }
         }
         merge_remaining_extensions(&mut value.extensions, wire, stats);
@@ -913,6 +1060,7 @@ impl<'a> ProtocolIrEngine<'a> {
             RuleOp::Enum {
                 wire: wire_key,
                 values,
+                preserve_wire: _,
             } => {
                 if let Some(raw) = encode_request_value(protocol, &rule.field, request)? {
                     let wire_value = map_enum_encode(
@@ -957,6 +1105,123 @@ impl<'a> ProtocolIrEngine<'a> {
                         rule,
                     ));
                 }
+            }
+            RuleOp::List {
+                wire: wire_key,
+                node: nested_node,
+            } => {
+                if *nested_node != NodeKind::ToolDeclaration || rule.field != "tools" {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction,
+                        node: NodeKind::Request,
+                        field: rule.field.clone(),
+                        message: format!(
+                            "request list encoder for node {} is not implemented",
+                            nested_node.as_str()
+                        ),
+                    });
+                }
+                if !request.tools.is_empty() {
+                    let tools = std::mem::take(&mut request.tools);
+                    let raw = self.encode_tool_list(protocol, tools, diagnostics, stats)?;
+                    wire.insert_raw(wire_key.clone(), raw);
+                    stats.wire_fields_emitted += 1;
+                } else if rule.required {
+                    return Err(missing_required(
+                        protocol,
+                        direction,
+                        NodeKind::Request,
+                        rule,
+                    ));
+                }
+            }
+            RuleOp::ItemList {
+                wire: wire_key,
+                discriminant,
+                variants,
+                default_node: _,
+            } => {
+                if rule.field != "items" {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction,
+                        node: NodeKind::Request,
+                        field: rule.field.clone(),
+                        message: "item list encoder is only supported for request items"
+                            .to_owned(),
+                    });
+                }
+                if !request.items.is_empty() {
+                    let items = std::mem::take(&mut request.items);
+                    let raw = self.encode_item_list(
+                        protocol,
+                        items,
+                        discriminant,
+                        variants,
+                        diagnostics,
+                        stats,
+                    )?;
+                    wire.insert_raw(wire_key.clone(), raw);
+                    stats.wire_fields_emitted += 1;
+                } else if rule.required {
+                    return Err(missing_required(
+                        protocol,
+                        direction,
+                        NodeKind::Request,
+                        rule,
+                    ));
+                }
+            }
+            RuleOp::Flatten {
+                wire: wire_keys,
+                node: nested_node,
+            } => {
+                if *nested_node != NodeKind::Sampling {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction,
+                        node: NodeKind::Request,
+                        field: rule.field.clone(),
+                        message: format!(
+                            "request flatten encoder for node {} is not implemented",
+                            nested_node.as_str()
+                        ),
+                    });
+                }
+                let sampling = std::mem::take(&mut request.sampling);
+                self.encode_spread_sampling(
+                    protocol,
+                    sampling,
+                    wire,
+                    diagnostics,
+                    stats,
+                    wire_keys,
+                )?;
+            }
+            RuleOp::StringMap { wire: wire_key } => {
+                if !request.metadata.is_empty() {
+                    let metadata = std::mem::take(&mut request.metadata);
+                    let raw = self.encode_string_map(metadata)?;
+                    wire.insert_raw(wire_key.clone(), raw);
+                    stats.wire_fields_emitted += 1;
+                } else if rule.required {
+                    return Err(missing_required(
+                        protocol,
+                        direction,
+                        NodeKind::Request,
+                        rule,
+                    ));
+                }
+            }
+            RuleOp::Rest | RuleOp::Content { .. } | RuleOp::TextList { .. } => {
+                return Err(ProtocolIrError::InvalidFieldValue {
+                    protocol,
+                    direction,
+                    node: NodeKind::Request,
+                    field: rule.field.clone(),
+                    message: "table op is not valid on request fields".to_owned(),
+                });
             }
             RuleOp::Hook {
                 hook_id,
@@ -1046,6 +1311,7 @@ impl<'a> ProtocolIrEngine<'a> {
             RuleOp::Enum {
                 wire: wire_key,
                 values,
+                preserve_wire: _,
             } => {
                 if let Some(raw) = encode_response_value(protocol, &rule.field, response)? {
                     let wire_value = map_enum_encode(
@@ -1090,6 +1356,57 @@ impl<'a> ProtocolIrEngine<'a> {
                         rule,
                     ));
                 }
+            }
+            RuleOp::ItemList {
+                wire: wire_key,
+                discriminant,
+                variants,
+                default_node: _,
+            } => {
+                if rule.field != "items" {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction,
+                        node: NodeKind::Response,
+                        field: rule.field.clone(),
+                        message: "item list encoder is only supported for response items"
+                            .to_owned(),
+                    });
+                }
+                if !response.items.is_empty() {
+                    let items = std::mem::take(&mut response.items);
+                    let raw = self.encode_item_list(
+                        protocol,
+                        items,
+                        discriminant,
+                        variants,
+                        diagnostics,
+                        stats,
+                    )?;
+                    wire.insert_raw(wire_key.clone(), raw);
+                    stats.wire_fields_emitted += 1;
+                } else if rule.required {
+                    return Err(missing_required(
+                        protocol,
+                        direction,
+                        NodeKind::Response,
+                        rule,
+                    ));
+                }
+            }
+            RuleOp::List { .. }
+            | RuleOp::Content { .. }
+            | RuleOp::TextList { .. }
+            | RuleOp::Flatten { .. }
+            | RuleOp::StringMap { .. }
+            | RuleOp::Rest => {
+                return Err(ProtocolIrError::InvalidFieldValue {
+                    protocol,
+                    direction,
+                    node: NodeKind::Response,
+                    field: rule.field.clone(),
+                    message: "table op is not valid on response fields".to_owned(),
+                });
             }
             RuleOp::Hook {
                 hook_id,
@@ -1309,6 +1626,1592 @@ impl<'a> ProtocolIrEngine<'a> {
         Ok(wire)
     }
 
+    fn decode_item_list(
+        &self,
+        protocol: ProtocolId,
+        raw: &RawValue,
+        discriminant: &str,
+        variants: &std::collections::BTreeMap<String, NodeKind>,
+        default_node: Option<NodeKind>,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<Vec<Item>, ProtocolIrError> {
+        let trimmed = raw.get().trim_start();
+        if trimmed.starts_with('"') {
+            let content: String = serde_json::from_str(raw.get())?;
+            return Ok(vec![Item::Message(Message {
+                role: Role::User,
+                content: vec![ContentPart {
+                    kind: ContentPartKind::Text,
+                    text: Some(content),
+                    ..ContentPart::default()
+                }],
+                ..Message::default()
+            })]);
+        }
+        let elements: Vec<Box<RawValue>> = serde_json::from_str(raw.get())?;
+        let mut items = Vec::with_capacity(elements.len());
+        for element in elements {
+            let wire = WireObject::parse(element.get().as_bytes())?;
+            let discriminant_value = wire
+                .get(discriminant)
+                .and_then(|value| parse_optional_string(value));
+            let concrete_node = match &discriminant_value {
+                Some(kind) => match variants.get(kind) {
+                    Some(node) => Some(*node),
+                    None => {
+                        items.push(Item::Opaque {
+                            kind: kind.clone(),
+                            payload: element,
+                            extensions: Extensions::default(),
+                        });
+                        continue;
+                    }
+                },
+                None => default_node,
+            };
+            let Some(node) = concrete_node else {
+                items.push(Item::Opaque {
+                    kind: String::new(),
+                    payload: element,
+                    extensions: Extensions::default(),
+                });
+                continue;
+            };
+            let item = match node {
+                NodeKind::Message => Item::Message(
+                    self.decode_message_node(protocol, wire, diagnostics, stats)?,
+                ),
+                NodeKind::ToolCall => Item::ToolCall(
+                    self.decode_tool_call_node(protocol, wire, diagnostics, stats)?,
+                ),
+                NodeKind::ToolResult => Item::ToolResult(
+                    self.decode_tool_result_node(protocol, wire, diagnostics, stats)?,
+                ),
+                NodeKind::Reasoning => Item::Reasoning(
+                    self.decode_reasoning_node(protocol, wire, diagnostics, stats)?,
+                ),
+                other => {
+                    return Err(ProtocolIrError::Schema(format!(
+                        "{}: item list variant uses unsupported node {}",
+                        protocol.as_str(),
+                        other.as_str()
+                    )));
+                }
+            };
+            items.push(item);
+        }
+        Ok(items)
+    }
+
+    fn decode_tool_list(
+        &self,
+        protocol: ProtocolId,
+        raw: &RawValue,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<Vec<ToolDeclaration>, ProtocolIrError> {
+        let elements: Vec<Box<RawValue>> = serde_json::from_str(raw.get())?;
+        let mut tools = Vec::with_capacity(elements.len());
+        for element in elements {
+            let wire = WireObject::parse(element.get().as_bytes())?;
+            tools.push(self.decode_tool_declaration_node(
+                protocol,
+                wire,
+                diagnostics,
+                stats,
+            )?);
+        }
+        Ok(tools)
+    }
+
+    fn decode_content_value(
+        &self,
+        protocol: ProtocolId,
+        raw: &RawValue,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<Vec<ContentPart>, ProtocolIrError> {
+        let trimmed = raw.get().trim_start();
+        if trimmed.starts_with('"') {
+            let text: String = serde_json::from_str(raw.get())?;
+            return Ok(vec![ContentPart {
+                kind: ContentPartKind::Text,
+                text: Some(text),
+                ..ContentPart::default()
+            }]);
+        }
+        let elements: Vec<Box<RawValue>> = serde_json::from_str(raw.get())?;
+        let mut parts = Vec::with_capacity(elements.len());
+        for element in elements {
+            let wire = WireObject::parse(element.get().as_bytes())?;
+            parts.push(self.decode_content_part_node(protocol, wire, diagnostics, stats)?);
+        }
+        Ok(parts)
+    }
+
+    fn decode_text_list(
+        &self,
+        protocol: ProtocolId,
+        raw: &RawValue,
+        text_key: &str,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+    ) -> Result<Vec<String>, ProtocolIrError> {
+        let elements: Vec<Box<RawValue>> = serde_json::from_str(raw.get())?;
+        let mut texts = Vec::with_capacity(elements.len());
+        for element in elements {
+            let trimmed = element.get().trim_start();
+            if trimmed.starts_with('"') {
+                texts.push(serde_json::from_str::<String>(element.get())?);
+                continue;
+            }
+            let mut wire = WireObject::parse(element.get().as_bytes())?;
+            let text = wire.take(text_key).ok_or_else(|| ProtocolIrError::Schema(format!(
+                "{}: text list item missing {text_key}",
+                protocol.as_str()
+            )))?;
+            texts.push(parse_string(
+                protocol,
+                Direction::Decode,
+                NodeKind::Reasoning,
+                text_key,
+                &text,
+            )?);
+            if wire.contains_key("type") {
+                wire.take("type");
+            }
+            if !wire.is_empty() {
+                diagnostics.push(ConversionDiagnostic::new(
+                    protocol,
+                    Direction::Decode,
+                    NodeKind::Reasoning,
+                    text_key,
+                    DiagnosticKind::UnsupportedField,
+                    "additional text list item fields are not represented in Reasoning IR",
+                ));
+            }
+        }
+        Ok(texts)
+    }
+
+    fn decode_string_map(&self, raw: &RawValue) -> Result<Vec<(String, String)>, ProtocolIrError> {
+        let wire = WireObject::parse(raw.get().as_bytes())?;
+        let mut entries = Vec::with_capacity(wire.len());
+        for (key, value) in wire.iter() {
+            let string = serde_json::from_str::<String>(value.get())?;
+            entries.push((key.to_owned(), string));
+        }
+        Ok(entries)
+    }
+
+    fn decode_spread_sampling(
+        &self,
+        protocol: ProtocolId,
+        rule: &FieldRule,
+        wire: &mut WireObject,
+        value: &mut CanonicalRequest,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+        wire_keys: &[String],
+        nested_node: NodeKind,
+    ) -> Result<(), ProtocolIrError> {
+        if nested_node != NodeKind::Sampling {
+            return Err(ProtocolIrError::InvalidFieldValue {
+                protocol,
+                direction: Direction::Decode,
+                node: NodeKind::Request,
+                field: rule.field.clone(),
+                message: format!("flatten node {} is not supported", nested_node.as_str()),
+            });
+        }
+        let mut nested = WireObject::default();
+        for key in wire_keys {
+            if let Some(raw) = wire.take(key) {
+                stats.wire_fields_consumed += 1;
+                nested.insert_raw(key.clone(), raw);
+            }
+        }
+        if nested.is_empty() {
+            if rule.required {
+                return Err(missing_required(
+                    protocol,
+                    Direction::Decode,
+                    NodeKind::Request,
+                    rule,
+                ));
+            }
+            return Ok(());
+        }
+        stats.nested_objects_decoded += 1;
+        value.sampling = self.decode_sampling_node(protocol, nested, diagnostics, stats)?;
+        Ok(())
+    }
+
+    fn encode_tool_list(
+        &self,
+        protocol: ProtocolId,
+        tools: Vec<ToolDeclaration>,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<Box<RawValue>, ProtocolIrError> {
+        let mut encoded = Vec::with_capacity(tools.len());
+        for tool in tools {
+            let wire = self.encode_tool_declaration_node(protocol, tool, diagnostics, stats)?;
+            encoded.push(raw_from_serialize(&wire)?);
+        }
+        raw_from_serialize(&encoded)
+    }
+
+    fn encode_item_list(
+        &self,
+        protocol: ProtocolId,
+        items: Vec<Item>,
+        discriminant: &str,
+        variants: &std::collections::BTreeMap<String, NodeKind>,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<Box<RawValue>, ProtocolIrError> {
+        let mut encoded = Vec::with_capacity(items.len());
+        for item in items {
+            let wire = match item {
+                Item::Message(message) => {
+                    let mut wire =
+                        self.encode_message_node(protocol, message, diagnostics, stats)?;
+                    if !wire.contains_key(discriminant) {
+                        let wire_type = variants
+                            .iter()
+                            .find_map(|(kind, node)| {
+                                (*node == NodeKind::Message).then(|| kind.clone())
+                            })
+                            .unwrap_or_else(|| "message".to_owned());
+                        wire.insert_raw(discriminant.to_owned(), raw_string(&wire_type)?);
+                        stats.wire_fields_emitted += 1;
+                    }
+                    wire
+                }
+                Item::Reasoning(reasoning) => {
+                    let mut wire =
+                        self.encode_reasoning_node(protocol, reasoning, diagnostics, stats)?;
+                    if !wire.contains_key(discriminant) {
+                        let wire_type = variants
+                            .iter()
+                            .find_map(|(kind, node)| {
+                                (*node == NodeKind::Reasoning).then(|| kind.clone())
+                            })
+                            .unwrap_or_else(|| "reasoning".to_owned());
+                        wire.insert_raw(discriminant.to_owned(), raw_string(&wire_type)?);
+                        stats.wire_fields_emitted += 1;
+                    }
+                    wire
+                }
+                Item::ToolCall(call) => {
+                    self.encode_tool_call_node(protocol, call, diagnostics, stats)?
+                }
+                Item::ToolResult(result) => {
+                    self.encode_tool_result_node(protocol, result, diagnostics, stats)?
+                }
+                Item::Opaque {
+                    payload,
+                    extensions,
+                    ..
+                } => {
+                    let mut wire = WireObject::parse(payload.get().as_bytes())?;
+                    for (key, raw) in extensions.into_entries() {
+                        wire.insert_raw(key, raw);
+                        stats.wire_fields_preserved += 1;
+                    }
+                    wire
+                }
+            };
+            if wire.is_empty() {
+                continue;
+            }
+            encoded.push(raw_from_serialize(&wire)?);
+        }
+        raw_from_serialize(&encoded)
+    }
+
+    fn encode_content_value(
+        &self,
+        protocol: ProtocolId,
+        parts: Vec<ContentPart>,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<Box<RawValue>, ProtocolIrError> {
+        let mut encoded = Vec::with_capacity(parts.len());
+        for part in parts {
+            let wire = self.encode_content_part_node(protocol, part, diagnostics, stats)?;
+            encoded.push(raw_from_serialize(&wire)?);
+        }
+        raw_from_serialize(&encoded)
+    }
+
+    fn encode_text_list(
+        &self,
+        texts: Vec<String>,
+        text_key: &str,
+        item_type: Option<&str>,
+    ) -> Result<Box<RawValue>, ProtocolIrError> {
+        let mut encoded = Vec::with_capacity(texts.len());
+        for text in texts {
+            if let Some(item_type) = item_type {
+                let mut wire = WireObject::default();
+                wire.insert_raw("type".to_owned(), raw_string(item_type)?);
+                wire.insert_raw(text_key.to_owned(), raw_string(&text)?);
+                encoded.push(raw_from_serialize(&wire)?);
+            } else {
+                encoded.push(raw_string(&text)?);
+            }
+        }
+        raw_from_serialize(&encoded)
+    }
+
+    fn encode_string_map(
+        &self,
+        entries: Vec<(String, String)>,
+    ) -> Result<Box<RawValue>, ProtocolIrError> {
+        let mut wire = WireObject::default();
+        for (key, value) in entries {
+            wire.insert_raw(key, raw_string(&value)?);
+        }
+        raw_from_serialize(&wire)
+    }
+
+    fn encode_spread_sampling(
+        &self,
+        protocol: ProtocolId,
+        sampling: Sampling,
+        wire: &mut WireObject,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+        wire_keys: &[String],
+    ) -> Result<(), ProtocolIrError> {
+        if sampling == Sampling::default() {
+            return Ok(());
+        }
+        let node_wire = self.encode_sampling_node(protocol, sampling, stats)?;
+        for (key, raw) in node_wire.into_extensions().into_entries() {
+            if wire_keys.iter().any(|allowed| allowed == &key) {
+                wire.insert_raw(key, raw);
+                stats.wire_fields_emitted += 1;
+            } else {
+                diagnostics.push(ConversionDiagnostic::new(
+                    protocol,
+                    Direction::Encode,
+                    NodeKind::Sampling,
+                    &key,
+                    DiagnosticKind::DroppedOnEncode,
+                    "sampling field is not representable at this protocol request level",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn decode_message_node(
+        &self,
+        protocol: ProtocolId,
+        mut wire: WireObject,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<Message, ProtocolIrError> {
+        let rules = self
+            .registry
+            .node_rules(protocol, Direction::Decode, NodeKind::Message)?;
+        let mut message = Message::default();
+        for rule in &rules.rules {
+            match &rule.op {
+                RuleOp::Direct { wire: key } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        match rule.field.as_str() {
+                            "role" => {
+                                let role = parse_string(
+                                    protocol,
+                                    Direction::Decode,
+                                    NodeKind::Message,
+                                    "role",
+                                    &raw,
+                                )?;
+                                message.role = Role::from_ir_name(&role);
+                            }
+                            "name" => {
+                                message.name = Some(parse_string(
+                                    protocol,
+                                    Direction::Decode,
+                                    NodeKind::Message,
+                                    "name",
+                                    &raw,
+                                )?);
+                            }
+                            field => {
+                                return Err(ProtocolIrError::InvalidFieldValue {
+                                    protocol,
+                                    direction: Direction::Decode,
+                                    node: NodeKind::Message,
+                                    field: field.to_owned(),
+                                    message: "message decoder does not support field".to_owned(),
+                                });
+                            }
+                        }
+                    }
+                }
+                RuleOp::Content { wire: key } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        message.content =
+                            self.decode_content_value(protocol, &raw, diagnostics, stats)?;
+                    }
+                }
+                RuleOp::Unsupported {
+                    reason,
+                    wire: Some(key),
+                } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        message.extensions.insert_raw(key.clone(), raw);
+                        diagnostics.push(ConversionDiagnostic::new(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::Message,
+                            &rule.field,
+                            DiagnosticKind::UnsupportedField,
+                            reason,
+                        ));
+                    }
+                }
+                RuleOp::Const { .. } | RuleOp::Unsupported { wire: None, .. } => {}
+                _ => {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction: Direction::Decode,
+                        node: NodeKind::Message,
+                        field: rule.field.clone(),
+                        message: "message decoder encountered unsupported table op".to_owned(),
+                    });
+                }
+            }
+        }
+        for (key, raw) in wire.into_extensions().into_entries() {
+            stats.wire_fields_preserved += 1;
+            message.extensions.insert_raw(key, raw);
+        }
+        Ok(message)
+    }
+
+    fn decode_content_part_node(
+        &self,
+        protocol: ProtocolId,
+        mut wire: WireObject,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<ContentPart, ProtocolIrError> {
+        let rules = self
+            .registry
+            .node_rules(protocol, Direction::Decode, NodeKind::ContentPart)?;
+        let mut part = ContentPart::default();
+        for rule in &rules.rules {
+            match &rule.op {
+                RuleOp::Direct { wire: key } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        let string = parse_string(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::ContentPart,
+                            &rule.field,
+                            &raw,
+                        )?;
+                        match rule.field.as_str() {
+                            "text" => part.text = Some(string),
+                            "url" => part.url = Some(string),
+                            "data" => part.data = Some(string),
+                            "media_type" => part.media_type = Some(string),
+                            field => {
+                                return Err(ProtocolIrError::InvalidFieldValue {
+                                    protocol,
+                                    direction: Direction::Decode,
+                                    node: NodeKind::ContentPart,
+                                    field: field.to_owned(),
+                                    message: "content part decoder does not support field"
+                                        .to_owned(),
+                                });
+                            }
+                        }
+                    }
+                }
+                RuleOp::Enum {
+                    wire: key,
+                    values,
+                    preserve_wire,
+                } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        let original = if *preserve_wire {
+                            parse_optional_string(&raw)
+                        } else {
+                            None
+                        };
+                        let mapped = map_enum_decode(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::ContentPart,
+                            &rule.field,
+                            &raw,
+                            values,
+                        )?;
+                        part.kind = ContentPartKind::from_ir_name(&mapped);
+                        if let Some(original) = original {
+                            part.extensions
+                                .insert_raw(key.clone(), raw_string(&original)?);
+                        }
+                    }
+                }
+                RuleOp::Unsupported {
+                    reason,
+                    wire: Some(key),
+                } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        part.extensions.insert_raw(key.clone(), raw);
+                        diagnostics.push(ConversionDiagnostic::new(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::ContentPart,
+                            &rule.field,
+                            DiagnosticKind::UnsupportedField,
+                            reason,
+                        ));
+                    }
+                }
+                RuleOp::Const { .. } | RuleOp::Unsupported { wire: None, .. } => {}
+                _ => {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction: Direction::Decode,
+                        node: NodeKind::ContentPart,
+                        field: rule.field.clone(),
+                        message: "content part decoder encountered unsupported table op"
+                            .to_owned(),
+                    });
+                }
+            }
+        }
+        for (key, raw) in wire.into_extensions().into_entries() {
+            stats.wire_fields_preserved += 1;
+            part.extensions.insert_raw(key, raw);
+        }
+        Ok(part)
+    }
+
+    fn decode_tool_declaration_node(
+        &self,
+        protocol: ProtocolId,
+        mut wire: WireObject,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<ToolDeclaration, ProtocolIrError> {
+        let rules = self
+            .registry
+            .node_rules(protocol, Direction::Decode, NodeKind::ToolDeclaration)?;
+        let mut declaration = ToolDeclaration::default();
+        let mut has_rest = false;
+        for rule in &rules.rules {
+            match &rule.op {
+                RuleOp::Direct { wire: key } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        let string = parse_string(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::ToolDeclaration,
+                            &rule.field,
+                            &raw,
+                        )?;
+                        match rule.field.as_str() {
+                            "kind" => declaration.kind = ToolKind::from_ir_name(&string),
+                            "name" => declaration.name = Some(string),
+                            "description" => declaration.description = Some(string),
+                            field => {
+                                return Err(ProtocolIrError::InvalidFieldValue {
+                                    protocol,
+                                    direction: Direction::Decode,
+                                    node: NodeKind::ToolDeclaration,
+                                    field: field.to_owned(),
+                                    message: "tool declaration decoder does not support field"
+                                        .to_owned(),
+                                });
+                            }
+                        }
+                    }
+                }
+                RuleOp::Rest => has_rest = true,
+                RuleOp::Unsupported {
+                    reason,
+                    wire: Some(key),
+                } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        declaration.extensions.insert_raw(key.clone(), raw);
+                        diagnostics.push(ConversionDiagnostic::new(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::ToolDeclaration,
+                            &rule.field,
+                            DiagnosticKind::UnsupportedField,
+                            reason,
+                        ));
+                    }
+                }
+                RuleOp::Const { .. } | RuleOp::Unsupported { wire: None, .. } => {}
+                _ => {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction: Direction::Decode,
+                        node: NodeKind::ToolDeclaration,
+                        field: rule.field.clone(),
+                        message: "tool declaration decoder encountered unsupported table op"
+                            .to_owned(),
+                    });
+                }
+            }
+        }
+        if has_rest {
+            let remaining = wire.into_extensions();
+            if !remaining.is_empty() {
+                let object = WireObject::from_entries(remaining.into_entries());
+                stats.wire_fields_preserved += object.len();
+                declaration.payload = Some(raw_from_serialize(&object)?);
+            }
+        } else {
+            for (key, raw) in wire.into_extensions().into_entries() {
+                stats.wire_fields_preserved += 1;
+                declaration.extensions.insert_raw(key, raw);
+            }
+        }
+        Ok(declaration)
+    }
+
+    fn decode_tool_call_node(
+        &self,
+        protocol: ProtocolId,
+        mut wire: WireObject,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<ToolCall, ProtocolIrError> {
+        let rules = self
+            .registry
+            .node_rules(protocol, Direction::Decode, NodeKind::ToolCall)?;
+        let mut call = ToolCall::default();
+        for rule in &rules.rules {
+            match &rule.op {
+                RuleOp::Direct { wire: key } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        match rule.field.as_str() {
+                            "id" => {
+                                call.id = parse_string(
+                                    protocol,
+                                    Direction::Decode,
+                                    NodeKind::ToolCall,
+                                    "id",
+                                    &raw,
+                                )?;
+                            }
+                            "name" => {
+                                call.name = parse_string(
+                                    protocol,
+                                    Direction::Decode,
+                                    NodeKind::ToolCall,
+                                    "name",
+                                    &raw,
+                                )?;
+                            }
+                            "namespace" => {
+                                call.namespace = Some(parse_string(
+                                    protocol,
+                                    Direction::Decode,
+                                    NodeKind::ToolCall,
+                                    "namespace",
+                                    &raw,
+                                )?);
+                            }
+                            "arguments" => call.arguments = Some(raw),
+                            field => {
+                                return Err(ProtocolIrError::InvalidFieldValue {
+                                    protocol,
+                                    direction: Direction::Decode,
+                                    node: NodeKind::ToolCall,
+                                    field: field.to_owned(),
+                                    message: "tool call decoder does not support field"
+                                        .to_owned(),
+                                });
+                            }
+                        }
+                    }
+                }
+                RuleOp::Enum {
+                    wire: key,
+                    values,
+                    preserve_wire,
+                } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        let original = if *preserve_wire {
+                            parse_optional_string(&raw)
+                        } else {
+                            None
+                        };
+                        let mapped = map_enum_decode(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::ToolCall,
+                            &rule.field,
+                            &raw,
+                            values,
+                        )?;
+                        if rule.field == "kind" {
+                            call.kind = ToolKind::from_ir_name(&mapped);
+                        }
+                        if let Some(original) = original {
+                            call.extensions
+                                .insert_raw(key.clone(), raw_string(&original)?);
+                        }
+                    }
+                }
+                RuleOp::Unsupported {
+                    reason,
+                    wire: Some(key),
+                } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        call.extensions.insert_raw(key.clone(), raw);
+                        diagnostics.push(ConversionDiagnostic::new(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::ToolCall,
+                            &rule.field,
+                            DiagnosticKind::UnsupportedField,
+                            reason,
+                        ));
+                    }
+                }
+                RuleOp::Const { .. } | RuleOp::Unsupported { wire: None, .. } => {}
+                _ => {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction: Direction::Decode,
+                        node: NodeKind::ToolCall,
+                        field: rule.field.clone(),
+                        message: "tool call decoder encountered unsupported table op".to_owned(),
+                    });
+                }
+            }
+        }
+        for (key, raw) in wire.into_extensions().into_entries() {
+            stats.wire_fields_preserved += 1;
+            call.extensions.insert_raw(key, raw);
+        }
+        Ok(call)
+    }
+
+    fn decode_tool_result_node(
+        &self,
+        protocol: ProtocolId,
+        mut wire: WireObject,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<ToolResult, ProtocolIrError> {
+        let rules = self
+            .registry
+            .node_rules(protocol, Direction::Decode, NodeKind::ToolResult)?;
+        let mut result = ToolResult::default();
+        for rule in &rules.rules {
+            match &rule.op {
+                RuleOp::Direct { wire: key } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        match rule.field.as_str() {
+                            "call_id" => {
+                                result.call_id = parse_string(
+                                    protocol,
+                                    Direction::Decode,
+                                    NodeKind::ToolResult,
+                                    "call_id",
+                                    &raw,
+                                )?;
+                            }
+                            "name" => {
+                                result.name = Some(parse_string(
+                                    protocol,
+                                    Direction::Decode,
+                                    NodeKind::ToolResult,
+                                    "name",
+                                    &raw,
+                                )?);
+                            }
+                            "is_error" => {
+                                result.is_error = parse_bool(
+                                    protocol,
+                                    Direction::Decode,
+                                    NodeKind::ToolResult,
+                                    "is_error",
+                                    &raw,
+                                )?;
+                            }
+                            field => {
+                                return Err(ProtocolIrError::InvalidFieldValue {
+                                    protocol,
+                                    direction: Direction::Decode,
+                                    node: NodeKind::ToolResult,
+                                    field: field.to_owned(),
+                                    message: "tool result decoder does not support field"
+                                        .to_owned(),
+                                });
+                            }
+                        }
+                    }
+                }
+                RuleOp::Enum {
+                    wire: key,
+                    values,
+                    preserve_wire,
+                } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        let original = if *preserve_wire {
+                            parse_optional_string(&raw)
+                        } else {
+                            None
+                        };
+                        let mapped = map_enum_decode(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::ToolResult,
+                            &rule.field,
+                            &raw,
+                            values,
+                        )?;
+                        if rule.field == "kind" {
+                            result.kind = ToolKind::from_ir_name(&mapped);
+                        }
+                        if let Some(original) = original {
+                            result
+                                .extensions
+                                .insert_raw(key.clone(), raw_string(&original)?);
+                        }
+                    }
+                }
+                RuleOp::Content { wire: key } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        result.content =
+                            self.decode_content_value(protocol, &raw, diagnostics, stats)?;
+                    }
+                }
+                RuleOp::Unsupported {
+                    reason,
+                    wire: Some(key),
+                } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        result.extensions.insert_raw(key.clone(), raw);
+                        diagnostics.push(ConversionDiagnostic::new(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::ToolResult,
+                            &rule.field,
+                            DiagnosticKind::UnsupportedField,
+                            reason,
+                        ));
+                    }
+                }
+                RuleOp::Const { .. } | RuleOp::Unsupported { wire: None, .. } => {}
+                _ => {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction: Direction::Decode,
+                        node: NodeKind::ToolResult,
+                        field: rule.field.clone(),
+                        message: "tool result decoder encountered unsupported table op"
+                            .to_owned(),
+                    });
+                }
+            }
+        }
+        for (key, raw) in wire.into_extensions().into_entries() {
+            stats.wire_fields_preserved += 1;
+            result.extensions.insert_raw(key, raw);
+        }
+        Ok(result)
+    }
+
+    fn decode_reasoning_node(
+        &self,
+        protocol: ProtocolId,
+        mut wire: WireObject,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<Reasoning, ProtocolIrError> {
+        let rules = self
+            .registry
+            .node_rules(protocol, Direction::Decode, NodeKind::Reasoning)?;
+        let mut reasoning = Reasoning::default();
+        for rule in &rules.rules {
+            match &rule.op {
+                RuleOp::Direct { wire: key } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        let string = parse_string(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::Reasoning,
+                            &rule.field,
+                            &raw,
+                        )?;
+                        match rule.field.as_str() {
+                            "id" => reasoning.id = Some(string),
+                            "encrypted_content" => reasoning.encrypted_content = Some(string),
+                            field => {
+                                return Err(ProtocolIrError::InvalidFieldValue {
+                                    protocol,
+                                    direction: Direction::Decode,
+                                    node: NodeKind::Reasoning,
+                                    field: field.to_owned(),
+                                    message: "reasoning decoder does not support field".to_owned(),
+                                });
+                            }
+                        }
+                    }
+                }
+                RuleOp::TextList {
+                    wire: key,
+                    text_key,
+                    ..
+                } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        let texts = self.decode_text_list(protocol, &raw, text_key, diagnostics)?;
+                        match rule.field.as_str() {
+                            "summary" => reasoning.summary = texts,
+                            "content" => reasoning.content = texts,
+                            field => {
+                                return Err(ProtocolIrError::InvalidFieldValue {
+                                    protocol,
+                                    direction: Direction::Decode,
+                                    node: NodeKind::Reasoning,
+                                    field: field.to_owned(),
+                                    message: "reasoning text list field is not supported".to_owned(),
+                                });
+                            }
+                        }
+                    }
+                }
+                RuleOp::Rest => {
+                    let remaining = wire.into_extensions();
+                    if !remaining.is_empty() {
+                        let object = WireObject::from_entries(remaining.into_entries());
+                        stats.wire_fields_preserved += object.len();
+                        reasoning.opaque = Some(raw_from_serialize(&object)?);
+                    }
+                    wire = WireObject::default();
+                }
+                RuleOp::Unsupported {
+                    reason,
+                    wire: Some(key),
+                } => {
+                    if let Some(raw) = wire.take(key) {
+                        stats.wire_fields_consumed += 1;
+                        reasoning.extensions.insert_raw(key.clone(), raw);
+                        diagnostics.push(ConversionDiagnostic::new(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::Reasoning,
+                            &rule.field,
+                            DiagnosticKind::UnsupportedField,
+                            reason,
+                        ));
+                    }
+                }
+                RuleOp::Const { .. } | RuleOp::Unsupported { wire: None, .. } => {}
+                _ => {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction: Direction::Decode,
+                        node: NodeKind::Reasoning,
+                        field: rule.field.clone(),
+                        message: "reasoning decoder encountered unsupported table op".to_owned(),
+                    });
+                }
+            }
+        }
+        for (key, raw) in wire.into_extensions().into_entries() {
+            stats.wire_fields_preserved += 1;
+            reasoning.extensions.insert_raw(key, raw);
+        }
+        Ok(reasoning)
+    }
+
+    fn encode_message_node(
+        &self,
+        protocol: ProtocolId,
+        mut message: Message,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<WireObject, ProtocolIrError> {
+        let rules = self
+            .registry
+            .node_rules(protocol, Direction::Encode, NodeKind::Message)?;
+        self.collect_node_unsupported_diagnostics(
+            protocol,
+            NodeKind::Message,
+            &rules,
+            |field| message_field_present(&message, field),
+            diagnostics,
+        );
+        let mut wire = WireObject::default();
+        for rule in &rules.rules {
+            match &rule.op {
+                RuleOp::Direct { wire: key } => match rule.field.as_str() {
+                    "role" => {
+                        wire.insert_raw(key.clone(), raw_string(message.role.as_ir_name())?);
+                        stats.wire_fields_emitted += 1;
+                    }
+                    "name" => {
+                        if let Some(name) = &message.name {
+                            wire.insert_raw(key.clone(), raw_string(name)?);
+                            stats.wire_fields_emitted += 1;
+                        } else if rule.required {
+                            return Err(missing_required(
+                                protocol,
+                                Direction::Encode,
+                                NodeKind::Message,
+                                rule,
+                            ));
+                        }
+                    }
+                    field => {
+                        return Err(ProtocolIrError::InvalidFieldValue {
+                            protocol,
+                            direction: Direction::Encode,
+                            node: NodeKind::Message,
+                            field: field.to_owned(),
+                            message: "message encoder does not support field".to_owned(),
+                        });
+                    }
+                },
+                RuleOp::Content { wire: key } => {
+                    let content = std::mem::take(&mut message.content);
+                    let raw = self.encode_content_value(protocol, content, diagnostics, stats)?;
+                    wire.insert_raw(key.clone(), raw);
+                    stats.wire_fields_emitted += 1;
+                }
+                RuleOp::Unsupported { .. } | RuleOp::Const { .. } => {}
+                _ => {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction: Direction::Encode,
+                        node: NodeKind::Message,
+                        field: rule.field.clone(),
+                        message: "message encoder encountered unsupported table op".to_owned(),
+                    });
+                }
+            }
+        }
+        for (key, raw) in message.extensions.into_entries() {
+            wire.insert_raw(key, raw);
+            stats.wire_fields_preserved += 1;
+        }
+        Ok(wire)
+    }
+
+    fn encode_content_part_node(
+        &self,
+        protocol: ProtocolId,
+        part: ContentPart,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<WireObject, ProtocolIrError> {
+        let rules = self
+            .registry
+            .node_rules(protocol, Direction::Encode, NodeKind::ContentPart)?;
+        self.collect_node_unsupported_diagnostics(
+            protocol,
+            NodeKind::ContentPart,
+            &rules,
+            |field| content_part_field_present(&part, field),
+            diagnostics,
+        );
+        let mut wire = WireObject::default();
+        for rule in &rules.rules {
+            match &rule.op {
+                RuleOp::Direct { wire: key } => {
+                    let value = match rule.field.as_str() {
+                        "text" => part.text.as_deref(),
+                        "url" => part.url.as_deref(),
+                        "data" => part.data.as_deref(),
+                        "media_type" => part.media_type.as_deref(),
+                        field => {
+                            return Err(ProtocolIrError::InvalidFieldValue {
+                                protocol,
+                                direction: Direction::Encode,
+                                node: NodeKind::ContentPart,
+                                field: field.to_owned(),
+                                message: "content part encoder does not support field".to_owned(),
+                            });
+                        }
+                    };
+                    if let Some(value) = value {
+                        wire.insert_raw(key.clone(), raw_string(value)?);
+                        stats.wire_fields_emitted += 1;
+                    } else if rule.required {
+                        return Err(missing_required(
+                            protocol,
+                            Direction::Encode,
+                            NodeKind::ContentPart,
+                            rule,
+                        ));
+                    }
+                }
+                RuleOp::Enum { wire: key, values, .. } => {
+                    let kind = part.kind.as_ir_name();
+                    let wire_value = map_enum_encode(
+                        protocol,
+                        Direction::Encode,
+                        NodeKind::ContentPart,
+                        &rule.field,
+                        &raw_string(kind)?,
+                        values,
+                    )?;
+                    wire.insert_raw(key.clone(), raw_string(&wire_value)?);
+                    stats.wire_fields_emitted += 1;
+                }
+                RuleOp::Unsupported { .. } | RuleOp::Const { .. } => {}
+                _ => {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction: Direction::Encode,
+                        node: NodeKind::ContentPart,
+                        field: rule.field.clone(),
+                        message: "content part encoder encountered unsupported table op"
+                            .to_owned(),
+                    });
+                }
+            }
+        }
+        for (key, raw) in part.extensions.into_entries() {
+            wire.insert_raw(key, raw);
+            stats.wire_fields_preserved += 1;
+        }
+        Ok(wire)
+    }
+
+    fn encode_tool_declaration_node(
+        &self,
+        protocol: ProtocolId,
+        mut declaration: ToolDeclaration,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<WireObject, ProtocolIrError> {
+        let rules = self
+            .registry
+            .node_rules(protocol, Direction::Encode, NodeKind::ToolDeclaration)?;
+        self.collect_node_unsupported_diagnostics(
+            protocol,
+            NodeKind::ToolDeclaration,
+            &rules,
+            |field| tool_declaration_field_present(&declaration, field),
+            diagnostics,
+        );
+        let mut wire = WireObject::default();
+        for rule in &rules.rules {
+            match &rule.op {
+                RuleOp::Direct { wire: key } => {
+                    let value = match rule.field.as_str() {
+                        "kind" => Some(declaration.kind.as_ir_name()),
+                        "name" => declaration.name.clone(),
+                        "description" => declaration.description.clone(),
+                        field => {
+                            return Err(ProtocolIrError::InvalidFieldValue {
+                                protocol,
+                                direction: Direction::Encode,
+                                node: NodeKind::ToolDeclaration,
+                                field: field.to_owned(),
+                                message: "tool declaration encoder does not support field"
+                                    .to_owned(),
+                            });
+                        }
+                    };
+                    if let Some(value) = value {
+                        wire.insert_raw(key.clone(), raw_string(&value)?);
+                        stats.wire_fields_emitted += 1;
+                    } else if rule.required {
+                        return Err(missing_required(
+                            protocol,
+                            Direction::Encode,
+                            NodeKind::ToolDeclaration,
+                            rule,
+                        ));
+                    }
+                }
+                RuleOp::Rest => {
+                    if let Some(payload) = declaration.payload.take() {
+                        let object = WireObject::parse(payload.get().as_bytes())?;
+                        for (key, raw) in object.into_extensions().into_entries() {
+                            wire.insert_raw(key, raw);
+                            stats.wire_fields_preserved += 1;
+                        }
+                    }
+                }
+                RuleOp::Unsupported { .. } | RuleOp::Const { .. } => {}
+                _ => {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction: Direction::Encode,
+                        node: NodeKind::ToolDeclaration,
+                        field: rule.field.clone(),
+                        message: "tool declaration encoder encountered unsupported table op"
+                            .to_owned(),
+                    });
+                }
+            }
+        }
+        for (key, raw) in declaration.extensions.into_entries() {
+            wire.insert_raw(key, raw);
+            stats.wire_fields_preserved += 1;
+        }
+        Ok(wire)
+    }
+
+    fn encode_tool_call_node(
+        &self,
+        protocol: ProtocolId,
+        mut call: ToolCall,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<WireObject, ProtocolIrError> {
+        let rules = self
+            .registry
+            .node_rules(protocol, Direction::Encode, NodeKind::ToolCall)?;
+        self.collect_node_unsupported_diagnostics(
+            protocol,
+            NodeKind::ToolCall,
+            &rules,
+            |field| tool_call_field_present(&call, field),
+            diagnostics,
+        );
+        let mut wire = WireObject::default();
+        for rule in &rules.rules {
+            match &rule.op {
+                RuleOp::Direct { wire: key } => {
+                    let raw = match rule.field.as_str() {
+                        "id" => Some(raw_string(&call.id)?),
+                        "name" => Some(raw_string(&call.name)?),
+                        "namespace" => call
+                            .namespace
+                            .as_ref()
+                            .map(|value| raw_string(value))
+                            .transpose()?,
+                        "arguments" => call.arguments.take(),
+                        field => {
+                            return Err(ProtocolIrError::InvalidFieldValue {
+                                protocol,
+                                direction: Direction::Encode,
+                                node: NodeKind::ToolCall,
+                                field: field.to_owned(),
+                                message: "tool call encoder does not support field".to_owned(),
+                            });
+                        }
+                    };
+                    if let Some(raw) = raw {
+                        wire.insert_raw(key.clone(), raw);
+                        stats.wire_fields_emitted += 1;
+                    } else if rule.required {
+                        return Err(missing_required(
+                            protocol,
+                            Direction::Encode,
+                            NodeKind::ToolCall,
+                            rule,
+                        ));
+                    }
+                }
+                RuleOp::Enum { wire: key, values, .. } => {
+                    let kind = call.kind.as_ir_name();
+                    let wire_value = map_enum_encode(
+                        protocol,
+                        Direction::Encode,
+                        NodeKind::ToolCall,
+                        &rule.field,
+                        &raw_string(&kind)?,
+                        values,
+                    )?;
+                    wire.insert_raw(key.clone(), raw_string(&wire_value)?);
+                    stats.wire_fields_emitted += 1;
+                }
+                RuleOp::Unsupported { .. } | RuleOp::Const { .. } => {}
+                _ => {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction: Direction::Encode,
+                        node: NodeKind::ToolCall,
+                        field: rule.field.clone(),
+                        message: "tool call encoder encountered unsupported table op".to_owned(),
+                    });
+                }
+            }
+        }
+        for (key, raw) in call.extensions.into_entries() {
+            wire.insert_raw(key, raw);
+            stats.wire_fields_preserved += 1;
+        }
+        Ok(wire)
+    }
+
+    fn encode_tool_result_node(
+        &self,
+        protocol: ProtocolId,
+        mut result: ToolResult,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<WireObject, ProtocolIrError> {
+        let rules = self
+            .registry
+            .node_rules(protocol, Direction::Encode, NodeKind::ToolResult)?;
+        self.collect_node_unsupported_diagnostics(
+            protocol,
+            NodeKind::ToolResult,
+            &rules,
+            |field| tool_result_field_present(&result, field),
+            diagnostics,
+        );
+        let mut wire = WireObject::default();
+        for rule in &rules.rules {
+            match &rule.op {
+                RuleOp::Direct { wire: key } => {
+                    let raw = match rule.field.as_str() {
+                        "call_id" => Some(raw_string(&result.call_id)?),
+                        "name" => result
+                            .name
+                            .as_ref()
+                            .map(|value| raw_string(value))
+                            .transpose()?,
+                        "is_error" => {
+                            if result.is_error {
+                                Some(raw_from_serialize(&true)?)
+                            } else {
+                                None
+                            }
+                        }
+                        field => {
+                            return Err(ProtocolIrError::InvalidFieldValue {
+                                protocol,
+                                direction: Direction::Encode,
+                                node: NodeKind::ToolResult,
+                                field: field.to_owned(),
+                                message: "tool result encoder does not support field".to_owned(),
+                            });
+                        }
+                    };
+                    if let Some(raw) = raw {
+                        wire.insert_raw(key.clone(), raw);
+                        stats.wire_fields_emitted += 1;
+                    } else if rule.required {
+                        return Err(missing_required(
+                            protocol,
+                            Direction::Encode,
+                            NodeKind::ToolResult,
+                            rule,
+                        ));
+                    }
+                }
+                RuleOp::Enum { wire: key, values, .. } => {
+                    let kind = result.kind.as_ir_name();
+                    let wire_value = map_enum_encode(
+                        protocol,
+                        Direction::Encode,
+                        NodeKind::ToolResult,
+                        &rule.field,
+                        &raw_string(&kind)?,
+                        values,
+                    )?;
+                    wire.insert_raw(key.clone(), raw_string(&wire_value)?);
+                    stats.wire_fields_emitted += 1;
+                }
+                RuleOp::Content { wire: key } => {
+                    let content = std::mem::take(&mut result.content);
+                    let raw = if content.len() == 1
+                        && content[0].kind == ContentPartKind::Text
+                        && content[0].extensions.is_empty()
+                    {
+                        if let Some(text) = content[0].text.as_deref() {
+                            raw_string(text)?
+                        } else {
+                            self.encode_content_value(protocol, content, diagnostics, stats)?
+                        }
+                    } else {
+                        self.encode_content_value(protocol, content, diagnostics, stats)?
+                    };
+                    wire.insert_raw(key.clone(), raw);
+                    stats.wire_fields_emitted += 1;
+                }
+                RuleOp::Unsupported { .. } | RuleOp::Const { .. } => {}
+                _ => {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction: Direction::Encode,
+                        node: NodeKind::ToolResult,
+                        field: rule.field.clone(),
+                        message: "tool result encoder encountered unsupported table op".to_owned(),
+                    });
+                }
+            }
+        }
+        for (key, raw) in result.extensions.into_entries() {
+            wire.insert_raw(key, raw);
+            stats.wire_fields_preserved += 1;
+        }
+        Ok(wire)
+    }
+
+    fn encode_reasoning_node(
+        &self,
+        protocol: ProtocolId,
+        mut reasoning: Reasoning,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<WireObject, ProtocolIrError> {
+        let rules = self
+            .registry
+            .node_rules(protocol, Direction::Encode, NodeKind::Reasoning)?;
+        self.collect_node_unsupported_diagnostics(
+            protocol,
+            NodeKind::Reasoning,
+            &rules,
+            |field| reasoning_field_present(&reasoning, field),
+            diagnostics,
+        );
+        let mut wire = WireObject::default();
+        for rule in &rules.rules {
+            match &rule.op {
+                RuleOp::Direct { wire: key } => {
+                    let value = match rule.field.as_str() {
+                        "id" => reasoning.id.clone(),
+                        "encrypted_content" => reasoning.encrypted_content.clone(),
+                        field => {
+                            return Err(ProtocolIrError::InvalidFieldValue {
+                                protocol,
+                                direction: Direction::Encode,
+                                node: NodeKind::Reasoning,
+                                field: field.to_owned(),
+                                message: "reasoning encoder does not support field".to_owned(),
+                            });
+                        }
+                    };
+                    if let Some(value) = value {
+                        wire.insert_raw(key.clone(), raw_string(&value)?);
+                        stats.wire_fields_emitted += 1;
+                    } else if rule.required {
+                        return Err(missing_required(
+                            protocol,
+                            Direction::Encode,
+                            NodeKind::Reasoning,
+                            rule,
+                        ));
+                    }
+                }
+                RuleOp::TextList {
+                    wire: key,
+                    text_key,
+                    item_type,
+                } => {
+                    let texts = match rule.field.as_str() {
+                        "summary" => std::mem::take(&mut reasoning.summary),
+                        "content" => std::mem::take(&mut reasoning.content),
+                        field => {
+                            return Err(ProtocolIrError::InvalidFieldValue {
+                                protocol,
+                                direction: Direction::Encode,
+                                node: NodeKind::Reasoning,
+                                field: field.to_owned(),
+                                message: "reasoning text list field is not supported".to_owned(),
+                            });
+                        }
+                    };
+                    if !texts.is_empty() {
+                        let raw = self.encode_text_list(texts, text_key, item_type.as_deref())?;
+                        wire.insert_raw(key.clone(), raw);
+                        stats.wire_fields_emitted += 1;
+                    }
+                }
+                RuleOp::Rest => {
+                    if let Some(opaque) = reasoning.opaque.take() {
+                        let object = WireObject::parse(opaque.get().as_bytes())?;
+                        for (key, raw) in object.into_extensions().into_entries() {
+                            wire.insert_raw(key, raw);
+                            stats.wire_fields_preserved += 1;
+                        }
+                    }
+                }
+                RuleOp::Unsupported { .. } | RuleOp::Const { .. } => {}
+                _ => {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction: Direction::Encode,
+                        node: NodeKind::Reasoning,
+                        field: rule.field.clone(),
+                        message: "reasoning encoder encountered unsupported table op".to_owned(),
+                    });
+                }
+            }
+        }
+        for (key, raw) in reasoning.extensions.into_entries() {
+            wire.insert_raw(key, raw);
+            stats.wire_fields_preserved += 1;
+        }
+        Ok(wire)
+    }
+
+    fn collect_node_unsupported_diagnostics(
+        &self,
+        protocol: ProtocolId,
+        node: NodeKind,
+        rules: &NodeRuleSet,
+        field_present: impl Fn(&str) -> bool,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+    ) {
+        for unsupported in &rules.unsupported {
+            if field_present(&unsupported.field) {
+                diagnostics.push(ConversionDiagnostic::new(
+                    protocol,
+                    Direction::Encode,
+                    node,
+                    &unsupported.field,
+                    DiagnosticKind::DroppedOnEncode,
+                    &unsupported.reason,
+                ));
+            }
+        }
+        if let Some(reason) = &rules.unsupported_all {
+            if let Some(schema) = schema_for(node) {
+                for field in schema.fields {
+                    if rules.explicit_rule(field).is_none()
+                        && !rules.has_explicit_unsupported(field)
+                        && field_present(field)
+                    {
+                        diagnostics.push(ConversionDiagnostic::new(
+                            protocol,
+                            Direction::Encode,
+                            node,
+                            *field,
+                            DiagnosticKind::DroppedOnEncode,
+                            reason,
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     fn predicate_matches(
         &self,
         protocol: ProtocolId,
@@ -1454,6 +3357,69 @@ impl<'a> ProtocolIrEngine<'a> {
                 "extension field has no adapter mapping for target protocol",
             ));
         }
+    }
+}
+
+fn message_field_present(message: &Message, field: &str) -> bool {
+    match field {
+        "role" => true,
+        "content" => !message.content.is_empty(),
+        "name" => message.name.is_some(),
+        _ => false,
+    }
+}
+
+fn content_part_field_present(part: &ContentPart, field: &str) -> bool {
+    match field {
+        "kind" => true,
+        "text" => part.text.is_some(),
+        "url" => part.url.is_some(),
+        "data" => part.data.is_some(),
+        "media_type" => part.media_type.is_some(),
+        _ => false,
+    }
+}
+
+fn tool_declaration_field_present(declaration: &ToolDeclaration, field: &str) -> bool {
+    match field {
+        "kind" => true,
+        "name" => declaration.name.is_some(),
+        "description" => declaration.description.is_some(),
+        "payload" => declaration.payload.is_some(),
+        _ => false,
+    }
+}
+
+fn tool_call_field_present(call: &ToolCall, field: &str) -> bool {
+    match field {
+        "kind" => true,
+        "id" => !call.id.is_empty(),
+        "name" => !call.name.is_empty(),
+        "namespace" => call.namespace.is_some(),
+        "arguments" => call.arguments.is_some(),
+        _ => false,
+    }
+}
+
+fn tool_result_field_present(result: &ToolResult, field: &str) -> bool {
+    match field {
+        "kind" => true,
+        "call_id" => !result.call_id.is_empty(),
+        "name" => result.name.is_some(),
+        "content" => !result.content.is_empty(),
+        "is_error" => result.is_error,
+        _ => false,
+    }
+}
+
+fn reasoning_field_present(reasoning: &Reasoning, field: &str) -> bool {
+    match field {
+        "id" => reasoning.id.is_some(),
+        "summary" => !reasoning.summary.is_empty(),
+        "content" => !reasoning.content.is_empty(),
+        "encrypted_content" => reasoning.encrypted_content.is_some(),
+        "opaque" => reasoning.opaque.is_some(),
+        _ => false,
     }
 }
 

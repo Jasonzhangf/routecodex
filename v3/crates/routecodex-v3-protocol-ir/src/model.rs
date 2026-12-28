@@ -160,11 +160,14 @@ impl Default for ContentPart {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum ToolKind {
+    #[default]
     Function,
     Custom,
-    Hosted { kind: String },
+    Hosted {
+        kind: String,
+    },
     Other(String),
 }
 
@@ -263,6 +266,7 @@ impl Default for ToolChoice {
 
 #[derive(Debug, Clone)]
 pub struct ToolCall {
+    pub kind: ToolKind,
     pub id: String,
     pub name: String,
     pub namespace: Option<String>,
@@ -270,8 +274,22 @@ pub struct ToolCall {
     pub extensions: Extensions,
 }
 
+impl Default for ToolCall {
+    fn default() -> Self {
+        Self {
+            kind: ToolKind::Function,
+            id: String::new(),
+            name: String::new(),
+            namespace: None,
+            arguments: None,
+            extensions: Extensions::default(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ToolResult {
+    pub kind: ToolKind,
     pub call_id: String,
     pub name: Option<String>,
     pub content: Vec<ContentPart>,

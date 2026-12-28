@@ -18,9 +18,10 @@ pub use diagnostics::{ConversionDiagnostic, DiagnosticKind, ProtocolIrError};
 pub use engine::{DecodeOutcome, EncodeOutcome, EngineStats, ProtocolIrEngine};
 pub use hooks::{HookRegistry, SharedHook};
 pub use model::{
-    CanonicalRequest, CanonicalResponse, CanonicalStreamEvent, ContentPart, FinishReason, Item,
-    Message, Reasoning, ReasoningConfig, ResponseFormat, ResponseStatus, Role, Sampling,
-    StreamEvent, ToolCall, ToolChoice, ToolDeclaration, ToolResult, Usage,
+    CanonicalRequest, CanonicalResponse, CanonicalStreamEvent, ContentPart, ContentPartKind,
+    FinishReason, Item, Message, Reasoning, ReasoningConfig, ResponseFormat, ResponseStatus, Role,
+    Sampling, StreamEvent, ToolCall, ToolChoice, ToolChoiceMode, ToolDeclaration, ToolKind,
+    ToolResult, Usage,
 };
 pub use registry::ProtocolRegistry;
 pub use types::{Direction, NodeKind, ProtocolId};
