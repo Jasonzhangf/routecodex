@@ -12,6 +12,7 @@
 | DoR / DoD、完成标准与证据门槛 | [完成合同](agent-routing/05-foundation-contract.md) |
 | 透明代理、运行时与控制面合同 | [透明代理合同](agent-routing/15-transparent-proxy-contract.md) |
 | 错误分类、错误终态与幂等边界 | [错误与幂等合同](agent-routing/16-error-and-idempotency-contract.md) |
+| Provider 健康单状态/单表设计 | [V3 Provider Health Single-State Single-Table Design](design/v3-provider-health-single-state-design.md) |
 | 架构职责与调用边 | [运行时真源路由](agent-routing/10-runtime-ssot-routing.md) |
 | 架构 map、Wiki 与 DAGPipe | [架构入口](architecture/README.md) |
 | V3 统一协议转换引擎与类型化 Protocol IR | [设计文档](design/v3-protocol-ir-unified-conversion-engine.md) |
