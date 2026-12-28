@@ -23,6 +23,7 @@ pub use global_cooldown::{
     V3ProviderCooldownCoordinator, V3ProviderCooldownFailureClass, V3ProviderCooldownKey,
     V3ProviderCorrelationKey, V3ProviderCorrelationState,
 };
+pub use health::single_state::*;
 pub use health::{
     apply_cooldown_transition, decide_provider_correlation_action, derive_probe_cooldown_state,
     enabled_cooldown_operations, evaluate_cooldown_transition, provider_correlation_signature,

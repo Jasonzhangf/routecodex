@@ -5,6 +5,7 @@ mod manual;
 mod persistence;
 mod probe_schedule;
 mod rate_limit;
+pub mod single_state;
 
 pub use health_chip::{
     apply_cooldown_transition, classify_failure_action, decide_provider_correlation_action,
