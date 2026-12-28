@@ -4765,22 +4765,18 @@ features:
   status: active_table_source
   change_risk: medium
   owner_kind: rust_project_v3_protocol_table_source
-  owner_scope: JSON table infrastructure for inbound/outbound protocol conversion.
-    Tables under v3/crates/routecodex-v3-runtime/tables/ are the source of truth
-    for protocol value/field maps; protocol_tables.rs loads, validates
-    (fail-fast on schema violation, inbound uniqueness, outbound fold legality)
-    for pure lookup; the legacy stage transform engine and its six stage maps
-    were deleted after unified protocol IR took over runtime conversion. No
-    lifecycle ownership; pure lookup behavior.
+  owner_scope: Static, read-only protocol alias lookup tables for inbound/outbound
+    conversion. All value/field maps are declared as const rows in
+    protocol_tables.rs and queried through table_fsm; the JSON table loader,
+    schema files, legacy stage transform engine and six stage maps are deleted.
+    No lifecycle ownership; pure lookup behavior.
   owner_crates:
   - routecodex-v3-protocols
   - routecodex-v3-runtime
   owner_files:
   - v3/crates/routecodex-v3-protocols/src/protocol_tables.rs
-  - v3/crates/routecodex-v3-runtime/tables
   allowed_paths:
   - v3/crates/routecodex-v3-protocols/src/protocol_tables.rs
-  - v3/crates/routecodex-v3-runtime/tables
   forbidden_paths:
   - v3/crates/routecodex-v3-runtime/src/hub_v1
   required_gates:

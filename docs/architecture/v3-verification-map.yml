@@ -3745,20 +3745,19 @@ features:
   status: active_table_source
   change_risk: medium
   owner_kind: rust_project_v3_protocol_table_source
-  owner_scope: JSON table infrastructure for inbound/outbound protocol conversion; tables are the source of truth; protocol_tables.rs loads and validates fail-fast for pure lookup; the legacy stage transform engine and six stage maps are deleted.
+  owner_scope: Static, read-only protocol alias lookup tables declared as const rows in protocol_tables.rs and queried through table_fsm; the JSON table loader, schema files, legacy stage transform engine and six stage maps are deleted.
   owner_modules:
   - v3/crates/routecodex-v3-protocols/src/protocol_tables.rs
-  - v3/crates/routecodex-v3-runtime/tables
   candidate_test_bindings:
   - node: protocol_tables
     level: whitebox
     cargo_package: routecodex-v3-protocols
-    tests: [protocol_tables::tests::all_tables_load]
+    tests: [protocol_tables::tests::finish_reason_bidi_mapping_preserves_direction_rows]
   required_gates:
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib protocol_tables
   - npm run verify:v3-architecture-ci
   completion_rule:
-    source: protocol_tables unit tests and architecture CI pass; tables fail-fast on schema violation and never enter provider/client payload.
+    source: protocol_tables unit tests and architecture CI pass; static lookup rows stay declarative and never enter provider/client payload.
 - feature_id: v3.unified_protocol_ir
   status: active_runtime_conversion_switch
   change_risk: high

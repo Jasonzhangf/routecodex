@@ -111,8 +111,7 @@ modules:
   - module_id: v3.protocol_codec.finish_reason_registry
     owner: routecodex-v3-runtime::protocol_tables
     owned_paths:
-      - v3/crates/routecodex-v3-runtime/src/protocol_tables.rs
-      - v3/crates/routecodex-v3-runtime/tables/finish_reason_map.json
+      - v3/crates/routecodex-v3-protocols/src/protocol_tables.rs
     allowed_operations:
       - publish the closed protocol finish-reason value correspondence table
       - expose exact bidirectional registered mappings to adjacent codecs
