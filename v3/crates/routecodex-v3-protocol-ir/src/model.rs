@@ -327,6 +327,8 @@ pub struct CanonicalResponse {
     pub model: Option<String>,
     pub status: ResponseStatus,
     pub items: Vec<Item>,
+    /// Whether the source wire carried the response items field even when empty.
+    pub items_present: bool,
     pub finish: Option<FinishReason>,
     pub usage: Option<Usage>,
     pub extensions: Extensions,
@@ -339,6 +341,7 @@ impl Default for CanonicalResponse {
             model: None,
             status: ResponseStatus::Completed,
             items: Vec::new(),
+            items_present: false,
             finish: None,
             usage: None,
             extensions: Extensions::default(),

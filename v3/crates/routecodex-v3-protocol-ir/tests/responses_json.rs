@@ -360,6 +360,26 @@ fn responses_string_input_becomes_user_message() {
 }
 
 #[test]
+fn responses_empty_output_array_roundtrips_with_incomplete_details() {
+    let (registry, hooks) = engine_parts();
+    let engine = ProtocolIrEngine::new(&registry, &hooks);
+    let source = br#"{"id":"msg_cyber_refusal","incomplete_details":{"reason":"content_filter"},"model":"MiniMax-M3","object":"response","output":[],"status":"incomplete","stop_details":{"category":"cyber","explanation":"policy","type":"refusal"},"usage":{"input_tokens":7,"output_tokens":0,"total_tokens":7}}"#;
+    let decoded = engine
+        .decode_response(ProtocolId::Responses, source)
+        .expect("decode incomplete response");
+    assert!(decoded.value.items.is_empty());
+    assert!(decoded.value.items_present);
+    let encoded = engine
+        .encode_response(ProtocolId::Responses, decoded.value)
+        .expect("encode incomplete response");
+    let bytes = encoded.to_bytes().expect("bytes");
+    let json = parse_value(&bytes);
+    assert_eq!(json["output"], serde_json::json!([]));
+    assert_eq!(json["incomplete_details"]["reason"], "content_filter");
+    assert_eq!(json["stop_details"]["type"], "refusal");
+}
+
+#[test]
 fn unsupported_typed_ir_fields_emit_explicit_diagnostics() {
     let (registry, hooks) = engine_parts();
     let engine = ProtocolIrEngine::new(&registry, &hooks);

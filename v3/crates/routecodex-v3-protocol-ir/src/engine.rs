@@ -1625,6 +1625,7 @@ impl<'a> ProtocolIrEngine<'a> {
                                 .to_owned(),
                         });
                     }
+                    value.items_present = true;
                     value.items = self.decode_item_list(
                         protocol,
                         &raw,
@@ -2691,7 +2692,7 @@ impl<'a> ProtocolIrEngine<'a> {
                             .to_owned(),
                     });
                 }
-                if !response.items.is_empty() {
+                if !response.items.is_empty() || response.items_present {
                     let items = std::mem::take(&mut response.items);
                     let raw = self.encode_item_list(
                         protocol,
@@ -8526,7 +8527,7 @@ fn response_field_present(response: &CanonicalResponse, field: &str) -> bool {
         "id" => response.id.is_some(),
         "model" => response.model.is_some(),
         "status" => true,
-        "items" => !response.items.is_empty(),
+        "items" => !response.items.is_empty() || response.items_present,
         "finish" => response.finish.is_some(),
         "usage" => response.usage.is_some(),
         _ => false,
