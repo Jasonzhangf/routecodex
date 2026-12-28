@@ -5,8 +5,8 @@ use crate::{
     V3ProviderAuthType, V3ProviderAuthoringConfig, V3ProviderConcurrencyAuthoringConfig,
     V3ProviderHealthAuthoringConfig, V3ProviderInterfaceAuthoringConfig,
     V3ProviderModelAuthoringConfig, V3ProviderRequestCleanupAuthoringConfig,
-    V3ProviderResponsesAuthoringConfig, V3ProviderSemanticErrorPolicyAuthoringConfig,
-    V3ProviderSupplyKind, V3ResponsesTransportKind, V3StreamingPolicy, V3WebSearchExecutionMode,
+    V3ProviderResponsesAuthoringConfig, V3ProviderSupplyKind, V3ResponsesTransportKind,
+    V3StreamingPolicy, V3WebSearchExecutionMode,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -175,7 +175,6 @@ pub(crate) fn compile_provider_directory(
                     }
                 }),
                 health: v3.health,
-                semantic_error_policy: v3.semantic_error_policy,
                 provider_request_cleanup: v3.provider_request_cleanup,
                 reasoning_effort: v3.reasoning_effort,
                 compatibility_profile,
@@ -504,7 +503,7 @@ pub struct V2ProviderConfig {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct V2ProviderV3Config {
     #[serde(
         default,
@@ -516,8 +515,6 @@ pub struct V2ProviderV3Config {
     pub reasoning_effort: Option<V3ReasoningEffort>,
     #[serde(default)]
     pub health: Option<V3ProviderHealthAuthoringConfig>,
-    #[serde(default, alias = "semantic_error_policy")]
-    pub semantic_error_policy: Vec<V3ProviderSemanticErrorPolicyAuthoringConfig>,
     #[serde(default, alias = "provider_request_cleanup")]
     pub provider_request_cleanup: V3ProviderRequestCleanupAuthoringConfig,
     #[serde(default)]

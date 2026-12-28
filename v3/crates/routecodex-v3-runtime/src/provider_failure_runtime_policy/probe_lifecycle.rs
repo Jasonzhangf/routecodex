@@ -126,7 +126,7 @@ pub(crate) struct V3ManagedProbeSender {
     pub(crate) sender: tokio::sync::mpsc::Sender<V3ManagedProbe>,
     pub(crate) capacity: std::sync::Arc<tokio::sync::Semaphore>,
     diagnostics: Arc<
-        std::sync::Mutex<BTreeSet<routecodex_v3_provider_responses::V3ProviderCooldownProbeKey>>,
+        std::sync::Mutex<BTreeSet<routecodex_v3_provider_responses::V3ProviderDiagnosticProbeKey>>,
     >,
 }
 
@@ -144,9 +144,9 @@ pub enum V3ProviderDiagnosticOutcome {
 
 struct V3DiagnosticOwnership {
     active: Arc<
-        std::sync::Mutex<BTreeSet<routecodex_v3_provider_responses::V3ProviderCooldownProbeKey>>,
+        std::sync::Mutex<BTreeSet<routecodex_v3_provider_responses::V3ProviderDiagnosticProbeKey>>,
     >,
-    identity: routecodex_v3_provider_responses::V3ProviderCooldownProbeKey,
+    identity: routecodex_v3_provider_responses::V3ProviderDiagnosticProbeKey,
 }
 
 impl Drop for V3DiagnosticOwnership {
@@ -183,7 +183,7 @@ impl V3ProviderFailureRuntimeHealth {
         let Some(owner) = owner.filter(|owner| !owner.sender.is_closed()) else {
             return Ok(V3ProviderDiagnosticOutcome::OwnerUnavailable);
         };
-        let identity = routecodex_v3_provider_responses::V3ProviderCooldownProbeKey {
+        let identity = routecodex_v3_provider_responses::V3ProviderDiagnosticProbeKey {
             provider_id: target.provider_id.clone(),
             interface_id: target.interface_id.clone(),
             auth_alias: Some(target.auth.alias.clone()),

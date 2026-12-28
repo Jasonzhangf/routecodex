@@ -352,8 +352,6 @@ mod tests {
             },
             error: routecodex_v3_config::V3ErrorManifest {
                 policies: Default::default(),
-                provider_error_default_path: Vec::new(),
-                provider_error_action_policy: Vec::new(),
             },
         })
     }

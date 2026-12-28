@@ -1,19 +1,15 @@
 use routecodex_v3_config::table_fsm;
-use routecodex_v3_config::{
-    V3Config05ManifestPublished, V3ProviderDispositionStepManifest,
-    V3ProviderErrorActionPolicyManifest, V3ProviderErrorActionScope,
-};
+use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{
     build_v3_error_01_source_raised, build_v3_error_01_source_raised_external,
-    build_v3_error_01_source_raised_internal, is_v3_provider_pool_exhausted, V3Error01SourceRaised,
-    V3Error05ExecutionDecision, V3Error06ClientProjected, V3ErrorActionScope,
-    V3ErrorHandlingCenter, V3ErrorSourceKind, V3ExternalErrorKind, V3ExternalErrorLink,
-    V3ExternalHttpWitness, V3ProviderFailureSessionScope, V3ProviderTerminalDisposition,
+    build_v3_error_01_source_raised_internal, V3Error01SourceRaised, V3Error05ExecutionDecision,
+    V3Error06ClientProjected, V3ErrorActionScope, V3ErrorHandlingCenter, V3ErrorSourceKind,
+    V3ExternalErrorKind, V3ExternalErrorLink, V3ExternalHttpWitness, V3ProviderFailureSessionScope,
+    V3ProviderTerminalDisposition,
 };
 use routecodex_v3_provider_responses::{
     V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader, V3ProviderBodyReadFailure,
-    V3ProviderError, V3ProviderFailureAction, V3ProviderFailureCooldownScope,
-    V3ProviderFailurePolicy, V3ProviderFailureRecord, V3ProviderHealthStore,
+    V3ProviderError, V3ProviderFailureRecord, V3ProviderHealthStore,
     V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
     V3ProviderSessionAvailabilityReader, V3ResponsesProviderTarget,
 };
@@ -35,7 +31,6 @@ use crate::operation_runner::{
     run_v3_err01_source_raised_operator, run_v3_error_02_to_05_decision_operators,
     run_v3_error_06_terminal_projection_operator, V3Err01SourceInput,
 };
-use crate::provider_error_policy_matching::provider_error_policy_matches_source_message;
 use crate::provider_failure_observation::V3RuntimeProviderFailedAttemptEvidence;
 pub(crate) use events::v3_relay_provider_policy_now_epoch_ms;
 pub use probe_lifecycle::V3ProviderDiagnosticOutcome;
@@ -1594,7 +1589,6 @@ pub(crate) struct V3SharedProviderFailureHealthInput<'a> {
     pub(crate) error_type: Option<&'a str>,
     pub(crate) body_read_failure: Option<&'a V3ProviderBodyReadFailure>,
     pub(crate) is_response_processing_failure: bool,
-    pub(crate) has_matched_cooldown_policy: bool,
     pub(crate) session_turn_limit_rejected: bool,
     pub(crate) cancel_recovery_trial: bool,
     pub(crate) decision: &'a V3Error05ExecutionDecision,
@@ -1644,7 +1638,6 @@ pub(crate) enum ProviderHealthRuleKey {
     BodyReadFailure,
     HttpStatus(u16),
     Stage(&'static str),
-    MatchedCooldownPolicy,
     ErrorType(&'static str),
     Ordinary,
 }
@@ -1791,10 +1784,7 @@ const PROVIDER_HEALTH_DECISION_TABLE: &[ProviderHealthDecisionRule] = &[
     ProviderHealthDecisionRule::neutral(50, ProviderHealthRuleKey::Stage("ProviderReqCompat06ProviderCompat"), 0),
     ProviderHealthDecisionRule::neutral(51, ProviderHealthRuleKey::Stage("ProviderReqCompat06ProviderCompat"), 1),
     ProviderHealthDecisionRule::neutral(52, ProviderHealthRuleKey::Stage("ProviderReqCompat06ProviderCompat"), 2),
-    ProviderHealthDecisionRule::chargeable(55, ProviderHealthRuleKey::MatchedCooldownPolicy, 0),
-    ProviderHealthDecisionRule::chargeable(56, ProviderHealthRuleKey::MatchedCooldownPolicy, 1),
-    ProviderHealthDecisionRule::chargeable(57, ProviderHealthRuleKey::MatchedCooldownPolicy, 2),
-    ProviderHealthDecisionRule::neutral(60, ProviderHealthRuleKey::ErrorType("provider_request_compat_error"), 0),
+        ProviderHealthDecisionRule::neutral(60, ProviderHealthRuleKey::ErrorType("provider_request_compat_error"), 0),
     ProviderHealthDecisionRule::neutral(61, ProviderHealthRuleKey::ErrorType("provider_request_compat_error"), 1),
     ProviderHealthDecisionRule::neutral(62, ProviderHealthRuleKey::ErrorType("provider_request_compat_error"), 2),
     ProviderHealthDecisionRule::neutral(60, ProviderHealthRuleKey::ErrorType("invalid_request_error"), 0),
@@ -1827,7 +1817,6 @@ fn resolve_provider_health_decision(
     is_response_processing_failure: bool,
     body_read_failure: Option<&V3ProviderBodyReadFailure>,
     upstream_body_interruption_with_successor: bool,
-    has_matched_cooldown_policy: bool,
     reselect_health_affecting: bool,
     trial_failed: bool,
 ) -> Result<ProviderHealthDecisionRule, String> {
@@ -1841,7 +1830,6 @@ fn resolve_provider_health_decision(
             ProviderHealthRuleKey::BodyReadFailure => body_read_failure.is_some(),
             ProviderHealthRuleKey::HttpStatus(status) => provider_http_status == Some(status),
             ProviderHealthRuleKey::Stage(stage) => stage == source_stage,
-            ProviderHealthRuleKey::MatchedCooldownPolicy => has_matched_cooldown_policy,
             ProviderHealthRuleKey::ErrorType(kind) => Some(kind) == error_type,
             ProviderHealthRuleKey::Ordinary => true,
         };
@@ -1920,7 +1908,6 @@ fn settle_v3_provider_failure_health_precheck_with_rules(
         input.is_response_processing_failure,
         input.body_read_failure,
         upstream_body_interruption_with_successor,
-        input.has_matched_cooldown_policy,
         reselect_health_affecting,
         false,
     )?;
@@ -1952,7 +1939,6 @@ fn settle_v3_provider_failure_health_precheck_with_rules(
             input.is_response_processing_failure,
             input.body_read_failure,
             upstream_body_interruption_with_successor,
-            input.has_matched_cooldown_policy,
             reselect_health_affecting,
             true,
         )?
@@ -2014,10 +2000,8 @@ pub(crate) struct V3SharedOuterFailureSettlementInput<'a> {
     pub(crate) active_keys: Option<&'a routecodex_v3_target::V3ActiveKeySelectionState>,
     pub(crate) deterministic_sample: u64,
     pub(crate) source_stage: &'static str,
-    pub(crate) status: u16,
     pub(crate) error_type: Option<&'a str>,
     pub(crate) message: &'a str,
-    pub(crate) matched_policy: Option<&'a V3ProviderErrorActionPolicyManifest>,
     pub(crate) health_error_code_override: Option<&'a str>,
     pub(crate) attempt_source: V3Error01SourceRaised,
     pub(crate) normalize_active_key_dispatched: Option<bool>,
@@ -2281,32 +2265,6 @@ pub(crate) fn settle_v3_provider_failure_outer(
         message,
     })?;
     let candidate_key = v3_relay_provider_candidate_key(&input.selected.candidate);
-    let effective_matched_policy = input.matched_policy.or_else(|| {
-        if input.is_real_http_failure {
-            None
-        } else {
-            input.manifest.and_then(|manifest| {
-                find_matching_provider_error_policy(
-                    manifest,
-                    input.failure_session_scope.routing_group(),
-                    &input.selected.candidate.provider_id,
-                    Some(&input.selected.candidate.provider_type),
-                    Some(&input.selected.candidate.model_id),
-                    input.status,
-                    input.error_type.or(Some(attempt_source.code.as_str())),
-                    &attempt_source.message,
-                )
-            })
-        }
-    });
-    let has_matched_cooldown_policy = effective_matched_policy.is_some_and(|directive| {
-        directive.path.iter().any(|step| {
-            matches!(
-                step,
-                routecodex_v3_config::V3ProviderDispositionStepManifest::Cooldown { .. }
-            )
-        })
-    });
     let mut health_classified =
         std::borrow::Cow::Borrowed(&decision.exhaustion.local_action.classified);
     if let Some(code_override) = input
@@ -2334,7 +2292,6 @@ pub(crate) fn settle_v3_provider_failure_outer(
             error_type: input.error_type,
             body_read_failure: input.body_read_failure,
             is_response_processing_failure,
-            has_matched_cooldown_policy,
             session_turn_limit_rejected,
             cancel_recovery_trial: session_turn_limit_rejected || input.frame_failure,
             decision: &decision,
@@ -2352,17 +2309,13 @@ pub(crate) fn settle_v3_provider_failure_outer(
         Some(record) => record,
         None => input
             .provider_health
-            .record_provider_failure_record_from_classified_with_policy_for_interface(
-                input.manifest,
-                effective_matched_policy,
+            .record_provider_failure_record_from_classified_for_interface(
                 input.failure_session_scope,
                 &c.provider_id,
                 &c.interface_id,
-                Some(&c.provider_type),
                 Some(&c.auth_alias),
                 Some(&c.model_id),
                 health_classified.as_ref(),
-                input.status,
                 input.failure_now_ms,
             )
             .map_err(|message| V3OuterFailureSettlementError::RecoveryOrHealth {
@@ -2412,7 +2365,6 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
     status: u16,
     error_type: Option<String>,
     message: String,
-    matched_policy_directive: Option<&V3ProviderErrorActionPolicyManifest>,
     state: &mut V3RelayProviderFailurePolicyState<'_>,
     response_processing_code: Option<routecodex_v3_error::V3InternalErrorCode>,
     attempt_source: Option<V3Error01SourceRaised>,
@@ -2470,18 +2422,6 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         .map(|(_, source)| source)
         .map_err(Err)?
     };
-    let matched_policy = matched_policy_directive.or_else(|| {
-        find_matching_provider_error_policy(
-            context.manifest,
-            context.failure_session_scope.routing_group(),
-            &selected.candidate.provider_id,
-            Some(&selected.candidate.provider_type),
-            Some(&selected.candidate.model_id),
-            status,
-            error_type.as_deref(),
-            &message,
-        )
-    });
     let availability = context
         .provider_health
         .session_bound_availability(&context.failure_session_scope);
@@ -2499,10 +2439,8 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         active_keys,
         deterministic_sample: context.deterministic_sample,
         source_stage,
-        status,
         error_type: error_type.as_deref(),
         message: &message,
-        matched_policy,
         health_error_code_override: (is_real_http_failure && (400..=599).contains(&status))
             .then_some(error_type.as_deref())
             .flatten(),
@@ -2540,12 +2478,8 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
             v3_relay_provider_policy_ordinary_error(message)
         }
     })?;
-    let terminal_projection = terminal_projection_for(
-        settled.decision_projection,
-        &settled.decision,
-        matched_policy,
-    )
-    .map_err(Err)?;
+    let terminal_projection =
+        terminal_projection_for(settled.decision_projection, &settled.decision).map_err(Err)?;
     let terminal_disposition = if settled.resolution_failure_message.is_none() {
         terminal_disposition_for(
             &settled.decision,
@@ -2655,9 +2589,8 @@ fn terminal_disposition_for(
 fn terminal_projection_for(
     decision_projection: Value,
     decision: &V3Error05ExecutionDecision,
-    matched_policy: Option<&V3ProviderErrorActionPolicyManifest>,
 ) -> Result<Option<V3Error06ClientProjected>, V3RelayErrorOperatorFault> {
-    let Some((_, mut projected)) =
+    let Some((_, projected)) =
         run_v3_error_06_terminal_projection_operator(decision_projection, decision.clone())
             .map_err(|error| {
                 relay_error_operator_fault(
@@ -2671,96 +2604,7 @@ fn terminal_projection_for(
         // It never enters Error06 and never commits a client projection.
         return Ok(None);
     };
-    if !is_v3_provider_pool_exhausted(&decision.exhaustion) {
-        if let Some(V3ProviderDispositionStepManifest::Project {
-            public_code: Some(public_code),
-            ..
-        }) = matched_policy.and_then(|policy| {
-            table_fsm::matching(&policy.path, |step| {
-                matches!(step, V3ProviderDispositionStepManifest::Project { .. })
-            })
-            .next_back()
-        }) {
-            // Error06 owns the terminal HTTP status. Policy projection may only
-            // customize the public error code without changing routing truth.
-            if let Some(error) = projected
-                .body
-                .as_object_mut()
-                .and_then(|body| body.get_mut("error"))
-                .and_then(Value::as_object_mut)
-            {
-                error.insert("code".to_string(), Value::String(public_code.clone()));
-            }
-        }
-    }
     Ok(Some(projected))
-}
-
-pub(crate) fn find_matching_provider_error_policy<'manifest>(
-    manifest: &'manifest V3Config05ManifestPublished,
-    routing_group: &str,
-    provider_id: &str,
-    provider_type: Option<&str>,
-    model_id: Option<&str>,
-    status: u16,
-    error_type: Option<&str>,
-    message: &str,
-) -> Option<&'manifest V3ProviderErrorActionPolicyManifest> {
-    table_fsm::ordered(&manifest.error.provider_error_action_policy, |policy| {
-        provider_error_policy_matches_source_message(
-            policy,
-            routing_group,
-            provider_id,
-            provider_type,
-            model_id,
-            status,
-            error_type,
-            message,
-        )
-    })
-}
-
-pub(crate) fn provider_failure_policy_from_error_policy_directive(
-    policy: &V3ProviderErrorActionPolicyManifest,
-    action: &V3ProviderFailureAction,
-) -> Result<Option<V3ProviderFailurePolicy>, String> {
-    let Some((scope, duration_ms, until_restart, step_threshold)) =
-        table_fsm::matching_map(&policy.path, |step| match step {
-            V3ProviderDispositionStepManifest::Cooldown {
-                scope,
-                duration_ms,
-                until_restart,
-                failure_threshold,
-                ..
-            } => Some((*scope, *duration_ms, *until_restart, *failure_threshold)),
-            _ => None,
-        })
-        .next()
-    else {
-        return Ok(None);
-    };
-    let default_threshold = if action.recovery
-        == routecodex_v3_provider_responses::V3ProviderRecoveryKind::IrrecoverableGlobalCooldown
-    {
-        1
-    } else {
-        3
-    };
-    match scope {
-        V3ProviderErrorActionScope::AuthKey | V3ProviderErrorActionScope::ProviderModel => {
-            Ok(Some(V3ProviderFailurePolicy {
-                failure_threshold: step_threshold.unwrap_or(default_threshold),
-                cooldown_ms: duration_ms.unwrap_or(1),
-                probe_interval_ms: 5_000,
-                max_probe_interval_ms: None,
-                long_probe_backoff: false,
-                until_restart: until_restart.unwrap_or(false),
-                advisory_probe: false,
-                cooldown_scope: V3ProviderFailureCooldownScope::ProviderKeyModel,
-            }))
-        }
-        _ => Ok(None),
-    }
 }
 
 fn build_v3_relay_provider_attempt_source(

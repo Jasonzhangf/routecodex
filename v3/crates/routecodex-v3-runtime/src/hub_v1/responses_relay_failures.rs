@@ -40,8 +40,7 @@ pub(crate) fn provider_http_failure(
     provider_id: &str,
     observability: Option<V3RuntimeObservability>,
 ) -> V3ResponsesRelayProviderFailure {
-    let body =
-        crate::provider_error_policy_matching::decode_provider_http_error(status, body, false);
+    let body = crate::provider_http_error::decode_provider_http_error(status, body, false);
     let mut failure = make_responses_relay_failure(
         status,
         "V3ProviderReqOutbound09TransportRequest",

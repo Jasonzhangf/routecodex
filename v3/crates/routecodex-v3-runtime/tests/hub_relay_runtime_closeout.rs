@@ -1586,28 +1586,7 @@ impl ResponsesTransport for GroupPolicyFailureTransport {
 async fn assert_issue720eb7f_group_isolation(response_failure: bool) {
     for scoped in [true, false] {
         for group in ["group_a", "group_b"] {
-            let status = if response_failure { 502 } else { 503 };
-            let policy = |id: &str, scope: &str, delay: u64| {
-                format!(
-                    r#"
-[[error.provider_error_action_policy]]
-policy_id = "{id}"
-scope = {{ provider_id = "limited"{scope} }}
-match = {{ http_status = {status} }}
-path = [
-  {{ step = "wait_retry", retry_mode = "reselect_before_client_projection", max_attempts = 1, backoff_ms = {delay} }},
-  {{ step = "cooldown", scope = "auth_key", duration_ms = 5000 }},
-  {{ step = "project", reason_code = "controlled_outage" }}
-]
-"#
-                )
-            };
-            let mut policies = String::new();
-            if scoped {
-                policies.push_str(&policy("a_only", ", routing_group = \"group_a\"", 7000));
-            }
-            policies.push_str(&policy("global", "", 11000));
-            let manifest = responses_reselect_manifest_with_policies(group, &policies);
+            let manifest = responses_reselect_manifest_for_scope(group);
             let health =
                 V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest);
             let transport = GroupPolicyFailureTransport {
@@ -3076,7 +3055,7 @@ fn provider_key_failure_uses_single_state_backoff_and_recovers() {
         panic!("expected business recovery trial at first cooldown expiry");
     };
     store
-        .complete_provider_cooldown_probe_failure_with_permit(&permit, 11_000)
+        .complete_provider_recovery_trial_failure_with_permit(&permit, 11_000)
         .unwrap();
     assert!(
         !store
@@ -3166,13 +3145,6 @@ async fn provider_error_closeout_returns_terminal_exhaustion_instead_of_hanging(
 fn responses_reselect_manifest_for_scope(
     scope: &str,
 ) -> routecodex_v3_config::V3Config05ManifestPublished {
-    responses_reselect_manifest_with_policies(scope, "")
-}
-
-fn responses_reselect_manifest_with_policies(
-    scope: &str,
-    policies: &str,
-) -> routecodex_v3_config::V3Config05ManifestPublished {
     let source = r#"
 version = 3
 [servers.__SCOPE__]
@@ -3224,7 +3196,7 @@ targets = [
 ]
 "#;
     compile_v3_config_05_manifest(
-        parse_v3_config_02_authoring(&(source.replace("__SCOPE__", scope) + policies)).unwrap(),
+        parse_v3_config_02_authoring(&source.replace("__SCOPE__", scope)).unwrap(),
     )
     .unwrap()
 }

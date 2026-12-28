@@ -1920,8 +1920,6 @@ mod direct_sse_observability_none_tests {
             },
             error: routecodex_v3_config::V3ErrorManifest {
                 policies: BTreeMap::new(),
-                provider_error_action_policy: Vec::new(),
-                provider_error_default_path: Vec::new(),
             },
             memory_raw_capture: Default::default(),
         });

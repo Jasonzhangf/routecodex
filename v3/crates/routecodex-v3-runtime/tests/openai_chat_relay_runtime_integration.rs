@@ -2916,11 +2916,6 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_and_recovers_via_
         assert_eq!(first_captures[1].0, primary);
     }
 
-    let deadline = provider_health
-        .store()
-        .provider_cooldown_probe_next_deadline_ms(&primary, Some(&primary), Some("chat-wire-model"))
-        .expect("probe deadline readable")
-        .expect("cooldown retains its recovery deadline");
     let cooldown_until_ms = provider_health
         .store()
         .cooldown_until_ms_for_key_with_interface(
@@ -2933,7 +2928,7 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_and_recovers_via_
         )
         .unwrap_or(seed_now_ms.saturating_add(cooldown_ms));
     let now = probe_now_ms();
-    let wait_until = deadline.max(cooldown_until_ms);
+    let wait_until = cooldown_until_ms;
     tokio::time::sleep(Duration::from_millis(wait_until.saturating_sub(now) + 50)).await;
 
     transport
@@ -3809,14 +3804,13 @@ fn global_probe_rejects_explicit_unrouted_model() {
 
 fn manifest_with_two_providers_for_scope(
     scope: &str,
-    reselect_before_same_candidate_retry: bool,
+    _reselect_before_same_candidate_retry: bool,
 ) -> routecodex_v3_config::V3Config05ManifestPublished {
     ensure_openai_chat_relay_test_state_dir();
     let primary = format!("{scope}_primary");
     let secondary = format!("{scope}_secondary");
     let source = r#"
 version = 3
-__ERROR_SECTION__
 [servers.__SCOPE__]
 bind = "127.0.0.1"
 port = 1
@@ -3863,15 +3857,7 @@ targets = [
 "#
     .replace("__SCOPE__", scope)
     .replace("__PRIMARY__", &primary)
-    .replace("__SECONDARY__", &secondary)
-    .replace(
-        "__ERROR_SECTION__",
-        if reselect_before_same_candidate_retry {
-            "[error]\nprovider_error_default_path = [\n  { step = \"wait_retry\", retry_mode = \"reselect_before_client_projection\", max_attempts = 1, backoff_ms = 0 },\n  { step = \"cooldown\", scope = \"provider_model\", duration_ms = 900000 },\n  { step = \"project\", reason_code = \"provider_failure\" }\n]"
-        } else {
-            ""
-        },
-    );
+    .replace("__SECONDARY__", &secondary);
     compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap()
 }
 

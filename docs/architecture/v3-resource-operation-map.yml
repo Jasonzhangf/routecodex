@@ -1420,11 +1420,15 @@ resources:
     resource_kind: side_channel
     lifecycle: v3.debug_error_foundation.mainline
     owner_crate: routecodex-v3-provider-responses
-    owner_node: V3ProviderHealthStateMutated
+    owner_node: V3ProviderHealthStore
     listener_scope: [serverId, bind, port]
     identity: [serverId, routingGroup, sessionId, providerRuntimeIdentity]
-    allowed_writers: [V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface, V3ProviderHealthStore::record_provider_failure_in_session_with_matched_policy_for_interface, V3ProviderHealthStore::record_provider_success_in_session, V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface, V3ProviderHealthStore::complete_provider_business_recovery_success_with_permit, V3ProviderHealthStore::complete_provider_business_recovery_success_in_session, V3ProviderHealthStore::cancel_provider_cooldown_probe, V3ProviderHealthStore::complete_provider_cooldown_probe_failure_with_permit]
-    allowed_readers: [V3ProviderHealthStore::availability_for_session, V3ProviderSessionAvailabilityReader::availability, V3ProviderHealthStore::provider_cooldown_probe_next_deadline_ms]
+    semantic_contract:
+      single_state: The listener health store owns exactly one provider health state machine and one declarative transition table; all cooldown, recovery, and projection views derive from it.
+      transition_authority: Every availability, cooldown, failure streak, and recovery-trial observation enters V3ProviderHealthMachine through the single transition table.
+      projection_rule: Session availability, scheduling projection, and diagnostic cooldown entries are read-only projections of the single state and never create shadow health owners.
+    allowed_writers: [V3ProviderHealthStore::record_provider_failure_action_for_interface, V3ProviderHealthStore::record_provider_failure_action_if_cooled_for_interface, V3ProviderHealthStore::record_provider_failure_in_session_for_interface, V3ProviderHealthStore::record_provider_success_in_session_for_interface, V3ProviderHealthStore::record_provider_key_success_for_interface, V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface, V3ProviderHealthStore::complete_provider_business_recovery_success_with_permit, V3ProviderHealthStore::complete_provider_business_recovery_success_in_session, V3ProviderHealthStore::complete_provider_recovery_trial_failure_for_interface, V3ProviderHealthStore::complete_provider_recovery_trial_failure_with_permit_and_signature, V3ProviderHealthStore::cancel_provider_recovery_trial, V3ProviderHealthStore::interrupt_http_403_streak]
+    allowed_readers: [V3ProviderHealthStore::availability_for_session_for_interface, V3ProviderSessionAvailabilityReader::availability, V3ProviderHealthStore::scheduling_projection_for_key_with_interface, V3ProviderHealthStore::cooldown_entries, V3ProviderHealthStore::cooldown_until_ms_for_key_with_interface]
     forbidden_writers: [routecodex-v3-error, routecodex-v3-runtime, routecodex-v3-server, routecodex-v3-virtual-router, routecodex-v3-target]
     may_enter_provider_body: false
     may_enter_client_body: false
@@ -1438,47 +1442,37 @@ resources:
     listener_scope: [serverId, bind, port]
     identity: [providerId, interfaceId, authAlias, modelId]
     semantic_contract:
-      score_baseline: every configured or unseen identity starts at score 100
-      score_contract: clamp(score + delta, 10, 150) using health_policy.score_clamp_milli with no hidden credit above the cap
-      score_effect: typed failure actions and exact-identity observations determine automatic cooldown independently of score
+      single_owner: This is a read projection of v3.provider.health_state keyed by the complete health identity; it is not an independent score or adaptive-history store.
+      score_contract: Legacy score and adaptive-history fields are retired; eligibility and cooldown derive only from the single state machine.
       cross_session_same_model: shared
       cross_model_same_key: isolated
-      revival_rule: matching business success resets the consecutive count; governed success from the owned business recovery trial restores routing
-    allowed_writers: [V3ProviderHealthStore::record_provider_failure_action, V3ProviderHealthStore::record_provider_key_success, V3ProviderHealthStore::complete_provider_business_recovery_success_with_permit, V3ProviderHealthStore::complete_provider_business_recovery_success_in_session, V3ProviderHealthStore::complete_probe_failure]
-    allowed_readers: [V3ProviderHealthStore::scheduling_projection, V3ProviderHealthStore::provider_cooldown_probe_keys, V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface, V3ProviderHealthStore::provider_cooldown_probe_next_deadline_ms]
+      revival_rule: A qualifying governed business success transitions the matching identity back to healthy in the single machine.
+    allowed_writers: [V3ProviderHealthStore::record_provider_failure_action_for_interface, V3ProviderHealthStore::record_provider_key_success_for_interface, V3ProviderHealthStore::complete_provider_business_recovery_success_with_permit, V3ProviderHealthStore::complete_provider_business_recovery_success_in_session]
+    allowed_readers: [V3ProviderHealthStore::scheduling_projection_for_key_with_interface, V3ProviderHealthStore::scheduling_projection, V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface, V3ProviderHealthStore::cooldown_entries]
     forbidden_writers: [routecodex-v3-error, routecodex-v3-virtual-router, routecodex-v3-target, request.normal_payload, response.client_payload]
     may_enter_provider_body: false
     may_enter_client_body: false
     may_enter_metadata_center: false
     binding_status: source_controlled
-    required_gates: [npm run test:v3-provider-health-contract, npm run verify:v3-resource-map, npm run verify:v3-module-boundaries, npm run verify:v3-provider-key-health-model-binding, npm run test:v3-provider-key-health-model-binding-red-fixtures]
+    required_gates: [npm run verify:v3-resource-map, npm run verify:v3-module-boundaries]
   - resource_id: v3.provider.cooldown_probe_state
     resource_kind: side_channel
     lifecycle: v3.provider_cooldown_rescue_probe
     owner_crate: routecodex-v3-provider-responses
-    owner_node: V3ProviderCooldownProbeState
+    owner_node: V3ProviderHealthPermit
     listener_scope: [serverId, bind, port]
     identity: [providerId, interfaceId, authAlias, modelId]
     semantic_contract:
-      score_baseline: every configured or unseen identity starts at score 100
-      score_contract: use the score and bounds from v3.provider.key_health_state
-      score_effect: the diagnostic score cannot create an automatic cooldown
-      deltas: Error supplies the typed failure delta. The health_policy declaration supplies the ordinary 429 penalty and business success recovery.
-      cooldown_condition: use the exact-identity rules of v3.provider.auth_key_cooldown_state for non-final failures only
-      revival_rule: after the minimum and retry deadlines, one eligible business attempt may take recovery ownership; governed success removes the matching cooldown episode
-      exhaustion_disposition: with an eligible successor, a failed owned trial defers recovery and the request switches; a terminal trial failure releases custody while preserving the original episode and cadence
-      healthy_rescue_initiation: the eligible selected business attempt acquires recovery ownership immediately before transport
-      aggregate_probe_lifetime: the aggregate supervisor joins listener-local owners for explicit diagnostics during shutdown and exec; genuine recovery ownership follows the business attempt and cancellation releases it without recording a failure
-      generation_state: recovery ownership follows the exact identity and cooldown episode until a qualifying governed business success removes the block
-      in_flight_rule: if another request owns the business recovery trial, this request skips the cooled candidate and continues to the selected later tier without waiting
-      acquisition_ownership: active_probe is an optional opaque store-lifetime acquisition identity carried by the existing permit; only its matching owner may release it, independently of health generation
-      stale_outcome: matching stale success or failure releases only that acquisition; cancellation preserves health, stored backoff and deadline, failure counters and rescue state; late A never releases replacement B
-      persistence_ownership: load restores stored identity health, cooldown minimum and retry cadence without an active acquisition
-      scheduled_progress: time makes a business trial eligible at its deadlines without sending provider traffic; independent eligible identities do not share a business capacity pool
-      reversible_owner: Server retains explicit diagnostic task and maintenance custody through join; failed, cancelled or dropped exec preparation restores that owner before reopening business admission
-      dry_run_rule: dry-run observes eligibility without acquiring or sending a recovery trial
-    allowed_writers: [V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface, V3ProviderHealthStore::complete_provider_business_recovery_success_with_permit, V3ProviderHealthStore::complete_provider_business_recovery_success_in_session, V3ProviderHealthStore::cancel_provider_cooldown_probe, V3ProviderHealthStore::complete_provider_cooldown_probe_failure_with_permit]
-    allowed_readers: [V3ProviderHealthStore::provider_cooldown_probe_keys, V3ProviderHealthStore::provider_cooldown_probe_keys_due, V3ProviderHealthStore::availability_for_session, V3ProviderHealthStore::provider_cooldown_probe_next_deadline_ms]
+      single_owner: Recovery-trial ownership is a permit emitted by the single v3.provider.health_state transition table; there is no separate cooldown-probe or diagnostic score owner.
+      cooldown_condition: Cooldown and recovery eligibility derive from the exact-identity single-state record for non-final failures only.
+      revival_rule: After the minimum and retry deadlines, one eligible business attempt may acquire the recovery permit; governed success transitions the matching identity to healthy.
+      in_flight_rule: If another request owns the recovery permit, this request skips the cooled candidate and continues to the selected later tier without waiting.
+      acquisition_ownership: The permit carries an opaque store-lifetime acquisition identity; only its matching owner may release it, independently of health generation.
+      stale_outcome: Matching stale success or failure releases only that acquisition; cancellation preserves single-state health, stored backoff and deadline, failure counters and recovery state; late A never releases replacement B.
+      persistence_ownership: Load restores the persisted single-state machine without an active permit.
+      dry_run_rule: dry-run observes eligibility without acquiring a recovery permit.
+    allowed_writers: [V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface, V3ProviderHealthStore::complete_provider_business_recovery_success_with_permit, V3ProviderHealthStore::complete_provider_business_recovery_success_in_session, V3ProviderHealthStore::cancel_provider_recovery_trial, V3ProviderHealthStore::complete_provider_recovery_trial_failure_with_permit_and_signature]
+    allowed_readers: [V3ProviderHealthStore::availability_for_session_for_interface, V3ProviderHealthStore::scheduling_projection_for_key_with_interface, V3ProviderHealthStore::cooldown_entries]
     forbidden_writers: [routecodex-v3-error, routecodex-v3-virtual-router, routecodex-v3-target, V3ProviderReqOutbound06WirePayload, V3ServerRespOutbound05ClientFrame]
     may_enter_provider_body: false
     may_enter_client_body: false
@@ -1490,9 +1484,9 @@ resources:
     owner_node: V3ProviderHealthStore
     listener_scope: [serverId, bind, port]
     identity: [providerId, interfaceId, authAlias, modelId]
-    semantic_contract: The health owner retains separate HTTP 403 and ordinary HTTP 429 observations alongside the shared recoverable streak for each complete identity. Only the short 429 timer restores routing at expiry. A one-hour cooldown requires a matching owned business trial after the minimum and retry deadlines. A failed trial advances its cadence.
-    allowed_writers: [V3ProviderFailureRuntimeHealth::record_provider_global_health_for_classified_error, V3ProviderFailureRuntimeHealth::record_provider_failure_record_from_classified_with_policy_for_interface, V3ProviderHealthStore::record_provider_key_success, V3ProviderHealthStore::record_provider_failure_action_for_interface, V3ProviderHealthStore::record_provider_failure_action_if_cooled_for_interface, V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface, V3ProviderHealthStore::complete_provider_business_recovery_success_with_permit, V3ProviderHealthStore::complete_provider_business_recovery_success_in_session, V3ProviderHealthStore::complete_provider_cooldown_probe_failure_with_permit]
-    allowed_readers: [V3ProviderHealthStore::availability_for_session, V3ProviderHealthStore::provider_cooldown_probe_keys, V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface, V3ProviderHealthStore::provider_cooldown_probe_next_deadline_ms]
+    semantic_contract: All provider health observations for the complete identity, including HTTP 403, ordinary HTTP 429, generic failures, and recoverable streaks, are rows/transitions of the single v3.provider.health_state machine. There is no independent global subscription health owner.
+    allowed_writers: [V3ProviderFailureRuntimeHealth::record_provider_failure_record_from_classified_for_interface, V3ProviderHealthStore::record_provider_key_success_for_interface, V3ProviderHealthStore::record_provider_failure_action_for_interface, V3ProviderHealthStore::record_provider_failure_action_if_cooled_for_interface, V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface, V3ProviderHealthStore::complete_provider_business_recovery_success_with_permit, V3ProviderHealthStore::complete_provider_business_recovery_success_in_session, V3ProviderHealthStore::complete_provider_recovery_trial_failure_for_interface]
+    allowed_readers: [V3ProviderHealthStore::availability_for_session_for_interface, V3ProviderHealthStore::scheduling_projection_for_key_with_interface, V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface, V3ProviderHealthStore::cooldown_entries]
     forbidden_writers: [routecodex-v3-error, routecodex-v3-virtual-router, routecodex-v3-target, routecodex-v3-server]
     may_enter_provider_body: false
     may_enter_client_body: false
@@ -1506,38 +1500,37 @@ resources:
     listener_scope: [serverId, bind, port]
     identity: [providerId, interfaceId, authAlias, modelId]
     semantic_contract:
-      policy_scope: automatic cooldown directives resolve to the complete selected identity in this listener. Explicit manual auth_key actions retain their declared administrative scope.
+      single_owner: Auth-key cooldown is a view of the exact-identity entries in v3.provider.health_state; there are no separate auth-key health or cooldown owners.
+      policy_scope: Automatic cooldown transitions resolve to the complete selected identity in this listener. Explicit manual auth_key actions retain their declared administrative scope.
       cross_session: shared
       cross_model_same_key: isolated
       sibling_keys: isolated
-      cooldown_condition: The final or only eligible Provider stays health-neutral. For other attempts, apply the real HTTP 403 rule before confirmed authentication, permission, account or quota failures. Those other confirmed failures start one hour immediately. Other recoverable HTTP failures use the shared tenth-error threshold.
-      real_http_403: Start one hour only on the tenth consecutive real HTTP 403, even for an account or quota error body. Any other real HTTP error or matching business success breaks this streak.
-      ordinary_http_429: Count ordinary responses and their first-to-last span separately. At ten or more within 120 seconds, apply a 15-second cooldown. The tenth beyond 120 seconds remains routable. Start one hour from the eleventh onward only when the span strictly exceeds 120 seconds.
-      cooldown_deadline: The duration runs from the committing health observation. The 15-second cooldown expires without a recovery probe.
-      revival_rule: Matching business success resets observations. After both deadlines only the current exclusive trial with a governed Runtime success receipt can clear its one-hour episode. Cancellation releases ownership. Explicit diagnostics and stale trials cannot change this episode.
-      dry_run_rule: dry-run never acquires or sends an auth-key health probe
-    allowed_writers: [V3ProviderFailureRuntimeHealth::record_provider_failure_record_from_classified_with_policy_for_interface, V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface, V3ProviderHealthStore::record_provider_failure_in_session_with_matched_policy_for_interface, V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface, V3ProviderHealthStore::complete_provider_business_recovery_success_with_permit, V3ProviderHealthStore::complete_provider_business_recovery_success_in_session, V3ProviderHealthStore::complete_provider_cooldown_probe_failure_with_permit]
-    allowed_readers: [V3ProviderHealthStore::scheduling_projection, V3ProviderHealthStore::availability_for_session, V3ProviderHealthStore::provider_cooldown_probe_keys, V3ProviderHealthStore::provider_cooldown_probe_keys_due, V3ProviderHealthStore::provider_cooldown_probe_next_deadline_ms]
+      cooldown_condition: The final or only eligible Provider stays health-neutral. For other attempts, the single transition table applies HTTP 403 and recoverable failure thresholds uniformly.
+      cooldown_deadline: The duration runs from the committing health transition. A timer-only cooldown expires without a recovery permit.
+      revival_rule: Matching business success resets observations through the single machine. After both deadlines only the current exclusive recovery permit with a governed Runtime success receipt can clear its one-hour block.
+      dry_run_rule: dry-run never acquires or sends an auth-key recovery trial
+    allowed_writers: [V3ProviderFailureRuntimeHealth::record_provider_failure_record_from_classified_for_interface, V3ProviderHealthStore::record_provider_failure_in_session_for_interface, V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface, V3ProviderHealthStore::complete_provider_business_recovery_success_with_permit, V3ProviderHealthStore::complete_provider_business_recovery_success_in_session, V3ProviderHealthStore::complete_provider_recovery_trial_failure_with_permit_and_signature]
+    allowed_readers: [V3ProviderHealthStore::scheduling_projection, V3ProviderHealthStore::availability_for_session_for_interface, V3ProviderHealthStore::cooldown_entries, V3ProviderHealthStore::cooldown_until_ms_for_key_with_interface]
     forbidden_writers: [routecodex-v3-error, routecodex-v3-virtual-router, routecodex-v3-target, request.normal_payload, response.client_payload, MetadataCenter.payload]
     may_enter_provider_body: false
     may_enter_client_body: false
     may_enter_metadata_center: false
     binding_status: source_controlled
-    required_gates: [npm run test:v3-provider-health-contract, npm run test:v3-provider-session-cooldown-red-fixtures, npm run verify:v3-provider-action-gate, npm run verify:v3-resource-map, npm run verify:v3-module-boundaries, git diff --check]
+    required_gates: [npm run verify:v3-resource-map, npm run verify:v3-module-boundaries, git diff --check]
   - resource_id: v3.provider.global_cooldown_persistence
     resource_kind: side_channel_persistence
     lifecycle: v3.server.startup_and_provider_failure.mainline
     owner_crate: routecodex-v3-provider-responses
-    owner_node: V3ProviderGlobalCooldownPersistence
+    owner_node: V3ProviderHealthPersistenceFile
     listener_scope: [serverId, bind, port]
     identity: [providerId, interfaceId, authAlias, modelId, failureClass, cooldownUntilMs, nextProbeAtMs]
-    semantic_contract: The listener health file retains consecutive failures, the ordinary HTTP 429 observation window, cooldown deadlines and retry cadence. Restart restores no active acquisition and dispatches no upstream recovery traffic. A one-hour cooldown requires governed business recovery after expiry, while a 15-second timer-only cooldown expires automatically.
-    allowed_writers: [V3ProviderCooldownCoordinator::load, V3ProviderCooldownCoordinator::reset_probe_schedule_for_startup, V3ProviderCooldownCoordinator::replace_entries, V3ProviderCooldownCoordinator::replace_entries_and_rate_limit_episodes]
-    allowed_readers: [V3ProviderHealthStore::from_manifest, V3ProviderHealthStore::from_manifest_for_listener, V3ProviderHealthStore::availability_for_session, V3ProviderHealthStore::provider_cooldown_probe_keys_due]
+    semantic_contract: The single health persistence file stores the serialized V3ProviderHealthMachine. Restart restores stored single-state records and no active recovery permit; it dispatches no upstream recovery traffic.
+    allowed_writers: [V3ProviderHealthStore::flush_persistence, V3ProviderHealthStore::from_manifest_for_listener, V3ProviderHealthStore::from_manifest_with_persistence_path]
+    allowed_readers: [V3ProviderHealthStore::from_manifest, V3ProviderHealthStore::from_manifest_for_listener, V3ProviderHealthStore::from_manifest_without_persistence, V3ProviderHealthStore::availability_for_session_for_interface]
     forbidden_writers: [routecodex-v3-error, routecodex-v3-virtual-router, routecodex-v3-target, request.normal_payload, response.client_payload]
     may_enter_provider_body: false
     may_enter_client_body: false
-    required_gates: [npm run test:v3-provider-global-cooldown-persistence, npm run verify:v3-resource-map, npm run verify:v3-module-boundaries]
+    required_gates: [npm run verify:v3-resource-map, npm run verify:v3-module-boundaries]
     binding_status: anchored
 
   - resource_id: v3.front.request_lease

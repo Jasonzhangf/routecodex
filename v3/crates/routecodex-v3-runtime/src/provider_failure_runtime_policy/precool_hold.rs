@@ -3,14 +3,14 @@ use crate::provider_failure_runtime_policy::{
 };
 use routecodex_v3_error::V3ProviderFailureSessionScope;
 use routecodex_v3_provider_responses::{
-    V3ProviderFailureAction, V3ProviderFailurePolicy, V3ProviderFailureRecord,
-    V3ProviderRecoveryKind,
+    V3ProviderFailureAction, V3ProviderFailureRecord, V3ProviderRecoveryKind,
 };
 
 impl V3ProviderFailureRuntimeHealth {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn defer_provider_health_action(
         &self,
-        scope: &V3ProviderFailureSessionScope,
+        _scope: &V3ProviderFailureSessionScope,
         provider_id: &str,
         interface_id: &str,
         auth_alias: Option<&str>,
@@ -19,8 +19,6 @@ impl V3ProviderFailureRuntimeHealth {
         now_ms: u64,
         action: &V3ProviderFailureAction,
         observed_http_failure: bool,
-        matched_policy_id: Option<&str>,
-        policy: Option<V3ProviderFailurePolicy>,
     ) -> Result<V3ProviderFailureRecord, String> {
         let provider_key = v3_relay_provider_candidate_key_parts(
             provider_id,
@@ -67,45 +65,29 @@ impl V3ProviderFailureRuntimeHealth {
             record.cooldown_until_ms = projection.cooldown_until_ms;
             return Ok(record);
         }
-        if matched_policy_id.is_none()
-            && policy.is_none()
-            && matches!(
-                action.recovery,
-                V3ProviderRecoveryKind::NotProviderHealth
-                    | V3ProviderRecoveryKind::HealthNeutralTransient
-            )
-        {
+        if matches!(
+            action.recovery,
+            V3ProviderRecoveryKind::NotProviderHealth
+                | V3ProviderRecoveryKind::HealthNeutralTransient
+        ) {
             return Ok(record);
         }
-        if auth_alias.is_none() || model_id.is_none() {
+        let (Some(auth_alias), Some(model_id)) = (auth_alias, model_id) else {
             return Err(
                 "provider observation requires a complete provider/interface/auth/model identity"
                     .into(),
             );
-        }
-        let mut late_action = action.clone();
-        if policy.is_some() {
-            late_action = V3ProviderFailureAction::recoverable("provider_failure");
-            late_action.failure_fingerprint = action.failure_fingerprint.clone();
-        }
+        };
+        let now_ms = self.observation_now_ms(now_ms);
         if let Some(cooled) = self
             .store
-            .record_provider_failure_action_if_cooled_with_matched_policy_for_interface(
+            .record_provider_failure_action_if_cooled_for_interface(
                 provider_id,
                 interface_id,
-                auth_alias.unwrap(),
-                model_id.unwrap(),
-                &late_action,
+                auth_alias,
+                model_id,
+                action,
                 now_ms,
-                matched_policy_id
-                    .zip(policy)
-                    .map(|(policy_id, override_policy)| {
-                        routecodex_v3_provider_responses::V3ProviderMatchedPolicyRule {
-                            policy_id,
-                            failure_threshold: override_policy.failure_threshold,
-                            cooldown_ms: override_policy.cooldown_ms,
-                        }
-                    }),
             )?
         {
             record.state = if cooled.cooldown {
@@ -118,36 +100,11 @@ impl V3ProviderFailureRuntimeHealth {
             record.cooldown_until_ms = cooled.cooldown_until_ms;
             return Ok(record);
         }
-        let now_ms = self.observation_now_ms(now_ms);
-        if let Some(policy) = policy {
-            let mut record = self
-                .store
-                .record_provider_failure_in_session_with_matched_policy_for_interface(
-                    scope,
-                    provider_id,
-                    interface_id,
-                    auth_alias,
-                    model_id,
-                    reason,
-                    action.failure_fingerprint.clone(),
-                    now_ms,
-                    matched_policy_id,
-                    Some(policy),
-                )
-                .map_err(|error| error.to_string())?;
-            record.state = if record.cooldown_until_ms.is_some() {
-                "cooldown"
-            } else {
-                "provider_failure_observed"
-            }
-            .into();
-            return Ok(record);
-        }
         let projection = self.store.record_provider_failure_action_for_interface(
             provider_id,
             interface_id,
-            auth_alias.unwrap(),
-            model_id.unwrap(),
+            auth_alias,
+            model_id,
             action,
             now_ms,
         )?;

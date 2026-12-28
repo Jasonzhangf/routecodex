@@ -847,8 +847,8 @@ pub fn apply_target_scheduler_transition(
 }
 
 pub const DEFAULT_AUTOMATIC_COOLDOWN_SCOPES: &[(&str, bool)] = &[
-    ("provider_key_health_cooldown", true),
-    ("provider_cooldown_probe_pending", true),
+    ("provider_health_cooling", true),
+    ("provider_health_probing", true),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

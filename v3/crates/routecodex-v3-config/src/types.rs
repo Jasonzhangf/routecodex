@@ -264,10 +264,6 @@ pub struct V3DebugAuthoringConfig {
 pub struct V3ErrorAuthoringConfig {
     #[serde(default)]
     pub policies: BTreeMap<String, V3ErrorPolicyAuthoringConfig>,
-    #[serde(default)]
-    pub provider_error_action_policy: Vec<V3ProviderErrorActionPolicyAuthoringConfig>,
-    #[serde(default)]
-    pub provider_error_default_path: Option<Vec<V3ProviderDispositionStepAuthoringConfig>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -307,163 +303,6 @@ pub struct V3ErrorPolicyAuthoringConfig {
     pub cooldown_ms: Option<u64>,
     #[serde(default)]
     pub max_attempts: Option<u32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct V3ProviderErrorActionPolicyAuthoringConfig {
-    pub policy_id: String,
-    #[serde(default)]
-    pub scope: V3ProviderErrorPolicyScopeAuthoringConfig,
-    #[serde(rename = "match")]
-    pub matcher: V3ProviderErrorMatcherAuthoringConfig,
-    #[serde(default)]
-    pub path: Option<Vec<V3ProviderDispositionStepAuthoringConfig>>,
-    #[serde(default)]
-    pub action: Option<V3ProviderErrorActionAuthoringConfig>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(tag = "step", rename_all = "snake_case", deny_unknown_fields)]
-pub enum V3ProviderDispositionStepAuthoringConfig {
-    WaitRetry {
-        retry_mode: V3ProviderErrorRetryMode,
-        max_attempts: u32,
-        backoff_ms: u64,
-        #[serde(default)]
-        backoff_multiplier: Option<u64>,
-    },
-    Cooldown {
-        scope: V3ProviderErrorActionScope,
-        #[serde(default)]
-        duration_ms: Option<u64>,
-        #[serde(default)]
-        until_restart: Option<bool>,
-        #[serde(default)]
-        provider_global_failure: bool,
-        #[serde(default)]
-        failure_threshold: Option<u32>,
-    },
-    Project {
-        reason_code: String,
-        #[serde(default)]
-        public_code: Option<String>,
-    },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct V3ProviderSemanticErrorPolicyAuthoringConfig {
-    pub policy_id: String,
-    #[serde(rename = "match")]
-    pub matcher: V3ProviderErrorMatcherAuthoringConfig,
-    #[serde(default)]
-    pub path: Option<Vec<V3ProviderDispositionStepAuthoringConfig>>,
-    #[serde(default)]
-    pub action: Option<V3ProviderErrorActionAuthoringConfig>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct V3ProviderErrorPolicyScopeAuthoringConfig {
-    #[serde(default)]
-    pub provider_id: Option<String>,
-    #[serde(default)]
-    pub provider_type: Option<String>,
-    #[serde(default)]
-    pub model_id: Option<String>,
-    #[serde(default)]
-    pub routing_group: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct V3ProviderErrorMatcherAuthoringConfig {
-    #[serde(default)]
-    pub http_status: Option<u16>,
-    #[serde(default)]
-    pub provider_code: Option<String>,
-    #[serde(default)]
-    pub provider_type_code: Option<String>,
-    #[serde(default)]
-    pub terminal_status: Option<String>,
-    #[serde(default)]
-    pub finish_reason: Option<String>,
-    #[serde(default)]
-    pub usage_total_tokens: Option<u64>,
-    #[serde(default)]
-    pub input_tokens: Option<u64>,
-    #[serde(default)]
-    pub output_tokens: Option<u64>,
-    #[serde(default)]
-    pub choices_count: Option<usize>,
-    #[serde(default)]
-    pub has_valid_model_output: Option<bool>,
-    #[serde(default)]
-    pub content_contains_any: Vec<String>,
-    #[serde(default)]
-    pub sse: Option<V3ProviderErrorSseMatcherAuthoringConfig>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct V3ProviderErrorSseMatcherAuthoringConfig {
-    #[serde(default)]
-    pub finish_reason: Option<String>,
-    #[serde(default)]
-    pub usage_total_tokens: Option<u64>,
-    #[serde(default)]
-    pub content_contains_any: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct V3ProviderErrorActionAuthoringConfig {
-    pub kind: V3ProviderErrorActionClass,
-    pub reason_code: String,
-    pub retry_mode: V3ProviderErrorRetryMode,
-    #[serde(default)]
-    pub cooldown_ms: Option<u64>,
-    #[serde(default)]
-    pub disable_scope: V3ProviderErrorActionScope,
-    #[serde(default)]
-    pub provider_global_failure: bool,
-}
-
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum V3ProviderErrorActionScope {
-    ProviderInstance,
-    AuthKey,
-    #[default]
-    ProviderModel,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum V3ProviderErrorActionClass {
-    RecoverableNoPenalty,
-    DisableUntilRestart,
-    PeriodicRecovery,
-}
-
-impl V3ProviderErrorActionClass {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::RecoverableNoPenalty => "recoverable_no_penalty",
-            Self::DisableUntilRestart => "disable_until_restart",
-            Self::PeriodicRecovery => "periodic_recovery",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum V3ProviderErrorRetryMode {
-    None,
-    RetrySame,
-    ReselectBeforeClientProjection,
-    ProjectTerminal,
 }
 
 #[derive(Debug, Clone)]
@@ -766,12 +605,6 @@ pub struct V3ProviderAuthoringConfig {
     pub concurrency: Option<V3ProviderConcurrencyAuthoringConfig>,
     #[serde(default)]
     pub health: Option<V3ProviderHealthAuthoringConfig>,
-    #[serde(
-        default,
-        rename = "response_error_policy",
-        alias = "semantic_error_policy"
-    )]
-    pub semantic_error_policy: Vec<V3ProviderSemanticErrorPolicyAuthoringConfig>,
     #[serde(default)]
     pub provider_request_cleanup: V3ProviderRequestCleanupAuthoringConfig,
     #[serde(default)]
@@ -1453,44 +1286,11 @@ pub struct V3DebugManifest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3ErrorManifest {
     pub policies: BTreeMap<String, V3ErrorPolicyManifest>,
-    pub provider_error_action_policy: Vec<V3ProviderErrorActionPolicyManifest>,
-    pub provider_error_default_path: Vec<V3ProviderDispositionStepManifest>,
 }
 
 pub type V3AdminWebuiManifest = V3AdminWebuiAuthoringConfig;
 
 pub type V3ErrorPolicyManifest = V3ErrorPolicyAuthoringConfig;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3ProviderErrorActionPolicyManifest {
-    pub policy_id: String,
-    pub scope: V3ProviderErrorPolicyScopeManifest,
-    pub matcher: V3ProviderErrorMatcherManifest,
-    pub action: V3ProviderErrorActionManifest,
-    pub path: Vec<V3ProviderDispositionStepManifest>,
-}
-
-/// Manifest step shares the authoring shape; compilation validates in place.
-pub type V3ProviderDispositionStepManifest = V3ProviderDispositionStepAuthoringConfig;
-
-pub type V3ProviderErrorPolicyScopeManifest = V3ProviderErrorPolicyScopeAuthoringConfig;
-
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct V3ProviderErrorMatcherManifest {
-    pub http_status: Option<u16>,
-    pub provider_code: Option<String>,
-    pub provider_type_code: Option<String>,
-    pub terminal_status: Option<String>,
-    pub finish_reason: Option<String>,
-    pub usage_total_tokens: Option<u64>,
-    pub input_tokens: Option<u64>,
-    pub output_tokens: Option<u64>,
-    pub choices_count: Option<usize>,
-    pub has_valid_model_output: Option<bool>,
-    pub content_contains_any: Vec<String>,
-}
-
-pub type V3ProviderErrorActionManifest = V3ProviderErrorActionAuthoringConfig;
 
 fn default_true() -> bool {
     true

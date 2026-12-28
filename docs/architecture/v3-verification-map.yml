@@ -103,7 +103,7 @@ features:
   owner_kind: provider_health_model_identity
   owner_modules:
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/runtime_projection.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
   - v3/crates/routecodex-v3-provider-responses/src/key_health.rs
   - v3/crates/routecodex-v3-provider-responses/tests/provider_key_health_contract.rs
   - v3/crates/routecodex-v3-provider-responses/tests/trial_success_reset.rs
@@ -1150,7 +1150,7 @@ features:
   - publish_v3_config_05_manifest_from_v3_config_04 emits the deterministic published manifest and auth handles
   - provider auth secretFile supports single-key and list authoring by expanding key names into ordered secret_file + secret_key handles without materializing values
   - provider auth secretFile rejects malformed, duplicate, empty, unreadable, or mixed explicit authoring at config compile time
-  - provider_error_action_policy compiles into V3ErrorManifest preserving internal reason_code/public_code and recovery semantics; public Config parsing rejects retired client_error_projection_policy and Project.status/message_mode (issue2f2ab62_ in config_v3_contract)
+  - retired provider error disposition DSL (error.provider_error_action_policy, error.provider_error_default_path, and provider semantic_error_policy) is rejected at config parse with unknown-field errors; ordinary error policies still compile and public Config parsing rejects retired client_error_projection_policy and Project.status/message_mode (issue2f2ab62_ in config_v3_contract)
   - Provider authoring rejects an Authorization header after trimming and case-insensitive comparison before publishing the manifest
   required_contract:
   - v3.config.compile chain owner_feature_id resolves through the V3 function map and verification map
@@ -3836,7 +3836,7 @@ features:
   - v3/crates/routecodex-v3-config/src/validate/provider_error_policy.rs
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
   - v3/crates/routecodex-v3-provider-responses/src/probe_backoff.rs
-  - v3/crates/routecodex-v3-provider-responses/src/provider_cooldown_probe.rs
+  - v3/crates/routecodex-v3-provider-responses/src/diagnostic_probe.rs
   - v3/crates/routecodex-v3-runtime/src/kernel.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
@@ -4523,8 +4523,8 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_helpers.rs
   - v3/crates/routecodex-v3-provider-responses/src/health.rs
-  - v3/crates/routecodex-v3-provider-responses/src/health/persistence.rs
-  - v3/crates/routecodex-v3-provider-responses/src/global_cooldown.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
+  - v3/crates/routecodex-v3-provider-responses/src/health.rs
   - v3/crates/routecodex-v3-server/src/webui_observability.rs
   - v3/crates/routecodex-v3-debug/src/observability_store.rs
   contract:
