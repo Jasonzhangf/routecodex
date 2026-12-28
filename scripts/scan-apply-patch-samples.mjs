@@ -19,6 +19,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { validateApplyPatchToolCallDirectNative } from './helpers/tool-validation-direct-native.mjs';
+import { walkJsonFiles } from './lib/json-sample-walk.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -41,26 +42,6 @@ async function fileExists(p) {
   }
 }
 
-async function* walkJsonFiles(root) {
-  const stack = [root];
-  while (stack.length) {
-    const current = stack.pop();
-    let entries;
-    try {
-      entries = await fs.readdir(current, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        stack.push(full);
-      } else if (entry.isFile() && entry.name.toLowerCase().endsWith('.json')) {
-        yield full;
-      }
-    }
-  }
-}
 
 function extractApplyPatchArgs(doc, { allowRegressionOriginalArgs } = { allowRegressionOriginalArgs: false }) {
   const out = [];

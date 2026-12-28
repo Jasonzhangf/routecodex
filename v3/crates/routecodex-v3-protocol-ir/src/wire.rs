@@ -5,6 +5,30 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::value::RawValue;
 use std::fmt;
 
+fn raw_insert(
+    entries: &mut Vec<(String, Box<RawValue>)>,
+    key: impl Into<String>,
+    value: Box<RawValue>,
+) {
+    let key = key.into();
+    if let Some((_, existing)) = entries.iter_mut().find(|(entry_key, _)| *entry_key == key) {
+        *existing = value;
+    } else {
+        entries.push((key, value));
+    }
+}
+
+fn collect_raw_entries<'de, A: MapAccess<'de>>(
+    map: &mut A,
+) -> Result<Vec<(String, Box<RawValue>)>, A::Error> {
+    let mut entries = Vec::new();
+    while let Some(key) = map.next_key::<String>()? {
+        let value = map.next_value::<Box<RawValue>>()?;
+        entries.push((key, value));
+    }
+    Ok(entries)
+}
+
 /// Unknown/opaque protocol fields preserved as raw JSON values.
 #[derive(Debug, Clone, Default)]
 pub struct Extensions {
@@ -36,16 +60,7 @@ impl Extensions {
     }
 
     pub fn insert_raw(&mut self, key: impl Into<String>, value: Box<RawValue>) {
-        let key = key.into();
-        if let Some((_, existing)) = self
-            .entries
-            .iter_mut()
-            .find(|(entry_key, _)| *entry_key == key)
-        {
-            *existing = value;
-        } else {
-            self.entries.push((key, value));
-        }
+        raw_insert(&mut self.entries, key, value);
     }
 
     pub fn insert_value<T: Serialize>(
@@ -108,12 +123,9 @@ impl<'de> Visitor<'de> for ExtensionsVisitor {
     where
         A: MapAccess<'de>,
     {
-        let mut entries = Vec::new();
-        while let Some(key) = map.next_key::<String>()? {
-            let value = map.next_value::<Box<RawValue>>()?;
-            entries.push((key, value));
-        }
-        Ok(Extensions { entries })
+        Ok(Extensions {
+            entries: collect_raw_entries(&mut map)?,
+        })
     }
 }
 
@@ -173,16 +185,7 @@ impl WireObject {
     }
 
     pub fn insert_raw(&mut self, key: impl Into<String>, value: Box<RawValue>) {
-        let key = key.into();
-        if let Some((_, existing)) = self
-            .entries
-            .iter_mut()
-            .find(|(entry_key, _)| *entry_key == key)
-        {
-            *existing = value;
-        } else {
-            self.entries.push((key, value));
-        }
+        raw_insert(&mut self.entries, key, value);
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, &RawValue)> {
@@ -228,12 +231,9 @@ impl<'de> Visitor<'de> for WireObjectVisitor {
     where
         A: MapAccess<'de>,
     {
-        let mut entries = Vec::new();
-        while let Some(key) = map.next_key::<String>()? {
-            let value = map.next_value::<Box<RawValue>>()?;
-            entries.push((key, value));
-        }
-        Ok(WireObject { entries })
+        Ok(WireObject {
+            entries: collect_raw_entries(&mut map)?,
+        })
     }
 }
 
