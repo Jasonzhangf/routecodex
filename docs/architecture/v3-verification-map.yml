@@ -3763,12 +3763,13 @@ features:
   status: active_runtime_conversion_switch
   change_risk: high
   owner_kind: rust_project_v3_protocol_ir_engine
-  owner_scope: Protocol-neutral typed IR, embedded adapter registry, shared capability hooks and one declarative conversion engine; OpenAI Chat request inbound and Responses provider response normalization are switched production paths behind the temporary runtime JSON bridge.
+  owner_scope: Protocol-neutral typed IR, embedded adapter registry, shared capability hooks and one declarative conversion engine; OpenAI Chat request inbound, Responses provider response normalization and Responses client completed response outbound are switched production paths behind the temporary runtime JSON bridge.
   owner_modules:
   - v3/crates/routecodex-v3-protocol-ir
   - v3/crates/routecodex-v3-runtime/src/hub_v1/protocol_ir_bridge.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_02_normalized.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_inbound_02_normalized.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
   candidate_test_bindings:
   - node: protocol_ir_phase1
     level: blackbox

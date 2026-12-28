@@ -1346,20 +1346,20 @@ pub(super) fn project_v3_responses_client_completed_response(
     response
         .as_object()
         .ok_or("Responses client response must be an object")?;
-    let mut stage_context = Map::new();
+    let mut client_response = response.clone();
     if let Some(items) = response.get("output").and_then(Value::as_array) {
         let projected = items
             .iter()
             .map(project_v3_responses_client_event_output_item_done_item)
             .collect::<Vec<_>>();
-        stage_context.insert("output_done_items".to_string(), Value::Array(projected));
+        client_response
+            .as_object_mut()
+            .expect("validated response object")
+            .insert("output".to_string(), Value::Array(projected));
     }
-    crate::protocol_tables::stage_tables::run_stage_with_context(
-        crate::protocol_tables::stage_tables::V3Stage::ResponseOutbound,
-        "responses",
-        response,
-        Some(&stage_context),
-    )
+    crate::hub_v1::protocol_ir_bridge::normalize_v3_json_via_protocol_ir::<
+        crate::hub_v1::protocol_ir_bridge::ResponsesResponseRoundtrip,
+    >(&client_response)
 }
 
 #[cfg(test)]
