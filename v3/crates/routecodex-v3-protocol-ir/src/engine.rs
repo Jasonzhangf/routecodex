@@ -7,7 +7,10 @@ use crate::model::{
 };
 use crate::registry::ProtocolRegistry;
 use crate::schema::schema_for;
-use crate::tables::{FieldRule, NodeRuleSet, Predicate, RuleOp};
+use crate::tables::{
+    ContentEmbeddedSpec, FieldRule, ItemStreamSource, ItemVariantSpec, NodeRuleSet, Predicate,
+    RuleOp,
+};
 use crate::types::{Direction, NodeKind, ProtocolId};
 use crate::wire::{Extensions, WireObject};
 use serde_json::value::RawValue;
@@ -252,6 +255,7 @@ impl<'a> ProtocolIrEngine<'a> {
                 wire: wire_key,
                 values,
                 preserve_wire: _,
+                preserve_unknown: _,
             } => {
                 if let Some(raw) = take_required(
                     wire,
@@ -444,6 +448,41 @@ impl<'a> ProtocolIrEngine<'a> {
                     )?;
                 }
             }
+            RuleOp::ItemStreams { sources } => {
+                if rule.field != "items" {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction,
+                        node: NodeKind::Request,
+                        field: rule.field.clone(),
+                        message: "item streams decoder is only supported for request items"
+                            .to_owned(),
+                    });
+                }
+                let mut combined = Vec::new();
+                for source in sources {
+                    if let Some(raw) = wire.take(&source.wire) {
+                        stats.wire_fields_consumed += 1;
+                        let decoded = self.decode_item_stream_source(
+                            protocol,
+                            source,
+                            &raw,
+                            diagnostics,
+                            stats,
+                        )?;
+                        combined.extend(decoded);
+                    }
+                }
+                if combined.is_empty() && rule.required {
+                    return Err(missing_required(
+                        protocol,
+                        direction,
+                        NodeKind::Request,
+                        rule,
+                    ));
+                }
+                value.items.extend(combined);
+            }
             RuleOp::Path { path } => {
                 if let Some(raw) = take_path(wire, path, stats)? {
                     self.apply_request_value(
@@ -576,6 +615,7 @@ impl<'a> ProtocolIrEngine<'a> {
                 wire: wire_key,
                 values,
                 preserve_wire: _,
+                preserve_unknown: _,
             } => {
                 if let Some(raw) = take_required(
                     wire,
@@ -706,6 +746,41 @@ impl<'a> ProtocolIrEngine<'a> {
                         stats,
                     )?;
                 }
+            }
+            RuleOp::ItemStreams { sources } => {
+                if rule.field != "items" {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction,
+                        node: NodeKind::Response,
+                        field: rule.field.clone(),
+                        message: "item streams decoder is only supported for response items"
+                            .to_owned(),
+                    });
+                }
+                let mut combined = Vec::new();
+                for source in sources {
+                    if let Some(raw) = wire.take(&source.wire) {
+                        stats.wire_fields_consumed += 1;
+                        let decoded = self.decode_item_stream_source(
+                            protocol,
+                            source,
+                            &raw,
+                            diagnostics,
+                            stats,
+                        )?;
+                        combined.extend(decoded);
+                    }
+                }
+                if combined.is_empty() && rule.required {
+                    return Err(missing_required(
+                        protocol,
+                        direction,
+                        NodeKind::Response,
+                        rule,
+                    ));
+                }
+                value.items.extend(combined);
             }
             RuleOp::Path { path } => {
                 if let Some(raw) = take_path(wire, path, stats)? {
@@ -1187,6 +1262,7 @@ impl<'a> ProtocolIrEngine<'a> {
                 wire: wire_key,
                 values,
                 preserve_wire: _,
+                preserve_unknown: _,
             } => {
                 if let Some(raw) = encode_request_value(protocol, &rule.field, request)? {
                     let wire_value = map_enum_encode(
@@ -1380,6 +1456,67 @@ impl<'a> ProtocolIrEngine<'a> {
                     ));
                 }
             }
+            RuleOp::ItemStreams { sources } => {
+                if rule.field != "items" {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction,
+                        node: NodeKind::Request,
+                        field: rule.field.clone(),
+                        message: "item streams encoder is only supported for request items"
+                            .to_owned(),
+                    });
+                }
+                let mut items = std::mem::take(&mut request.items);
+                let mut emitted = 0usize;
+                for source in sources {
+                    if let Some(role) = source.text_message_role.as_deref() {
+                        if let Some(raw) = self.encode_text_message_source(
+                            protocol,
+                            role,
+                            &mut items,
+                            diagnostics,
+                            stats,
+                        )? {
+                            wire.insert_raw(source.wire.clone(), raw);
+                            emitted += 1;
+                            stats.wire_fields_emitted += 1;
+                        }
+                    } else if !items.is_empty() {
+                        let discriminant = source.discriminant.as_deref().unwrap_or_default();
+                        let raw = self.encode_item_stream(
+                            protocol,
+                            std::mem::take(&mut items),
+                            source.item_field.as_deref(),
+                            source.index_field.as_deref(),
+                            discriminant,
+                            &source.variants,
+                            diagnostics,
+                            stats,
+                        )?;
+                        wire.insert_raw(source.wire.clone(), raw);
+                        emitted += 1;
+                        stats.wire_fields_emitted += 1;
+                    }
+                }
+                if !items.is_empty() {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction,
+                        node: NodeKind::Request,
+                        field: rule.field.clone(),
+                        message: "item streams encoder left unconsumed items".to_owned(),
+                    });
+                }
+                if emitted == 0 && rule.required {
+                    return Err(missing_required(
+                        protocol,
+                        direction,
+                        NodeKind::Request,
+                        rule,
+                    ));
+                }
+            }
             RuleOp::Path { path } | RuleOp::PeekPath { path } => {
                 if let Some(raw) = encode_request_value(protocol, &rule.field, request)? {
                     insert_path_raw(wire, path, raw)?;
@@ -1484,6 +1621,7 @@ impl<'a> ProtocolIrEngine<'a> {
                 wire: wire_key,
                 values,
                 preserve_wire: _,
+                preserve_unknown: _,
             } => {
                 if let Some(raw) = encode_response_value(protocol, &rule.field, response)? {
                     let wire_value = map_enum_encode(
@@ -1599,6 +1737,67 @@ impl<'a> ProtocolIrEngine<'a> {
                     wire.insert_raw(wire_key.clone(), raw);
                     stats.wire_fields_emitted += 1;
                 } else if rule.required {
+                    return Err(missing_required(
+                        protocol,
+                        direction,
+                        NodeKind::Response,
+                        rule,
+                    ));
+                }
+            }
+            RuleOp::ItemStreams { sources } => {
+                if rule.field != "items" {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction,
+                        node: NodeKind::Response,
+                        field: rule.field.clone(),
+                        message: "item streams encoder is only supported for response items"
+                            .to_owned(),
+                    });
+                }
+                let mut items = std::mem::take(&mut response.items);
+                let mut emitted = 0usize;
+                for source in sources {
+                    if let Some(role) = source.text_message_role.as_deref() {
+                        if let Some(raw) = self.encode_text_message_source(
+                            protocol,
+                            role,
+                            &mut items,
+                            diagnostics,
+                            stats,
+                        )? {
+                            wire.insert_raw(source.wire.clone(), raw);
+                            emitted += 1;
+                            stats.wire_fields_emitted += 1;
+                        }
+                    } else if !items.is_empty() {
+                        let discriminant = source.discriminant.as_deref().unwrap_or_default();
+                        let raw = self.encode_item_stream(
+                            protocol,
+                            std::mem::take(&mut items),
+                            source.item_field.as_deref(),
+                            source.index_field.as_deref(),
+                            discriminant,
+                            &source.variants,
+                            diagnostics,
+                            stats,
+                        )?;
+                        wire.insert_raw(source.wire.clone(), raw);
+                        emitted += 1;
+                        stats.wire_fields_emitted += 1;
+                    }
+                }
+                if !items.is_empty() {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction,
+                        node: NodeKind::Response,
+                        field: rule.field.clone(),
+                        message: "item streams encoder left unconsumed items".to_owned(),
+                    });
+                }
+                if emitted == 0 && rule.required {
                     return Err(missing_required(
                         protocol,
                         direction,
@@ -2372,6 +2571,7 @@ impl<'a> ProtocolIrEngine<'a> {
                     wire: key,
                     values,
                     preserve_wire,
+                    preserve_unknown,
                 } => {
                     if let Some(raw) = wire.take(key) {
                         stats.wire_fields_consumed += 1;
@@ -2380,14 +2580,18 @@ impl<'a> ProtocolIrEngine<'a> {
                         } else {
                             None
                         };
-                        let mapped = map_enum_decode(
+                        let mapped = match map_enum_decode(
                             protocol,
                             Direction::Decode,
                             NodeKind::ContentPart,
                             &rule.field,
                             &raw,
                             values,
-                        )?;
+                        ) {
+                            Ok(mapped) => mapped,
+                            Err(error) if *preserve_unknown => original.clone().ok_or(error)?,
+                            Err(error) => return Err(error),
+                        };
                         part.kind = ContentPartKind::from_ir_name(&mapped);
                         if let Some(original) = original {
                             part.extensions
@@ -2633,6 +2837,7 @@ impl<'a> ProtocolIrEngine<'a> {
                     wire: key,
                     values,
                     preserve_wire,
+                    preserve_unknown: _,
                 } => {
                     if let Some(raw) = wire.take(key) {
                         stats.wire_fields_consumed += 1;
@@ -2799,6 +3004,7 @@ impl<'a> ProtocolIrEngine<'a> {
                     wire: key,
                     values,
                     preserve_wire,
+                    preserve_unknown: _,
                 } => {
                     if let Some(raw) = wire.take(key) {
                         stats.wire_fields_consumed += 1;
@@ -3117,17 +3323,24 @@ impl<'a> ProtocolIrEngine<'a> {
                     }
                 }
                 RuleOp::Enum {
-                    wire: key, values, ..
+                    wire: key,
+                    values,
+                    preserve_unknown,
+                    ..
                 } => {
                     let kind = part.kind.as_ir_name();
-                    let wire_value = map_enum_encode(
+                    let wire_value = match map_enum_encode(
                         protocol,
                         Direction::Encode,
                         NodeKind::ContentPart,
                         &rule.field,
                         &raw_string(kind)?,
                         values,
-                    )?;
+                    ) {
+                        Ok(value) => value,
+                        Err(_error) if *preserve_unknown => kind.to_owned(),
+                        Err(error) => return Err(error),
+                    };
                     wire.insert_raw(key.clone(), raw_string(&wire_value)?);
                     stats.wire_fields_emitted += 1;
                 }
@@ -3200,7 +3413,7 @@ impl<'a> ProtocolIrEngine<'a> {
         for rule in &rules.rules {
             match &rule.op {
                 RuleOp::Direct { wire: key } => {
-                    let value = match rule.field.as_str() {
+                    let mut value = match rule.field.as_str() {
                         "kind" => Some(declaration.kind.as_ir_name()),
                         "name" => declaration.name.clone(),
                         "description" => declaration.description.clone(),
@@ -3215,6 +3428,13 @@ impl<'a> ProtocolIrEngine<'a> {
                             });
                         }
                     };
+                    if rule
+                        .omit_when
+                        .as_deref()
+                        .is_some_and(|omit| value.as_deref() == Some(omit))
+                    {
+                        value = None;
+                    }
                     if let Some(value) = value {
                         wire.insert_raw(key.clone(), raw_string(&value)?);
                         stats.wire_fields_emitted += 1;
@@ -3237,7 +3457,7 @@ impl<'a> ProtocolIrEngine<'a> {
                     }
                 }
                 RuleOp::Path { path } => {
-                    let value = match rule.field.as_str() {
+                    let mut value = match rule.field.as_str() {
                         "kind" => Some(declaration.kind.as_ir_name()),
                         "name" => declaration.name.clone(),
                         "description" => declaration.description.clone(),
@@ -3252,6 +3472,13 @@ impl<'a> ProtocolIrEngine<'a> {
                             });
                         }
                     };
+                    if rule
+                        .omit_when
+                        .as_deref()
+                        .is_some_and(|omit| value.as_deref() == Some(omit))
+                    {
+                        value = None;
+                    }
                     if let Some(value) = value {
                         insert_path_raw(&mut wire, path, raw_string(&value)?)?;
                         stats.wire_fields_emitted += 1;
@@ -3650,13 +3877,102 @@ impl<'a> ProtocolIrEngine<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn decode_item_stream_source(
+        &self,
+        protocol: ProtocolId,
+        source: &ItemStreamSource,
+        raw: &RawValue,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<Vec<Item>, ProtocolIrError> {
+        if let Some(role) = source.text_message_role.as_deref() {
+            let trimmed = raw.get().trim();
+            if trimmed == "null" {
+                return Ok(Vec::new());
+            }
+            let content = if trimmed.starts_with('"') {
+                let text: String = serde_json::from_str(trimmed)?;
+                vec![ContentPart {
+                    kind: ContentPartKind::Text,
+                    text: Some(text),
+                    ..ContentPart::default()
+                }]
+            } else if trimmed.starts_with('[') {
+                self.decode_content_value(protocol, raw, diagnostics, stats)?
+            } else {
+                return Err(ProtocolIrError::InvalidFieldValue {
+                    protocol,
+                    direction: Direction::Decode,
+                    node: NodeKind::Request,
+                    field: source.wire.clone(),
+                    message: "text message source must be a string or content array".to_owned(),
+                });
+            };
+            return Ok(vec![Item::Message(Message {
+                role: Role::from_ir_name(role),
+                content,
+                ..Message::default()
+            })]);
+        }
+        let discriminant = source.discriminant.as_deref().unwrap_or_default();
+        self.decode_item_stream(
+            protocol,
+            raw,
+            source.item_field.as_deref(),
+            discriminant,
+            &source.variants,
+            source.default_node,
+            diagnostics,
+            stats,
+        )
+    }
+
+    fn encode_text_message_source(
+        &self,
+        protocol: ProtocolId,
+        role: &str,
+        items: &mut Vec<Item>,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<Option<Box<RawValue>>, ProtocolIrError> {
+        let mut content = Vec::new();
+        let mut found = false;
+        let mut remaining = Vec::with_capacity(items.len());
+        for item in items.drain(..) {
+            match item {
+                Item::Message(message) if message.role.as_ir_name() == role => {
+                    found = true;
+                    content.extend(message.content);
+                }
+                other => remaining.push(other),
+            }
+        }
+        *items = remaining;
+        if !found || content.is_empty() {
+            return Ok(None);
+        }
+        let raw = if content.len() == 1
+            && content[0].kind == ContentPartKind::Text
+            && content[0].extensions.is_empty()
+        {
+            if let Some(text) = content[0].text.as_deref() {
+                raw_string(text)?
+            } else {
+                self.encode_content_value(protocol, content, diagnostics, stats)?
+            }
+        } else {
+            self.encode_content_value(protocol, content, diagnostics, stats)?
+        };
+        Ok(Some(raw))
+    }
+
     fn decode_item_stream(
         &self,
         protocol: ProtocolId,
         raw: &RawValue,
         item_field: Option<&str>,
         discriminant: &str,
-        variants: &std::collections::BTreeMap<String, crate::tables::ItemVariantSpec>,
+        variants: &std::collections::BTreeMap<String, ItemVariantSpec>,
         default_node: Option<NodeKind>,
         diagnostics: &mut Vec<ConversionDiagnostic>,
         stats: &mut EngineStats,
@@ -3665,7 +3981,7 @@ impl<'a> ProtocolIrEngine<'a> {
         let mut items = Vec::new();
         for element in elements {
             let mut wrapper = WireObject::parse(element.get().as_bytes())?;
-            let mut source = if let Some(field) = item_field {
+            let item_raw = if let Some(field) = item_field {
                 let Some(item_raw) = wrapper.take(field) else {
                     items.push(Item::Opaque {
                         kind: String::new(),
@@ -3674,10 +3990,15 @@ impl<'a> ProtocolIrEngine<'a> {
                     });
                     continue;
                 };
-                WireObject::parse(item_raw.get().as_bytes())?
+                Some(item_raw)
             } else {
-                wrapper
+                None
             };
+            let source_raw = item_raw
+                .as_deref()
+                .map(|raw| raw.get())
+                .unwrap_or(element.get());
+            let mut source = WireObject::parse(source_raw.as_bytes())?;
             let discriminant_value = source
                 .get(discriminant)
                 .and_then(|value| parse_optional_string(value));
@@ -3697,6 +4018,7 @@ impl<'a> ProtocolIrEngine<'a> {
                 continue;
             };
             let mut embedded_raw = Vec::new();
+            let mut content_extracted: Vec<(NodeKind, Box<RawValue>)> = Vec::new();
             if let Some(spec) = variant {
                 for embedded in &spec.embedded {
                     if let Some(raw_list) = source.take(&embedded.wire) {
@@ -3704,6 +4026,44 @@ impl<'a> ProtocolIrEngine<'a> {
                             embedded_raw.push((embedded.node, raw_list));
                         }
                     }
+                }
+                for content in &spec.content_embedded {
+                    if let Some(raw_list) = source.take(&content.wire) {
+                        if !raw_list.get().trim_start().starts_with('[') {
+                            source.insert_raw(content.wire.clone(), raw_list);
+                            continue;
+                        }
+                        stats.wire_fields_consumed += 1;
+                        let blocks: Vec<Box<RawValue>> = serde_json::from_str(raw_list.get())?;
+                        let mut remaining = Vec::new();
+                        for block in blocks {
+                            let block_wire = WireObject::parse(block.get().as_bytes())?;
+                            let kind = block_wire
+                                .get(&content.discriminant)
+                                .and_then(|value| parse_optional_string(value));
+                            if let Some(embedded_node) =
+                                kind.as_deref().and_then(|key| content.variants.get(key))
+                            {
+                                content_extracted.push((*embedded_node, block));
+                            } else {
+                                remaining.push(block);
+                            }
+                        }
+                        source.insert_raw(content.wire.clone(), raw_from_serialize(&remaining)?);
+                    }
+                }
+                if let Some(wrap) = &spec.wrap {
+                    let mut wrapped = WireObject::default();
+                    for (key, value) in &wrap.inject {
+                        wrapped.insert_raw(key.clone(), serde_json::value::to_raw_value(value)?);
+                    }
+                    let mut array_buf = String::with_capacity(source_raw.len() + 2);
+                    array_buf.push('[');
+                    array_buf.push_str(source_raw);
+                    array_buf.push(']');
+                    let array_raw: Box<RawValue> = serde_json::from_str(&array_buf)?;
+                    wrapped.insert_raw(wrap.wire_field.clone(), array_raw);
+                    source = wrapped;
                 }
             }
             items.push(self.decode_stream_item_node(protocol, node, source, diagnostics, stats)?);
@@ -3719,6 +4079,16 @@ impl<'a> ProtocolIrEngine<'a> {
                         stats,
                     )?);
                 }
+            }
+            for (content_node, block) in content_extracted {
+                let block_wire = WireObject::parse(block.get().as_bytes())?;
+                items.push(self.decode_stream_item_node(
+                    protocol,
+                    content_node,
+                    block_wire,
+                    diagnostics,
+                    stats,
+                )?);
             }
         }
         Ok(items)
@@ -3773,7 +4143,7 @@ impl<'a> ProtocolIrEngine<'a> {
         item_field: Option<&str>,
         index_field: Option<&str>,
         discriminant: &str,
-        variants: &std::collections::BTreeMap<String, crate::tables::ItemVariantSpec>,
+        variants: &std::collections::BTreeMap<String, ItemVariantSpec>,
         diagnostics: &mut Vec<ConversionDiagnostic>,
         stats: &mut EngineStats,
     ) -> Result<Box<RawValue>, ProtocolIrError> {
@@ -3782,8 +4152,41 @@ impl<'a> ProtocolIrEngine<'a> {
         while let Some(item) = queue.pop_front() {
             match item {
                 Item::Message(message) => {
+                    let role = message.role.as_ir_name().to_owned();
                     let mut wire =
                         self.encode_message_node(protocol, message, diagnostics, stats)?;
+                    if let Some((_, spec)) = variants.iter().find(|(_, spec)| {
+                        spec.wrap.as_ref().is_some_and(|wrap| {
+                            wrap.inject.get("role").and_then(|value| value.as_str())
+                                == Some(role.as_str())
+                        })
+                    }) {
+                        let wrap = spec.wrap.as_ref().expect("wrap checked");
+                        let content_raw = wire.take(&wrap.wire_field).ok_or_else(|| {
+                            ProtocolIrError::Schema(format!(
+                                "{}: wrapped message produced no {} field",
+                                protocol.as_str(),
+                                wrap.wire_field
+                            ))
+                        })?;
+                        let mut block_elements: Vec<Box<RawValue>> =
+                            serde_json::from_str(content_raw.get())?;
+                        if block_elements.len() != 1 {
+                            return Err(ProtocolIrError::Schema(format!(
+                                "{}: wrapped message must produce exactly one content block",
+                                protocol.as_str()
+                            )));
+                        }
+                        let block_wire =
+                            WireObject::parse(block_elements.remove(0).get().as_bytes())?;
+                        self.push_stream_element(
+                            &mut elements,
+                            block_wire,
+                            item_field,
+                            index_field,
+                        )?;
+                        continue;
+                    }
                     let discriminant_value = wire
                         .get(discriminant)
                         .and_then(|value| parse_optional_string(value));
@@ -3815,18 +4218,86 @@ impl<'a> ProtocolIrEngine<'a> {
                                 stats.wire_fields_emitted += 1;
                             }
                         }
+                        for content in &spec.content_embedded {
+                            let mut encoded_blocks = Vec::new();
+                            while let Some(next) = queue.front() {
+                                let Some(next_node) = item_node_kind(next) else {
+                                    break;
+                                };
+                                if !content.variants.values().any(|node| *node == next_node) {
+                                    break;
+                                }
+                                let child = queue.pop_front().expect("front checked");
+                                let block = self.encode_embedded_item_node(
+                                    protocol,
+                                    next_node,
+                                    child,
+                                    diagnostics,
+                                    stats,
+                                )?;
+                                encoded_blocks.push(raw_from_serialize(&block)?);
+                            }
+                            if !encoded_blocks.is_empty() {
+                                let mut blocks = match wire.take(&content.wire) {
+                                    Some(existing) => {
+                                        if !existing.get().trim_start().starts_with('[') {
+                                            return Err(ProtocolIrError::Schema(format!(
+                                                "{}: content embedded target {} must be an array",
+                                                protocol.as_str(),
+                                                content.wire
+                                            )));
+                                        }
+                                        serde_json::from_str::<Vec<Box<RawValue>>>(existing.get())?
+                                    }
+                                    None => Vec::new(),
+                                };
+                                blocks.extend(encoded_blocks);
+                                wire.insert_raw(content.wire.clone(), raw_from_serialize(&blocks)?);
+                                stats.wire_fields_emitted += 1;
+                            }
+                        }
                     }
                     self.push_stream_element(&mut elements, wire, item_field, index_field)?;
                 }
                 Item::ToolResult(result) => {
-                    let wire =
-                        self.encode_tool_result_node(protocol, result, diagnostics, stats)?;
-                    self.push_stream_element(&mut elements, wire, item_field, index_field)?;
+                    if let Some((variant_key, content)) =
+                        find_content_parent(variants, NodeKind::ToolResult)
+                    {
+                        let wire = self.encode_content_parent_message(
+                            protocol,
+                            variant_key,
+                            content,
+                            Item::ToolResult(result),
+                            &mut queue,
+                            diagnostics,
+                            stats,
+                        )?;
+                        self.push_stream_element(&mut elements, wire, item_field, index_field)?;
+                    } else {
+                        let wire =
+                            self.encode_tool_result_node(protocol, result, diagnostics, stats)?;
+                        self.push_stream_element(&mut elements, wire, item_field, index_field)?;
+                    }
                 }
                 Item::Reasoning(reasoning) => {
-                    let wire =
-                        self.encode_reasoning_node(protocol, reasoning, diagnostics, stats)?;
-                    self.push_stream_element(&mut elements, wire, item_field, index_field)?;
+                    if let Some((variant_key, content)) =
+                        find_content_parent(variants, NodeKind::Reasoning)
+                    {
+                        let wire = self.encode_content_parent_message(
+                            protocol,
+                            variant_key,
+                            content,
+                            Item::Reasoning(reasoning),
+                            &mut queue,
+                            diagnostics,
+                            stats,
+                        )?;
+                        self.push_stream_element(&mut elements, wire, item_field, index_field)?;
+                    } else {
+                        let wire =
+                            self.encode_reasoning_node(protocol, reasoning, diagnostics, stats)?;
+                        self.push_stream_element(&mut elements, wire, item_field, index_field)?;
+                    }
                 }
                 Item::Opaque {
                     payload,
@@ -3841,6 +4312,30 @@ impl<'a> ProtocolIrEngine<'a> {
                     self.push_stream_element(&mut elements, wire, item_field, index_field)?;
                 }
                 Item::ToolCall(call) => {
+                    if let Some((variant_key, content)) =
+                        find_content_parent(variants, NodeKind::ToolCall)
+                    {
+                        let wire = self.encode_content_parent_message(
+                            protocol,
+                            variant_key,
+                            content,
+                            Item::ToolCall(call),
+                            &mut queue,
+                            diagnostics,
+                            stats,
+                        )?;
+                        self.push_stream_element(&mut elements, wire, item_field, index_field)?;
+                        continue;
+                    }
+                    if variants
+                        .values()
+                        .any(|spec| spec.node == NodeKind::ToolCall)
+                    {
+                        let wire =
+                            self.encode_tool_call_node(protocol, call, diagnostics, stats)?;
+                        self.push_stream_element(&mut elements, wire, item_field, index_field)?;
+                        continue;
+                    }
                     let mut calls = vec![call];
                     while matches!(queue.front(), Some(Item::ToolCall(_))) {
                         if let Some(Item::ToolCall(next)) = queue.pop_front() {
@@ -3880,6 +4375,54 @@ impl<'a> ProtocolIrEngine<'a> {
             }
         }
         raw_from_serialize(&elements)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_content_parent_message(
+        &self,
+        protocol: ProtocolId,
+        variant_key: &str,
+        content: &ContentEmbeddedSpec,
+        first: Item,
+        queue: &mut std::collections::VecDeque<Item>,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<WireObject, ProtocolIrError> {
+        let first_node = item_node_kind(&first).ok_or_else(|| {
+            ProtocolIrError::Schema(format!(
+                "{}: content embedded parent received opaque item",
+                protocol.as_str()
+            ))
+        })?;
+        let mut blocks = vec![raw_from_serialize(&self.encode_embedded_item_node(
+            protocol,
+            first_node,
+            first,
+            diagnostics,
+            stats,
+        )?)?];
+        while let Some(next) = queue.front() {
+            let Some(next_node) = item_node_kind(next) else {
+                break;
+            };
+            if !content.variants.values().any(|node| *node == next_node) {
+                break;
+            }
+            let child = queue.pop_front().expect("front checked");
+            let block =
+                self.encode_embedded_item_node(protocol, next_node, child, diagnostics, stats)?;
+            blocks.push(raw_from_serialize(&block)?);
+        }
+        let message = Message {
+            role: Role::from_ir_name(variant_key),
+            content: Vec::new(),
+            name: None,
+            extensions: Extensions::default(),
+        };
+        let mut wire = self.encode_message_node(protocol, message, diagnostics, stats)?;
+        wire.insert_raw(content.wire.clone(), raw_from_serialize(&blocks)?);
+        stats.wire_fields_emitted += 1;
+        Ok(wire)
     }
 
     fn encode_embedded_item_node(
@@ -4301,6 +4844,28 @@ fn merge_extension_field(
         wire.insert_raw(key, raw);
     }
     Ok(())
+}
+
+fn item_node_kind(item: &Item) -> Option<NodeKind> {
+    match item {
+        Item::Message(_) => Some(NodeKind::Message),
+        Item::ToolCall(_) => Some(NodeKind::ToolCall),
+        Item::ToolResult(_) => Some(NodeKind::ToolResult),
+        Item::Reasoning(_) => Some(NodeKind::Reasoning),
+        Item::Opaque { .. } => None,
+    }
+}
+
+fn find_content_parent(
+    variants: &std::collections::BTreeMap<String, ItemVariantSpec>,
+    node: NodeKind,
+) -> Option<(&str, &ContentEmbeddedSpec)> {
+    variants.iter().find_map(|(key, spec)| {
+        spec.content_embedded
+            .iter()
+            .find(|content| content.variants.values().any(|variant| *variant == node))
+            .map(|content| (key.as_str(), content))
+    })
 }
 
 fn item_matches_node(item: &Item, node: NodeKind) -> bool {
