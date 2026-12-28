@@ -1,15 +1,15 @@
 use crate::diagnostics::{ConversionDiagnostic, DiagnosticKind, ProtocolIrError};
 use crate::hooks::HookRegistry;
 use crate::model::{
-    CanonicalRequest, CanonicalResponse, ContentPart, ContentPartKind, FinishReason, Item, Message,
-    Reasoning, ReasoningConfig, ResponseStatus, Role, Sampling, ToolCall, ToolDeclaration,
-    ToolKind, ToolResult, Usage,
+    CanonicalRequest, CanonicalResponse, CanonicalStreamEvent, ContentPart, ContentPartKind,
+    FinishReason, Item, Message, Reasoning, ReasoningConfig, ResponseStatus, Role, Sampling,
+    StreamEvent, ToolCall, ToolDeclaration, ToolKind, ToolResult, Usage,
 };
 use crate::registry::ProtocolRegistry;
 use crate::schema::schema_for;
 use crate::tables::{
     ContentEmbeddedSpec, FieldRule, ItemStreamSource, ItemVariantSpec, NodeRuleSet, Predicate,
-    RuleOp,
+    RuleOp, StreamEventVariant, StreamMatch,
 };
 use crate::types::{Direction, NodeKind, ProtocolId};
 use crate::wire::{Extensions, WireObject};
@@ -219,6 +219,676 @@ impl<'a> ProtocolIrEngine<'a> {
             diagnostics,
             stats,
         })
+    }
+
+    pub fn decode_stream_event(
+        &self,
+        protocol: ProtocolId,
+        bytes: &[u8],
+    ) -> Result<DecodeOutcome<CanonicalStreamEvent>, ProtocolIrError> {
+        let wire = WireObject::parse(bytes)?;
+        let rules = self
+            .registry
+            .node_rules(protocol, Direction::Decode, NodeKind::StreamEvent)?;
+        if rules.stream_variants.is_empty() {
+            let reason = rules
+                .unsupported_all
+                .clone()
+                .unwrap_or_else(|| "stream_event is not mapped for this protocol".to_owned());
+            return Err(ProtocolIrError::Unsupported {
+                node: NodeKind::StreamEvent,
+                field: "stream_event".to_owned(),
+                reason,
+            });
+        }
+        let variant = rules.stream_variants.iter().find(|variant| {
+            self.stream_match_matches(&variant.match_rule, &wire)
+                .unwrap_or(false)
+        });
+        let Some(variant) = variant else {
+            let kind = wire
+                .get("type")
+                .and_then(parse_optional_string)
+                .unwrap_or_else(|| "unknown".to_owned());
+            let payload = raw_from_serialize(&wire)?;
+            let stats = EngineStats {
+                wire_fields_preserved: wire.len(),
+                ..EngineStats::default()
+            };
+            return Ok(DecodeOutcome {
+                value: CanonicalStreamEvent {
+                    event: StreamEvent::Extension { kind, payload },
+                    extensions: Extensions::new(),
+                },
+                diagnostics: Vec::new(),
+                stats,
+            });
+        };
+        let mut diagnostics = Vec::new();
+        let mut stats = EngineStats::default();
+        let mut remaining = wire;
+        let event = self.decode_stream_variant(
+            protocol,
+            variant,
+            &mut remaining,
+            &mut diagnostics,
+            &mut stats,
+        )?;
+        let mut extensions = Extensions::new();
+        merge_remaining_extensions(&mut extensions, remaining, &mut stats);
+        Ok(DecodeOutcome {
+            value: CanonicalStreamEvent { event, extensions },
+            diagnostics,
+            stats,
+        })
+    }
+
+    pub fn encode_stream_event(
+        &self,
+        protocol: ProtocolId,
+        event: CanonicalStreamEvent,
+    ) -> Result<EncodeOutcome, ProtocolIrError> {
+        let rules = self
+            .registry
+            .node_rules(protocol, Direction::Encode, NodeKind::StreamEvent)?;
+        if rules.stream_variants.is_empty() {
+            let reason = rules
+                .unsupported_all
+                .clone()
+                .unwrap_or_else(|| "stream_event is not mapped for this protocol".to_owned());
+            return Err(ProtocolIrError::Unsupported {
+                node: NodeKind::StreamEvent,
+                field: "stream_event".to_owned(),
+                reason,
+            });
+        }
+        let kind = stream_event_kind(&event.event);
+        let variant = rules
+            .stream_variants
+            .iter()
+            .find(|variant| variant.kind == kind);
+        let Some(variant) = variant else {
+            if let StreamEvent::Extension { kind, payload } = &event.event {
+                let trimmed = payload.get().trim_start();
+                if trimmed.starts_with('{') {
+                    let wire = WireObject::parse(payload.get().as_bytes())?;
+                    return Ok(EncodeOutcome {
+                        wire,
+                        diagnostics: Vec::new(),
+                        stats: EngineStats {
+                            wire_fields_preserved: 1,
+                            ..EngineStats::default()
+                        },
+                    });
+                }
+                let mut wire = WireObject::default();
+                wire.insert_raw("type".to_owned(), raw_string(kind)?);
+                wire.insert_raw("payload".to_owned(), payload.clone());
+                return Ok(EncodeOutcome {
+                    wire,
+                    diagnostics: Vec::new(),
+                    stats: EngineStats::default(),
+                });
+            }
+            return Err(ProtocolIrError::Unsupported {
+                node: NodeKind::StreamEvent,
+                field: kind.to_owned(),
+                reason: format!("{protocol} encode adapter has no variant for {kind}"),
+            });
+        };
+        let mut wire = WireObject::default();
+        let mut diagnostics = Vec::new();
+        let mut stats = EngineStats::default();
+        self.encode_stream_variant(
+            protocol,
+            variant,
+            &event.event,
+            &mut wire,
+            &mut diagnostics,
+            &mut stats,
+        )?;
+        for (key, raw) in event.extensions.into_entries() {
+            merge_stream_extension_field(&mut wire, key, raw, &mut stats)?;
+        }
+        Ok(EncodeOutcome {
+            wire,
+            diagnostics,
+            stats,
+        })
+    }
+
+    fn stream_match_matches(
+        &self,
+        rule: &StreamMatch,
+        wire: &WireObject,
+    ) -> Result<bool, ProtocolIrError> {
+        match rule {
+            StreamMatch::PathEquals { path, value } => {
+                let Some(raw) = read_path_raw(wire, &split_stream_path(path)?)? else {
+                    return Ok(false);
+                };
+                Ok(parse_optional_string(&raw).as_deref() == Some(value.as_str()))
+            }
+            StreamMatch::PathPresent { path } => {
+                Ok(read_path_raw(wire, &split_stream_path(path)?)?
+                    .is_some_and(|raw| raw.get().trim() != "null"))
+            }
+            StreamMatch::PathAbsent { path } => Ok(read_path_raw(wire, &split_stream_path(path)?)?
+                .is_none_or(|raw| raw.get().trim() == "null")),
+            StreamMatch::AllPresent { paths } => {
+                for path in paths {
+                    let present = read_path_raw(wire, &split_stream_path(path)?)?
+                        .is_some_and(|raw| raw.get().trim() != "null");
+                    if !present {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            StreamMatch::All { matches } => {
+                for nested in matches {
+                    if !self.stream_match_matches(nested, wire)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            StreamMatch::Always => Ok(true),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn decode_stream_variant(
+        &self,
+        protocol: ProtocolId,
+        variant: &StreamEventVariant,
+        wire: &mut WireObject,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<StreamEvent, ProtocolIrError> {
+        let field = variant.kind.as_str();
+        match variant.kind.as_str() {
+            "response_started" => Ok(StreamEvent::ResponseStarted {
+                id: take_stream_optional_string(
+                    protocol,
+                    wire,
+                    variant.id.as_deref(),
+                    "id",
+                    stats,
+                )?,
+                model: take_stream_optional_string(
+                    protocol,
+                    wire,
+                    variant.model.as_deref(),
+                    "model",
+                    stats,
+                )?,
+            }),
+            "content_delta" => Ok(StreamEvent::ContentDelta {
+                index: take_stream_index(
+                    protocol,
+                    wire,
+                    variant.index.as_deref(),
+                    variant.default_index.unwrap_or(0),
+                    "index",
+                    stats,
+                )?,
+                part_index: take_stream_index(
+                    protocol,
+                    wire,
+                    variant.part_index.as_deref(),
+                    variant.default_part_index.unwrap_or(0),
+                    "part_index",
+                    stats,
+                )?,
+                delta: take_stream_optional_string(
+                    protocol,
+                    wire,
+                    variant.delta.as_deref(),
+                    "delta",
+                    stats,
+                )?
+                .unwrap_or_default(),
+            }),
+            "reasoning_delta" => Ok(StreamEvent::ReasoningDelta {
+                index: take_stream_index(
+                    protocol,
+                    wire,
+                    variant.index.as_deref(),
+                    variant.default_index.unwrap_or(0),
+                    "index",
+                    stats,
+                )?,
+                delta: take_stream_optional_string(
+                    protocol,
+                    wire,
+                    variant.delta.as_deref(),
+                    "delta",
+                    stats,
+                )?
+                .unwrap_or_default(),
+            }),
+            "tool_call_delta" => {
+                let raw = take_stream_path_opt(wire, variant.arguments_delta.as_deref(), stats)?;
+                let arguments_delta = match raw {
+                    Some(raw) if raw.get().trim_start().starts_with('"') => parse_string(
+                        protocol,
+                        Direction::Decode,
+                        NodeKind::StreamEvent,
+                        "arguments_delta",
+                        &raw,
+                    )?,
+                    Some(raw) => raw.get().trim().to_owned(),
+                    None => String::new(),
+                };
+                Ok(StreamEvent::ToolCallDelta {
+                    index: take_stream_index(
+                        protocol,
+                        wire,
+                        variant.index.as_deref(),
+                        variant.default_index.unwrap_or(0),
+                        "index",
+                        stats,
+                    )?,
+                    call_id: take_stream_optional_string(
+                        protocol,
+                        wire,
+                        variant.call_id.as_deref(),
+                        "call_id",
+                        stats,
+                    )?,
+                    name: take_stream_optional_string(
+                        protocol,
+                        wire,
+                        variant.name.as_deref(),
+                        "name",
+                        stats,
+                    )?,
+                    arguments_delta,
+                })
+            }
+            "usage" => {
+                let raw = take_stream_path_opt(wire, variant.usage.as_deref(), stats)?.ok_or_else(
+                    || ProtocolIrError::MissingRequiredField {
+                        protocol,
+                        direction: Direction::Decode,
+                        node: NodeKind::StreamEvent,
+                        field: "usage".to_owned(),
+                    },
+                )?;
+                let usage_wire: WireObject = serde_json::from_str(raw.get())?;
+                let usage = self.decode_usage_node(protocol, usage_wire, diagnostics, stats)?;
+                Ok(StreamEvent::Usage { usage })
+            }
+            "response_completed" => {
+                let mut response = if let Some(path) = variant.response.as_deref() {
+                    let raw = take_stream_path_opt(wire, Some(path), stats)?.ok_or_else(|| {
+                        ProtocolIrError::MissingRequiredField {
+                            protocol,
+                            direction: Direction::Decode,
+                            node: NodeKind::StreamEvent,
+                            field: "response".to_owned(),
+                        }
+                    })?;
+                    let outcome = self.decode_response(protocol, raw.get().as_bytes())?;
+                    diagnostics.extend(outcome.diagnostics);
+                    merge_engine_stats(stats, &outcome.stats);
+                    outcome.value
+                } else {
+                    CanonicalResponse::default()
+                };
+                if let Some(id) =
+                    take_stream_optional_string(protocol, wire, variant.id.as_deref(), "id", stats)?
+                {
+                    response.id = Some(id);
+                }
+                if let Some(model) = take_stream_optional_string(
+                    protocol,
+                    wire,
+                    variant.model.as_deref(),
+                    "model",
+                    stats,
+                )? {
+                    response.model = Some(model);
+                }
+                if let Some(raw) = take_stream_path_opt(wire, variant.finish.as_deref(), stats)? {
+                    let finish =
+                        decode_stream_finish(protocol, "finish", &raw, &variant.finish_values)?;
+                    response.finish = Some(FinishReason::from_ir_name(&finish));
+                }
+                if let Some(raw) = take_stream_path_opt(wire, variant.usage.as_deref(), stats)? {
+                    let usage_wire: WireObject = serde_json::from_str(raw.get())?;
+                    response.usage =
+                        Some(self.decode_usage_node(protocol, usage_wire, diagnostics, stats)?);
+                }
+                Ok(StreamEvent::ResponseCompleted { response })
+            }
+            "error" => {
+                let code = take_stream_optional_string(
+                    protocol,
+                    wire,
+                    variant.code.as_deref(),
+                    "code",
+                    stats,
+                )?;
+                let error_type = if variant.error_type == variant.code {
+                    code.clone()
+                } else {
+                    take_stream_optional_string(
+                        protocol,
+                        wire,
+                        variant.error_type.as_deref(),
+                        "error_type",
+                        stats,
+                    )?
+                };
+                Ok(StreamEvent::Error {
+                    code,
+                    message: take_stream_optional_string(
+                        protocol,
+                        wire,
+                        variant.message.as_deref(),
+                        "message",
+                        stats,
+                    )?
+                    .unwrap_or_default(),
+                    error_type,
+                })
+            }
+            "item_added" | "item_done" => {
+                let index = take_stream_index(
+                    protocol,
+                    wire,
+                    variant.index.as_deref(),
+                    variant.default_index.unwrap_or(0),
+                    "index",
+                    stats,
+                )?;
+                let kind = if let Some(const_kind) = &variant.item_kind_const {
+                    Some(const_kind.clone())
+                } else {
+                    take_stream_optional_string(
+                        protocol,
+                        wire,
+                        variant.item_kind.as_deref(),
+                        "item_kind",
+                        stats,
+                    )?
+                };
+                let raw_item = take_stream_path_opt(wire, variant.item.as_deref(), stats)?;
+                let item = raw_item.map(|raw| Item::Opaque {
+                    kind: kind.unwrap_or_else(|| "opaque".to_owned()),
+                    payload: raw,
+                    extensions: Extensions::new(),
+                });
+                let _ = field;
+                if variant.kind == "item_added" {
+                    let item = item.ok_or_else(|| ProtocolIrError::MissingRequiredField {
+                        protocol,
+                        direction: Direction::Decode,
+                        node: NodeKind::StreamEvent,
+                        field: "item".to_owned(),
+                    })?;
+                    Ok(StreamEvent::ItemAdded { index, item })
+                } else {
+                    Ok(StreamEvent::ItemDone { index, item })
+                }
+            }
+            other => Err(ProtocolIrError::Unsupported {
+                node: NodeKind::StreamEvent,
+                field: other.to_owned(),
+                reason: format!("stream event kind {other} is not implemented"),
+            }),
+        }
+        .map_err(|error| match error {
+            ProtocolIrError::InvalidFieldValue {
+                protocol: inner_protocol,
+                direction,
+                node,
+                field: inner_field,
+                message,
+            } => ProtocolIrError::InvalidFieldValue {
+                protocol: inner_protocol,
+                direction,
+                node,
+                field: if inner_field.is_empty() {
+                    field.to_owned()
+                } else {
+                    inner_field
+                },
+                message,
+            },
+            other => other,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_stream_variant(
+        &self,
+        protocol: ProtocolId,
+        variant: &StreamEventVariant,
+        event: &StreamEvent,
+        wire: &mut WireObject,
+        diagnostics: &mut Vec<ConversionDiagnostic>,
+        stats: &mut EngineStats,
+    ) -> Result<(), ProtocolIrError> {
+        if let Some(event_type) = &variant.emit_type {
+            wire.insert_raw("type".to_owned(), raw_string(event_type)?);
+            stats.wire_fields_emitted += 1;
+        }
+        for (path, value) in &variant.const_fields {
+            insert_stream_path(wire, path, raw_from_serialize(value)?, stats)?;
+        }
+        match event {
+            StreamEvent::ResponseStarted { id, model } => {
+                put_stream_string(wire, variant.id.as_deref(), id.as_deref(), stats)?;
+                put_stream_string(wire, variant.model.as_deref(), model.as_deref(), stats)?;
+            }
+            StreamEvent::ContentDelta {
+                index,
+                part_index,
+                delta,
+            } => {
+                put_stream_index(
+                    wire,
+                    variant.index.as_deref(),
+                    if variant.index.is_some() {
+                        Some(*index)
+                    } else {
+                        None
+                    },
+                    stats,
+                )?;
+                put_stream_index(
+                    wire,
+                    variant.part_index.as_deref(),
+                    if variant.part_index.is_some() {
+                        Some(*part_index)
+                    } else {
+                        None
+                    },
+                    stats,
+                )?;
+                put_stream_string(wire, variant.delta.as_deref(), Some(delta.as_str()), stats)?;
+            }
+            StreamEvent::ReasoningDelta { index, delta } => {
+                put_stream_index(
+                    wire,
+                    variant.index.as_deref(),
+                    if variant.index.is_some() {
+                        Some(*index)
+                    } else {
+                        None
+                    },
+                    stats,
+                )?;
+                put_stream_string(wire, variant.delta.as_deref(), Some(delta.as_str()), stats)?;
+            }
+            StreamEvent::ToolCallDelta {
+                index,
+                call_id,
+                name,
+                arguments_delta,
+            } => {
+                put_stream_index(
+                    wire,
+                    variant.index.as_deref(),
+                    if variant.index.is_some() {
+                        Some(*index)
+                    } else {
+                        None
+                    },
+                    stats,
+                )?;
+                put_stream_string(wire, variant.call_id.as_deref(), call_id.as_deref(), stats)?;
+                put_stream_string(wire, variant.name.as_deref(), name.as_deref(), stats)?;
+                if let Some(path) = variant.arguments_delta.as_deref() {
+                    let raw = if variant.arguments_delta_json {
+                        let trimmed = arguments_delta.trim();
+                        if trimmed.starts_with('{') || trimmed.starts_with('[') {
+                            match serde_json::from_str::<Box<RawValue>>(trimmed) {
+                                Ok(raw) => raw,
+                                Err(_) => raw_string(arguments_delta)?,
+                            }
+                        } else {
+                            raw_string(arguments_delta)?
+                        }
+                    } else {
+                        raw_string(arguments_delta)?
+                    };
+                    insert_stream_path(wire, path, raw, stats)?;
+                }
+            }
+            StreamEvent::Usage { usage } => {
+                let path =
+                    variant
+                        .usage
+                        .as_deref()
+                        .ok_or_else(|| ProtocolIrError::Unsupported {
+                            node: NodeKind::StreamEvent,
+                            field: "usage".to_owned(),
+                            reason: format!("{protocol} encode variant for usage has no wire path"),
+                        })?;
+                let usage_wire = self.encode_usage_node(protocol, usage.clone(), stats)?;
+                insert_stream_path(wire, path, raw_from_serialize(&usage_wire)?, stats)?;
+            }
+            StreamEvent::ResponseCompleted { response } => {
+                if let Some(path) = variant.response.as_deref() {
+                    let outcome = self.encode_response(protocol, response.clone())?;
+                    diagnostics.extend(outcome.diagnostics);
+                    merge_engine_stats(stats, &outcome.stats);
+                    insert_stream_path(wire, path, raw_from_serialize(&outcome.wire)?, stats)?;
+                } else {
+                    put_stream_string(wire, variant.id.as_deref(), response.id.as_deref(), stats)?;
+                    put_stream_string(
+                        wire,
+                        variant.model.as_deref(),
+                        response.model.as_deref(),
+                        stats,
+                    )?;
+                    if let (Some(path), Some(finish)) =
+                        (variant.finish.as_deref(), response.finish.as_ref())
+                    {
+                        let wire_finish = encode_stream_finish(
+                            protocol,
+                            finish.as_ir_name(),
+                            &variant.finish_values,
+                        )?;
+                        insert_stream_path(wire, path, raw_string(&wire_finish)?, stats)?;
+                    }
+                    if let (Some(path), Some(usage)) =
+                        (variant.usage.as_deref(), response.usage.clone())
+                    {
+                        let usage_wire = self.encode_usage_node(protocol, usage, stats)?;
+                        insert_stream_path(wire, path, raw_from_serialize(&usage_wire)?, stats)?;
+                    }
+                }
+            }
+            StreamEvent::Error {
+                code,
+                message,
+                error_type,
+            } => {
+                put_stream_string(wire, variant.code.as_deref(), code.as_deref(), stats)?;
+                put_stream_string(
+                    wire,
+                    variant.message.as_deref(),
+                    Some(message.as_str()),
+                    stats,
+                )?;
+                put_stream_string(
+                    wire,
+                    variant.error_type.as_deref(),
+                    error_type.as_deref(),
+                    stats,
+                )?;
+            }
+            StreamEvent::ItemAdded { index, item } => {
+                put_stream_index(
+                    wire,
+                    variant.index.as_deref(),
+                    if variant.index.is_some() {
+                        Some(*index)
+                    } else {
+                        None
+                    },
+                    stats,
+                )?;
+                if let Some(path) = variant.item.as_deref() {
+                    match item {
+                        Item::Opaque { payload, .. } => {
+                            insert_stream_path(wire, path, payload.clone(), stats)?;
+                        }
+                        _ => {
+                            diagnostics.push(ConversionDiagnostic::new(
+                                protocol,
+                                Direction::Encode,
+                                NodeKind::StreamEvent,
+                                "item",
+                                DiagnosticKind::DroppedOnEncode,
+                                "typed stream item encoding is not implemented yet",
+                            ));
+                        }
+                    }
+                }
+            }
+            StreamEvent::ItemDone { index, item } => {
+                put_stream_index(
+                    wire,
+                    variant.index.as_deref(),
+                    if variant.index.is_some() {
+                        Some(*index)
+                    } else {
+                        None
+                    },
+                    stats,
+                )?;
+                if let (Some(path), Some(item)) = (variant.item.as_deref(), item) {
+                    match item {
+                        Item::Opaque { payload, .. } => {
+                            insert_stream_path(wire, path, payload.clone(), stats)?;
+                        }
+                        _ => {
+                            diagnostics.push(ConversionDiagnostic::new(
+                                protocol,
+                                Direction::Encode,
+                                NodeKind::StreamEvent,
+                                "item",
+                                DiagnosticKind::DroppedOnEncode,
+                                "typed stream item encoding is not implemented yet",
+                            ));
+                        }
+                    }
+                }
+            }
+            StreamEvent::Extension { kind, payload } => {
+                let target = variant.emit_type.as_deref().unwrap_or(kind.as_str());
+                wire.insert_raw("type".to_owned(), raw_string(target)?);
+                wire.insert_raw("payload".to_owned(), payload.clone());
+            }
+        }
+        collect_unmapped_stream_diagnostics(protocol, variant, event, diagnostics);
+        Ok(())
     }
 
     fn decode_request_rule(
@@ -5087,6 +5757,460 @@ impl<'a> ProtocolIrEngine<'a> {
     }
 }
 
+fn split_stream_path(path: &str) -> Result<Vec<String>, ProtocolIrError> {
+    let segments: Vec<String> = path
+        .split('.')
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if segments.is_empty() {
+        return Err(ProtocolIrError::Schema(
+            "stream event path must not be empty".to_owned(),
+        ));
+    }
+    Ok(segments)
+}
+
+fn take_stream_path_opt(
+    wire: &mut WireObject,
+    path: Option<&str>,
+    stats: &mut EngineStats,
+) -> Result<Option<Box<RawValue>>, ProtocolIrError> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let segments = split_stream_path(path)?;
+    take_stream_path(wire, &segments, stats)
+}
+
+fn take_stream_path(
+    wire: &mut WireObject,
+    path: &[String],
+    stats: &mut EngineStats,
+) -> Result<Option<Box<RawValue>>, ProtocolIrError> {
+    if path.is_empty() {
+        return Ok(None);
+    }
+    if path.len() == 1 {
+        let value = wire.take(&path[0]);
+        if value.is_some() {
+            stats.wire_fields_consumed += 1;
+        }
+        return Ok(value);
+    }
+    let Some(parent_raw) = wire.take(&path[0]) else {
+        return Ok(None);
+    };
+    let mut node = parse_path_node(&parent_raw)?;
+    let Some(value) = take_stream_path_in_node(&mut node, &path[1..], stats)? else {
+        wire.insert_raw(path[0].clone(), parent_raw);
+        return Ok(None);
+    };
+    if !stream_path_node_empty(&node) {
+        wire.insert_raw(path[0].clone(), path_node_to_raw(node)?);
+    }
+    Ok(Some(value))
+}
+
+fn take_stream_path_in_node(
+    node: &mut PathNode,
+    path: &[String],
+    stats: &mut EngineStats,
+) -> Result<Option<Box<RawValue>>, ProtocolIrError> {
+    if path.is_empty() {
+        return Ok(None);
+    }
+    match node {
+        PathNode::Object(object) => {
+            if path.len() == 1 {
+                let value = object.take(&path[0]);
+                if value.is_some() {
+                    stats.wire_fields_consumed += 1;
+                }
+                return Ok(value);
+            }
+            let Some(child_raw) = object.take(&path[0]) else {
+                return Ok(None);
+            };
+            let mut child = parse_path_node(&child_raw)?;
+            let Some(value) = take_stream_path_in_node(&mut child, &path[1..], stats)? else {
+                object.insert_raw(path[0].clone(), child_raw);
+                return Ok(None);
+            };
+            if !stream_path_node_empty(&child) {
+                object.insert_raw(path[0].clone(), path_node_to_raw(child)?);
+            }
+            Ok(Some(value))
+        }
+        PathNode::Array(array) => {
+            let index = path[0].parse::<usize>().map_err(|_| {
+                ProtocolIrError::Schema(format!("array path segment {} is not an index", path[0]))
+            })?;
+            let Some(slot) = array.get_mut(index) else {
+                return Ok(None);
+            };
+            if path.len() == 1 {
+                let old = std::mem::replace(slot, null_raw()?);
+                stats.wire_fields_consumed += 1;
+                return Ok(Some(old));
+            }
+            let replaced_null = null_raw()?;
+            let child_raw = std::mem::replace(slot, replaced_null.clone());
+            let mut child = parse_path_node(&child_raw)?;
+            let Some(value) = take_stream_path_in_node(&mut child, &path[1..], stats)? else {
+                *slot = child_raw;
+                return Ok(None);
+            };
+            if !stream_path_node_empty(&child) {
+                *slot = path_node_to_raw(child)?;
+            }
+            Ok(Some(value))
+        }
+    }
+}
+
+fn stream_path_node_empty(node: &PathNode) -> bool {
+    match node {
+        PathNode::Object(object) => object.is_empty(),
+        PathNode::Array(array) => array
+            .iter()
+            .all(|item| matches!(item.get().trim(), "null" | "{}" | "[]")),
+    }
+}
+
+fn take_stream_optional_string(
+    protocol: ProtocolId,
+    wire: &mut WireObject,
+    path: Option<&str>,
+    field: &str,
+    stats: &mut EngineStats,
+) -> Result<Option<String>, ProtocolIrError> {
+    let Some(raw) = take_stream_path_opt(wire, path, stats)? else {
+        return Ok(None);
+    };
+    if raw.get().trim() == "null" {
+        return Ok(None);
+    }
+    Ok(Some(parse_string(
+        protocol,
+        Direction::Decode,
+        NodeKind::StreamEvent,
+        field,
+        &raw,
+    )?))
+}
+
+fn take_stream_index(
+    protocol: ProtocolId,
+    wire: &mut WireObject,
+    path: Option<&str>,
+    default: usize,
+    field: &str,
+    stats: &mut EngineStats,
+) -> Result<usize, ProtocolIrError> {
+    let Some(raw) = take_stream_path_opt(wire, path, stats)? else {
+        return Ok(default);
+    };
+    if raw.get().trim() == "null" {
+        return Ok(default);
+    }
+    let value = parse_u64(
+        protocol,
+        Direction::Decode,
+        NodeKind::StreamEvent,
+        field,
+        &raw,
+    )?;
+    usize::try_from(value).map_err(|_| ProtocolIrError::InvalidFieldValue {
+        protocol,
+        direction: Direction::Decode,
+        node: NodeKind::StreamEvent,
+        field: field.to_owned(),
+        message: "index does not fit usize".to_owned(),
+    })
+}
+
+fn put_stream_string(
+    wire: &mut WireObject,
+    path: Option<&str>,
+    value: Option<&str>,
+    stats: &mut EngineStats,
+) -> Result<(), ProtocolIrError> {
+    let (Some(path), Some(value)) = (path, value) else {
+        return Ok(());
+    };
+    insert_stream_path(wire, path, raw_string(value)?, stats)
+}
+
+fn put_stream_index(
+    wire: &mut WireObject,
+    path: Option<&str>,
+    value: Option<usize>,
+    stats: &mut EngineStats,
+) -> Result<(), ProtocolIrError> {
+    let (Some(path), Some(value)) = (path, value) else {
+        return Ok(());
+    };
+    insert_stream_path(wire, path, raw_from_serialize(&value)?, stats)
+}
+
+fn insert_stream_path(
+    wire: &mut WireObject,
+    path: &str,
+    value: Box<RawValue>,
+    stats: &mut EngineStats,
+) -> Result<(), ProtocolIrError> {
+    let segments = split_stream_path(path)?;
+    insert_path_raw(wire, &segments, value)?;
+    stats.wire_fields_emitted += 1;
+    Ok(())
+}
+
+fn collect_unmapped_stream_diagnostics(
+    protocol: ProtocolId,
+    variant: &StreamEventVariant,
+    event: &StreamEvent,
+    diagnostics: &mut Vec<ConversionDiagnostic>,
+) {
+    let mut drop_if_unmapped = |field: &str, present: bool, mapped: bool| {
+        if present && !mapped {
+            diagnostics.push(ConversionDiagnostic::new(
+                protocol,
+                Direction::Encode,
+                NodeKind::StreamEvent,
+                field,
+                DiagnosticKind::DroppedOnEncode,
+                "stream event field has no wire mapping in the target protocol adapter",
+            ));
+        }
+    };
+    match event {
+        StreamEvent::ResponseStarted { id, model } => {
+            drop_if_unmapped("id", id.is_some(), variant.id.is_some());
+            drop_if_unmapped("model", model.is_some(), variant.model.is_some());
+        }
+        StreamEvent::ContentDelta {
+            index,
+            part_index,
+            delta,
+        } => {
+            drop_if_unmapped(
+                "index",
+                *index != variant.default_index.unwrap_or(0),
+                variant.index.is_some(),
+            );
+            drop_if_unmapped(
+                "part_index",
+                *part_index != variant.default_part_index.unwrap_or(0),
+                variant.part_index.is_some(),
+            );
+            drop_if_unmapped("delta", !delta.is_empty(), variant.delta.is_some());
+        }
+        StreamEvent::ReasoningDelta { index, delta } => {
+            drop_if_unmapped(
+                "index",
+                *index != variant.default_index.unwrap_or(0),
+                variant.index.is_some(),
+            );
+            drop_if_unmapped("delta", !delta.is_empty(), variant.delta.is_some());
+        }
+        StreamEvent::ToolCallDelta {
+            index,
+            call_id,
+            name,
+            arguments_delta,
+        } => {
+            drop_if_unmapped(
+                "index",
+                *index != variant.default_index.unwrap_or(0),
+                variant.index.is_some(),
+            );
+            drop_if_unmapped("call_id", call_id.is_some(), variant.call_id.is_some());
+            drop_if_unmapped("name", name.is_some(), variant.name.is_some());
+            drop_if_unmapped(
+                "arguments_delta",
+                !arguments_delta.is_empty(),
+                variant.arguments_delta.is_some(),
+            );
+        }
+        StreamEvent::Usage { usage } => {
+            drop_if_unmapped("usage", !usage_is_empty(usage), variant.usage.is_some());
+        }
+        StreamEvent::ResponseCompleted { response } => {
+            if variant.response.is_some() {
+                return;
+            }
+            drop_if_unmapped("id", response.id.is_some(), variant.id.is_some());
+            drop_if_unmapped("model", response.model.is_some(), variant.model.is_some());
+            drop_if_unmapped(
+                "finish",
+                response.finish.is_some(),
+                variant.finish.is_some(),
+            );
+            drop_if_unmapped("usage", response.usage.is_some(), variant.usage.is_some());
+        }
+        StreamEvent::Error {
+            code,
+            message,
+            error_type,
+        } => {
+            drop_if_unmapped("code", code.is_some(), variant.code.is_some());
+            drop_if_unmapped("message", !message.is_empty(), variant.message.is_some());
+            drop_if_unmapped(
+                "error_type",
+                error_type.is_some(),
+                variant.error_type.is_some(),
+            );
+        }
+        StreamEvent::ItemAdded { index, .. } | StreamEvent::ItemDone { index, .. } => {
+            drop_if_unmapped(
+                "index",
+                *index != variant.default_index.unwrap_or(0),
+                variant.index.is_some(),
+            );
+        }
+        StreamEvent::Extension { .. } => {}
+    }
+}
+
+fn usage_is_empty(usage: &Usage) -> bool {
+    usage.input_tokens.is_none()
+        && usage.output_tokens.is_none()
+        && usage.total_tokens.is_none()
+        && usage.reasoning_tokens.is_none()
+        && usage.cached_input_tokens.is_none()
+        && usage.extensions.is_empty()
+}
+
+fn stream_event_kind(event: &StreamEvent) -> &'static str {
+    match event {
+        StreamEvent::ResponseStarted { .. } => "response_started",
+        StreamEvent::ItemAdded { .. } => "item_added",
+        StreamEvent::ContentDelta { .. } => "content_delta",
+        StreamEvent::ToolCallDelta { .. } => "tool_call_delta",
+        StreamEvent::ReasoningDelta { .. } => "reasoning_delta",
+        StreamEvent::ItemDone { .. } => "item_done",
+        StreamEvent::Usage { .. } => "usage",
+        StreamEvent::ResponseCompleted { .. } => "response_completed",
+        StreamEvent::Error { .. } => "error",
+        StreamEvent::Extension { .. } => "extension",
+    }
+}
+
+fn decode_stream_finish(
+    protocol: ProtocolId,
+    field: &str,
+    raw: &RawValue,
+    values: &std::collections::BTreeMap<String, String>,
+) -> Result<String, ProtocolIrError> {
+    let wire = parse_string(
+        protocol,
+        Direction::Decode,
+        NodeKind::StreamEvent,
+        field,
+        raw,
+    )?;
+    Ok(values.get(&wire).cloned().unwrap_or(wire))
+}
+
+fn encode_stream_finish(
+    protocol: ProtocolId,
+    ir_value: &str,
+    values: &std::collections::BTreeMap<String, String>,
+) -> Result<String, ProtocolIrError> {
+    if values.is_empty() {
+        return Ok(ir_value.to_owned());
+    }
+    values
+        .iter()
+        .find(|(_, target)| target.as_str() == ir_value)
+        .map(|(wire, _)| wire.clone())
+        .ok_or_else(|| ProtocolIrError::InvalidFieldValue {
+            protocol,
+            direction: Direction::Encode,
+            node: NodeKind::StreamEvent,
+            field: "finish".to_owned(),
+            message: format!("IR finish value {ir_value} has no stream event wire mapping"),
+        })
+}
+
+fn merge_engine_stats(target: &mut EngineStats, delta: &EngineStats) {
+    target.wire_fields_consumed += delta.wire_fields_consumed;
+    target.wire_fields_preserved += delta.wire_fields_preserved;
+    target.nested_objects_decoded += delta.nested_objects_decoded;
+    target.nested_objects_encoded += delta.nested_objects_encoded;
+    target.wire_fields_emitted += delta.wire_fields_emitted;
+    target.hooks_called += delta.hooks_called;
+    target.raw_value_clones += delta.raw_value_clones;
+    target.deep_value_copies += delta.deep_value_copies;
+}
+
+fn merge_stream_extension_field(
+    wire: &mut WireObject,
+    key: String,
+    raw: Box<RawValue>,
+    stats: &mut EngineStats,
+) -> Result<(), ProtocolIrError> {
+    if let Some(existing) = wire.take(&key) {
+        let merged = merge_raw_value(existing, raw)?;
+        wire.insert_raw(key, merged);
+    } else {
+        wire.insert_raw(key, raw);
+    }
+    stats.wire_fields_preserved += 1;
+    Ok(())
+}
+
+#[allow(clippy::boxed_local)]
+fn merge_raw_value(
+    existing: Box<RawValue>,
+    extension: Box<RawValue>,
+) -> Result<Box<RawValue>, ProtocolIrError> {
+    let ext = extension.get().trim();
+    if matches!(ext, "null" | "{}" | "[]") {
+        return Ok(existing);
+    }
+    let base = existing.get().trim();
+    if base.starts_with('{') && ext.starts_with('{') {
+        let mut target = WireObject::parse(existing.get().as_bytes())?;
+        let ext = WireObject::parse(extension.get().as_bytes())?;
+        merge_wire_objects(&mut target, ext)?;
+        return raw_from_serialize(&target);
+    }
+    if base.starts_with('[') && ext.starts_with('[') {
+        let mut target: Vec<Box<RawValue>> = serde_json::from_str(existing.get())?;
+        let ext: Vec<Box<RawValue>> = serde_json::from_str(extension.get())?;
+        for (index, item) in ext.into_iter().enumerate() {
+            if matches!(item.get().trim(), "null" | "{}" | "[]") {
+                continue;
+            }
+            if index < target.len() {
+                let old = std::mem::replace(&mut target[index], null_raw()?);
+                target[index] = merge_raw_value(old, item)?;
+            } else {
+                target.push(item);
+            }
+        }
+        return raw_from_serialize(&target);
+    }
+    Ok(existing)
+}
+
+fn merge_wire_objects(
+    target: &mut WireObject,
+    extension: WireObject,
+) -> Result<(), ProtocolIrError> {
+    for (key, raw) in extension.into_entries() {
+        if let Some(existing) = target.take(&key) {
+            let merged = merge_raw_value(existing, raw)?;
+            target.insert_raw(key, merged);
+        } else {
+            target.insert_raw(key, raw);
+        }
+    }
+    Ok(())
+}
+
 enum PathNode {
     Object(WireObject),
     Array(Vec<Box<RawValue>>),
@@ -5213,8 +6337,8 @@ fn insert_path_raw(
         return Ok(());
     }
     let mut child = match wire.take(&path[0]) {
-        Some(raw) => parse_path_node(&raw)?,
-        None => {
+        Some(raw) if raw.get().trim() != "null" => parse_path_node(&raw)?,
+        _ => {
             if path[1].parse::<usize>().is_ok() {
                 PathNode::Array(Vec::new())
             } else {
@@ -5260,8 +6384,8 @@ fn insert_path_in_node(
         PathNode::Object(object) => {
             let existing = object.take(segment);
             let mut child = match existing {
-                Some(raw) => parse_path_node(&raw)?,
-                None => {
+                Some(raw) if raw.get().trim() != "null" => parse_path_node(&raw)?,
+                _ => {
                     if path[1].parse::<usize>().is_ok() {
                         PathNode::Array(Vec::new())
                     } else {
@@ -5280,7 +6404,15 @@ fn insert_path_in_node(
             while array.len() <= index {
                 array.push(null_raw()?);
             }
-            let mut child = parse_path_node(&array[index])?;
+            let mut child = if array[index].get().trim() == "null" {
+                if path[1].parse::<usize>().is_ok() {
+                    PathNode::Array(Vec::new())
+                } else {
+                    PathNode::Object(WireObject::default())
+                }
+            } else {
+                parse_path_node(&array[index])?
+            };
             insert_path_in_node(&mut child, &path[1..], value)?;
             array[index] = path_node_to_raw(child)?;
             Ok(())

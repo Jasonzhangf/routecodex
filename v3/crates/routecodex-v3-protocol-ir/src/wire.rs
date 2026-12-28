@@ -200,6 +200,10 @@ impl WireObject {
         }
     }
 
+    pub fn into_entries(self) -> Vec<(String, Box<RawValue>)> {
+        self.entries
+    }
+
     pub fn to_bytes(&self) -> Result<Vec<u8>, ProtocolIrError> {
         Ok(serde_json::to_vec(self)?)
     }

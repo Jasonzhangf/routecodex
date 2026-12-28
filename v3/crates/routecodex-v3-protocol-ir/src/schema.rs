@@ -82,7 +82,22 @@ pub const SCHEMA_NODES: &[NodeSchema] = &[
     NodeSchema {
         node: NodeKind::StreamEvent,
         fields: &[
-            "kind", "index", "delta", "item", "usage", "response", "error",
+            "kind",
+            "id",
+            "model",
+            "index",
+            "part_index",
+            "delta",
+            "call_id",
+            "name",
+            "arguments_delta",
+            "item",
+            "usage",
+            "response",
+            "finish",
+            "code",
+            "message",
+            "error_type",
         ],
     },
 ];

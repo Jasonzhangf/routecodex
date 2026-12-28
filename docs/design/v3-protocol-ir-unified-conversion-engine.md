@@ -138,3 +138,4 @@
 - 每个协议都有 request/response 全能力 fixture 与 roundtrip/未知字段扩展保留断言，并断言 `raw_value_clones=0`、`deep_value_copies=0`。
 - 实现阶段新增的通用引擎能力包括 `NestedList`、`PresenceEnum`、`EnumPath`、`ContentEmbeddedSpec.presence_variants`、`ItemStreamSource.text_object_wire`、`Content.collapse`、`ToolResult` 路径字段与扩展合并。
 - 下一步按第 5.2 节执行：逐协议语义差分对等、现有黑盒回归、零拷贝分配门禁、生产路径切换与旧实现删除，随后把 SSE 事件接入同一注册表和引擎并最终删除 `stage_tables`、`protocol_tables`、`sse_table_engine`。
+- 第二阶段 SSE 基础已开始落地：`stream_event` 节点新增声明式 `stream_variants` 映射（含有限 `match` 谓词、路径映射、嵌套 usage/response 编解码、未知字段深层合并保留与未匹配事件 Extension 透传），四协议表已覆盖 start/content/reasoning/tool-call/item/usage/complete/error 事件，`stream_events` fixture 测试验证往返与零拷贝统计；生产 SSE 路径尚未切换。
