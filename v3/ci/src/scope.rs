@@ -397,6 +397,15 @@ const REQUIREMENT_GATES: &[(&[&str], &[Binding])] = &[
         )],
     ),
     (
+        &["routecodex-v3-unified-protocol-ir"],
+        &[(
+            "v3.protocol_tables",
+            "verify:v3-architecture-ci",
+            &["v3_architecture"],
+            Execution::Dedicated,
+        )],
+    ),
+    (
         &["routecodex-no-implicit-fallback-bypass-payload-tunneling"],
         &[(
             "v3.hub_pipeline_static_skeleton",

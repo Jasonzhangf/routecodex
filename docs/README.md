@@ -14,6 +14,7 @@
 | 错误分类、错误终态与幂等边界 | [错误与幂等合同](agent-routing/16-error-and-idempotency-contract.md) |
 | 架构职责与调用边 | [运行时真源路由](agent-routing/10-runtime-ssot-routing.md) |
 | 架构 map、Wiki 与 DAGPipe | [架构入口](architecture/README.md) |
+| V3 统一协议转换引擎与类型化 Protocol IR | [设计文档](design/v3-protocol-ir-unified-conversion-engine.md) |
 | 构建、安装、运行验收 | [交付路由](agent-routing/20-build-test-release-routing.md) |
 | 普通工具与 servertool 生命周期 | [工具路由](agent-routing/30-servertool-lifecycle-routing.md) |
 | 任务证据与记忆 | [记忆路由](agent-routing/40-task-memory-routing.md) |

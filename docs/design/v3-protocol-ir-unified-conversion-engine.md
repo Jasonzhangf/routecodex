@@ -1,0 +1,128 @@
+# V3 统一协议转换引擎与类型化 Protocol IR 设计
+
+- 状态：已确认设计，待实施（2026-12-27）
+- 决策来源：RouteCodex 当前会话用户逐项确认（grill-me 设计对齐）
+- 需求编号：`routecodex-v3-unified-protocol-ir`
+- 范围：V3 协议转换层（Relay/Direct 共用的请求、响应、流式事件语义转换）
+- 关联合同：[透明代理合同](../agent-routing/15-transparent-proxy-contract.md)、[错误与幂等合同](../agent-routing/16-error-and-idempotency-contract.md)、[完成合同](../agent-routing/05-foundation-contract.md)
+
+本设计只规定目标架构、边界、迁移顺序和验收门槛；具体表字段命名、Rust 类型名和首批 fixture 在实现阶段按本文约束细化，任何偏离必须先更新本文。
+
+## 1. 背景与审计结论
+
+当前 V3 的协议转换同时存在以下结构：
+
+1. `routecodex-v3-protocols/src/stage_tables.rs` 已有六阶段共用引擎（`run_stage` / `run_stage_with_context`），六张阶段表共 225 条规则，但操作只覆盖顶层字段的 `Copy`、`CopyIfAbsent`、`Preserve`、`RenameIfAbsent`、`Const`、`CopyOrConst`、`ContextCopy`、`ContextCopyIfPresent`、`ContextMerge`、`Drop`，根输入必须是 JSON object，不能递归描述嵌套消息、内容块、工具调用、推理、usage 和 SSE 事件。大量规则通过 `context.*` 接收 codec 预先算好的嵌套结果，因此表实际只是顶层外壳。
+2. `routecodex-v3-protocols/src/protocol_tables.rs` 是另一套加载/查询子系统，包含 8 张 value/field/whitelist 表，有自己的查询 API；`stage_tables` 与 `protocol_tables` 不共享同一注册表和完备性模型。
+3. SSE 事件表由 `sse_trees/sse_table_engine.rs` 和终端状态机、三份协议 SSE tree 以及 tool markup 解析/重写共同实现，是第三套规则体系。
+4. 真正的嵌套协议转换仍主要由手写 codec 和 outbound format 完成。以 main `043015a513` 快照估算，`hub_v1/codecs` 约 2.2 万行、`operators/outbound_format` 约 5,200 行；按 `V3HubProviderWireProtocol::` 的协议枚举分支引用约 293 处。该快照只用于说明重复转换面，不作为长期 LOC 合同。
+5. 当前 canonical 不对称：请求 canonical 只有 `V3HubRequestSemanticProtocol::Chat`，响应 canonical 是 Responses semantic。因此 Responses 请求走 Relay 时存在 `Responses -> Chat -> Responses` 的双重转换，Anthropic/Gemini/OpenAI Chat 也各有成对的请求/响应转换逻辑。
+6. 结论：可以收敛为**一个统一转换引擎 + 一套统一注册表 + 协议对称的适配表**；但不能把所有内容压成一张平铺字段表。必须引入协议中立的类型化语义 IR、能处理递归节点和有限条件的规则模型，以及少量共享语义 hook。
+
+## 2. 目标
+
+- 用同一个引擎执行所有协议请求/响应/流式事件的 wire <-> canonical 转换。
+- 用一套统一注册表承载协议适配表、字段/节点/枚举映射和后续流式事件表，消除 `stage_tables`、`protocol_tables`、`sse_table_engine` 多套机制并行。
+- 协议适配以对称的 `decode(协议 wire -> IR)` / `encode(IR -> 协议 wire)` 表表达，消除按协议对重复编写的转换函数和双重 canonical 转换。
+- 保持透明代理合同：可表示字段完整转换，未知字段进入不透明扩展载荷继续透传，不可表示字段产生显式 typed 丢弃诊断，禁止静默丢失；控制状态不得进入业务 payload。
+- 满足零拷贝方向：wire JSON 只解析一次为紧凑类型化 IR，阶段间通过借用修改或所有权移动流转，outbound 直接从 IR 编码，不回退 `serde_json::Value` 树往返或深拷贝。
+- 为 SSE 流式事件预留同一 IR/引擎/注册表模型，第二阶段直接接入。
+
+## 3. 已确认架构决策
+
+### 3.1 类型化 Protocol IR
+
+- 新建独立 crate：`v3/crates/routecodex-v3-protocol-ir`，低依赖，不依赖 runtime/provider 层；由 `routecodex-v3-protocols`、`routecodex-v3-runtime` 及后续 Direct/SSE 适配器共同依赖。
+- 采用**协议中立统一 IR**，不偏向 Chat、Responses、Anthropic 或 Gemini。至少包含：
+  - `CanonicalRequest`
+  - `CanonicalResponse`
+  - `CanonicalStreamEvent`（本阶段即定义类型，第二阶段实现 SSE 适配器）
+- 对话历史采用**有序规范 Item 流**：`Message`、`ToolCall`、`ToolResult`、`Reasoning` 等，保留原始顺序和工具调用/结果邻接关系；各协议编码时再组合成各自的 messages/contents/input items。
+- 核心节点强类型：role/message、content parts、工具声明与工具调用/结果、推理配置与推理内容、采样参数、usage、finish/status、错误/状态信息。
+- 工具模型：function/custom 工具强类型；hosted/内置工具使用强类型身份（kind/name 等）加不透明配置载荷，跨协议只在表声明可映射时转换，不可表示走显式丢弃诊断。
+- **核心强类型 + 扩展载荷**：每个节点保留未知字段和不透明扩展载荷（原始 JSON 片段），跨阶段完整透传，不做静默字段裁剪。
+- IR 只承载业务语义。模型路由/选择、headers/auth、provider endpoint、重试、健康、transport/provider compat 策略继续归 runtime/provider 层，不进入 IR。
+
+### 3.2 单引擎、单注册表与适配表
+
+- 引擎直接按 schema 描述符把 wire JSON 解析/投影到类型化 IR，并直接从类型化 IR 编码回 wire JSON；不先构造通用 JSON `Value` AST 再二次转换为 IR。
+- 表只能使用有限声明式谓词：字段存在、枚举值、目标协议能力、节点类型。禁止任意表达式、脚本或协议专属任意回调。
+- 结构级通用算子由引擎在 Rust 中实现；不可表化的语义能力注册为共享能力 hook，表按 hook ID 引用并声明输入/输出节点。hook 按能力分组（如工具调用配对、推理签名、usage 计算、SSE 终态），不提供按协议分支的 hook。表引用未知 hook 属于加载/编译错误。
+- 所有协议共用**一个注册表**和同一套 schema；注册表内每个协议提供对称的 `decode` / `encode` 适配表，可按协议/方向分文件，不做 N×N 协议对表。
+- 表文件以 JSON 为唯一真源，使用 `include_str!` 编译期嵌入，`OnceLock` 首次加载并 schema 校验，失败 fail-fast；热路径不读文件、不热更新。
+- **完备性门禁**：对每个协议、每个 IR 节点和核心字段，适配表必须明确声明以下三者之一：
+  1. 直接映射/字段规则；
+  2. 引用已注册算子或 hook；
+  3. 显式不支持策略及丢弃诊断。
+  缺失声明、重复映射、未知 hook、非法枚举或 schema 违规在加载/编译期直接失败。
+
+### 3.3 零拷贝与内存边界
+
+- wire JSON 只解析一次为紧凑类型化 IR（所有权容器使用可移动的 `String`/`Box<str>`/`Box<[T]>` 等紧凑形态，避免不必要的 `Arc` 或树复制）。
+- 阶段内优先原地修改或移动所有权；不得在阶段间复制完整响应树。
+- Outbound 直接从类型化 IR 编码到 wire 输出；不得为了复用旧算子而回退到 `serde_json::Value` 深拷贝或树往返。
+- 扩展载荷保留原始 JSON 片段；解码后也只拷贝一次，后续透传不再重复序列化/反序列化。
+- 第二阶段 SSE 增量事件在完整 attempt 缓冲与不向客户端透传错误的前提下实现，不采用会破坏错误透明性的窗口式半帧投影。
+
+### 3.4 透明性与错误/丢弃语义
+
+- Inbound 做完整无损归一化：所有可解析字段进入 IR，未知字段进入扩展载荷，不以字段筛选拒绝合法请求。
+- Outbound 按目标协议可表示性投影：无法表示的业务字段记录显式 typed 诊断并从 provider wire 省略，已映射部分继续运行；不得静默丢弃，不因 allowlist 缺项单独本地中止或改写 Provider 选择。
+- 真正的结构冲突、非法配对、控制泄漏、协议能力失败返回各自 owner 的 typed error；Provider HTTP 错误与 Provider 业务响应继续严格区分。
+- 引擎不审判模型生成的非法工具参数或业务内容，保持现有透明代理语义。
+
+### 3.5 迁移与切换
+
+- 采用**多 PR 渐进迁移**，不保留长期运行态双轨开关。
+- 实施顺序已确认：
+  1. PR 1：只落地 `routecodex-v3-protocol-ir` crate、类型化 IR、引擎、统一注册表、schema/完备性门禁、差分与分配/拷贝计数测试骨架；**不切换任何生产路径**。
+  2. 首个迁移协议：**Responses**（请求与响应 JSON）。
+  3. 之后依次：**OpenAI Chat -> Anthropic -> Gemini**。
+  4. 四协议 JSON 完成后，第二阶段把 SSE 事件接入同一注册表和引擎。
+- 逐协议迁移期间，已迁移协议与未迁移协议之间的混合组合通过临时桥 `新 IR <-> 旧 canonical（请求 Chat / 响应 Responses）` 衔接；临时桥只服务混合协议对，四协议全部迁完立即删除。
+- 每个协议切换前必须满足验收门槛后，才切换并删除该协议被取代的旧 codec/旧表；不做长期双路径。
+- 四协议 JSON 与 SSE 全部迁移后，删除 `stage_tables`、`protocol_tables`、`sse_table_engine` 及各协议手写转换实现中的被取代部分；旧路径删除前不得宣称迁移完成。
+
+## 4. 目标模块结构
+
+`v3/crates/routecodex-v3-protocol-ir` 承担 IR、引擎、注册表和共享 hook，不承载 runtime 生命周期、provider 网络、路由或配置解释：
+
+- `model/`：`CanonicalRequest`、`CanonicalResponse`、`CanonicalStreamEvent`、有序 Item、Content Part、Tool、Reasoning、Usage、Finish/Status、`Extensions` 等类型。
+- `engine/`：schema 描述符、表解释器、递归节点遍历、有限谓词求值、通用结构算子、wire <-> IR 编解码、类型化诊断收集。
+- `registry/`：表文件注册、`include_str!` 加载、schema 校验、完备性校验、按协议/方向查询适配表。
+- `hooks/`：共享能力 hook 注册表及 trait；表通过 ID 绑定。
+- `diagnostics/`：typed drop/representability/schema 诊断。
+- `tables/`：JSON 表真源与 schema（具体目录和命名在 PR 1 冻结）。
+
+表适配的协议枚举至少覆盖：`openai_chat`、`responses`、`anthropic`、`gemini`。
+
+## 5. 验证与验收
+
+### 5.1 PR 1（非运行时骨架）门槛
+
+- `cargo test -p routecodex-v3-protocol-ir` 覆盖：IR 构造/透传、表加载 fail-fast、合规 schema、完备性缺失/重复映射/未知 hook/非法枚举失败、有限谓词、共享 hook 绑定、未知字段扩展载荷保留、丢弃诊断生成。
+- 差分测试骨架与分配/拷贝计数门禁可运行；未接入生产路径时不得制造伪生产通过结论。
+- 更新 workspace member、runtime module registry、function/verification/call maps 与需求账本，并通过受影响架构门禁。
+
+### 5.2 每个协议切换前门槛
+
+1. **语义差分对等**：旧实现与新引擎对同一组输入产生等价业务语义；包含未知字段保留、扩展载荷、工具调用/结果配对、推理/签名、usage、finish/status、错误分类和 drop 诊断一致。
+2. **全能力 fixture 矩阵**：覆盖该协议的核心能力及与其余协议的边界组合。
+3. **现有黑盒回归**：相关 codec characterization、field parity、Relay/Direct 黑盒测试继续通过。
+4. **零拷贝门禁**：用分配/拷贝计数或基准测试证明不高于旧路径的深拷贝/分配基线，热路径不引入 `Value` 树往返。
+5. 只有匹配的 CI 全绿后才切换并删除旧实现；运行时路径切换需按合同完成 build/install/restart/health/同入口回放。
+
+### 5.3 非目标
+
+- 本设计不改变路由策略、Provider 健康/重试策略、配置解释器和透明代理合同。
+- 不在阶段一接入 SSE 运行路径；只先定义流式事件类型。
+- 不以运行态开关长期维持新旧双引擎；不增加脚本式转换 DSL。
+- 不把控制面状态、MetadataCenter 控制资源或运行时策略塞进 IR/payload。
+
+## 6. 风险与约束
+
+- **类型化 IR 范围膨胀**：用协议中立核心节点 + 扩展载荷控制；hosted 工具配置保持不透明；禁止为每个 provider 特例直接增加协议专属类型。
+- **表解释器性能回退**：引擎直接操作类型化节点、有限谓词静态/预编译、避免中间 `Value` 树；以分配/拷贝门禁和基准守住零拷贝目标。
+- **迁移回归**：每个协议独立切换并保留差分、fixture、黑盒与零拷贝门槛；临时桥明确删除期限，禁止无限期双轨。
+- **表治理漂移**：JSON 真源 + 编译期嵌入 + 加载期完备性/一致性 fail-fast；旧表和旧引擎在迁移完成后物理删除。
+- **模块边界**：新 crate 只依赖低层公共类型，禁止依赖 runtime/provider；runtime 只通过其公开 API 使用 IR 和引擎。
