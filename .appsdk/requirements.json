@@ -1289,9 +1289,36 @@
         "version": 1
       },
       "version": 48
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "确认，开始第一阶段；先落盘文档，再实现",
+          "role": "user",
+          "source": "当前 RouteCodex 会话，2026-12-27"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "routecodex",
+        "request_id": "user-20261227-v3-unified-protocol-ir",
+        "requirement_id": "routecodex-v3-unified-protocol-ir",
+        "text": "将 V3 协议转换收敛为一个统一转换引擎、一套统一注册表和协议对称的 decode/encode 适配表，并引入独立的类型化协议中立 IR crate routecodex-v3-protocol-ir。IR 覆盖 CanonicalRequest、CanonicalResponse、CanonicalStreamEvent，使用有序规范 Item 流；核心节点强类型并保留不透明扩展载荷以完整透传未知字段；hosted 工具使用强类型身份加不透明配置。IR 只承载业务语义，路由、headers/auth、端点、重试、健康与 provider compat 策略留在 runtime/provider 层。引擎直接按 schema 描述符执行 wire JSON 与类型化 IR 的映射，只允许有限声明式谓词和按 ID 引用的共享能力 hook，禁止按协议分支的任意回调和通用脚本 DSL；JSON 表为唯一真源，include_str! 编译期嵌入、OnceLock 加载并 fail-fast 校验；每个协议对每个 IR 节点/核心字段必须声明直接映射、算子/hook 或显式不支持/丢弃策略，缺失、重复、未知 hook 和非法枚举在加载/测试期失败。wire JSON 只解析一次为紧凑类型化 IR，阶段间原地修改或所有权移动，outbound 直接从 IR 编码，不回退 Value 树往返或深拷贝。采用多 PR 迁移：PR1 只落 crate、引擎、注册表、完备性门禁、差分与分配/拷贝计数测试骨架，不切换生产路径；随后按 Responses -> OpenAI Chat -> Anthropic -> Gemini 迁移 JSON 请求/响应，逐协议通过语义差分对等（含未知字段保留与 drop 诊断一致）、全能力 fixture、现有黑盒回归和零拷贝门禁后切换并删除旧 codec/旧表；混合协议对期间使用临时 IR <-> 旧 canonical 桥，全部迁完立即删除；四协议 JSON 完成后第二阶段把 SSE 事件接入同一注册表和引擎，最终删除 stage_tables、protocol_tables、sse_table_engine 及各协议手写转换中被取代的部分。保持透明代理合同：不静默丢字段，不可表示字段产生显式丢弃诊断，结构冲突/非法配对/控制泄漏按 owner 返回 typed error，Provider HTTP 错误与业务响应严格区分。设计文档：docs/design/v3-protocol-ir-unified-conversion-engine.md。"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "确认，开始第一阶段；先落盘文档，再实现",
+          "role": "user",
+          "source": "当前 RouteCodex 会话，2026-12-27"
+        },
+        "requirement_id": "routecodex-v3-unified-protocol-ir",
+        "status": "active",
+        "text": "将 V3 协议转换收敛为一个统一转换引擎、一套统一注册表和协议对称的 decode/encode 适配表，并引入独立的类型化协议中立 IR crate routecodex-v3-protocol-ir。IR 覆盖 CanonicalRequest、CanonicalResponse、CanonicalStreamEvent，使用有序规范 Item 流；核心节点强类型并保留不透明扩展载荷以完整透传未知字段；hosted 工具使用强类型身份加不透明配置。IR 只承载业务语义，路由、headers/auth、端点、重试、健康与 provider compat 策略留在 runtime/provider 层。引擎直接按 schema 描述符执行 wire JSON 与类型化 IR 的映射，只允许有限声明式谓词和按 ID 引用的共享能力 hook，禁止按协议分支的任意回调和通用脚本 DSL；JSON 表为唯一真源，include_str! 编译期嵌入、OnceLock 加载并 fail-fast 校验；每个协议对每个 IR 节点/核心字段必须声明直接映射、算子/hook 或显式不支持/丢弃策略，缺失、重复、未知 hook 和非法枚举在加载/测试期失败。wire JSON 只解析一次为紧凑类型化 IR，阶段间原地修改或所有权移动，outbound 直接从 IR 编码，不回退 Value 树往返或深拷贝。采用多 PR 迁移：PR1 只落 crate、引擎、注册表、完备性门禁、差分与分配/拷贝计数测试骨架，不切换生产路径；随后按 Responses -> OpenAI Chat -> Anthropic -> Gemini 迁移 JSON 请求/响应，逐协议通过语义差分对等（含未知字段保留与 drop 诊断一致）、全能力 fixture、现有黑盒回归和零拷贝门禁后切换并删除旧 codec/旧表；混合协议对期间使用临时 IR <-> 旧 canonical 桥，全部迁完立即删除；四协议 JSON 完成后第二阶段把 SSE 事件接入同一注册表和引擎，最终删除 stage_tables、protocol_tables、sse_table_engine 及各协议手写转换中被取代的部分。保持透明代理合同：不静默丢字段，不可表示字段产生显式丢弃诊断，结构冲突/非法配对/控制泄漏按 owner 返回 typed error，Provider HTTP 错误与业务响应严格区分。设计文档：docs/design/v3-protocol-ir-unified-conversion-engine.md。",
+        "version": 1
+      },
+      "version": 49
     }
   ],
   "project_id": "routecodex",
   "schema_version": 1,
-  "version": 48
+  "version": 49
 }
