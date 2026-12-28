@@ -235,7 +235,7 @@ fn matrix_scope_uses_both_sides_of_the_pr_diff() {
         (
             "scope-protocol-data",
             &[],
-            &["v3/crates/routecodex-v3-runtime/tables/field_map.json"],
+            &[PROTOCOLS],
             (true, true),
         ),
         (

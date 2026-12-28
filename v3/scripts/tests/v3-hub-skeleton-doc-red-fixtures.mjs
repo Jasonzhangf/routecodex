@@ -19,7 +19,7 @@ const originals = new Map(files.map((file) => [file, readFileSync(join(repoRoot,
 const functions = 'docs/architecture/v3-function-map.yml';
 const verification = 'docs/architecture/v3-verification-map.yml';
 const protocolGate = 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib protocol_tables';
-const protocolTest = 'protocol_tables::tests::all_tables_load';
+const protocolTest = 'protocol_tables::tests::finish_reason_bidi_mapping_preserves_direction_rows';
 const passed = 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out';
 function targetReport(crate, target, name, suffix = '123abc') {
   const executable = `${target ?? 'routecodex_v3_' + crate}-${suffix}`;

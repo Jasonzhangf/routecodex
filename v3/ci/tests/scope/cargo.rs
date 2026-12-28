@@ -68,17 +68,9 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
             false,
         ),
         (
-            "cargo-runtime-table-include",
-            vec!["v3/crates/routecodex-v3-runtime/tables/field_map.json".into()],
+            "cargo-protocols-table-source",
+            vec!["v3/crates/routecodex-v3-protocols/src/protocol_tables.rs".into()],
             "-p routecodex-v3-protocols -p routecodex-v3-runtime".into(),
-            false,
-        ),
-        (
-            "cargo-runtime-table-schema",
-            vec![
-                "v3/crates/routecodex-v3-runtime/tables/schema/protocol_tables.schema.json".into(),
-            ],
-            "-p routecodex-v3-runtime".into(),
             false,
         ),
         (
