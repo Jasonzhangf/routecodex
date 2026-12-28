@@ -26,10 +26,10 @@
           }
         },
         {"field": "tools", "op": "list", "wire": "tools", "node": "tool_declaration"},
+        {"field": "tool_choice", "op": "tool_choice", "wire": "tool_choice", "shape": "responses"},
         {"field": "metadata", "op": "string_map", "wire": "metadata"}
       ],
       "unsupported": [
-        {"field": "tool_choice", "reason": "Responses tool_choice structured mapping is deferred to a shared tool-choice hook; raw field is preserved in extensions"},
         {"field": "response_format", "reason": "Responses text.format mapping is deferred; raw field is preserved in extensions"}
       ]
     },
@@ -253,10 +253,10 @@
           }
         },
         {"field": "tools", "op": "list", "wire": "tools", "node": "tool_declaration"},
+        {"field": "tool_choice", "op": "tool_choice", "wire": "tool_choice", "shape": "responses"},
         {"field": "metadata", "op": "string_map", "wire": "metadata"}
       ],
       "unsupported": [
-        {"field": "tool_choice", "reason": "Responses tool_choice structured mapping is deferred to a shared tool-choice hook"},
         {"field": "response_format", "reason": "Responses text.format mapping is deferred"}
       ]
     },

@@ -106,7 +106,14 @@ fn chat_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
     };
     assert_eq!(content_text(&final_message.content[0]), "Final answer");
 
-    assert!(decoded.value.extensions.get("tool_choice").is_some());
+    assert_eq!(
+        decoded
+            .value
+            .tool_choice
+            .as_ref()
+            .map(|choice| choice.mode.as_ir_name()),
+        Some("auto")
+    );
     assert!(decoded.value.extensions.get("response_format").is_some());
     assert!(decoded.value.extensions.get("user").is_some());
     assert!(decoded.value.extensions.get("unknown").is_some());

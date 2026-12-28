@@ -124,7 +124,14 @@ fn gemini_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
     assert_eq!(result.content.len(), 1);
     assert_eq!(content_text(&result.content[0]), "result text");
 
-    assert!(decoded.value.extensions.get("toolConfig").is_some());
+    assert_eq!(
+        decoded
+            .value
+            .tool_choice
+            .as_ref()
+            .map(|choice| choice.mode.as_ir_name()),
+        Some("auto")
+    );
     assert!(decoded.value.extensions.get("unknown").is_some());
     assert_eq!(decoded.stats.raw_value_clones, 0);
     assert_eq!(decoded.stats.deep_value_copies, 0);

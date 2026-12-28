@@ -131,7 +131,14 @@ fn responses_request_full_fixture_decodes_to_typed_ir_and_roundtrips() {
     assert_eq!(custom_result.kind, ToolKind::Custom);
     assert_eq!(content_text(&custom_result.content[0]), "painted");
 
-    assert!(decoded.value.extensions.get("tool_choice").is_some());
+    assert_eq!(
+        decoded
+            .value
+            .tool_choice
+            .as_ref()
+            .map(|choice| choice.mode.as_ir_name()),
+        Some("auto")
+    );
     assert!(decoded.value.extensions.get("response_format").is_some());
     assert!(decoded.value.extensions.get("unknown_field").is_some());
     assert_eq!(decoded.stats.raw_value_clones, 0);
@@ -355,10 +362,7 @@ fn unsupported_typed_ir_fields_emit_explicit_diagnostics() {
     let engine = ProtocolIrEngine::new(&registry, &hooks);
     let request = routecodex_v3_protocol_ir::CanonicalRequest {
         model: Some("gpt-5".to_owned()),
-        tool_choice: Some(routecodex_v3_protocol_ir::ToolChoice {
-            mode: routecodex_v3_protocol_ir::ToolChoiceMode::Auto,
-            ..Default::default()
-        }),
+        response_format: Some(routecodex_v3_protocol_ir::ResponseFormat::Text),
         ..Default::default()
     };
     let encoded = engine
@@ -367,6 +371,6 @@ fn unsupported_typed_ir_fields_emit_explicit_diagnostics() {
     assert!(encoded.diagnostics.iter().any(|diagnostic| {
         diagnostic.kind == DiagnosticKind::DroppedOnEncode
             && diagnostic.node == NodeKind::Request
-            && diagnostic.field == "tool_choice"
+            && diagnostic.field == "response_format"
     }));
 }

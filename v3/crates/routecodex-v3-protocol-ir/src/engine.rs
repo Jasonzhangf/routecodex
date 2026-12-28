@@ -3,13 +3,14 @@ use crate::hooks::HookRegistry;
 use crate::model::{
     CanonicalRequest, CanonicalResponse, CanonicalStreamEvent, ContentPart, ContentPartKind,
     FinishReason, Item, Message, Reasoning, ReasoningConfig, ResponseStatus, Role, Sampling,
-    StreamEvent, ToolCall, ToolDeclaration, ToolKind, ToolResult, Usage,
+    StreamEvent, ToolCall, ToolChoice, ToolChoiceMode, ToolDeclaration, ToolKind, ToolResult,
+    Usage,
 };
 use crate::registry::ProtocolRegistry;
 use crate::schema::schema_for;
 use crate::tables::{
     ContentEmbeddedSpec, FieldRule, ItemStreamSource, ItemVariantSpec, NodeRuleSet, Predicate,
-    RuleOp, StreamEventVariant, StreamMatch, ToolArgumentsWire,
+    RuleOp, StreamEventVariant, StreamMatch, ToolArgumentsWire, ToolChoiceShape,
 };
 use crate::types::{Direction, NodeKind, ProtocolId};
 use crate::wire::{Extensions, WireObject};
@@ -1331,6 +1332,28 @@ impl<'a> ProtocolIrEngine<'a> {
                     message: "table op is not valid on request fields".to_owned(),
                 });
             }
+            RuleOp::ToolChoice {
+                wire: wire_key,
+                shape,
+            } => {
+                if let Some(raw) = take_required(
+                    wire,
+                    wire_key,
+                    rule,
+                    protocol,
+                    direction,
+                    NodeKind::Request,
+                    stats,
+                )? {
+                    value.tool_choice = Some(decode_tool_choice_wire(
+                        protocol,
+                        *shape,
+                        raw,
+                        diagnostics,
+                        stats,
+                    )?);
+                }
+            }
             RuleOp::Hook {
                 hook_id,
                 wire: wire_keys,
@@ -1661,7 +1684,8 @@ impl<'a> ProtocolIrEngine<'a> {
             | RuleOp::ContentPath { .. }
             | RuleOp::ContentUrl { .. }
             | RuleOp::ConstWhen { .. }
-            | RuleOp::ToolArguments { .. } => {
+            | RuleOp::ToolArguments { .. }
+            | RuleOp::ToolChoice { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
                     direction,
@@ -2408,6 +2432,24 @@ impl<'a> ProtocolIrEngine<'a> {
                     stats.wire_fields_emitted += 1;
                 }
             }
+            RuleOp::ToolChoice {
+                wire: wire_key,
+                shape,
+            } => {
+                if let Some(choice) = request.tool_choice.take() {
+                    let raw =
+                        encode_tool_choice_wire(protocol, *shape, choice, diagnostics, stats)?;
+                    wire.insert_raw(wire_key.clone(), raw);
+                    stats.wire_fields_emitted += 1;
+                } else if rule.required {
+                    return Err(missing_required(
+                        protocol,
+                        direction,
+                        NodeKind::Request,
+                        rule,
+                    ));
+                }
+            }
             RuleOp::Rest
             | RuleOp::Content { .. }
             | RuleOp::ContentPath { .. }
@@ -2731,7 +2773,8 @@ impl<'a> ProtocolIrEngine<'a> {
             | RuleOp::ContentPath { .. }
             | RuleOp::ContentUrl { .. }
             | RuleOp::ConstWhen { .. }
-            | RuleOp::ToolArguments { .. } => {
+            | RuleOp::ToolArguments { .. }
+            | RuleOp::ToolChoice { .. } => {
                 return Err(ProtocolIrError::InvalidFieldValue {
                     protocol,
                     direction,
@@ -7267,6 +7310,395 @@ fn encode_usage_value(
         }
     };
     Ok(raw)
+}
+
+fn tool_choice_mode_from_wire(shape: ToolChoiceShape, value: &str) -> ToolChoiceMode {
+    match shape {
+        ToolChoiceShape::Anthropic => match value {
+            "auto" => ToolChoiceMode::Auto,
+            "none" => ToolChoiceMode::None,
+            "any" => ToolChoiceMode::Required,
+            "tool" => ToolChoiceMode::Named,
+            other => ToolChoiceMode::Other(other.to_owned()),
+        },
+        ToolChoiceShape::Gemini => match value.trim().to_ascii_uppercase().as_str() {
+            "AUTO" => ToolChoiceMode::Auto,
+            "NONE" => ToolChoiceMode::None,
+            "ANY" => ToolChoiceMode::Required,
+            other => ToolChoiceMode::Other(other.to_owned()),
+        },
+        ToolChoiceShape::OpenaiChat | ToolChoiceShape::Responses => {
+            ToolChoiceMode::from_ir_name(value)
+        }
+    }
+}
+
+fn decode_tool_choice_wire(
+    protocol: ProtocolId,
+    shape: ToolChoiceShape,
+    raw: Box<RawValue>,
+    diagnostics: &mut Vec<ConversionDiagnostic>,
+    stats: &mut EngineStats,
+) -> Result<ToolChoice, ProtocolIrError> {
+    let trimmed = raw.get().trim();
+    if !trimmed.starts_with('{') {
+        let value = parse_string(
+            protocol,
+            Direction::Decode,
+            NodeKind::ToolChoice,
+            "tool_choice",
+            &raw,
+        )?;
+        return Ok(ToolChoice {
+            mode: tool_choice_mode_from_wire(shape, &value),
+            ..ToolChoice::default()
+        });
+    }
+    stats.nested_objects_decoded += 1;
+    let mut wire = WireObject::parse(raw.get().as_bytes())?;
+    let mut choice = ToolChoice::default();
+    match shape {
+        ToolChoiceShape::OpenaiChat => {
+            let kind = wire
+                .take("type")
+                .map(|raw| {
+                    parse_string(
+                        protocol,
+                        Direction::Decode,
+                        NodeKind::ToolChoice,
+                        "type",
+                        &raw,
+                    )
+                })
+                .transpose()?;
+            match kind.as_deref() {
+                Some("function") | Some("tool") | Some("custom") => {
+                    choice.mode = ToolChoiceMode::Named;
+                    let path = ["function".to_owned(), "name".to_owned()];
+                    let name_raw =
+                        take_path(&mut wire, &path, stats)?.or_else(|| wire.take("name"));
+                    let Some(name_raw) = name_raw else {
+                        return Err(ProtocolIrError::InvalidFieldValue {
+                            protocol,
+                            direction: Direction::Decode,
+                            node: NodeKind::ToolChoice,
+                            field: "name".to_owned(),
+                            message: "named chat tool_choice requires a tool name".to_owned(),
+                        });
+                    };
+                    choice.name = Some(parse_string(
+                        protocol,
+                        Direction::Decode,
+                        NodeKind::ToolChoice,
+                        "name",
+                        &name_raw,
+                    )?);
+                }
+                Some(value) => choice.mode = tool_choice_mode_from_wire(shape, value),
+                None => {
+                    if let Some(mode_raw) = wire.take("mode") {
+                        let value = parse_string(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::ToolChoice,
+                            "mode",
+                            &mode_raw,
+                        )?;
+                        choice.mode = tool_choice_mode_from_wire(shape, &value);
+                    }
+                }
+            }
+        }
+        ToolChoiceShape::Responses => {
+            let kind = wire
+                .take("type")
+                .map(|raw| {
+                    parse_string(
+                        protocol,
+                        Direction::Decode,
+                        NodeKind::ToolChoice,
+                        "type",
+                        &raw,
+                    )
+                })
+                .transpose()?;
+            match kind.as_deref() {
+                Some("function") | Some("tool") | Some("custom") => {
+                    choice.mode = ToolChoiceMode::Named;
+                    if let Some(name_raw) = wire.take("name") {
+                        choice.name = Some(parse_string(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::ToolChoice,
+                            "name",
+                            &name_raw,
+                        )?);
+                    }
+                    if let Some(namespace_raw) = wire.take("namespace") {
+                        choice.namespace = Some(parse_string(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::ToolChoice,
+                            "namespace",
+                            &namespace_raw,
+                        )?);
+                    }
+                    if choice.name.is_none() {
+                        return Err(ProtocolIrError::InvalidFieldValue {
+                            protocol,
+                            direction: Direction::Decode,
+                            node: NodeKind::ToolChoice,
+                            field: "name".to_owned(),
+                            message: "named responses tool_choice requires a tool name".to_owned(),
+                        });
+                    }
+                }
+                Some(value) => choice.mode = tool_choice_mode_from_wire(shape, value),
+                None => {
+                    if let Some(mode_raw) = wire.take("mode") {
+                        let value = parse_string(
+                            protocol,
+                            Direction::Decode,
+                            NodeKind::ToolChoice,
+                            "mode",
+                            &mode_raw,
+                        )?;
+                        choice.mode = tool_choice_mode_from_wire(shape, &value);
+                    }
+                }
+            }
+        }
+        ToolChoiceShape::Anthropic => {
+            let Some(kind_raw) = wire.take("type") else {
+                return Err(ProtocolIrError::InvalidFieldValue {
+                    protocol,
+                    direction: Direction::Decode,
+                    node: NodeKind::ToolChoice,
+                    field: "type".to_owned(),
+                    message: "anthropic tool_choice requires type".to_owned(),
+                });
+            };
+            let kind = parse_string(
+                protocol,
+                Direction::Decode,
+                NodeKind::ToolChoice,
+                "type",
+                &kind_raw,
+            )?;
+            choice.mode = tool_choice_mode_from_wire(shape, &kind);
+            if choice.mode == ToolChoiceMode::Named {
+                let Some(name_raw) = wire.take("name") else {
+                    return Err(ProtocolIrError::InvalidFieldValue {
+                        protocol,
+                        direction: Direction::Decode,
+                        node: NodeKind::ToolChoice,
+                        field: "name".to_owned(),
+                        message: "anthropic tool tool_choice requires a name".to_owned(),
+                    });
+                };
+                choice.name = Some(parse_string(
+                    protocol,
+                    Direction::Decode,
+                    NodeKind::ToolChoice,
+                    "name",
+                    &name_raw,
+                )?);
+            }
+        }
+        ToolChoiceShape::Gemini => {
+            let Some(fcc_raw) = wire.take("functionCallingConfig") else {
+                if !wire.is_empty() {
+                    choice
+                        .extensions
+                        .insert_raw("toolConfig", raw_from_serialize(&wire)?);
+                }
+                return Ok(choice);
+            };
+            stats.nested_objects_decoded += 1;
+            let mut fcc = WireObject::parse(fcc_raw.get().as_bytes())?;
+            if let Some(mode_raw) = fcc.take("mode") {
+                let mode = parse_string(
+                    protocol,
+                    Direction::Decode,
+                    NodeKind::ToolChoice,
+                    "mode",
+                    &mode_raw,
+                )?;
+                choice.mode = tool_choice_mode_from_wire(shape, &mode);
+            }
+            if let Some(names_raw) = fcc.take("allowedFunctionNames") {
+                let names: Result<Vec<String>, _> = serde_json::from_str(names_raw.get());
+                match names {
+                    Ok(names) if names.len() == 1 && choice.mode == ToolChoiceMode::Required => {
+                        choice.mode = ToolChoiceMode::Named;
+                        choice.name = names.into_iter().next();
+                    }
+                    _ => {
+                        fcc.insert_raw("allowedFunctionNames", names_raw);
+                    }
+                }
+            }
+            if !fcc.is_empty() {
+                wire.insert_raw("functionCallingConfig", raw_from_serialize(&fcc)?);
+            }
+            if !wire.is_empty() {
+                choice
+                    .extensions
+                    .insert_raw("toolConfig", raw_from_serialize(&wire)?);
+            }
+            return Ok(choice);
+        }
+    }
+    for (key, raw) in wire.into_extensions().into_entries() {
+        choice.extensions.insert_raw(key, raw);
+    }
+    let _ = diagnostics;
+    Ok(choice)
+}
+
+fn encode_tool_choice_mode(shape: ToolChoiceShape, mode: &ToolChoiceMode) -> String {
+    match shape {
+        ToolChoiceShape::Anthropic => match mode {
+            ToolChoiceMode::Auto => "auto".to_owned(),
+            ToolChoiceMode::None => "none".to_owned(),
+            ToolChoiceMode::Required => "any".to_owned(),
+            ToolChoiceMode::Named => "tool".to_owned(),
+            ToolChoiceMode::Other(value) => value.clone(),
+        },
+        ToolChoiceShape::Gemini => match mode {
+            ToolChoiceMode::Auto => "AUTO".to_owned(),
+            ToolChoiceMode::None => "NONE".to_owned(),
+            ToolChoiceMode::Required | ToolChoiceMode::Named => "ANY".to_owned(),
+            ToolChoiceMode::Other(value) => value.to_ascii_uppercase(),
+        },
+        ToolChoiceShape::OpenaiChat | ToolChoiceShape::Responses => match mode {
+            ToolChoiceMode::Auto => "auto".to_owned(),
+            ToolChoiceMode::None => "none".to_owned(),
+            ToolChoiceMode::Required => "required".to_owned(),
+            ToolChoiceMode::Named => "required".to_owned(),
+            ToolChoiceMode::Other(value) => value.clone(),
+        },
+    }
+}
+
+fn encode_tool_choice_wire(
+    protocol: ProtocolId,
+    shape: ToolChoiceShape,
+    choice: ToolChoice,
+    diagnostics: &mut Vec<ConversionDiagnostic>,
+    stats: &mut EngineStats,
+) -> Result<Box<RawValue>, ProtocolIrError> {
+    let named = choice.mode == ToolChoiceMode::Named;
+    if named && choice.name.as_deref().is_none_or(str::is_empty) {
+        return Err(ProtocolIrError::InvalidFieldValue {
+            protocol,
+            direction: Direction::Encode,
+            node: NodeKind::ToolChoice,
+            field: "name".to_owned(),
+            message: "named tool_choice requires a tool name".to_owned(),
+        });
+    }
+    if named
+        && choice
+            .namespace
+            .as_deref()
+            .is_some_and(|namespace| !namespace.is_empty())
+        && shape != ToolChoiceShape::Responses
+    {
+        diagnostics.push(ConversionDiagnostic::new(
+            protocol,
+            Direction::Encode,
+            NodeKind::ToolChoice,
+            "namespace",
+            DiagnosticKind::DroppedOnEncode,
+            "tool_choice namespace is only representable by the Responses protocol",
+        ));
+    }
+    match shape {
+        ToolChoiceShape::OpenaiChat | ToolChoiceShape::Responses => {
+            if named {
+                stats.nested_objects_encoded += 1;
+                let mut wire = WireObject::from_entries(choice.extensions.into_entries());
+                if shape == ToolChoiceShape::OpenaiChat {
+                    let mut function = WireObject::default();
+                    function.insert_raw("name", raw_string(choice.name.as_deref().unwrap_or(""))?);
+                    wire.insert_raw("function", raw_from_serialize(&function)?);
+                    stats.nested_objects_encoded += 1;
+                } else {
+                    wire.insert_raw("name", raw_string(choice.name.as_deref().unwrap_or(""))?);
+                    if let Some(namespace) = choice.namespace.as_deref() {
+                        wire.insert_raw("namespace", raw_string(namespace)?);
+                    }
+                }
+                wire.insert_raw("type", raw_string("function")?);
+                return raw_from_serialize(&wire);
+            }
+            if !choice.extensions.is_empty() {
+                diagnostics.push(ConversionDiagnostic::new(
+                    protocol,
+                    Direction::Encode,
+                    NodeKind::ToolChoice,
+                    "tool_choice",
+                    DiagnosticKind::DroppedOnEncode,
+                    "scalar tool_choice mode cannot carry tool_choice extensions",
+                ));
+            }
+            raw_string(&encode_tool_choice_mode(shape, &choice.mode))
+        }
+        ToolChoiceShape::Anthropic => {
+            stats.nested_objects_encoded += 1;
+            let mut wire = WireObject::from_entries(choice.extensions.into_entries());
+            wire.insert_raw(
+                "type",
+                raw_string(&encode_tool_choice_mode(shape, &choice.mode))?,
+            );
+            if named {
+                wire.insert_raw("name", raw_string(choice.name.as_deref().unwrap_or(""))?);
+            }
+            raw_from_serialize(&wire)
+        }
+        ToolChoiceShape::Gemini => {
+            stats.nested_objects_encoded += 2;
+            let mut tool_config = WireObject::default();
+            let mut dropped = Vec::new();
+            for (key, raw) in choice.extensions.into_entries() {
+                if key == "toolConfig" {
+                    tool_config = WireObject::parse(raw.get().as_bytes())?;
+                } else {
+                    dropped.push(key);
+                }
+            }
+            if !dropped.is_empty() {
+                diagnostics.push(ConversionDiagnostic::new(
+                    protocol,
+                    Direction::Encode,
+                    NodeKind::ToolChoice,
+                    "tool_choice",
+                    DiagnosticKind::DroppedOnEncode,
+                    format!(
+                        "Gemini toolConfig cannot carry tool_choice extensions: {}",
+                        dropped.join(", ")
+                    ),
+                ));
+            }
+            let mut fcc = match tool_config.take("functionCallingConfig") {
+                Some(raw) if raw.get().trim_start().starts_with('{') => {
+                    WireObject::parse(raw.get().as_bytes())?
+                }
+                _ => WireObject::default(),
+            };
+            fcc.insert_raw(
+                "mode",
+                raw_string(&encode_tool_choice_mode(shape, &choice.mode))?,
+            );
+            if named {
+                let names = vec![choice.name.as_deref().unwrap_or("").to_owned()];
+                fcc.insert_raw("allowedFunctionNames", raw_from_serialize(&names)?);
+            }
+            tool_config.insert_raw("functionCallingConfig", raw_from_serialize(&fcc)?);
+            raw_from_serialize(&tool_config)
+        }
+    }
 }
 
 fn encode_request_value(
