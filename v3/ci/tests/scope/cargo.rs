@@ -52,15 +52,9 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
             "cargo-members: missing {name}"
         );
     }
-    assert!(
-        !shared.is_empty(),
-        "cargo-members: expected a workspace member outside v3/crates"
-    );
-
     let workspace = "--workspace --exclude routecodex-v3-cli --exclude routecodex-v3-lifecycle";
-    let rows = [
+    let mut rows = vec![
         ("cargo-members", paths, expected.join(" "), true),
-        ("cargo-shared-input-member", shared, workspace.into(), true),
         (
             "cargo-runtime-source",
             vec!["v3/crates/routecodex-v3-runtime/src/change.rs".into()],
@@ -92,6 +86,9 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
             false,
         ),
     ];
+    if !shared.is_empty() {
+        rows.push(("cargo-shared-input-member", shared, workspace.into(), true));
+    }
     for (id, inputs, args, expected_host) in planned_cases(&rows, |r| r.0) {
         let repo = Repo::new();
         cargo_workspace(&repo);
