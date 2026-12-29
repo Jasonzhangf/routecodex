@@ -7,6 +7,7 @@
 pub mod diagnostics;
 pub mod engine;
 pub mod gemini_client_response;
+pub mod gemini_request_inbound;
 pub mod gemini_response_inbound;
 pub mod hooks;
 pub mod model;
