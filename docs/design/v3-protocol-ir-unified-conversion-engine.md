@@ -166,3 +166,4 @@
 - 生产切换第十五片已落盘：在运行时无调用方后物理删除旧 `routecodex-v3-protocols/src/stage_tables.rs`（六阶段执行引擎与测试）与六张 `*_stage_map.json`，并从 `lib.rs`、`protocol_tables.rs` 移除导出；协议值/字段查表层保留用于纯查找。`v3.protocol_tables` 与 `v3.unified_protocol_ir` 治理作用域同步收口到“旧 stage 引擎已删除、运行时零引用”。
 - 生产切换第十六片已落盘：`protocol_tables.rs` 从 JSON 装载/校验基础设施收敛为只读静态查表（`finish_reason`/`role`/`part_type`/`tool_choice`/`provider_response_event`/`field` 与 Responses item 扩展字段对），查询继续走 `table_fsm` 且外部 API 不变；物理删除整个 `v3/crates/routecodex-v3-runtime/tables/`（8 张旧映射 JSON 与 schema）并删除已无调用方的 `usage_map`/`request_field_map` 查表分支，同步收口 CI scope 跨包表扫描与架构治理路径引用。
 - 生产切换第十七片已落盘：物理删除 `routecodex-v3-protocols/src/protocol_tables.rs` 及其 crate 导出，将剩余静态协议别名查表迁入统一 `routecodex-v3-protocol-ir::protocol_maps`（不引入 `table_fsm` 依赖，顺序只读查询）；runtime 只保留兼容重导出别名，协议治理归属改到 protocol-ir，CI scope 与红测夹具路径同步更新。
+- 生产切换第十八片已落盘：runtime 全部 `protocol_tables` 引用迁到 `protocol_maps` 并删除兼容重导出别名，runtime 源码零 `protocol_tables` 残留；治理作用域同步改为零引用。

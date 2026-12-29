@@ -6,7 +6,7 @@
 //!
 //! 归一化原则：
 //! - 已登记语义（role、part 类型、tool_choice、generation 标量、thinkingConfig）
-//!   经 `protocol_tables` 的既有 gemini 行查询后映射到 canonical Chat。
+//!   经 `protocol_maps` 的既有 gemini 行查询后映射到 canonical Chat。
 //! - 只有实际映射成功的 source key 才从 residual 中移除。未映射的 native 字段、
 //!   part siblings 与嵌套结构按 `content_index`/`part_index`/`nested_part_index`
 //!   显式关联，保存在 message 级 `routecodex_chat_extension.gemini_native_fields`
@@ -14,7 +14,7 @@
 //! - 缺失的 native id 保持缺失：不生成 id、filename 或 signature，不把未知
 //!   part/MIME 合成为文本或媒体，也不把 no-id functionResponse 改写为 user 角色。
 
-use crate::protocol_tables::{
+use crate::protocol_maps::{
     map_field as table_map_field, map_value as table_map_value, V3TableDirection, V3TableKind,
 };
 use serde_json::{json, Map, Value};

@@ -212,11 +212,11 @@ fn project_gemini_response_candidates(
             None => None,
         };
         if let Some(reason) = hub_reason {
-            let mapped = crate::protocol_tables::map_value(
-                crate::protocol_tables::V3TableKind::FinishReason,
+            let mapped = crate::protocol_maps::map_value(
+                crate::protocol_maps::V3TableKind::FinishReason,
                 "gemini",
                 reason,
-                crate::protocol_tables::V3TableDirection::Outbound,
+                crate::protocol_maps::V3TableDirection::Outbound,
             )?;
             candidate["finishReason"] = json!(mapped.unwrap_or(reason));
         }

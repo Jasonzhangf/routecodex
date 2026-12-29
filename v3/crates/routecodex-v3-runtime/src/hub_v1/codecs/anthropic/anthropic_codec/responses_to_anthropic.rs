@@ -1025,19 +1025,19 @@ pub(super) fn responses_tool_choice_as_anthropic_tool_choice(
 ) -> Result<Value, V3AnthropicCodecError> {
     // responses tool_choice type -> hub -> anthropic type（查表；未命中与原 match 一致报错/透传）
     let responses_to_anthropic_type = |responses_type: &str| -> Option<&'static str> {
-        let hub = crate::protocol_tables::map_value(
-            crate::protocol_tables::V3TableKind::ToolChoice,
+        let hub = crate::protocol_maps::map_value(
+            crate::protocol_maps::V3TableKind::ToolChoice,
             "responses",
             responses_type,
-            crate::protocol_tables::V3TableDirection::Inbound,
+            crate::protocol_maps::V3TableDirection::Inbound,
         )
         .ok()
         .flatten()?;
-        crate::protocol_tables::map_value(
-            crate::protocol_tables::V3TableKind::ToolChoice,
+        crate::protocol_maps::map_value(
+            crate::protocol_maps::V3TableKind::ToolChoice,
             "anthropic",
             hub,
-            crate::protocol_tables::V3TableDirection::Outbound,
+            crate::protocol_maps::V3TableDirection::Outbound,
         )
         .ok()
         .flatten()

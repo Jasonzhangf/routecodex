@@ -3745,7 +3745,7 @@ features:
   status: active_table_source
   change_risk: medium
   owner_kind: rust_project_v3_protocol_table_source
-  owner_scope: Static, read-only protocol alias lookup maps owned by the unified protocol IR crate at protocol_maps.rs; legacy protocols-crate protocol_tables.rs is deleted and runtime keeps only a compatibility re-export.
+  owner_scope: Static, read-only protocol alias lookup maps owned by the unified protocol IR crate at protocol_maps.rs; legacy protocols-crate protocol_tables.rs is deleted and runtime has zero protocol_tables references.
   owner_modules:
   - v3/crates/routecodex-v3-protocol-ir/src/protocol_maps.rs
   candidate_test_bindings:

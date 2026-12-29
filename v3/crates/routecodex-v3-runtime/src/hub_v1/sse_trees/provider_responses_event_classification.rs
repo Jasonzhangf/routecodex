@@ -324,11 +324,11 @@ pub(crate) fn classify_v3_provider_responses_json_event(
         };
     }
 
-    let registered_event = crate::protocol_tables::map_value(
-        crate::protocol_tables::V3TableKind::ProviderResponseEvent,
+    let registered_event = crate::protocol_maps::map_value(
+        crate::protocol_maps::V3TableKind::ProviderResponseEvent,
         "responses",
         event_type,
-        crate::protocol_tables::V3TableDirection::Inbound,
+        crate::protocol_maps::V3TableDirection::Inbound,
     )?;
     if registered_event.is_some() {
         return Ok(V3ProviderResponsesJsonFrameOutcome::ContinueBuffering);

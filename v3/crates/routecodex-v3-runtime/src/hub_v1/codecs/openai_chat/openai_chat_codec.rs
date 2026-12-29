@@ -1,5 +1,5 @@
 use super::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
-use crate::protocol_tables::{map_value as table_map_value, V3TableDirection, V3TableKind};
+use crate::protocol_maps::{map_value as table_map_value, V3TableDirection, V3TableKind};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 

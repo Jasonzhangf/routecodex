@@ -379,11 +379,11 @@ fn is_supported_typed_responses_event(event_type: &str) -> bool {
         // `response.metadata`) are carried as data-plane extensions exactly
         // like `codex.response.metadata`; unregistered `response.*` types stay
         // unsupported.
-        || crate::protocol_tables::map_value(
-            crate::protocol_tables::V3TableKind::ProviderResponseEvent,
+        || crate::protocol_maps::map_value(
+            crate::protocol_maps::V3TableKind::ProviderResponseEvent,
             "responses",
             event_type,
-            crate::protocol_tables::V3TableDirection::Inbound,
+            crate::protocol_maps::V3TableDirection::Inbound,
         )
         .is_ok_and(|registered| registered.is_some())
 }
