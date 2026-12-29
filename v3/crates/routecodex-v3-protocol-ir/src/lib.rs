@@ -23,6 +23,7 @@ pub mod projection_drop_log;
 pub mod protocol_maps;
 pub mod provider_responses_classifier;
 pub mod provider_sse_classifier;
+pub mod provider_sse_json_codec;
 pub mod provider_sse_outcome;
 pub mod sse_object_pipeline;
 pub mod sse_trees;

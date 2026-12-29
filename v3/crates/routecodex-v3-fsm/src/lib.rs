@@ -116,6 +116,18 @@ pub fn lookup_value<T: Copy>(table: &[(&str, T)], value: &str) -> Option<T> {
     select(table, |&(row, _)| row == value).map(|&(_, mapped)| mapped)
 }
 
+/// Trim and ASCII-lowercase a wire key before looking it up in a declaration table.
+pub fn lookup_ascii_lowercase<T: Copy>(table: &[(&str, T)], value: &str) -> Option<T> {
+    let normalized = value.trim().to_ascii_lowercase();
+    lookup_value(table, &normalized)
+}
+
+/// Trim and ASCII-lowercase a wire key before checking an enabled-row table.
+pub fn enabled_key_ascii_lowercase(table: &[(&str, bool)], value: &str) -> bool {
+    let normalized = value.trim().to_ascii_lowercase();
+    enabled_key(table, &normalized)
+}
+
 /// Lookup a string key and return `default` when the key is absent.
 pub fn lookup_value_or<T: Copy>(table: &[(&str, T)], value: &str, default: T) -> T {
     lookup_value(table, value).unwrap_or(default)
