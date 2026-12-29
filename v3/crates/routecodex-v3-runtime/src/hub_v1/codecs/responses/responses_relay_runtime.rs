@@ -14,9 +14,7 @@ use routecodex_v3_provider_responses::{
     V3ResponsesStreamIntent, V3Transport13ResponsesHttpRequest,
 };
 #[cfg(test)]
-use routecodex_v3_sse::{
-    build_v3_sse_transport_in_01_raw_chunk, SseIncrementalDecoder, SseTransportLimits,
-};
+use routecodex_v3_sse::{SseIncrementalDecoder, SseTransportLimits};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};

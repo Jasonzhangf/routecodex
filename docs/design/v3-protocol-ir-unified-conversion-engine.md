@@ -309,3 +309,15 @@
 - runtime 物理删除旧实现：`anthropic_relay_runtime_helpers.rs` 删除 `frame_v3_anthropic_client_sse` 内本地帧构造/终态校验、`build_v3_anthropic_client_sse_event_chunk` 与事件语义 helper，仅保留 `ResponseStage::Frame` wrapper、attempt budget 分配/封口与 observability 提取；`gemini_relay_runtime.rs` 删除本地 `project_v3_gemini_client_sse_frame` 与 `enqueue_sse_client_chunks` 逐帧分类/终态状态机，仅保留 relay SSE driver、graph 投影回调和 pending 队列调度。
 - 对等测试：新增 `protocol-ir/tests/client_sse_outbound.rs` 9 项，覆盖 Anthropic 信封解包、帧字节、Responses->Anthropic events 全链路投影、缺失 events/非法终态/终止下标语义，以及 Gemini 单帧字节、多帧 keepalive 跳过、终态后拒绝、失败事件、promptFeedback 终态、malformed 与非法 finishReason；Anthropic/Gemini 既有集成测试全部通过。
 - 验证与预算：`cargo check --workspace --all-targets`、protocol-ir 测试、runtime lib 346 项、Anthropic relay runtime/wire/mixed-pool 与 Gemini relay/characterization 5 个集成套件（20/10/4/25/3）、`appsdk verify .` reuse clean、LOC 预算、module boundaries、P0 guard、contract drift 与 `verify:v3-architecture-ci` 21/21 全绿；protocol-ir LOC 预算更新为 38376，runtime 生产 LOC 58996（较基线 75661 减少 16665），全库生产 LOC 198020（较 198666 基线净减 646）；未修改 Anthropic JSON 禁用文件、Direct/Provider SSE 文件，未安装或重启运行态。
+
+### 8.17 已落地进度：Relay Provider SSE → canonical Responses 物化迁入 protocol-ir（2026-12-29）
+
+- 新增 `routecodex-v3-protocol-ir::relay_provider_sse`：由 protocol-ir 整体拥有四协议 provider SSE 到 canonical Responses 响应的物化、状态机推进、终态响应构造、错误/终止语义与 hooks/rewrite 编排：
+  - Responses：`ResponsesProviderSseMaterializer`、typed event 应用、未知 output item 过滤与 drop 记录、keepalive/function_call arguments 归一化、`response.failed`/`response.incomplete`/`response.completed` 终态与 usage 默认值物化、`V3ResponsesSseSemanticHook` 编排。
+  - Anthropic：`AnthropicProviderSseMaterializer`、`V3AnthropicSseReducerState` 事件推进、错误提取与应用区分、`validate_anthropic_provider_response_payload`、`message_stop` 终态校验、message → canonical Responses 投影与 typed object/event 观测。
+  - OpenAI Chat：`OpenAiChatProviderSseMaterializer` 完整状态机（`done_seen`/`terminal_seen`/usage closeout/after-DONE/ping tail/空 sentinel/network_error）、Chat payload 校验与 hook 编排、`materialize_completion` 终态。
+  - Gemini：`GeminiProviderSseMaterializer` candidate 累积、finishReason 终止优先级、provider event 记录与 `interpret_gemini_terminal` 终态解释。
+  - 统一 `RelayProviderSseError` 与 `RelayProviderSseObservation` 观测契约，保留透明代理边界与错误分类。
+- runtime 物理删除旧 provider SSE 物化实现与状态机：`provider_stream_materialization.rs` 收敛为 transport `SseStreamTransducer` 消费、observation/empty/deliverable 判定与薄调度 wrapper（336 行）；`responses_provider_event_codec.rs` 收敛为 runtime 错误/观测/hook 适配层（保留既有 20 项单元测试与 architecture map 锚点符号）。顺带清理迁移后失效的 `provider_sse_json_codec` / `responses_relay_runtime` 未使用导入。
+- 对等测试：新增 `protocol-ir/tests/relay_provider_sse.rs` 12 项，覆盖四协议 materializer 终态、usage、hook rewrite、未知 item drop、错误/终止语义与缺终态/重复事件拒绝；runtime 既有 `responses_provider_event_codec` 20 项及 OpenAI Chat/Anthropic/Gemini relay、hub closeout/response semantics、Responses field parity 集成回归全部通过。
+- 验证：`appsdk verify .` reuse clean（0 findings）；LOC 预算更新 protocol-ir 为 39529、全库生产 LOC 198392（相对基线净减 274 行）；P0 payload guard、contract drift、`verify:v3-architecture-ci` 21/21 全绿；未修改 Direct 路径与 Anthropic/Gemini 客户端 SSE 输出文件，未安装或重启运行态。
