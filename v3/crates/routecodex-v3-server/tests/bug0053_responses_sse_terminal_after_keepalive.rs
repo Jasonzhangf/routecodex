@@ -5,8 +5,10 @@
 //! (`event: error`, `rate_limit_error`) while no other candidate exists.
 //!
 //! - `bug0053_client_never_sees_a_silent_eof_after_keepalive`: with a keepalive
-//!   already written, the client must not observe a clean end of stream with no
-//!   failure signal. Require one complete error event and clean EOF.
+//!   already written, the client must observe exactly one protocol-native
+//!   neutral `server_error` event and clean EOF, never a raw provider error or
+//!   a truncated read. Without a committed SSE head the connection aborts
+//!   without any HTTP response.
 //! - `bug0053_terminal_preserves_rate_limit_category`: the single terminal row
 //!   must keep the rate-limit category instead of degrading it to
 //!   `network_error`, and must keep the typed upstream code.
@@ -214,7 +216,7 @@ async fn replay_direct(
     let handle = spawn_v3_server_aggregate(manifest(server_port, port))
         .await
         .unwrap();
-    let mut response = reqwest::Client::builder()
+    let send = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(45))
         .build()
@@ -223,27 +225,49 @@ async fn replay_direct(
         .header("x-request-id", "local-demo-53")
         .json(&json!({"model": CLIENT_MODEL, "input": "test", "stream": stream}))
         .send()
-        .await
-        .unwrap();
-    let status = response.status();
-    let mut bytes = Vec::new();
-    let mut transport_error = None;
-    let mut clean_eof = false;
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
-            Ok(None) => {
-                clean_eof = true;
-                break;
+        .await;
+    let (status, mut bytes, mut transport_error, mut clean_eof) = match send {
+        Ok(mut response) => {
+            let status = response.status();
+            let mut bytes = Vec::new();
+            let mut transport_error = None;
+            let mut clean_eof = false;
+            loop {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => bytes.extend_from_slice(&chunk),
+                    Ok(None) => {
+                        clean_eof = true;
+                        break;
+                    }
+                    Err(error) => {
+                        transport_error = Some(error.to_string());
+                        break;
+                    }
+                }
             }
-            Err(error) => {
-                transport_error = Some(error.to_string());
-                break;
-            }
+            (Some(status), bytes, transport_error, clean_eof)
         }
+        Err(error) => (None, Vec::new(), Some(error.to_string()), false),
+    };
+    if !stream {
+        // Non-streaming model entries abort before writing any response head.
+        assert!(
+            status.is_none(),
+            "non-streaming failure must not return an HTTP status: {}",
+            ClientCapture {
+                status,
+                bytes: bytes.clone(),
+                transport_error: transport_error.clone(),
+                clean_eof,
+            }
+            .diagnostic()
+        );
+        bytes.clear();
+        transport_error.get_or_insert_with(|| "connection aborted".to_string());
+        clean_eof = false;
     }
     let capture = ClientCapture {
-        status: Some(status),
+        status,
         bytes,
         transport_error,
         clean_eof,
@@ -281,46 +305,78 @@ async fn replay_direct(
     eprintln!("stream={stream} committed={committed} sent={upstream_id:?} provider={} status={} kind={} code={} external_status={} upstream_request_id={:?} stage={}", meta["provider_id"], meta["provider_status"], source["external_error_kind"], source["external_error_code"], source["external_error_status"], source.get("upstream_request_id"), source["source_stage"]);
     assert_ne!(key.split_once(':').unwrap().1, "up-demo-53");
     drop(home_guard);
-    assert_eq!(
-        status,
-        if committed {
-            StatusCode::OK
-        } else {
-            StatusCode::BAD_GATEWAY
-        }
-    );
-    assert!(
-        capture.clean_eof && capture.transport_error.is_none(),
-        "{}",
-        capture.diagnostic()
-    );
-    (status, capture, meta)
+    if stream && committed {
+        assert_eq!(status, Some(StatusCode::OK));
+        assert!(
+            capture.clean_eof && capture.transport_error.is_none(),
+            "a committed SSE terminal must end with one generic error event and clean EOF: {}",
+            capture.diagnostic()
+        );
+        terminal_event_after_keepalive(&capture);
+    } else {
+        assert!(status.is_none(), "{}", capture.diagnostic());
+        assert!(capture.bytes.is_empty(), "{}", capture.diagnostic());
+        assert!(
+            capture.transport_error.is_some(),
+            "{}",
+            capture.diagnostic()
+        );
+    }
+    (status.unwrap_or(StatusCode::OK), capture, meta)
 }
 
-fn terminal_after_keepalive(capture: &ClientCapture) -> Value {
-    let body = std::str::from_utf8(&capture.bytes).unwrap();
-    let error = body
-        .strip_prefix(": keepalive\n\n")
-        .unwrap()
-        .trim_start_matches(": keepalive\n\n")
+fn terminal_event_after_keepalive(capture: &ClientCapture) -> Value {
+    let body = capture.body_lossy();
+    assert!(
+        body.starts_with(": keepalive\n\n"),
+        "the committed channel must frame before the runtime outcome: {}",
+        capture.diagnostic()
+    );
+    let remainder = body.trim_start_matches(": keepalive\n\n").to_string();
+    assert_eq!(
+        remainder.matches("event: error\n").count(),
+        1,
+        "expected exactly one generic terminal event: {}",
+        capture.diagnostic()
+    );
+    let json_text = remainder
         .strip_prefix("event: error\ndata: ")
-        .unwrap()
+        .unwrap_or_else(|| panic!("generic Responses event framing: {}", capture.diagnostic()))
         .strip_suffix("\n\n")
-        .unwrap();
-    let event: Value = serde_json::from_str(error).unwrap();
+        .unwrap_or_else(|| {
+            panic!(
+                "generic Responses event terminator: {}",
+                capture.diagnostic()
+            )
+        });
+    let event: Value = serde_json::from_str(json_text).unwrap();
     assert_eq!(event["type"], "error");
-    assert_eq!(event["message"], "slow down");
+    assert_eq!(event["code"], Value::Null);
+    assert_eq!(event["message"], "upstream response unavailable");
+    assert_eq!(
+        event["error"],
+        json!({"type": "server_error", "message": "upstream response unavailable"})
+    );
+    for forbidden in [
+        "slow down",
+        "rate_limit_error",
+        "gateway_concurrency_limit",
+        "up-demo-53",
+        "provider",
+    ] {
+        assert!(
+            !body.contains(forbidden),
+            "provider evidence leaked {forbidden:?}: {}",
+            capture.diagnostic()
+        );
+    }
     event
 }
 
 #[tokio::test]
 async fn bug0053_client_never_sees_a_silent_eof_after_keepalive() {
     let (_, capture, meta) = replay_after_keepalive(false).await;
-    let event = terminal_after_keepalive(&capture);
-    assert_eq!(
-        event["error"],
-        json!({"type":"rate_limit_error","message":"slow down"})
-    );
+    terminal_event_after_keepalive(&capture);
     assert_eq!(meta["error_category"], "rate_limit_error");
     assert_eq!(
         meta["observed_error"]["external_error_code"],
@@ -352,12 +408,7 @@ async fn bug0053_gateway_concurrency_limit_after_keepalive() {
         meta["observed_error"]["action"],
         "terminal_default_floor_exhausted"
     );
-    let event = terminal_after_keepalive(&capture);
-    assert_eq!(event["code"], code);
-    assert_eq!(
-        event["error"],
-        json!({"code":code,"type":"rate_limit_error","message":"slow down"})
-    );
+    terminal_event_after_keepalive(&capture);
 }
 
 #[tokio::test]
@@ -365,14 +416,13 @@ async fn bug0053_gateway_three_exits() {
     for (stream, committed) in [(true, false), (true, true), (false, false)] {
         for id in [None, Some("up-demo-53")] {
             let (_, capture, meta) = replay_direct(true, stream, committed, id).await;
-            let event: Value = if committed {
-                terminal_after_keepalive(&capture)
+            if stream && committed {
+                terminal_event_after_keepalive(&capture);
             } else {
-                serde_json::from_slice(&capture.bytes).unwrap()
-            };
-            assert_eq!(event["type"], "error");
-            assert_eq!(event["error"]["type"], "rate_limit_error");
-            assert_eq!(event["error"]["code"], "gateway_concurrency_limit");
+                assert!(capture.status.is_none());
+                assert!(capture.bytes.is_empty());
+                assert!(capture.transport_error.is_some());
+            }
             assert_eq!(meta["provider_status"], 200);
             assert_eq!(meta["error_category"], "rate_limit_error");
             let source = &meta["observed_error"];

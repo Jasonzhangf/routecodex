@@ -720,7 +720,7 @@ JSON
     return 1
   fi
 
-  # 3. All providers return real HTTP 429 -> final provider real HTTP status passthrough
+  # 3. All providers return real HTTP 429 -> raw Provider error never reaches the client
   local all429_req="$RUN_DIR/all-fail-429.json"
   cat >"$all429_req" <<'JSON'
 {"model":"m1","messages":[{"role":"user","content":"ALL_FAIL_429"}],"stream":false}
@@ -728,10 +728,14 @@ JSON
   local all429_code
   all429_code="$(curl -sS --max-time 8 -o "$dir/all-fail-429-response.txt" -w '%{http_code}' \
     -H 'Content-Type: application/json' --data-binary @"$all429_req" \
-    "http://127.0.0.1:$PORT/v1/chat/completions" || true)"
+    "http://127.0.0.1:$PORT/v1/chat/completions" 2>"$dir/all-fail-429-curl.err" || true)"
   printf '%s\n' "$all429_code" >"$dir/all_fail_429_http_code.txt"
-  if [ "$all429_code" != "429" ]; then
-    echo "Final candidate real HTTP 429 expected HTTP 429, got $all429_code" >&2
+  if [ "$all429_code" != "000" ]; then
+    echo "Final candidate real HTTP 429 must abort without an HTTP status, got $all429_code" >&2
+    return 1
+  fi
+  if [ -s "$dir/all-fail-429-response.txt" ]; then
+    echo "Final candidate real HTTP 429 must not return a response body" >&2
     return 1
   fi
 
@@ -758,11 +762,12 @@ assert "p1" in empty_providers and "p2" in empty_providers, empty_providers
 
 all429_providers = [e["provider"] for e in logs if "ALL_FAIL_429" in (e.get("prompt") or "")]
 assert "p1" in all429_providers and "p2" in all429_providers, all429_providers
-assert "rate_limit_from_p2" in final_429_body, final_429_body
+assert final_429_body == "", final_429_body
+assert "rate_limit_from_p2" not in final_429_body, final_429_body
 
 print("failover_500=p1_to_p2_ok")
 print("empty_body_switch=p1_to_p2_ok")
-print("final_candidate_429_passthrough=p2_429_ok")
+print("final_candidate_429=no_client_error_ok")
 PY
   echo "error-failover=verified"
 }

@@ -326,7 +326,6 @@ pub enum V3ClientSseCommitOp {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct V3ClientSseOutcomeContext {
-    pub has_protocol_error_sidecar: bool,
     pub is_http_success: bool,
     pub is_event_stream_content_type: bool,
 }
@@ -336,8 +335,7 @@ pub enum V3ClientSseCommitTransitionPlan {
     EmitKeepalive { next_phase: V3ClientSseCommitPhase },
     CommitDrainSse,
     CommitFrameNonSsePayload,
-    EmitProtocolErrorAndFinish,
-    CloseWithTransportError,
+    EmitGenericServerErrorAndFinish,
     EmitBusinessChunk { next_phase: V3ClientSseCommitPhase },
     FinishClean,
     AbortTransport,
@@ -391,8 +389,7 @@ fn client_commit_from_table_state(state: ClientCommitTableState) -> Option<V3Cli
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClientCommitGuard {
     Always,
-    ProtocolError,
-    TransportError,
+    NonSuccess,
     SseSuccess,
     FramedSuccess,
 }
@@ -409,19 +406,10 @@ struct ClientCommitTransition {
 fn client_commit_guard_allows(guard: ClientCommitGuard, ctx: &V3ClientSseOutcomeContext) -> bool {
     match guard {
         ClientCommitGuard::Always => true,
-        ClientCommitGuard::ProtocolError => ctx.has_protocol_error_sidecar,
-        ClientCommitGuard::TransportError => {
-            !ctx.has_protocol_error_sidecar && !ctx.is_http_success
-        }
-        ClientCommitGuard::SseSuccess => {
-            !ctx.has_protocol_error_sidecar
-                && ctx.is_http_success
-                && ctx.is_event_stream_content_type
-        }
+        ClientCommitGuard::NonSuccess => !ctx.is_http_success,
+        ClientCommitGuard::SseSuccess => ctx.is_http_success && ctx.is_event_stream_content_type,
         ClientCommitGuard::FramedSuccess => {
-            !ctx.has_protocol_error_sidecar
-                && ctx.is_http_success
-                && !ctx.is_event_stream_content_type
+            ctx.is_http_success && !ctx.is_event_stream_content_type
         }
     }
 }
@@ -438,16 +426,9 @@ const CLIENT_SSE_COMMIT_TRANSITIONS: &[ClientCommitTransition] = &[
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcome,
         op: V3ClientSseCommitOp::AcceptOutcome,
-        guard: ClientCommitGuard::ProtocolError,
+        guard: ClientCommitGuard::NonSuccess,
         to: ClientCommitTableState::ClientFinished,
-        emit: "client.protocol_error_finish",
-    },
-    ClientCommitTransition {
-        from: ClientCommitTableState::AwaitOutcome,
-        op: V3ClientSseCommitOp::AcceptOutcome,
-        guard: ClientCommitGuard::TransportError,
-        to: ClientCommitTableState::ClientFinished,
-        emit: "client.transport_error_finish",
+        emit: "client.generic_server_error_finish",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcome,
@@ -480,16 +461,9 @@ const CLIENT_SSE_COMMIT_TRANSITIONS: &[ClientCommitTransition] = &[
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcomeKeepalive,
         op: V3ClientSseCommitOp::AcceptOutcome,
-        guard: ClientCommitGuard::ProtocolError,
+        guard: ClientCommitGuard::NonSuccess,
         to: ClientCommitTableState::ClientFinished,
-        emit: "client.protocol_error_finish",
-    },
-    ClientCommitTransition {
-        from: ClientCommitTableState::AwaitOutcomeKeepalive,
-        op: V3ClientSseCommitOp::AcceptOutcome,
-        guard: ClientCommitGuard::TransportError,
-        to: ClientCommitTableState::ClientFinished,
-        emit: "client.transport_error_finish",
+        emit: "client.generic_server_error_finish",
     },
     ClientCommitTransition {
         from: ClientCommitTableState::AwaitOutcomeKeepalive,
@@ -634,10 +608,9 @@ pub fn evaluate_client_sse_commit_transition(
         "client.emit_keepalive" => V3ClientSseCommitTransitionPlan::EmitKeepalive { next_phase },
         "client.commit_drain_sse" => V3ClientSseCommitTransitionPlan::CommitDrainSse,
         "client.commit_frame_non_sse" => V3ClientSseCommitTransitionPlan::CommitFrameNonSsePayload,
-        "client.protocol_error_finish" => {
-            V3ClientSseCommitTransitionPlan::EmitProtocolErrorAndFinish
+        "client.generic_server_error_finish" => {
+            V3ClientSseCommitTransitionPlan::EmitGenericServerErrorAndFinish
         }
-        "client.transport_error_finish" => V3ClientSseCommitTransitionPlan::CloseWithTransportError,
         "client.business_chunk" => {
             V3ClientSseCommitTransitionPlan::EmitBusinessChunk { next_phase }
         }
@@ -658,8 +631,7 @@ pub fn apply_client_sse_commit_transition(
         V3ClientSseCommitTransitionPlan::CommitFrameNonSsePayload => {
             V3ClientSseCommitPhase::FramingCommittedPayload
         }
-        V3ClientSseCommitTransitionPlan::EmitProtocolErrorAndFinish
-        | V3ClientSseCommitTransitionPlan::CloseWithTransportError
+        V3ClientSseCommitTransitionPlan::EmitGenericServerErrorAndFinish
         | V3ClientSseCommitTransitionPlan::FinishClean
         | V3ClientSseCommitTransitionPlan::AbortTransport => V3ClientSseCommitPhase::Finished,
     }
@@ -696,7 +668,6 @@ mod tests {
         );
 
         let commit_ctx = V3ClientSseOutcomeContext {
-            has_protocol_error_sidecar: false,
             is_http_success: true,
             is_event_stream_content_type: true,
         };
@@ -741,12 +712,11 @@ mod tests {
     }
 
     #[test]
-    fn non_success_without_sidecar_closes_with_transport_error() {
+    fn non_success_emits_generic_server_error_and_finishes() {
         let phase = V3ClientSseCommitPhase::AwaitOutcome {
             keepalive_sent: true,
         };
         let non_success = V3ClientSseOutcomeContext {
-            has_protocol_error_sidecar: false,
             is_http_success: false,
             is_event_stream_content_type: false,
         };
@@ -758,7 +728,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             plan,
-            V3ClientSseCommitTransitionPlan::CloseWithTransportError
+            V3ClientSseCommitTransitionPlan::EmitGenericServerErrorAndFinish
         );
         assert_eq!(
             apply_client_sse_commit_transition(phase, &plan),
@@ -794,7 +764,7 @@ mod tests {
     #[test]
     fn declared_transition_tables_drive_enabled_operations() {
         assert_eq!(SSE_TRANSPORT_TRANSITIONS.len(), 6);
-        assert_eq!(CLIENT_SSE_COMMIT_TRANSITIONS.len(), 18);
+        assert_eq!(CLIENT_SSE_COMMIT_TRANSITIONS.len(), 16);
         let flowing = enabled_sse_transport_operations(SseTransportLifecycleState::Flowing);
         assert!(flowing
             .iter()

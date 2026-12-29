@@ -221,12 +221,16 @@ async fn server_executes_controlled_json_sse_error_and_isolation_without_second_
         }))
         .send()
         .await;
-    let error_response = error_result.unwrap();
-    assert_eq!(error_response.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(
-        error_response.text().await.unwrap(),
-        r#"{"error":{"code":429,"message":"controlled rate limit","status":"RESOURCE_EXHAUSTED"}}"#
+    let error = error_result.expect_err(
+        "a non-streaming provider failure must abort before writing an HTTP error response",
     );
+    let error_text = error.to_string();
+    for forbidden in ["controlled rate limit", "RESOURCE_EXHAUSTED", "429"] {
+        assert!(
+            !error_text.contains(forbidden),
+            "client transport error leaked {forbidden:?}: {error_text}"
+        );
+    }
     let capture = captures_rx.try_recv().expect("one Provider failure");
     assert_eq!(capture.body["contents"][0]["parts"][0]["text"], "fail");
     assert!(

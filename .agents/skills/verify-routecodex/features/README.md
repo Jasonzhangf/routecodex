@@ -20,6 +20,6 @@
 - [Server health](./server-health.md)：隔离 server 启动、`/health` 身份匹配、`/_routecodex/dagpipe/inspect` 电路巡检与 `server status`。
 - [Chat forwarding](./chat-forwarding.md)：公开 `/v1/chat/completions` 的 JSON 与 `stream: true` SSE 流式转发及上游请求捕获核验。
 - [Protocol matrix](./protocol-matrix.md)：公开 `/v1/responses`（JSON + SSE `response.completed`）、Anthropic `/v1/messages` 与 Gemini `/v1beta/models/m1:generateContent` 跨协议无损转发。
-- [Error failover](./error-failover.md)：客户端与 Provider 错误解耦——非最后候选 HTTP 500 透明切换 `p1 -> p2`、上游 200 空正文判内部 502 切换 `p1 -> p2`、全部候选耗尽时最后候选真实 HTTP 429 透传。
+- [Error failover](./error-failover.md)：客户端与 Provider 错误解耦——非最后候选 HTTP 500 透明切换 `p1 -> p2`、上游 200 空正文判内部 502 切换 `p1 -> p2`、全部候选耗尽时原始 Provider HTTP 429 不进入客户端并中止连接。
 - [Tool harvest](./tool-harvest.md)：上游正文中泄露的 `<tool_call><invoke...>` 标记剥离、原生 `tool_calls` 结构化收割与 `finish_reason = "tool_calls"` 终态转换。
 - [Managed restart](./managed-restart.md)：隔离实例上的公开 `rccv3 server restart` 代际切换、端口健康恢复与重启后真实请求转发。

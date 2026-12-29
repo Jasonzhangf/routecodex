@@ -4,16 +4,16 @@
 //! the SSE stream (`event: error`, `rate_limit_error`). Fixed-byte replay, no
 //! real gateway:
 //!
-//! - `bug0054_client_receives_explicit_failure`: the client must never be left
-//!   with an HTTP 200 head and no terminal event. It must observe a non-200
-//!   status or an explicit terminal/error frame.
+//! - `bug0054_client_receives_explicit_failure`: the client must never receive
+//!   raw provider error evidence. An uncommitted SSE request aborts without an
+//!   HTTP response head; a committed SSE request receives exactly one neutral
+//!   protocol-native `server_error` event and clean EOF.
 //! - `bug0054_terminal_preserves_rate_limit`: the `request.failed` terminal must
 //!   keep the rate-limit signal in `error_category` instead of degrading it to
 //!   `network_error`.
 //! - `bug0054_truncated_upstream_is_not_rate_limit`: a truncated upstream read
 //!   keeps its typed transport cause instead of collapsing into the generic
-//!   `network_error` terminal category, and a committed SSE response ends with
-//!   one generic protocol error event and clean EOF instead of a truncated body.
+//!   `network_error` terminal category, and never projects the provider body.
 
 use axum::{body::Body, http::StatusCode, response::Response, routing::post, Router};
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
@@ -136,7 +136,9 @@ fn is_terminal(row: &Value) -> bool {
     )
 }
 
-async fn bug0054_replay_gateway_sse_error(truncated: bool) -> (StatusCode, String, Value) {
+async fn bug0054_replay_gateway_sse_error(
+    truncated: bool,
+) -> (Option<StatusCode>, String, Option<String>, Value) {
     let (home_guard, _lock) = TEST_LOCK.lock().await;
     let home = std::env::var("HOME").map(PathBuf::from).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -179,7 +181,7 @@ async fn bug0054_replay_gateway_sse_error(truncated: bool) -> (StatusCode, Strin
     ))
     .await
     .unwrap();
-    let mut response = reqwest::Client::builder()
+    let send = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(45))
         .build()
@@ -187,27 +189,70 @@ async fn bug0054_replay_gateway_sse_error(truncated: bool) -> (StatusCode, Strin
         .post(format!("http://{}/v1/responses", handle.listeners[0].addr))
         .json(&json!({"model": C8BC12F_CLIENT_MODEL, "input": "test", "stream": true}))
         .send()
-        .await
-        .unwrap();
-    let status = response.status();
-    let mut wire = Vec::new();
-    let end = loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => wire.extend_from_slice(&chunk),
-            result => break result,
+        .await;
+    let (status, wire, transport_error, clean_eof) = match send {
+        Ok(mut response) => {
+            let status = response.status();
+            let mut wire = Vec::new();
+            let transport_error = loop {
+                match response.chunk().await {
+                    Ok(Some(chunk)) => wire.extend_from_slice(&chunk),
+                    Ok(None) => break None,
+                    Err(error) => break Some(error.to_string()),
+                }
+            };
+            let wire = String::from_utf8(wire).unwrap();
+            let clean_eof = transport_error.is_none();
+            (Some(status), wire, transport_error, clean_eof)
         }
+        Err(error) => (None, String::new(), Some(error.to_string()), false),
     };
-    if truncated {
-        assert!(
-            end.expect("committed SSE terminal must reach clean EOF")
-                .is_none(),
-            "a committed SSE response must finish with a valid terminal event, not a truncated body"
-        );
-    } else {
-        assert!(end.expect("client must reach clean EOF").is_none());
+    match (&status, &transport_error, clean_eof) {
+        (None, Some(_), false) => {
+            assert!(wire.is_empty(), "an aborted connection carries no body: {wire:?}");
+        }
+        (Some(status), None, true) => {
+            assert_eq!(*status, StatusCode::OK);
+            assert!(
+                wire.starts_with(": keepalive\n\n"),
+                "a committed SSE outcome must frame with a keepalive: {wire:?}"
+            );
+            let remainder = wire.trim_start_matches(": keepalive\n\n");
+            assert!(
+                remainder.starts_with("event: error\ndata: "),
+                "one neutral Responses server_error event is required: {wire:?}"
+            );
+            let json_text = remainder
+                .strip_prefix("event: error\ndata: ")
+                .and_then(|text| text.strip_suffix("\n\n"))
+                .unwrap_or_else(|| panic!("malformed generic terminal: {wire:?}"));
+            let event: Value = serde_json::from_str(json_text).unwrap();
+            assert_eq!(event["type"], "error");
+            assert_eq!(event["message"], "upstream response unavailable");
+            assert_eq!(
+                event["error"],
+                json!({"type": "server_error", "message": "upstream response unavailable"})
+            );
+            assert!(!wire.contains("response.completed"), "{wire:?}");
+        }
+        other => panic!(
+            "unexpected client transport outcome status={:?} transport_error={:?} clean_eof={clean_eof} wire={wire:?}",
+            other.0, other.1
+        ),
     }
-    let wire = String::from_utf8(wire).unwrap();
-    eprintln!("[bug0054] status={status} wire={wire:?}");
+    for forbidden in [
+        "slow down",
+        "rate_limit_error",
+        "gateway_concurrency_limit",
+        "upstream response body",
+        "up-demo",
+    ] {
+        assert!(
+            !wire.contains(forbidden),
+            "provider evidence leaked {forbidden:?}: {wire:?}"
+        );
+    }
+    eprintln!("[bug0054] status={status:?} wire={wire:?}");
     assert!(handle.shutdown().await.is_empty());
     let rows = read_rows_strict(&request_records_path(&home, server_port));
     let terminals = rows
@@ -253,12 +298,12 @@ async fn bug0054_replay_gateway_sse_error(truncated: bool) -> (StatusCode, Strin
     );
     let meta = terminals[0]["meta"].clone();
     drop(home_guard);
-    (status, wire, meta)
+    (status, wire, transport_error, meta)
 }
 
 #[test]
 fn bug0054_console_matches_gateway_request() {
-    assert_gateway_console("bug0054_client_receives_explicit_failure", 502);
+    assert_gateway_console("bug0054_client_receives_explicit_failure", 200);
 }
 
 #[test]
@@ -300,15 +345,9 @@ fn assert_gateway_console(case: &str, client_status: u16) {
 
 #[tokio::test]
 async fn bug0054_client_receives_explicit_failure() {
-    let (status, wire, meta) = bug0054_replay_gateway_sse_error(false).await;
+    let (status, _wire, _transport_error, meta) = bug0054_replay_gateway_sse_error(false).await;
     assert_eq!(meta["provider_status"], 200);
-    assert_eq!(status, StatusCode::BAD_GATEWAY);
-    let event: Value = serde_json::from_str(&wire).unwrap();
-    assert_eq!(event["type"], "error");
-    assert_eq!(
-        event["error"],
-        json!({"type":"rate_limit_error","message":"slow down"})
-    );
+    assert!(status.is_none() || status == Some(StatusCode::OK));
     assert_eq!(meta["error_category"], "rate_limit_error");
     assert_eq!(
         meta["observed_error"]["external_error_code"],
@@ -318,13 +357,8 @@ async fn bug0054_client_receives_explicit_failure() {
 
 #[tokio::test]
 async fn bug0054_truncated_upstream_is_not_rate_limit() {
-    let (status, wire, meta) = bug0054_replay_gateway_sse_error(true).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(!wire.contains("response.completed"));
-    assert!(!wire.contains("rate_limit_error"));
-    assert!(wire.contains("event: error"), "{wire}");
-    assert!(wire.contains("\"type\":\"server_error\""), "{wire}");
-    assert!(!wire.contains("upstream response body"), "{wire}");
+    let (status, _wire, _transport_error, meta) = bug0054_replay_gateway_sse_error(true).await;
+    assert!(status.is_none() || status == Some(StatusCode::OK));
     assert_eq!(meta["provider_status"], 200);
     assert_eq!(meta["error_category"], "provider_transport_error");
     assert_eq!(
@@ -343,7 +377,7 @@ async fn bug0054_truncated_upstream_is_not_rate_limit() {
 
 #[tokio::test]
 async fn bug0054_terminal_preserves_rate_limit() {
-    let (_status, _wire, meta) = bug0054_replay_gateway_sse_error(false).await;
+    let (_status, _wire, _transport_error, meta) = bug0054_replay_gateway_sse_error(false).await;
     assert_eq!(
         meta["observed_error"]["external_error_code"], "rate_limit_error",
         "the typed source must keep the upstream rate-limit code: {meta:#?}"

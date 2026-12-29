@@ -460,17 +460,19 @@ async fn openai_images_direct_supports_generations_img2img_edits_isolation_and_f
     assert_eq!(r2, 200);
     assert_eq!(max_seen_img.load(Ordering::SeqCst), 1);
 
-    // 6. Upstream HTTP 400 projects faithfully.
+    // 6. Upstream HTTP 400 ends the transport without projecting provider
+    //    status or body to the client.
     force_400.store(true, Ordering::SeqCst);
-    let err_resp = client
+    let err_result = client
         .post(format!("{shared_base}/v1/images/generations"))
         .json(&json!({"prompt": "bad"}))
         .send()
-        .await
-        .unwrap();
-    assert_eq!(err_resp.status().as_u16(), 400);
-    let err_body = err_resp.text().await.unwrap();
-    assert!(err_body.contains("bad size"), "got: {err_body}");
+        .await;
+    let err = err_result
+        .expect_err("provider HTTP 400 must not be projected as a client HTTP error response");
+    let err_text = err.to_string();
+    assert!(!err_text.contains("bad size"), "{err_text}");
+    assert!(!err_text.contains("400"), "{err_text}");
 
     handle.shutdown().await;
     let _ = img_tx.send(());

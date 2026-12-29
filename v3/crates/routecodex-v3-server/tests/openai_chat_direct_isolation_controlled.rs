@@ -268,7 +268,7 @@ async fn chat_entry_same_protocol_provider_runs_direct_isolated() {
     );
     let _omit_done_capture = captures_rx.recv().await.unwrap();
 
-    // 4. The only candidate's real error reaches the client before any SSE framing.
+    // 4. A provider failure must abort without projecting provider evidence.
     let error_result = client
         .post(&endpoint)
         .json(&json!({
@@ -278,14 +278,15 @@ async fn chat_entry_same_protocol_provider_runs_direct_isolated() {
         }))
         .send()
         .await;
-    let error_response = error_result.expect("complete final provider HTTP error is projected");
-    assert_eq!(error_response.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(
-        error_response.json::<Value>().await.unwrap(),
-        json!({
-            "error": {"type": "rate_limit_error", "message": "raw provider secret detail"}
-        })
-    );
+    let error = error_result
+        .expect_err("complete final provider HTTP error must not be projected as an HTTP response");
+    let error_text = error.to_string();
+    for forbidden in ["raw provider secret detail", "rate_limit_error", "429"] {
+        assert!(
+            !error_text.contains(forbidden),
+            "client transport error leaked {forbidden:?}: {error_text}"
+        );
+    }
     let error_capture = captures_rx.try_recv().expect("one Provider failure");
     assert_eq!(
         error_capture.body.pointer("/messages/0/content"),
