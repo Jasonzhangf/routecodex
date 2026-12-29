@@ -326,7 +326,8 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
                             outcome.response_control.record_response_governance_failure(error.clone())?;
                         }
                         let client = projection.map_err(|error| error.to_string())?;
-                        let frame = project_v3_gemini_client_sse_frame(client)?;
+                        let frame = routecodex_v3_protocol_ir::client_sse_outbound::
+                            build_v3_gemini_client_sse_frame(&client)?;
                         Ok(Box::pin(futures_util::stream::once(async move {
                             Ok::<Vec<u8>, String>(frame)
                         })) as V3RelayProjectedSseStream)
@@ -510,24 +511,6 @@ fn gemini_error_output_from_projection(
     }
 }
 
-/// 把已治理完成的单帧 Gemini 客户端语义响应投影为客户端 SSE 帧字节。
-///
-/// 该 fn 是 Gemini 非 Gemini-wire 分支（原生 Gemini / OpenAI 兼容上游
-/// materialize 出来的 canonical JSON）与 wire 流式路径唯一的单帧客户端 SSE
-/// 投影入口：帧字节由共享 `FrameCommittedClientResponseJsonOperator::encode_sse_data`
-/// encoder 产出，禁止在 Gemini 目录内绕过 encoder 手写 `data: {json}` 帧字节。
-///
-/// 本 codec 只产语义帧，不建立 attempt 封口：完整 provider attempt 由 Relay
-/// 骨架用 manifest 编译出的真实 `V3AttemptBudget` 收集并封口
-/// （`relay_runtime_core.rs` 的 `V3CommittedClientSseBuilder::with_budget`
-/// 与 `frame_projected_sse_attempt`）。在此处自建预算/封口会与骨架构成
-/// N+1 双层封口，并使 request 作用域上限按帧实例化而失效。
-fn project_v3_gemini_client_sse_frame(client_response: Value) -> Result<Vec<u8>, String> {
-    Ok(FrameCommittedClientResponseJsonOperator::encode_sse_data(
-        &client_response,
-    ))
-}
-
 fn project_json_response(
     provider_value: Value,
     transport_intent: V3HubTransportIntent,
@@ -649,41 +632,24 @@ fn enqueue_sse_client_chunks(
     terminal_flag: &mut bool,
     frames: Vec<routecodex_v3_sse::SseTransportIn03ValidatedFrameStream>,
 ) -> Result<(), String> {
-    for frame in frames {
-        if *terminal_flag {
-            return Err("Gemini SSE emitted a frame after terminal finishReason".into());
-        }
-        let data = crate::hub_v1::normalize_v3_provider_sse_json_data_for_event_name(
-            V3HubProviderWireProtocol::Gemini,
-            frame.frame().fields(),
+    let V3GeminiSseState {
+        compatibility_profile,
+        tool_thinking_enabled,
+    } = state;
+    let projected =
+        routecodex_v3_protocol_ir::client_sse_outbound::project_v3_gemini_client_sse_frames(
+            terminal_flag,
+            frames,
+            |payload| {
+                project_sse_event_payload(
+                    payload,
+                    compatibility_profile.as_deref(),
+                    *tool_thinking_enabled,
+                    &provider_outcome.response_control,
+                )
+            },
         )?;
-        let Some(outcome) = crate::hub_v1::classify_v3_provider_sse_json_data(
-            V3HubProviderWireProtocol::Gemini,
-            &data,
-        )?
-        else {
-            continue;
-        };
-        let terminal = match outcome {
-            V3ProviderResponsesJsonFrameOutcome::Failure { code, message } => {
-                return Err(format!("{code}: {message}"));
-            }
-            V3ProviderResponsesJsonFrameOutcome::Terminal
-            | V3ProviderResponsesJsonFrameOutcome::TerminalWithoutOutput => true,
-            V3ProviderResponsesJsonFrameOutcome::ContinueBuffering
-            | V3ProviderResponsesJsonFrameOutcome::StartClientStream => false,
-        };
-        let payload = crate::hub_v1::parse_v3_provider_sse_json_data(&data)?
-            .ok_or_else(|| "provider Gemini SSE semantic frame is empty".to_string())?;
-        let client_payload = project_sse_event_payload(
-            payload,
-            state.compatibility_profile.as_deref(),
-            state.tool_thinking_enabled,
-            &provider_outcome.response_control,
-        )?;
-        *terminal_flag = terminal;
-        pending.push_back(Ok(project_v3_gemini_client_sse_frame(client_payload)?));
-    }
+    pending.extend(projected.into_iter().map(Ok));
     Ok(())
 }
 

@@ -12,11 +12,6 @@ use routecodex_v3_provider_responses::{
     build_v3_anthropic_provider_request_header, is_v3_anthropic_provider_request_header_name,
     ResponsesTransport, V3ProviderError,
 };
-use routecodex_v3_sse::{
-    build_v3_sse_transport_in_02_from_fields,
-    build_v3_sse_transport_in_03_from_v3_sse_transport_in_02,
-    build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, SseField,
-};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
