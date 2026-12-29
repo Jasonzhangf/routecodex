@@ -47,9 +47,6 @@ const RESPONSES_TEXT_FORMAT_CLASSES: &[(&str, ResponsesTextFormatClass)] = &[
 // @table:decisions object=ChatRoleWireAlias module=outbound-format
 const ROLE_WIRE_ALIASES: &[(&str, &str)] = &[("developer", "system")];
 
-// @table:protocols id=outbound.assistant_roles direction=wire
-const ASSISTANT_ROLES: &[(&str, bool)] = &[("assistant", true)];
-
 // @table:decisions object=GeminiNativeRoleAlias module=outbound-format
 const GEMINI_NATIVE_ROLE_ALIASES: &[(&str, &str)] = &[("assistant", "model")];
 
@@ -134,7 +131,6 @@ pub(crate) struct V3OutboundFormatPolicyColdTable {
     tool_result_roles: &'static [(&'static str, bool)],
     format_classes: &'static [(&'static str, ResponsesTextFormatClass)],
     role_aliases: &'static [(&'static str, &'static str)],
-    assistant_roles: &'static [(&'static str, bool)],
     gemini_role_aliases: &'static [(&'static str, &'static str)],
     retained_part_types: &'static [(&'static str, bool)],
     unmapped_search_kinds: &'static [(&'static str, bool)],
@@ -158,7 +154,6 @@ const DEFAULT_COLD: V3OutboundFormatPolicyColdTable = V3OutboundFormatPolicyCold
     tool_result_roles: TOOL_RESULT_ROLES,
     format_classes: RESPONSES_TEXT_FORMAT_CLASSES,
     role_aliases: ROLE_WIRE_ALIASES,
-    assistant_roles: ASSISTANT_ROLES,
     gemini_role_aliases: GEMINI_NATIVE_ROLE_ALIASES,
     retained_part_types: RETAINED_TOOL_RESULT_PART_TYPES,
     unmapped_search_kinds: UNMAPPED_OPENAI_SEARCH_KINDS,
@@ -291,11 +286,6 @@ pub(crate) fn is_tool_result_role(role: &str) -> bool {
     enabled_key(DEFAULT_COLD.tool_result_roles, role)
 }
 
-/// The assistant turn role in the canonical Chat history.
-pub(crate) fn is_assistant_role(role: &str) -> bool {
-    enabled_key(DEFAULT_COLD.assistant_roles, role)
-}
-
 /// Gemini native wire role for a canonical Chat role; unknown roles map to `user`.
 pub(crate) fn gemini_native_role(role: &str) -> &'static str {
     select(DEFAULT_COLD.gemini_role_aliases, |(candidate, _)| {
@@ -424,8 +414,6 @@ mod tests {
 
     #[test]
     fn gemini_native_role_maps_assistant_to_model_and_others_to_user() {
-        assert!(is_assistant_role("assistant"));
-        assert!(!is_assistant_role("user"));
         assert_eq!(gemini_native_role("assistant"), "model");
         assert_eq!(gemini_native_role("user"), "user");
         assert_eq!(gemini_native_role("system"), "user");
