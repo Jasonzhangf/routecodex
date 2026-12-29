@@ -1,4 +1,4 @@
-use routecodex_v3_protocols::sse_trees::{
+use routecodex_v3_protocol_ir::sse_trees::{
     sse_terminal_fsm::V3UpstreamSseTerminalKind as Kind, V3OpenAiChatSseReducerState,
 };
 use serde_json::json;

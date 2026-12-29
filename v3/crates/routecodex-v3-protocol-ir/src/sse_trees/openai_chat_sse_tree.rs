@@ -615,20 +615,19 @@ pub fn apply_v3_openai_chat_sse_semantic_hook_with_observation(
     hook: &mut impl V3OpenAiChatSseSemanticHook,
     observation: Option<&dyn crate::SseObservationErrorSink>,
 ) -> Result<(), V3OpenAiChatSseTreeError> {
-    let input = V3OpenAiChatSseHookInput {
-        transport,
-        protocol,
-        semantic,
-    };
-    if let Err(error) = hook.notify(&input) {
-        if let Some(observation) = observation {
-            observation
-                .record_observation_error(&format!("OpenAI Chat SSE semantic hook: {error}"))
-                .map_err(V3OpenAiChatSseTreeError::Projection)?;
-        } else {
-            return Err(V3OpenAiChatSseTreeError::Projection(error));
-        }
-    }
+    let notify_error = hook
+        .notify(&V3OpenAiChatSseHookInput {
+            transport,
+            protocol,
+            semantic,
+        })
+        .err();
+    super::apply_sse_semantic_hook_observation(
+        observation,
+        "OpenAI Chat SSE semantic hook",
+        notify_error,
+        V3OpenAiChatSseTreeError::Projection,
+    )?;
     hook.rewrite(semantic)
 }
 
@@ -1111,11 +1110,15 @@ fn parse_chat_usage(value: &Value) -> Result<V3OpenAiChatSseUsage, V3OpenAiChatS
     let object = value
         .as_object()
         .ok_or(V3OpenAiChatSseTreeError::UsageNotObject)?;
+    let prompt_tokens = json_u64(object, "prompt_tokens");
+    let completion_tokens = json_u64(object, "completion_tokens");
+    let total_tokens = json_u64(object, "total_tokens");
+    let extensions = collect_extensions_from_map(object, openai_chat_sse_known_fields("usage"));
     Ok(V3OpenAiChatSseUsage {
-        prompt_tokens: json_u64(object, "prompt_tokens"),
-        completion_tokens: json_u64(object, "completion_tokens"),
-        total_tokens: json_u64(object, "total_tokens"),
-        extensions: collect_extensions_from_map(object, openai_chat_sse_known_fields("usage")),
+        prompt_tokens,
+        completion_tokens,
+        total_tokens,
+        extensions,
     })
 }
 

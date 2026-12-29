@@ -1276,16 +1276,25 @@ fn apply_typed_content_rewrite(
     }
 }
 
-fn parse_message_content(
+fn parse_optional_array<T>(
     value: Option<&Value>,
-) -> Result<Vec<V3ResponsesSseMessageContentPart>, V3ResponsesSseTreeError> {
+    parse_item: fn(&Value) -> Result<T, V3ResponsesSseTreeError>,
+) -> Result<Vec<T>, V3ResponsesSseTreeError> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
-    let parts = value
+    value
         .as_array()
-        .ok_or(V3ResponsesSseTreeError::EventNotObject)?;
-    parts.iter().map(parse_message_content_part).collect()
+        .ok_or(V3ResponsesSseTreeError::EventNotObject)?
+        .iter()
+        .map(parse_item)
+        .collect()
+}
+
+fn parse_message_content(
+    value: Option<&Value>,
+) -> Result<Vec<V3ResponsesSseMessageContentPart>, V3ResponsesSseTreeError> {
+    parse_optional_array(value, parse_message_content_part)
 }
 
 fn parse_message_content_part(
@@ -1306,13 +1315,7 @@ fn parse_message_content_part(
 fn parse_reasoning_summary(
     value: Option<&Value>,
 ) -> Result<Vec<V3ResponsesSseReasoningSummary>, V3ResponsesSseTreeError> {
-    let Some(value) = value else {
-        return Ok(Vec::new());
-    };
-    let parts = value
-        .as_array()
-        .ok_or(V3ResponsesSseTreeError::EventNotObject)?;
-    parts.iter().map(parse_reasoning_summary_part).collect()
+    parse_optional_array(value, parse_reasoning_summary_part)
 }
 
 fn parse_reasoning_summary_part(
@@ -1328,24 +1331,34 @@ fn parse_reasoning_summary_part(
     })
 }
 
-fn message_content_part_value(part: &V3ResponsesSseMessageContentPart) -> Value {
+fn tagged_object_value(
+    tag: &str,
+    fields: &[(&str, &Option<String>)],
+    extensions: &[V3ResponsesSseExtension],
+) -> Value {
     let mut value = serde_json::Map::new();
-    value.insert("type".to_owned(), Value::String(part.part_type.clone()));
-    insert_opt_str(&mut value, "text", &part.text);
-    insert_opt_str(&mut value, "refusal", &part.refusal);
-    insert_extensions(&mut value, &part.extensions);
+    value.insert("type".to_owned(), Value::String(tag.to_owned()));
+    for (key, field) in fields {
+        insert_opt_str(&mut value, key, field);
+    }
+    insert_extensions(&mut value, extensions);
     Value::Object(value)
 }
 
+fn message_content_part_value(part: &V3ResponsesSseMessageContentPart) -> Value {
+    tagged_object_value(
+        &part.part_type,
+        &[("text", &part.text), ("refusal", &part.refusal)],
+        &part.extensions,
+    )
+}
+
 fn reasoning_summary_value(summary: &V3ResponsesSseReasoningSummary) -> Value {
-    let mut value = serde_json::Map::new();
-    value.insert(
-        "type".to_owned(),
-        Value::String(summary.summary_type.clone()),
-    );
-    insert_opt_str(&mut value, "text", &summary.text);
-    insert_extensions(&mut value, &summary.extensions);
-    Value::Object(value)
+    tagged_object_value(
+        &summary.summary_type,
+        &[("text", &summary.text)],
+        &summary.extensions,
+    )
 }
 
 fn append_tool_text(value: &mut Option<Value>, delta: &str) {
@@ -1433,11 +1446,15 @@ fn parse_response_error(
     let object = value
         .as_object()
         .ok_or(V3ResponsesSseTreeError::EventNotObject)?;
+    let error_type = json_str(object, "type");
+    let code = json_str(object, "code");
+    let message = json_str(object, "message");
+    let extensions = collect_extensions_from_map(object, &["type", "code", "message"]);
     Ok(V3ResponsesSseResponseError {
-        error_type: json_str(object, "type"),
-        code: json_str(object, "code"),
-        message: json_str(object, "message"),
-        extensions: collect_extensions_from_map(object, &["type", "code", "message"]),
+        error_type,
+        code,
+        message,
+        extensions,
     })
 }
 

@@ -21,6 +21,11 @@ pub mod outbound_projection;
 pub mod protocol_maps;
 pub mod provider_sse_classifier;
 pub mod provider_sse_outcome;
+pub mod sse_trees;
+
+pub trait SseObservationErrorSink {
+    fn record_observation_error(&self, message: &str) -> Result<(), String>;
+}
 pub mod registry;
 pub mod request_outbound_chat_extension;
 pub mod request_outbound_mcp_names;
