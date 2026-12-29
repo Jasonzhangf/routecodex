@@ -514,6 +514,45 @@ pub fn resolve_v3_json_path(value: &Value, json_path: &str) -> Option<Value> {
     Some(current.clone())
 }
 
+/// 移除投影丢弃路径指向的字段（对象键或数组下标）。
+///
+/// 复用 `split_v3_json_path`，保证 `json_path_child` 产出的
+/// `$.key`、`$["non-identifier key"]`、`$.arr[i]` 都能真正被移除，
+/// 而不是记录后仍留在 provider wire 上。
+pub fn remove_v3_json_path(value: &mut Value, json_path: &str) {
+    let Some(segments) = split_v3_json_path(json_path) else {
+        return;
+    };
+    let Some((leaf, parents)) = segments.split_last() else {
+        return;
+    };
+    let mut current = value;
+    for segment in parents {
+        let next = match segment {
+            V3JsonPathSegment::Key(key) => current.get_mut(key),
+            V3JsonPathSegment::Index(index) => current.get_mut(*index),
+        };
+        match next {
+            Some(next) => current = next,
+            None => return,
+        }
+    }
+    match leaf {
+        V3JsonPathSegment::Key(key) => {
+            if let Some(map) = current.as_object_mut() {
+                map.remove(key);
+            }
+        }
+        V3JsonPathSegment::Index(index) => {
+            if let Some(items) = current.as_array_mut() {
+                if *index < items.len() {
+                    items.remove(*index);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

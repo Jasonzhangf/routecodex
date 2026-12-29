@@ -77,10 +77,7 @@ pub(crate) use stream_transducer::SseStreamTransducer;
 mod outbound_format_policy_chip;
 #[path = "hub_v1/operators/outbound_format/request_outbound_format.rs"]
 mod request_outbound_format;
-pub(crate) use outbound_format_policy_chip::{
-    emit_standard_stream, is_retained_tool_result_part_type, is_system_instruction_role,
-    is_tool_result_role, outbound_target_name, role_wire_alias,
-};
+pub(crate) use outbound_format_policy_chip::{emit_standard_stream, outbound_target_name};
 pub(crate) use request_outbound_format::{
     build_v3_anthropic_provider_request_source_from_chat_canonical_with_drops,
     build_v3_openai_chat_standard_request_from_chat_canonical_recording,

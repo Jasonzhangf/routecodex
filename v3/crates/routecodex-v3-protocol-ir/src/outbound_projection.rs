@@ -34,6 +34,8 @@ const SYSTEM_INSTRUCTION_ROLES: &[(&str, bool)] = &[("system", true), ("develope
 const NON_ASSISTANT_ROLES: &[(&str, bool)] =
     &[("user", true), ("system", true), ("developer", true)];
 const TOOL_RESULT_ROLES: &[(&str, bool)] = &[("tool", true)];
+const CHAT_ROLE_WIRE_ALIASES: &[(&str, &str)] = &[("developer", "system")];
+const RETAINED_TOOL_RESULT_PART_TYPES: &[(&str, bool)] = &[("image_url", true), ("file", true)];
 
 const UNMAPPED_OPENAI_SEARCH_KINDS: &[(&str, bool)] = &[
     ("web_search", true),
@@ -144,6 +146,16 @@ pub fn is_non_assistant_role(role: &str) -> bool {
 
 pub fn is_tool_result_role(role: &str) -> bool {
     enabled_key(TOOL_RESULT_ROLES, role)
+}
+
+pub fn role_wire_alias(role: &str) -> Option<&'static str> {
+    CHAT_ROLE_WIRE_ALIASES
+        .iter()
+        .find_map(|&(candidate, alias)| (candidate == role).then_some(alias))
+}
+
+pub fn is_retained_tool_result_part_type(part_type: &str) -> bool {
+    enabled_key(RETAINED_TOOL_RESULT_PART_TYPES, part_type)
 }
 
 pub fn json_path_child(parent: &str, key: &str) -> String {

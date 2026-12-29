@@ -18,6 +18,7 @@ pub mod gemini_stream;
 pub mod gemini_terminal_semantics;
 pub mod hooks;
 pub mod model;
+pub mod openai_chat_request_outbound;
 pub mod openai_chat_response_outbound;
 pub mod outbound_projection;
 pub mod projection_drop_log;

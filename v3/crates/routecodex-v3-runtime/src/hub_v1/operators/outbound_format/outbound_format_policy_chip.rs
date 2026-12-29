@@ -1,17 +1,16 @@
 // @chip:circuit-pure
-//! Pure outbound-format selection and classification policy circuit.
+//! Pure outbound-format selection policy circuit.
 //!
-//! The tables below are the single owner for provider-wire names, Chat role
-//! families, Responses text-format classes and tool-declaration projection
-//! classifications. The `StaticChain` circuit resolves the standard
-//! transport intent (`stream` emission) from entry/target/intent facts; all
-//! discrete classification is table-driven, the shell keeps no second policy.
+//! The table below is the single owner for provider-wire target names. The
+//! `StaticChain` circuit resolves the standard transport intent (`stream`
+//! emission) from entry/target/intent facts; protocol field projection and
+//! role/part classification live in `routecodex-v3-protocol-ir`.
 
 use super::request_outbound_format::V3OutboundTargetProtocol;
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, logic};
-use routecodex_v3_config::table_fsm::{enabled_key, select};
+use routecodex_v3_config::table_fsm::select;
 
 use crate::hub_v1::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
 
@@ -23,31 +22,14 @@ const OUTBOUND_TARGET_NAMES: &[(V3OutboundTargetProtocol, &str)] = &[
     (V3OutboundTargetProtocol::Gemini, "gemini"),
 ];
 
-// @table:protocols id=outbound.system_instruction_roles direction=wire
-const SYSTEM_INSTRUCTION_ROLES: &[(&str, bool)] = &[("system", true), ("developer", true)];
-const TOOL_RESULT_ROLES: &[(&str, bool)] = &[("tool", true)];
-
-// @table:decisions object=ChatRoleWireAlias module=outbound-format
-const ROLE_WIRE_ALIASES: &[(&str, &str)] = &[("developer", "system")];
-
-const RETAINED_TOOL_RESULT_PART_TYPES: &[(&str, bool)] = &[("image_url", true), ("file", true)];
-
-/// Cold policy carrying every outbound-format decision table. The circuit and
-/// the pure lookup helpers read through this typed cold slot; no `()` policy.
+/// Cold policy carrying the outbound target name table. The pure lookup
+/// helper reads through this typed cold slot; no `()` policy.
 pub(crate) struct V3OutboundFormatPolicyColdTable {
     outbound_names: &'static [(V3OutboundTargetProtocol, &'static str)],
-    system_roles: &'static [(&'static str, bool)],
-    tool_result_roles: &'static [(&'static str, bool)],
-    role_aliases: &'static [(&'static str, &'static str)],
-    retained_part_types: &'static [(&'static str, bool)],
 }
 
 const DEFAULT_COLD: V3OutboundFormatPolicyColdTable = V3OutboundFormatPolicyColdTable {
     outbound_names: OUTBOUND_TARGET_NAMES,
-    system_roles: SYSTEM_INSTRUCTION_ROLES,
-    tool_result_roles: TOOL_RESULT_ROLES,
-    role_aliases: ROLE_WIRE_ALIASES,
-    retained_part_types: RETAINED_TOOL_RESULT_PART_TYPES,
 };
 
 /// Hot transport-intent facts sampled at the outbound request boundary.
@@ -151,29 +133,6 @@ pub(crate) fn outbound_target_name(target: V3OutboundTargetProtocol) -> &'static
         .expect("outbound target name table covers every target protocol")
 }
 
-/// Roles that carry an instruction block in the system/system-instruction slot.
-pub(crate) fn is_system_instruction_role(role: &str) -> bool {
-    enabled_key(DEFAULT_COLD.system_roles, role)
-}
-
-/// Roles that deliver a tool result turn.
-pub(crate) fn is_tool_result_role(role: &str) -> bool {
-    enabled_key(DEFAULT_COLD.tool_result_roles, role)
-}
-
-/// Registered outbound wire alias for a canonical Chat role, if any.
-pub(crate) fn role_wire_alias(role: &str) -> Option<&'static str> {
-    select(DEFAULT_COLD.role_aliases, |(candidate, _)| {
-        cmp::eq(*candidate, role)
-    })
-    .map(|(_, alias)| *alias)
-}
-
-/// Part type retained alongside a tool-result turn instead of being harvested.
-pub(crate) fn is_retained_tool_result_part_type(part_type: &str) -> bool {
-    enabled_key(DEFAULT_COLD.retained_part_types, part_type)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,15 +147,6 @@ mod tests {
         ] {
             assert!(!outbound_target_name(target).is_empty());
         }
-    }
-
-    #[test]
-    fn role_families_match_the_closed_role_sets() {
-        assert!(is_system_instruction_role("system"));
-        assert!(is_system_instruction_role("developer"));
-        assert!(!is_system_instruction_role("user"));
-        assert!(is_tool_result_role("tool"));
-        assert!(!is_tool_result_role("assistant"));
     }
 
     #[test]
