@@ -35,7 +35,9 @@ use routecodex_v3_protocol_ir::request_outbound_tool_projection::{
     promote_additional_tools_to_provider_tools, promote_tool_search_output_tools_to_provider_tools,
 };
 
-fn map_protocol_drops(drops: Vec<OutboundProjectionDrop>) -> Vec<V3ProjectionDropRecord> {
+pub(super) fn map_protocol_drops(
+    drops: Vec<OutboundProjectionDrop>,
+) -> Vec<V3ProjectionDropRecord> {
     drops
         .into_iter()
         .map(|drop| {
@@ -89,8 +91,6 @@ use super::request_outbound_metadata::{
     validate_openai_metadata,
 };
 use super::responses_openai_codec::RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION;
-#[path = "signature_target_projection.rs"]
-mod signature_target_projection;
 /// stage-3
 
 /// stage-3 openai_chat 出站投影的 non-error carrier 版本：返回投影值 + 丢弃记录。
@@ -261,15 +261,7 @@ pub(crate) fn project_gemini_store_to_wire(
         source,
         &mut protocol_drops,
     )?;
-    drops.extend(protocol_drops.into_iter().map(|drop| {
-        V3ProjectionDropRecord::new(
-            drop.target_protocol,
-            drop.json_path,
-            drop.reason,
-            drop.canonical_value,
-            drop.drop_site,
-        )
-    }));
+    drops.extend(map_protocol_drops(protocol_drops));
     Ok(())
 }
 
@@ -509,14 +501,15 @@ fn consume_gemini_transport_intent(projected: &mut Value) -> Result<(), String> 
     Ok(())
 }
 
-pub(super) use routecodex_v3_protocol_ir::outbound_projection::json_path_child;
-
 fn collect_unmapped_outbound_field_paths(
     source: &Value,
     target_protocol: V3OutboundTargetProtocol,
 ) -> Vec<String> {
     let mut paths =
-        signature_target_projection::unrepresentable_call_extension_paths(source, target_protocol);
+        routecodex_v3_protocol_ir::outbound_projection::unrepresentable_call_extension_paths(
+            source,
+            target_protocol.as_str(),
+        );
     if !matches!(target_protocol, V3OutboundTargetProtocol::OpenAiResponses) {
         if let Some(messages) = source.get("messages").and_then(Value::as_array) {
             for (index, message) in messages.iter().enumerate() {
@@ -662,7 +655,9 @@ fn normalize_openai_chat_messages_payload(
         if let Value::Array(parts) = content {
             let normalized_parts = parts
                 .iter()
-                .map(request_outbound_openai_chat_content_part::normalize_openai_chat_message_content_part)
+                .map(
+                    routecodex_v3_protocol_ir::outbound_projection::normalize_openai_chat_message_content_part,
+                )
                 .collect::<Result<Vec<_>, String>>()?;
             *content = Value::Array(normalized_parts);
         }
@@ -828,6 +823,3 @@ fn ensure_openai_chat_stream_usage_option(payload: &mut Value) {
     }
     row.insert("stream_options".to_string(), json!({"include_usage": true}));
 }
-
-#[path = "request_outbound_openai_chat_content_part.rs"]
-mod request_outbound_openai_chat_content_part;
