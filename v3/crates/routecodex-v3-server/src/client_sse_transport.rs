@@ -18,10 +18,13 @@
 //!   the SSE transport framing of the committed bytes. The keepalive has exactly
 //!   one owner at a time: this channel owns it while the runtime outcome is
 //!   pending, and the drained SSE body owns it afterwards.
-//! - An outcome with no successful client payload closes the client transport
-//!   without projecting a provider status, error payload, or fabricated success.
-//!   The real cause stays in the typed Error chain and in the console record.
-use crate::V3LiveSnapClientWireCaptureSlot;
+//! - An outcome with no successful client payload ends the committed SSE body
+//!   with one protocol-native generic server_error event and a clean EOF. The
+//!   event carries no provider status, body, route, diagnostic, or fabricated
+//!   success; the real cause stays in the typed Error chain and console record.
+use crate::{
+    generic_protocol_sse_error_terminal, V3LiveSnapClientWireCaptureSlot, V3SseClientProtocol,
+};
 use axum::body::{Body, BodyDataStream};
 use axum::http::{header, StatusCode};
 use axum::response::Response;
@@ -134,6 +137,7 @@ pub(crate) async fn accept_v3_client_sse_transport(
     keepalive_interval: Duration,
     client_wire_capture: Option<V3LiveSnapClientWireCaptureSlot>,
     client_disconnect_slot: Option<V3ClientDisconnectSlot>,
+    protocol: Option<V3SseClientProtocol>,
 ) -> Response<Body> {
     let mut runtime_outcome = runtime_outcome;
 
@@ -161,6 +165,7 @@ pub(crate) async fn accept_v3_client_sse_transport(
                 keepalive_interval,
                 client_wire_capture,
                 client_disconnect_slot,
+                protocol,
             )
         }
     }
@@ -178,6 +183,7 @@ fn commit_v3_client_sse_channel(
     keepalive_interval: Duration,
     client_wire_capture: Option<V3LiveSnapClientWireCaptureSlot>,
     client_disconnect_slot: Option<V3ClientDisconnectSlot>,
+    protocol: Option<V3SseClientProtocol>,
 ) -> Response<Body> {
     let mut interval = tokio::time::interval_at(
         tokio::time::Instant::now() + keepalive_interval,
@@ -197,6 +203,7 @@ fn commit_v3_client_sse_channel(
         )
         .into_bytes(),
         flush_yield: false,
+        protocol,
         state: V3ClientSseChannelState::AwaitOutcome {
             keepalive_sent: false,
         },
@@ -234,7 +241,6 @@ enum V3ClientSseChannelDisposition {
     Drain,
     FrameCommittedPayload,
     ProtocolError(Vec<u8>),
-    Close(io::Error),
 }
 
 struct V3ClientSseChannelStream {
@@ -251,6 +257,7 @@ struct V3ClientSseChannelStream {
     /// yields `Pending` once so the HTTP writer flushes that chunk before the
     /// channel can advance to another chunk or a terminal event.
     flush_yield: bool,
+    protocol: Option<V3SseClientProtocol>,
     state: V3ClientSseChannelState,
 }
 
@@ -262,9 +269,13 @@ impl V3ClientSseChannelStream {
     /// A committed SSE channel carries a successful client payload. An SSE payload
     /// streams through; a successful non-SSE payload is carried by SSE transport
     /// framing of the committed bytes. A qualified provider error is carried only
-    /// by the typed Server sidecar. Every other non-success outcome keeps its
-    /// explicit transport failure.
-    fn committed_channel_disposition(response: &Response<Body>) -> V3ClientSseChannelDisposition {
+    /// by the typed Server sidecar. Every other non-success outcome ends with one
+    /// protocol-native generic server_error event and clean EOF, never a truncated
+    /// chunked body.
+    fn committed_channel_disposition(
+        response: &Response<Body>,
+        protocol: Option<V3SseClientProtocol>,
+    ) -> V3ClientSseChannelDisposition {
         let sidecar = response
             .extensions()
             .get::<crate::V3ClientSseProtocolErrorSidecar>();
@@ -299,10 +310,9 @@ impl V3ClientSseChannelStream {
             Ok(routecodex_v3_sse::V3ClientSseCommitTransitionPlan::CommitFrameNonSsePayload) => {
                 V3ClientSseChannelDisposition::FrameCommittedPayload
             }
-            _ => V3ClientSseChannelDisposition::Close(io::Error::other(format!(
-                "committed client SSE channel cannot carry runtime outcome status {} content-type {content_type:?}; the client transport closes without an error frame",
-                response.status().as_u16()
-            ))),
+            _ => V3ClientSseChannelDisposition::ProtocolError(generic_protocol_sse_error_terminal(
+                protocol,
+            )),
         }
     }
 }
@@ -376,16 +386,15 @@ impl Stream for V3ClientSseChannelStream {
                                 capture_slot.adopt_from_response(&mut response);
                             }
                             let disposition =
-                                V3ClientSseChannelStream::committed_channel_disposition(&response);
+                                V3ClientSseChannelStream::committed_channel_disposition(
+                                    &response,
+                                    this.protocol,
+                                );
                             match disposition {
                                 V3ClientSseChannelDisposition::ProtocolError(bytes) => {
                                     this.state = V3ClientSseChannelState::Finished;
                                     this.flush_yield = true;
                                     return Poll::Ready(Some(Ok(bytes)));
-                                }
-                                V3ClientSseChannelDisposition::Close(error) => {
-                                    this.state = V3ClientSseChannelState::Finished;
-                                    return Poll::Ready(Some(Err(error)));
                                 }
                                 V3ClientSseChannelDisposition::Drain => {
                                     this.state = V3ClientSseChannelState::Drain(Box::pin(
@@ -402,8 +411,9 @@ impl Stream for V3ClientSseChannelStream {
                         }
                         Poll::Ready(Err(_)) => {
                             this.state = V3ClientSseChannelState::Finished;
-                            return Poll::Ready(Some(Err(io::Error::other(
-                                "committed client SSE channel lost the runtime outcome channel; the client transport closes without an error frame",
+                            this.flush_yield = true;
+                            return Poll::Ready(Some(Ok(generic_protocol_sse_error_terminal(
+                                this.protocol,
                             ))));
                         }
                     }
@@ -537,6 +547,7 @@ mod tests {
             interval,
             keepalive_chunk: b": keepalive\n\n".to_vec(),
             flush_yield: false,
+            protocol: Some(V3SseClientProtocol::Responses),
             state: V3ClientSseChannelState::AwaitOutcome {
                 keepalive_sent: false,
             },
@@ -664,7 +675,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn client_sse_channel_closes_when_the_outcome_has_no_successful_client_payload() {
+    async fn client_sse_channel_ends_a_non_success_outcome_with_a_generic_protocol_error() {
         let (sender, outcome) = oneshot::channel();
         let task = tokio::spawn(async move {
             let _ = sender.send(json_outcome(
@@ -674,18 +685,30 @@ mod tests {
             ));
         });
         let chunks = collect(channel(outcome, task, Duration::from_millis(50))).await;
-        let error = chunks
-            .last()
-            .and_then(|chunk| chunk.as_ref().err())
-            .expect("a committed SSE channel cannot carry a non-successful runtime outcome");
         assert!(
-            error.to_string().contains("598"),
-            "the connection record must keep the runtime status: {error}"
+            chunks.iter().all(Result::is_ok),
+            "the committed channel must close cleanly without truncating the chunked body: {chunks:?}"
         );
         assert_eq!(
             chunks.len(),
             2,
-            "keepalive then the explicit close: {chunks:?}"
+            "keepalive then one terminal error: {chunks:?}"
+        );
+        let terminal = chunks
+            .last()
+            .and_then(|chunk| chunk.as_ref().ok())
+            .expect("terminal error bytes");
+        let terminal = std::str::from_utf8(terminal).expect("terminal UTF-8");
+        assert!(terminal.starts_with("event: error\ndata: "), "{terminal}");
+        assert!(terminal.contains("\"type\":\"error\""), "{terminal}");
+        assert!(terminal.contains("\"type\":\"server_error\""), "{terminal}");
+        assert!(
+            !terminal.contains("598"),
+            "runtime status must not leak: {terminal}"
+        );
+        assert!(
+            !terminal.contains("internal"),
+            "runtime body must not leak: {terminal}"
         );
     }
 
@@ -730,7 +753,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn client_sse_channel_keeps_unqualified_provider_error_as_transport_failure() {
+    async fn client_sse_channel_ends_unqualified_provider_error_with_a_generic_protocol_error() {
         let (sender, outcome) = oneshot::channel();
         let task = tokio::spawn(async move {
             let _ = sender.send(json_outcome(
@@ -741,22 +764,82 @@ mod tests {
         });
         let chunks = collect(channel(outcome, task, Duration::from_millis(50))).await;
         assert!(
-            chunks.iter().any(|chunk| chunk.is_err()),
-            "an unqualified provider HTTP error must remain a transport failure: {chunks:?}"
+            chunks.iter().all(Result::is_ok),
+            "an unqualified provider HTTP error must not truncate the committed SSE body: {chunks:?}"
+        );
+        let terminal = chunks
+            .last()
+            .and_then(|chunk| chunk.as_ref().ok())
+            .expect("terminal error bytes");
+        let terminal = std::str::from_utf8(terminal).expect("terminal UTF-8");
+        assert!(terminal.contains("\"type\":\"server_error\""), "{terminal}");
+        assert!(
+            !terminal.contains("429"),
+            "provider status must not leak: {terminal}"
+        );
+        assert!(
+            !terminal.contains("slow down"),
+            "provider body must not leak: {terminal}"
         );
     }
 
     #[tokio::test]
-    async fn client_sse_channel_rejects_an_unrepresentable_provider_error_sidecar() {
+    async fn client_sse_channel_ends_an_unrepresentable_provider_error_with_a_generic_protocol_error(
+    ) {
         let (sender, outcome) = oneshot::channel();
         let task = tokio::spawn(async move {
             let _ = sender.send(json_outcome(429, "application/json", "\u{fffd}"));
         });
         let chunks = collect(channel(outcome, task, Duration::from_millis(50))).await;
         assert!(
-            chunks.iter().any(|chunk| chunk.is_err()),
-            "without a typed sidecar, the channel must keep the transport failure: {chunks:?}"
+            chunks.iter().all(Result::is_ok),
+            "without a typed sidecar, the channel must still end with a clean protocol error: {chunks:?}"
         );
+        assert!(
+            chunks
+                .last()
+                .and_then(|chunk| chunk.as_ref().ok())
+                .is_some_and(|chunk| chunk.starts_with(b"event: error\ndata: ")),
+            "the terminal must be a protocol error event: {chunks:?}"
+        );
+    }
+
+    #[test]
+    fn generic_protocol_sse_error_terminal_uses_each_protocol_native_shape() {
+        let responses = String::from_utf8(generic_protocol_sse_error_terminal(Some(
+            V3SseClientProtocol::Responses,
+        )))
+        .unwrap();
+        assert!(responses.starts_with("event: error\ndata: "), "{responses}");
+        assert!(responses.contains("\"type\":\"error\""), "{responses}");
+        assert!(
+            responses.contains("\"type\":\"server_error\""),
+            "{responses}"
+        );
+
+        let anthropic = String::from_utf8(generic_protocol_sse_error_terminal(Some(
+            V3SseClientProtocol::Anthropic,
+        )))
+        .unwrap();
+        assert!(anthropic.starts_with("event: error\ndata: "), "{anthropic}");
+        assert!(anthropic.contains("\"type\":\"api_error\""), "{anthropic}");
+
+        let chat = String::from_utf8(generic_protocol_sse_error_terminal(Some(
+            V3SseClientProtocol::OpenAiChat,
+        )))
+        .unwrap();
+        assert!(!chat.starts_with("event:"), "{chat}");
+        assert!(chat.starts_with("data: "), "{chat}");
+        assert!(chat.contains("\"type\":\"server_error\""), "{chat}");
+
+        let gemini = String::from_utf8(generic_protocol_sse_error_terminal(Some(
+            V3SseClientProtocol::Gemini,
+        )))
+        .unwrap();
+        assert!(!gemini.starts_with("event:"), "{gemini}");
+        assert!(gemini.starts_with("data: "), "{gemini}");
+        assert!(gemini.contains("\"status\":\"UNAVAILABLE\""), "{gemini}");
+        assert!(gemini.contains("\"type\":\"server_error\""), "{gemini}");
     }
 
     #[tokio::test]
@@ -872,6 +955,7 @@ mod tests {
             Duration::from_millis(50),
             None,
             None,
+            Some(V3SseClientProtocol::Responses),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);

@@ -58,7 +58,7 @@
 - Virtual Router: classify and select one opaque route target.
 - Target Interpreter: expand candidates and reselect only inside selected target.
 - Provider: wire construction, auth, transport, and provider health mutation.
-- SSE: own client-facing framing and project committed business payloads or a qualifying terminal HTTP witness using the client protocol. End an uncompletable transport detectably.
+- SSE: own client-facing framing and project committed business payloads or a qualifying terminal HTTP witness using the client protocol. A committed streaming response with no delivered business frame ends server-side exhaustion with one protocol-native generic `server_error` SSE event and clean EOF, carrying no provider status, body, route, health, retry, request id, or diagnostic detail. After any business frame, end an uncompletable transport detectably without injecting an error frame or fabricated completion.
 - Error: classify the source, plan recovery, decide exhaustion and publish the typed terminal disposition for the client protocol boundary.
 - Debug: logs, snapshots, dry-run, replay; never business truth.
 - Direct: default for a same-protocol target unless configuration explicitly selects Relay; all payload rewrites occur inside registered Direct hooks.

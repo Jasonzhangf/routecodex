@@ -195,6 +195,7 @@ pub(crate) fn responses_direct_output_response_with_console_for_protocol(
         let mut response = Response::new(Body::empty());
         response.extensions_mut().insert(V3ModelClientNoResponse {
             streaming: frame.content_type == "text/event-stream",
+            protocol: Some(protocol),
             diagnostic_source: frame.diagnostic_source,
             diagnostic_cause: frame.diagnostic_cause,
         });
@@ -327,12 +328,24 @@ impl Drop for V3DirectLiveSseConsoleStream {
 pub(crate) type V3IoSseStream =
     std::pin::Pin<Box<dyn futures_util::Stream<Item = Result<bytes::Bytes, io::Error>> + Send>>;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum V3SseClientProtocol {
     Responses,
     OpenAiChat,
     Anthropic,
     Gemini,
+}
+
+impl V3SseClientProtocol {
+    pub(crate) fn from_entry_protocol(entry_protocol: &str) -> Option<Self> {
+        match entry_protocol {
+            "responses" => Some(Self::Responses),
+            "openai_chat" => Some(Self::OpenAiChat),
+            "anthropic" => Some(Self::Anthropic),
+            "gemini" => Some(Self::Gemini),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) fn v3_client_sse_body(

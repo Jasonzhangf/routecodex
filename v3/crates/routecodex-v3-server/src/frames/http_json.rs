@@ -200,6 +200,7 @@ pub(crate) fn foundation_output_response(output: V3FoundationRuntimeOutput) -> R
     if failure {
         response.extensions_mut().insert(V3ModelClientNoResponse {
             streaming: false,
+            protocol: None,
             diagnostic_source,
             diagnostic_cause,
         });
