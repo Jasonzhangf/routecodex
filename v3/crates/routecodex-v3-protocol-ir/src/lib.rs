@@ -16,6 +16,8 @@ pub mod outbound_projection;
 pub mod protocol_maps;
 pub mod registry;
 pub mod request_outbound_chat_extension;
+pub mod request_outbound_mcp_names;
+pub mod request_outbound_metadata;
 pub mod request_outbound_tool_projection;
 pub mod responses_input_items;
 pub mod responses_request_inbound;

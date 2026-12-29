@@ -1,6 +1,6 @@
 //! Shared outbound projection primitives used by protocol IR converters.
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 /// One target-protocol omission produced by outbound projection.
 #[derive(Debug, Clone, PartialEq)]
@@ -337,4 +337,70 @@ pub fn omit_incompatible_native_search_declarations(
     if only_omitted_tools {
         root.remove("tools");
     }
+}
+
+const OPENAI_CHAT_TEXT_PART_ALIASES: &[(&str, bool)] = &[
+    ("input_text", true),
+    ("output_text", true),
+    ("commentary", true),
+];
+const OPENAI_CHAT_IMAGE_PART_ALIASES: &[(&str, bool)] = &[("input_image", true)];
+
+pub fn normalize_openai_chat_message_content_part(part: &Value) -> Result<Value, String> {
+    let mut normalized = part.clone();
+    let Some(row) = normalized.as_object_mut() else {
+        return Ok(normalized);
+    };
+    let part_type = row
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if enabled_key(OPENAI_CHAT_TEXT_PART_ALIASES, part_type.as_str()) {
+        row.insert("type".to_string(), Value::String("text".to_string()));
+    } else if enabled_key(OPENAI_CHAT_IMAGE_PART_ALIASES, part_type.as_str()) {
+        row.insert("type".to_string(), Value::String("image_url".to_string()));
+        let image_url_value = match row.get("image_url").cloned() {
+            Some(Value::String(url)) => Some(Value::Object(Map::from_iter([(
+                "url".to_string(),
+                Value::String(url),
+            )]))),
+            Some(Value::Object(existing)) => Some(Value::Object(existing)),
+            _ => None,
+        };
+        if let Some(image_url) = image_url_value {
+            row.insert("image_url".to_string(), image_url);
+        }
+    }
+    Ok(normalized)
+}
+
+pub fn unrepresentable_call_extension_paths(source: &Value, target_protocol: &str) -> Vec<String> {
+    if !matches!(target_protocol, "openai_chat" | "anthropic") {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    for (message_index, message) in source
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        for (call_index, call) in message
+            .get("tool_calls")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            if call.get("thought_signature").is_some() {
+                paths.push(format!(
+                    "$.messages[{message_index}].tool_calls[{call_index}].thought_signature"
+                ));
+            }
+        }
+    }
+    paths
 }
