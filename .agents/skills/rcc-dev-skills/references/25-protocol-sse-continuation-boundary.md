@@ -25,7 +25,7 @@ Do not use success in one question as evidence for another.
 1. Capture complete raw provider JSON/SSE, including terminal or source error.
 2. Replay through current response dry-run entry.
 3. Check provider decode, canonical response, Resp03 governance, continuation save, client projection, then framing.
-4. For successful SSE, verify the protocol's legal terminal before EOF. Provider/control failure remains explicit in the typed Error chain; exhaustion terminates only the affected transport without a client error payload or fabricated completion.
+4. For successful SSE, verify the protocol's legal terminal before EOF. Provider/control failure remains explicit in the typed Error chain. A committed SSE response with no delivered business frame ends server-side exhaustion with one protocol-native generic `server_error` event and clean EOF, without provider status/body/route/health/retry/request-id/diagnostic detail; after any business frame, end the affected transport detectably without a client error payload or fabricated completion.
 
 ## Continuation Procedure
 

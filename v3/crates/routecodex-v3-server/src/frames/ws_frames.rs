@@ -1,14 +1,13 @@
 use crate::*;
 use axum::body::Body;
 use axum::http::{HeaderName, HeaderValue, Response, StatusCode};
-use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::sync::Arc;
-use std::time::Duration;
 
 #[derive(Clone, Debug)]
 pub(crate) struct V3ModelClientNoResponse {
     pub(crate) streaming: bool,
+    pub(crate) protocol: Option<V3SseClientProtocol>,
     pub(crate) diagnostic_source: Option<routecodex_v3_error::V3Error01SourceRaised>,
     pub(crate) diagnostic_cause: Option<routecodex_v3_error::V3Error01SourceRaised>,
 }
@@ -25,10 +24,14 @@ const WS_HOP_BY_HOP_HEADERS: &[(&str, bool)] = &[
     ("content-length", true),
 ];
 
-pub(crate) fn model_no_response_output(streaming: bool) -> Response<Body> {
+pub(crate) fn model_no_response_output(
+    streaming: bool,
+    protocol: V3SseClientProtocol,
+) -> Response<Body> {
     let mut response = Response::new(Body::empty());
     response.extensions_mut().insert(V3ModelClientNoResponse {
         streaming,
+        protocol: Some(protocol),
         diagnostic_source: None,
         diagnostic_cause: None,
     });
@@ -40,26 +43,25 @@ pub(crate) fn commit_model_transport_outcome(
     connection: Option<V3FrontConnectionIdentity>,
     mut response: Response<Body>,
 ) -> Response<Body> {
-    let streaming = response
+    let outcome = response
         .extensions()
         .get::<V3ModelClientNoResponse>()
         .map(|outcome| {
             append_v3_model_no_response_diagnostic(state, outcome);
-            outcome.streaming
+            (outcome.streaming, outcome.protocol)
         });
-    let Some(streaming) = streaming else {
+    let Some((streaming, protocol)) = outcome else {
         return response;
     };
-    // A model-entry outcome with no client payload breaks the client transport
-    // without a fabricated error. It carries no provider response head, so it has
-    // no provider-terminal witness to record. The break response replaces this one,
-    // so any client-response sample recorder moves with it and the boundary still
-    // records the bytes the client receives.
+    // A model-entry outcome with no client payload never fabricates success or
+    // projects provider evidence. SSE ends with one protocol-native generic
+    // error event and a clean EOF; non-streaming still aborts the connection.
     let mut broken = model_transport_break_response(
         state,
         connection,
         routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse,
         streaming,
+        protocol,
     );
     transfer_v3_live_client_capture(&mut response, &mut broken);
     broken
@@ -143,7 +145,13 @@ pub(crate) fn provider_terminal_response(
         }
         return response;
     }
-    model_transport_break_response(state, connection, disposition, requested_stream)
+    model_transport_break_response(
+        state,
+        connection,
+        disposition,
+        requested_stream,
+        V3SseClientProtocol::from_entry_protocol(evidence.entry_protocol),
+    )
 }
 
 fn provider_terminal_http_error_response(
@@ -397,19 +405,28 @@ fn is_hop_by_hop_header(name: &HeaderName) -> bool {
     routecodex_v3_config::table_fsm::contains_key(WS_HOP_BY_HOP_HEADERS, name.as_str())
 }
 
-/// Break the model client's transport for a terminal outcome that has no client payload.
+/// Terminate a model request whose terminal outcome has no client payload.
 ///
-/// This is the single implementation of the model-client break. The provider terminal
-/// entry `provider_terminal_response` records the provider witness first and then
-/// delegates here; a model-entry outcome that carries no provider response enters
-/// directly through `commit_model_transport_outcome`. Neither entry projects a provider
-/// status, header, or body to the client, and only the provider terminal entry has a
-/// witness to record.
+/// This is the single implementation of the model-client terminal boundary. The
+/// provider terminal entry records its witness first and delegates here; a
+/// model-entry outcome without a provider response enters through
+/// `commit_model_transport_outcome`. Neither entry projects provider status,
+/// headers, or body to the client.
+///
+/// A streaming client has already committed an SSE response whenever any
+/// transport keepalive reached the wire. Ending that response by truncating the
+/// chunked body turns every server-side exhaustion into a generic client
+/// `error decoding response body`. Instead, the committed channel and the
+/// uncommitted path share one protocol-native generic `server_error` event
+/// followed by a clean EOF. The event carries no provider status, body, route,
+/// health, retry, or diagnostic detail. Non-streaming clients still receive the
+/// headerless connection abort.
 fn model_transport_break_response(
     state: &V3ListenerState,
     connection: Option<V3FrontConnectionIdentity>,
     disposition: routecodex_v3_error::V3ProviderTerminalDisposition,
     requested_stream: bool,
+    protocol: Option<V3SseClientProtocol>,
 ) -> Response<Body> {
     match disposition {
         // An unqualified real upstream HTTP error is still provider evidence only.
@@ -419,21 +436,13 @@ fn model_transport_break_response(
         | routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse => {}
     }
     if requested_stream {
-        // A streaming client must observe a transport failure. The response
-        // head is written so the client stays in streaming mode and retries
-        // the same request, instead of reading a header-less close as a
-        // normal end of stream. No client payload and no fabricated upstream
-        // status is sent; the typed Error chain keeps the real cause.
-        if let Some(connection) = connection {
-            // Claim the boundary before Hyper can enqueue the response head, so
-            // a concurrent restart replacement defers instead of closing the
-            // socket and dropping that head. A closeout that already committed
-            // keeps its `503` as the client-visible boundary.
-            state
-                .front_transport_broker
-                .claim_current_connection_transport_break(connection);
-        }
-        return v3_sse_transport_disconnect_response(state, connection);
+        let body = generic_protocol_sse_error_terminal(protocol);
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header("content-type", "text/event-stream")
+            .header("cache-control", "no-cache")
+            .body(Body::from(body))
+            .expect("V3 SSE terminal error response");
     }
     let Some(connection) = connection else {
         // A model-entry outcome can reach this boundary before the Front
@@ -454,45 +463,52 @@ fn model_transport_break_response(
     Response::new(Body::empty())
 }
 
-/// Break the client SSE transport for a provider terminal that has no client payload.
+/// Encode one protocol-native generic terminal error event.
 ///
-/// The client observes an aborted transfer: the response head plus one SSE comment
-/// frame reach the transport, then the body fails, so the transfer never terminates
-/// with a valid final chunk. A client that retries a transport failure keeps the
-/// session alive across provider exhaustion and recovers when a provider becomes
-/// eligible again.
-///
-/// The failure is gated on the Front transport reporting that it wrote response bytes.
-/// Hyper writes a body only while it can make progress, so an immediately failing
-/// stream aborts the connection before the response head reaches the client, which is
-/// exactly the silent close this terminal must not produce. The bounded wait keeps the
-/// terminal finite when the transport can no longer report progress.
-///
-/// A concurrent exec replacement owns the same client boundary. This terminal
-/// suppresses a restart closeout that has not committed, and commits the restart
-/// closeout that the replacement deferred while waiting for the head. The client then
-/// observes an incomplete transfer or a transport close, without an error frame.
-fn v3_sse_transport_disconnect_response(
-    state: &V3ListenerState,
-    connection: Option<V3FrontConnectionIdentity>,
-) -> Response<Body> {
-    let broker = state.front_transport_broker.clone();
-    let body = stream::once(async { Ok::<Vec<u8>, io::Error>(b":\n\n".to_vec()) }).chain(
-        stream::once(async move {
-            if let Some(connection) = connection {
-                broker
-                    .settle_current_connection_transport_break(connection, Duration::from_secs(2))
-                    .await;
-            }
-            Err(io::Error::other(
-                "provider pool exhausted; SSE transport unavailable",
-            ))
-        }),
-    );
-    Response::builder()
-        .status(StatusCode::OK)
-        .header("content-type", "text/event-stream")
-        .header("cache-control", "no-cache")
-        .body(Body::from_stream(body))
-        .expect("V3 SSE transport disconnect response")
+/// The payload stays deliberately free of provider status, body, request ids,
+/// route, health, cooldown, retry, and diagnostic control state. Every protocol
+/// uses its standard SSE error envelope so a committed keepalive stream ends
+/// with valid framing and a clean EOF instead of a truncated chunked body.
+pub(crate) fn generic_protocol_sse_error_terminal(
+    protocol: Option<V3SseClientProtocol>,
+) -> Vec<u8> {
+    const MESSAGE: &str = "upstream response unavailable";
+    let (event_name, body) = match protocol {
+        Some(V3SseClientProtocol::Responses) => (
+            Some("error"),
+            json!({
+                "code": Value::Null,
+                "error": {"message": MESSAGE, "type": "server_error"},
+                "message": MESSAGE,
+                "param": Value::Null,
+                "sequence_number": 0,
+                "type": "error",
+            }),
+        ),
+        Some(V3SseClientProtocol::Anthropic) => (
+            Some("error"),
+            json!({
+                "type": "error",
+                "error": {"type": "api_error", "message": MESSAGE},
+            }),
+        ),
+        Some(V3SseClientProtocol::Gemini) => (
+            None,
+            json!({
+                "error": {
+                    "code": 503,
+                    "message": MESSAGE,
+                    "status": "UNAVAILABLE",
+                    "type": "server_error",
+                },
+            }),
+        ),
+        Some(V3SseClientProtocol::OpenAiChat) | None => (
+            None,
+            json!({"error": {"type": "server_error", "message": MESSAGE}}),
+        ),
+    };
+    let encoded = serde_json::to_vec(&body).expect("generic SSE terminal JSON");
+    encode_provider_sse_error_event(event_name, &encoded)
+        .expect("generic SSE terminal event encoding")
 }

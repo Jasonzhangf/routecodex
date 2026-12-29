@@ -1370,9 +1370,36 @@
         "version": 2
       },
       "version": 51
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "你修复这个问题，然后继续你的前序任务",
+          "role": "user",
+          "source": "Current RouteCodex chat, 2026-12-28 SSE committed-terminal compatibility fix"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "routecodex",
+        "request_id": "user-20261228-sse-committed-terminal-compatibility",
+        "requirement_id": "routecodex-sse-committed-terminal-frame",
+        "text": "对于客户端已收到 HTTP 200 text/event-stream 响应（无论是否已发送 SSE keepalive 注释、是否已交付业务帧）的模型入口，Provider 耗尽、无真实 Provider HTTP witness、内部请求/响应错误、Provider 传输失败、空响应过滤或本地合成状态都不得通过截断 chunked body 或非法 SSE 帧结束客户端响应。未交付任何业务帧前，必须发送且只发送一条客户端协议原生的通用 server_error 终态事件（Responses/Anthropic 含 event: error；OpenAI Chat/Gemini 使用其标准错误 JSON 形状），随后 clean EOF；事件仅包含中性消息 upstream response unavailable，不得携带 Provider 状态、body、请求 ID、路由、冷却、重试、健康或诊断信息。已交付任一业务帧后仍不得注入错误帧、撤回或改写业务帧，只可检测性结束受影响传输。非流式或未提交 SSE 响应的耗尽仍按原合同中止连接，不返回错误状态或伪造完成。本条明确取代 routecodex-client-provider-error-decoupling 与 routecodex-post-filter-attempt-deliverability 中要求已提交 SSE 耗尽必须仅断开传输、禁止错误帧的条款；其余条款继续有效。"
+      },
+      "result": {
+        "authorization": {
+          "original_text": "你修复这个问题，然后继续你的前序任务",
+          "role": "user",
+          "source": "Current RouteCodex chat, 2026-12-28 SSE committed-terminal compatibility fix"
+        },
+        "requirement_id": "routecodex-sse-committed-terminal-frame",
+        "status": "active",
+        "text": "对于客户端已收到 HTTP 200 text/event-stream 响应（无论是否已发送 SSE keepalive 注释、是否已交付业务帧）的模型入口，Provider 耗尽、无真实 Provider HTTP witness、内部请求/响应错误、Provider 传输失败、空响应过滤或本地合成状态都不得通过截断 chunked body 或非法 SSE 帧结束客户端响应。未交付任何业务帧前，必须发送且只发送一条客户端协议原生的通用 server_error 终态事件（Responses/Anthropic 含 event: error；OpenAI Chat/Gemini 使用其标准错误 JSON 形状），随后 clean EOF；事件仅包含中性消息 upstream response unavailable，不得携带 Provider 状态、body、请求 ID、路由、冷却、重试、健康或诊断信息。已交付任一业务帧后仍不得注入错误帧、撤回或改写业务帧，只可检测性结束受影响传输。非流式或未提交 SSE 响应的耗尽仍按原合同中止连接，不返回错误状态或伪造完成。本条明确取代 routecodex-client-provider-error-decoupling 与 routecodex-post-filter-attempt-deliverability 中要求已提交 SSE 耗尽必须仅断开传输、禁止错误帧的条款；其余条款继续有效。",
+        "version": 1
+      },
+      "version": 52
     }
   ],
   "project_id": "routecodex",
   "schema_version": 1,
-  "version": 51
+  "version": 52
 }

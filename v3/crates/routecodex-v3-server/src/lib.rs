@@ -2082,6 +2082,7 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
         .is_some()
         .then(V3ClientDisconnectSlot::new);
     let flight_record_control = Arc::new(std::sync::Mutex::new(None));
+    let sse_protocol = V3SseClientProtocol::from_entry_protocol(&entry_protocol);
     let runtime_outcome: Pin<Box<dyn Future<Output = Response<Body>> + Send>> =
         Box::pin(pending_endpoint_after_json_parse(
             Arc::clone(&state),
@@ -2118,6 +2119,7 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
                 keepalive_interval,
                 client_wire_capture,
                 client_disconnect_slot,
+                sse_protocol,
             )
             .await
         }

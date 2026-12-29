@@ -12,7 +12,8 @@
 //!   `network_error`.
 //! - `bug0054_truncated_upstream_is_not_rate_limit`: a truncated upstream read
 //!   keeps its typed transport cause instead of collapsing into the generic
-//!   `network_error` terminal category.
+//!   `network_error` terminal category, and a committed SSE response ends with
+//!   one generic protocol error event and clean EOF instead of a truncated body.
 
 use axum::{body::Body, http::StatusCode, response::Response, routing::post, Router};
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
@@ -197,10 +198,10 @@ async fn bug0054_replay_gateway_sse_error(truncated: bool) -> (StatusCode, Strin
         }
     };
     if truncated {
-        let error = end.expect_err("transport break must not reach clean EOF");
         assert!(
-            !error.is_timeout() && (error.is_body() || error.is_decode()),
-            "{error:?}"
+            end.expect("committed SSE terminal must reach clean EOF")
+                .is_none(),
+            "a committed SSE response must finish with a valid terminal event, not a truncated body"
         );
     } else {
         assert!(end.expect("client must reach clean EOF").is_none());
@@ -321,6 +322,9 @@ async fn bug0054_truncated_upstream_is_not_rate_limit() {
     assert_eq!(status, StatusCode::OK);
     assert!(!wire.contains("response.completed"));
     assert!(!wire.contains("rate_limit_error"));
+    assert!(wire.contains("event: error"), "{wire}");
+    assert!(wire.contains("\"type\":\"server_error\""), "{wire}");
+    assert!(!wire.contains("upstream response body"), "{wire}");
     assert_eq!(meta["provider_status"], 200);
     assert_eq!(meta["error_category"], "provider_transport_error");
     assert_eq!(

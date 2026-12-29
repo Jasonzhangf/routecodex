@@ -43,7 +43,7 @@ pub(crate) fn responses_relay_output_response(
 ) -> Response<Body> {
     let successful_sse = output.error_chain.is_none() && output.status < 400;
     if output.error_chain.is_some() {
-        return model_no_response_output(requested_stream);
+        return model_no_response_output(requested_stream, V3SseClientProtocol::Responses);
     }
     let content_type = match &output.client_body {
         V3ResponsesRelayClientBody::Json(_) => "application/json",
@@ -96,7 +96,7 @@ pub(crate) fn openai_chat_relay_output_response(
     requested_stream: bool,
 ) -> Response<Body> {
     if output.error_chain.is_some() {
-        return model_no_response_output(requested_stream);
+        return model_no_response_output(requested_stream, V3SseClientProtocol::OpenAiChat);
     }
     let status = output.status;
     let node_trace = output.node_trace.clone();
@@ -1129,7 +1129,7 @@ pub(crate) fn gemini_relay_output_response(
     requested_stream: bool,
 ) -> Response<Body> {
     if output.error_chain.is_some() {
-        return model_no_response_output(requested_stream);
+        return model_no_response_output(requested_stream, V3SseClientProtocol::Gemini);
     }
     let status = output.status;
     let node_trace = output.node_trace.clone();
@@ -1173,7 +1173,7 @@ pub(crate) fn anthropic_relay_output_response(
     requested_stream: bool,
 ) -> Response<Body> {
     if output.error_chain.is_some() {
-        return model_no_response_output(requested_stream);
+        return model_no_response_output(requested_stream, V3SseClientProtocol::Anthropic);
     }
     let status = output.status;
     let node_trace = output.node_trace.clone();
