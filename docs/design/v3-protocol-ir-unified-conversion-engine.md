@@ -294,3 +294,10 @@
 - runtime `openai_chat_relay_runtime(_sse).rs` 的 Responses / Anthropic / Gemini 三条重复跨协议投影合并为单条 `project_cross_protocol_sse_as_openai_chat_stream`（仅保留 SSE framing、观察上报与客户端治理调度）；物理删除 runtime `V3OpenAiChatResponsesSseTransducer`、旧 Gemini 全量缓冲投影与 Responses unfold 状态机，以及 protocol-ir `anthropic_chat_stream` 旧转导器模块（净删生产代码约 1280 行）。
 - Responses decode 表为缺省 `output_index` / `content_index` 补默认 0，保持弱字段 provider 帧兼容；合入 OpenAI Chat 请求出站与 Responses 响应出站片后 protocol-ir LOC 预算为 33479，全库生产 LOC 197871（相对基线净减 795 行）。
 - 验证：protocol-ir 全量（含 `relay_sse` 10 项）、OpenAI Chat relay 47、Anthropic relay 20、Gemini relay、hub relay response semantics/closeout、Responses field parity 等通过；`appsdk verify .` reuse clean；module boundaries、LOC 预算、P0 guard、contract drift、chip netlist 均通过。
+
+### 8.15 已落地进度：Anthropic JSON 全链路整体迁入 protocol-ir（2026-12-29）
+
+- 将 runtime `hub_v1/codecs/anthropic/` 下的 Anthropic JSON 转换实现整体迁入 `routecodex-v3-protocol-ir`：`anthropic_codec.rs`（含 `anthropic_codec/` 子模块）、`anthropic_codec_tool_projection.rs`、`anthropic_request_field_projection.rs`、`anthropic_relay_runtime_codec.rs`（作为 `anthropic_response_outbound.rs`），覆盖 Anthropic 请求入站、provider 请求出站、provider 响应入站与客户端 JSON 响应出站四段链路；`tool_thinking_fields` 同步下沉为 protocol-ir 共享字段判定，runtime `resp_chat_process_03_governed.rs` 改为直接引用。
+- runtime 仅保留两个薄兼容 facade：`anthropic_codec.rs` 把旧 `V3HubEntryProtocol`/`V3HubProviderWireProtocol` 入口校验映射到 protocol-ir 的中立校验函数并重导出；`anthropic_relay_runtime_codec.rs` 把 `V3HubProviderWireProtocol`/`V3HubTransportIntent` 映射到 `ProtocolId` + `transport_is_sse` 后调用 protocol-ir，不再拥有任何 Anthropic 转换表或组装实现。
+- 同时移除由此产生的 `hub_v1/resp_chat_process_03_governed.rs` 本地 `TOOL_THINKING_RESPONSE_FIELDS`/wrapper 识别副本，runtime 与 protocol-ir 只保留一份实现。
+- 验证：protocol-ir 全量测试、runtime Anthropic 相关 lib 23 项、`anthropic_relay_runtime_integration` 20 项全部通过；protocol-ir/runtime 编译零警告；`appsdk reuse`、LOC 预算（protocol-ir 38199、总生产 LOC 197935，相对基线净减 731）与 architecture CI 门禁验证通过。剩余待迁大块为 Direct 路径。

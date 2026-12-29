@@ -5,7 +5,7 @@ const ANTHROPIC_TEXT_VERBOSITY_VALUES: &[(&str, bool)] =
     &[("low", true), ("medium", true), ("high", true)];
 use crate::projection_drop_log::V3ProjectionDropRecord;
 
-pub(super) fn project_chat_store_to_anthropic_wire(
+pub fn project_chat_store_to_anthropic_wire(
     projected: &mut Value,
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) -> Result<(), String> {

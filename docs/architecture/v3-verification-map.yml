@@ -2490,11 +2490,13 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_mcp_names.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_mcp_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec_tool_projection.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_request_field_projection.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/responses_to_anthropic.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/reasoning_projection.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec_tool_projection.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/responses_to_anthropic.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/reasoning_projection.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_request_field_projection.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs
   - v3/crates/routecodex-v3-server/tests/issuefe23457_anthropic_tool_preservation_public.rs
   - v3/crates/routecodex-v3-runtime/tests/responses_direct_tool_passthrough.rs
@@ -3764,9 +3766,14 @@ features:
   status: active_runtime_conversion_switch
   change_risk: high
   owner_kind: rust_project_v3_protocol_ir_engine
-  owner_scope: Protocol-neutral typed IR, embedded adapter registry, shared capability hooks and one declarative conversion engine; OpenAI Chat request inbound, Responses provider response normalization and Responses client completed response outbound are switched production paths behind the temporary runtime JSON bridge, and Gemini and Responses client request inbound final assemblies, OpenAI Chat provider response to Responses semantic assembly, Responses provider request outbound assembly, OpenAI Chat client response outbound assembly, and Anthropic client request inbound, request outbound and response outbound assemblies, Anthropic provider response inbound normalization, Gemini provider response inbound plus Gemini client response outbound assemblies, OpenAI Chat request outbound post-projection normalization, and request process token-limit alias normalization are being removed from legacy stage_tables; the legacy stage_tables module and six stage map files are deleted and runtime has zero references.
+  owner_scope: Protocol-neutral typed IR, embedded adapter registry, shared capability hooks and one declarative conversion engine; OpenAI Chat request inbound, Responses provider response normalization and Responses client completed response outbound are switched production paths behind the temporary runtime JSON bridge, and Gemini and Responses client request inbound final assemblies, OpenAI Chat provider response to Responses semantic assembly, Responses provider request outbound assembly, OpenAI Chat client response outbound assembly, and Anthropic JSON full-chain (client request inbound, provider request outbound, provider response inbound, client response outbound) are switched into protocol-ir with runtime Anthropic facades containing no conversion tables, Gemini provider response inbound plus Gemini client response outbound assemblies, OpenAI Chat request outbound post-projection normalization, and request process token-limit alias normalization are being removed from legacy stage_tables; the legacy stage_tables module and six stage map files are deleted and runtime has zero references.
   owner_modules:
   - v3/crates/routecodex-v3-protocol-ir
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec_tool_projection.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_request_field_projection.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/tool_thinking_fields.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/protocol_ir_bridge.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_02_normalized.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_inbound_02_normalized.rs

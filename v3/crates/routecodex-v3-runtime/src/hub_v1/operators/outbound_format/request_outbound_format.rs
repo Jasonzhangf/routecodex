@@ -20,7 +20,7 @@ use crate::projection_drop_log::{
     remove_v3_json_path, resolve_v3_json_path, V3ProjectionDropContext, V3ProjectionDropRecord,
 };
 
-use super::anthropic_request_field_projection::project_chat_store_to_anthropic_wire;
+use routecodex_v3_protocol_ir::anthropic_request_field_projection::project_chat_store_to_anthropic_wire;
 use routecodex_v3_protocol_ir::outbound_projection::OutboundProjectionDrop;
 use routecodex_v3_protocol_ir::request_outbound_chat_extension::{
     project_openai_responses_reasoning_extensions_to_reasoning,

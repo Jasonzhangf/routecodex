@@ -4,6 +4,10 @@
 //! architecture. It owns the canonical typed model and table engine only; runtime
 //! routing, transport, provider compatibility policy and control state stay outside.
 
+pub mod anthropic_codec;
+pub mod anthropic_codec_tool_projection;
+pub mod anthropic_request_field_projection;
+pub mod anthropic_response_outbound;
 pub mod anthropic_stopped_delta;
 pub mod anthropic_stream;
 pub mod chip_registry;
@@ -29,6 +33,9 @@ pub mod provider_sse_outcome;
 pub mod sse_object_pipeline;
 pub mod sse_trees;
 pub mod tool_markup;
+pub mod tool_thinking_fields;
+
+extern crate self as routecodex_v3_protocol_ir;
 
 pub trait SseObservationErrorSink {
     fn record_observation_error(&self, message: &str) -> Result<(), String>;

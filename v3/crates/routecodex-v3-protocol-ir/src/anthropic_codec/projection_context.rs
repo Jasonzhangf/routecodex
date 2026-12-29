@@ -80,12 +80,12 @@ impl V3AnthropicResponsesProjectionContext {
         self
     }
 
-    pub(crate) fn with_native_search_blocks(mut self) -> Self {
+    pub fn with_native_search_blocks(mut self) -> Self {
         self.native_search_blocks = true;
         self
     }
 
-    pub(in crate::hub_v1) fn preserves_native_search_blocks(&self) -> bool {
+    pub fn preserves_native_search_blocks(&self) -> bool {
         self.native_search_blocks
     }
 

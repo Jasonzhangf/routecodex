@@ -5,6 +5,10 @@ use crate::tool_markup::{
     scan_tool_markup, ParsedToolCall, ToolMarkupDeclarations, ToolMarkupIdentity, ToolMarkupKind,
     ToolMarkupSegment,
 };
+use routecodex_v3_protocol_ir::tool_thinking_fields::{
+    recognized_v3_custom_tool_wrapper_input as recognized_v3_custom_tool_wrapper_input_at_resp03,
+    tool_thinking_response_fields, TOOL_THINKING_RESPONSE_FIELDS,
+};
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{json, Map, Value};
@@ -200,46 +204,6 @@ fn v3_custom_tool_thinking_wrapper_at_resp03(
     let fields = parse_v3_tool_thinking_fields_from_object_at_resp03(wrapper).ok()?;
     let native_input = recognized_v3_custom_tool_wrapper_input_at_resp03(wrapper)?.to_string();
     Some((fields, native_input))
-}
-
-const TOOL_THINKING_RESPONSE_FIELDS: &[(&str, bool)] = &[
-    ("reason", true),
-    ("goal_alignment_confidence", true),
-    ("model_id", true),
-];
-
-pub(super) fn tool_thinking_response_fields(
-    wrapper: &Map<String, Value>,
-) -> impl Iterator<Item = (String, Value)> + '_ {
-    routecodex_v3_config::table_fsm::matching_map(
-        TOOL_THINKING_RESPONSE_FIELDS,
-        |&(key, enabled)| {
-            enabled.then(|| {
-                wrapper
-                    .get(key)
-                    .map(|value| (key.to_owned(), value.clone()))
-            })?
-        },
-    )
-}
-
-/// The complete registered custom wrapper boundary. Unknown business fields
-/// make the whole value opaque; they never authorize an inner-input inverse.
-/// Auxiliary-field semantics remain owned by the Tool-Thinking parser.
-pub(super) fn recognized_v3_custom_tool_wrapper_input_at_resp03(
-    wrapper: &Map<String, Value>,
-) -> Option<&str> {
-    if wrapper.keys().any(|key| {
-        key != "input"
-            && routecodex_v3_config::table_fsm::select(
-                TOOL_THINKING_RESPONSE_FIELDS,
-                |&(field, enabled)| enabled && field == key,
-            )
-            .is_none()
-    }) {
-        return None;
-    }
-    wrapper.get("input")?.as_str()
 }
 
 fn strip_v3_tool_thinking_fields_from_object_at_resp03(

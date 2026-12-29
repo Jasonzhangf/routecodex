@@ -32,7 +32,7 @@ mod tests {
             ],
             "messages": [{"role": "user", "content": "use a tool"}]
         });
-        let wire = super::super::encode_v3_responses_semantic_as_anthropic_request(input)
+        let wire = crate::anthropic_codec::encode_v3_responses_semantic_as_anthropic_request(input)
             .expect("two client tools receive unique Anthropic names");
         let tools = wire["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 2);
@@ -56,8 +56,9 @@ mod tests {
             vec![flat.clone(), nested.clone()],
         ] {
             let input = json!({"model":"glm-5.3","tools":tools,"messages":[{"role":"user","content":"use a tool"}]});
-            let projected = super::super::encode_v3_responses_semantic_as_anthropic_request(input)
-                .expect("distinct client tools must project to distinct provider names");
+            let projected =
+                crate::anthropic_codec::encode_v3_responses_semantic_as_anthropic_request(input)
+                    .expect("distinct client tools must project to distinct provider names");
             let names = projected["tools"]
                 .as_array()
                 .unwrap()
@@ -71,8 +72,9 @@ mod tests {
             {"type":"additional_tools","tools":[flat]},
             {"role":"user","content":"use a tool"}
         ]});
-        let projected = super::super::encode_v3_responses_semantic_as_anthropic_request(input)
-            .expect("additional_tools distinct names must project");
+        let projected =
+            crate::anthropic_codec::encode_v3_responses_semantic_as_anthropic_request(input)
+                .expect("additional_tools distinct names must project");
         let names = projected["tools"]
             .as_array()
             .unwrap()
@@ -93,8 +95,9 @@ mod tests {
             vec![custom.clone(), function.clone()],
         ] {
             let input = json!({"model":"glm-5.3","tools":tools,"messages":[{"role":"user","content":"use a tool"}]});
-            let wire = super::super::encode_v3_responses_semantic_as_anthropic_request(input)
-                .expect("literal function/custom identities remain distinct");
+            let wire =
+                crate::anthropic_codec::encode_v3_responses_semantic_as_anthropic_request(input)
+                    .expect("literal function/custom identities remain distinct");
             let tools = wire["tools"].as_array().unwrap();
             assert_eq!(tools.len(), 2);
             assert_ne!(tools[0]["name"], tools[1]["name"]);
@@ -103,7 +106,7 @@ mod tests {
             {"type":"additional_tools","tools":[custom]},
             {"role":"user","content":"use a tool"}
         ]});
-        let wire = super::super::encode_v3_responses_semantic_as_anthropic_request(input)
+        let wire = crate::anthropic_codec::encode_v3_responses_semantic_as_anthropic_request(input)
             .expect("additional literal identities remain distinct");
         assert_eq!(wire["tools"].as_array().unwrap().len(), 2);
         assert_ne!(wire["tools"][0]["name"], wire["tools"][1]["name"]);
@@ -121,8 +124,11 @@ mod tests {
             {"type":"additional_tools","tools":[second]},
             {"role":"user","content":"use a tool"}
         ]});
-        let projected = super::super::encode_v3_responses_semantic_as_anthropic_request(input)
-            .expect("same namespace tool identity must not fail because its schema was refreshed");
+        let projected =
+            crate::anthropic_codec::encode_v3_responses_semantic_as_anthropic_request(input)
+                .expect(
+                    "same namespace tool identity must not fail because its schema was refreshed",
+                );
         assert_eq!(projected["tools"].as_array().unwrap().len(), 1);
         assert_eq!(projected["tools"][0]["name"], "mcp__collab__collab_context");
         assert_eq!(
@@ -158,8 +164,9 @@ mod tests {
             {"type":"additional_tools","tools":[tool]},
             {"role":"user","content":"use a tool"}
         ]});
-        let projected = super::super::encode_v3_responses_semantic_as_anthropic_request(input)
-            .expect("identical repeated declaration is one tool");
+        let projected =
+            crate::anthropic_codec::encode_v3_responses_semantic_as_anthropic_request(input)
+                .expect("identical repeated declaration is one tool");
         assert_eq!(projected["tools"].as_array().unwrap().len(), 1);
     }
 }

@@ -77,10 +77,7 @@ pub(super) fn anthropic_tool_use_as_responses_call(
         })?;
     if let Some(client_name) = context.governed_custom_tool_client_name(name) {
         let wrapper = input.as_object().filter(|value| {
-            super::resp_chat_process_03_governed::recognized_v3_custom_tool_wrapper_input_at_resp03(
-                value,
-            )
-            .is_some()
+            super::tool_thinking_fields::recognized_v3_custom_tool_wrapper_input(value).is_some()
         });
         let mut output = Map::from_iter([
             (
@@ -95,9 +92,9 @@ pub(super) fn anthropic_tool_use_as_responses_call(
             output.insert("name".to_string(), Value::String(tool_name.to_owned()));
         }
         let raw = if let Some(wrapper) = wrapper {
-            output.extend(
-                super::resp_chat_process_03_governed::tool_thinking_response_fields(wrapper),
-            );
+            output.extend(super::tool_thinking_fields::tool_thinking_response_fields(
+                wrapper,
+            ));
             wrapper
                 .get("input")
                 .and_then(Value::as_str)

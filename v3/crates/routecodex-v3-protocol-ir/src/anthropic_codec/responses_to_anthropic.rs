@@ -92,9 +92,14 @@ pub(super) fn chat_messages_as_anthropic_messages(
                 "content".to_string(),
                 responses_tool_output_as_anthropic_content(object.get("content"))?,
             );
-            if let Some(is_error) = tool_result_explicit_is_error(object)? {
+            if let Some(is_error) =
+                chat_extension_tool_result_field(object, "anthropic_tool_result_is_error")?
+            {
                 tool_result.insert("is_error".to_string(), is_error.clone());
-            } else if responses_tool_result_is_error(chat_tool_result_status(object)?)? {
+            } else if responses_tool_result_is_error(chat_extension_tool_result_field(
+                object,
+                "responses_tool_output_status",
+            )?)? {
                 tool_result.insert("is_error".to_string(), Value::Bool(true));
             }
             output.push(json!({
@@ -468,7 +473,9 @@ pub(super) fn responses_tool_output_as_anthropic_tool_result(
         "content".to_string(),
         responses_tool_output_as_anthropic_content(object.get("output"))?,
     );
-    if let Some(is_error) = tool_result_explicit_is_error(object)? {
+    if let Some(is_error) =
+        chat_extension_tool_result_field(object, "anthropic_tool_result_is_error")?
+    {
         result.insert("is_error".to_string(), is_error.clone());
     } else if responses_tool_result_is_error(object.get("status"))? {
         result.insert("is_error".to_string(), Value::Bool(true));
@@ -476,24 +483,13 @@ pub(super) fn responses_tool_output_as_anthropic_tool_result(
     Ok(Value::Object(result))
 }
 
-fn tool_result_explicit_is_error(
-    object: &Map<String, Value>,
-) -> Result<Option<&Value>, V3AnthropicCodecError> {
+fn chat_extension_tool_result_field<'a>(
+    object: &'a Map<String, Value>,
+    field: &str,
+) -> Result<Option<&'a Value>, V3AnthropicCodecError> {
     match object.get("routecodex_chat_extension") {
         None => Ok(None),
-        Some(Value::Object(extension)) => Ok(extension.get("anthropic_tool_result_is_error")),
-        Some(_) => Err(V3AnthropicCodecError::MalformedField {
-            field: "routecodex_chat_extension",
-        }),
-    }
-}
-
-fn chat_tool_result_status(
-    object: &Map<String, Value>,
-) -> Result<Option<&Value>, V3AnthropicCodecError> {
-    match object.get("routecodex_chat_extension") {
-        None => Ok(None),
-        Some(Value::Object(extension)) => Ok(extension.get("responses_tool_output_status")),
+        Some(Value::Object(extension)) => Ok(extension.get(field)),
         Some(_) => Err(V3AnthropicCodecError::MalformedField {
             field: "routecodex_chat_extension",
         }),
