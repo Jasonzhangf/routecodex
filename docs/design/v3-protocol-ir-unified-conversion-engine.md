@@ -180,3 +180,38 @@
 - 生产切换第二十九片已落盘：Canonical usage 归一化与 OpenAI Chat provider 响应到 Responses 客户端响应的转换整体迁入 protocol-ir；`protocol-ir::usage_normalization` 接管缓存拆分、usage 字段读取、Chat/Responses/Anthropic 三协议 usage 投影及全部 12 个单测，`protocol-ir::responses_response_inbound` 接管 Chat choices/tool_call/custom_tool/namespace/reasoning 到 Responses output item 的投影与终态状态映射；runtime `usage_normalization.rs` 与 `responses_openai_chat_conversion.rs` 收缩为兼容重导出/错误映射 facade。protocol-ir 全量测试、runtime lib 386 个与 Responses/Chat/Gemini/Anthropic relay 和请求语义集成测试全绿；protocol-ir 生产 LOC 预算更新为 20050。
 - 生产切换第三十片已落盘：OpenAI Chat 客户端响应出站投影（Responses canonical response -> `chat.completion` envelope、choices/message/tool_calls/reasoning/refusal/finish_reason 映射）整体迁入 `routecodex-v3-protocol-ir::openai_chat_response_outbound`，runtime `openai_chat_codec.rs` 改为兼容重导出并物理删除旧约 214 行实现及 `OPENAI_CHAT_FINISH_REASON_ALIASES`/`OPENAI_CHAT_TOOL_IDENTITY_FIELDS` 本地表；删除 runtime 侧因迁移失去调用的 `responses_openai_chat_conversion` 推理投影 facade、`responses_openai_codec` 与 `responses_relay_runtime` 死重导出。protocol-ir 全量测试、runtime lib 386 个、OpenAI Chat relay 47 个与 Responses 字段对等 14 个测试全绿；protocol-ir 生产 LOC 预算更新为 20278。
 - 生产切换第三十一片已落盘：删除已全部迁入 protocol-ir 的 runtime 旧 facade 文件 `responses_openai_codec.rs`、`responses_openai_chat_conversion.rs`、`gemini_request_normalization.rs`、`client_metadata_projection.rs`、`request_outbound_mcp_names.rs`、`request_outbound_metadata.rs`、`usage_normalization.rs`，以及仅测试可见的 `V3HubProviderWireProtocol::protocol_name` 死方法；所有调用方改为直接引用 `routecodex_v3_protocol_ir` 的对应模块，`hub_v1.rs` 删除七个旧 `#[path]` 模块声明并保留必要的 `pub use` 命名空间兼容。全工作区 all-targets 编译零警告，protocol-ir 全量、runtime lib 386、Responses 字段对等 14、Responses 请求顺序 1、OpenAI Chat relay 47、Gemini relay 25、Anthropic relay 20 与请求语义 14 个测试全绿；appsdk verify、P0 guard、contract drift 与 LOC 预算门禁通过（总生产 LOC 197649，runtime 累计 -8487）。下一步进入 SSE 流式整体转换。
+
+## 8. SSE 流式统一迁移（2026-12-29）
+
+### 8.1 现状审计
+
+旧 SSE 转换栈仍由多套实现并行组成：
+
+- `routecodex-v3-protocols/src/sse_trees/`：Responses/OpenAI Chat/Anthropic 三棵手写语义树与 reducer（约 3.8k 行），另有 `openai_chat_delta_policy`、`anthropic_stopped_delta_policy`、`sse_terminal_fsm` 与 `sse_table_engine`。
+- `routecodex-v3-runtime/src/hub_v1/sse_trees/`：`provider_sse_json_codec` 与 `provider_responses_event_classification` 负责 provider SSE JSON 归一化、keepalive/terminal/输出门控分类；`stream_transducer` 负责 SSE 帧解码、keepalive 过滤与同 wire 投影。
+- `routecodex-v3-runtime/src/kernel/` 与 `hub_v1/codecs/`：Direct SSE consumers/collapse 与 Relay provider stream materialization 直接依赖旧树、reducer 和 hook 投影。
+
+`routecodex-v3-protocol-ir` 已有 `stream_event` 表与 `decode_stream_event` / `encode_stream_event` 引擎能力，但生产路径零调用；且当前流事件模型是单事件、单 choice/单 part 形态，缺少完整流生命周期与多 choice/candidate/tool-call 索引语义，不能直接切换生产。
+
+### 8.2 目标链路与不变量
+
+统一链路：
+
+1. Runtime SSE transport 保持字节分帧、UTF-8/SSE 校验、keepalive 过滤与完整 attempt 缓冲。
+2. 每个 provider SSE 事件经过 `ProtocolIrEngine::decode_stream_event` 转为 `CanonicalStreamEvent`；未知事件保留为 Extension。
+3. 协议中立的 `StreamAccumulator` 将 canonical 事件折叠为 `CanonicalResponse`（文本/reasoning/tool-call/item/usage/终态/扩展）。
+4. 客户端流式投影优先由协议表从 canonical 事件或 canonical 响应编码，hook 只做业务字段重写，不拥有控制流、路由与健康状态。
+
+不变量：
+
+- 保留完整 attempt 缓冲，不做窗口半帧投影，不向客户端透传内部错误。
+- 未知字段与扩展在 decode/encode 与 accumulator 中无损保留。
+- 同 wire 且无真实改写时继续共享原始 Bytes，不因统一引擎引入额外整树复制。
+- 旧路径只有在对应协议的请求流/响应流/中间语义 100% 对等且回归通过后，才物理删除。
+
+### 8.3 分片计划
+
+1. **SSE 流式累加器基础片**（本片）：在 `routecodex-v3-protocol-ir::stream_accumulator` 落地协议中立 `StreamAccumulator`，消费统一引擎输出的 `CanonicalStreamEvent` 并生成 `CanonicalResponse`，覆盖增量文本、reasoning、tool call 参数拼接、item 生命周期、usage 合并、终态与错误；补齐引擎解码→累加器集成测试。
+2. **流事件模型与表能力补齐片**：扩展 `stream_event` 表/模型以覆盖多 choice/candidate/part、Chat tool_call 索引与 choice 索引分离、Anthropic `message_start`/`message_delta` 生命周期元数据与 block 停止策略、Responses item 增量与扩展保真；为四协议补全流式 fixture 与 roundtrip/零拷贝断言。
+3. **协议逐个切换片**：按 Anthropic → Gemini → OpenAI Chat → Responses 顺序，把 provider stream materialization 与客户端 SSE 投影切到 protocol-ir；每切完一个协议即删除对应旧 SSE tree/reducer/策略与死导出，并跑该协议 relay/direct/集成回归。
+4. **旧 SSE 栈收口片**：全部协议切换并验证后，删除剩余 `sse_tables`/手写 SSE codec/分类器与兼容 facade，更新架构 map 与预算，最终只保留统一引擎与协议表驱动实现。

@@ -25,6 +25,7 @@ pub mod responses_request_inbound;
 pub mod responses_request_outbound;
 pub mod responses_response_inbound;
 pub mod schema;
+pub mod stream_accumulator;
 pub mod tables;
 pub mod types;
 pub mod usage_normalization;
@@ -40,5 +41,6 @@ pub use model::{
     ToolResult, Usage,
 };
 pub use registry::ProtocolRegistry;
+pub use stream_accumulator::{StreamAccumulator, StreamAccumulatorError};
 pub use types::{Direction, NodeKind, ProtocolId};
 pub use wire::{Extensions, WireObject};
