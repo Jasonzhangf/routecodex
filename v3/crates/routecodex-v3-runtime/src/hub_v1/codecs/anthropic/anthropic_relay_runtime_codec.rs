@@ -1,9 +1,9 @@
-use super::usage_normalization::project_v3_anthropic_usage_from_canonical;
 use super::{
     project_v3_responses_reasoning_item_as_anthropic_content, V3AnthropicCodecError,
     V3HubProviderWireProtocol, V3HubTransportIntent,
 };
 use crate::protocol_maps::{map_value as table_map_value, V3TableDirection, V3TableKind};
+use routecodex_v3_protocol_ir::usage_normalization::project_v3_anthropic_usage_from_canonical;
 use serde_json::{json, Value};
 
 const ANTHROPIC_RESPONSE_OUTBOUND_DROP_FIELDS: &[&str] = &[

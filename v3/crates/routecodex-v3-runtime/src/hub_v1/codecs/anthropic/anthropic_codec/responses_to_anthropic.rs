@@ -1,7 +1,4 @@
 use super::super::anthropic_codec_tool_projection::is_native_anthropic_search_tool;
-use super::super::responses_openai_codec::{
-    is_native_search_history_item, responses_image_url, responses_tool_output_content,
-};
 use super::namespace_tool_names::anthropic_tool_call_wire_name;
 use super::reasoning_projection::{
     chat_message_reasoning_as_anthropic_content,
@@ -9,6 +6,9 @@ use super::reasoning_projection::{
 };
 use super::*;
 use provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry;
+use routecodex_v3_protocol_ir::responses_request_inbound::{
+    is_native_search_history_item, responses_image_url, responses_tool_output_content,
+};
 
 pub(super) fn responses_system_as_anthropic_system(value: &Value) -> Option<String> {
     match value {
@@ -838,7 +838,9 @@ pub(super) fn responses_tool_as_anthropic_tool_with_drops(
         })?;
     output.insert(
         "name".to_string(),
-        Value::String(super::super::request_outbound_mcp_names::provider_function_name(&name)),
+        Value::String(
+            routecodex_v3_protocol_ir::request_outbound_mcp_names::provider_function_name(&name),
+        ),
     );
     match tool.get("description").or_else(|| {
         tool.get("function")

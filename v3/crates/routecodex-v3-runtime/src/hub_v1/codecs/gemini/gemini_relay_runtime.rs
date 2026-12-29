@@ -590,7 +590,7 @@ fn project_json_response_with_source(
                     resp02.provider_payload(),
                 );
             if provider_protocol == V3HubProviderWireProtocol::OpenAiChat {
-                let canonical = super::responses_relay_runtime::build_v3_responses_provider_response_from_openai_chat_payload(
+                let canonical = routecodex_v3_protocol_ir::responses_response_inbound::build_v3_responses_provider_response_from_openai_chat_payload(
                     resp02.provider_payload(),
                     &chat_req,
                 )

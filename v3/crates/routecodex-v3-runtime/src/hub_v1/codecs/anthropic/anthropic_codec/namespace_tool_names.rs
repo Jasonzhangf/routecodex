@@ -4,7 +4,7 @@ pub(super) fn anthropic_tool_call_wire_name(name: &str, is_custom: bool) -> Stri
     if is_custom {
         name.to_owned()
     } else {
-        super::super::request_outbound_mcp_names::provider_function_name(name)
+        routecodex_v3_protocol_ir::request_outbound_mcp_names::provider_function_name(name)
     }
 }
 

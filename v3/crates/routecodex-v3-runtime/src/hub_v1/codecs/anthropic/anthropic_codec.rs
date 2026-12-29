@@ -11,8 +11,8 @@ use super::anthropic_request_field_projection::{
     reject_responses_reasoning_summary_for_anthropic, responses_metadata_as_anthropic_metadata,
     validate_responses_cache_and_store_for_anthropic,
 };
-use super::client_metadata_projection::unsupported_client_metadata_paths;
 use crate::projection_drop_log::{V3ProjectionDropContext, V3ProjectionDropRecord};
+use routecodex_v3_protocol_ir::request_outbound_metadata::unsupported_client_metadata_paths;
 use std::collections::{HashMap, HashSet};
 
 pub(super) const ANTHROPIC_SUMMARY_POLICIES: &[(&str, bool)] =
@@ -77,7 +77,6 @@ mod reasoning_projection;
 mod response_projection;
 #[path = "anthropic_codec/responses_to_anthropic.rs"]
 mod responses_to_anthropic;
-use super::usage_normalization::project_v3_responses_usage_from_canonical;
 use message_encoding::non_empty_string;
 pub use projection_context::V3AnthropicResponsesProjectionContext;
 pub(crate) use reasoning_projection::project_v3_responses_reasoning_item_as_anthropic_content;
@@ -94,6 +93,7 @@ use responses_to_anthropic::{
     responses_system_as_anthropic_system, responses_tool_choice_as_anthropic_tool_choice,
     responses_tools_for_anthropic_wire_with_drops,
 };
+use routecodex_v3_protocol_ir::usage_normalization::project_v3_responses_usage_from_canonical;
 
 const ANTHROPIC_REQUEST_EXTENSION: &str = "anthropic_request";
 const ANTHROPIC_REASONING_EXTENSION: &str = "anthropic_reasoning";

@@ -72,8 +72,8 @@ pub(crate) use routecodex_v3_protocol_ir::openai_chat_response_outbound::{
 /// SSE 终帧共用；禁止在投影层各自复制一份转换）。
 ///
 /// 输入侧语义判定与 `effective_input` / `cached` 推导唯一真源是
-/// `super::usage_normalization::split_v3_canonical_usage_cache`，本模块只做字段名投影。
-pub(crate) use super::usage_normalization::project_v3_chat_usage_from_canonical;
+/// `routecodex_v3_protocol_ir::usage_normalization::split_v3_canonical_usage_cache`，本模块只做字段名投影。
+pub(crate) use routecodex_v3_protocol_ir::usage_normalization::project_v3_chat_usage_from_canonical;
 
 /// Incremental Anthropic wire-event to OpenAI Chat client transducer.
 ///

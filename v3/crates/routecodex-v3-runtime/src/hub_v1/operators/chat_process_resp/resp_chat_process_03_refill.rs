@@ -342,7 +342,10 @@ pub(crate) fn build_v3_chat_process_refill_continuation_request(
         ) {
             Ok(contribution) => {
                 if contribution.messages.iter().any(|message| {
-                    crate::hub_v1::responses_openai_codec::native_search_item(message).is_some()
+                    routecodex_v3_protocol_ir::responses_request_inbound::native_search_item(
+                        message,
+                    )
+                    .is_some()
                 }) {
                     // Re-enter through native input so the next ingress decodes
                     // the search history again at its normal trust boundary.
@@ -427,7 +430,7 @@ pub(crate) fn build_v3_chat_process_refill_continuation_request(
                                 "refill continuation cannot convert a business Responses message to a Chat assistant message: {error}"
                             )
                         })?;
-                    crate::hub_v1::responses_openai_codec::
+                    routecodex_v3_protocol_ir::responses_request_inbound::
                         append_v3_openai_chat_message_preserving_tool_adjacency(
                             messages,
                             &mut pending_tool_message_index,
@@ -454,7 +457,7 @@ pub(crate) fn build_v3_chat_process_refill_continuation_request(
                             &item,
                         )
                     {
-                        crate::hub_v1::responses_openai_codec::
+                        routecodex_v3_protocol_ir::responses_request_inbound::
                             append_v3_openai_chat_message_preserving_tool_adjacency(
                                 messages,
                                 &mut pending_tool_message_index,
@@ -669,7 +672,7 @@ impl V3RefillPlainReasoning {
         finalized: &Value,
         request: &V3HubReqChatProcess04Governed,
     ) -> Option<Self> {
-        use crate::hub_v1::responses_openai_codec::RESPONSES_REASONING_ITEMS_EXTENSION;
+        use routecodex_v3_protocol_ir::responses_request_inbound::RESPONSES_REASONING_ITEMS_EXTENSION;
         let (_, restore_plain) = refill_association(request.previous.previous.entry_protocol);
         if !restore_plain {
             return None;
