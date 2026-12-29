@@ -33,7 +33,7 @@ fn project_sse_event_payload(
 struct AnthropicChatSseUnfoldState {
     provider: routecodex_v3_provider_responses::V3ProviderSseStream,
     decoder: routecodex_v3_sse::SseIncrementalDecoder,
-    transducer: V3OpenAiChatAnthropicSseTransducer,
+    transducer: routecodex_v3_protocol_ir::anthropic_chat_stream::V3OpenAiChatAnthropicSseTransducer,
     pending: VecDeque<(Vec<u8>, bool)>,
     done_seen: bool,
     finished: bool,
@@ -58,7 +58,7 @@ fn project_anthropic_sse_as_openai_chat_stream(
         decoder: routecodex_v3_sse::SseIncrementalDecoder::new(
             routecodex_v3_sse::SseTransportLimits::default(),
         ),
-        transducer: V3OpenAiChatAnthropicSseTransducer::new(false),
+        transducer: routecodex_v3_protocol_ir::anthropic_chat_stream::V3OpenAiChatAnthropicSseTransducer::new(),
         pending: VecDeque::new(),
         done_seen: false,
         finished: false,

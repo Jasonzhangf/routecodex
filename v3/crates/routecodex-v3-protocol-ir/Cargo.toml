@@ -9,7 +9,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+pipeline_runtime.workspace = true
 provider-compat-core.workspace = true
+routecodex-v3-config = { path = "../routecodex-v3-config" }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true

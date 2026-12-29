@@ -215,3 +215,15 @@
 2. **流事件模型与表能力补齐片**：扩展 `stream_event` 表/模型以覆盖多 choice/candidate/part、Chat tool_call 索引与 choice 索引分离、Anthropic `message_start`/`message_delta` 生命周期元数据与 block 停止策略、Responses item 增量与扩展保真；为四协议补全流式 fixture 与 roundtrip/零拷贝断言。
 3. **协议逐个切换片**：按 Anthropic → Gemini → OpenAI Chat → Responses 顺序，把 provider stream materialization 与客户端 SSE 投影切到 protocol-ir；每切完一个协议即删除对应旧 SSE tree/reducer/策略与死导出，并跑该协议 relay/direct/集成回归。
 4. **旧 SSE 栈收口片**：全部协议切换并验证后，删除剩余 `sse_tables`/手写 SSE codec/分类器与兼容 facade，更新架构 map 与预算，最终只保留统一引擎与协议表驱动实现。
+
+### 8.4 已落地进度：Anthropic 第一协议片（2026-12-29）
+
+- 新增 `routecodex-v3-protocol-ir::anthropic_stream`：保留 `V3AnthropicSseReducerState` / `V3AnthropicSseTreeError` API 与全部兼容语义（stopped-block delta、signature/thinking 兼容块、未知字段扩展保留、usage 合并、错误终态）；事件分类改为经 `ProtocolIrEngine::decode_stream_event(ProtocolId::Anthropic, ...)`，未匹配时回退事件类型表；关联 `ProtocolRegistry`/`HookRegistry` 进程内单例加载。
+- 新增 `routecodex-v3-protocol-ir::anthropic_chat_stream`：Anthropic provider SSE -> OpenAI Chat 客户端 SSE 增量转导器；同样经统一引擎分类，接管原 runtime `V3OpenAiChatAnthropicSseTransducer` 的 chat chunk、tool_use、reasoning_content、finish_reason 表映射与 usage 投影，删除始终为 `false` 的 `local_web_search` 死分支及 web_search 工具名死表。
+- 生产切换完成：
+  1. `responses_relay_runtime/provider_stream_materialization.rs` 改为直接引用 `routecodex_v3_protocol_ir::anthropic_stream`；
+  2. `openai_chat_relay_runtime_sse.rs` 改为直接引用 `routecodex_v3_protocol_ir::anthropic_chat_stream::V3OpenAiChatAnthropicSseTransducer`，`openai_chat_codec.rs` 物理删除旧 387 行转导器实现与死 helper；
+  3. 物理删除 `routecodex-v3-protocols/src/sse_trees/anthropic_sse_tree.rs`（1173 行）与 `anthropic_stopped_delta_policy.rs`（215 行），`hub_v1.rs` 与 `sse_trees/mod.rs` 删除对应声明/重导出；stopped-delta 判定改为 `protocol-ir::anthropic_stopped_delta` 的纯函数直调决策表（不再包一层无意义的单芯片壳，并删除已失去电路的 registry 行）；
+  4. 从 `sse_terminal_fsm.rs` 删除已无生产调用方的 `V3UpstreamSseProtocol::Anthropic` 变体、Anthropic 专用 guard 分支与 Anthropic 单测。
+- 验证：`cargo check --workspace --all-targets` 零错误零警告；protocol-ir 全量（含 `anthropic_stream` 14 项）、protocols 全量 26 项、runtime lib 386 项、Anthropic relay 20、Responses 字段对等 14、OpenAI Chat relay 47、Chat codec characterization 3、Anthropic provider wire 10、Responses Anthropic provider wire 20、hub relay 请求/响应语义 14/13 等全部通过。
+- 预算与收益：`routecodex-v3-protocol-ir` 预算更新为 22167；全库生产 LOC 从基线 198666 降至 198072（净减 594 行），runtime 累计 -8873、protocols 累计 -2339。剩余旧 SSE 栈（OpenAI Chat / Responses / Gemini 及运行时分类器）按第 8.3 节继续逐个协议迁移与删除。
