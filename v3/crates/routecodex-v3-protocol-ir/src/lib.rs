@@ -4,7 +4,6 @@
 //! architecture. It owns the canonical typed model and table engine only; runtime
 //! routing, transport, provider compatibility policy and control state stay outside.
 
-pub mod anthropic_chat_stream;
 pub mod anthropic_stopped_delta;
 pub mod anthropic_stream;
 pub mod chip_registry;

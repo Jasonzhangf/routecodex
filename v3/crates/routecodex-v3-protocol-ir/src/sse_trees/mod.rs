@@ -1,5 +1,6 @@
 pub mod openai_chat_delta_policy;
 pub mod openai_chat_sse_tree;
+pub mod relay_sse;
 pub mod responses_sse_tree;
 pub mod sse_table_engine;
 pub mod sse_terminal_fsm;
