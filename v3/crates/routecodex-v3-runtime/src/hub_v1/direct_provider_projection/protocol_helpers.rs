@@ -71,31 +71,7 @@ pub(crate) fn v3_strip_client_response_id_enabled_for_server(
 
 /// 客户端响应 id 剥离唯一入口：把 Responses body 中顶层 `id`（或嵌套
 /// `response.id`）替换为空串。JSON 路径与 SSE data 帧共用，返回是否改写。
-pub(crate) fn strip_v3_response_id_from_json_body(body: &mut serde_json::Value) -> bool {
-    let mut changed = false;
-    if let Some(object) = body.as_object_mut() {
-        if object
-            .get("id")
-            .is_some_and(|id| !id.as_str().unwrap_or("").is_empty())
-        {
-            object.insert("id".to_string(), serde_json::Value::String(String::new()));
-            changed = true;
-        }
-        if let Some(response) = object
-            .get_mut("response")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            if response
-                .get("id")
-                .is_some_and(|id| !id.as_str().unwrap_or("").is_empty())
-            {
-                response.insert("id".to_string(), serde_json::Value::String(String::new()));
-                changed = true;
-            }
-        }
-    }
-    changed
-}
+pub(crate) use routecodex_v3_protocol_ir::responses_response_outbound::strip_v3_response_id_from_json_body;
 
 pub(crate) async fn project_provider_raw_to_client_payload_with_plan_and_projection(
     raw: V3ProviderResp14Raw,

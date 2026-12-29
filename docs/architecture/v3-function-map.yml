@@ -4789,9 +4789,12 @@ features:
   owner_scope: Protocol-neutral typed IR, embedded adapter registry, shared
     capability hooks and one declarative conversion engine for inbound/outbound
     request and response conversion. OpenAI Chat client request inbound,
-    Responses provider response normalization and Responses client completed
-    response outbound now run through the unified engine behind a temporary
-    runtime JSON bridge; Gemini and Responses client request inbound final
+    Responses provider response normalization, Responses client completed
+    response outbound, Responses client response JSON body projection and
+    Responses client progress/terminal SSE frame construction now live in
+    protocol-ir; Responses provider response normalization keeps the temporary
+    runtime JSON bridge while Responses client response outbound uses the
+    embedded registry directly; Gemini and Responses client request inbound final
     assemblies, the OpenAI Chat provider response to Responses semantic
     assembly, Responses provider request outbound assembly, OpenAI Chat
     client response outbound assembly, Anthropic client request inbound, request outbound and

@@ -1,4 +1,5 @@
 use crate::diagnostics::ProtocolIrError;
+use crate::engine::ProtocolIrEngine;
 use crate::hooks::HookRegistry;
 use crate::schema::{field_is_declared, schema_for, SCHEMA_NODES};
 use crate::tables::{
@@ -6,7 +7,7 @@ use crate::tables::{
 };
 use crate::types::{Direction, NodeKind, ProtocolId};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const OPENAI_CHAT_TABLE: &str = include_str!("../tables/openai_chat.adapter.json");
 const RESPONSES_TABLE: &str = include_str!("../tables/responses.adapter.json");
@@ -1069,4 +1070,28 @@ impl HookRegistry {
     ) -> Result<(), ProtocolIrError> {
         self.validate_table(table, direction)
     }
+}
+
+/// Process-wide embedded adapter tables shared by protocol helpers that run
+/// the unified engine without an external registry handle.
+pub(crate) struct EmbeddedProtocolIr {
+    hooks: HookRegistry,
+    registry: ProtocolRegistry,
+}
+
+impl EmbeddedProtocolIr {
+    pub(crate) fn engine(&self) -> ProtocolIrEngine<'_> {
+        ProtocolIrEngine::new(&self.registry, &self.hooks)
+    }
+}
+
+pub(crate) fn embedded_protocol_ir() -> Option<&'static EmbeddedProtocolIr> {
+    static INSTANCE: OnceLock<Option<EmbeddedProtocolIr>> = OnceLock::new();
+    INSTANCE
+        .get_or_init(|| {
+            let hooks = HookRegistry::new();
+            let registry = ProtocolRegistry::load_embedded(&hooks).ok()?;
+            Some(EmbeddedProtocolIr { hooks, registry })
+        })
+        .as_ref()
 }
