@@ -3,7 +3,7 @@ use super::{
     project_v3_responses_reasoning_item_as_anthropic_content, V3AnthropicCodecError,
     V3HubProviderWireProtocol, V3HubTransportIntent,
 };
-use crate::protocol_tables::{map_value as table_map_value, V3TableDirection, V3TableKind};
+use crate::protocol_maps::{map_value as table_map_value, V3TableDirection, V3TableKind};
 use serde_json::{json, Value};
 
 const ANTHROPIC_RESPONSE_OUTBOUND_DROP_FIELDS: &[&str] = &[

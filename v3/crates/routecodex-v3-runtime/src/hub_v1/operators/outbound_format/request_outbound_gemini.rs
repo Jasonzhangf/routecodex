@@ -1402,11 +1402,11 @@ fn gemini_nonempty_string(value: &Value, path: &str) -> Result<String, String> {
 
 fn gemini_tool_choice_mode(value: &str) -> Result<Option<String>, String> {
     let normalized = value.trim().to_ascii_lowercase();
-    crate::protocol_tables::map_value(
-        crate::protocol_tables::V3TableKind::ToolChoice,
+    crate::protocol_maps::map_value(
+        crate::protocol_maps::V3TableKind::ToolChoice,
         "gemini",
         &normalized,
-        crate::protocol_tables::V3TableDirection::Outbound,
+        crate::protocol_maps::V3TableDirection::Outbound,
     )
     .map_err(|error| format!("Gemini tool_choice_map lookup failed: {error}"))
     .map(|mode| mode.map(str::to_owned))

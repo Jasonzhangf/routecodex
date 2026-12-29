@@ -1,5 +1,5 @@
 use super::V3HubEntryProtocol;
-use crate::protocol_tables::responses_item_extension_field_pairs;
+use crate::protocol_maps::responses_item_extension_field_pairs;
 use provider_compat_core::namespace_tools::resolve_responses_tool_declarations;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;

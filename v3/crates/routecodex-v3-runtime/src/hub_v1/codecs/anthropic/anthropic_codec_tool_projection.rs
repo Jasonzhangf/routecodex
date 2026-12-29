@@ -41,11 +41,11 @@ pub(super) fn anthropic_tool_choice_as_responses_tool_choice(value: &Value) -> V
     // anthropic tool_choice type -> hub -> responses type（查表；未命中保持原样）
     if object.get("type").and_then(Value::as_str) == Some("tool") {
         if let Some(name) = object.get("name").and_then(Value::as_str) {
-            let responses_type = crate::protocol_tables::map_value(
-                crate::protocol_tables::V3TableKind::ToolChoice,
+            let responses_type = crate::protocol_maps::map_value(
+                crate::protocol_maps::V3TableKind::ToolChoice,
                 "responses",
                 "tool",
-                crate::protocol_tables::V3TableDirection::Outbound,
+                crate::protocol_maps::V3TableDirection::Outbound,
             )
             .ok()
             .flatten()

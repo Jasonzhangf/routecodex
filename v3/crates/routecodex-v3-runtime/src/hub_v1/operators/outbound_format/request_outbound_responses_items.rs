@@ -1,4 +1,4 @@
-use crate::protocol_tables::{
+use crate::protocol_maps::{
     map_value as table_map_value, responses_item_extension_field_pairs, V3TableDirection,
     V3TableKind,
 };

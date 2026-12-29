@@ -1,5 +1,5 @@
 use super::{V3AnthropicCodecError, ANTHROPIC_REASONING_EXTENSION};
-use crate::protocol_tables::{map_value as table_map_value, V3TableDirection, V3TableKind};
+use crate::protocol_maps::{map_value as table_map_value, V3TableDirection, V3TableKind};
 use serde_json::{json, Map, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

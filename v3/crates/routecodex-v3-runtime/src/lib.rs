@@ -15,7 +15,7 @@ pub mod kernel;
 mod memory_capture;
 pub mod nodes;
 pub mod operation_runner;
-pub use routecodex_v3_protocol_ir::protocol_maps as protocol_tables;
+pub use routecodex_v3_protocol_ir::protocol_maps;
 pub use routecodex_v3_protocols::projection_drop_log;
 mod error_source_api;
 mod global_probe_api;
