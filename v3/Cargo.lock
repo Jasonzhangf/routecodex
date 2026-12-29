@@ -87,13 +87,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "appsdk-swift"
-version = "1.0.0"
-dependencies = [
- "appsdk-table-engine",
-]
-
-[[package]]
 name = "appsdk-table-engine"
 version = "0.1.0"
 dependencies = [

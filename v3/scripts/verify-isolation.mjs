@@ -65,6 +65,24 @@ export function cargoMetadataFailures(env = process.env, warn = () => {}, runCar
       }
     }
   }
+  const packages = new Map(metadata.packages.map((pkg) => [pkg.id, pkg]));
+  const hasTarget = (pkg, name, kind) =>
+    pkg.targets.some((target) => target.name === name && target.kind.includes(kind));
+  const requiredTargets = [
+    ['routecodex-v3-cli', 'rccv3', 'bin'],
+    ['appsdk-table-engine', 'appsdk_table_engine', 'lib'],
+  ];
+  const swiftManifest = resolve(v3Root, 'bindings/swift/Cargo.toml');
+  for (const field of ['workspace_members', 'workspace_default_members']) {
+    const members = metadata[field].map((id) => packages.get(id));
+    failures.push(...requiredTargets
+      .filter(([name, target, kind]) => !members.some((pkg) => pkg.name === name && hasTarget(pkg, target, kind)))
+      .map(([name, target, kind]) => `${field}: missing ${name} ${kind} ${target}`));
+    failures.push(...members
+      .filter((pkg) => pkg.name === 'appsdk-swift' || resolve(pkg.manifest_path) === swiftManifest ||
+        hasTarget(pkg, 'appsdk_swift', 'staticlib'))
+      .map((pkg) => `${field}: unexpected Swift binding ${pkg.name} (${pkg.manifest_path})`));
+  }
   for (const crate of ['provider-compat-core']) {
     const owners = metadata.packages.filter((pkg) => pkg.name === crate);
     if (owners.length !== 1 || !isInside(v3Root, resolve(owners[0]?.manifest_path ?? '/'))) {

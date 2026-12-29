@@ -7,6 +7,26 @@ description: "RouteCodex 隔离实证验证：启动独立多协议配置与双�
 
 本 Skill 是 AppSDK 要求的项目级唯一公开入口实证验证环境（`.appsdk/project.json` 的 `blackbox_test_command` 与 `verification_skill`）。它只驱动本次启动的隔离实例，不连接或修改生产 `~/.rcc/config.toml`、`4444`/`7777`/`8777` listener 或其他用户的进程。
 
+## 工作区与候选验证
+
+工作区成员移除后，在仓库根目录执行以下检查；`v3/node_modules` 须已具备 `v3/package-lock.json` 对应的本地依赖：
+
+```bash
+(cd v3 && node scripts/verify-isolation.mjs)
+(cd v3 && cargo metadata --locked --no-deps --format-version 1)
+```
+
+隔离检查须通过。核对 metadata 的 `workspace_members` 与 `workspace_default_members` 仍包含共享库 `provider-compat-core`、`appsdk-table-engine`（目录 `crates/routecodex-v3-fsm`）和 CLI 包 `routecodex-v3-cli`，且 CLI 的 `targets` 保留 `rccv3` binary。当前 `v3/Cargo.toml` 未显式设置 `default-members`，以 metadata 的实际结果为准。
+
+对已构建的候选，直接指定原路径执行既有隔离闭环，不复制、不安装、不签名：
+
+```bash
+VERIFY_RCCV3_BIN="$PWD/v3/target/debug/rccv3" \
+  .agents/skills/verify-routecodex/scripts/verify-routecodex.sh all
+```
+
+release 候选改用 `$PWD/v3/target/release/rccv3`；从 `launch/binary-identity.txt` 和 `run.json` 核对本次实际使用的路径与版本。
+
 ## Launch
 
 在仓库根目录运行：
