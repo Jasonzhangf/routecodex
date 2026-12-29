@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+provider-compat-core.workspace = true
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 thiserror.workspace = true

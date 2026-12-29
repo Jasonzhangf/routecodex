@@ -445,78 +445,20 @@ pub(crate) fn project_gemini_store_to_wire(
     source: &mut Value,
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) -> Result<(), String> {
-    let Some(row) = source.as_object_mut() else {
-        return Ok(());
-    };
-    project_gemini_store_to_wire_map(row, drops)
-}
-
-pub(crate) fn project_gemini_store_to_wire_map(
-    row: &mut Map<String, Value>,
-    drops: &mut Vec<V3ProjectionDropRecord>,
-) -> Result<(), String> {
-    let root_store = row.get("store").cloned();
-    let extension_store = row
-        .get("routecodex_chat_extension")
-        .and_then(Value::as_object)
-        .and_then(|extension| extension.get("responses_request"))
-        .and_then(Value::as_object)
-        .and_then(|responses_request| responses_request.get("store"))
-        .cloned();
-    for (path, value) in [
-        ("$.store", root_store.as_ref()),
-        (
-            "$.routecodex_chat_extension.responses_request.store",
-            extension_store.as_ref(),
-        ),
-    ] {
-        if value.is_some_and(|value| !value.is_boolean()) {
-            return Err(format!(
-                "MalformedOutboundField target_protocol=gemini path={path}"
-            ));
-        }
-    }
-    if matches!((root_store.as_ref(), extension_store.as_ref()), (Some(root), Some(extension)) if root != extension)
-    {
-        return Err("ConflictingOutboundFields target_protocol=gemini path=$.store".to_string());
-    }
-    let Some(value) = root_store.or(extension_store) else {
-        return Ok(());
-    };
-    let record_path = if row.contains_key("store") {
-        "$.store"
-    } else {
-        "$.routecodex_chat_extension.responses_request.store"
-    };
-    drops.push(V3ProjectionDropRecord::new(
-        "gemini",
-        record_path,
-        "unmapped_target_protocol_field_unrepresentable",
-        value,
-        "project_gemini_store_to_wire",
-    ));
-    row.remove("store");
-    let mut remove_extension = false;
-    if let Some(extension) = row
-        .get_mut("routecodex_chat_extension")
-        .and_then(Value::as_object_mut)
-    {
-        let mut remove_responses_request = false;
-        if let Some(responses_request) = extension
-            .get_mut("responses_request")
-            .and_then(Value::as_object_mut)
-        {
-            responses_request.remove("store");
-            remove_responses_request = responses_request.is_empty();
-        }
-        if remove_responses_request {
-            extension.remove("responses_request");
-        }
-        remove_extension = extension.is_empty();
-    }
-    if remove_extension {
-        row.remove("routecodex_chat_extension");
-    }
+    let mut protocol_drops = Vec::new();
+    routecodex_v3_protocol_ir::gemini_request_outbound::project_gemini_store_to_wire(
+        source,
+        &mut protocol_drops,
+    )?;
+    drops.extend(protocol_drops.into_iter().map(|drop| {
+        V3ProjectionDropRecord::new(
+            drop.target_protocol,
+            drop.json_path,
+            drop.reason,
+            drop.canonical_value,
+            drop.drop_site,
+        )
+    }));
     Ok(())
 }
 
@@ -1158,23 +1100,7 @@ fn project_openai_responses_reasoning_extensions_to_reasoning(
     Ok(())
 }
 
-pub(super) fn json_path_child(parent: &str, key: &str) -> String {
-    // An empty key must take the quoted branch: the bare form would render as
-    // `$.`, which the path reader rejects, so the drop would be recorded
-    // without ever being removed from the wire.
-    if !key.is_empty()
-        && key
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-    {
-        format!("{parent}.{key}")
-    } else {
-        format!(
-            "{parent}[{}]",
-            serde_json::to_string(key).unwrap_or_else(|_| "\"?\"".to_string())
-        )
-    }
-}
+pub(super) use routecodex_v3_protocol_ir::outbound_projection::json_path_child;
 
 fn collect_unmapped_outbound_field_paths(
     source: &Value,

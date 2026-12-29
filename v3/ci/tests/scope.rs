@@ -570,7 +570,7 @@ fn cargo_scope_covers_leaf_dependents_shared_crates_and_pushes() {
         (
             "cargo-compat",
             "provider-compat-core",
-            "-p provider-compat-core -p routecodex-v3-protocols -p routecodex-v3-provider-responses -p routecodex-v3-runtime -p routecodex-v3-target",
+            "-p provider-compat-core -p routecodex-v3-protocol-ir -p routecodex-v3-protocols -p routecodex-v3-provider-responses -p routecodex-v3-runtime -p routecodex-v3-target",
             false,
         ),
         (

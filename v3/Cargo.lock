@@ -1382,6 +1382,7 @@ dependencies = [
 name = "routecodex-v3-protocol-ir"
 version = "0.1.0"
 dependencies = [
+ "provider-compat-core",
  "serde",
  "serde_json",
  "thiserror 1.0.69",

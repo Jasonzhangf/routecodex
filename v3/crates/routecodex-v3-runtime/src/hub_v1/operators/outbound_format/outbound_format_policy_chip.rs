@@ -2,8 +2,8 @@
 //! Pure outbound-format selection and classification policy circuit.
 //!
 //! The tables below are the single owner for provider-wire names, Chat role
-//! families, Responses text-format classes, Gemini reasoning effort levels and
-//! reasoning capability tags. The `StaticChain` circuit resolves the standard
+//! families, Responses text-format classes and tool-declaration projection
+//! classifications. The `StaticChain` circuit resolves the standard
 //! transport intent (`stream` emission) from entry/target/intent facts; all
 //! discrete classification is table-driven, the shell keeps no second policy.
 
@@ -46,9 +46,6 @@ const RESPONSES_TEXT_FORMAT_CLASSES: &[(&str, ResponsesTextFormatClass)] = &[
 
 // @table:decisions object=ChatRoleWireAlias module=outbound-format
 const ROLE_WIRE_ALIASES: &[(&str, &str)] = &[("developer", "system")];
-
-// @table:decisions object=GeminiNativeRoleAlias module=outbound-format
-const GEMINI_NATIVE_ROLE_ALIASES: &[(&str, &str)] = &[("assistant", "model")];
 
 const RETAINED_TOOL_RESULT_PART_TYPES: &[(&str, bool)] = &[("image_url", true), ("file", true)];
 
@@ -95,33 +92,6 @@ const FUNCTION_TOOL_RETAINED_FIELDS: &[(&str, bool)] = &[
     ("strict", true),
 ];
 
-const GEMINI_TOOL_CHOICE_FIELDS: &[(&str, bool)] = &[
-    ("type", true),
-    ("mode", true),
-    ("allowed_function_names", true),
-    ("allowedFunctionNames", true),
-    ("name", true),
-    ("function", true),
-];
-
-const GEMINI_NATIVE_RESTORED_EXCLUDED_FIELDS: &[(&str, bool)] = &[
-    ("tools", true),
-    ("toolConfig", true),
-    ("generationConfig", true),
-];
-
-const GEMINI_EXCLUDED_TOOL_DECLARATION_TYPES: &[(&str, bool)] =
-    &[("namespace", true), ("function", true), ("custom", true)];
-
-const GEMINI_REASONING_EFFORT_LEVELS: &[(&str, bool)] = &[
-    ("minimal", true),
-    ("low", true),
-    ("medium", true),
-    ("high", true),
-];
-
-const GEMINI_REASONING_CAPABILITIES: &[(&str, bool)] = &[("reasoning", true), ("thinking", true)];
-
 /// Cold policy carrying every outbound-format decision table. The circuit and
 /// the pure lookup helpers read through this typed cold slot; no `()` policy.
 pub(crate) struct V3OutboundFormatPolicyColdTable {
@@ -131,7 +101,6 @@ pub(crate) struct V3OutboundFormatPolicyColdTable {
     tool_result_roles: &'static [(&'static str, bool)],
     format_classes: &'static [(&'static str, ResponsesTextFormatClass)],
     role_aliases: &'static [(&'static str, &'static str)],
-    gemini_role_aliases: &'static [(&'static str, &'static str)],
     retained_part_types: &'static [(&'static str, bool)],
     unmapped_search_kinds: &'static [(&'static str, bool)],
     required_choice_kinds: &'static [(&'static str, bool)],
@@ -140,11 +109,6 @@ pub(crate) struct V3OutboundFormatPolicyColdTable {
     custom_tool_fields: &'static [(&'static str, bool)],
     tool_search_fields: &'static [(&'static str, bool)],
     function_tool_fields: &'static [(&'static str, bool)],
-    gemini_tool_choice_fields: &'static [(&'static str, bool)],
-    gemini_native_excluded_fields: &'static [(&'static str, bool)],
-    gemini_excluded_tool_decl_types: &'static [(&'static str, bool)],
-    effort_levels: &'static [(&'static str, bool)],
-    reasoning_capabilities: &'static [(&'static str, bool)],
 }
 
 const DEFAULT_COLD: V3OutboundFormatPolicyColdTable = V3OutboundFormatPolicyColdTable {
@@ -154,7 +118,6 @@ const DEFAULT_COLD: V3OutboundFormatPolicyColdTable = V3OutboundFormatPolicyCold
     tool_result_roles: TOOL_RESULT_ROLES,
     format_classes: RESPONSES_TEXT_FORMAT_CLASSES,
     role_aliases: ROLE_WIRE_ALIASES,
-    gemini_role_aliases: GEMINI_NATIVE_ROLE_ALIASES,
     retained_part_types: RETAINED_TOOL_RESULT_PART_TYPES,
     unmapped_search_kinds: UNMAPPED_OPENAI_SEARCH_KINDS,
     required_choice_kinds: REQUIRED_TOOL_CHOICE_KINDS,
@@ -163,11 +126,6 @@ const DEFAULT_COLD: V3OutboundFormatPolicyColdTable = V3OutboundFormatPolicyCold
     custom_tool_fields: CUSTOM_TOOL_RETAINED_FIELDS,
     tool_search_fields: TOOL_SEARCH_RETAINED_FIELDS,
     function_tool_fields: FUNCTION_TOOL_RETAINED_FIELDS,
-    gemini_tool_choice_fields: GEMINI_TOOL_CHOICE_FIELDS,
-    gemini_native_excluded_fields: GEMINI_NATIVE_RESTORED_EXCLUDED_FIELDS,
-    gemini_excluded_tool_decl_types: GEMINI_EXCLUDED_TOOL_DECLARATION_TYPES,
-    effort_levels: GEMINI_REASONING_EFFORT_LEVELS,
-    reasoning_capabilities: GEMINI_REASONING_CAPABILITIES,
 };
 
 /// Hot transport-intent facts sampled at the outbound request boundary.
@@ -286,15 +244,6 @@ pub(crate) fn is_tool_result_role(role: &str) -> bool {
     enabled_key(DEFAULT_COLD.tool_result_roles, role)
 }
 
-/// Gemini native wire role for a canonical Chat role; unknown roles map to `user`.
-pub(crate) fn gemini_native_role(role: &str) -> &'static str {
-    select(DEFAULT_COLD.gemini_role_aliases, |(candidate, _)| {
-        cmp::eq(*candidate, role)
-    })
-    .map(|(_, alias)| *alias)
-    .unwrap_or("user")
-}
-
 /// Classify a Responses `text.format` type into its outbound projection class.
 pub(crate) fn classify_responses_text_format(format_type: &str) -> ResponsesTextFormatClass {
     select(DEFAULT_COLD.format_classes, |(candidate, _)| {
@@ -359,31 +308,6 @@ pub(crate) fn function_tool_retained_fields() -> &'static [(&'static str, bool)]
     DEFAULT_COLD.function_tool_fields
 }
 
-/// Field accepted on a Gemini `tool_choice` object.
-pub(crate) fn is_gemini_tool_choice_field(field: &str) -> bool {
-    enabled_key(DEFAULT_COLD.gemini_tool_choice_fields, field)
-}
-
-/// Native Gemini request field excluded from the restored native record.
-pub(crate) fn is_gemini_native_excluded_field(field: &str) -> bool {
-    enabled_key(DEFAULT_COLD.gemini_native_excluded_fields, field)
-}
-
-/// Tool declaration type excluded from the Gemini native tools array.
-pub(crate) fn is_gemini_excluded_tool_declaration_type(kind: &str) -> bool {
-    enabled_key(DEFAULT_COLD.gemini_excluded_tool_decl_types, kind)
-}
-
-/// Recognized Gemini reasoning effort level (`minimal`/`low`/`medium`/`high`).
-pub(crate) fn is_gemini_reasoning_effort_level(level: &str) -> bool {
-    enabled_key(DEFAULT_COLD.effort_levels, level)
-}
-
-/// Recognized model capability tag that enables Gemini reasoning projection.
-pub(crate) fn supports_gemini_reasoning(capability: &str) -> bool {
-    enabled_key(DEFAULT_COLD.reasoning_capabilities, capability)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,13 +334,6 @@ mod tests {
         assert!(!is_non_assistant_role("assistant"));
         assert!(is_tool_result_role("tool"));
         assert!(!is_tool_result_role("assistant"));
-    }
-
-    #[test]
-    fn gemini_native_role_maps_assistant_to_model_and_others_to_user() {
-        assert_eq!(gemini_native_role("assistant"), "model");
-        assert_eq!(gemini_native_role("user"), "user");
-        assert_eq!(gemini_native_role("system"), "user");
     }
 
     #[test]
@@ -464,17 +381,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn gemini_reasoning_levels_and_capabilities_are_recognized() {
-        for level in ["minimal", "low", "medium", "high"] {
-            assert!(is_gemini_reasoning_effort_level(level));
-        }
-        assert!(!is_gemini_reasoning_effort_level("ultra"));
-        for capability in ["reasoning", "thinking"] {
-            assert!(supports_gemini_reasoning(capability));
-        }
-        assert!(!supports_gemini_reasoning("vision"));
     }
 }
