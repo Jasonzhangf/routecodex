@@ -4803,7 +4803,7 @@ features:
   - case: provider_http_exhaustion
     level: installed_consumer
     fixtures: [provider-error-exhaustion]
-    expects: the only Provider returns a complete HTTP 429 and the client receives that status and exact error body
+    expects: the only Provider returns a complete HTTP 429; its status, body and raw error stay internal and the uncommitted/non-streaming client transport closes without an HTTP status or response body
     matrix: v3/scripts/tests/v3-protocol-live-mock-matrix.mjs
     manifest: v3/fixtures/protocol-live-mock-matrix/manifest.json
   - case: provider_stream_cut_recovery
