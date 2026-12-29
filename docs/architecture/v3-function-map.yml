@@ -4809,7 +4809,13 @@ features:
     provider-wire construction, normalization and field projection
     (`routecodex-v3-protocol-ir::openai_chat_request_outbound`, runtime keeps
     only a thin projection-drop adapter), and request process token-limit
-    alias normalization no
+    alias normalization, Direct protocol-path request key extraction/rewrite
+    (`routecodex-v3-protocol-ir::direct_request_key_hooks`), Direct/Relay typed
+    SSE hook catalog, Direct client typed projection, Responses item-id
+    reconciliation, Chat client SSE collapse, SSE chunk compat rewrites, shared
+    provider SSE first-frame classification and Gemini Direct endpoint binding
+    (`routecodex-v3-protocol-ir::direct_sse` / `provider_sse_json_codec` /
+    `gemini_request_inbound`) no
     longer use legacy stage_tables and are constructed directly pending full
     IR switch; runtime routing, transport and provider policy stay outside this
     owner. The legacy stage_tables module and its six stage map JSON files are
@@ -4836,6 +4842,13 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_responses_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/req_chat_process_04_governed.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
+  - v3/crates/routecodex-v3-runtime/src/kernel/direct_sse_consumers.rs
+  - v3/crates/routecodex-v3-runtime/src/kernel/direct_client_sse_collapse.rs
+  - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_gemini_codec.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/direct_provider_projection/protocol_helpers.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/direct_provider_projection/sse_observation.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_sse_hooks.rs
+  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs
   forbidden_paths:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/stage_tables.rs
   - v3/crates/routecodex-v3-protocol-ir/src/stage_tables.rs

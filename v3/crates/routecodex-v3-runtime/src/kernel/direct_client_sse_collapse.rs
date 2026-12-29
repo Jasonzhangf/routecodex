@@ -12,27 +12,17 @@ use serde_json::Value;
 pub(crate) fn collapse_direct_client_sse_to_json(
     events: impl IntoIterator<Item = Value>,
 ) -> crate::shared_parts::V3DirectSourceResult<Value> {
-    let mut reducer = crate::hub_v1::V3OpenAiChatSseReducerState::default();
-    for value in events {
-        reducer.apply_chunk(&value).map_err(|error| {
+    routecodex_v3_protocol_ir::direct_sse::collapse_chat_client_sse_to_json(events).map_err(
+        |error| {
             crate::shared_parts::direct_internal_error(
                 V3ErrorSourceKind::RuntimeFailure,
                 "V3DirectResp15ClientPayloadReady",
-                "direct_sse_non_stream_reduce_failed",
-                error.to_string(),
+                error.code(),
+                error.message().to_owned(),
                 V3InternalErrorCode::V3DirectResp15ClientPayloadReady,
             )
-        })?;
-    }
-    reducer.materialize_completion().map_err(|error| {
-        crate::shared_parts::direct_internal_error(
-            V3ErrorSourceKind::RuntimeFailure,
-            "V3DirectResp15ClientPayloadReady",
-            "direct_sse_non_stream_materialize_failed",
-            error.to_string(),
-            V3InternalErrorCode::V3DirectResp15ClientPayloadReady,
-        )
-    })
+        },
+    )
 }
 
 #[cfg(test)]

@@ -246,8 +246,10 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
     const ENTRY_KIND: &'static str = "gemini";
 
     fn model_from_endpoint_path(endpoint_path: &str) -> Result<String, V3RelayCoreError> {
-        gemini_model_from_endpoint_path(endpoint_path)
-            .map_err(|error| V3RelayCoreError::EndpointPath(error.to_string()))
+        routecodex_v3_protocol_ir::gemini_request_inbound::gemini_model_from_endpoint_path(
+            endpoint_path,
+        )
+        .map_err(V3RelayCoreError::EndpointPath)
     }
 
     fn validate_client_payload(payload: &Value) -> Result<(), V3RelayCoreError> {
@@ -709,29 +711,6 @@ fn provider_failure_output(
         stream_observation: None,
         provider_snapshots: None,
     }
-}
-
-const GEMINI_MODEL_ACTION_SUFFIXES: &[(&str, bool)] = &[
-    ("/generateContent", true),
-    (":generateContent", true),
-    (":streamGenerateContent", true),
-];
-
-pub(crate) fn gemini_model_from_endpoint_path(
-    endpoint_path: &str,
-) -> Result<String, V3GeminiRelayRuntimeError> {
-    let model = endpoint_path
-        .strip_prefix("/v1beta/models/")
-        .and_then(|value| {
-            routecodex_v3_config::table_fsm::ordered(
-                GEMINI_MODEL_ACTION_SUFFIXES,
-                |&(action, _)| value.ends_with(action),
-            )
-            .and_then(|&(action, _)| value.strip_suffix(action))
-        })
-        .filter(|value| !value.is_empty() && !value.contains('/') && !value.contains(':'))
-        .ok_or_else(|| V3GeminiRelayRuntimeError::EndpointPath(endpoint_path.to_string()))?;
-    Ok(model.to_string())
 }
 
 #[cfg(test)]

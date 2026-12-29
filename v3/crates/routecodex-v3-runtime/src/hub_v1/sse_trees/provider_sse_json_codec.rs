@@ -44,7 +44,9 @@ impl ProviderSseCodecProbe for RuntimeResponsesSseContentProbe {
     }
 }
 
-fn provider_sse_protocol(protocol: V3HubProviderWireProtocol) -> Option<ProviderSseProtocol> {
+pub(crate) fn provider_sse_protocol(
+    protocol: V3HubProviderWireProtocol,
+) -> Option<ProviderSseProtocol> {
     match protocol {
         V3HubProviderWireProtocol::Responses => Some(ProviderSseProtocol::Responses),
         V3HubProviderWireProtocol::Anthropic => Some(ProviderSseProtocol::Anthropic),
@@ -57,6 +59,21 @@ fn provider_sse_protocol(protocol: V3HubProviderWireProtocol) -> Option<Provider
 fn expect_provider_sse_protocol(protocol: V3HubProviderWireProtocol) -> ProviderSseProtocol {
     provider_sse_protocol(protocol)
         .expect("provider SSE JSON classifier table must cover every provider wire protocol")
+}
+
+pub(crate) fn classify_v3_sse_first_frame_fields(
+    provider_protocol: V3HubProviderWireProtocol,
+    fields: &[SseField],
+    allow_responses_incomplete: bool,
+    validate_responses_event: bool,
+) -> routecodex_v3_protocol_ir::provider_sse_json_codec::ProviderSseFirstFrameDecision {
+    routecodex_v3_protocol_ir::provider_sse_json_codec::classify_provider_sse_first_frame_fields(
+        expect_provider_sse_protocol(provider_protocol),
+        fields,
+        allow_responses_incomplete,
+        validate_responses_event,
+        &RuntimeResponsesSseContentProbe,
+    )
 }
 
 pub(crate) fn normalize_v3_provider_sse_json_data_for_event_name(

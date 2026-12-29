@@ -518,3 +518,124 @@ pub fn is_v3_provider_sse_transport_keepalive_frame(fields: &[SseField]) -> bool
     };
     event.is_null() || is_v3_provider_sse_transport_keepalive_event(event_name, &event)
 }
+
+/// First-frame decision shared by Direct and Relay provider SSE guards.
+///
+/// Runtime keeps the timeout, incremental decoder, replay and transport error
+/// projection; this decision owns only the protocol semantics.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProviderSseFirstFrameDecision {
+    ContinueBuffering,
+    StartClientStream,
+    InvalidEvent {
+        code: &'static str,
+        message: String,
+    },
+    ProviderFailure {
+        application_event: bool,
+        code: String,
+        message: String,
+    },
+}
+
+const PROVIDER_RESPONSE_SSE_EVENT_INVALID_CODE: &str = "provider_response_sse_event_invalid";
+
+fn first_frame_invalid(message: String) -> ProviderSseFirstFrameDecision {
+    ProviderSseFirstFrameDecision::InvalidEvent {
+        code: PROVIDER_RESPONSE_SSE_EVENT_INVALID_CODE,
+        message,
+    }
+}
+
+/// Shared first-frame guard classification for Direct and Relay provider SSE
+/// streams. Both paths consume the same incremental decoder and semantic
+/// classifier; only the transport/error projection stays in runtime.
+pub fn classify_provider_sse_first_frame_fields(
+    provider_protocol: ProviderSseProtocol,
+    fields: &[SseField],
+    allow_responses_incomplete: bool,
+    validate_responses_event: bool,
+    probe: &impl ProviderSseCodecProbe,
+) -> ProviderSseFirstFrameDecision {
+    let data = match normalize_v3_provider_sse_json_data_for_event_name(provider_protocol, fields) {
+        Ok(data) => data,
+        Err(message) => return first_frame_invalid(message),
+    };
+    if data.trim() == "[DONE]" || is_v3_provider_sse_transport_keepalive_data(&data) {
+        return ProviderSseFirstFrameDecision::ContinueBuffering;
+    }
+    if allow_responses_incomplete && provider_protocol == ProviderSseProtocol::Responses {
+        let terminal = serde_json::from_str::<Value>(&data).ok();
+        if terminal
+            .as_ref()
+            .and_then(|event| event.get("type"))
+            .and_then(Value::as_str)
+            == Some("response.incomplete")
+            && matches!(
+                terminal.as_ref().and_then(|event| {
+                    event
+                        .pointer("/response/incomplete_details/reason")
+                        .or_else(|| event.pointer("/incomplete_details/reason"))
+                        .and_then(Value::as_str)
+                }),
+                Some("max_output_tokens" | "content_filter")
+            )
+        {
+            return ProviderSseFirstFrameDecision::StartClientStream;
+        }
+    }
+    let parsed = match classify_v3_provider_sse_json_data(provider_protocol, &data, probe) {
+        Ok(parsed) => parsed,
+        Err(message) => return first_frame_invalid(message),
+    };
+    let Some(outcome) = parsed else {
+        return ProviderSseFirstFrameDecision::ContinueBuffering;
+    };
+    if validate_responses_event && provider_protocol == ProviderSseProtocol::Responses {
+        let event = match parse_v3_provider_sse_json_data(&data) {
+            Ok(Some(event)) => event,
+            Ok(None) => {
+                return first_frame_invalid(
+                    "provider Responses SSE semantic event is empty".to_owned(),
+                )
+            }
+            Err(message) => return first_frame_invalid(message),
+        };
+        if event
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|event_type| event_type.starts_with("response."))
+        {
+            if let Err(error) =
+                crate::sse_trees::responses_sse_tree::classify_v3_responses_sse_event(&event)
+            {
+                return first_frame_invalid(error.to_string());
+            }
+        }
+    }
+    match outcome {
+        ProviderSseFrameOutcome::ContinueBuffering => {
+            ProviderSseFirstFrameDecision::ContinueBuffering
+        }
+        ProviderSseFrameOutcome::StartClientStream
+        | ProviderSseFrameOutcome::Terminal
+        | ProviderSseFrameOutcome::TerminalWithoutOutput => {
+            ProviderSseFirstFrameDecision::StartClientStream
+        }
+        ProviderSseFrameOutcome::Failure { code, message } => {
+            // A flat failure carries diagnostics, not an application error envelope.
+            let application_event = match parse_v3_provider_sse_json_data(&data) {
+                Ok(event) => ["/error", "/response/error"]
+                    .iter()
+                    .filter_map(|path| event.as_ref()?.pointer(path))
+                    .any(|error| error.is_object()),
+                Err(message) => return first_frame_invalid(message),
+            };
+            ProviderSseFirstFrameDecision::ProviderFailure {
+                application_event,
+                code,
+                message,
+            }
+        }
+    }
+}

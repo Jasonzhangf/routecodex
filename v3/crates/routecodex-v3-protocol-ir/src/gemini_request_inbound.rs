@@ -1036,3 +1036,31 @@ fn apply_gemini_generation_config(
     }
     Ok(())
 }
+
+const GEMINI_MODEL_ACTION_SUFFIXES: &[&str] = &[
+    "/generateContent",
+    ":generateContent",
+    ":streamGenerateContent",
+];
+
+/// Resolve the Gemini model name from a client endpoint path.
+pub fn gemini_model_from_endpoint_path(endpoint_path: &str) -> Result<String, String> {
+    let model = endpoint_path
+        .strip_prefix("/v1beta/models/")
+        .and_then(|value| {
+            GEMINI_MODEL_ACTION_SUFFIXES
+                .iter()
+                .find(|action| value.ends_with(**action))
+                .and_then(|action| value.strip_suffix(*action))
+        })
+        .filter(|value| !value.is_empty() && !value.contains('/') && !value.contains(':'))
+        .ok_or_else(|| format!("V3 Gemini endpoint path is malformed: {endpoint_path}"))?;
+    Ok(model.to_string())
+}
+
+/// Resolve the Direct Gemini endpoint binding as `(model, requested_stream)`.
+pub fn gemini_direct_endpoint_binding(path: &str) -> Result<(String, bool), String> {
+    let path = path.split('?').next().unwrap_or(path);
+    let model = gemini_model_from_endpoint_path(path)?;
+    Ok((model, path.ends_with("streamGenerateContent")))
+}
