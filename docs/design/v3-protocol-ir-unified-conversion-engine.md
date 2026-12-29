@@ -272,3 +272,11 @@
 - 已提交 `200 text/event-stream` 的 SSE 通道且未交付业务帧时，统一在错误终态投影一条客户端协议原生中性通用 `server_error` 事件（消息固定 `upstream response unavailable`，不携带 Provider 状态、body、请求 ID、路由、冷却、重试、健康或诊断信息），随后 clean EOF；业务帧提交后只检测性结束，不注入错误帧。
 - `routecodex-v3-sse::commit_fsm` 将非成功 guard 统一为 `NonSuccess` 并映射 `EmitGenericServerErrorAndFinish`；`client_sse_transport.rs` 移除 Provider terminal sidecar 分支，按提交态协议生成中性 generic 终态；WebSocket Provider terminal 错误帧路径同步移除。
 - 同步更新 `.appsdk/requirements.json` 的 `routecodex-client-provider-error-decoupling` v11 与 `routecodex-precool-observation-and-healthy-alternative` v10、`docs/agent-routing/15-transparent-proxy-contract.md`、`docs/architecture/v3-verification-map.yml` 及 `bug0053` / `bug0054` / `client_transport_boundary_controlled` / `no_response_adjudication_blackbox` / relay controlled 回归测试。
+
+### 8.12 已落地进度：OpenAI Chat 请求出站 JSON 转换迁入 protocol-ir（2026-12-29）
+
+- 新增 `routecodex-v3-protocol-ir::openai_chat_request_outbound`：整体拥有 Chat canonical -> OpenAI Chat provider wire 的构造、白名单字段投影、不可表示字段裁剪与丢弃记录、`instructions`/reasoning/max-token 规范化、role alias、content part 归一化、tool result 图片/文件搬移、provider tools 投影、stream usage 选项与 `tool_choice.name -> function.name` 转换。
+- 角色与 part 分类表（system/tool-result 角色、`developer -> system` wire alias、tool-result 保留 part 类型）统一收敛到 `outbound_projection`，runtime `outbound_format_policy_chip` 删除失去调用方的表、谓词与冷表字段，只保留 outbound target 名称表与 transport intent 电路。
+- 生产切换完成：runtime `build_v3_openai_chat_standard_request_from_chat_canonical_recording` 仅保留薄调度（调用 protocol-ir 并把 `OutboundProjectionDrop` 映射为请求作用域投影记录），`apply_openai_chat_projection` 委托 `apply_openai_chat_outbound_projection`，旧 `normalize_openai_chat_messages_payload`/extension 消费/stream usage 本地副本物理删除。
+- 对等测试：新增 `protocol-ir/tests/openai_chat_request_outbound.rs` 8 项，覆盖缺失 messages fail-fast、instructions 合并/插入、reasoning/max token 规范化、role alias 与 content part 归一化、chat extension/gemini residual 消费与合成 tool text 压缩、tool result 媒体搬移、不可表示字段与 native search item 丢弃记录、provider tools/stream_options/tool_choice 投影、reasoning policy 与 client metadata 投影。
+- 验证：`cargo check --workspace --all-targets`、protocol-ir 全量测试、runtime 相关测试与 `verify:v3-architecture-ci` 通过；未改动 Anthropic 转换文件，未安装或重启运行态。

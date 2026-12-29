@@ -4797,8 +4797,11 @@ features:
     client response outbound assembly, Anthropic client request inbound, request outbound and
     response outbound assemblies, Anthropic provider response inbound
     normalization and Gemini provider response inbound plus Gemini client
-    response outbound assemblies, OpenAI Chat request outbound post-projection
-    normalization, and request process token-limit alias normalization no
+    response outbound assemblies, OpenAI Chat request outbound canonical-to-
+    provider-wire construction, normalization and field projection
+    (`routecodex-v3-protocol-ir::openai_chat_request_outbound`, runtime keeps
+    only a thin projection-drop adapter), and request process token-limit
+    alias normalization no
     longer use legacy stage_tables and are constructed directly pending full
     IR switch; runtime routing, transport and provider policy stay outside this
     owner. The legacy stage_tables module and its six stage map JSON files are
