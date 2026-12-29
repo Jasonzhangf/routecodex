@@ -39,7 +39,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
-pub use crate::operation_runner::direct_request_key_hooks;
+pub use routecodex_v3_protocol_ir::direct_request_key_hooks;
 #[path = "kernel/direct_runtime_helpers_stream.rs"]
 pub(crate) mod direct_runtime_helpers_stream;
 pub(crate) use crate::direct_thinking_compat::wrap_v3_direct_responses_thinking_tag_consumer_stream;

@@ -158,7 +158,6 @@ pub use gemini_codec::*;
 pub use routecodex_v3_protocol_ir::gemini_request_inbound::*;
 #[path = "hub_v1/codecs/gemini/gemini_relay_runtime.rs"]
 mod gemini_relay_runtime;
-pub(crate) use gemini_relay_runtime::gemini_model_from_endpoint_path;
 pub use gemini_relay_runtime::*;
 #[path = "hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs"]
 mod openai_chat_relay_runtime;

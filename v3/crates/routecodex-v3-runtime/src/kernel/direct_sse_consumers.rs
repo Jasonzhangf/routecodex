@@ -1,14 +1,14 @@
 use crate::hub_v1::{
-    classify_v3_openai_chat_sse_chunk, classify_v3_responses_sse_event,
-    normalize_v3_provider_sse_json_value_with_event_name, project_v3_openai_chat_sse_chunk_json,
-    project_v3_responses_sse_event_json, V3HubProviderWireProtocol, V3OpenAiChatSseHookInput,
-    V3OpenAiChatSseSemanticObject, V3OpenAiChatSseTreeError, V3ResponsesSseHookInput,
-    V3ResponsesSseSemanticObject, V3ResponsesSseTreeError,
+    normalize_v3_provider_sse_json_value_with_event_name, V3HubProviderWireProtocol,
 };
 use crate::sse_object_pipeline::{
     SseObjectConsumer, SseObjectConsumerAction, SseObjectError, SseObjectFrame,
 };
 use routecodex_v3_error::{V3Error01SourceRaised, V3ErrorSourceKind};
+use routecodex_v3_protocol_ir::direct_sse::{
+    is_anthropic_tool_block_sse_event_type, project_typed_protocol_data,
+    ProtocolSseTypedHookCatalog, ResponsesSseItemIdReconciler,
+};
 use routecodex_v3_sse::{SseTransportError, SseTransportErrorExport};
 
 /// Resp14 provider SSE semantic object.  It is the only shape accepted by
@@ -16,12 +16,6 @@ use routecodex_v3_sse::{SseTransportError, SseTransportErrorExport};
 /// that boundary directly.
 #[derive(Debug, Clone)]
 pub(crate) struct V3ProviderSseSemanticObject(serde_json::Value);
-
-const ANTHROPIC_TOOL_BLOCK_SSE_EVENT_TYPES: &[(&str, bool)] = &[
-    ("content_block_start", true),
-    ("content_block_delta", true),
-    ("content_block_stop", true),
-];
 
 impl V3ProviderSseSemanticObject {
     fn new(value: serde_json::Value) -> Self {
@@ -32,15 +26,6 @@ impl V3ProviderSseSemanticObject {
         &self.0
     }
 
-    fn into_value(self) -> serde_json::Value {
-        self.0
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct V3ClientSseProjectedObject(serde_json::Value);
-
-impl V3ClientSseProjectedObject {
     fn into_value(self) -> serde_json::Value {
         self.0
     }
@@ -67,77 +52,11 @@ pub(crate) struct V3DirectSseContentConsumer {
     pub(crate) request_id: Option<String>,
     pub(crate) namespace_tool_identities:
         provider_compat_core::namespace_identity::NamespaceToolAliases,
-    pub(crate) responses_item_ids_by_call_id: std::collections::HashMap<(String, String), String>,
-    pub(crate) responses_item_ids_by_output_index: std::collections::HashMap<u64, String>,
+    pub(crate) responses_item_id_reconciler: ResponsesSseItemIdReconciler,
 }
 
-/// Direct response business-hook catalog.
-///
-/// The catalog is intentionally protocol-local and contains only the two
-/// allowed hook effects: semantic notification and typed business-content
-/// rewrite. Provider compatibility, continuation, routing, and error policy
-/// remain outside this catalog in their existing owners.
-#[derive(Clone, Copy)]
-pub(crate) struct V3DirectSseTypedHookCatalog {
-    responses_notify: for<'a> fn(&V3ResponsesSseHookInput<'a>),
-    responses_rewrite: fn(&mut V3ResponsesSseSemanticObject) -> Result<(), V3ResponsesSseTreeError>,
-    chat_notify: for<'a> fn(&V3OpenAiChatSseHookInput<'a>),
-    chat_rewrite: fn(&mut V3OpenAiChatSseSemanticObject) -> Result<(), V3OpenAiChatSseTreeError>,
-    notify_registered: bool,
-}
-
-impl std::fmt::Debug for V3DirectSseTypedHookCatalog {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("V3DirectSseTypedHookCatalog")
-            .field("responses_notify", &"registered")
-            .field("responses_rewrite", &"registered")
-            .field("chat_notify", &"registered")
-            .field("chat_rewrite", &"registered")
-            .finish()
-    }
-}
-
-impl V3DirectSseTypedHookCatalog {
-    pub(crate) const fn new() -> Self {
-        Self {
-            responses_notify: noop_responses_notify,
-            responses_rewrite:
-                crate::hub_v1::scrub_v3_provider_model_identity_instructions_from_typed_sse,
-            chat_notify: noop_chat_notify,
-            chat_rewrite: noop_chat_rewrite,
-            notify_registered: false,
-        }
-    }
-
-    fn apply_typed_hook<S, T, E>(
-        semantic: &mut S,
-        transport: Option<&T>,
-        notify: impl FnOnce(&T, &S),
-        rewrite: impl FnOnce(&mut S) -> Result<(), E>,
-    ) -> Result<(), E> {
-        if let Some(transport) = transport {
-            notify(transport, semantic);
-        }
-        rewrite(semantic)
-    }
-}
-
-impl Default for V3DirectSseTypedHookCatalog {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-fn noop_responses_notify(_input: &V3ResponsesSseHookInput<'_>) {}
-
-fn noop_chat_notify(_input: &V3OpenAiChatSseHookInput<'_>) {}
-
-fn noop_chat_rewrite(
-    _semantic: &mut V3OpenAiChatSseSemanticObject,
-) -> Result<(), V3OpenAiChatSseTreeError> {
-    Ok(())
-}
+/// Direct response business-hook catalog shared with Relay through protocol-ir.
+pub(crate) type V3DirectSseTypedHookCatalog = ProtocolSseTypedHookCatalog;
 
 impl V3DirectSseContentConsumer {
     pub(crate) fn with_typed_hooks(mut self, typed_hooks: V3DirectSseTypedHookCatalog) -> Self {
@@ -156,109 +75,6 @@ impl V3DirectSseContentConsumer {
     ) -> Self {
         self.custom_tool_function_binding = binding;
         self
-    }
-
-    /// Reconcile streaming Responses `item.id` / `item_id` values so terminal
-    /// `response.completed` / `response.incomplete` / `response.done` outputs
-    /// (and mid-stream argument deltas) keep the first-seen `item.id` for each
-    /// `(item type, call_id)` when upstream providers regenerate random
-    /// `item_*` IDs.
-    fn reconcile_responses_sse_item_ids(&mut self, event: &mut serde_json::Value) {
-        let Some(event_type) = event
-            .get("type")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-        else {
-            return;
-        };
-        let output_index = event
-            .get("output_index")
-            .and_then(serde_json::Value::as_u64);
-        match event_type.as_str() {
-            "response.output_item.added" | "response.output_item.done" => {
-                if let Some(item) = event.get_mut("item") {
-                    self.reconcile_responses_item_with_prior(item, output_index);
-                }
-            }
-            "response.function_call_arguments.delta"
-            | "response.function_call_arguments.done"
-            | "response.custom_tool_call_input.delta"
-            | "response.custom_tool_call_input.done" => {
-                if let Some(idx) = output_index {
-                    if let Some(prior_id) = self.responses_item_ids_by_output_index.get(&idx) {
-                        if let Some(item_id) = event.get_mut("item_id") {
-                            if item_id
-                                .as_str()
-                                .is_some_and(|current| !current.is_empty() && current != prior_id)
-                            {
-                                *item_id = serde_json::Value::String(prior_id.clone());
-                            }
-                        }
-                    }
-                }
-            }
-            "response.completed" | "response.incomplete" | "response.done" => {
-                if let Some(output) = event
-                    .get_mut("response")
-                    .and_then(|response| response.get_mut("output"))
-                    .and_then(serde_json::Value::as_array_mut)
-                {
-                    for item in output {
-                        self.reconcile_responses_item_with_prior(item, None);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn reconcile_responses_item_with_prior(
-        &mut self,
-        item: &mut serde_json::Value,
-        output_index: Option<u64>,
-    ) {
-        let Some(call_id) = item
-            .get("call_id")
-            .and_then(serde_json::Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-        else {
-            return;
-        };
-        let Some(current_id) = item
-            .get("id")
-            .and_then(serde_json::Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-        else {
-            return;
-        };
-        let item_type = item
-            .get("type")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        let key = (item_type, call_id);
-        if let Some(prior_id) = self.responses_item_ids_by_call_id.get(&key) {
-            if current_id != *prior_id {
-                if let Some(id_slot) = item.get_mut("id") {
-                    *id_slot = serde_json::Value::String(prior_id.clone());
-                }
-            }
-            if let Some(idx) = output_index {
-                self.responses_item_ids_by_output_index
-                    .entry(idx)
-                    .or_insert_with(|| prior_id.clone());
-            }
-        } else {
-            self.responses_item_ids_by_call_id
-                .insert(key, current_id.clone());
-            if let Some(idx) = output_index {
-                self.responses_item_ids_by_output_index
-                    .entry(idx)
-                    .or_insert(current_id);
-            }
-        }
     }
 }
 
@@ -321,12 +137,7 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
             .value()
             .get("type")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|event_type| {
-                routecodex_v3_config::table_fsm::contains_key(
-                    ANTHROPIC_TOOL_BLOCK_SSE_EVENT_TYPES,
-                    event_type,
-                )
-            });
+            .is_some_and(is_anthropic_tool_block_sse_event_type);
         if self.tool_thinking_enabled && is_anthropic_tool_event {
             let original_value = original.into_value();
             let mut anthropic = original_value.clone();
@@ -369,7 +180,14 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
         // and projection stages instead of paying an extra identity clone.
         let mut rewritten = match provider_protocol {
             V3HubProviderWireProtocol::OpenAiChat | V3HubProviderWireProtocol::Responses => {
-                project_direct_client_data(original.clone(), provider_protocol, &self.typed_hooks)?
+                let sse_protocol = crate::hub_v1::provider_sse_protocol(provider_protocol)
+                    .ok_or_else(|| SseObjectError::Consumer {
+                        message:
+                            "Direct SSE provider protocol is missing from the projection table"
+                                .to_owned(),
+                    })?;
+                project_typed_protocol_data(sse_protocol, original.value(), &self.typed_hooks)
+                    .map_err(|message| SseObjectError::Consumer { message })?
             }
             V3HubProviderWireProtocol::Anthropic
             | V3HubProviderWireProtocol::Gemini
@@ -418,7 +236,8 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
             rewritten = provider_compat_core::apply_deepseek_console_go_response_compat(rewritten);
         }
         if provider_protocol == V3HubProviderWireProtocol::Responses {
-            self.reconcile_responses_sse_item_ids(&mut rewritten);
+            self.responses_item_id_reconciler
+                .reconcile_event(&mut rewritten);
         }
         let original_value = original.into_value();
         if rewritten == original_value {
@@ -428,82 +247,4 @@ impl SseObjectConsumer for V3DirectSseContentConsumer {
         object.replace_data_value(rewritten);
         Ok(SseObjectConsumerAction::RewriteData)
     }
-}
-
-fn project_direct_typed_protocol_data(
-    value: &serde_json::Value,
-    provider_protocol: V3HubProviderWireProtocol,
-    typed_hooks: &V3DirectSseTypedHookCatalog,
-) -> Result<serde_json::Value, SseObjectError> {
-    match provider_protocol {
-        V3HubProviderWireProtocol::OpenAiChat => {
-            let mut semantic = classify_v3_openai_chat_sse_chunk(value).map_err(|error| {
-                SseObjectError::Consumer {
-                    message: error.to_string(),
-                }
-            })?;
-            let transport = typed_hooks
-                .notify_registered
-                .then(|| crate::hub_v1::V3OpenAiChatSseTransportObject::new(None, value.clone()));
-            let protocol = semantic.protocol.clone();
-            V3DirectSseTypedHookCatalog::apply_typed_hook(
-                &mut semantic,
-                transport.as_ref(),
-                |transport, semantic| {
-                    let input = V3OpenAiChatSseHookInput {
-                        transport,
-                        protocol: &protocol,
-                        semantic,
-                    };
-                    (typed_hooks.chat_notify)(&input);
-                },
-                typed_hooks.chat_rewrite,
-            )
-            .map_err(|error| SseObjectError::Consumer {
-                message: error.to_string(),
-            })?;
-            Ok(project_v3_openai_chat_sse_chunk_json(&semantic))
-        }
-        V3HubProviderWireProtocol::Responses => {
-            let mut semantic = classify_v3_responses_sse_event(value).map_err(|error| {
-                SseObjectError::Consumer {
-                    message: error.to_string(),
-                }
-            })?;
-            let transport = typed_hooks
-                .notify_registered
-                .then(|| crate::hub_v1::V3ResponsesSseTransportObject::new(None, value.clone()));
-            let protocol = semantic.protocol.clone();
-            V3DirectSseTypedHookCatalog::apply_typed_hook(
-                &mut semantic,
-                transport.as_ref(),
-                |transport, semantic| {
-                    let input = V3ResponsesSseHookInput {
-                        transport,
-                        protocol: &protocol,
-                        semantic,
-                    };
-                    (typed_hooks.responses_notify)(&input);
-                },
-                typed_hooks.responses_rewrite,
-            )
-            .map_err(|error| SseObjectError::Consumer {
-                message: error.to_string(),
-            })?;
-            Ok(project_v3_responses_sse_event_json(&semantic))
-        }
-        V3HubProviderWireProtocol::Anthropic
-        | V3HubProviderWireProtocol::Gemini
-        | V3HubProviderWireProtocol::OpenAiImages => Ok(value.clone()),
-    }
-}
-
-fn project_direct_client_data(
-    provider: V3ProviderSseSemanticObject,
-    provider_protocol: V3HubProviderWireProtocol,
-    typed_hooks: &V3DirectSseTypedHookCatalog,
-) -> Result<serde_json::Value, SseObjectError> {
-    let projected =
-        project_direct_typed_protocol_data(provider.value(), provider_protocol, typed_hooks)?;
-    Ok(V3ClientSseProjectedObject(projected).into_value())
 }

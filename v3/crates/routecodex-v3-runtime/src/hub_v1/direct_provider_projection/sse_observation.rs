@@ -21,9 +21,6 @@ use super::stream_idle_budget::{
     V3DirectSourceResult,
 };
 
-const CC_SOL_THINKING_TAG_PROFILES: &[(&str, bool)] =
-    &[("responses:thinking-tags", true), ("responses:cc", true)];
-
 pub(crate) fn build_v3_provider_sse_json_error(
     provider_id: &str,
     code: &str,
@@ -258,80 +255,15 @@ pub(crate) fn observed_sse_client_stream_with_protocol(
 }
 
 pub(crate) fn apply_cc_sol_thinking_tags_to_sse_chunk(chunk: &[u8]) -> Vec<u8> {
-    let Ok(text) = std::str::from_utf8(chunk) else {
-        return chunk.to_vec();
-    };
-    let mut output = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        let Some(data) = line.strip_prefix("data:") else {
-            output.push_str(line);
-            continue;
-        };
-        let data = data.strip_prefix(' ').unwrap_or(data);
-        let data = data.trim_end_matches(['\r', '\n']);
-        let Ok(payload) = serde_json::from_str::<serde_json::Value>(data) else {
-            output.push_str(line);
-            continue;
-        };
-        let payload = provider_compat_core::apply_cc_sol_response_compat(payload);
-        let encoded = match serde_json::to_string(&payload) {
-            Ok(encoded) => encoded,
-            Err(_) => {
-                output.push_str(line);
-                continue;
-            }
-        };
-        output.push_str("data:");
-        if line.strip_prefix("data: ").is_some() {
-            output.push(' ');
-        }
-        output.push_str(&encoded);
-        if line.ends_with('\n') {
-            output.push('\n');
-        }
-    }
-    output.into_bytes()
+    routecodex_v3_protocol_ir::direct_sse::apply_cc_sol_thinking_tags_to_sse_chunk(chunk)
 }
 
 pub(crate) fn is_cc_sol_thinking_tags_profile(profile: &str) -> bool {
-    routecodex_v3_config::table_fsm::contains_key(CC_SOL_THINKING_TAG_PROFILES, profile.trim())
+    routecodex_v3_protocol_ir::direct_sse::is_cc_sol_thinking_tags_profile(profile)
 }
 
 pub(crate) fn apply_deepseek_console_go_sse_chunk(frame: &[u8]) -> Vec<u8> {
-    let text = String::from_utf8_lossy(frame);
-    let mut output = String::new();
-    for line in text.split_inclusive('\n') {
-        let Some(data) = line.strip_prefix("data:") else {
-            output.push_str(line);
-            continue;
-        };
-        let newline = data.ends_with('\n');
-        let value = data.trim().trim_end_matches('\n');
-        let Ok(mut payload) = serde_json::from_str::<serde_json::Value>(value) else {
-            output.push_str(line);
-            continue;
-        };
-        let Some(item) = payload.get("item").cloned() else {
-            output.push_str(line);
-            continue;
-        };
-        let compatible = provider_compat_core::apply_deepseek_console_go_response_compat(
-            serde_json::json!({"output": [item]}),
-        );
-        let Some(item) = compatible.get("output").and_then(|items| items.get(0)) else {
-            output.push_str(line);
-            continue;
-        };
-        if let Some(object) = payload.as_object_mut() {
-            object.insert("item".to_string(), item.clone());
-        }
-        output.push_str("data:");
-        output.push_str(&serde_json::to_string(&payload).unwrap_or_else(|_| value.to_string()));
-        if newline {
-            output.push('\n');
-        }
-    }
-    output.into_bytes()
+    routecodex_v3_protocol_ir::direct_sse::apply_deepseek_console_go_sse_chunk(frame)
 }
 
 fn observe_sse_frames(

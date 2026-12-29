@@ -4,13 +4,13 @@ use super::{
 };
 use serde_json::Value;
 
-use super::direct_request_key_hooks::V3DirectRequestKeyHookCatalog;
 use crate::direct_source_error_api::{
     direct_plain_error, V3DirectSourceError, V3DirectSourceResult,
 };
 use crate::projection_drop_log::V3ProjectionDropContext;
 use provider_compat_core::{namespace_identity::NamespaceToolAliases, CustomToolFunctionBinding};
 use routecodex_v3_error::V3ErrorSourceKind;
+use routecodex_v3_protocol_ir::direct_request_key_hooks::V3DirectRequestKeyHookCatalog;
 use routecodex_v3_provider_responses::{
     V3Provider12ResponsesWirePayload, V3ResponsesStreamIntent, V3Transport13ResponsesHttpRequest,
 };

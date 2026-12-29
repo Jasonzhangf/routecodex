@@ -5,7 +5,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::OnceLock;
 
-pub mod direct_request_key_hooks;
 mod error_chain_chip;
 mod error_decision;
 pub use routecodex_v3_config::table_fsm;

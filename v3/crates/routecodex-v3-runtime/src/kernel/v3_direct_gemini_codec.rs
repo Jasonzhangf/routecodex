@@ -22,8 +22,6 @@ use routecodex_v3_provider_responses::{
 use routecodex_v3_target::V3Target10ConcreteProviderSelected;
 use serde_json::Value;
 
-const GEMINI_STREAM_GENERATE_CONTENT: &str = "streamGenerateContent";
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct V3Req04StandardizedGemini {
     pub body: Value,
@@ -319,10 +317,7 @@ fn apply_gemini_request_key_hook(
 }
 
 fn gemini_endpoint_binding(path: &str) -> Result<(String, bool), String> {
-    let path = path.split('?').next().unwrap_or(path);
-    let model =
-        crate::hub_v1::gemini_model_from_endpoint_path(path).map_err(|error| error.to_string())?;
-    Ok((model, path.ends_with(GEMINI_STREAM_GENERATE_CONTENT)))
+    routecodex_v3_protocol_ir::gemini_request_inbound::gemini_direct_endpoint_binding(path)
 }
 
 #[cfg(test)]

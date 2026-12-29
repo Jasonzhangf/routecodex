@@ -1,9 +1,8 @@
 use super::attempt_stream::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
 use crate::direct_response_compat_plan::{V3DirectResponseCompatBlock, V3DirectResponseCompatPlan};
 use crate::hub_v1::{
-    classify_v3_provider_sse_json_data, normalize_v3_provider_sse_json_data_for_event_name,
-    parse_v3_provider_sse_json_data, v3_feature_enabled_for_server, V3HubProviderWireProtocol,
-    V3ProviderResponsesJsonFrameOutcome, V3RuntimeStreamObservation,
+    classify_v3_sse_first_frame_fields, v3_feature_enabled_for_server, V3HubProviderWireProtocol,
+    V3RuntimeStreamObservation,
 };
 use futures_util::{stream, StreamExt};
 use routecodex_v3_error::{
@@ -13,7 +12,7 @@ use routecodex_v3_provider_responses::{
     V3ProviderResp14Raw, V3ProviderResponseBody, V3ProviderSseStream,
 };
 use routecodex_v3_sse::{
-    build_v3_sse_transport_in_01_raw_chunk, SseField, SseIncrementalDecoder, SseTransportLimits,
+    build_v3_sse_transport_in_01_raw_chunk, SseIncrementalDecoder, SseTransportLimits,
 };
 use std::collections::BTreeMap;
 use std::fmt;
@@ -577,96 +576,37 @@ pub(crate) async fn guard_v3_provider_sse_first_frame(
                 frame.frame().fields(),
                 allow_responses_incomplete,
                 validate_responses_event,
-            )? {
-                DirectSseInitialFrameAction::StartClientStream => start = true,
-                DirectSseInitialFrameAction::ContinueBuffering => {}
+            ) {
+                routecodex_v3_protocol_ir::provider_sse_json_codec::ProviderSseFirstFrameDecision::StartClientStream => {
+                    start = true;
+                }
+                routecodex_v3_protocol_ir::provider_sse_json_codec::ProviderSseFirstFrameDecision::ContinueBuffering => {}
+                routecodex_v3_protocol_ir::provider_sse_json_codec::ProviderSseFirstFrameDecision::InvalidEvent {
+                    code,
+                    message,
+                } => {
+                    return Err(V3SseFirstFrameGuardError::InvalidEvent { code, message });
+                }
+                routecodex_v3_protocol_ir::provider_sse_json_codec::ProviderSseFirstFrameDecision::ProviderFailure {
+                    application_event,
+                    code,
+                    message,
+                } => {
+                    return Err(V3SseFirstFrameGuardError::ProviderFailure {
+                        kind: if application_event {
+                            V3ExternalErrorKind::ProviderApplicationEvent
+                        } else {
+                            V3ExternalErrorKind::Provider
+                        },
+                        code,
+                        message,
+                    });
+                }
             }
         }
         if start {
             let replay = stream::iter(consumed.into_iter().map(Ok)).chain(stream);
             return Ok(Box::pin(replay));
-        }
-    }
-}
-
-fn classify_v3_sse_first_frame_fields(
-    provider_protocol: V3HubProviderWireProtocol,
-    fields: &[SseField],
-    allow_responses_incomplete: bool,
-    validate_responses_event: bool,
-) -> Result<DirectSseInitialFrameAction, V3SseFirstFrameGuardError> {
-    let invalid = |message: String| V3SseFirstFrameGuardError::InvalidEvent {
-        code: "provider_response_sse_event_invalid",
-        message,
-    };
-    let data = normalize_v3_provider_sse_json_data_for_event_name(provider_protocol, fields)
-        .map_err(invalid)?;
-    if data.trim() == "[DONE]" || crate::hub_v1::is_v3_provider_sse_transport_keepalive_data(&data)
-    {
-        return Ok(DirectSseInitialFrameAction::ContinueBuffering);
-    }
-    if allow_responses_incomplete && provider_protocol == V3HubProviderWireProtocol::Responses {
-        let terminal = serde_json::from_str::<serde_json::Value>(&data).ok();
-        if terminal
-            .as_ref()
-            .and_then(|event| event.get("type"))
-            .and_then(serde_json::Value::as_str)
-            == Some("response.incomplete")
-            && matches!(
-                terminal.as_ref().and_then(|event| {
-                    event
-                        .pointer("/response/incomplete_details/reason")
-                        .or_else(|| event.pointer("/incomplete_details/reason"))
-                        .and_then(serde_json::Value::as_str)
-                }),
-                Some("max_output_tokens" | "content_filter")
-            )
-        {
-            return Ok(DirectSseInitialFrameAction::StartClientStream);
-        }
-    }
-    let parsed = classify_v3_provider_sse_json_data(provider_protocol, &data)
-        .map_err(|message| invalid(message))?;
-    let Some(outcome) = parsed else {
-        return Ok(DirectSseInitialFrameAction::ContinueBuffering);
-    };
-    if validate_responses_event && provider_protocol == V3HubProviderWireProtocol::Responses {
-        let event = parse_v3_provider_sse_json_data(&data)
-            .map_err(invalid)?
-            .ok_or_else(|| invalid("provider Responses SSE semantic event is empty".to_owned()))?;
-        if event
-            .get("type")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|event_type| event_type.starts_with("response."))
-        {
-            crate::hub_v1::classify_v3_responses_sse_event(&event)
-                .map_err(|error| invalid(error.to_string()))?;
-        }
-    }
-    match outcome {
-        V3ProviderResponsesJsonFrameOutcome::ContinueBuffering => {
-            Ok(DirectSseInitialFrameAction::ContinueBuffering)
-        }
-        V3ProviderResponsesJsonFrameOutcome::StartClientStream
-        | V3ProviderResponsesJsonFrameOutcome::Terminal
-        | V3ProviderResponsesJsonFrameOutcome::TerminalWithoutOutput => {
-            Ok(DirectSseInitialFrameAction::StartClientStream)
-        }
-        V3ProviderResponsesJsonFrameOutcome::Failure { code, message } => {
-            // A flat failure carries diagnostics, not an application error envelope.
-            let event = parse_v3_provider_sse_json_data(&data).map_err(invalid)?;
-            let kind = ["/error", "/response/error"]
-                .iter()
-                .filter_map(|path| event.as_ref()?.pointer(path))
-                .find(|error| error.is_object())
-                .map_or(V3ExternalErrorKind::Provider, |_| {
-                    V3ExternalErrorKind::ProviderApplicationEvent
-                });
-            Err(V3SseFirstFrameGuardError::ProviderFailure {
-                kind,
-                code,
-                message,
-            })
         }
     }
 }
@@ -748,10 +688,4 @@ async fn guard_initial_direct_sse_provider_failure_with_timeout_and_status(
             ))
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DirectSseInitialFrameAction {
-    ContinueBuffering,
-    StartClientStream,
 }

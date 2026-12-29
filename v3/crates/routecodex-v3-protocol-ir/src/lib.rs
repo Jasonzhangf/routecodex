@@ -59,6 +59,10 @@ pub mod types;
 pub mod usage_normalization;
 pub mod wire;
 
+// Direct protocol path owners moved out of runtime codecs/SSE glue.
+pub mod direct_request_key_hooks;
+pub mod direct_sse;
+
 pub use diagnostics::{ConversionDiagnostic, DiagnosticKind, ProtocolIrError};
 pub use engine::{DecodeOutcome, EncodeOutcome, EngineStats, ProtocolIrEngine};
 pub use hooks::{HookRegistry, SharedHook};

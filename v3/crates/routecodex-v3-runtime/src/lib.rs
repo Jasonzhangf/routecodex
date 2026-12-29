@@ -79,12 +79,6 @@ pub use kernel::{
     V3ResponsesDirectRuntimeSharedState, V3ResponsesProtocolExecutionPlanFailure,
 };
 pub use nodes::*;
-pub use operation_runner::direct_request_key_hooks::{
-    apply_v3_direct_request_key_hook, default_v3_direct_request_key_hook_catalog,
-    V3DirectRequestKeyEdits, V3DirectRequestKeyHook, V3DirectRequestKeyHookCatalog,
-    V3DirectRequestKeyKind, V3DirectRequestKeyMount, V3DirectRequestKeyView,
-    V3DirectRequestProtocol, V3DirectRequestToolInjection, V3DirectRequestToolKey,
-};
 pub use operation_runner::provider_request::V3DirectOutboundHooks;
 pub use operation_runner::v3_dagpipe_inspect_report;
 pub use provider_failure_runtime_policy::{
@@ -93,6 +87,12 @@ pub use provider_failure_runtime_policy::{
     V3ProviderHealthProbeFailure, V3RelayErrorOperatorFault,
 };
 pub use route_policy::*;
+pub use routecodex_v3_protocol_ir::direct_request_key_hooks::{
+    apply_v3_direct_request_key_hook, default_v3_direct_request_key_hook_catalog,
+    V3DirectRequestKeyEdits, V3DirectRequestKeyHook, V3DirectRequestKeyHookCatalog,
+    V3DirectRequestKeyKind, V3DirectRequestKeyMount, V3DirectRequestKeyView,
+    V3DirectRequestProtocol, V3DirectRequestToolInjection, V3DirectRequestToolKey,
+};
 pub use routecodex_v3_provider_responses::{
     evaluate_cooldown_transition, V3CooldownEntryKind, V3CooldownLifecycleState, V3CooldownOp,
     V3CooldownOpContext, V3ProviderHealthListenerScope, V3ProviderIdentityRef, V3ProviderKeyRef,
