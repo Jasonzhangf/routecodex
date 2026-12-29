@@ -4,7 +4,6 @@ use serde_json::Value;
 use super::{V3HubProviderWireProtocol, V3RuntimeStreamObservation};
 use routecodex_v3_protocol_ir::provider_responses_classifier::ResponsesProviderSseContentProbe;
 
-pub(crate) use routecodex_v3_protocol_ir::provider_responses_classifier::is_v3_cross_protocol_anthropic_sse_event_type;
 pub(crate) use routecodex_v3_protocol_ir::provider_sse_json_codec::{
     collect_v3_provider_sse_json_data_cow, is_v3_provider_sse_keepalive_candidate,
     is_v3_provider_sse_keepalive_text, is_v3_provider_sse_transport_keepalive_data,

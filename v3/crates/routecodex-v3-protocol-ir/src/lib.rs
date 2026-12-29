@@ -31,6 +31,7 @@ pub mod provider_responses_classifier;
 pub mod provider_sse_classifier;
 pub mod provider_sse_json_codec;
 pub mod provider_sse_outcome;
+pub mod relay_provider_sse;
 pub mod sse_object_pipeline;
 pub mod sse_trees;
 pub mod tool_markup;
