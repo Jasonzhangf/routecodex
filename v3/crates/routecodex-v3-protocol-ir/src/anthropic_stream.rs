@@ -1,13 +1,10 @@
 //! Anthropic Messages SSE event reducer backed by `ProtocolIrEngine` event classification.
 use crate::anthropic_stopped_delta::{classify_stopped_block_delta, StoppedBlockDeltaAction};
-use crate::engine::ProtocolIrEngine;
-use crate::hooks::HookRegistry;
 use crate::model::StreamEvent;
-use crate::registry::ProtocolRegistry;
+use crate::registry::embedded_protocol_ir;
 use crate::types::ProtocolId;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
-use std::sync::OnceLock;
 use thiserror::Error;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,26 +92,10 @@ const ANTHROPIC_SSE_EVENT_TABLE: &[AnthropicEventRow] = &[
     row("error", Op::Terminal, Some(Term::Failed), A::Error),
 ];
 
-struct EmbeddedEngine {
-    hooks: HookRegistry,
-    registry: ProtocolRegistry,
-}
-
-fn embedded_engine() -> Option<&'static EmbeddedEngine> {
-    static INSTANCE: OnceLock<Option<EmbeddedEngine>> = OnceLock::new();
-    INSTANCE
-        .get_or_init(|| {
-            let hooks = HookRegistry::new();
-            let registry = ProtocolRegistry::load_embedded(&hooks).ok()?;
-            Some(EmbeddedEngine { hooks, registry })
-        })
-        .as_ref()
-}
-
 pub(crate) fn classified_stream_event(event: &Value) -> Option<StreamEvent> {
-    let state = embedded_engine()?;
+    let state = embedded_protocol_ir()?;
     let bytes = serde_json::to_vec(event).ok()?;
-    let engine = ProtocolIrEngine::new(&state.registry, &state.hooks);
+    let engine = state.engine();
     engine
         .decode_stream_event(ProtocolId::Anthropic, &bytes)
         .ok()
