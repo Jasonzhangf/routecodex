@@ -89,12 +89,12 @@ mod tests {
             Ok(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n".to_vec().into()),
             Ok(b"data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n".to_vec().into()),
         ]));
-        let mut stream = project_responses_sse_as_openai_chat_stream(
+        let mut stream = project_cross_protocol_sse_as_openai_chat_stream(
             "test-request-id".to_string(),
             "test-session-id".to_string(),
+            V3HubProviderWireProtocol::Responses,
             provider,
             None,
-            false,
             V3RuntimeStreamObservation::default(),
             true,
             outcome,
@@ -120,12 +120,12 @@ mod tests {
             Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n".to_vec().into()),
             Ok(b"data: {\"type\":\"ping\",\"cost\":\"0\"}\n\n".to_vec().into()),
         ]));
-        let mut stream = project_responses_sse_as_openai_chat_stream(
+        let mut stream = project_cross_protocol_sse_as_openai_chat_stream(
             "test-request-id".to_string(),
             "test-session-id".to_string(),
+            V3HubProviderWireProtocol::Responses,
             provider,
             None,
-            false,
             V3RuntimeStreamObservation::default(),
             true,
             outcome,
@@ -157,12 +157,12 @@ mod tests {
             Ok(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n".to_vec().into()),
             Ok(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"late text\"}\n\n".to_vec().into()),
         ]));
-        let mut stream = project_responses_sse_as_openai_chat_stream(
+        let mut stream = project_cross_protocol_sse_as_openai_chat_stream(
             "test-request-id".to_string(),
             "test-session-id".to_string(),
+            V3HubProviderWireProtocol::Responses,
             provider,
             None,
-            false,
             V3RuntimeStreamObservation::default(),
             true,
             outcome,
@@ -189,12 +189,12 @@ mod tests {
             Ok(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n".to_vec().into()),
             Ok(b"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_inc\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}}\n\n".to_vec().into()),
         ]));
-        let mut stream = project_responses_sse_as_openai_chat_stream(
+        let mut stream = project_cross_protocol_sse_as_openai_chat_stream(
             "test-request-id".to_string(),
             "test-session-id".to_string(),
+            V3HubProviderWireProtocol::Responses,
             provider,
             None,
-            false,
             V3RuntimeStreamObservation::default(),
             true,
             outcome,
@@ -218,12 +218,12 @@ mod tests {
             Ok(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n".to_vec().into()),
             Ok(b"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_inc\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n".to_vec().into()),
         ]));
-        let mut stream = project_responses_sse_as_openai_chat_stream(
+        let mut stream = project_cross_protocol_sse_as_openai_chat_stream(
             "test-request-id".to_string(),
             "test-session-id".to_string(),
+            V3HubProviderWireProtocol::Responses,
             provider,
             None,
-            false,
             V3RuntimeStreamObservation::default(),
             true,
             outcome,
@@ -246,12 +246,12 @@ mod tests {
             Ok(b"event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_cf\",\"status\":\"in_progress\"}}\n\n".to_vec().into()),
             Ok(b"event: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_cf\",\"status\":\"incomplete\",\"incomplete_details\":{\"reason\":\"content_filter\"},\"usage\":{\"input_tokens\":10,\"output_tokens\":0,\"total_tokens\":10}}}\n\n".to_vec().into()),
         ]));
-        let mut stream = project_responses_sse_as_openai_chat_stream(
+        let mut stream = project_cross_protocol_sse_as_openai_chat_stream(
             "test-request-id".to_string(),
             "test-session-id".to_string(),
+            V3HubProviderWireProtocol::Responses,
             provider,
             None,
-            false,
             V3RuntimeStreamObservation::default(),
             true,
             outcome,
@@ -284,12 +284,12 @@ mod tests {
                 provider_id: "test".to_string(),
             }),
         ]));
-        let mut stream = project_responses_sse_as_openai_chat_stream(
+        let mut stream = project_cross_protocol_sse_as_openai_chat_stream(
             "test-request-id".to_string(),
             "test-session-id".to_string(),
+            V3HubProviderWireProtocol::Responses,
             provider,
             None,
-            false,
             V3RuntimeStreamObservation::default(),
             true,
             outcome,

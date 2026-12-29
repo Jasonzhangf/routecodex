@@ -139,25 +139,30 @@
           "kind": "content_delta",
           "match": {"type": "path_equals", "path": "type", "value": "response.output_text.delta"},
           "index": "output_index",
+          "default_index": 0,
           "part_index": "content_index",
+          "default_part_index": 0,
           "delta": "delta"
         },
         {
           "kind": "reasoning_delta",
           "match": {"type": "path_equals", "path": "type", "value": "response.reasoning_summary_text.delta"},
           "index": "output_index",
+          "default_index": 0,
           "delta": "delta"
         },
         {
           "kind": "reasoning_delta",
           "match": {"type": "path_equals", "path": "type", "value": "response.reasoning_text.delta"},
           "index": "output_index",
+          "default_index": 0,
           "delta": "delta"
         },
         {
           "kind": "tool_call_delta",
           "match": {"type": "path_equals", "path": "type", "value": "response.function_call_arguments.delta"},
           "index": "output_index",
+          "default_index": 0,
           "call_id": "item_id",
           "arguments_delta": "delta"
         },
