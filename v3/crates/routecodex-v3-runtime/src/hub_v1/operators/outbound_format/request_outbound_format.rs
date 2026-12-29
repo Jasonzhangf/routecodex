@@ -86,11 +86,9 @@ use super::request_outbound_metadata::{
 use super::responses_openai_codec::{
     RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION, RESPONSES_REASONING_ITEMS_EXTENSION,
 };
-#[path = "request_outbound_responses_items.rs"]
-mod request_outbound_responses_items;
 #[path = "signature_target_projection.rs"]
 mod signature_target_projection;
-use self::request_outbound_responses_items::{
+use routecodex_v3_protocol_ir::responses_input_items::{
     chat_content_to_responses_content, chat_tool_call_to_responses_input_item,
     chat_tool_result_to_responses_input_item,
 };

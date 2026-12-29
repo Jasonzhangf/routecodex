@@ -1,15 +1,19 @@
+use crate::outbound_projection::{compact_tool_id, provider_function_name};
 use crate::protocol_maps::{
     map_value as table_map_value, responses_item_extension_field_pairs, V3TableDirection,
     V3TableKind,
 };
 use serde_json::{json, Map, Value};
 
-use super::super::request_outbound_mcp_names::provider_function_name;
-use super::super::request_outbound_tool_id::compact_tool_id;
-
 const RESPONSES_IMAGE_PART_TYPES: &[(&str, bool)] = &[("image_url", true), ("input_image", true)];
 
-pub(super) fn normalize_responses_content_part_for_role(
+fn is_image_part_type(part_type: &str) -> bool {
+    RESPONSES_IMAGE_PART_TYPES
+        .iter()
+        .any(|&(row, enabled)| enabled && row == part_type)
+}
+
+pub fn normalize_responses_content_part_for_role(
     part: &Value,
     role: &str,
 ) -> Result<Value, String> {
@@ -62,10 +66,7 @@ pub(super) fn normalize_responses_content_part_for_role(
     Ok(normalized)
 }
 
-pub(super) fn chat_content_to_responses_content(
-    content: &Value,
-    role: &str,
-) -> Result<Value, String> {
+pub fn chat_content_to_responses_content(content: &Value, role: &str) -> Result<Value, String> {
     // chat text -> responses part type（查表；未命中时保留原字面量，行为零变化）
     let responses_part_type = |hub_type: &'static str| -> &'static str {
         table_map_value(
@@ -98,9 +99,7 @@ pub(super) fn chat_content_to_responses_content(
     }
 }
 
-pub(super) fn chat_tool_call_to_responses_input_item(
-    call: &Value,
-) -> Result<Option<Value>, String> {
+pub fn chat_tool_call_to_responses_input_item(call: &Value) -> Result<Option<Value>, String> {
     let Some(row) = call.as_object() else {
         return Ok(None);
     };
@@ -221,9 +220,10 @@ fn project_responses_call_signature(
 }
 
 fn responses_item_id_from_chat_extension(row: &Map<String, Value>) -> Option<&str> {
-    row.get("routecodex_chat_extension")
-        .and_then(|extension| extension.get("responses_item_id"))
-        .and_then(Value::as_str)
+    let extension = row.get("routecodex_chat_extension")?.as_object()?;
+    let item_id = extension.get("responses_item_id")?;
+    item_id
+        .as_str()
         .map(str::trim)
         .filter(|value| !value.is_empty())
 }
@@ -242,7 +242,7 @@ fn responses_custom_item_id(row: &Map<String, Value>, call_id: &str) -> String {
         .unwrap_or_else(|| compact_tool_id("fc_", call_id))
 }
 
-pub(super) fn chat_tool_result_to_responses_input_item(
+pub fn chat_tool_result_to_responses_input_item(
     row: &Map<String, Value>,
 ) -> Result<Option<Value>, String> {
     let responses_tool_output_type = row
@@ -316,12 +316,7 @@ pub(super) fn chat_tool_result_to_responses_input_item(
                     parts.iter().any(|part| {
                         part.get("type")
                             .and_then(Value::as_str)
-                            .is_some_and(|part_type| {
-                                routecodex_v3_config::table_fsm::contains_key(
-                                    RESPONSES_IMAGE_PART_TYPES,
-                                    part_type,
-                                )
-                            })
+                            .is_some_and(|part_type| is_image_part_type(part_type))
                     })
                 })
             }) {
