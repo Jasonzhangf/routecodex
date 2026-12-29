@@ -227,3 +227,9 @@
   4. 从 `sse_terminal_fsm.rs` 删除已无生产调用方的 `V3UpstreamSseProtocol::Anthropic` 变体、Anthropic 专用 guard 分支与 Anthropic 单测。
 - 验证：`cargo check --workspace --all-targets` 零错误零警告；protocol-ir 全量（含 `anthropic_stream` 14 项）、protocols 全量 26 项、runtime lib 386 项、Anthropic relay 20、Responses 字段对等 14、OpenAI Chat relay 47、Chat codec characterization 3、Anthropic provider wire 10、Responses Anthropic provider wire 20、hub relay 请求/响应语义 14/13 等全部通过。
 - 预算与收益：`routecodex-v3-protocol-ir` 预算更新为 22167；全库生产 LOC 从基线 198666 降至 198072（净减 594 行），runtime 累计 -8873、protocols 累计 -2339。剩余旧 SSE 栈（OpenAI Chat / Responses / Gemini 及运行时分类器）按第 8.3 节继续逐个协议迁移与删除。
+
+### 8.5 已落地进度：Gemini 分类片与共享 Provider SSE 结果层（2026-12-29）
+
+- 新增 `routecodex-v3-protocol-ir::provider_sse_outcome`：统一 `ProviderSseFrameOutcome`、provider SSE 错误对象投影与 `has_non_empty_string` 判定，runtime `provider_sse_json_codec` 改为重导出/委托，不再保留重复枚举和 helper。
+- 新增 `routecodex-v3-protocol-ir::gemini_stream` 与 `provider_sse_classifier`：Gemini、Anthropic、OpenAI Chat 三类 provider SSE 帧分类器下沉到 protocol-ir，由 runtime `provider_sse_json_codec` 按协议表分发；保留 prompt block、finish_reason、candidate parts、Anthropic content block delta 表与错误对象语义。runtime 物理删除旧 Gemini/Anthropic/Chat 分类函数与本地 copy 常量约 240 行。
+- 验证：workspace all-targets 编译零警告；protocol-ir 全量测试、Gemini 相关回归通过；`appsdk verify .` reuse clean（0 findings）；LOC 预算更新 protocol-ir 为 22513，全库 198094（相对 198666 基线净减 572 行，runtime 累计 -9197）。下一步继续 OpenAI Chat / Responses SSE 语义树迁移。
