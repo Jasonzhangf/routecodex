@@ -215,7 +215,7 @@ mod tests {
 
     #[test]
     fn gemini_signatures_remain_call_local_through_canonical_history() {
-        use super::super::responses_openai_codec::project_v3_responses_tool_call_to_openai_chat;
+        use routecodex_v3_protocol_ir::responses_request_inbound::project_v3_responses_tool_call_to_openai_chat;
         let payload = json!({"candidates":[{"content":{"parts":[
             {"functionCall":{"id":"signed","name":"function","args":{"left":19,"right":23}},"thoughtSignature":"opaque/function/+=="},
             {"functionCall":{"id":"custom","name":"custom","args":{"input":"19 + 23"}},"thoughtSignature":"opaque/custom/+=="},

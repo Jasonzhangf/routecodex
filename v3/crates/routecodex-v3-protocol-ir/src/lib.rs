@@ -12,6 +12,7 @@ pub mod gemini_request_outbound;
 pub mod gemini_response_inbound;
 pub mod hooks;
 pub mod model;
+pub mod openai_chat_response_outbound;
 pub mod outbound_projection;
 pub mod protocol_maps;
 pub mod registry;

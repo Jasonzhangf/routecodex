@@ -158,7 +158,6 @@ impl V3ResponsesRelayProviderHealthHandle {
     }
 }
 pub(super) use responses_openai_chat_conversion::build_v3_responses_provider_response_from_openai_chat_payload;
-pub(crate) use responses_openai_chat_conversion::build_v3_responses_reasoning_item_from_openai_chat_message;
 pub use responses_relay_dry_run::{
     execute_v3_responses_relay_dry_run_orchestration_outcome,
     execute_v3_responses_relay_dry_run_orchestration_with_client_identity,
