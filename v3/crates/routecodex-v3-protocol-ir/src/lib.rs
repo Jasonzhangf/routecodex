@@ -22,9 +22,11 @@ pub mod request_outbound_tool_projection;
 pub mod responses_input_items;
 pub mod responses_request_inbound;
 pub mod responses_request_outbound;
+pub mod responses_response_inbound;
 pub mod schema;
 pub mod tables;
 pub mod types;
+pub mod usage_normalization;
 pub mod wire;
 
 pub use diagnostics::{ConversionDiagnostic, DiagnosticKind, ProtocolIrError};
