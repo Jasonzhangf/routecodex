@@ -15,6 +15,7 @@ pub mod gemini_request_inbound;
 pub mod gemini_request_outbound;
 pub mod gemini_response_inbound;
 pub mod gemini_stream;
+pub mod gemini_terminal_semantics;
 pub mod hooks;
 pub mod model;
 pub mod openai_chat_response_outbound;

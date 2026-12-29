@@ -5412,7 +5412,7 @@ protocol_specific_chat_extensions:
       projection: Preserve each original candidate terminal and metadata; project content.parts once into output. Existing Resp03 transformation owners remap output_indices from exact item derivation and removal to final client positions, including think harvest, toolreason aggregation and local websearch interception. Responses created/in_progress snapshots with empty output defer this terminal extension; the terminal snapshot retains complete outcomes and final positions. Missing candidate index uses its source array position. This is business data only, with no routing, health, retry or decoder state.
       terminal_owner: interpret_gemini_terminal
       source_owners:
-        - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_terminal_semantics.rs
+        - v3/crates/routecodex-v3-protocol-ir/src/gemini_terminal_semantics.rs
         - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_responses_codec.rs
         - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
         - v3/crates/routecodex-v3-runtime/src/hub_v1/servertool_hooks.rs
