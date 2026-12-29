@@ -69,8 +69,8 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
         ),
         (
             "cargo-protocols-table-source",
-            vec!["v3/crates/routecodex-v3-protocols/src/protocol_tables.rs".into()],
-            "-p routecodex-v3-protocols -p routecodex-v3-runtime".into(),
+            vec!["v3/crates/routecodex-v3-protocol-ir/src/protocol_maps.rs".into()],
+            "-p routecodex-v3-protocol-ir -p routecodex-v3-runtime".into(),
             false,
         ),
         (

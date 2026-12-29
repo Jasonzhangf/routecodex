@@ -4765,22 +4765,19 @@ features:
   status: active_table_source
   change_risk: medium
   owner_kind: rust_project_v3_protocol_table_source
-  owner_scope: Static, read-only protocol alias lookup tables for inbound/outbound
-    conversion. All value/field maps are declared as const rows in
-    protocol_tables.rs and queried through table_fsm; the JSON table loader,
-    schema files, legacy stage transform engine and six stage maps are deleted.
-    No lifecycle ownership; pure lookup behavior.
+  owner_scope: Static, read-only protocol alias lookup maps owned by the unified
+    protocol IR crate. Legacy protocols-crate protocol_tables.rs is deleted and
+    runtime keeps only a compatibility re-export; no runtime parsing or lifecycle.
   owner_crates:
-  - routecodex-v3-protocols
-  - routecodex-v3-runtime
+  - routecodex-v3-protocol-ir
   owner_files:
-  - v3/crates/routecodex-v3-protocols/src/protocol_tables.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/protocol_maps.rs
   allowed_paths:
-  - v3/crates/routecodex-v3-protocols/src/protocol_tables.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/protocol_maps.rs
   forbidden_paths:
   - v3/crates/routecodex-v3-runtime/src/hub_v1
   required_gates:
-  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib protocol_tables
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocol-ir --lib protocol_maps
   - npm run verify:v3-architecture-ci
   runtime_status: source_controlled_runtime_boundary_verified
 

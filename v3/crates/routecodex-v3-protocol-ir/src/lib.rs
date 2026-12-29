@@ -8,6 +8,7 @@ pub mod diagnostics;
 pub mod engine;
 pub mod hooks;
 pub mod model;
+pub mod protocol_maps;
 pub mod registry;
 pub mod schema;
 pub mod tables;

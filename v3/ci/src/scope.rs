@@ -92,7 +92,7 @@ const FINE_GATES: &[(&str, &str, &str)] = &[
     (
         "v3_protocol_matrix",
         concat!(
-            r"^v3/(?:crates/(?:routecodex-v3-(?:server|runtime|protocols|provider-responses|sse|cli)|provider-compat-core)/",
+            r"^v3/(?:crates/(?:routecodex-v3-(?:server|runtime|protocol-ir|protocols|provider-responses|sse|cli)|provider-compat-core)/",
             r"|scripts/tests/protocol-live-mock/.+\.mjs$",
             r"|fixtures/protocol-live-mock-matrix/(?:manifest|case\.schema|cases/[^/]+)\.json$)",
             r"|v3-protocol-live-mock-matrix\.mjs$",

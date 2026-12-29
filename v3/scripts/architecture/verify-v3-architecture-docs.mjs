@@ -146,7 +146,7 @@ for (const [label, map] of [['function', functionMap], ['verification', verifica
   }
   const owner = feature(map, tableId);
   if (!owner) fail(`${label} map missing ${tableId}`);
-  const paths = ['v3/crates/routecodex-v3-protocols/src/protocol_tables.rs'];
+  const paths = ['v3/crates/routecodex-v3-protocol-ir/src/protocol_maps.rs'];
   for (const field of map === functionMap ? ['owner_files', 'allowed_paths', 'owner_crates'] : ['owner_modules']) {
     const expected = field === 'owner_crates' ? paths.map((p) => p.split('/')[2]) : paths;
     for (const item of expected) {
@@ -154,7 +154,7 @@ for (const [label, map] of [['function', functionMap], ['verification', verifica
     }
   }
   for (const [id, gate] of [
-    [tableId, 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib protocol_tables'],
+    [tableId, 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocol-ir --lib protocol_maps'],
     [routerId, 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib diagnostics::tests::virtual_router_dry_run_projects_selected_provider_without_network_or_metadata_leak -- --exact --nocapture'],
     [routerId, 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-target --lib tests::context_admission_estimate_is_advisory_ordering -- --exact --nocapture'],
   ]) {
@@ -175,7 +175,7 @@ const scenarios = [
 
 // One required anchor per branch keeps deletion of a binding observable.
 const bindings = [
-  [tableId, 'protocol_tables', 'whitebox', ['protocol_tables::tests::finish_reason_bidi_mapping_preserves_direction_rows']],
+  [tableId, 'protocol_tables', 'whitebox', ['protocol_maps::tests::finish_reason_bidi_mapping_preserves_direction_rows']],
   [routerId, 'routing_facts', 'whitebox', ['diagnostics::tests::virtual_router_dry_run_projects_selected_provider_without_network_or_metadata_leak']],
   [routerId, 'context_admission', 'whitebox', ['tests::context_admission_estimate_is_advisory_ordering']],
   [cancelId, 'client_cancel_terminal_public', 'public_blackbox', [

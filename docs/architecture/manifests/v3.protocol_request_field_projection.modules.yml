@@ -109,9 +109,9 @@ modules:
       - change user-defined tool arguments or fractional values
       - rewrite SSE transport frames or MetadataCenter
   - module_id: v3.protocol_codec.finish_reason_registry
-    owner: routecodex-v3-runtime::protocol_tables
+    owner: routecodex-v3-protocol-ir::protocol_maps
     owned_paths:
-      - v3/crates/routecodex-v3-protocols/src/protocol_tables.rs
+      - v3/crates/routecodex-v3-protocol-ir/src/protocol_maps.rs
     allowed_operations:
       - publish the closed protocol finish-reason value correspondence table
       - expose exact bidirectional registered mappings to adjacent codecs
