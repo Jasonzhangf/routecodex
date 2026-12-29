@@ -31,8 +31,9 @@ const RESPONSES_TOOL_SCHEMA_PROPERTY_FIELDS: &[(&str, bool)] = &[
 
 const ANTHROPIC_REASONING_EXTENSION: &str = "anthropic_reasoning";
 const ANTHROPIC_REASONING_BLOCKS_EXTENSION: &str = "anthropic_reasoning_blocks";
-pub(super) const RESPONSES_REASONING_ITEMS_EXTENSION: &str = "responses_reasoning_items";
-pub(super) const RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION: &str = "responses_native_search_item";
+pub(super) use routecodex_v3_protocol_ir::responses_request_outbound::{
+    RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION, RESPONSES_REASONING_ITEMS_EXTENSION,
+};
 pub(super) use tool_output::{
     canonical_content as responses_tool_output_content, image_url as responses_image_url,
 };

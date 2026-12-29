@@ -25,8 +25,6 @@ const OUTBOUND_TARGET_NAMES: &[(V3OutboundTargetProtocol, &str)] = &[
 
 // @table:protocols id=outbound.system_instruction_roles direction=wire
 const SYSTEM_INSTRUCTION_ROLES: &[(&str, bool)] = &[("system", true), ("developer", true)];
-const NON_ASSISTANT_ROLES: &[(&str, bool)] =
-    &[("user", true), ("system", true), ("developer", true)];
 const TOOL_RESULT_ROLES: &[(&str, bool)] = &[("tool", true)];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,7 +95,6 @@ const FUNCTION_TOOL_RETAINED_FIELDS: &[(&str, bool)] = &[
 pub(crate) struct V3OutboundFormatPolicyColdTable {
     outbound_names: &'static [(V3OutboundTargetProtocol, &'static str)],
     system_roles: &'static [(&'static str, bool)],
-    non_assistant_roles: &'static [(&'static str, bool)],
     tool_result_roles: &'static [(&'static str, bool)],
     format_classes: &'static [(&'static str, ResponsesTextFormatClass)],
     role_aliases: &'static [(&'static str, &'static str)],
@@ -114,7 +111,6 @@ pub(crate) struct V3OutboundFormatPolicyColdTable {
 const DEFAULT_COLD: V3OutboundFormatPolicyColdTable = V3OutboundFormatPolicyColdTable {
     outbound_names: OUTBOUND_TARGET_NAMES,
     system_roles: SYSTEM_INSTRUCTION_ROLES,
-    non_assistant_roles: NON_ASSISTANT_ROLES,
     tool_result_roles: TOOL_RESULT_ROLES,
     format_classes: RESPONSES_TEXT_FORMAT_CLASSES,
     role_aliases: ROLE_WIRE_ALIASES,
@@ -234,11 +230,6 @@ pub(crate) fn is_system_instruction_role(role: &str) -> bool {
     enabled_key(DEFAULT_COLD.system_roles, role)
 }
 
-/// Roles that are not the assistant turn in the canonical Chat history.
-pub(crate) fn is_non_assistant_role(role: &str) -> bool {
-    enabled_key(DEFAULT_COLD.non_assistant_roles, role)
-}
-
 /// Roles that deliver a tool result turn.
 pub(crate) fn is_tool_result_role(role: &str) -> bool {
     enabled_key(DEFAULT_COLD.tool_result_roles, role)
@@ -329,9 +320,6 @@ mod tests {
         assert!(is_system_instruction_role("system"));
         assert!(is_system_instruction_role("developer"));
         assert!(!is_system_instruction_role("user"));
-        assert!(is_non_assistant_role("user"));
-        assert!(is_non_assistant_role("system"));
-        assert!(!is_non_assistant_role("assistant"));
         assert!(is_tool_result_role("tool"));
         assert!(!is_tool_result_role("assistant"));
     }
