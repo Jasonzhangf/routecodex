@@ -350,11 +350,10 @@ const CAPABILITY_UNDER_TEST_LABELS: &[(CapabilityUnderTest, &str)] = &[
 
 impl CapabilityUnderTest {
     fn parse(capability: &str) -> Option<Self> {
-        let normalized = capability.trim().to_ascii_lowercase();
-        routecodex_v3_config::table_fsm::select(CAPABILITY_UNDER_TEST_ALIASES, |row| {
-            row.0 == normalized
-        })
-        .map(|row| row.1)
+        routecodex_v3_config::table_fsm::lookup_ascii_lowercase(
+            CAPABILITY_UNDER_TEST_ALIASES,
+            capability,
+        )
     }
 
     fn label(self) -> &'static str {

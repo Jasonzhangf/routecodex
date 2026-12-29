@@ -188,7 +188,7 @@
 旧 SSE 转换栈仍由多套实现并行组成：
 
 - `routecodex-v3-protocols/src/sse_trees/`：Responses/OpenAI Chat/Anthropic 三棵手写语义树与 reducer（约 3.8k 行），另有 `openai_chat_delta_policy`、`anthropic_stopped_delta_policy`、`sse_terminal_fsm` 与 `sse_table_engine`。
-- `routecodex-v3-runtime/src/hub_v1/sse_trees/`：`provider_sse_json_codec` 负责 provider SSE JSON 归一化、keepalive 与观测 glue；Responses 事件分类与输出门控已迁入 `routecodex-v3-protocol-ir::provider_responses_classifier`，runtime 仅通过 probe 提供消息 fallback 的输出探测；`stream_transducer` 负责 SSE 帧解码、keepalive 过滤与同 wire 投影。
+- `routecodex-v3-protocol-ir::provider_sse_json_codec` 负责 provider SSE JSON 解析/归一化与 keepalive 判定；runtime `hub_v1/sse_trees/provider_sse_json_codec` 只保留协议枚举转换、Responses 输出 probe、消息 fallback 输出探测与观测/finish_reason glue；`stream_transducer` 负责 SSE 帧解码、keepalive 过滤与同 wire 投影。
 - `routecodex-v3-runtime/src/kernel/` 与 `hub_v1/codecs/`：Direct SSE consumers/collapse 与 Relay provider stream materialization 直接依赖旧树、reducer 和 hook 投影。
 
 `routecodex-v3-protocol-ir` 已有 `stream_event` 表与 `decode_stream_event` / `encode_stream_event` 引擎能力，但生产路径零调用；且当前流事件模型是单事件、单 choice/单 part 形态，缺少完整流生命周期与多 choice/candidate/tool-call 索引语义，不能直接切换生产。
@@ -253,3 +253,10 @@
 - 将 runtime `provider_responses_event_classification.rs` 整体迁入 `routecodex-v3-protocol-ir/src/provider_responses_classifier.rs`，Responses provider 事件规则、terminal 分类、错误投影与跨协议 Anthropic 事件识别由 protocol-ir 统一拥有；runtime 的 `provider_sse_json_codec` 仅保留 JSON 归一化、keepalive 与 runtime observation glue。
 - 通过 `ResponsesProviderSseContentProbe` 将 runtime 特有的 message fallback 可交付内容探测隔离为单点 probe；keepalive 事件类型表与判定收敛到 protocol-ir 并供 runtime 直接重导出，并用共享 `enabled_key` 消融与 admin/keepalive 的重复模式。
 - 验证：workspace all-targets 编译零警告；`appsdk verify .` reuse clean；protocol-ir 全量（含迁入分类单测）与 runtime lib 测试通过；P0/drift/chip/LOC 与 `verify:v3-architecture-ci` 通过。protocol-ir LOC 预算更新为 30766，总 LOC 197978（相对基线净减 688 行），runtime 生产代码累计净减 9570 行。
+
+### 8.9 已落地进度：provider SSE JSON 归一化与 keepalive 迁入 protocol-ir（2026-12-29）
+
+- 将 runtime `provider_sse_json_codec` 中的纯协议逻辑整体迁入 `routecodex-v3-protocol-ir::provider_sse_json_codec`：provider SSE 多行 data 聚合、JSON 解析与控制字符兼容、Responses function_call arguments 归一化、keepalive 文本/事件名/候选帧判定与协议分类表；新增协议中立 `ProviderSseProtocol` 与 `ProviderSseCodecProbe`，runtime 只保留 `V3HubProviderWireProtocol` 到中立协议的映射 wrapper、Responses 输出内容 probe、消息 fallback 输出探测与观测/finish_reason glue。
+- 复用治理：在 `routecodex-v3-fsm` 新增 `lookup_ascii_lowercase` / `enabled_key_ascii_lowercase` 共享 wire key 归一化查表 helper，同时收敛 admin capability alias 解析与 protocol-ir keepalive token 判定，消除迁移后 reuse finding。
+- 验证：workspace 相关 crate 编译零警告；`appsdk verify .` reuse clean（0 findings）；protocol-ir 全量测试与 runtime lib 测试通过；P0 guard、contract drift、chip netlist、LOC 预算与 `verify:v3-architecture-ci` 21/21 通过。
+- 预算与收益：protocol-ir LOC 预算更新为 31288，fsm 预算更新为 865；全库生产 LOC 198080（相对 198666 基线净减 586 行）。下一步继续迁移 `gemini_terminal_semantics` 与旧 SSE 语义树内部 reducer/壳层，继续物理收敛 runtime 协议壳层。
