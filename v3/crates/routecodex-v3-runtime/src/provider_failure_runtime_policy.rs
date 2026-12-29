@@ -1052,6 +1052,12 @@ pub(crate) fn select_v3_target_with_session_then_global_and_skips(
         .get_or_init(|| std::sync::Mutex::new(()))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
+    account_rotation::reconcile_unavailable_rotation_windows(
+        &expanded,
+        &reader,
+        active.map(|c| c.state),
+        now_ms,
+    );
     match target.select_available_with_health_and_request_scope(
         expanded,
         &reader,
@@ -2323,8 +2329,11 @@ pub(crate) fn settle_v3_provider_failure_outer(
                 message,
             })?,
     };
-    const PROVIDER_HEALTH_ROTATION_QUEUE_STATES: &[(&str, bool)] =
-        &[("cooldown", true), ("recovery_trial_failed", true)];
+    const PROVIDER_HEALTH_ROTATION_QUEUE_STATES: &[(&str, bool)] = &[
+        ("cooldown", true),
+        ("blocked", true),
+        ("recovery_trial_failed", true),
+    ];
     if routecodex_v3_config::table_fsm::select(
         PROVIDER_HEALTH_ROTATION_QUEUE_STATES,
         |&(row, _)| row == health_record.state.as_str(),
