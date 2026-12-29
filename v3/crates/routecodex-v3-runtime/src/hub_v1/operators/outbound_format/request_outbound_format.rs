@@ -32,11 +32,48 @@ use crate::projection_drop_log::{
 };
 
 use super::anthropic_request_field_projection::project_chat_store_to_anthropic_wire;
-use super::request_outbound_builtin_tool_projection::omit_incompatible_native_search_declarations;
-use super::request_outbound_builtin_tool_projection::project_openai_chat_provider_tools_with_drops;
-use super::request_outbound_builtin_tool_projection::project_openai_responses_custom_tools_to_function_schema;
-use super::request_outbound_builtin_tool_projection::promote_additional_tools_to_provider_tools;
-use super::request_outbound_builtin_tool_projection::promote_tool_search_output_tools_to_provider_tools;
+use routecodex_v3_protocol_ir::outbound_projection::OutboundProjectionDrop;
+use routecodex_v3_protocol_ir::request_outbound_tool_projection::{
+    omit_incompatible_native_search_declarations as protocol_omit_native_search_declarations,
+    project_openai_chat_provider_tools_with_drops as protocol_project_openai_chat_provider_tools,
+    project_openai_responses_custom_tools_to_function_schema,
+    promote_additional_tools_to_provider_tools, promote_tool_search_output_tools_to_provider_tools,
+};
+
+fn map_protocol_drops(drops: Vec<OutboundProjectionDrop>) -> Vec<V3ProjectionDropRecord> {
+    drops
+        .into_iter()
+        .map(|drop| {
+            V3ProjectionDropRecord::new(
+                drop.target_protocol,
+                drop.json_path,
+                drop.reason,
+                drop.canonical_value,
+                drop.drop_site,
+            )
+        })
+        .collect()
+}
+
+fn omit_incompatible_native_search_declarations(
+    projected: &mut Value,
+    protocol: &str,
+    drops: &mut Vec<V3ProjectionDropRecord>,
+) {
+    let mut protocol_drops = Vec::new();
+    protocol_omit_native_search_declarations(projected, protocol, &mut protocol_drops);
+    drops.extend(map_protocol_drops(protocol_drops));
+}
+
+fn project_openai_chat_provider_tools_with_drops(
+    projected: &mut Value,
+    drops: &mut Vec<V3ProjectionDropRecord>,
+) -> Result<(), String> {
+    let mut protocol_drops = Vec::new();
+    protocol_project_openai_chat_provider_tools(projected, &mut protocol_drops)?;
+    drops.extend(map_protocol_drops(protocol_drops));
+    Ok(())
+}
 use super::request_outbound_metadata::{
     project_openai_chat_reasoning_context_policy,
     project_openai_chat_reasoning_effort_from_reasoning,
