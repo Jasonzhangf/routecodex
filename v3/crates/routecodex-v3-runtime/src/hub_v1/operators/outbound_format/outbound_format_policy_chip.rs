@@ -47,49 +47,6 @@ const ROLE_WIRE_ALIASES: &[(&str, &str)] = &[("developer", "system")];
 
 const RETAINED_TOOL_RESULT_PART_TYPES: &[(&str, bool)] = &[("image_url", true), ("file", true)];
 
-const UNMAPPED_OPENAI_SEARCH_KINDS: &[(&str, bool)] = &[
-    ("web_search", true),
-    ("web_search_preview", true),
-    ("web_search_preview_2025_03_11", true),
-];
-
-const REQUIRED_TOOL_CHOICE_KINDS: &[(&str, bool)] = &[("required", true)];
-const HOSTED_TOOL_SEARCH_KINDS: &[(&str, bool)] = &[("tool_search", true)];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ChatProviderToolKindClass {
-    Function,
-    ToolSearch,
-    Custom,
-    Unmapped,
-}
-
-// @table:decisions object=ChatProviderToolKindClasses module=runtime-outbound
-const CHAT_PROVIDER_TOOL_KIND_CLASSES: &[(&str, ChatProviderToolKindClass)] = &[
-    ("function", ChatProviderToolKindClass::Function),
-    ("tool_search", ChatProviderToolKindClass::ToolSearch),
-    ("custom", ChatProviderToolKindClass::Custom),
-];
-
-const CUSTOM_TOOL_RETAINED_FIELDS: &[(&str, bool)] = &[
-    ("type", true),
-    ("name", true),
-    ("description", true),
-    ("format", true),
-];
-const TOOL_SEARCH_RETAINED_FIELDS: &[(&str, bool)] = &[
-    ("type", true),
-    ("execution", true),
-    ("description", true),
-    ("parameters", true),
-];
-const FUNCTION_TOOL_RETAINED_FIELDS: &[(&str, bool)] = &[
-    ("name", true),
-    ("description", true),
-    ("parameters", true),
-    ("strict", true),
-];
-
 /// Cold policy carrying every outbound-format decision table. The circuit and
 /// the pure lookup helpers read through this typed cold slot; no `()` policy.
 pub(crate) struct V3OutboundFormatPolicyColdTable {
@@ -99,13 +56,6 @@ pub(crate) struct V3OutboundFormatPolicyColdTable {
     format_classes: &'static [(&'static str, ResponsesTextFormatClass)],
     role_aliases: &'static [(&'static str, &'static str)],
     retained_part_types: &'static [(&'static str, bool)],
-    unmapped_search_kinds: &'static [(&'static str, bool)],
-    required_choice_kinds: &'static [(&'static str, bool)],
-    hosted_search_kinds: &'static [(&'static str, bool)],
-    tool_kind_classes: &'static [(&'static str, ChatProviderToolKindClass)],
-    custom_tool_fields: &'static [(&'static str, bool)],
-    tool_search_fields: &'static [(&'static str, bool)],
-    function_tool_fields: &'static [(&'static str, bool)],
 }
 
 const DEFAULT_COLD: V3OutboundFormatPolicyColdTable = V3OutboundFormatPolicyColdTable {
@@ -115,13 +65,6 @@ const DEFAULT_COLD: V3OutboundFormatPolicyColdTable = V3OutboundFormatPolicyCold
     format_classes: RESPONSES_TEXT_FORMAT_CLASSES,
     role_aliases: ROLE_WIRE_ALIASES,
     retained_part_types: RETAINED_TOOL_RESULT_PART_TYPES,
-    unmapped_search_kinds: UNMAPPED_OPENAI_SEARCH_KINDS,
-    required_choice_kinds: REQUIRED_TOOL_CHOICE_KINDS,
-    hosted_search_kinds: HOSTED_TOOL_SEARCH_KINDS,
-    tool_kind_classes: CHAT_PROVIDER_TOOL_KIND_CLASSES,
-    custom_tool_fields: CUSTOM_TOOL_RETAINED_FIELDS,
-    tool_search_fields: TOOL_SEARCH_RETAINED_FIELDS,
-    function_tool_fields: FUNCTION_TOOL_RETAINED_FIELDS,
 };
 
 /// Hot transport-intent facts sampled at the outbound request boundary.
@@ -255,48 +198,6 @@ pub(crate) fn role_wire_alias(role: &str) -> Option<&'static str> {
 /// Part type retained alongside a tool-result turn instead of being harvested.
 pub(crate) fn is_retained_tool_result_part_type(part_type: &str) -> bool {
     enabled_key(DEFAULT_COLD.retained_part_types, part_type)
-}
-
-/// Unmapped hosted OpenAI search tool kind that cannot reach a Chat wire.
-pub(crate) fn is_unmapped_openai_search_kind(kind: Option<&str>) -> bool {
-    kind.is_some_and(|kind| enabled_key(DEFAULT_COLD.unmapped_search_kinds, kind))
-}
-
-/// `tool_choice` kind that forces a required tool selection.
-pub(crate) fn is_required_tool_choice_kind(kind: Option<&str>) -> bool {
-    kind.is_some_and(|kind| enabled_key(DEFAULT_COLD.required_choice_kinds, kind))
-}
-
-/// `tool_choice` kind naming a hosted tool-search selection.
-pub(crate) fn is_hosted_tool_search_kind(kind: Option<&str>) -> bool {
-    kind.is_some_and(|kind| enabled_key(DEFAULT_COLD.hosted_search_kinds, kind))
-}
-
-/// Classify a provider tool declaration kind into its projection family.
-pub(crate) fn classify_chat_provider_tool_kind(kind: Option<&str>) -> ChatProviderToolKindClass {
-    let Some(kind) = kind else {
-        return ChatProviderToolKindClass::Unmapped;
-    };
-    select(DEFAULT_COLD.tool_kind_classes, |(candidate, _)| {
-        cmp::eq(*candidate, kind)
-    })
-    .map(|(_, class)| *class)
-    .unwrap_or(ChatProviderToolKindClass::Unmapped)
-}
-
-/// Field retained by the custom tool projection family.
-pub(crate) fn is_retained_custom_tool_field(field: &str) -> bool {
-    enabled_key(DEFAULT_COLD.custom_tool_fields, field)
-}
-
-/// Field retained by the tool-search projection family.
-pub(crate) fn is_retained_tool_search_field(field: &str) -> bool {
-    enabled_key(DEFAULT_COLD.tool_search_fields, field)
-}
-
-/// Field list retained by the function tool projection family.
-pub(crate) fn function_tool_retained_fields() -> &'static [(&'static str, bool)] {
-    DEFAULT_COLD.function_tool_fields
 }
 
 #[cfg(test)]

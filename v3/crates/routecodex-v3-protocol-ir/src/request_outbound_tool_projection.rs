@@ -1,3 +1,9 @@
+use crate::outbound_projection::{
+    classify_chat_provider_tool_kind, enabled_key, function_tool_retained_fields,
+    is_hosted_tool_search_kind, is_native_anthropic_search_tool, is_required_tool_choice_kind,
+    is_retained_custom_tool_field, is_retained_tool_search_field, is_unmapped_openai_search_kind,
+    provider_function_name, ChatProviderToolKindClass, OutboundProjectionDrop,
+};
 use provider_compat_core::namespace_tools::{
     flatten_namespace_tool_for_provider, openai_chat_freeform_custom_tool_parameters,
     provider_function_tool_name, push_unique_provider_function_tool,
@@ -6,12 +12,8 @@ use provider_compat_core::namespace_tools::{
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
 
-use super::anthropic_codec_tool_projection::is_native_anthropic_search_tool;
-use super::request_outbound_mcp_names::provider_function_name;
-use crate::projection_drop_log::V3ProjectionDropRecord;
-
 fn is_unmapped_openai_search_type(kind: Option<&str>) -> bool {
-    super::is_unmapped_openai_search_kind(kind)
+    is_unmapped_openai_search_kind(kind)
 }
 
 fn is_hosted_web_search_choice(choice: &Value) -> bool {
@@ -27,32 +29,20 @@ fn choice_requires_tool(choice: &Value) -> bool {
         .get("type")
         .and_then(Value::as_str)
         .or_else(|| choice.as_str());
-    super::is_required_tool_choice_kind(kind)
+    is_required_tool_choice_kind(kind)
 }
 
-pub(super) fn omit_incompatible_native_search_declarations(
+pub fn omit_incompatible_native_search_declarations(
     payload: &mut Value,
     protocol: &str,
-    drops: &mut Vec<V3ProjectionDropRecord>,
+    drops: &mut Vec<OutboundProjectionDrop>,
 ) {
-    let mut protocol_drops = Vec::new();
-    routecodex_v3_protocol_ir::outbound_projection::omit_incompatible_native_search_declarations(
-        payload,
-        protocol,
-        &mut protocol_drops,
+    crate::outbound_projection::omit_incompatible_native_search_declarations(
+        payload, protocol, drops,
     );
-    drops.extend(protocol_drops.into_iter().map(|drop| {
-        V3ProjectionDropRecord::new(
-            drop.target_protocol,
-            drop.json_path,
-            drop.reason,
-            drop.canonical_value,
-            drop.drop_site,
-        )
-    }));
 }
 
-pub(super) fn collect_tool_search_output_tools(payload: &Value) -> Result<Vec<Value>, String> {
+pub fn collect_tool_search_output_tools(payload: &Value) -> Result<Vec<Value>, String> {
     let mut discovered = Vec::new();
     if let Some(messages) = payload.get("messages").and_then(Value::as_array) {
         for (index, message) in messages.iter().enumerate() {
@@ -131,7 +121,7 @@ fn promote_source_tools_to_provider_tools(payload: &mut Value) -> Result<(), Str
     Ok(())
 }
 
-pub(super) fn promote_tool_search_output_tools_to_provider_tools(
+pub fn promote_tool_search_output_tools_to_provider_tools(
     payload: &mut Value,
 ) -> Result<(), String> {
     let discovered = collect_tool_search_output_tools(payload)?;
@@ -147,9 +137,7 @@ pub(super) fn promote_tool_search_output_tools_to_provider_tools(
 /// declarations reachable on the provider wire, with the existing
 /// `additional_tools` schema-refresh precedence (a later declaration for the
 /// same tool identity supersedes the earlier one).
-pub(super) fn promote_additional_tools_to_provider_tools(
-    payload: &mut Value,
-) -> Result<(), String> {
+pub fn promote_additional_tools_to_provider_tools(payload: &mut Value) -> Result<(), String> {
     let additional: Vec<Value> = payload
         .get("input")
         .and_then(Value::as_array)
@@ -166,7 +154,7 @@ pub(super) fn promote_additional_tools_to_provider_tools(
     promote_source_tools_to_provider_tools(payload)
 }
 
-pub(super) fn project_openai_responses_custom_tools_to_function_schema(
+pub fn project_openai_responses_custom_tools_to_function_schema(
     payload: &mut Value,
 ) -> Result<(), String> {
     let Some(tools) = payload.get_mut("tools").and_then(Value::as_array_mut) else {
@@ -215,9 +203,9 @@ pub(super) fn project_openai_responses_custom_tools_to_function_schema(
 
 /// stage-3 openai_chat provider tools 投影：非数组 `tools` 不再 hard error，
 /// 而是 DROP（`root.remove` 已移除）+ RECORD + PRINT 后继续请求。
-pub(super) fn project_openai_chat_provider_tools_with_drops(
+pub fn project_openai_chat_provider_tools_with_drops(
     payload: &mut Value,
-    drops: &mut Vec<V3ProjectionDropRecord>,
+    drops: &mut Vec<OutboundProjectionDrop>,
 ) -> Result<(), String> {
     let refreshed_provider_tool_names = validate_namespace_tool_dispatch_names(payload)?;
     let registry =
@@ -258,7 +246,7 @@ pub(super) fn project_openai_chat_provider_tools_with_drops(
     // 对 tools 无损，因此这里证明是客户端原始形态。没有兼容表示 → 丢弃并继续，
     // 不再让客户端收到 598 provider_request_payload_invalid。
     let Some(tools) = tools.as_array() else {
-        drops.push(V3ProjectionDropRecord::new(
+        drops.push(OutboundProjectionDrop::new(
             "openai_chat",
             "$.tools",
             "non_array_tools_unrepresentable",
@@ -293,7 +281,7 @@ pub(super) fn project_openai_chat_provider_tools_with_drops(
             dropped_web_search = true;
             let path = format!("$.tools[{index}]");
             forbids_live_web_search |= tool_forbids_live_web_search(tool, &path)?;
-            drops.push(V3ProjectionDropRecord::new(
+            drops.push(OutboundProjectionDrop::new(
                 "openai_chat",
                 path,
                 "unmapped_target_protocol_field_unrepresentable",
@@ -328,7 +316,7 @@ pub(super) fn project_openai_chat_provider_tools_with_drops(
                 || (!retains_function_tool_search && is_named_tool_search_choice(choice))
         }) {
             if let Some(choice) = root.remove("tool_choice") {
-                drops.push(V3ProjectionDropRecord::new(
+                drops.push(OutboundProjectionDrop::new(
                     "openai_chat",
                     "$.tool_choice",
                     "unmapped_target_protocol_field_unrepresentable",
@@ -340,7 +328,7 @@ pub(super) fn project_openai_chat_provider_tools_with_drops(
     }
     if forbids_live_web_search {
         if let Some(existing_options) = root.remove("web_search_options") {
-            drops.push(V3ProjectionDropRecord::new(
+            drops.push(OutboundProjectionDrop::new(
                 "openai_chat",
                 "$.web_search_options",
                 "unmapped_target_protocol_field_unrepresentable",
@@ -354,7 +342,7 @@ pub(super) fn project_openai_chat_provider_tools_with_drops(
             || (dropped_web_search && normalized_tools.is_empty() && choice_requires_tool(choice))
     }) {
         if let Some(choice) = root.remove("tool_choice") {
-            drops.push(V3ProjectionDropRecord::new(
+            drops.push(OutboundProjectionDrop::new(
                 "openai_chat",
                 "$.tool_choice",
                 "unmapped_target_protocol_field_unrepresentable",
@@ -404,34 +392,34 @@ fn tool_forbids_live_web_search(tool: &Value, path: &str) -> Result<bool, String
     Ok(!enabled)
 }
 
-pub(super) fn normalize_openai_chat_provider_tool_with_drops(
+pub fn normalize_openai_chat_provider_tool_with_drops(
     tool: &Value,
     index: usize,
-    drops: &mut Vec<V3ProjectionDropRecord>,
+    drops: &mut Vec<OutboundProjectionDrop>,
 ) -> Result<Option<Value>, String> {
     let Some(row) = tool.as_object() else {
         return Ok(Some(tool.clone()));
     };
     let path = format!("$.tools[{index}]");
     let kind = row.get("type").and_then(Value::as_str);
-    match super::classify_chat_provider_tool_kind(kind) {
-        super::ChatProviderToolKindClass::Function => {
+    match classify_chat_provider_tool_kind(kind) {
+        ChatProviderToolKindClass::Function => {
             normalize_openai_chat_function_tool(row, &path).map(Some)
         }
-        super::ChatProviderToolKindClass::ToolSearch => {
+        ChatProviderToolKindClass::ToolSearch => {
             normalize_openai_chat_tool_search(row, &path, drops)
         }
-        super::ChatProviderToolKindClass::Custom => {
+        ChatProviderToolKindClass::Custom => {
             normalize_openai_chat_custom_tool(row, &path, drops).map(Some)
         }
-        super::ChatProviderToolKindClass::Unmapped => Ok(Some(tool.clone())),
+        ChatProviderToolKindClass::Unmapped => Ok(Some(tool.clone())),
     }
 }
 
 fn normalize_openai_chat_custom_tool(
     row: &Map<String, Value>,
     path: &str,
-    drops: &mut Vec<V3ProjectionDropRecord>,
+    drops: &mut Vec<OutboundProjectionDrop>,
 ) -> Result<Value, String> {
     // OpenAI Chat completions wire 只定义 function 工具（custom 是 Responses
     // 协议形状，opencode-go 等上游以 `unknown variant 'custom'` 拒绝）。
@@ -442,8 +430,8 @@ fn normalize_openai_chat_custom_tool(
     // Responses/扩展形状，chat wire 无法表达，按协议收窄丢弃；其他未映射字段
     // 同样仅记录诊断并省略。
     for (key, value) in row {
-        if !super::is_retained_custom_tool_field(key.as_str()) {
-            drops.push(V3ProjectionDropRecord::new(
+        if !is_retained_custom_tool_field(key.as_str()) {
+            drops.push(OutboundProjectionDrop::new(
                 "openai_chat",
                 format!("{path}.{key}"),
                 "unmapped_target_protocol_field_unrepresentable",
@@ -483,7 +471,7 @@ fn normalize_openai_chat_custom_tool(
 fn normalize_openai_chat_tool_search(
     row: &Map<String, Value>,
     path: &str,
-    drops: &mut Vec<V3ProjectionDropRecord>,
+    drops: &mut Vec<OutboundProjectionDrop>,
 ) -> Result<Option<Value>, String> {
     if let Some(execution) = row.get("execution") {
         let mode = execution
@@ -497,7 +485,7 @@ fn normalize_openai_chat_tool_search(
             // 仅 client-executed tool_search 拥有合法 function 兼容性映射；
             // 显式 server-executed（或其他非 client 模式）在 Chat wire 无等效表示，
             // 不能伪装成客户端可调用函数工具，只能诊断并省略该声明。
-            drops.push(V3ProjectionDropRecord::new(
+            drops.push(OutboundProjectionDrop::new(
                 "openai_chat",
                 path.to_string(),
                 "unmapped_target_protocol_field_unrepresentable",
@@ -508,8 +496,8 @@ fn normalize_openai_chat_tool_search(
         }
     }
     for (key, value) in row {
-        if !super::is_retained_tool_search_field(key.as_str()) {
-            drops.push(V3ProjectionDropRecord::new(
+        if !is_retained_tool_search_field(key.as_str()) {
+            drops.push(OutboundProjectionDrop::new(
                 "openai_chat",
                 format!("{path}.{key}"),
                 "unmapped_target_protocol_field_unrepresentable",
@@ -523,10 +511,11 @@ fn normalize_openai_chat_tool_search(
     function_row.insert("name".to_string(), Value::String("tool_search".to_string()));
     const HOSTED_TOOL_SEARCH_FIELDS: &[(&str, bool)] =
         &[("description", true), ("parameters", true)];
-    function_row.extend(routecodex_v3_config::table_fsm::matching_map(
-        HOSTED_TOOL_SEARCH_FIELDS,
-        |&(key, _)| row.get(key).map(|value| (key.to_owned(), value.clone())),
-    ));
+    for (key, value) in row {
+        if enabled_key(HOSTED_TOOL_SEARCH_FIELDS, key.as_str()) {
+            function_row.insert(key.to_owned(), value.clone());
+        }
+    }
     normalize_openai_chat_function_tool(&function_row, path).map(Some)
 }
 
@@ -535,7 +524,7 @@ fn is_explicit_hosted_tool_search_choice(choice: &Value) -> bool {
         .as_object()
         .and_then(|map| map.get("type"))
         .and_then(Value::as_str);
-    super::is_hosted_tool_search_kind(kind)
+    is_hosted_tool_search_kind(kind)
 }
 
 fn is_named_tool_search_choice(choice: &Value) -> bool {
@@ -575,21 +564,23 @@ fn normalize_openai_chat_function_tool(
         return Ok(Value::Object(normalized));
     }
     let mut function = Map::new();
-    for (key, value) in routecodex_v3_config::table_fsm::matching_map(
-        super::function_tool_retained_fields(),
-        |&(key, _)| row.get(key).map(|value| (key, value)),
-    ) {
-        function.insert(
-            key.to_string(),
-            if key == "name" {
-                value
-                    .as_str()
-                    .map(|name| Value::String(provider_function_name(name)))
-                    .unwrap_or_else(|| value.clone())
-            } else {
-                value.clone()
-            },
-        );
+    for (key, value) in row {
+        if function_tool_retained_fields()
+            .iter()
+            .any(|&(field, enabled)| enabled && field == key.as_str())
+        {
+            function.insert(
+                key.to_string(),
+                if key == "name" {
+                    value
+                        .as_str()
+                        .map(|name| Value::String(provider_function_name(name)))
+                        .unwrap_or_else(|| value.clone())
+                } else {
+                    value.clone()
+                },
+            );
+        }
     }
     Ok(Value::Object(Map::from_iter([
         ("type".to_string(), Value::String("function".to_string())),

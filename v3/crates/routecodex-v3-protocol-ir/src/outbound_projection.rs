@@ -42,8 +42,75 @@ const UNMAPPED_OPENAI_SEARCH_KINDS: &[(&str, bool)] = &[
 ];
 const REQUIRED_TOOL_CHOICE_KINDS: &[(&str, bool)] = &[("required", true)];
 
-fn enabled_key(rows: &[(&str, bool)], key: &str) -> bool {
+pub(crate) fn enabled_key(rows: &[(&str, bool)], key: &str) -> bool {
     rows.iter().any(|&(row, enabled)| enabled && row == key)
+}
+
+pub fn is_unmapped_openai_search_kind(kind: Option<&str>) -> bool {
+    kind.is_some_and(|kind| enabled_key(UNMAPPED_OPENAI_SEARCH_KINDS, kind))
+}
+
+pub fn is_required_tool_choice_kind(kind: Option<&str>) -> bool {
+    kind.is_some_and(|kind| enabled_key(REQUIRED_TOOL_CHOICE_KINDS, kind))
+}
+
+const HOSTED_TOOL_SEARCH_KINDS: &[(&str, bool)] = &[("tool_search", true)];
+const CUSTOM_TOOL_RETAINED_FIELDS: &[(&str, bool)] = &[
+    ("type", true),
+    ("name", true),
+    ("description", true),
+    ("format", true),
+];
+const TOOL_SEARCH_RETAINED_FIELDS: &[(&str, bool)] = &[
+    ("type", true),
+    ("execution", true),
+    ("description", true),
+    ("parameters", true),
+];
+const FUNCTION_TOOL_RETAINED_FIELDS: &[(&str, bool)] = &[
+    ("name", true),
+    ("description", true),
+    ("parameters", true),
+    ("strict", true),
+];
+const CHAT_PROVIDER_TOOL_KIND_CLASSES: &[(&str, ChatProviderToolKindClass)] = &[
+    ("function", ChatProviderToolKindClass::Function),
+    ("tool_search", ChatProviderToolKindClass::ToolSearch),
+    ("custom", ChatProviderToolKindClass::Custom),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatProviderToolKindClass {
+    Function,
+    ToolSearch,
+    Custom,
+    Unmapped,
+}
+
+pub fn is_hosted_tool_search_kind(kind: Option<&str>) -> bool {
+    kind.is_some_and(|kind| enabled_key(HOSTED_TOOL_SEARCH_KINDS, kind))
+}
+
+pub fn classify_chat_provider_tool_kind(kind: Option<&str>) -> ChatProviderToolKindClass {
+    let Some(kind) = kind else {
+        return ChatProviderToolKindClass::Unmapped;
+    };
+    CHAT_PROVIDER_TOOL_KIND_CLASSES
+        .iter()
+        .find_map(|&(candidate, class)| (candidate == kind).then_some(class))
+        .unwrap_or(ChatProviderToolKindClass::Unmapped)
+}
+
+pub fn is_retained_custom_tool_field(field: &str) -> bool {
+    enabled_key(CUSTOM_TOOL_RETAINED_FIELDS, field)
+}
+
+pub fn is_retained_tool_search_field(field: &str) -> bool {
+    enabled_key(TOOL_SEARCH_RETAINED_FIELDS, field)
+}
+
+pub fn function_tool_retained_fields() -> &'static [(&'static str, bool)] {
+    FUNCTION_TOOL_RETAINED_FIELDS
 }
 
 pub fn is_system_instruction_role(role: &str) -> bool {
@@ -159,11 +226,7 @@ pub fn is_native_anthropic_search_tool(tool_type: Option<&str>) -> bool {
 }
 
 fn is_unmapped_openai_search_type(kind: Option<&str>) -> bool {
-    kind.is_some_and(|kind| enabled_key(UNMAPPED_OPENAI_SEARCH_KINDS, kind))
-}
-
-fn is_required_tool_choice_kind(kind: Option<&str>) -> bool {
-    kind.is_some_and(|kind| enabled_key(REQUIRED_TOOL_CHOICE_KINDS, kind))
+    is_unmapped_openai_search_kind(kind)
 }
 
 pub fn omit_incompatible_native_search_declarations(
