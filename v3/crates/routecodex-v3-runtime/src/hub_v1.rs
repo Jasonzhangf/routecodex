@@ -85,11 +85,6 @@ pub(crate) use request_outbound_format::{
     build_v3_openai_responses_standard_request_for_selected_target_with_drops_and_options,
     normalize_v3_openai_responses_provider_request_payload, project_gemini_store_to_wire,
 };
-#[path = "hub_v1/codecs/anthropic/anthropic_codec_tool_projection.rs"]
-mod anthropic_codec_tool_projection;
-#[path = "hub_v1/codecs/anthropic/anthropic_request_field_projection.rs"]
-mod anthropic_request_field_projection;
-
 mod req_inbound_01_client_raw;
 pub use req_inbound_01_client_raw::*;
 mod req_inbound_02_normalized;
