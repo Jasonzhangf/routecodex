@@ -300,37 +300,46 @@ pub fn normalize_with_protected(
     Ok(plans)
 }
 
+fn only_known_fields(value: &Value, fields: &[&str]) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.keys().all(|key| {
+            routecodex_v3_config::table_fsm::select(fields, |f| *f == key.as_str()).is_some()
+        })
+    })
+}
+
+fn known_typed_object(
+    value: &Value,
+    expected_type: &str,
+    fields: &[&str],
+    extra: impl FnOnce(&Value) -> bool,
+) -> bool {
+    value.get("type").and_then(Value::as_str) == Some(expected_type)
+        && only_known_fields(value, fields)
+        && extra(value)
+}
+
 pub fn known_message_item(item: &Value) -> bool {
     const FIELDS: &[&str] = &["id", "type", "role", "status", "content"];
-    item["type"] == "message"
-        && item["role"] == "assistant"
-        && item.get("id").is_none_or(Value::is_string)
-        && item.get("status").is_none_or(Value::is_string)
-        && item["content"]
-            .as_array()
-            .is_some_and(|parts| parts.iter().all(known_text_part))
-        && item.as_object().is_some_and(|o| {
-            o.keys().all(|k| {
-                routecodex_v3_config::table_fsm::select(FIELDS, |field| *field == k.as_str())
-                    .is_some()
-            })
-        })
+    known_typed_object(item, "message", FIELDS, |item| {
+        item.get("role").and_then(Value::as_str) == Some("assistant")
+            && item.get("id").is_none_or(Value::is_string)
+            && item.get("status").is_none_or(Value::is_string)
+            && item["content"]
+                .as_array()
+                .is_some_and(|parts| parts.iter().all(known_text_part))
+    })
 }
 
 pub fn known_text_part(part: &Value) -> bool {
     const FIELDS: &[&str] = &["type", "text", "annotations", "logprobs"];
-    part["type"] == "output_text"
-        && part["text"].is_string()
-        && part.as_object().is_some_and(|o| {
-            o.keys().all(|k| {
-                routecodex_v3_config::table_fsm::select(FIELDS, |field| *field == k.as_str())
-                    .is_some()
-            })
-        })
-        && part
-            .get("annotations")
-            .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
-        && empty_logprobs(part)
+    known_typed_object(part, "output_text", FIELDS, |part| {
+        part["text"].is_string()
+            && part
+                .get("annotations")
+                .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty))
+            && empty_logprobs(part)
+    })
 }
 
 pub fn empty_logprobs(value: &Value) -> bool {

@@ -240,3 +240,10 @@
 - 观测错误 sink 契约 `SseObservationErrorSink` 迁到 protocol-ir；runtime 的 `provider_responses_event_classification`、`responses_relay_types` 与 `hub_v1` 重导出改为引用 protocol-ir。
 - 复用治理：Chat delta 的 pattern 判定内联为表查询闭包，语义 hook 观测错误处理抽取共享 helper，Responses 数组/带标签对象投影与 usage/error 解析做结构化去重，`appsdk verify .` reuse clean（0 findings）。
 - 验证：workspace all-targets 编译零警告；protocol-ir 全量（含迁入 terminal 测试）与 protocols 全量测试通过；LOC 预算更新 protocol-ir 为 26106，全库预算门禁通过。下一步继续用统一 `StreamAccumulator`/协议表替换旧语义树内部 reducer，实现真正净删。
+
+### 8.7 已落地进度：删除独立 protocols crate，协议实现单 crate 收口（2026-12-29）
+
+- 将 `routecodex-v3-protocols` 的剩余全部职责（`tool_markup`、`sse_object_pipeline`、`projection_drop_log`、`chip_registry`）迁入 `routecodex-v3-protocol-ir`，从 workspace、runtime 依赖和架构 registry 删除独立 protocols crate；runtime 的协议能力引用改为直接指向 protocol-ir。
+- 复用治理顺带消融：删除 tool_markup 两个重复的 `#[compile_chips]` 壳层电路（alternate-value / message-association）与对应 registry 行，改为纯函数直调共享 `@table:decisions`，消除 49 条迁移后 reuse finding；把 runtime 重复的 `relay_declared_parameter_kinds` 合并到 protocol-ir `declared_parameter_kinds`，`known_message_item`/`known_text_part` 共享字段校验与类型化对象 helper。
+- 验证：workspace all-targets 编译零警告；protocol-ir 全量 67 项与 runtime lib 386 项测试通过；`appsdk verify .` reuse clean；P0 guard、contract drift、chip netlist（circuits 25/chips 64/errors 0）、LOC 预算与 `verify:v3-architecture-ci` 21/21 通过；CI scope 测试与架构 map/wiki/caller-flow 同步更新。
+- 预算与收益：总生产 LOC 降至 197952（相对基线净减 714 行），protocol-ir 预算 30387，独立 protocols crate 从 workspace 与依赖图物理移除。

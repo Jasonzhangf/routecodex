@@ -3,7 +3,7 @@ use super::*;
 use crate::hub_v1::relay_sse_hooks::V3RelaySseHookCatalog;
 use crate::tool_markup::{
     scan_tool_markup, ParsedToolCall, ToolMarkupDeclarations, ToolMarkupIdentity, ToolMarkupKind,
-    ToolMarkupParamKind, ToolMarkupSegment,
+    ToolMarkupSegment,
 };
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -512,26 +512,6 @@ pub(crate) struct V3HubRelaySerializedToolContext {
     identities: HashMap<String, V3RelaySerializedToolIdentity>,
 }
 
-fn relay_declared_parameter_kinds(source: &Value) -> HashMap<String, ToolMarkupParamKind> {
-    source
-        .get("parameters")
-        .or_else(|| source.pointer("/function/parameters"))
-        .and_then(|parameters| parameters.get("properties"))
-        .and_then(Value::as_object)
-        .map(|properties| {
-            properties
-                .iter()
-                .filter_map(|(name, schema)| {
-                    schema
-                        .get("type")
-                        .and_then(Value::as_str)
-                        .map(|kind| (name.clone(), ToolMarkupParamKind::declared(kind)))
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
 impl V3HubRelaySerializedToolContext {
     /// Build the parser declaration view and exact wire-name identity from the
     /// request-local registry. Duplicate keys are dropped rather than guessed.
@@ -559,7 +539,7 @@ impl V3HubRelaySerializedToolContext {
             };
             let declaration = ToolMarkupIdentity {
                 kind: resolved.kind,
-                parameter_kinds: relay_declared_parameter_kinds(&identity.source),
+                parameter_kinds: crate::tool_markup::declared_parameter_kinds(&identity.source),
             };
             let keys = std::iter::once(identity.actual_wire_name.clone())
                 .chain(std::iter::once(identity.leaf_name.clone()))

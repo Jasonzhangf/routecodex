@@ -7,6 +7,7 @@
 pub mod anthropic_chat_stream;
 pub mod anthropic_stopped_delta;
 pub mod anthropic_stream;
+pub mod chip_registry;
 pub mod diagnostics;
 pub mod engine;
 pub mod gemini_client_response;
@@ -18,10 +19,13 @@ pub mod hooks;
 pub mod model;
 pub mod openai_chat_response_outbound;
 pub mod outbound_projection;
+pub mod projection_drop_log;
 pub mod protocol_maps;
 pub mod provider_sse_classifier;
 pub mod provider_sse_outcome;
+pub mod sse_object_pipeline;
 pub mod sse_trees;
+pub mod tool_markup;
 
 pub trait SseObservationErrorSink {
     fn record_observation_error(&self, message: &str) -> Result<(), String>;

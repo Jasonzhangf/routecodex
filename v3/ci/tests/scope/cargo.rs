@@ -46,7 +46,7 @@ fn cargo_scope_covers_workspace_members_and_shared_inputs() {
         }
     }
     expected.sort();
-    for name in ["appsdk-table-engine", "routecodex-v3-protocols"] {
+    for name in ["appsdk-table-engine", "routecodex-v3-protocol-ir"] {
         assert!(
             expected.contains(&format!("-p {name}")),
             "cargo-members: missing {name}"
