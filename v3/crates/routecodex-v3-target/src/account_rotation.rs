@@ -64,31 +64,11 @@ struct AccountRotationPreviewRule {
 }
 
 // @table:decisions object=AccountRotationPreview module=virtual-router-target
+#[rustfmt::skip]
 const ACCOUNT_ROTATION_PREVIEW_RULES: &[AccountRotationPreviewRule] = &[
-    AccountRotationPreviewRule {
-        state: "Active",
-        fact: "single_member",
-        op: "KeepCurrent",
-        has_multiple_members: Some(false),
-        window_expired: None,
-        action: AccountRotationPreviewAction::KeepCurrent,
-    },
-    AccountRotationPreviewRule {
-        state: "Active",
-        fact: "multi_member_within_window",
-        op: "KeepCurrent",
-        has_multiple_members: Some(true),
-        window_expired: Some(false),
-        action: AccountRotationPreviewAction::KeepCurrent,
-    },
-    AccountRotationPreviewRule {
-        state: "Active",
-        fact: "multi_member_window_expired",
-        op: "AdvanceToNext",
-        has_multiple_members: Some(true),
-        window_expired: Some(true),
-        action: AccountRotationPreviewAction::AdvanceToNext,
-    },
+    AccountRotationPreviewRule { state: "Active", fact: "single_member", op: "KeepCurrent", has_multiple_members: Some(false), window_expired: None, action: AccountRotationPreviewAction::KeepCurrent },
+    AccountRotationPreviewRule { state: "Active", fact: "multi_member_within_window", op: "KeepCurrent", has_multiple_members: Some(true), window_expired: Some(false), action: AccountRotationPreviewAction::KeepCurrent },
+    AccountRotationPreviewRule { state: "Active", fact: "multi_member_window_expired", op: "AdvanceToNext", has_multiple_members: Some(true), window_expired: Some(true), action: AccountRotationPreviewAction::AdvanceToNext },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,31 +90,11 @@ struct AccountRotationBeginRule {
 }
 
 // @table:decisions object=AccountRotationBegin module=virtual-router-target
+#[rustfmt::skip]
 const ACCOUNT_ROTATION_BEGIN_RULES: &[AccountRotationBeginRule] = &[
-    AccountRotationBeginRule {
-        state: "Dispatching",
-        fact: "stale_selection_preview_mismatch",
-        op: "Reject",
-        preview_matches: Some(false),
-        generation_changed: None,
-        action: AccountRotationBeginAction::Reject,
-    },
-    AccountRotationBeginRule {
-        state: "Dispatching",
-        fact: "generation_advanced",
-        op: "RotateAndStart",
-        preview_matches: Some(true),
-        generation_changed: Some(true),
-        action: AccountRotationBeginAction::RotateAndStart,
-    },
-    AccountRotationBeginRule {
-        state: "Dispatching",
-        fact: "current_generation",
-        op: "KeepAndStart",
-        preview_matches: Some(true),
-        generation_changed: Some(false),
-        action: AccountRotationBeginAction::KeepAndStart,
-    },
+    AccountRotationBeginRule { state: "Dispatching", fact: "stale_selection_preview_mismatch", op: "Reject", preview_matches: Some(false), generation_changed: None, action: AccountRotationBeginAction::Reject },
+    AccountRotationBeginRule { state: "Dispatching", fact: "generation_advanced", op: "RotateAndStart", preview_matches: Some(true), generation_changed: Some(true), action: AccountRotationBeginAction::RotateAndStart },
+    AccountRotationBeginRule { state: "Dispatching", fact: "current_generation", op: "KeepAndStart", preview_matches: Some(true), generation_changed: Some(false), action: AccountRotationBeginAction::KeepAndStart },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,57 +117,13 @@ struct AccountRotationFailRule {
 }
 
 // @table:decisions object=AccountRotationFail module=virtual-router-target
+#[rustfmt::skip]
 const ACCOUNT_ROTATION_FAIL_RULES: &[AccountRotationFailRule] = &[
-    AccountRotationFailRule {
-        state: "Active",
-        fact: "stale_generation",
-        op: "Noop",
-        generation_matches: Some(false),
-        alias_matches: None,
-        single_active_slot: None,
-        has_multiple_members: None,
-        action: AccountRotationFailAction::Noop,
-    },
-    AccountRotationFailRule {
-        state: "Active",
-        fact: "alias_mismatch",
-        op: "Noop",
-        generation_matches: Some(true),
-        alias_matches: Some(false),
-        single_active_slot: None,
-        has_multiple_members: None,
-        action: AccountRotationFailAction::Noop,
-    },
-    AccountRotationFailRule {
-        state: "Active",
-        fact: "sliding_window_ignores_single_failure",
-        op: "Noop",
-        generation_matches: Some(true),
-        alias_matches: Some(true),
-        single_active_slot: Some(false),
-        has_multiple_members: None,
-        action: AccountRotationFailAction::Noop,
-    },
-    AccountRotationFailRule {
-        state: "Active",
-        fact: "single_member",
-        op: "Noop",
-        generation_matches: Some(true),
-        alias_matches: Some(true),
-        single_active_slot: Some(true),
-        has_multiple_members: Some(false),
-        action: AccountRotationFailAction::Noop,
-    },
-    AccountRotationFailRule {
-        state: "Active",
-        fact: "current_member_failed",
-        op: "AdvanceAndReset",
-        generation_matches: Some(true),
-        alias_matches: Some(true),
-        single_active_slot: Some(true),
-        has_multiple_members: Some(true),
-        action: AccountRotationFailAction::AdvanceAndReset,
-    },
+    AccountRotationFailRule { state: "Active", fact: "stale_generation", op: "Noop", generation_matches: Some(false), alias_matches: None, single_active_slot: None, has_multiple_members: None, action: AccountRotationFailAction::Noop },
+    AccountRotationFailRule { state: "Active", fact: "alias_mismatch", op: "Noop", generation_matches: Some(true), alias_matches: Some(false), single_active_slot: None, has_multiple_members: None, action: AccountRotationFailAction::Noop },
+    AccountRotationFailRule { state: "Active", fact: "sliding_window_ignores_single_failure", op: "Noop", generation_matches: Some(true), alias_matches: Some(true), single_active_slot: Some(false), has_multiple_members: None, action: AccountRotationFailAction::Noop },
+    AccountRotationFailRule { state: "Active", fact: "single_member", op: "Noop", generation_matches: Some(true), alias_matches: Some(true), single_active_slot: Some(true), has_multiple_members: Some(false), action: AccountRotationFailAction::Noop },
+    AccountRotationFailRule { state: "Active", fact: "current_member_failed", op: "AdvanceAndReset", generation_matches: Some(true), alias_matches: Some(true), single_active_slot: Some(true), has_multiple_members: Some(true), action: AccountRotationFailAction::AdvanceAndReset },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,31 +144,11 @@ struct AccountRotationEvictRule {
 }
 
 // @table:decisions object=AccountRotationEvict module=virtual-router-target
+#[rustfmt::skip]
 const ACCOUNT_ROTATION_EVICT_RULES: &[AccountRotationEvictRule] = &[
-    AccountRotationEvictRule {
-        state: "Active",
-        fact: "alias_outside_active_window",
-        op: "Noop",
-        in_active_window: Some(false),
-        has_standby: None,
-        action: AccountRotationEvictAction::Noop,
-    },
-    AccountRotationEvictRule {
-        state: "Active",
-        fact: "no_standby_members",
-        op: "Noop",
-        in_active_window: Some(true),
-        has_standby: Some(false),
-        action: AccountRotationEvictAction::Noop,
-    },
-    AccountRotationEvictRule {
-        state: "Active",
-        fact: "evict_active_key_to_tail",
-        op: "MoveToTailAndPromote",
-        in_active_window: Some(true),
-        has_standby: Some(true),
-        action: AccountRotationEvictAction::MoveToTailAndPromote,
-    },
+    AccountRotationEvictRule { state: "Active", fact: "alias_outside_active_window", op: "Noop", in_active_window: Some(false), has_standby: None, action: AccountRotationEvictAction::Noop },
+    AccountRotationEvictRule { state: "Active", fact: "no_standby_members", op: "Noop", in_active_window: Some(true), has_standby: Some(false), action: AccountRotationEvictAction::Noop },
+    AccountRotationEvictRule { state: "Active", fact: "evict_active_key_to_tail", op: "MoveToTailAndPromote", in_active_window: Some(true), has_standby: Some(true), action: AccountRotationEvictAction::MoveToTailAndPromote },
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -407,16 +303,20 @@ impl ProviderAccount {
         }
     }
 
-    pub(super) fn fail(&mut self, selection: &V3ProviderAccountSelection) {
+    pub(super) fn order(&self) -> &[String] {
+        &self.order
+    }
+
+    pub(super) fn fail(&mut self, selection: &V3ProviderAccountSelection) -> bool {
         self.fail_with_rules(ACCOUNT_ROTATION_FAIL_RULES, selection)
-            .expect("account rotation fail table must resolve uniquely");
+            .expect("account rotation fail table must resolve uniquely")
     }
 
     fn fail_with_rules(
         &mut self,
         rules: &[AccountRotationFailRule],
         selection: &V3ProviderAccountSelection,
-    ) -> Result<(), DecisionError> {
+    ) -> Result<bool, DecisionError> {
         let generation_matches = self.generation == selection.generation;
         let window_len = self.active_size.min(self.order.len());
         let alias_matches = self.order[..window_len]
@@ -435,7 +335,7 @@ impl ProviderAccount {
             |row| row.action,
         )?;
         match action {
-            AccountRotationFailAction::Noop => {}
+            AccountRotationFailAction::Noop => Ok(false),
             AccountRotationFailAction::AdvanceAndReset => {
                 if !self.order.is_empty() {
                     let moved = self.order.remove(0);
@@ -443,9 +343,9 @@ impl ProviderAccount {
                     self.order.push(moved);
                 }
                 self.generation = self.generation.wrapping_add(1);
+                Ok(true)
             }
         }
-        Ok(())
     }
 
     #[cfg(test)]
@@ -628,7 +528,7 @@ mod tests {
             .find(|r| r.fact == "current_member_failed")
             .unwrap()
             .action = AccountRotationFailAction::Noop;
-        account.fail_with_rules(&mutated_fail, &first).unwrap();
+        assert!(!account.fail_with_rules(&mutated_fail, &first).unwrap());
         assert_eq!(account.order, vec!["a".to_string(), "b".to_string()]);
         assert_eq!(account.generation, 0);
 

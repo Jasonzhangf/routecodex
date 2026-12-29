@@ -490,16 +490,21 @@ struct Store {
     pools: BTreeMap<V3ActiveKeyScope, Pool>,
     provider_accounts: BTreeMap<String, super::account_rotation::ProviderAccount>,
     retained: BTreeMap<V3ActiveKeyScope, BTreeSet<V3ActiveKeyIdentity>>,
+    retained_account_rotations: BTreeMap<String, Vec<String>>,
     route_affinity: Option<super::affinity::V3RouteAffinityStore>,
     tick: u64,
     persistence_error: Option<String>,
 }
 
 impl V3ActiveKeySelectionState {
+    fn lock_store(&self) -> std::sync::MutexGuard<'_, Store> {
+        self.store.lock().expect("active key state lock")
+    }
+
     /// A diagnostic request may describe a different pool configuration. Keep
     /// its reconciliation off the live queue, including retained holds.
     pub(super) fn preview_copy(&self) -> Self {
-        let store = self.store.lock().expect("active key state lock");
+        let store = self.lock_store();
         Self {
             store: Mutex::new(Store {
                 pools: store.pools.clone(),
@@ -513,8 +518,7 @@ impl V3ActiveKeySelectionState {
     }
 
     pub fn enable_route_affinity(&self, config: super::affinity::V3RouteAffinityConfig) {
-        let mut store = self.store.lock().expect("active key state lock");
-        store.route_affinity = Some(super::affinity::V3RouteAffinityStore::new(config));
+        self.lock_store().route_affinity = Some(super::affinity::V3RouteAffinityStore::new(config));
     }
 
     pub fn route_affinity_enabled(&self) -> bool {
@@ -547,12 +551,7 @@ impl V3ActiveKeySelectionState {
         &self,
         f: impl FnOnce(&mut super::affinity::V3RouteAffinityStore) -> R,
     ) -> Option<R> {
-        self.store
-            .lock()
-            .expect("active key state lock")
-            .route_affinity
-            .as_mut()
-            .map(f)
+        self.lock_store().route_affinity.as_mut().map(f)
     }
 
     pub(crate) fn bound_session_counts(
@@ -593,21 +592,36 @@ impl V3ActiveKeySelectionState {
         &self,
         providers: &BTreeMap<String, routecodex_v3_config::V3ProviderManifest>,
     ) {
-        self.store
-            .lock()
-            .expect("active key state lock")
-            .provider_accounts = providers
+        let mut store = self.lock_store();
+        let next: BTreeMap<_, _> = providers
             .iter()
             .filter_map(|(id, provider)| {
                 let policy = provider.account_rotation.as_ref()?;
-                provider.enabled.then(|| {
+                if !provider.enabled {
+                    return None;
+                }
+                let saved = store
+                    .provider_accounts
+                    .get(id)
+                    .map(|a| a.order())
+                    .or_else(|| store.retained_account_rotations.get(id).map(Vec::as_slice));
+                let members = reconcile_rotation_order(&policy.members, saved);
+                let mut next_policy = policy.clone();
+                next_policy.members = members.clone();
+                Some((
+                    id.clone(),
                     (
-                        id.clone(),
-                        super::account_rotation::ProviderAccount::new(policy.clone()),
-                    )
-                })
+                        super::account_rotation::ProviderAccount::new(next_policy),
+                        members,
+                    ),
+                ))
             })
             .collect();
+        store.provider_accounts.clear();
+        for (id, (account, members)) in next {
+            store.retained_account_rotations.insert(id.clone(), members);
+            store.provider_accounts.insert(id, account);
+        }
     }
 
     pub fn preview_provider_accounts<'a>(
@@ -615,7 +629,7 @@ impl V3ActiveKeySelectionState {
         provider_ids: impl Iterator<Item = &'a String>,
         now: std::time::Instant,
     ) -> BTreeMap<String, super::V3ProviderAccountSelection> {
-        let store = self.store.lock().expect("active key state lock");
+        let store = self.lock_store();
         provider_ids
             .filter_map(|id| {
                 let account = store.provider_accounts.get(id)?;
@@ -629,7 +643,7 @@ impl V3ActiveKeySelectionState {
         selection: &super::V3ProviderAccountSelection,
         now: std::time::Instant,
     ) -> bool {
-        let mut store = self.store.lock().expect("active key state lock");
+        let mut store = self.lock_store();
         let Some((began, expired)) = store
             .provider_accounts
             .get_mut(selection.provider_id())
@@ -640,6 +654,11 @@ impl V3ActiveKeySelectionState {
         for alias in &expired {
             invalidate_provider_alias_in_store(&mut store, selection.provider_id(), alias);
         }
+        let mutated = !expired.is_empty();
+        drop(store);
+        if mutated {
+            let _ = self.persist();
+        }
         began
     }
 
@@ -647,19 +666,19 @@ impl V3ActiveKeySelectionState {
         &self,
         selection: &super::V3ProviderAccountSelection,
     ) {
-        if let Some(account) = self
-            .store
-            .lock()
-            .expect("active key state lock")
+        let mut store = self.lock_store();
+        let mutated = store
             .provider_accounts
             .get_mut(selection.provider_id())
-        {
-            account.fail(selection);
+            .is_some_and(|account| account.fail(selection));
+        drop(store);
+        if mutated {
+            let _ = self.persist();
         }
     }
 
     pub fn evict_provider_account_to_tail(&self, provider_id: &str, auth_alias: &str) -> bool {
-        let mut store = self.store.lock().expect("active key state lock");
+        let mut store = self.lock_store();
         let Some((evicted, expired)) = store
             .provider_accounts
             .get_mut(provider_id)
@@ -673,7 +692,12 @@ impl V3ActiveKeySelectionState {
         expired
             .iter()
             .for_each(|a| invalidate_provider_alias_in_store(&mut store, provider_id, a));
-        evicted || !expired.is_empty()
+        let mutated = evicted || !expired.is_empty();
+        drop(store);
+        if mutated {
+            let _ = self.persist();
+        }
+        mutated
     }
 
     pub fn provider_account_selection_current(
@@ -681,9 +705,7 @@ impl V3ActiveKeySelectionState {
         selection: &super::V3ProviderAccountSelection,
         now: std::time::Instant,
     ) -> bool {
-        self.store
-            .lock()
-            .expect("active key state lock")
+        self.lock_store()
             .provider_accounts
             .get(selection.provider_id())
             .is_some_and(|account| account.is_current(selection, now))
@@ -780,6 +802,25 @@ struct SessionAffinity {
 #[serde(deny_unknown_fields)]
 struct Persisted {
     holds: Vec<PersistedPool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    account_rotations: BTreeMap<String, Vec<String>>,
+}
+
+fn reconcile_rotation_order(declared: &[String], saved: Option<&[String]>) -> Vec<String> {
+    let Some(saved) = saved.filter(|s| !s.is_empty()) else {
+        return declared.to_vec();
+    };
+    let mut merged: Vec<String> = declared
+        .iter()
+        .filter(|m| !saved.contains(m))
+        .cloned()
+        .collect();
+    for m in saved {
+        if declared.contains(m) && !merged.contains(m) {
+            merged.push(m.clone());
+        }
+    }
+    merged
 }
 
 #[derive(Serialize, Deserialize)]
@@ -804,22 +845,28 @@ impl V3ActiveKeySelectionState {
     /// production path or silently release holds after malformed state.
     pub fn from_file(path: impl Into<PathBuf>) -> Result<Self, V3ActiveKeyStateError> {
         let path = path.into();
-        let retained = match std::fs::read(&path) {
+        let (retained, retained_account_rotations) = match std::fs::read(&path) {
             Ok(bytes) => {
                 let state: Persisted = serde_json::from_slice(&bytes)
                     .map_err(|error| V3ActiveKeyStateError::Persistence(error.to_string()))?;
-                state
-                    .holds
-                    .into_iter()
-                    .map(|entry| (entry.scope, entry.held))
-                    .collect()
+                (
+                    state
+                        .holds
+                        .into_iter()
+                        .map(|entry| (entry.scope, entry.held))
+                        .collect(),
+                    state.account_rotations,
+                )
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                (BTreeMap::new(), BTreeMap::new())
+            }
             Err(error) => return Err(V3ActiveKeyStateError::Persistence(error.to_string())),
         };
         Ok(Self {
             store: Mutex::new(Store {
                 retained,
+                retained_account_rotations,
                 ..Store::default()
             }),
             persistence: Mutex::new(()),
@@ -1316,7 +1363,7 @@ impl V3ActiveKeySelectionState {
             .persistence
             .lock()
             .expect("active key persistence lock");
-        let mut store = self.store.lock().expect("active key state lock");
+        let mut store = self.lock_store();
         let holds = store
             .pools
             .iter()
@@ -1324,6 +1371,14 @@ impl V3ActiveKeySelectionState {
             .collect::<Vec<_>>();
         for (scope, held) in holds {
             store.retained.insert(scope, held);
+        }
+        let rotations = store
+            .provider_accounts
+            .iter()
+            .map(|(id, a)| (id.clone(), a.order().to_vec()))
+            .collect::<Vec<_>>();
+        for (id, order) in rotations {
+            store.retained_account_rotations.insert(id, order);
         }
         let state = Persisted {
             holds: store
@@ -1334,10 +1389,11 @@ impl V3ActiveKeySelectionState {
                     held: held.clone(),
                 })
                 .collect(),
+            account_rotations: store.retained_account_rotations.clone(),
         };
         drop(store);
         let result = write_state(path, &state);
-        let mut store = self.store.lock().expect("active key state lock");
+        let mut store = self.lock_store();
         store.persistence_error = result.as_ref().err().map(ToString::to_string);
         result.map_err(|error| V3ActiveKeyStateError::Persistence(error.to_string()))
     }

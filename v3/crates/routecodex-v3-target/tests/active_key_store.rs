@@ -761,3 +761,141 @@ fn full_identity_and_each_scope_component_is_independent() {
     assert!(state.selectable(&scope(), &interface));
     assert!(state.selectable(&scope(), &model));
 }
+
+fn rotation_providers(
+    active_size: usize,
+    members: &[&str],
+) -> std::collections::BTreeMap<String, routecodex_v3_config::V3ProviderManifest> {
+    let entries = members
+        .iter()
+        .map(|a| format!(r#"{{ alias = "{a}", api_key = "k-{a}" }}"#))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let member_list = members
+        .iter()
+        .map(|a| format!(r#""{a}""#))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let source = format!(
+        r#"
+version = 3
+[servers.s]
+bind = "127.0.0.1"
+port = 1
+routing_group = "g"
+[providers.rot]
+type = "responses"
+base_url = "http://rot.invalid/v1"
+default_model = "m"
+account_rotation = {{ members = [{member_list}], active_size = {active_size} }}
+auth = {{ type = "api_key", entries = [{entries}] }}
+[providers.rot.models.m]
+capabilities = ["text"]
+[route_groups.g.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [{{ kind = "provider_model", provider = "rot", model = "m", priority = 1 }}]
+"#
+    );
+    let manifest = routecodex_v3_config::compile_v3_config_05_manifest(
+        routecodex_v3_config::parse_v3_config_02_authoring(&source).unwrap(),
+    )
+    .unwrap();
+    manifest.providers
+}
+
+fn temp_rotation_path(label: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "rcc-rotation-persist-{label}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    root.join("account-rotation-0.0.0.0_4444.json")
+}
+
+#[test]
+fn account_rotation_order_persists_evictions_and_reconciles_patrol_config_changes() {
+    let path = temp_rotation_path("evict");
+    let pid = String::from("rot");
+    let now = std::time::Instant::now();
+
+    let state = V3ActiveKeySelectionState::from_file(&path).unwrap();
+    let providers = rotation_providers(2, &["d1", "d2", "g1", "g2"]);
+    state.configure_provider_accounts(&providers);
+    assert!(state.evict_provider_account_to_tail("rot", "d1"));
+    assert!(state.evict_provider_account_to_tail("rot", "d2"));
+    assert_eq!(
+        state.preview_provider_accounts(std::iter::once(&pid), now)["rot"].active_aliases(),
+        &["g1", "g2"]
+    );
+    assert!(path.exists());
+
+    // Reload with identical config: evicted accounts remain at the tail.
+    let reloaded = V3ActiveKeySelectionState::from_file(&path).unwrap();
+    reloaded.configure_provider_accounts(&providers);
+    assert_eq!(
+        reloaded.preview_provider_accounts(std::iter::once(&pid), now)["rot"].active_aliases(),
+        &["g1", "g2"]
+    );
+
+    // Reload with patrol changes: removed d1, kept d2/g1/g2, added brand-new n1.
+    let patrol_providers = rotation_providers(2, &["d2", "g1", "g2", "n1"]);
+    let patrol_reloaded = V3ActiveKeySelectionState::from_file(&path).unwrap();
+    patrol_reloaded.configure_provider_accounts(&patrol_providers);
+    assert_eq!(
+        patrol_reloaded.preview_provider_accounts(std::iter::once(&pid), now)["rot"]
+            .active_aliases(),
+        &["n1", "g1"]
+    );
+    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(raw["account_rotations"]["rot"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "d1"));
+
+    // Corrupt state file fails closed.
+    std::fs::write(&path, b"{not-json").unwrap();
+    assert!(matches!(
+        V3ActiveKeySelectionState::from_file(&path),
+        Err(V3ActiveKeyStateError::Persistence(_))
+    ));
+
+    // Legacy {"holds": []} without account_rotations loads cleanly.
+    std::fs::write(&path, br#"{"holds":[]}"#).unwrap();
+    let legacy = V3ActiveKeySelectionState::from_file(&path).unwrap();
+    legacy.configure_provider_accounts(&providers);
+    assert_eq!(
+        legacy.preview_provider_accounts(std::iter::once(&pid), now)["rot"].active_aliases(),
+        &["d1", "d2"]
+    );
+
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn single_slot_failure_rotation_persists_across_restart() {
+    let path = temp_rotation_path("single-slot");
+    let pid = String::from("rot");
+    let now = std::time::Instant::now();
+    let providers = rotation_providers(1, &["a", "b", "c"]);
+
+    let state = V3ActiveKeySelectionState::from_file(&path).unwrap();
+    state.configure_provider_accounts(&providers);
+    let sel = state.preview_provider_accounts(std::iter::once(&pid), now)["rot"].clone();
+    assert_eq!(sel.alias(), "a");
+    assert!(state.begin_provider_account_dispatch(&sel, now));
+    state.advance_provider_account_after_failure(&sel);
+
+    let reloaded = V3ActiveKeySelectionState::from_file(&path).unwrap();
+    reloaded.configure_provider_accounts(&providers);
+    assert_eq!(
+        reloaded.preview_provider_accounts(std::iter::once(&pid), now)["rot"].alias(),
+        "b"
+    );
+
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
