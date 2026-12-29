@@ -2983,7 +2983,7 @@ features:
   - v3/crates/provider-compat-core/src/namespace_identity.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_chat_conversion.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_responses_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_terminal_semantics.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/gemini_terminal_semantics.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed/tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/signature_target_projection.rs

@@ -260,3 +260,8 @@
 - 复用治理：在 `routecodex-v3-fsm` 新增 `lookup_ascii_lowercase` / `enabled_key_ascii_lowercase` 共享 wire key 归一化查表 helper，同时收敛 admin capability alias 解析与 protocol-ir keepalive token 判定，消除迁移后 reuse finding。
 - 验证：workspace 相关 crate 编译零警告；`appsdk verify .` reuse clean（0 findings）；protocol-ir 全量测试与 runtime lib 测试通过；P0 guard、contract drift、chip netlist、LOC 预算与 `verify:v3-architecture-ci` 21/21 通过。
 - 预算与收益：protocol-ir LOC 预算更新为 31288，fsm 预算更新为 865；全库生产 LOC 198080（相对 198666 基线净减 586 行）。下一步继续迁移 `gemini_terminal_semantics` 与旧 SSE 语义树内部 reducer/壳层，继续物理收敛 runtime 协议壳层。
+
+### 8.10 已落地进度：Gemini terminal semantics 迁入 protocol-ir（2026-12-29）
+
+- 将 runtime `hub_v1/codecs/gemini/gemini_terminal_semantics.rs` 整体迁入 `routecodex-v3-protocol-ir::gemini_terminal_semantics`：Gemini finishReason 表、prompt block 判定、候选终止原因优先级与业务终态解释统一由 protocol-ir 拥有；runtime 该文件收敛为单行重导出，调用点保持不变。
+- 验证：protocol-ir / runtime 编译通过；`appsdk verify .` reuse clean；chip netlist、P0/drift、LOC 预算与 `verify:v3-architecture-ci` 21/21 通过。protocol-ir LOC 预算更新为 31481，全库生产 LOC 198082。
