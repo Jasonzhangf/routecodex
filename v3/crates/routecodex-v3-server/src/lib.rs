@@ -1054,6 +1054,22 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
                 .map_err(std::io::Error::other)?;
             configure_listener_active_keys(&manifest, server, &state)?;
             state
+        } else if has_account_rotation {
+            match canonical_admin_config_path.as_ref() {
+                Some(config_path) => {
+                    let file_name = format!(
+                        "account-rotation-{}.json",
+                        addr.to_string().replace(':', "_")
+                    );
+                    let state_path = config_path
+                        .parent()
+                        .map(|dir| dir.join("state").join(&file_name))
+                        .unwrap_or_else(|| config_path.with_file_name(&file_name));
+                    V3ActiveKeySelectionState::from_file(state_path)
+                        .map_err(std::io::Error::other)?
+                }
+                None => V3ActiveKeySelectionState::default(),
+            }
         } else {
             V3ActiveKeySelectionState::default()
         };
