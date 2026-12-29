@@ -18,8 +18,8 @@ const files = [
 const originals = new Map(files.map((file) => [file, readFileSync(join(repoRoot, file), 'utf8')]));
 const functions = 'docs/architecture/v3-function-map.yml';
 const verification = 'docs/architecture/v3-verification-map.yml';
-const protocolGate = 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib protocol_tables';
-const protocolTest = 'protocol_tables::tests::finish_reason_bidi_mapping_preserves_direction_rows';
+const protocolGate = 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocol-ir --lib protocol_maps';
+const protocolTest = 'protocol_maps::tests::finish_reason_bidi_mapping_preserves_direction_rows';
 const passed = 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out';
 function targetReport(crate, target, name, suffix = '123abc') {
   const executable = `${target ?? 'routecodex_v3_' + crate}-${suffix}`;
@@ -28,7 +28,7 @@ function targetReport(crate, target, name, suffix = '123abc') {
   return `[cargo-test-target] ${JSON.stringify(record)}\nRunning ${source} (target/debug/deps/${executable})\ntest ${name} ... ok\n${passed}`;
 }
 const lib = (crate, name) => targetReport(crate, null, name);
-const oneTarget = lib('protocols', protocolTest);
+const oneTarget = lib('protocol-ir', protocolTest);
 const targetTest = 'tests::context_admission_estimate_is_advisory_ordering';
 const targetPlan = '-p routecodex-v3-target';
 const integration = (target, name) => targetReport('server', target, name);
@@ -43,7 +43,7 @@ const foreignCut = targetReport('runtime', 'no_response_adjudication_blackbox', 
 const missingTarget = [oneTarget, completeServer,
   lib('runtime', 'diagnostics::tests::virtual_router_dry_run_projects_selected_provider_without_network_or_metadata_leak'),
   lib('target', 'tests::another')].join('\n');
-const protocols = '-p routecodex-v3-protocols';
+const protocols = '-p routecodex-v3-protocol-ir';
 const scopeReports = [
   ['selected-target', targetPlan, lib('target', targetTest), null],
   ['target-absent', targetPlan, lib('target', 'tests::another'), targetTest],
@@ -87,8 +87,8 @@ const fixtures = [
     from: '  - node: provider_stream_cut_exhaustion\n',
     to: '  - node: provider_stream_cut_exhaustion\n  - node: provider_stream_cut_exhaustion\n',
     diagnostic: /candidate_test_bindings.*TABLE_RULE_AMBIGUOUS/ },
-  { name: 'stale-compiled-package', file: verification, from: 'cargo_package: routecodex-v3-protocols',
-    to: 'cargo_package: routecodex-v3-runtime', diagnostic: /missing Cargo package binding for protocol_tables/ },
+  { name: 'stale-compiled-package', file: verification, from: 'cargo_package: routecodex-v3-protocol-ir',
+    to: 'cargo_package: routecodex-v3-runtime', diagnostic: /missing Cargo package binding for protocol_maps/ },
   ...[functions, verification].flatMap((file) => [
     {
       name: `${file} rejects a YAML object as a gate`, file,
@@ -99,18 +99,18 @@ const fixtures = [
     {
       name: `${file} rejects a protocol test in the old runtime package`, file,
       from: protocolGate,
-      to: 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib protocol_tables',
-      diagnostic: /v3\.protocol_tables.*missing.*routecodex-v3-protocols --lib protocol_tables/,
+      to: 'cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib protocol_maps',
+      diagnostic: /v3\.protocol_tables.*missing.*routecodex-v3-protocol-ir --lib protocol_maps/,
     },
   ]),
   { name: 'protocol-missing-owner', file: functions, from: 'feature_id: v3.protocol_tables',
     to: 'feature_id: v3.unowned_tables', diagnostic: /function map missing v3\.protocol_tables/ },
-  { name: 'protocol-stale-path', file: verification, from: 'routecodex-v3-protocols/src/protocol_tables.rs',
-    to: 'routecodex-v3-runtime/src/protocol_tables.rs', diagnostic: /v3\.protocol_tables.*owner_modules/ },
+  { name: 'protocol-stale-path', file: verification, from: 'routecodex-v3-protocol-ir/src/protocol_maps.rs',
+    to: 'routecodex-v3-runtime/src/protocol_maps.rs', diagnostic: /v3\.protocol_tables.*owner_modules/ },
   { name: 'protocol-unknown-executor', file: verification, from: protocolGate,
     to: 'mystery test protocol_tables', diagnostic: /unsupported gate executor/ },
   { name: 'protocol-zero-filter', file: verification, from: protocolGate,
-    to: protocolGate + '_absent', diagnostic: /v3\.protocol_tables.*missing.*--lib protocol_tables/ },
+    to: protocolGate + '_absent', diagnostic: /v3\.protocol_tables.*missing.*--lib protocol_maps/ },
   { name: 'routing-binding-removed', file: verification, from: 'node: routing_facts\n',
     to: 'node: removed_routing_facts\n', diagnostic: /missing.*routing_facts/ },
   { name: 'stream-cut-missing-target', file: verification,

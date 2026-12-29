@@ -1,10 +1,8 @@
-//! 统一静态协议别名查表。
+//! Unified static protocol alias maps.
 //!
-//! 原 JSON 驱动的 `protocol_tables` 装载/校验层已收敛为只读静态表：协议字段、
-//! role、part type、终止原因、tool choice 与 provider 响应事件均在此声明，查询
-//! 走 [`table_fsm`] 的顺序选择语义，保证行为与旧表一致且无运行时解析成本。
-
-use routecodex_v3_config::table_fsm;
+//! The remaining protocol value/field maps now live with the unified protocol IR
+//! crate instead of the legacy protocols crate. Lookup is ordered, read-only and
+//! allocation-free.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3TableDirection {
@@ -328,14 +326,16 @@ pub fn map_value(
     }
     let rows = value_rows(kind);
     Ok(match direction {
-        V3TableDirection::Inbound => table_fsm::select(rows, |row| {
-            row.direction_matches(direction) && row.by_protocol(protocol) == Some(value)
-        })
-        .map(|row| row.hub),
-        V3TableDirection::Outbound => table_fsm::ordered(rows, |row| {
-            row.hub == value && row.direction_matches(direction)
-        })
-        .and_then(|row| row.by_protocol(protocol)),
+        V3TableDirection::Inbound => rows
+            .iter()
+            .find(|row| {
+                row.direction_matches(direction) && row.by_protocol(protocol) == Some(value)
+            })
+            .map(|row| row.hub),
+        V3TableDirection::Outbound => rows
+            .iter()
+            .find(|row| row.hub == value && row.direction_matches(direction))
+            .and_then(|row| row.by_protocol(protocol)),
     })
 }
 
@@ -349,14 +349,14 @@ pub fn map_field(
     direction: V3TableDirection,
 ) -> Result<Option<&'static str>, String> {
     Ok(match direction {
-        V3TableDirection::Inbound => table_fsm::select(FIELD_ENTRIES, |entry| {
-            entry.protocol == protocol && entry.protocol_field == field
-        })
-        .map(|entry| entry.hub_field),
-        V3TableDirection::Outbound => table_fsm::ordered(FIELD_ENTRIES, |entry| {
-            entry.protocol == protocol && entry.hub_field == field
-        })
-        .map(|entry| entry.protocol_field),
+        V3TableDirection::Inbound => FIELD_ENTRIES
+            .iter()
+            .find(|entry| entry.protocol == protocol && entry.protocol_field == field)
+            .map(|entry| entry.hub_field),
+        V3TableDirection::Outbound => FIELD_ENTRIES
+            .iter()
+            .find(|entry| entry.protocol == protocol && entry.hub_field == field)
+            .map(|entry| entry.protocol_field),
     })
 }
 

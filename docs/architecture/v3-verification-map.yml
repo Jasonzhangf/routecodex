@@ -3745,19 +3745,19 @@ features:
   status: active_table_source
   change_risk: medium
   owner_kind: rust_project_v3_protocol_table_source
-  owner_scope: Static, read-only protocol alias lookup tables declared as const rows in protocol_tables.rs and queried through table_fsm; the JSON table loader, schema files, legacy stage transform engine and six stage maps are deleted.
+  owner_scope: Static, read-only protocol alias lookup maps owned by the unified protocol IR crate at protocol_maps.rs; legacy protocols-crate protocol_tables.rs is deleted and runtime keeps only a compatibility re-export.
   owner_modules:
-  - v3/crates/routecodex-v3-protocols/src/protocol_tables.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/protocol_maps.rs
   candidate_test_bindings:
   - node: protocol_tables
     level: whitebox
-    cargo_package: routecodex-v3-protocols
-    tests: [protocol_tables::tests::finish_reason_bidi_mapping_preserves_direction_rows]
+    cargo_package: routecodex-v3-protocol-ir
+    tests: [protocol_maps::tests::finish_reason_bidi_mapping_preserves_direction_rows]
   required_gates:
-  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib protocol_tables
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocol-ir --lib protocol_maps
   - npm run verify:v3-architecture-ci
   completion_rule:
-    source: protocol_tables unit tests and architecture CI pass; static lookup rows stay declarative and never enter provider/client payload.
+    source: protocol_maps unit tests and architecture CI pass; static lookup rows stay declarative and never enter provider/client payload.
 - feature_id: v3.unified_protocol_ir
   status: active_runtime_conversion_switch
   change_risk: high

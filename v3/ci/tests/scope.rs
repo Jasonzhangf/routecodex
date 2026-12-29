@@ -205,7 +205,7 @@ fn v3_path_decisions_use_the_public_gate() {
 fn matrix_scope_uses_both_sides_of_the_pr_diff() {
     const ASSERTIONS: &str = "v3/scripts/tests/protocol-live-mock/assertions.mjs";
     const CASE: &str = "v3/fixtures/protocol-live-mock-matrix/cases/anthropic-to-chat-sse.json";
-    const PROTOCOLS: &str = "v3/crates/routecodex-v3-protocols/src/protocol_tables.rs";
+    const PROTOCOLS: &str = "v3/crates/routecodex-v3-protocol-ir/src/protocol_maps.rs";
     const RUNTIME: &str = "v3/crates/routecodex-v3-runtime/src/lib.rs";
     // Old paths, new paths, expected (build, matrix). Identical contents model a rename.
     type MatrixCase<'a> = (&'a str, &'a [&'a str], &'a [&'a str], (bool, bool));
