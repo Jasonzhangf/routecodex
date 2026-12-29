@@ -4800,7 +4800,12 @@ features:
     client response outbound assembly, Anthropic client request inbound, request outbound and
     response outbound assemblies, Anthropic provider response inbound
     normalization and Gemini provider response inbound plus Gemini client
-    response outbound assemblies, OpenAI Chat request outbound canonical-to-
+    response outbound assemblies, Anthropic and Gemini client SSE output
+    projection (`routecodex-v3-protocol-ir::client_sse_outbound`, including
+    Anthropic event envelope/terminal validation and framing plus Gemini
+    provider SSE classification/terminal sequencing and client data framing;
+    runtime keeps the SSE driver, attempt budget/sealing, graph projection
+    callback and observation), OpenAI Chat request outbound canonical-to-
     provider-wire construction, normalization and field projection
     (`routecodex-v3-protocol-ir::openai_chat_request_outbound`, runtime keeps
     only a thin projection-drop adapter), and request process token-limit

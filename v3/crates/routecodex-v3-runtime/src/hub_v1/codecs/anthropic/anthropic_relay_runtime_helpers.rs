@@ -83,36 +83,15 @@ fn frame_v3_anthropic_client_sse(
     client_response: &Value,
     budget: crate::nodes::V3AttemptBudget,
 ) -> Result<crate::nodes::V3CommittedClientSseStream, V3HubRelayResponseError> {
-    let frame_error = |reason: &str| V3HubRelayResponseError::ClientFrameFailed {
-        reason: reason.to_string(),
-    };
     let store_error = |error| V3HubRelayResponseError::ClientFrameStoreFailed { error };
-    let events = client_response
-        .get("events")
-        .and_then(Value::as_array)
-        .ok_or_else(|| frame_error("typed V3 Anthropic Relay SSE projection is missing events"))?;
-    let terminal_is_valid = events.last().is_some_and(|event| {
-        event.get("event").and_then(Value::as_str) == Some("message_stop")
-            && v3_anthropic_relay_sse_event_semantic(event)
-                .get("type")
-                .and_then(Value::as_str)
-                == Some("message_stop")
-    });
-    if !terminal_is_valid {
-        return Err(frame_error(
-            "typed V3 Anthropic Relay SSE projection is missing the final message_stop terminal",
-        ));
-    }
+    let projection = routecodex_v3_protocol_ir::client_sse_outbound::
+        project_v3_anthropic_client_sse_frames(client_response)
+        .map_err(|reason| V3HubRelayResponseError::ClientFrameFailed { reason })?;
     let mut committed =
         crate::nodes::V3CommittedClientSseBuilder::with_budget(budget).map_err(store_error)?;
-    for event in events {
-        committed
-            .push(
-                build_v3_anthropic_client_sse_event_chunk(event)
-                    .map_err(|reason| V3HubRelayResponseError::ClientFrameFailed { reason })?,
-            )
-            .map_err(store_error)?;
-        if event.get("event").and_then(Value::as_str) == Some("message_stop") {
+    for (index, frame) in projection.frames.into_iter().enumerate() {
+        committed.push(frame).map_err(store_error)?;
+        if index == projection.terminal_frame_index {
             committed
                 .mark_last_frame_as_terminal()
                 .map_err(store_error)?;
@@ -121,29 +100,6 @@ fn frame_v3_anthropic_client_sse(
     committed
         .seal_after_validated_terminal()
         .map_err(store_error)
-}
-
-fn build_v3_anthropic_client_sse_event_chunk(event: &Value) -> Result<Vec<u8>, String> {
-    let (Some(name), Some(data)) = (
-        event.get("event").and_then(Value::as_str),
-        event.get("data"),
-    ) else {
-        return Err("typed V3 Anthropic Relay SSE event is missing event or data".to_string());
-    };
-    let decoded = build_v3_sse_transport_in_02_from_fields(vec![
-        SseField::Named {
-            name: "event".to_string(),
-            value: name.to_string(),
-        },
-        SseField::Named {
-            name: "data".to_string(),
-            value: data.to_string(),
-        },
-    ])
-    .map_err(|error| error.to_string())?;
-    let validated = build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(decoded)
-        .map_err(|error| error.to_string())?;
-    Ok(build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&validated).into_bytes())
 }
 
 pub fn project_v3_anthropic_relay_runtime_failure(
@@ -385,7 +341,7 @@ fn extract_v3_anthropic_relay_usage_summary(
     }
     let events = client_response.get("events")?.as_array()?;
     for event in events {
-        let semantic = v3_anthropic_relay_sse_event_semantic(event);
+        let semantic = routecodex_v3_protocol_ir::client_sse_outbound::anthropic_sse_event_semantic(event);
         if let Some(summary) = event
             .get("message")
             .and_then(extract_v3_runtime_usage_summary)
@@ -542,7 +498,7 @@ data: {"type":"response.output_text.delta","response_id":"resp_partial","delta":
 fn extract_v3_anthropic_relay_finish_reason(client_response: &Value) -> Option<String> {
     let events = client_response.get("events")?.as_array()?;
     for event in events {
-        let semantic = v3_anthropic_relay_sse_event_semantic(event);
+        let semantic = routecodex_v3_protocol_ir::client_sse_outbound::anthropic_sse_event_semantic(event);
         let candidate = event
             .get("delta")
             .or_else(|| semantic.get("delta"))
@@ -554,15 +510,6 @@ fn extract_v3_anthropic_relay_finish_reason(client_response: &Value) -> Option<S
         }
     }
     None
-}
-
-/// SSE 事件信封 `{"event": "...", "data": {...}}` 解包：data 存在且为对象时
-/// 返回 data，否则原样返回（兼容无信封的裸事件对象 / JSON 路径 message 形状）。
-fn v3_anthropic_relay_sse_event_semantic(event: &Value) -> &Value {
-    event
-        .get("data")
-        .filter(|data| data.is_object())
-        .unwrap_or(event)
 }
 
 impl V3AnthropicRelayClientHeader {

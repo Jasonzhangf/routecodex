@@ -11,6 +11,7 @@ pub mod anthropic_response_outbound;
 pub mod anthropic_stopped_delta;
 pub mod anthropic_stream;
 pub mod chip_registry;
+pub mod client_sse_outbound;
 pub mod diagnostics;
 pub mod engine;
 pub mod gemini_client_response;
