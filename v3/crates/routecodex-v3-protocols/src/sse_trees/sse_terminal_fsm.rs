@@ -1,5 +1,5 @@
 //! Pure zero-IO FSM operator for upstream SSE stream terminal transitions and
-//! deliverability classification across OpenAI Chat, Responses, and Anthropic.
+//! deliverability classification across OpenAI Chat and Responses.
 //!
 //! Single source of truth for:
 //! - Stream lifecycle phase (`AwaitingStart -> Streaming -> Terminal`)
@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 pub enum V3UpstreamSseProtocol {
     OpenAiChat,
     Responses,
-    Anthropic,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,40 +132,18 @@ pub fn classify_responses_sse_terminal_event(
     table_fsm::select(TERMINALS, |(key, _)| *key == event_type).map(|(_, kind)| *kind)
 }
 
-fn reject_anthropic_post_terminal(
-    phase: V3UpstreamSseStreamPhase,
-    ctx: &V3UpstreamSseOpContext,
-) -> Result<(), String> {
-    if phase.is_terminal() && matches!(ctx.protocol, V3UpstreamSseProtocol::Anthropic) {
-        Err("event received after Anthropic message_stop".into())
-    } else {
-        Ok(())
-    }
-}
-
 fn guard_receive_start(
-    phase: V3UpstreamSseStreamPhase,
-    ctx: &V3UpstreamSseOpContext,
+    _phase: V3UpstreamSseStreamPhase,
+    _ctx: &V3UpstreamSseOpContext,
 ) -> Result<(), String> {
-    reject_anthropic_post_terminal(phase, ctx)
+    Ok(())
 }
 
 fn guard_receive_delta(
-    phase: V3UpstreamSseStreamPhase,
-    ctx: &V3UpstreamSseOpContext,
+    _phase: V3UpstreamSseStreamPhase,
+    _ctx: &V3UpstreamSseOpContext,
 ) -> Result<(), String> {
-    reject_anthropic_post_terminal(phase, ctx)?;
-    if matches!(
-        (ctx.protocol, phase),
-        (
-            V3UpstreamSseProtocol::Anthropic,
-            V3UpstreamSseStreamPhase::AwaitingStart
-        )
-    ) {
-        Err("Anthropic stream requires message_start before deltas".into())
-    } else {
-        Ok(())
-    }
+    Ok(())
 }
 
 fn guard_receive_ping(
@@ -177,18 +154,12 @@ fn guard_receive_ping(
 }
 
 fn guard_observe_terminal(
-    phase: V3UpstreamSseStreamPhase,
+    _phase: V3UpstreamSseStreamPhase,
     ctx: &V3UpstreamSseOpContext,
 ) -> Result<(), String> {
-    reject_anthropic_post_terminal(phase, ctx)?;
-    match (ctx.protocol, phase, ctx.observed_terminal) {
-        (_, _, None) => Err("terminal transition requires a classified terminal kind".into()),
-        (
-            V3UpstreamSseProtocol::Anthropic,
-            V3UpstreamSseStreamPhase::AwaitingStart,
-            Some(V3UpstreamSseTerminalKind::Completed),
-        ) => Err("Anthropic message_stop requires message_start first".into()),
-        _ => Ok(()),
+    match ctx.observed_terminal {
+        None => Err("terminal transition requires a classified terminal kind".into()),
+        Some(_) => Ok(()),
     }
 }
 
@@ -469,52 +440,6 @@ pub fn apply_upstream_sse_transition(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn anthropic_requires_message_start_and_forbids_non_ping_after_stop() {
-        let stop_ctx = V3UpstreamSseOpContext {
-            protocol: V3UpstreamSseProtocol::Anthropic,
-            observed_terminal: Some(V3UpstreamSseTerminalKind::Completed),
-        };
-        assert!(evaluate_upstream_sse_transition(
-            V3UpstreamSseStreamPhase::AwaitingStart,
-            V3UpstreamSseStreamOp::ObserveTerminal,
-            &stop_ctx,
-        )
-        .is_err());
-
-        let start = evaluate_upstream_sse_transition(
-            V3UpstreamSseStreamPhase::AwaitingStart,
-            V3UpstreamSseStreamOp::ReceiveStart,
-            &stop_ctx,
-        )
-        .unwrap();
-        let phase = apply_upstream_sse_transition(V3UpstreamSseStreamPhase::AwaitingStart, &start);
-        assert_eq!(phase, V3UpstreamSseStreamPhase::Streaming);
-
-        let stop = evaluate_upstream_sse_transition(
-            phase,
-            V3UpstreamSseStreamOp::ObserveTerminal,
-            &stop_ctx,
-        )
-        .unwrap();
-        let terminal = apply_upstream_sse_transition(phase, &stop);
-        assert!(terminal.is_terminal());
-
-        // Ping remains allowed after message_stop, deltas are denied.
-        assert!(evaluate_upstream_sse_transition(
-            terminal,
-            V3UpstreamSseStreamOp::ReceivePing,
-            &stop_ctx,
-        )
-        .is_ok());
-        assert!(evaluate_upstream_sse_transition(
-            terminal,
-            V3UpstreamSseStreamOp::ReceiveDelta,
-            &stop_ctx,
-        )
-        .is_err());
-    }
 
     #[test]
     fn openai_chat_finish_reason_normalization_maps_aliases_consistently() {

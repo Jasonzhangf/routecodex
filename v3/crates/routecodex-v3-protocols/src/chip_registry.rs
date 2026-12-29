@@ -277,16 +277,6 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
         sealed_ref: "",
     },
     ChipRegistryRow {
-        chip_id: "routecodex.v3.sse.anthropic_stopped_delta",
-        tier: "L1",
-        cold_policy: "AnthropicStoppedDeltaPolicyTable",
-        in_port: "stopped-delta-facts",
-        out_port: "stopped-delta-action-decision",
-        effect: "Pure",
-        owner: "routecodex-v3-protocols",
-        sealed_ref: "",
-    },
-    ChipRegistryRow {
         chip_id: "v3.hub_v1.outbound_format.transport_intent",
         tier: "L1",
         cold_policy: "V3OutboundFormatPolicyColdTable",
