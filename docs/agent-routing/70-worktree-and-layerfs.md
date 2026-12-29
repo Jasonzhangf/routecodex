@@ -16,7 +16,7 @@ RouteCodex issue code work uses an issue-owned Git worktree and branch from the 
 
 ## Worktree Root Constraint (hard)
 
-- 所有 Git 工作树必须建在 `/Volumes/extension/worktrees/routecodex/` 之下（唯一根，已实测可写）。
+- 所有 Git 工作树必须建在 `/Volumes/extension/playground/routecodex/` 之下（唯一根，已实测可写）。
 - 禁止在 `/tmp`、`/private/tmp` 或 home 盘（`/Users/fanzhang/github/` 与经符号链接的 `/Users/fanzhang/Documents/github/`）下新建工作树或临时目录。
 - 临时目录必须指向树内 `build-control/temp` 或显式 `RCC_TMP_ROOT`；禁止 `delete` `TMPDIR`/`TMP`/`TEMP` 后交给系统默认。
 - 迁移日期与依据：2026-12-16 用户全局硬要求，`FEAT-proj--Users-fanzha-0021` / `tkt-ceo-0023`。
