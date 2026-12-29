@@ -170,6 +170,45 @@ assert(
   'invalid cargo metadata JSON must retain its diagnostic warning',
 );
 
+const cargoPackage = (id, name, target, kind, path = `crates/${name}`) => ({
+  id, name, manifest_path: `${v3Root}/${path}/Cargo.toml`, dependencies: [],
+  targets: [{ name: target, kind: [kind] }],
+});
+const cli = cargoPackage('cli', 'routecodex-v3-cli', 'rccv3', 'bin');
+const engine = cargoPackage('engine', 'appsdk-table-engine', 'appsdk_table_engine', 'lib');
+const compat = cargoPackage('compat', 'provider-compat-core', 'provider_compat_core', 'lib');
+const members = [cli.id, engine.id, compat.id];
+const forbidden = [
+  cargoPackage('name', 'appsdk-swift', 'other', 'lib'),
+  cargoPackage('path', 'renamed', 'other', 'lib', 'bindings/swift'),
+  cargoPackage('target', 'other', 'appsdk_swift', 'staticlib'),
+];
+const checkMetadata = (overrides) => cargoMetadataFailures({}, assert.fail, () => ({
+  status: 0,
+  stdout: JSON.stringify({
+    workspace_root: v3Root, target_directory: `${v3Root}/target`,
+    workspace_members: members, workspace_default_members: members,
+    packages: [cli, engine, compat, ...forbidden], ...overrides,
+  }),
+}));
+assert.deepEqual(checkMetadata({}), [], 'non-members must not trigger binding checks');
+for (const field of ['workspace_members', 'workspace_default_members']) {
+  for (const pkg of [cli, engine]) {
+    const failures = checkMetadata({ [field]: members.filter((id) => id !== pkg.id) });
+    assert(failures.some((failure) => failure.includes(field) && failure.includes(pkg.name)),
+      `${field} must retain ${pkg.name}`);
+  }
+  for (const pkg of forbidden) {
+    const failures = checkMetadata({ [field]: [...members, pkg.id] });
+    assert(failures.some((failure) => failure.includes(field) && failure.includes('Swift binding')),
+      `${field} must reject Swift binding by ${pkg.id}`);
+  }
+}
+for (const pkg of [cli, engine]) {
+  const failures = checkMetadata({ packages: [cli, engine, compat].map((p) => p === pkg ? { ...p, targets: [] } : p) });
+  assert(failures.some((failure) => failure.includes(pkg.targets[0].name)), `${pkg.name} must retain its target`);
+}
+
 const floatingToolchain = collectIsolationFailures({
   env: {},
   fileExists: (path) => completeFiles.has(path),
