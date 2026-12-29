@@ -11,14 +11,163 @@ use routecodex_v3_provider_responses::transport_handoff::{
     V3ProviderTransportSendGuardStage,
 };
 use routecodex_v3_provider_responses::{
-    V3ProviderError, V3ProviderResp14Raw, V3Transport13ResponsesRequest,
+    V3ProviderError, V3ProviderKeyRef, V3ProviderResp14Raw, V3ProviderSchedulingReader,
+    V3Transport13ResponsesRequest,
 };
-use routecodex_v3_target::{V3ActiveKeySelectionState, V3Target10ConcreteProviderSelected};
+use routecodex_v3_target::{
+    V3ActiveKeySelectionState, V3Target09CandidateSetExpanded, V3Target10ConcreteProviderSelected,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 use std::time::Instant;
+
+// @table:decisions object=AccountRotationBackfillSkipScope module=failure-policy
+const ACCOUNT_ROTATION_BACKFILL_SKIP_SCOPES: &[(&str, bool)] = &[
+    ("provider_blocked_until_restart", false),
+    ("provider_manual_block", false),
+    ("provider_health_cooling", true),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AccountRotationBackfillAction {
+    KeepOrder,
+    EvictUnavailable,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AccountRotationBackfillRule {
+    has_unavailable_in_window: Option<bool>,
+    has_available_standby: Option<bool>,
+    action: AccountRotationBackfillAction,
+}
+
+// @table:decisions object=AccountRotationBackfill module=failure-policy
+const ACCOUNT_ROTATION_BACKFILL_RULES: &[AccountRotationBackfillRule] = &[
+    AccountRotationBackfillRule {
+        has_unavailable_in_window: Some(false),
+        has_available_standby: None,
+        action: AccountRotationBackfillAction::KeepOrder,
+    },
+    AccountRotationBackfillRule {
+        has_unavailable_in_window: Some(true),
+        has_available_standby: Some(false),
+        action: AccountRotationBackfillAction::KeepOrder,
+    },
+    AccountRotationBackfillRule {
+        has_unavailable_in_window: Some(true),
+        has_available_standby: Some(true),
+        action: AccountRotationBackfillAction::EvictUnavailable,
+    },
+];
+
+fn decide_backfill_action(
+    rules: &[AccountRotationBackfillRule],
+    has_unavailable_in_window: bool,
+    has_available_standby: bool,
+) -> Result<AccountRotationBackfillAction, DecisionError> {
+    routecodex_v3_config::table_fsm::decide_one(
+        rules,
+        |row| {
+            row.has_unavailable_in_window
+                .is_none_or(|required| required == has_unavailable_in_window)
+                && row
+                    .has_available_standby
+                    .is_none_or(|required| required == has_available_standby)
+        },
+        |row| row.action,
+    )
+}
+
+pub(crate) fn reconcile_unavailable_rotation_windows<R: V3ProviderSchedulingReader>(
+    expanded: &V3Target09CandidateSetExpanded,
+    scheduling: &R,
+    active_keys: Option<&V3ActiveKeySelectionState>,
+    now_ms: u64,
+) {
+    let Some(keys) = active_keys else {
+        return;
+    };
+    if expanded.account_rotation_initial_aliases.is_empty() {
+        return;
+    }
+    for provider_id in expanded.account_rotation_initial_aliases.keys() {
+        let distinct_aliases: BTreeSet<&str> = expanded
+            .candidates
+            .iter()
+            .filter(|c| c.provider_id == *provider_id)
+            .map(|c| c.auth_alias.as_str())
+            .collect();
+        for _ in 0..distinct_aliases.len() {
+            let preview =
+                keys.preview_provider_accounts(std::iter::once(provider_id), Instant::now());
+            let Some(selection) = preview.get(provider_id) else {
+                break;
+            };
+            let multi_slot = selection.active_size() > 1;
+            let mut alias_states: BTreeMap<&str, (bool, bool)> = BTreeMap::new();
+            for c in expanded
+                .candidates
+                .iter()
+                .filter(|c| c.provider_id == *provider_id)
+            {
+                let proj = scheduling.scheduling_projection_for_interface(
+                    V3ProviderKeyRef::new(&c.provider_id, &c.auth_alias, &c.model_id),
+                    &c.interface_id,
+                    c.priority,
+                    c.weight,
+                    now_ms,
+                );
+                let skip = proj.blocked_scopes.iter().any(|scope| {
+                    routecodex_v3_config::table_fsm::select(
+                        ACCOUNT_ROTATION_BACKFILL_SKIP_SCOPES,
+                        |&(tag, req_multi)| tag == scope.as_str() && (!req_multi || multi_slot),
+                    )
+                    .is_some()
+                });
+                let entry = alias_states
+                    .entry(c.auth_alias.as_str())
+                    .or_insert((false, true));
+                entry.0 = true;
+                entry.1 &= skip;
+            }
+            let unavailable: BTreeSet<&str> = alias_states
+                .into_iter()
+                .filter_map(|(alias, (seen, all_skipped))| (seen && all_skipped).then_some(alias))
+                .collect();
+            let active_set: BTreeSet<&str> = selection
+                .active_aliases()
+                .iter()
+                .map(String::as_str)
+                .collect();
+            let dead_in_window = selection
+                .active_aliases()
+                .iter()
+                .map(String::as_str)
+                .find(|alias| unavailable.contains(alias));
+            let has_available_standby = distinct_aliases
+                .iter()
+                .any(|alias| !active_set.contains(alias) && !unavailable.contains(alias));
+            let action = decide_backfill_action(
+                ACCOUNT_ROTATION_BACKFILL_RULES,
+                dead_in_window.is_some(),
+                has_available_standby,
+            )
+            .expect("account rotation backfill table must resolve uniquely");
+            if action != AccountRotationBackfillAction::EvictUnavailable {
+                break;
+            }
+            let Some(dead_alias) = dead_in_window else {
+                break;
+            };
+            if !keys.evict_provider_account_to_tail(provider_id, dead_alias) {
+                break;
+            }
+        }
+    }
+}
 
 pub(crate) fn dispatch_started(rotation_started: Option<&AtomicBool>) -> bool {
     rotation_started.is_none_or(|started| started.load(Ordering::Acquire))
@@ -407,5 +556,385 @@ targets = [{ kind = "provider_model", provider = "rot", model = "m1", priority =
             keys.preview_provider_accounts(rot_ids.iter(), Instant::now())["rot"].alias(),
             "ak1"
         );
+    }
+
+    #[test]
+    fn blocked_auth_failure_labels_blocked_and_evicts_sliding_window_account_to_tail() {
+        let manifest = compile_v3_config_05_manifest(
+            parse_v3_config_02_authoring(
+                r#"
+version = 3
+[servers.main]
+bind = "127.0.0.1"
+port = 4444
+routing_group = "main"
+endpoints = ["responses"]
+[servers.main.execution]
+allowed_modes = ["direct", "relay"]
+allowed_invocation_sources = ["client", "refill", "dry_run"]
+allowed_transports = ["json", "sse"]
+[providers.rot]
+type = "responses"
+base_url = "https://example.invalid/v1"
+default_model = "m1"
+account_rotation = { members = ["k1", "k2", "k3"], active_size = 2 }
+auth = { type = "api_key", entries = [
+  { alias = "k1", api_key = "s1" },
+  { alias = "k2", api_key = "s2" },
+  { alias = "k3", api_key = "s3" }
+] }
+[providers.rot.models.m1]
+wire_name = "m1"
+[route_groups.main.pools.default]
+selection = { strategy = "priority" }
+targets = [{ kind = "provider_model", provider = "rot", model = "m1", priority = 1 }]
+"#,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let keys = V3ActiveKeySelectionState::default();
+        keys.configure_provider_accounts(&manifest.providers);
+        let health =
+            crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth::from_manifest_for_tests(&manifest);
+        let scope = V3ProviderFailureSessionScope::new("main", "main", "blocked-evict").unwrap();
+        let hit = crate::provider_failure_runtime_policy::resolve_v3_relay_opaque_target_once(
+            &manifest,
+            "main",
+            "responses",
+            "/v1/responses",
+            &serde_json::json!({"model": "m1", "input": "hello"}),
+            0,
+        )
+        .unwrap();
+        let interp = V3TargetInterpreter::default();
+        let expanded = interp
+            .expand_candidates(&manifest, interp.classify_kind(hit), 0)
+            .unwrap();
+        for (alias, status) in [("k1", 401u16), ("k2", 403u16)] {
+            let preview =
+                keys.preview_provider_accounts([String::from("rot")].iter(), Instant::now());
+            let candidate = expanded
+                .candidates
+                .iter()
+                .find(|c| c.auth_alias == alias)
+                .unwrap()
+                .clone();
+            let selected = V3Target10ConcreteProviderSelected {
+                occurrence: V3TargetOccurrence {
+                    pool_id: "default".into(),
+                    tier_index: 0,
+                    plan_index: 0,
+                },
+                route: expanded.route.clone(),
+                candidate,
+                candidate_count: 3,
+                unavailable_candidates: Vec::new(),
+                attempts: 1,
+                default_floor_protected: false,
+                active_selection: None,
+                account_rotation: preview["rot"].for_alias(alias),
+                selected_via_auto_cooldown_revival: false,
+            };
+            let source = routecodex_v3_error::build_v3_error_01_source_raised_external(
+                V3ErrorSourceKind::ProviderFailure,
+                "V3ProviderReqOutbound09TransportRequest",
+                format!("provider_http_{status}"),
+                format!("provider returned HTTP {status}"),
+                routecodex_v3_error::V3ExternalErrorLink {
+                    kind: routecodex_v3_error::V3ExternalErrorKind::Provider,
+                    status: Some(status),
+                    code: Some(format!("HTTP_{status}")),
+                    message: Some(format!("HTTP {status}")),
+                    provider_id: Some("rot".into()),
+                    upstream_request_id: None,
+                },
+            );
+            let availability = health.session_bound_availability(&scope);
+            let mut trace = Vec::new();
+            let settled = crate::provider_failure_runtime_policy::settle_v3_provider_failure_outer(
+                crate::provider_failure_runtime_policy::V3SharedOuterFailureSettlementInput {
+                    manifest: Some(&manifest),
+                    captured_target_09: Some(&expanded),
+                    allow_route_reexpansion: false,
+                    failure_session_scope: &scope,
+                    provider_health: &health,
+                    availability: &availability,
+                    recovery_control: None,
+                    selected: &selected,
+                    active_keys: Some(&keys),
+                    deterministic_sample: 0,
+                    source_stage: "V3ProviderReqOutbound09TransportRequest",
+                    error_type: Some(&format!("provider_http_{status}")),
+                    message: &format!("provider returned HTTP {status}"),
+                    health_error_code_override: None,
+                    attempt_source: source,
+                    normalize_active_key_dispatched: None,
+                    observe_stream_rotation_failure: false,
+                    is_real_http_failure: true,
+                    provider_http_status: Some(status),
+                    witness: None,
+                    body_read_failure: None,
+                    transport_timed_out: false,
+                    frame_failure: false,
+                    require_terminal_or_reselect: false,
+                    record_error_chain_trace: false,
+                    failure_now_ms: 1_000,
+                    trace: &mut trace,
+                },
+            )
+            .unwrap_or_else(|_| panic!("outer failure settlement failed"));
+            assert_eq!(settled.health_record.state, "blocked");
+        }
+        let after = keys.preview_provider_accounts([String::from("rot")].iter(), Instant::now());
+        assert_eq!(after["rot"].active_aliases(), &["k3", "k1"]);
+    }
+
+    fn expand_rotation_manifest(
+        active_size: usize,
+        members: &[&str],
+    ) -> (
+        routecodex_v3_config::V3Config05ManifestPublished,
+        V3Target09CandidateSetExpanded,
+        V3ActiveKeySelectionState,
+        crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
+        V3ProviderFailureSessionScope,
+    ) {
+        let entries = members
+            .iter()
+            .map(|a| format!(r#"{{ alias = "{a}", api_key = "s-{a}" }}"#))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let member_list = members
+            .iter()
+            .map(|a| format!(r#""{a}""#))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let source = format!(
+            r#"
+version = 3
+[servers.main]
+bind = "127.0.0.1"
+port = 4444
+routing_group = "main"
+endpoints = ["responses"]
+[servers.main.execution]
+allowed_modes = ["direct", "relay"]
+allowed_invocation_sources = ["client", "refill", "dry_run"]
+allowed_transports = ["json", "sse"]
+[providers.rot]
+type = "responses"
+base_url = "https://example.invalid/v1"
+default_model = "m1"
+account_rotation = {{ members = [{member_list}], active_size = {active_size} }}
+auth = {{ type = "api_key", entries = [{entries}] }}
+[providers.rot.models.m1]
+wire_name = "m1"
+[route_groups.main.pools.default]
+selection = {{ strategy = "priority" }}
+targets = [{{ kind = "provider_model", provider = "rot", model = "m1", priority = 1 }}]
+"#
+        );
+        let manifest =
+            compile_v3_config_05_manifest(parse_v3_config_02_authoring(&source).unwrap()).unwrap();
+        let keys = V3ActiveKeySelectionState::default();
+        keys.configure_provider_accounts(&manifest.providers);
+        let health =
+            crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth::from_manifest_for_tests(&manifest);
+        let scope = V3ProviderFailureSessionScope::new("main", "main", "reconcile-test").unwrap();
+        let hit = crate::provider_failure_runtime_policy::resolve_v3_relay_opaque_target_once(
+            &manifest,
+            "main",
+            "responses",
+            "/v1/responses",
+            &serde_json::json!({"model": "m1", "input": "hello"}),
+            0,
+        )
+        .unwrap();
+        let interp = V3TargetInterpreter::default();
+        let expanded = interp
+            .expand_candidates(&manifest, interp.classify_kind(hit), 0)
+            .unwrap();
+        (manifest, expanded, keys, health, scope)
+    }
+
+    fn record_http_status(
+        health: &crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
+        alias: &str,
+        status: u16,
+        now_ms: u64,
+    ) {
+        let source = routecodex_v3_error::build_v3_error_01_source_raised_external(
+            V3ErrorSourceKind::ProviderFailure,
+            "V3ProviderReqOutbound09TransportRequest",
+            format!("provider_http_{status}"),
+            format!("provider returned HTTP {status}"),
+            routecodex_v3_error::V3ExternalErrorLink {
+                kind: routecodex_v3_error::V3ExternalErrorKind::Provider,
+                status: Some(status),
+                code: Some(format!("HTTP_{status}")),
+                message: Some(format!("HTTP {status}")),
+                provider_id: Some("rot".into()),
+                upstream_request_id: None,
+            },
+        );
+        let classified = routecodex_v3_error::build_v3_error_02_classified_from_v3_error_01(source);
+        let action =
+            routecodex_v3_error::build_v3_provider_failure_action_from_v3_error_02(&classified);
+        health
+            .store()
+            .record_provider_failure_action_for_interface(
+                "rot", "default", alias, "m1", &action, now_ms,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn reconcile_rotation_windows_backfills_blocked_and_multi_slot_cooling_but_respects_single_slot_cooling(
+    ) {
+        // Table conflict returns Ambiguous without mutating state.
+        let mut conflict = ACCOUNT_ROTATION_BACKFILL_RULES.to_vec();
+        conflict.push(conflict[2]);
+        assert_eq!(
+            decide_backfill_action(&conflict, true, true),
+            Err(DecisionError::Ambiguous)
+        );
+
+        let interp = V3TargetInterpreter::default();
+
+        // Multi-slot: 4 pre-blocked members in front of [g1, g2] are evicted until g1/g2 enter.
+        let (_, expanded, keys, health, scope) =
+            expand_rotation_manifest(2, &["d1", "d2", "d3", "d4", "g1", "g2"]);
+        for alias in ["d1", "d2", "d3", "d4"] {
+            record_http_status(&health, alias, 401, 1_000);
+        }
+        let avail = health.session_bound_availability(&scope);
+        let active_ctx = routecodex_v3_target::V3ActiveKeySelectionContext {
+            state: &keys,
+            listener_id: "main",
+            excluded: &BTreeSet::new(),
+            session_id: None,
+        };
+        let selected =
+            crate::provider_failure_runtime_policy::select_v3_target_with_session_then_global_and_skips(
+                &interp,
+                expanded,
+                &scope,
+                &avail,
+                &health,
+                None,
+                None,
+                1_000,
+                0,
+                Some(&active_ctx),
+            )
+            .unwrap();
+        assert!(matches!(
+            selected.candidate.auth_alias.as_str(),
+            "g1" | "g2"
+        ));
+
+        // Multi-slot: cooling (429) active window backfills healthy standby.
+        let (_, expanded, keys, health, scope) = expand_rotation_manifest(2, &["c1", "c2", "g1"]);
+        record_http_status(&health, "c1", 429, 1_000);
+        record_http_status(&health, "c2", 429, 1_000);
+        let avail = health.session_bound_availability(&scope);
+        let active_ctx = routecodex_v3_target::V3ActiveKeySelectionContext {
+            state: &keys,
+            listener_id: "main",
+            excluded: &BTreeSet::new(),
+            session_id: None,
+        };
+        let selected =
+            crate::provider_failure_runtime_policy::select_v3_target_with_session_then_global_and_skips(
+                &interp,
+                expanded,
+                &scope,
+                &avail,
+                &health,
+                None,
+                None,
+                1_000,
+                0,
+                Some(&active_ctx),
+            )
+            .unwrap();
+        assert_eq!(selected.candidate.auth_alias, "g1");
+
+        // Single-slot: 429 cooling stays on c1; 401 blocked backfills g1.
+        let (_, expanded, keys, health, scope) = expand_rotation_manifest(1, &["c1", "g1"]);
+        record_http_status(&health, "c1", 429, 1_000);
+        let avail = health.session_bound_availability(&scope);
+        let active_ctx = routecodex_v3_target::V3ActiveKeySelectionContext {
+            state: &keys,
+            listener_id: "main",
+            excluded: &BTreeSet::new(),
+            session_id: None,
+        };
+        let cooled_selected =
+            crate::provider_failure_runtime_policy::select_v3_target_with_session_then_global_and_skips(
+                &interp,
+                expanded.clone(),
+                &scope,
+                &avail,
+                &health,
+                None,
+                None,
+                1_000,
+                0,
+                Some(&active_ctx),
+            )
+            .unwrap();
+        assert_eq!(cooled_selected.candidate.auth_alias, "c1");
+        assert_eq!(
+            keys.preview_provider_accounts([String::from("rot")].iter(), Instant::now())["rot"]
+                .active_aliases(),
+            &["c1"]
+        );
+
+        record_http_status(&health, "c1", 401, 1_000);
+        let avail = health.session_bound_availability(&scope);
+        let blocked_selected =
+            crate::provider_failure_runtime_policy::select_v3_target_with_session_then_global_and_skips(
+                &interp,
+                expanded,
+                &scope,
+                &avail,
+                &health,
+                None,
+                None,
+                1_000,
+                0,
+                Some(&active_ctx),
+            )
+            .unwrap();
+        assert_eq!(blocked_selected.candidate.auth_alias, "g1");
+
+        // All blocked: terminates cleanly without looping.
+        let (_, expanded, keys, health, scope) = expand_rotation_manifest(2, &["d1", "d2", "d3"]);
+        for alias in ["d1", "d2", "d3"] {
+            record_http_status(&health, alias, 401, 1_000);
+        }
+        let avail = health.session_bound_availability(&scope);
+        let active_ctx = routecodex_v3_target::V3ActiveKeySelectionContext {
+            state: &keys,
+            listener_id: "main",
+            excluded: &BTreeSet::new(),
+            session_id: None,
+        };
+        let exhausted =
+            crate::provider_failure_runtime_policy::select_v3_target_with_session_then_global_and_skips(
+                &interp,
+                expanded,
+                &scope,
+                &avail,
+                &health,
+                None,
+                None,
+                1_000,
+                0,
+                Some(&active_ctx),
+            );
+        assert!(exhausted.is_err());
     }
 }

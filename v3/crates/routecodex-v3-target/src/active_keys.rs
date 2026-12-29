@@ -660,14 +660,20 @@ impl V3ActiveKeySelectionState {
 
     pub fn evict_provider_account_to_tail(&self, provider_id: &str, auth_alias: &str) -> bool {
         let mut store = self.store.lock().expect("active key state lock");
-        let evicted = store
+        let Some((evicted, expired)) = store
             .provider_accounts
             .get_mut(provider_id)
-            .is_some_and(|account| account.evict_to_tail(auth_alias));
+            .map(|a| a.evict_to_tail_at(auth_alias, std::time::Instant::now()))
+        else {
+            return false;
+        };
         if evicted {
             invalidate_provider_alias_in_store(&mut store, provider_id, auth_alias);
         }
-        evicted
+        expired
+            .iter()
+            .for_each(|a| invalidate_provider_alias_in_store(&mut store, provider_id, a));
+        evicted || !expired.is_empty()
     }
 
     pub fn provider_account_selection_current(

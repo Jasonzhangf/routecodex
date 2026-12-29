@@ -42,6 +42,10 @@ impl V3ProviderAccountSelection {
     }
 }
 
+fn opt_eq(required: Option<bool>, value: bool) -> bool {
+    required.is_none_or(|r| r == value)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AccountRotationPreviewAction {
     KeepCurrent,
@@ -280,31 +284,42 @@ impl ProviderAccount {
             .expect("account rotation preview table must resolve uniquely")
     }
 
+    fn rotate_expired(&mut self, now: Instant) -> Vec<String> {
+        let expired = self.expired_in_window(now);
+        if self.order.len() > self.active_size && !expired.is_empty() {
+            self.order = self.rotated_order(&expired);
+            expired.iter().for_each(|a| {
+                self.started.remove(a);
+            });
+            self.generation = self.generation.wrapping_add(1);
+            return expired;
+        }
+        Vec::new()
+    }
+
     fn expired_in_window(&self, now: Instant) -> Vec<String> {
-        let Some(period) = self.period_ms else {
+        let Some(p) = self.period_ms.map(Duration::from_millis) else {
             return Vec::new();
         };
-        let window_len = self.active_size.min(self.order.len());
-        self.order[..window_len]
+        let n = self.active_size.min(self.order.len());
+        self.order[..n]
             .iter()
-            .filter(|alias| {
-                self.started.get(alias.as_str()).is_some_and(|started| {
-                    now.saturating_duration_since(*started) >= Duration::from_millis(period)
-                })
+            .filter(|a| {
+                self.started
+                    .get(a.as_str())
+                    .is_some_and(|s| now.saturating_duration_since(*s) >= p)
             })
             .cloned()
             .collect()
     }
 
     fn rotated_order(&self, expired: &[String]) -> Vec<String> {
-        let mut next: Vec<String> = self
-            .order
+        self.order
             .iter()
-            .filter(|alias| !expired.iter().any(|dead| dead == *alias))
+            .filter(|a| !expired.contains(a))
+            .chain(expired)
             .cloned()
-            .collect();
-        next.extend(expired.iter().cloned());
-        next
+            .collect()
     }
 
     fn preview_with_rules(
@@ -318,12 +333,9 @@ impl ProviderAccount {
         let window_expired = !expired.is_empty();
         let action = decide_one(
             rules,
-            |row| {
-                row.has_multiple_members
-                    .is_none_or(|required| required == has_multiple_members)
-                    && row
-                        .window_expired
-                        .is_none_or(|required| required == window_expired)
+            |r| {
+                opt_eq(r.has_multiple_members, has_multiple_members)
+                    && opt_eq(r.window_expired, window_expired)
             },
             |row| row.action,
         )?;
@@ -374,23 +386,16 @@ impl ProviderAccount {
         let generation_changed = self.generation != selection.generation;
         let action = decide_one(
             rules,
-            |row| {
-                row.preview_matches
-                    .is_none_or(|required| required == preview_matches)
-                    && row
-                        .generation_changed
-                        .is_none_or(|required| required == generation_changed)
+            |r| {
+                opt_eq(r.preview_matches, preview_matches)
+                    && opt_eq(r.generation_changed, generation_changed)
             },
             |row| row.action,
         )?;
         match action {
             AccountRotationBeginAction::Reject => Ok((false, Vec::new())),
             AccountRotationBeginAction::RotateAndStart => {
-                let expired = self.expired_in_window(now);
-                self.order = self.rotated_order(&expired);
-                for alias in &expired {
-                    self.started.remove(alias);
-                }
+                let expired = self.rotate_expired(now);
                 self.generation = selection.generation;
                 self.started.entry(selection.alias.clone()).or_insert(now);
                 Ok((true, expired))
@@ -421,18 +426,11 @@ impl ProviderAccount {
         let has_multiple_members = self.order.len() > self.active_size;
         let action = decide_one(
             rules,
-            |row| {
-                row.generation_matches
-                    .is_none_or(|required| required == generation_matches)
-                    && row
-                        .alias_matches
-                        .is_none_or(|required| required == alias_matches)
-                    && row
-                        .single_active_slot
-                        .is_none_or(|required| required == single_active_slot)
-                    && row
-                        .has_multiple_members
-                        .is_none_or(|required| required == has_multiple_members)
+            |r| {
+                opt_eq(r.generation_matches, generation_matches)
+                    && opt_eq(r.alias_matches, alias_matches)
+                    && opt_eq(r.single_active_slot, single_active_slot)
+                    && opt_eq(r.has_multiple_members, has_multiple_members)
             },
             |row| row.action,
         )?;
@@ -450,9 +448,17 @@ impl ProviderAccount {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn evict_to_tail(&mut self, alias: &str) -> bool {
         self.evict_to_tail_with_rules(ACCOUNT_ROTATION_EVICT_RULES, alias)
             .expect("account rotation evict table must resolve uniquely")
+    }
+    pub(super) fn evict_to_tail_at(&mut self, alias: &str, now: Instant) -> (bool, Vec<String>) {
+        let expired = self.rotate_expired(now);
+        let evicted = self
+            .evict_to_tail_with_rules(ACCOUNT_ROTATION_EVICT_RULES, alias)
+            .expect("account rotation evict table must resolve uniquely");
+        (evicted, expired)
     }
 
     fn evict_to_tail_with_rules(
@@ -468,13 +474,7 @@ impl ProviderAccount {
         let has_standby = self.order.len() > self.active_size;
         let action = decide_one(
             rules,
-            |row| {
-                row.in_active_window
-                    .is_none_or(|required| required == in_active_window)
-                    && row
-                        .has_standby
-                        .is_none_or(|required| required == has_standby)
-            },
+            |r| opt_eq(r.in_active_window, in_active_window) && opt_eq(r.has_standby, has_standby),
             |row| row.action,
         )?;
         match action {
@@ -667,5 +667,24 @@ mod tests {
         assert_eq!(account.order, snapshot_order);
         assert_eq!(account.generation, snapshot_generation);
         assert_eq!(account.started, snapshot_started);
+    }
+
+    #[test]
+    fn evict_to_tail_at_commits_expired_rollover_and_evicts_rotated_in_dead_alias() {
+        let period = Duration::from_secs(4 * 60 * 60);
+        let start = Instant::now();
+        let mut account = ProviderAccount::new(V3ProviderAccountRotation {
+            members: ["g1", "g2", "d1", "d2"].map(str::to_owned).to_vec(),
+            period_ms: Some(period.as_millis() as u64),
+            active_size: Some(2),
+        });
+        let initial = account.preview("provider", start);
+        assert!(account.begin(&initial.for_alias("g1").unwrap(), start));
+        assert!(account.begin(&initial.for_alias("g2").unwrap(), start));
+
+        let (evicted, expired) = account.evict_to_tail_at("d1", start + period);
+        assert!(evicted);
+        assert_eq!(expired, vec!["g1".to_string(), "g2".to_string()]);
+        assert_eq!(account.order, ["d2", "g1", "g2", "d1"]);
     }
 }

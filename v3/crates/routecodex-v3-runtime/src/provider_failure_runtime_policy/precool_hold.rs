@@ -1,10 +1,52 @@
 use crate::provider_failure_runtime_policy::{
     v3_relay_provider_candidate_key_parts, V3ProviderFailureRuntimeHealth,
 };
+use routecodex_v3_config::table_fsm::decide_one;
 use routecodex_v3_error::V3ProviderFailureSessionScope;
 use routecodex_v3_provider_responses::{
-    V3ProviderFailureAction, V3ProviderFailureRecord, V3ProviderRecoveryKind,
+    V3ProviderFailureAction, V3ProviderFailureRecord, V3ProviderKeyHealthProjection,
+    V3ProviderRecoveryKind,
 };
+
+#[derive(Debug, Clone, Copy)]
+struct DeferredHealthStateRule {
+    cooldown: Option<bool>,
+    available: Option<bool>,
+    state: &'static str,
+}
+
+// @table:decisions object=DeferredHealthState module=failure-policy
+const DEFERRED_HEALTH_STATE_RULES: &[DeferredHealthStateRule] = &[
+    DeferredHealthStateRule {
+        cooldown: Some(true),
+        available: None,
+        state: "cooldown",
+    },
+    DeferredHealthStateRule {
+        cooldown: Some(false),
+        available: Some(false),
+        state: "blocked",
+    },
+    DeferredHealthStateRule {
+        cooldown: Some(false),
+        available: Some(true),
+        state: "provider_failure_observed",
+    },
+];
+
+fn deferred_health_state(
+    projection: &V3ProviderKeyHealthProjection,
+) -> Result<&'static str, String> {
+    decide_one(
+        DEFERRED_HEALTH_STATE_RULES,
+        |row| {
+            row.cooldown.is_none_or(|c| c == projection.cooldown)
+                && row.available.is_none_or(|a| a == projection.available)
+        },
+        |row| row.state,
+    )
+    .map_err(|error| format!("deferred health state table conflict: {error:?}"))
+}
 
 impl V3ProviderFailureRuntimeHealth {
     #[allow(clippy::too_many_arguments)]
@@ -55,12 +97,7 @@ impl V3ProviderFailureRuntimeHealth {
                 action,
                 self.observation_now_ms(now_ms),
             )?;
-            record.state = if projection.cooldown {
-                "cooldown"
-            } else {
-                "provider_failure_observed"
-            }
-            .into();
+            record.state = deferred_health_state(&projection)?.into();
             record.failure_count = projection.failure_streak;
             record.cooldown_until_ms = projection.cooldown_until_ms;
             return Ok(record);
@@ -90,12 +127,7 @@ impl V3ProviderFailureRuntimeHealth {
                 now_ms,
             )?
         {
-            record.state = if cooled.cooldown {
-                "cooldown"
-            } else {
-                "provider_failure_observed"
-            }
-            .into();
+            record.state = deferred_health_state(&cooled)?.into();
             record.failure_count = cooled.failure_streak;
             record.cooldown_until_ms = cooled.cooldown_until_ms;
             return Ok(record);
@@ -108,12 +140,7 @@ impl V3ProviderFailureRuntimeHealth {
             action,
             now_ms,
         )?;
-        record.state = if projection.cooldown {
-            "cooldown"
-        } else {
-            "provider_failure_observed"
-        }
-        .into();
+        record.state = deferred_health_state(&projection)?.into();
         record.failure_count = projection.failure_streak;
         record.cooldown_until_ms = projection.cooldown_until_ms;
         Ok(record)
