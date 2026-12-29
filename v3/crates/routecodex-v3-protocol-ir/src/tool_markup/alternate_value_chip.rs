@@ -6,8 +6,6 @@
 //! is frozen here as an ordered `@table:decisions` row table; the circuit only
 //! evaluates the table and projects the render decision.
 
-use appsdk_chip_compiler::compile_chips;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, logic};
 use routecodex_v3_config::table_fsm;
 
@@ -106,59 +104,17 @@ fn rule_matches(rule: &AlternateValueRule, facts: &AlternateValueFacts) -> bool 
     )
 }
 
-fn chip_decide_render(
-    cold: &ToolMarkupAlternateValuePolicyTable,
-    facts: AlternateValueFacts,
-) -> Result<AlternateValueRender, String> {
-    table_fsm::decide_one(
-        cold.rules,
-        |rule| rule_matches(rule, &facts),
-        |rule| rule.render,
-    )
-    .map_err(|_| "tool-markup alternate-value table incomplete or ambiguous".to_string())
-}
-
-fn chip_project_render(
-    _cold: &ToolMarkupAlternateValuePolicyTable,
-    decision: AlternateValueRender,
-) -> Result<AlternateValueRender, String> {
-    Ok(decision)
-}
-
-#[compile_chips(typed)]
-#[rustfmt::skip]
-pub fn tool_markup_alternate_value_circuit() -> impl CompositeChip<ToolMarkupAlternateValuePolicyTable, AlternateValueFacts, AlternateValueRender> {
-    StaticChain::bind_chips(
-        "routecodex.v3.tool_markup.alternate_value",
-        "alternate-value-facts",
-        "alternate-value-render",
-        [
-            Chip::new(
-                "decide_render",
-                "alternate-value-facts",
-                "alternate-value-decision",
-                Effect::Pure,
-                chip_decide_render,
-            ),
-            Chip::new(
-                "project_render",
-                "alternate-value-decision",
-                "alternate-value-render",
-                Effect::Pure,
-                chip_project_render,
-            ),
-        ],
-    )
-}
-
 /// Evaluate the alternate-value decision table for the supplied facts.
 ///
 /// A table failure defaults to quoting the fragment, matching the original
 /// fallback behavior exactly.
 pub fn render_alternate_value(facts: AlternateValueFacts) -> AlternateValueRender {
-    tool_markup_alternate_value_circuit()
-        .run(&ToolMarkupAlternateValuePolicyTable::DEFAULT, facts)
-        .unwrap_or(AlternateValueRender::Quote)
+    table_fsm::decide_one(
+        ToolMarkupAlternateValuePolicyTable::DEFAULT.rules,
+        |rule| rule_matches(rule, &facts),
+        |rule| rule.render,
+    )
+    .unwrap_or(AlternateValueRender::Quote)
 }
 
 #[cfg(test)]

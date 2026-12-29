@@ -7,9 +7,6 @@
 //! rule. That priority policy is frozen here as an ordered `@table:decisions`
 //! PLA row table; the circuit only evaluates the table and projects the flag.
 
-use appsdk_chip_compiler::compile_chips;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
-use pipeline_runtime::operators::{cmp, lut};
 use routecodex_v3_config::table_fsm;
 
 /// Hot facts extracted from one Responses event by the rewrite shell.
@@ -49,18 +46,10 @@ impl MessageAssociationPolicyTable {
     };
 }
 
-fn pattern_matches(pattern: &[Option<bool>], facts: &[bool]) -> bool {
-    cmp::eq(pattern.len(), facts.len())
-        && pattern
-            .iter()
-            .zip(facts.iter())
-            .all(|(cell, fact)| lut::cell_eq(*cell, *fact))
-}
-
-fn chip_decide_association(
-    cold: &MessageAssociationPolicyTable,
-    facts: MessageAssociationFacts,
-) -> Result<bool, String> {
+/// Evaluate the association decision table for the supplied facts.
+///
+/// A table failure defaults to no association, matching the original rule.
+pub fn requires_message_association(facts: MessageAssociationFacts) -> bool {
     let flags = [
         facts.has_item,
         facts.item_is_message,
@@ -69,54 +58,17 @@ fn chip_decide_association(
         facts.rule_association,
     ];
     table_fsm::decide_one(
-        cold.rules,
-        |(pattern, _)| pattern_matches(pattern, &flags),
+        MessageAssociationPolicyTable::DEFAULT.rules,
+        |(pattern, _)| {
+            pattern.len() == flags.len()
+                && pattern
+                    .iter()
+                    .zip(flags.iter())
+                    .all(|(cell, fact)| cell.is_none_or(|expected| expected == *fact))
+        },
         |(_, association)| *association,
     )
-    .map_err(|_| "responses message association table incomplete or ambiguous".to_string())
-}
-
-fn chip_project_association(
-    _cold: &MessageAssociationPolicyTable,
-    decision: bool,
-) -> Result<bool, String> {
-    Ok(decision)
-}
-
-#[compile_chips(typed)]
-#[rustfmt::skip]
-pub fn message_association_circuit(
-) -> impl CompositeChip<MessageAssociationPolicyTable, MessageAssociationFacts, bool> {
-    StaticChain::bind_chips(
-        "routecodex.v3.tool_markup.message_association",
-        "association-facts",
-        "association-result",
-        [
-            Chip::new(
-                "decide_association",
-                "association-facts",
-                "association-decision",
-                Effect::Pure,
-                chip_decide_association,
-            ),
-            Chip::new(
-                "project_association",
-                "association-decision",
-                "association-result",
-                Effect::Pure,
-                chip_project_association,
-            ),
-        ],
-    )
-}
-
-/// Evaluate the association decision table for the supplied facts.
-///
-/// A table failure defaults to no association, matching the original rule.
-pub fn requires_message_association(facts: MessageAssociationFacts) -> bool {
-    message_association_circuit()
-        .run(&MessageAssociationPolicyTable::DEFAULT, facts)
-        .unwrap_or(false)
+    .unwrap_or(false)
 }
 
 #[cfg(test)]

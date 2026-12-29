@@ -15,8 +15,8 @@ pub mod kernel;
 mod memory_capture;
 pub mod nodes;
 pub mod operation_runner;
+pub use routecodex_v3_protocol_ir::projection_drop_log;
 pub use routecodex_v3_protocol_ir::protocol_maps;
-pub use routecodex_v3_protocols::projection_drop_log;
 mod error_source_api;
 mod global_probe_api;
 mod hooks_api;
@@ -40,9 +40,9 @@ mod selected_provider_model_binding;
 mod shared_custom_tool_function_sse;
 mod shared_direct_thinking_compat;
 mod shared_parts;
-pub(crate) use routecodex_v3_protocols::sse_object_pipeline;
+pub(crate) use routecodex_v3_protocol_ir::sse_object_pipeline;
 mod token_estimation;
-pub(crate) use routecodex_v3_protocols::tool_markup;
+pub(crate) use routecodex_v3_protocol_ir::tool_markup;
 
 pub use diagnostics::{
     project_v3_virtual_router_dry_run, project_v3_virtual_router_dry_run_with_account_state,

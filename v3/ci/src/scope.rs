@@ -92,7 +92,7 @@ const FINE_GATES: &[(&str, &str, &str)] = &[
     (
         "v3_protocol_matrix",
         concat!(
-            r"^v3/(?:crates/(?:routecodex-v3-(?:server|runtime|protocol-ir|protocols|provider-responses|sse|cli)|provider-compat-core)/",
+            r"^v3/(?:crates/(?:routecodex-v3-(?:server|runtime|protocol-ir|provider-responses|sse|cli)|provider-compat-core)/",
             r"|scripts/tests/protocol-live-mock/.+\.mjs$",
             r"|fixtures/protocol-live-mock-matrix/(?:manifest|case\.schema|cases/[^/]+)\.json$)",
             r"|v3-protocol-live-mock-matrix\.mjs$",
@@ -189,7 +189,7 @@ fn matrix_path_boundaries() {
         ),
         (
             "matrix-other-crate",
-            "v3/crates/routecodex-v3-protocols-extra/src/lib.rs",
+            "v3/crates/routecodex-v3-protocol-ir-extra/src/lib.rs",
             false,
         ),
     ];

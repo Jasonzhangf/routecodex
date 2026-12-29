@@ -2824,9 +2824,9 @@ chains:
     from_node: V3ProviderResp14Raw
     to_node: V3DirectResp14ProviderProjectionPrepared
     caller_symbol: normalize_with_protected
-    caller_file: v3/crates/routecodex-v3-protocols/src/tool_markup/harvest.rs
+    caller_file: v3/crates/routecodex-v3-protocol-ir/src/tool_markup/harvest.rs
     callee_symbol: scan_tool_markup
-    callee_file: v3/crates/routecodex-v3-protocols/src/tool_markup/parser.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/tool_markup/parser.rs
     status: anchored
     binding_kind: adjacent_protocol_codec_helper
     owner_feature_id: v3.responses_direct_mvp_architecture
@@ -2847,7 +2847,7 @@ chains:
     caller_symbol: strip_v3_relay_control_marker_text
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
     callee_symbol: scan_tool_markup
-    callee_file: v3/crates/routecodex-v3-protocols/src/tool_markup/parser.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/tool_markup/parser.rs
     status: anchored
     binding_kind: adjacent_protocol_codec_helper
     owner_feature_id: v3.anthropic_control_text_resp03
@@ -2864,7 +2864,7 @@ chains:
     caller_symbol: scan
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_tool_markup.rs
     callee_symbol: scan_tool_markup
-    callee_file: v3/crates/routecodex-v3-protocols/src/tool_markup/parser.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/tool_markup/parser.rs
     status: anchored
     binding_kind: adjacent_protocol_codec_helper
     owner_feature_id: v3.anthropic_control_text_resp03
@@ -7543,7 +7543,7 @@ chains:
       caller_symbol: apply_v3_typed_responses_event
       caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs
       callee_symbol: V3ResponsesSseReducerState::apply_event
-      callee_file: v3/crates/routecodex-v3-protocols/src/sse_trees/responses_sse_tree.rs
+      callee_file: v3/crates/routecodex-v3-protocol-ir/src/sse_trees/responses_sse_tree.rs
       status: anchored
       owner_feature_id: v3.provider_action_gate
       resource_flow:
@@ -8544,7 +8544,7 @@ chains:
     caller_symbol: run_json_response_hooks
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs
     callee_symbol: V3ResponsesJsonDocument::from_json
-    callee_file: v3/crates/routecodex-v3-protocols/src/sse_trees/responses_sse_tree.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/sse_trees/responses_sse_tree.rs
     status: anchored
     owner_feature_id: v3.responses_chat_sse_typed_tree_refactor
     resource_flow:
@@ -8558,7 +8558,7 @@ chains:
     caller_symbol: observe_v3_runtime_responses_sse_semantic_frame_typed_with_hook
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs
     callee_symbol: V3ResponsesSseProtocolMetadata::from_event
-    callee_file: v3/crates/routecodex-v3-protocols/src/sse_trees/responses_sse_tree.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/sse_trees/responses_sse_tree.rs
     status: anchored
     owner_feature_id: v3.responses_chat_sse_typed_tree_refactor
     resource_flow:
@@ -8570,9 +8570,9 @@ chains:
     from_node: HubRespInbound02Parsed
     to_node: HubRespChatProcess03Governed
     caller_symbol: V3ResponsesSseReducerState::apply_event
-    caller_file: v3/crates/routecodex-v3-protocols/src/sse_trees/responses_sse_tree.rs
+    caller_file: v3/crates/routecodex-v3-protocol-ir/src/sse_trees/responses_sse_tree.rs
     callee_symbol: classify_v3_responses_sse_output_item
-    callee_file: v3/crates/routecodex-v3-protocols/src/sse_trees/responses_sse_tree.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/sse_trees/responses_sse_tree.rs
     status: anchored
     owner_feature_id: v3.responses_chat_sse_typed_tree_refactor
     resource_flow:
@@ -8624,7 +8624,7 @@ chains:
     caller_symbol: enqueue_sse_client_chunks
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
     callee_symbol: classify_v3_openai_chat_sse_chunk
-    callee_file: v3/crates/routecodex-v3-protocols/src/sse_trees/openai_chat_sse_tree.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/sse_trees/openai_chat_sse_tree.rs
     status: anchored
     owner_feature_id: v3.responses_chat_sse_typed_tree_refactor
     resource_flow:
@@ -8652,7 +8652,7 @@ chains:
     caller_symbol: run_json_response_hooks
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs
     callee_symbol: V3OpenAiChatJsonDocument::from_json
-    callee_file: v3/crates/routecodex-v3-protocols/src/sse_trees/openai_chat_sse_tree.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/sse_trees/openai_chat_sse_tree.rs
     status: anchored
     owner_feature_id: v3.responses_chat_sse_typed_tree_refactor
     resource_flow:

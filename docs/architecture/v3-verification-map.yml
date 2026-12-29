@@ -1281,7 +1281,7 @@ features:
   required_gates:
   - CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_error_decoupling a83b3ce_direct_local_response_decode_failure_tries_next_eligible_candidate_at_public_entry -- --exact
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --lib direct_dsml_ -- --nocapture
-  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --lib direct_dsml_qwen
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocol-ir --lib direct_dsml_qwen
   # f665809: exact prefixed invoke grammar is harvested by the shared parser
   # through registered Direct hooks; executable truncation uses processing Error.
   - CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test multi_listener_server responses_direct_dsml_issue03c2a07_plain_invoke_json_and_sse_round_trip -- --nocapture --test-threads=1
@@ -4046,7 +4046,7 @@ features:
   - Only a complete real non-2xx response from the actual exhausted final identity may project before business commit using the client entry protocol. Internal, incomplete, transport, stale-witness and synthetic failures cannot qualify or fabricate a client error or successful completion.
   - The internal empty-attempt 502 keeps its real upstream HTTP status separate from the internal classification, never enters client payload or MetadataCenter, and never fabricates a client HTTP error or empty completion.
   required_gates:
-  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocols --test responses_terminal
+  - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-protocol-ir --test responses_terminal
   - cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-server --test issue7517a07_terminal_ledger_status issue7517a07_direct_sse_cancelled_terminal_is_not_missing_terminal
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test no_response_adjudication_blackbox complete_final_provider_http_502_preserves_status_and_body -- --exact --nocapture --test-threads=1
   - CARGO_BUILD_JOBS=2 cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-runtime --test hub_relay_runtime_closeout issue720eb7f_ -- --nocapture --test-threads=1
