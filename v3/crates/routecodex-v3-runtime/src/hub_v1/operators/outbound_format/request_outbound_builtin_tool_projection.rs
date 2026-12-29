@@ -35,82 +35,21 @@ pub(super) fn omit_incompatible_native_search_declarations(
     protocol: &str,
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) {
-    let Some(root) = payload.as_object_mut() else {
-        return;
-    };
-    let is_unmappable_type = |kind: Option<&str>| {
-        is_native_anthropic_search_tool(kind)
-            || (protocol == "gemini" && is_unmapped_openai_search_type(kind))
-    };
-    let choice = root.get("tool_choice");
-    let requires_tool = choice.is_some_and(choice_requires_tool);
-    let chooses_native_search = choice.is_some_and(|choice| {
-        let kind = choice
-            .get("type")
-            .and_then(Value::as_str)
-            .or_else(|| choice.as_str());
-        is_unmappable_type(kind)
-    });
-    let forced_name = choice
-        .and_then(|choice| {
-            choice
-                .get("name")
-                .or_else(|| choice.pointer("/function/name"))
-        })
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let Some(tools) = root.get_mut("tools").and_then(Value::as_array_mut) else {
-        return;
-    };
-    let mut omitted_any = false;
-    let mut omitted_forced_tool = false;
-    let mut retained_forced_tool = false;
-    let mut index = 0;
-    tools.retain(|tool| {
-        let path_index = index;
-        index += 1;
-        let name = tool
-            .get("name")
-            .or_else(|| tool.pointer("/function/name"))
-            .and_then(Value::as_str);
-        let is_forced = name.is_some() && name == forced_name.as_deref();
-        if !is_unmappable_type(tool.get("type").and_then(Value::as_str)) {
-            retained_forced_tool |= is_forced;
-            return true;
-        }
-        omitted_any = true;
-        omitted_forced_tool |= is_forced;
-        drops.push(V3ProjectionDropRecord::new(
-            protocol,
-            format!("$.tools[{path_index}]"),
-            "unmapped_target_protocol_field_unrepresentable",
-            tool.clone(),
-            "omit_incompatible_native_search_declarations",
-        ));
-        false
-    });
-    if !omitted_any {
-        return;
-    }
-    let only_omitted_tools = tools.is_empty();
-    let orphaned_choice = chooses_native_search
-        || (only_omitted_tools && requires_tool)
-        || (omitted_forced_tool && !retained_forced_tool);
-    if orphaned_choice {
-        let choice = root
-            .remove("tool_choice")
-            .expect("matched choice must exist");
-        drops.push(V3ProjectionDropRecord::new(
-            protocol,
-            "$.tool_choice",
-            "unmapped_target_protocol_field_unrepresentable",
-            choice,
-            "omit_incompatible_native_search_declarations",
-        ));
-    }
-    if only_omitted_tools {
-        root.remove("tools");
-    }
+    let mut protocol_drops = Vec::new();
+    routecodex_v3_protocol_ir::outbound_projection::omit_incompatible_native_search_declarations(
+        payload,
+        protocol,
+        &mut protocol_drops,
+    );
+    drops.extend(protocol_drops.into_iter().map(|drop| {
+        V3ProjectionDropRecord::new(
+            drop.target_protocol,
+            drop.json_path,
+            drop.reason,
+            drop.canonical_value,
+            drop.drop_site,
+        )
+    }));
 }
 
 pub(super) fn collect_tool_search_output_tools(payload: &Value) -> Result<Vec<Value>, String> {
