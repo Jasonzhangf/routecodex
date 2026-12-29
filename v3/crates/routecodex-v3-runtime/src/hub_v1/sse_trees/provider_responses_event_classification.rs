@@ -214,7 +214,7 @@ pub(crate) fn classify_v3_provider_responses_json_event(
         Some(Terminal::Completed | Terminal::Incomplete) => {
             Some(ResponsesProviderEventRule::TerminalCompleted)
         }
-        _ => routecodex_v3_protocols::sse_trees::v3_responses_sse_content_kind(event_type)
+        _ => routecodex_v3_protocol_ir::sse_trees::v3_responses_sse_content_kind(event_type)
             .map(|_| ResponsesProviderEventRule::TextPayloadDelta)
             .or_else(|| {
                 routecodex_v3_config::table_fsm::lookup_value(

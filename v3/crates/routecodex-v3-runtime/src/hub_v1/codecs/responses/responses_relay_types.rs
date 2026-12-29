@@ -273,7 +273,7 @@ pub struct V3RuntimeStreamObservation {
     projection_drop_context: crate::projection_drop_log::V3ProjectionDropContext,
 }
 
-impl routecodex_v3_protocols::SseObservationErrorSink for V3RuntimeStreamObservation {
+impl routecodex_v3_protocol_ir::SseObservationErrorSink for V3RuntimeStreamObservation {
     fn record_observation_error(&self, message: &str) -> Result<(), String> {
         V3RuntimeStreamObservation::record_observation_error(self, message)
     }

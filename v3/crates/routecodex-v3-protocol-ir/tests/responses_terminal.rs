@@ -1,14 +1,14 @@
-use routecodex_v3_protocols::sse_trees::{
+use routecodex_v3_protocol_ir::sse_trees::{
     sse_terminal_fsm::V3UpstreamSseTerminalKind as Kind, V3ResponsesSseReducerState,
 };
 use serde_json::json;
 
 #[test]
 fn conflicting_event_rows_do_not_authorize_the_first_operation() {
-    use routecodex_v3_protocols::sse_trees::sse_table_engine::{
+    use routecodex_v3_protocol_ir::sse_trees::sse_table_engine::{
         lookup_sse_event_row, SseEventTableRow,
     };
-    use routecodex_v3_protocols::sse_trees::sse_terminal_fsm::V3UpstreamSseStreamOp as Op;
+    use routecodex_v3_protocol_ir::sse_trees::sse_terminal_fsm::V3UpstreamSseStreamOp as Op;
     const EVENTS: &[SseEventTableRow<&str>] = &[
         SseEventTableRow {
             event_type: "item",

@@ -7,8 +7,6 @@
 //! consumed-field lookup table; the circuit only evaluates the tables and
 //! projects the decision.
 
-use appsdk_chip_compiler::compile_chips;
-use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, lut};
 use routecodex_v3_config::table_fsm;
 
@@ -81,18 +79,10 @@ pub struct OpenAiChatDeltaDecision {
     pub consumed: &'static [&'static str],
 }
 
-fn pattern_matches(pattern: &[Option<bool>], facts: &[bool]) -> bool {
-    cmp::eq(pattern.len(), facts.len())
-        && pattern
-            .iter()
-            .zip(facts.iter())
-            .all(|(cell, fact)| lut::cell_eq(*cell, *fact))
-}
-
-fn chip_classify_delta(
-    cold: &OpenAiChatDeltaPolicyTable,
-    facts: OpenAiChatDeltaFacts,
-) -> Result<OpenAiChatDeltaKind, String> {
+/// Evaluate the delta kind and consumed-field tables for the supplied facts.
+///
+/// A table failure defaults to an empty delta with no consumed field.
+pub fn classify_openai_chat_delta(facts: OpenAiChatDeltaFacts) -> OpenAiChatDeltaDecision {
     let flags = [
         facts.has_tool_calls,
         facts.has_content,
@@ -100,63 +90,25 @@ fn chip_classify_delta(
         facts.has_refusal,
         facts.has_role,
     ];
-    table_fsm::decide_one(
-        cold.kind_rules,
-        |(pattern, _)| pattern_matches(pattern, &flags),
+    let policy = OpenAiChatDeltaPolicyTable::DEFAULT;
+    let kind = table_fsm::decide_one(
+        policy.kind_rules,
+        |(pattern, _)| {
+            cmp::eq(pattern.len(), flags.len())
+                && pattern
+                    .iter()
+                    .zip(flags.iter())
+                    .all(|(cell, fact)| lut::cell_eq(*cell, *fact))
+        },
         |(_, kind)| *kind,
     )
-    .map_err(|_| "openai chat delta kind table incomplete or ambiguous".to_string())
-}
-
-fn chip_project_consumed(
-    cold: &OpenAiChatDeltaPolicyTable,
-    kind: OpenAiChatDeltaKind,
-) -> Result<OpenAiChatDeltaDecision, String> {
-    let consumed = table_fsm::select(cold.consumed_fields, |(row_kind, _)| {
+    .unwrap_or(OpenAiChatDeltaKind::Empty);
+    let consumed = table_fsm::select(policy.consumed_fields, |(row_kind, _)| {
         cmp::eq(*row_kind, kind)
     })
     .map(|(_, fields)| *fields)
     .unwrap_or(&[]);
-    Ok(OpenAiChatDeltaDecision { kind, consumed })
-}
-
-#[compile_chips(typed)]
-#[rustfmt::skip]
-pub fn openai_chat_delta_circuit(
-) -> impl CompositeChip<OpenAiChatDeltaPolicyTable, OpenAiChatDeltaFacts, OpenAiChatDeltaDecision> {
-    StaticChain::bind_chips(
-        "routecodex.v3.sse.openai_chat_delta",
-        "openai-chat-delta-facts",
-        "openai-chat-delta-decision",
-        [
-            Chip::new(
-                "classify_delta",
-                "openai-chat-delta-facts",
-                "openai-chat-delta-kind",
-                Effect::Pure,
-                chip_classify_delta,
-            ),
-            Chip::new(
-                "project_consumed",
-                "openai-chat-delta-kind",
-                "openai-chat-delta-decision",
-                Effect::Pure,
-                chip_project_consumed,
-            ),
-        ],
-    )
-}
-
-/// Evaluate the delta kind and consumed-field tables for the supplied facts.
-///
-/// A table failure defaults to an empty delta with no consumed field.
-pub fn classify_openai_chat_delta(facts: OpenAiChatDeltaFacts) -> OpenAiChatDeltaDecision {
-    openai_chat_delta_circuit()
-        .run(&OpenAiChatDeltaPolicyTable::DEFAULT, facts)
-        .unwrap_or(OpenAiChatDeltaDecision {
-            kind: OpenAiChatDeltaKind::Empty,
-            consumed: &[],
-        })
+    OpenAiChatDeltaDecision { kind, consumed }
 }
 
 #[cfg(test)]

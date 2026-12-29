@@ -66,10 +66,10 @@ pub(crate) use routecodex_v3_protocol_ir::responses_request_inbound::{
     build_v3_chat_assistant_reasoning_message_from_responses_output_item,
     build_v3_chat_canonical_request_from_responses_payload_for_req_inbound,
 };
-pub use routecodex_v3_protocols::sse_trees::openai_chat_sse_tree;
-pub use routecodex_v3_protocols::sse_trees::responses_sse_tree;
-pub use routecodex_v3_protocols::sse_trees::sse_table_engine;
-pub use routecodex_v3_protocols::sse_trees::sse_terminal_fsm;
+pub use routecodex_v3_protocol_ir::sse_trees::openai_chat_sse_tree;
+pub use routecodex_v3_protocol_ir::sse_trees::responses_sse_tree;
+pub use routecodex_v3_protocol_ir::sse_trees::sse_table_engine;
+pub use routecodex_v3_protocol_ir::sse_trees::sse_terminal_fsm;
 #[path = "hub_v1/sse_trees/stream_transducer.rs"]
 mod stream_transducer;
 pub(crate) use stream_transducer::SseStreamTransducer;

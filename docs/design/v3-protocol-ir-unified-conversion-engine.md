@@ -233,3 +233,10 @@
 - 新增 `routecodex-v3-protocol-ir::provider_sse_outcome`：统一 `ProviderSseFrameOutcome`、provider SSE 错误对象投影与 `has_non_empty_string` 判定，runtime `provider_sse_json_codec` 改为重导出/委托，不再保留重复枚举和 helper。
 - 新增 `routecodex-v3-protocol-ir::gemini_stream` 与 `provider_sse_classifier`：Gemini、Anthropic、OpenAI Chat 三类 provider SSE 帧分类器下沉到 protocol-ir，由 runtime `provider_sse_json_codec` 按协议表分发；保留 prompt block、finish_reason、candidate parts、Anthropic content block delta 表与错误对象语义。runtime 物理删除旧 Gemini/Anthropic/Chat 分类函数与本地 copy 常量约 240 行。
 - 验证：workspace all-targets 编译零警告；protocol-ir 全量测试、Gemini 相关回归通过；`appsdk verify .` reuse clean（0 findings）；LOC 预算更新 protocol-ir 为 22513，全库 198094（相对 198666 基线净减 572 行，runtime 累计 -9197）。下一步继续 OpenAI Chat / Responses SSE 语义树迁移。
+
+### 8.6 已落地进度：OpenAI Chat / Responses SSE 语义树迁入 protocol-ir（2026-12-29）
+
+- 将剩余旧 `routecodex-v3-protocols/src/sse_trees/` 整体迁入 `routecodex-v3-protocol-ir/src/sse_trees/`：Responses/OpenAI Chat 语义树与投影、Chat delta 策略、SSE 表引擎、terminal FSM 和模块入口；两套 terminal 集成测试同步迁入 `protocol-ir/tests`，原 protocols 目录与依赖声明删除。
+- 观测错误 sink 契约 `SseObservationErrorSink` 迁到 protocol-ir；runtime 的 `provider_responses_event_classification`、`responses_relay_types` 与 `hub_v1` 重导出改为引用 protocol-ir。
+- 复用治理：Chat delta 的 pattern 判定内联为表查询闭包，语义 hook 观测错误处理抽取共享 helper，Responses 数组/带标签对象投影与 usage/error 解析做结构化去重，`appsdk verify .` reuse clean（0 findings）。
+- 验证：workspace all-targets 编译零警告；protocol-ir 全量（含迁入 terminal 测试）与 protocols 全量测试通过；LOC 预算更新 protocol-ir 为 26106，全库预算门禁通过。下一步继续用统一 `StreamAccumulator`/协议表替换旧语义树内部 reducer，实现真正净删。

@@ -267,16 +267,6 @@ pub const CHIP_REGISTRY: &[ChipRegistryRow] = &[
         sealed_ref: "",
     },
     ChipRegistryRow {
-        chip_id: "routecodex.v3.sse.openai_chat_delta",
-        tier: "L1",
-        cold_policy: "OpenAiChatDeltaPolicyTable",
-        in_port: "openai-chat-delta-facts",
-        out_port: "openai-chat-delta-decision",
-        effect: "Pure",
-        owner: "routecodex-v3-protocols",
-        sealed_ref: "",
-    },
-    ChipRegistryRow {
         chip_id: "v3.hub_v1.outbound_format.transport_intent",
         tier: "L1",
         cold_policy: "V3OutboundFormatPolicyColdTable",
