@@ -113,6 +113,27 @@ pub fn function_tool_retained_fields() -> &'static [(&'static str, bool)] {
     FUNCTION_TOOL_RETAINED_FIELDS
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResponsesTextFormatClass {
+    Text,
+    JsonObject,
+    JsonSchema,
+    Unsupported,
+}
+
+const RESPONSES_TEXT_FORMAT_CLASSES: &[(&str, ResponsesTextFormatClass)] = &[
+    ("text", ResponsesTextFormatClass::Text),
+    ("json_object", ResponsesTextFormatClass::JsonObject),
+    ("json_schema", ResponsesTextFormatClass::JsonSchema),
+];
+
+pub fn classify_responses_text_format(format_type: &str) -> ResponsesTextFormatClass {
+    RESPONSES_TEXT_FORMAT_CLASSES
+        .iter()
+        .find_map(|&(candidate, class)| (candidate == format_type).then_some(class))
+        .unwrap_or(ResponsesTextFormatClass::Unsupported)
+}
+
 pub fn is_system_instruction_role(role: &str) -> bool {
     enabled_key(SYSTEM_INSTRUCTION_ROLES, role)
 }

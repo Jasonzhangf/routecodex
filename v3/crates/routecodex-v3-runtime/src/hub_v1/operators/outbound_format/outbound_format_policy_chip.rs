@@ -27,21 +27,6 @@ const OUTBOUND_TARGET_NAMES: &[(V3OutboundTargetProtocol, &str)] = &[
 const SYSTEM_INSTRUCTION_ROLES: &[(&str, bool)] = &[("system", true), ("developer", true)];
 const TOOL_RESULT_ROLES: &[(&str, bool)] = &[("tool", true)];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ResponsesTextFormatClass {
-    Text,
-    JsonObject,
-    JsonSchema,
-    Unsupported,
-}
-
-// @table:decisions object=ResponsesTextFormatClasses module=runtime-outbound
-const RESPONSES_TEXT_FORMAT_CLASSES: &[(&str, ResponsesTextFormatClass)] = &[
-    ("text", ResponsesTextFormatClass::Text),
-    ("json_object", ResponsesTextFormatClass::JsonObject),
-    ("json_schema", ResponsesTextFormatClass::JsonSchema),
-];
-
 // @table:decisions object=ChatRoleWireAlias module=outbound-format
 const ROLE_WIRE_ALIASES: &[(&str, &str)] = &[("developer", "system")];
 
@@ -53,7 +38,6 @@ pub(crate) struct V3OutboundFormatPolicyColdTable {
     outbound_names: &'static [(V3OutboundTargetProtocol, &'static str)],
     system_roles: &'static [(&'static str, bool)],
     tool_result_roles: &'static [(&'static str, bool)],
-    format_classes: &'static [(&'static str, ResponsesTextFormatClass)],
     role_aliases: &'static [(&'static str, &'static str)],
     retained_part_types: &'static [(&'static str, bool)],
 }
@@ -62,7 +46,6 @@ const DEFAULT_COLD: V3OutboundFormatPolicyColdTable = V3OutboundFormatPolicyCold
     outbound_names: OUTBOUND_TARGET_NAMES,
     system_roles: SYSTEM_INSTRUCTION_ROLES,
     tool_result_roles: TOOL_RESULT_ROLES,
-    format_classes: RESPONSES_TEXT_FORMAT_CLASSES,
     role_aliases: ROLE_WIRE_ALIASES,
     retained_part_types: RETAINED_TOOL_RESULT_PART_TYPES,
 };
@@ -178,15 +161,6 @@ pub(crate) fn is_tool_result_role(role: &str) -> bool {
     enabled_key(DEFAULT_COLD.tool_result_roles, role)
 }
 
-/// Classify a Responses `text.format` type into its outbound projection class.
-pub(crate) fn classify_responses_text_format(format_type: &str) -> ResponsesTextFormatClass {
-    select(DEFAULT_COLD.format_classes, |(candidate, _)| {
-        cmp::eq(*candidate, format_type)
-    })
-    .map(|(_, class)| *class)
-    .unwrap_or(ResponsesTextFormatClass::Unsupported)
-}
-
 /// Registered outbound wire alias for a canonical Chat role, if any.
 pub(crate) fn role_wire_alias(role: &str) -> Option<&'static str> {
     select(DEFAULT_COLD.role_aliases, |(candidate, _)| {
@@ -223,26 +197,6 @@ mod tests {
         assert!(!is_system_instruction_role("user"));
         assert!(is_tool_result_role("tool"));
         assert!(!is_tool_result_role("assistant"));
-    }
-
-    #[test]
-    fn responses_text_format_classification_is_closed() {
-        assert_eq!(
-            classify_responses_text_format("text"),
-            ResponsesTextFormatClass::Text
-        );
-        assert_eq!(
-            classify_responses_text_format("json_object"),
-            ResponsesTextFormatClass::JsonObject
-        );
-        assert_eq!(
-            classify_responses_text_format("json_schema"),
-            ResponsesTextFormatClass::JsonSchema
-        );
-        assert_eq!(
-            classify_responses_text_format("xml"),
-            ResponsesTextFormatClass::Unsupported
-        );
     }
 
     #[test]
