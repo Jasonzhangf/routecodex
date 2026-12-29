@@ -1,9 +1,10 @@
+use super::table_fsm;
 use serde_json::{json, Map, Value};
 
 const RESPONSES_TOOL_OUTPUT_TEXT_PART_TYPES: &[(&str, bool)] =
     &[("input_text", true), ("output_text", true), ("text", true)];
 
-pub(crate) fn canonical_content(output: &Value) -> Result<Value, String> {
+pub fn canonical_content(output: &Value) -> Result<Value, String> {
     let parsed_output = output
         .as_str()
         .and_then(|text| serde_json::from_str::<Value>(text).ok());
@@ -35,7 +36,7 @@ pub(crate) fn canonical_content(output: &Value) -> Result<Value, String> {
                             )
                         } else if part.get("type").and_then(Value::as_str).is_some_and(
                             |part_type| {
-                                routecodex_v3_config::table_fsm::select(
+                                table_fsm::select(
                                     RESPONSES_TOOL_OUTPUT_TEXT_PART_TYPES,
                                     |&(row, _)| row == part_type,
                                 )
@@ -57,10 +58,7 @@ pub(crate) fn canonical_content(output: &Value) -> Result<Value, String> {
                         .unwrap()
                         .iter()
                         .filter(|(key, _)| {
-                            routecodex_v3_config::table_fsm::select(represented, |&field| {
-                                field == key.as_str()
-                            })
-                            .is_none()
+                            table_fsm::select(represented, |&field| field == key.as_str()).is_none()
                         })
                         .map(|(key, value)| (key.clone(), value.clone()))
                         .collect();
@@ -100,19 +98,12 @@ const RESPONSES_TOOL_OUTPUT_IMAGE_PART_TYPES: &[(&str, bool)] =
 const RESPONSES_TOOL_OUTPUT_IMAGE_FALLBACK_FIELDS: &[(&str, bool)] =
     &[("image_url", true), ("file_url", true), ("data", true)];
 
-pub(crate) fn image_url(part: &Map<String, Value>) -> Option<Value> {
+pub fn image_url(part: &Map<String, Value>) -> Option<Value> {
     match part.get("type").and_then(Value::as_str) {
-        Some(kind)
-            if routecodex_v3_config::table_fsm::contains_key(
-                RESPONSES_TOOL_OUTPUT_IMAGE_PART_TYPES,
-                kind,
-            ) => {}
+        Some(kind) if table_fsm::contains_key(RESPONSES_TOOL_OUTPUT_IMAGE_PART_TYPES, kind) => {}
         Some(_) => return None,
         None if part.keys().any(|key| {
-            routecodex_v3_config::table_fsm::contains_key(
-                RESPONSES_TOOL_OUTPUT_IMAGE_FALLBACK_FIELDS,
-                key,
-            )
+            table_fsm::contains_key(RESPONSES_TOOL_OUTPUT_IMAGE_FALLBACK_FIELDS, key)
         }) => {}
         None => return None,
     }

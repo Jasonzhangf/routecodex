@@ -1,7 +1,7 @@
 use serde_json::{Map, Value};
 
 use super::{ANTHROPIC_REASONING_BLOCKS_EXTENSION, ANTHROPIC_REASONING_EXTENSION};
-use crate::hub_v1::anthropic_codec::ANTHROPIC_NATIVE_HISTORY_LAYOUT_EXTENSION;
+const ANTHROPIC_NATIVE_HISTORY_LAYOUT_EXTENSION: &str = "anthropic_native_history_layout";
 
 /// Merge the carrier from a coalesced assistant item into the assistant
 /// message it folds onto. Provider reasoning blocks keep their original value
