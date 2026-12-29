@@ -81,9 +81,8 @@ mod outbound_format_policy_chip;
 #[path = "hub_v1/operators/outbound_format/request_outbound_format.rs"]
 mod request_outbound_format;
 pub(crate) use outbound_format_policy_chip::{
-    classify_responses_text_format, emit_standard_stream, is_retained_tool_result_part_type,
-    is_system_instruction_role, is_tool_result_role, outbound_target_name, role_wire_alias,
-    ResponsesTextFormatClass,
+    emit_standard_stream, is_retained_tool_result_part_type, is_system_instruction_role,
+    is_tool_result_role, outbound_target_name, role_wire_alias,
 };
 #[path = "hub_v1/operators/outbound_format/request_outbound_mcp_names.rs"]
 mod request_outbound_mcp_names;
