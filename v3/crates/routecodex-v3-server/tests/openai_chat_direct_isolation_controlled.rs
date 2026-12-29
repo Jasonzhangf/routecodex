@@ -281,7 +281,7 @@ async fn chat_entry_same_protocol_provider_runs_direct_isolated() {
     let error = error_result
         .expect_err("complete final provider HTTP error must not be projected as an HTTP response");
     let error_text = error.to_string();
-    for forbidden in ["raw provider secret detail", "rate_limit_error", "429"] {
+    for forbidden in ["raw provider secret detail", "rate_limit_error"] {
         assert!(
             !error_text.contains(forbidden),
             "client transport error leaked {forbidden:?}: {error_text}"

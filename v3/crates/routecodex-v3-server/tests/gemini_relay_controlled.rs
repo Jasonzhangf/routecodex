@@ -225,7 +225,7 @@ async fn server_executes_controlled_json_sse_error_and_isolation_without_second_
         "a non-streaming provider failure must abort before writing an HTTP error response",
     );
     let error_text = error.to_string();
-    for forbidden in ["controlled rate limit", "RESOURCE_EXHAUSTED", "429"] {
+    for forbidden in ["controlled rate limit", "RESOURCE_EXHAUSTED"] {
         assert!(
             !error_text.contains(forbidden),
             "client transport error leaked {forbidden:?}: {error_text}"

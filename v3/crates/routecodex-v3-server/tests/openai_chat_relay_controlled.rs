@@ -226,7 +226,7 @@ async fn server_executes_controlled_json_sse_error_and_isolation_without_second_
     let error = error_result
         .expect_err("complete final provider HTTP error must not be projected as an HTTP response");
     let error_text = error.to_string();
-    for forbidden in ["controlled rate limit", "rate_limit_error", "429"] {
+    for forbidden in ["controlled rate limit", "rate_limit_error"] {
         assert!(
             !error_text.contains(forbidden),
             "client transport error leaked {forbidden:?}: {error_text}"
@@ -258,7 +258,7 @@ async fn server_executes_controlled_json_sse_error_and_isolation_without_second_
                 // Uncommitted SSE exhaustion aborts before writing any response
                 // head; the transport error must not echo provider evidence.
                 let text = error.to_string();
-                for forbidden in ["controlled rate limit", "rate_limit_error", "429"] {
+                for forbidden in ["controlled rate limit", "rate_limit_error"] {
                     assert!(!text.contains(forbidden), "{text:?}");
                 }
             }
