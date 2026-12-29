@@ -726,6 +726,7 @@ JSON
 {"model":"m1","messages":[{"role":"user","content":"ALL_FAIL_429"}],"stream":false}
 JSON
   local all429_code
+  : >"$dir/all-fail-429-response.txt"
   all429_code="$(curl -sS --max-time 8 -o "$dir/all-fail-429-response.txt" -w '%{http_code}' \
     -H 'Content-Type: application/json' --data-binary @"$all429_req" \
     "http://127.0.0.1:$PORT/v1/chat/completions" 2>"$dir/all-fail-429-curl.err" || true)"
