@@ -1,8 +1,8 @@
-use super::responses_openai_codec::native_search_item;
 use super::{
     encode_v3_anthropic_request_as_responses_semantic, V3HubEntryProtocol,
     V3HubReqInbound01ClientRaw, V3HubRequestSemanticProtocol,
 };
+use routecodex_v3_protocol_ir::responses_request_inbound::native_search_item;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -136,9 +136,9 @@ fn normalize_v3_hub_req_inbound_02_payload(
             ));
         }
         let mut canonical =
-            super::responses_openai_codec::build_v3_chat_canonical_request_from_responses_semantic(
+            routecodex_v3_protocol_ir::responses_request_inbound::build_v3_chat_canonical_request_from_responses_semantic(
                 &responses_semantic,
-                input.entry_protocol,
+                input.entry_protocol == V3HubEntryProtocol::Responses,
             )
             .map_err(|error| format!("Anthropic inbound Chat canonicalization failed: {error}"))?;
         if let Some(canonical_object) = canonical.as_object_mut() {
@@ -173,7 +173,7 @@ fn normalize_v3_hub_req_inbound_02_payload(
         let source_payload = std::mem::replace(&mut input.payload.0, Arc::new(Value::Null));
         let source_payload = Arc::try_unwrap(source_payload).unwrap_or_else(|arc| (*arc).clone());
         let canonical =
-            super::gemini_request_normalization::build_v3_chat_canonical_request_from_gemini_payload(
+            routecodex_v3_protocol_ir::gemini_request_inbound::build_v3_chat_canonical_request_from_gemini_payload(
                 &source_payload,
             )
             .map_err(|error| format!("Gemini inbound Chat canonicalization failed: {error}"))?;
@@ -357,7 +357,7 @@ fn responses_merged_chat_canonical(mut raw: Value) -> Result<Value, String> {
     strip_caller_agent_projection_keys(&mut raw);
     let raw = &raw;
     let mut canonical =
-        super::responses_openai_codec::build_v3_chat_canonical_request_from_responses_payload_for_req_inbound_compat(raw)
+        routecodex_v3_protocol_ir::responses_request_inbound::build_v3_chat_canonical_request_from_responses_payload_for_req_inbound_compat(raw)
             .map_err(|error| format!("Responses inbound canonicalization failed: {error}"))?;
     if let Some(source) = raw.get("messages").filter(|value| !value.is_null()) {
         let source = source.as_array().ok_or_else(|| {
@@ -380,7 +380,9 @@ fn strip_caller_agent_projection_keys(payload: &mut Value) {
             .and_then(Value::as_object_mut)
         {
             extension.remove("responses_agent_message");
-            extension.remove(super::responses_openai_codec::RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION);
+            extension.remove(
+                routecodex_v3_protocol_ir::responses_request_inbound::RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION,
+            );
             extension.remove("responses_tool_input_order");
             extension.remove(super::anthropic_codec::ANTHROPIC_NATIVE_HISTORY_LAYOUT_EXTENSION);
         }
@@ -392,7 +394,7 @@ fn strip_caller_agent_projection_keys(payload: &mut Value) {
                 {
                     extension.remove("responses_agent_message");
                     extension.remove(
-                        super::responses_openai_codec::RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION,
+                        routecodex_v3_protocol_ir::responses_request_inbound::RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION,
                     );
                     extension.remove("responses_tool_input_order");
                     extension
@@ -421,7 +423,7 @@ fn v3_caller_agent_projection_keys_present(payload: &Value) -> bool {
             .is_some_and(|extension| {
                 extension.contains_key("responses_agent_message")
                     || extension.contains_key(
-                        super::responses_openai_codec::RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION,
+                        routecodex_v3_protocol_ir::responses_request_inbound::RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION,
                     )
                     || extension.contains_key("responses_tool_input_order")
                     || extension.contains_key(

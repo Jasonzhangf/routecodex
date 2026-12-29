@@ -76,7 +76,7 @@ impl V3HubReqChatProcess04Governed {
         ordinal: usize,
         item: Value,
     ) -> Result<(), String> {
-        use super::responses_openai_codec::RESPONSES_REASONING_ITEMS_EXTENSION;
+        use routecodex_v3_protocol_ir::responses_request_inbound::RESPONSES_REASONING_ITEMS_EXTENSION;
         let payload = std::sync::Arc::make_mut(&mut self.previous.previous.payload.0);
         let assistant = payload
             .get_mut("messages")

@@ -67,7 +67,7 @@ pub(crate) fn normalize_v3_codex_integer_tool_values_at_resp03(
         let Some(schema) = tool.as_object() else {
             continue;
         };
-        if !super::responses_openai_codec::is_registered_codex_tool_schema(
+        if !routecodex_v3_protocol_ir::responses_request_inbound::is_registered_codex_tool_schema(
             schema,
             property_names,
             required_names,

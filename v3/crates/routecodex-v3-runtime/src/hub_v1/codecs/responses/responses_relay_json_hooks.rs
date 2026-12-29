@@ -133,10 +133,14 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
                 f.1 = has_source_summary;
             }
             if provider_protocol == V3HubProviderWireProtocol::OpenAiChat {
-                let converted = build_v3_responses_provider_response_from_openai_chat_payload(
-                    resp02.provider_payload(),
-                    &provider_semantic_body,
-                )?;
+                let converted =
+                    routecodex_v3_protocol_ir::responses_response_inbound::build_v3_responses_provider_response_from_openai_chat_payload(
+                        resp02.provider_payload(),
+                        &provider_semantic_body,
+                    )
+                    .map_err(|error| {
+                        V3ResponsesRelayRuntimeError::ProviderResponseEventCodec(error.0)
+                    })?;
                 let doc = normalize_v3_responses_json_document(&converted, "OpenAI Chat")?;
                 resp02.set_responses_semantic_payload(doc);
             }
@@ -166,7 +170,7 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
                     &namespace_registry,
                 );
             }
-            super::request_outbound_mcp_names::restore_v3_responses_namespace_in_value(
+            routecodex_v3_protocol_ir::request_outbound_mcp_names::restore_v3_responses_namespace_in_value(
                 std::sync::Arc::make_mut(resp03.previous.provider_payload_mut()),
                 &namespace_registry.restore_aliases(),
             );

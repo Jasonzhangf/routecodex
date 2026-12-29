@@ -56,16 +56,16 @@ pub(crate) use relay_runtime_shared::{
 mod relay_request_ingress;
 #[path = "hub_v1/skeleton/relay_runtime_core.rs"]
 mod relay_runtime_core;
+pub use openai_chat_sse_tree::*;
 pub(crate) use relay_runtime_core::{
     v3_relay_transport_send_timeout, V3RelayCoreError, V3RelayProtocolCodec,
 };
-#[path = "hub_v1/codecs/responses/responses_openai_codec.rs"]
-mod responses_openai_codec;
-pub use openai_chat_sse_tree::*;
-pub(crate) use responses_openai_codec::build_v3_chat_assistant_message_from_responses_output_item;
-pub(crate) use responses_openai_codec::build_v3_chat_assistant_reasoning_message_from_responses_output_item;
-pub(crate) use responses_openai_codec::build_v3_chat_canonical_request_from_responses_payload_for_req_inbound;
 pub use responses_sse_tree::*;
+pub(crate) use routecodex_v3_protocol_ir::responses_request_inbound::{
+    build_v3_chat_assistant_message_from_responses_output_item,
+    build_v3_chat_assistant_reasoning_message_from_responses_output_item,
+    build_v3_chat_canonical_request_from_responses_payload_for_req_inbound,
+};
 pub use routecodex_v3_protocols::sse_trees::anthropic_sse_tree;
 pub use routecodex_v3_protocols::sse_trees::openai_chat_sse_tree;
 pub use routecodex_v3_protocols::sse_trees::responses_sse_tree;
@@ -74,8 +74,6 @@ pub use routecodex_v3_protocols::sse_trees::sse_terminal_fsm;
 #[path = "hub_v1/sse_trees/stream_transducer.rs"]
 mod stream_transducer;
 pub(crate) use stream_transducer::SseStreamTransducer;
-#[path = "hub_v1/operators/outbound_format/client_metadata_projection.rs"]
-mod client_metadata_projection;
 #[path = "hub_v1/operators/outbound_format/outbound_format_policy_chip.rs"]
 mod outbound_format_policy_chip;
 #[path = "hub_v1/operators/outbound_format/request_outbound_format.rs"]
@@ -84,10 +82,6 @@ pub(crate) use outbound_format_policy_chip::{
     emit_standard_stream, is_retained_tool_result_part_type, is_system_instruction_role,
     is_tool_result_role, outbound_target_name, role_wire_alias,
 };
-#[path = "hub_v1/operators/outbound_format/request_outbound_mcp_names.rs"]
-mod request_outbound_mcp_names;
-#[path = "hub_v1/operators/outbound_format/request_outbound_metadata.rs"]
-mod request_outbound_metadata;
 pub(crate) use request_outbound_format::{
     build_v3_anthropic_provider_request_source_from_chat_canonical_with_drops,
     build_v3_openai_chat_standard_request_from_chat_canonical_recording,
@@ -170,9 +164,7 @@ mod gemini_responses_codec;
 #[path = "hub_v1/codecs/gemini/gemini_terminal_semantics.rs"]
 mod gemini_terminal_semantics;
 pub use gemini_codec::*;
-#[path = "hub_v1/codecs/gemini/gemini_request_normalization.rs"]
-mod gemini_request_normalization;
-pub use gemini_request_normalization::*;
+pub use routecodex_v3_protocol_ir::gemini_request_inbound::*;
 #[path = "hub_v1/codecs/gemini/gemini_relay_runtime.rs"]
 mod gemini_relay_runtime;
 pub(crate) use gemini_relay_runtime::gemini_model_from_endpoint_path;
@@ -196,11 +188,10 @@ pub use anthropic_relay_runtime_codec::*;
 mod relay_sse_hooks;
 #[path = "hub_v1/skeleton/resource_hooks.rs"]
 mod resource_hooks;
-#[path = "hub_v1/operators/chat_process_resp/usage_normalization.rs"]
-pub mod usage_normalization;
 pub use resource_hooks::*;
+pub use routecodex_v3_protocol_ir::usage_normalization;
 
 // The request-local declared namespace identity inverse used by the Direct
 // Responses response owner. Both share the single traversal in
 // `request_outbound_mcp_names` with the Relay and cross-protocol callers.
-pub(crate) use request_outbound_mcp_names::restore_v3_responses_namespace_in_value as restore_v3_responses_namespace_identities;
+pub(crate) use routecodex_v3_protocol_ir::request_outbound_mcp_names::restore_v3_responses_namespace_in_value as restore_v3_responses_namespace_identities;

@@ -84,13 +84,12 @@ fn project_openai_chat_provider_tools_with_drops(
     drops.extend(map_protocol_drops(protocol_drops));
     Ok(())
 }
-use super::request_outbound_metadata::{
+use routecodex_v3_protocol_ir::request_outbound_metadata::{
     project_openai_chat_reasoning_context_policy,
     project_openai_chat_reasoning_effort_from_reasoning,
-    project_openai_chat_reasoning_summary_policy, project_openai_client_metadata_to_metadata,
-    validate_openai_metadata,
+    project_openai_chat_reasoning_summary_policy, validate_openai_metadata,
 };
-use super::responses_openai_codec::RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION;
+use routecodex_v3_protocol_ir::responses_request_inbound::RESPONSES_NATIVE_SEARCH_ITEM_EXTENSION;
 /// stage-3
 
 /// stage-3 openai_chat 出站投影的 non-error carrier 版本：返回投影值 + 丢弃记录。
@@ -438,7 +437,13 @@ fn apply_openai_chat_projection(
 ) -> Result<(), String> {
     omit_incompatible_native_search_declarations(projected, "openai_chat", drops);
     project_responses_request_chat_extension_to_openai_chat(projected, drops)?;
-    project_openai_client_metadata_to_metadata(projected, "openai_chat", drops)?;
+    let mut protocol_drops = Vec::new();
+    routecodex_v3_protocol_ir::request_outbound_metadata::project_openai_client_metadata_to_metadata(
+        projected,
+        "openai_chat",
+        &mut protocol_drops,
+    )?;
+    drops.extend(map_protocol_drops(protocol_drops));
     validate_openai_metadata(projected, "openai_chat")?;
     project_openai_chat_reasoning_summary_policy(projected)?;
     project_openai_chat_reasoning_context_policy(projected)?;
@@ -563,7 +568,7 @@ fn normalize_openai_chat_messages_payload(
         .and_then(|value| value.as_str().map(str::to_string))
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty());
-    super::request_outbound_mcp_names::normalize_openai_chat_namespace_history_names(
+    routecodex_v3_protocol_ir::request_outbound_mcp_names::normalize_openai_chat_namespace_history_names(
         &mut normalized,
     )?;
     let Some(messages) = normalized.get_mut("messages").and_then(Value::as_array_mut) else {
@@ -713,7 +718,7 @@ fn normalize_openai_chat_messages_payload(
     *messages = projected_messages;
     project_openai_chat_provider_tools_with_drops(&mut normalized, &mut drops)?;
     ensure_openai_chat_stream_usage_option(&mut normalized);
-    super::request_outbound_mcp_names::project_openai_chat_namespace_wire_names(
+    routecodex_v3_protocol_ir::request_outbound_mcp_names::project_openai_chat_namespace_wire_names(
         &mut normalized,
         payload,
     )?;
