@@ -5237,7 +5237,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/provider_responses_event_classification.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/provider_responses_classifier.rs
   - v3/crates/routecodex-v3-protocol-ir/src/sse_trees/sse_terminal_fsm.rs
   - v3/crates/routecodex-v3-protocol-ir/tests/responses_terminal.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/provider_sse_json_codec.rs

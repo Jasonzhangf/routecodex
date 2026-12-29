@@ -3,13 +3,30 @@ use serde_json::Value;
 use std::borrow::Cow;
 
 use super::{V3HubProviderWireProtocol, V3RuntimeStreamObservation};
-#[path = "provider_responses_event_classification.rs"]
-mod provider_responses_event_classification;
-pub(crate) use provider_responses_event_classification::{
-    classify_v3_provider_responses_json_event, is_v3_cross_protocol_anthropic_sse_event_type,
+use routecodex_v3_protocol_ir::provider_responses_classifier::ResponsesProviderSseContentProbe;
+
+pub(crate) use routecodex_v3_protocol_ir::provider_responses_classifier::{
+    is_v3_cross_protocol_anthropic_sse_event_type,
+    is_v3_provider_sse_transport_keepalive_event_type,
 };
 
 pub(crate) use routecodex_v3_protocol_ir::provider_sse_outcome::ProviderSseFrameOutcome as V3ProviderResponsesJsonFrameOutcome;
+
+struct RuntimeResponsesSseContentProbe;
+
+impl ResponsesProviderSseContentProbe for RuntimeResponsesSseContentProbe {
+    fn terminal_has_client_output(&self, event: &Value) -> Result<bool, String> {
+        response_terminal_has_client_output(event)
+    }
+
+    fn output_item_has_client_output(&self, item: &Value) -> Result<bool, String> {
+        response_output_item_has_client_output(item)
+    }
+
+    fn message_part_has_client_output(&self, part: &Value) -> Result<bool, String> {
+        response_message_part_has_client_output(part)
+    }
+}
 
 pub(crate) fn parse_v3_provider_sse_json_data(data: &str) -> Result<Option<Value>, String> {
     let data = data.trim();
@@ -349,7 +366,7 @@ fn classify_provider_sse_json_event(
 ) -> Result<V3ProviderResponsesJsonFrameOutcome, String> {
     match kind {
         ProviderSseJsonClassifierKind::Responses => {
-            classify_v3_provider_responses_json_event(event)
+            routecodex_v3_protocol_ir::provider_responses_classifier::classify_provider_responses_sse_json_event(event, &RuntimeResponsesSseContentProbe)
         }
         ProviderSseJsonClassifierKind::Anthropic => {
             routecodex_v3_protocol_ir::provider_sse_classifier::classify_provider_anthropic_sse_json_event(event)
@@ -367,15 +384,6 @@ fn classify_provider_sse_json_event(
 }
 
 #[rustfmt::skip]
-const PROVIDER_SSE_KEEPALIVE_EVENT_TYPES: &[(&str, bool)] = &[
-    ("ping", true),
-    ("pong", true),
-    ("keepalive", true),
-    ("keep-alive", true),
-    ("heartbeat", true),
-];
-
-#[rustfmt::skip]
 const PROVIDER_SSE_KEEPALIVE_TEXT_TOKENS: &[(&str, bool)] = &[
     ("ping", true),
     ("pong", true),
@@ -384,14 +392,6 @@ const PROVIDER_SSE_KEEPALIVE_TEXT_TOKENS: &[(&str, bool)] = &[
     ("heartbeat", true),
     ("ok", true),
 ];
-
-pub(crate) fn is_v3_provider_sse_transport_keepalive_event_type(event_type: &str) -> bool {
-    let normalized = event_type.trim().to_ascii_lowercase();
-    routecodex_v3_config::table_fsm::select(PROVIDER_SSE_KEEPALIVE_EVENT_TYPES, |row| {
-        row.0 == normalized
-    })
-    .is_some_and(|row| row.1)
-}
 
 fn has_non_keepalive_payload_fields(event: &Value) -> bool {
     let Some(object) = event.as_object() else {

@@ -1,12 +1,36 @@
-use super::{
-    has_non_empty_string, is_v3_provider_sse_transport_keepalive_event_type,
-    response_message_part_has_client_output, response_output_item_has_client_output,
-    response_terminal_has_client_output, V3ProviderResponsesJsonFrameOutcome,
+use crate::provider_sse_outcome::{
+    has_non_empty_string, ProviderSseFrameOutcome as V3ProviderResponsesJsonFrameOutcome,
 };
-use crate::hub_v1::sse_terminal_fsm::{
+use crate::sse_trees::sse_terminal_fsm::{
     classify_responses_sse_terminal_event, V3UpstreamSseTerminalKind as Terminal,
 };
+use crate::sse_trees::v3_responses_sse_content_kind;
 use serde_json::Value;
+
+/// Runtime-owned output detection hook used only for the Responses message
+/// fallback shape; protocol classification itself stays in protocol-ir.
+pub trait ResponsesProviderSseContentProbe {
+    fn terminal_has_client_output(&self, event: &Value) -> Result<bool, String>;
+    fn output_item_has_client_output(&self, item: &Value) -> Result<bool, String>;
+    fn message_part_has_client_output(&self, part: &Value) -> Result<bool, String>;
+}
+
+#[rustfmt::skip]
+const PROVIDER_SSE_KEEPALIVE_EVENT_TYPES: &[(&str, bool)] = &[
+    ("ping", true),
+    ("pong", true),
+    ("keepalive", true),
+    ("keep-alive", true),
+    ("heartbeat", true),
+];
+
+pub fn is_v3_provider_sse_transport_keepalive_event_type(event_type: &str) -> bool {
+    let normalized = event_type.trim().to_ascii_lowercase();
+    routecodex_v3_config::table_fsm::enabled_key(
+        PROVIDER_SSE_KEEPALIVE_EVENT_TYPES,
+        normalized.as_str(),
+    )
+}
 
 #[derive(Clone, Copy)]
 enum ResponsesProviderEventRule {
@@ -193,8 +217,9 @@ const ANTHROPIC_CROSS_PROTOCOL_EVENTS: &[(&str, bool)] = &[
     ("message_stop", true),
 ];
 
-pub(crate) fn classify_v3_provider_responses_json_event(
+pub fn classify_provider_responses_sse_json_event(
     event: &Value,
+    probe: &impl ResponsesProviderSseContentProbe,
 ) -> Result<V3ProviderResponsesJsonFrameOutcome, String> {
     let event_type = event
         .get("type")
@@ -214,7 +239,7 @@ pub(crate) fn classify_v3_provider_responses_json_event(
         Some(Terminal::Completed | Terminal::Incomplete) => {
             Some(ResponsesProviderEventRule::TerminalCompleted)
         }
-        _ => routecodex_v3_protocol_ir::sse_trees::v3_responses_sse_content_kind(event_type)
+        _ => v3_responses_sse_content_kind(event_type)
             .map(|_| ResponsesProviderEventRule::TextPayloadDelta)
             .or_else(|| {
                 routecodex_v3_config::table_fsm::lookup_value(
@@ -271,7 +296,7 @@ pub(crate) fn classify_v3_provider_responses_json_event(
                 })
             }
             ResponsesProviderEventRule::TerminalCompleted => {
-                Ok(if response_terminal_has_client_output(event)? {
+                Ok(if probe.terminal_has_client_output(event)? {
                     V3ProviderResponsesJsonFrameOutcome::Terminal
                 } else {
                     V3ProviderResponsesJsonFrameOutcome::TerminalWithoutOutput
@@ -281,7 +306,7 @@ pub(crate) fn classify_v3_provider_responses_json_event(
                 let item = event
                     .get("item")
                     .ok_or_else(|| format!("{event_type} requires an item object"))?;
-                Ok(if response_output_item_has_client_output(item)? {
+                Ok(if probe.output_item_has_client_output(item)? {
                     V3ProviderResponsesJsonFrameOutcome::StartClientStream
                 } else {
                     V3ProviderResponsesJsonFrameOutcome::ContinueBuffering
@@ -291,7 +316,7 @@ pub(crate) fn classify_v3_provider_responses_json_event(
                 let part = event
                     .get("part")
                     .ok_or_else(|| format!("{event_type} requires a part object"))?;
-                Ok(if response_message_part_has_client_output(part)? {
+                Ok(if probe.message_part_has_client_output(part)? {
                     V3ProviderResponsesJsonFrameOutcome::StartClientStream
                 } else {
                     V3ProviderResponsesJsonFrameOutcome::ContinueBuffering
@@ -344,7 +369,7 @@ pub(crate) fn classify_v3_provider_responses_json_event(
     Ok(V3ProviderResponsesJsonFrameOutcome::ContinueBuffering)
 }
 
-pub(crate) fn is_v3_cross_protocol_anthropic_sse_event_type(event_type: &str) -> bool {
+pub fn is_v3_cross_protocol_anthropic_sse_event_type(event_type: &str) -> bool {
     routecodex_v3_config::table_fsm::select(ANTHROPIC_CROSS_PROTOCOL_EVENTS, |(event, _)| {
         *event == event_type
     })
@@ -355,6 +380,22 @@ pub(crate) fn is_v3_cross_protocol_anthropic_sse_event_type(event_type: &str) ->
 mod tests {
     use super::*;
 
+    struct TestProbe;
+
+    impl ResponsesProviderSseContentProbe for TestProbe {
+        fn terminal_has_client_output(&self, _event: &Value) -> Result<bool, String> {
+            Ok(false)
+        }
+
+        fn output_item_has_client_output(&self, _item: &Value) -> Result<bool, String> {
+            Ok(false)
+        }
+
+        fn message_part_has_client_output(&self, _part: &Value) -> Result<bool, String> {
+            Ok(false)
+        }
+    }
+
     #[test]
     fn shared_content_keys_keep_provider_commit_boundaries() {
         use V3ProviderResponsesJsonFrameOutcome::{ContinueBuffering, StartClientStream};
@@ -364,7 +405,7 @@ mod tests {
             serde_json::json!({"type":"response.output_text.done"}),
         ] {
             assert_eq!(
-                classify_v3_provider_responses_json_event(&event),
+                classify_provider_responses_sse_json_event(&event, &TestProbe),
                 Ok(ContinueBuffering),
                 "{event}"
             );
@@ -382,7 +423,7 @@ mod tests {
                 for (delta, expected) in [("", ContinueBuffering), ("x", StartClientStream)] {
                     let event = serde_json::json!({"type": name, "delta": delta});
                     assert_eq!(
-                        classify_v3_provider_responses_json_event(&event),
+                        classify_provider_responses_sse_json_event(&event, &TestProbe),
                         Ok(expected),
                         "{event}"
                     );
@@ -394,10 +435,13 @@ mod tests {
     #[test]
     fn cancellation_spellings_preserve_the_provider_error() {
         for name in ["response.canceled", "response.cancelled"] {
-            let outcome = classify_v3_provider_responses_json_event(&serde_json::json!({
-                "type": name,
-                "response": {"error":{"code":"cancelled","message":"stopped by provider"}}
-            }))
+            let outcome = classify_provider_responses_sse_json_event(
+                &serde_json::json!({
+                    "type": name,
+                    "response": {"error":{"code":"cancelled","message":"stopped by provider"}}
+                }),
+                &TestProbe,
+            )
             .unwrap();
             assert_eq!(
                 outcome,
@@ -412,8 +456,9 @@ mod tests {
     #[test]
     fn transport_keepalive_is_not_rejected_as_unknown_event() {
         for event_type in ["ping", "pong", "keepalive", "keep-alive", "heartbeat"] {
-            let outcome = classify_v3_provider_responses_json_event(
+            let outcome = classify_provider_responses_sse_json_event(
                 &serde_json::json!({"type": event_type, "heartbeat": true}),
+                &TestProbe,
             )
             .expect("transport keepalive must be accepted");
             assert_eq!(
