@@ -84,8 +84,8 @@ mod request_outbound_builtin_tool_projection;
 mod request_outbound_format;
 pub(crate) use outbound_format_policy_chip::{
     classify_chat_provider_tool_kind, classify_responses_text_format, emit_standard_stream,
-    function_tool_retained_fields, is_hosted_tool_search_kind, is_non_assistant_role,
-    is_required_tool_choice_kind, is_retained_custom_tool_field, is_retained_tool_result_part_type,
+    function_tool_retained_fields, is_hosted_tool_search_kind, is_required_tool_choice_kind,
+    is_retained_custom_tool_field, is_retained_tool_result_part_type,
     is_retained_tool_search_field, is_system_instruction_role, is_tool_result_role,
     is_unmapped_openai_search_kind, outbound_target_name, role_wire_alias,
     ChatProviderToolKindClass, ResponsesTextFormatClass,

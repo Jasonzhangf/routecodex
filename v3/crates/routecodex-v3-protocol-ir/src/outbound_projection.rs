@@ -30,6 +30,11 @@ impl OutboundProjectionDrop {
     }
 }
 
+const SYSTEM_INSTRUCTION_ROLES: &[(&str, bool)] = &[("system", true), ("developer", true)];
+const NON_ASSISTANT_ROLES: &[(&str, bool)] =
+    &[("user", true), ("system", true), ("developer", true)];
+const TOOL_RESULT_ROLES: &[(&str, bool)] = &[("tool", true)];
+
 const UNMAPPED_OPENAI_SEARCH_KINDS: &[(&str, bool)] = &[
     ("web_search", true),
     ("web_search_preview", true),
@@ -39,6 +44,18 @@ const REQUIRED_TOOL_CHOICE_KINDS: &[(&str, bool)] = &[("required", true)];
 
 fn enabled_key(rows: &[(&str, bool)], key: &str) -> bool {
     rows.iter().any(|&(row, enabled)| enabled && row == key)
+}
+
+pub fn is_system_instruction_role(role: &str) -> bool {
+    enabled_key(SYSTEM_INSTRUCTION_ROLES, role)
+}
+
+pub fn is_non_assistant_role(role: &str) -> bool {
+    enabled_key(NON_ASSISTANT_ROLES, role)
+}
+
+pub fn is_tool_result_role(role: &str) -> bool {
+    enabled_key(TOOL_RESULT_ROLES, role)
 }
 
 pub fn json_path_child(parent: &str, key: &str) -> String {

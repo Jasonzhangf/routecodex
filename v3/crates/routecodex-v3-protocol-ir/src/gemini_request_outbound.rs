@@ -5,7 +5,8 @@
 //! no runtime/provider lifecycle dependency.
 
 use crate::outbound_projection::{
-    json_path_child, omit_incompatible_native_search_declarations, OutboundProjectionDrop,
+    is_system_instruction_role, is_tool_result_role, json_path_child,
+    omit_incompatible_native_search_declarations, OutboundProjectionDrop,
 };
 use serde_json::{json, Map, Value};
 
@@ -97,8 +98,6 @@ fn gemini_generation_merges_object(key: &str) -> bool {
 }
 
 const GEMINI_NATIVE_ROLE_ALIASES: &[(&str, &str)] = &[("assistant", "model")];
-const GEMINI_SYSTEM_INSTRUCTION_ROLES: &[(&str, bool)] = &[("system", true), ("developer", true)];
-const GEMINI_TOOL_RESULT_ROLES: &[(&str, bool)] = &[("tool", true)];
 const GEMINI_TOOL_CHOICE_FIELDS: &[(&str, bool)] = &[
     ("type", true),
     ("mode", true),
@@ -131,14 +130,6 @@ fn gemini_native_role(role: &str) -> &'static str {
         .iter()
         .find_map(|&(candidate, alias)| (candidate == role).then_some(alias))
         .unwrap_or("user")
-}
-
-fn is_system_instruction_role(role: &str) -> bool {
-    enabled_key(GEMINI_SYSTEM_INSTRUCTION_ROLES, role)
-}
-
-fn is_tool_result_role(role: &str) -> bool {
-    enabled_key(GEMINI_TOOL_RESULT_ROLES, role)
 }
 
 fn is_gemini_tool_choice_field(field: &str) -> bool {

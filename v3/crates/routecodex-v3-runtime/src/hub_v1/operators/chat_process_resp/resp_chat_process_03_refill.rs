@@ -347,7 +347,7 @@ pub(crate) fn build_v3_chat_process_refill_continuation_request(
                     // Re-enter through native input so the next ingress decodes
                     // the search history again at its normal trust boundary.
                     let mut input =
-                        crate::hub_v1::request_outbound_format::build_responses_input_from_chat_messages(
+                        routecodex_v3_protocol_ir::responses_request_outbound::build_responses_input_from_chat_messages(
                             &contribution.messages,
                         )?;
                     // This is a new ingress payload, not provider wire. Keep
