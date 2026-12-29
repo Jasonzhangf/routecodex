@@ -2,9 +2,7 @@ use provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry;
 use serde_json::{Map, Value};
 use std::collections::HashMap;
 
-pub(super) fn provider_function_name(name: &str) -> String {
-    name.to_owned()
-}
+pub(super) use routecodex_v3_protocol_ir::outbound_projection::provider_function_name;
 
 pub(super) fn rewrite_openai_chat_declared_namespace_history(
     payload: &mut Value,

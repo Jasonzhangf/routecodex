@@ -56,6 +56,85 @@ pub fn json_path_child(parent: &str, key: &str) -> String {
     }
 }
 
+pub fn provider_function_name(name: &str) -> String {
+    name.to_owned()
+}
+
+/// Format a tool call id as a Responses function-call item id while retaining
+/// a collision-resistant hash suffix whenever the raw value is normalized.
+pub fn compact_tool_id(prefix: &str, raw: &str) -> String {
+    const MAX_ID_LEN: usize = 64;
+    let trimmed = raw.trim();
+    let (stripped, stripped_source_prefix) = if let Some(value) = trimmed.strip_prefix("functions.")
+    {
+        (value, true)
+    } else if let Some(value) = trimmed.strip_prefix("call_") {
+        (value, true)
+    } else if let Some(value) = trimmed.strip_prefix("fc_") {
+        (value, true)
+    } else {
+        (trimmed, false)
+    };
+    let safe_full: String = stripped
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
+        .collect();
+    let lossless = !stripped_source_prefix
+        && !safe_full.is_empty()
+        && safe_full == stripped
+        && prefix.len() + safe_full.len() <= MAX_ID_LEN;
+    if lossless {
+        return format!("{prefix}{safe_full}");
+    }
+    let hash = compact_tool_id_hash(raw);
+    if safe_full.is_empty() {
+        format!("{prefix}{hash}")
+    } else {
+        format!("{prefix}{safe_full}_{hash}")
+    }
+}
+
+fn compact_tool_id_hash(raw: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in raw.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_tool_id_normalizes_prefixes_and_preserves_hashes() {
+        let mut hash: u64 = 0xcbf29ce484222325;
+        for byte in "call_abc".as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        assert_eq!(
+            compact_tool_id("fc_", "call_abc"),
+            format!("fc_abc_{hash:016x}")
+        );
+        assert_eq!(compact_tool_id("fc_", "already_safe"), "fc_already_safe");
+        let long = "x".repeat(80);
+        assert_eq!(
+            compact_tool_id("fc_", &long),
+            format!("fc_{long}_{}", compact_tool_id_hash(&long))
+        );
+        assert_eq!(
+            compact_tool_id("fc_", ""),
+            format!("fc_{}", compact_tool_id_hash(""))
+        );
+        assert_ne!(
+            compact_tool_id("fc_", "call_a"),
+            compact_tool_id("fc_", "functions.a")
+        );
+    }
+}
+
 pub fn is_native_anthropic_search_tool(tool_type: Option<&str>) -> bool {
     tool_type
         .and_then(|kind| kind.strip_prefix("web_search_"))

@@ -94,8 +94,6 @@ pub(crate) use outbound_format_policy_chip::{
 mod request_outbound_mcp_names;
 #[path = "hub_v1/operators/outbound_format/request_outbound_metadata.rs"]
 mod request_outbound_metadata;
-#[path = "hub_v1/operators/outbound_format/request_outbound_tool_id.rs"]
-mod request_outbound_tool_id;
 pub(crate) use request_outbound_format::{
     build_v3_anthropic_provider_request_source_from_chat_canonical_with_drops,
     build_v3_openai_chat_standard_request_from_chat_canonical_recording,

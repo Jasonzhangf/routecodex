@@ -15,6 +15,7 @@ pub mod model;
 pub mod outbound_projection;
 pub mod protocol_maps;
 pub mod registry;
+pub mod responses_input_items;
 pub mod schema;
 pub mod tables;
 pub mod types;
