@@ -265,3 +265,10 @@
 
 - 将 runtime `hub_v1/codecs/gemini/gemini_terminal_semantics.rs` 整体迁入 `routecodex-v3-protocol-ir::gemini_terminal_semantics`：Gemini finishReason 表、prompt block 判定、候选终止原因优先级与业务终态解释统一由 protocol-ir 拥有；runtime 该文件收敛为单行重导出，调用点保持不变。
 - 验证：protocol-ir / runtime 编译通过；`appsdk verify .` reuse clean；chip netlist、P0/drift、LOC 预算与 `verify:v3-architecture-ci` 21/21 通过。protocol-ir LOC 预算更新为 31481，全库生产 LOC 198082。
+
+### 8.11 已落地进度：客户端与 Provider 错误彻底解耦（2026-12-29）
+
+- 移除 Provider 终态原始错误向客户端的投影：`ws_frames.rs` 不再生成 Provider HTTP 错误响应或 SSE error sidecar，真实 Provider 错误只保留为内部 typed evidence 与诊断；未提交或非流式耗尽通过 `abort_current_connection_without_response` 中止连接，不写 HTTP 状态、错误体或伪造成功。
+- 已提交 `200 text/event-stream` 的 SSE 通道且未交付业务帧时，统一在错误终态投影一条客户端协议原生中性通用 `server_error` 事件（消息固定 `upstream response unavailable`，不携带 Provider 状态、body、请求 ID、路由、冷却、重试、健康或诊断信息），随后 clean EOF；业务帧提交后只检测性结束，不注入错误帧。
+- `routecodex-v3-sse::commit_fsm` 将非成功 guard 统一为 `NonSuccess` 并映射 `EmitGenericServerErrorAndFinish`；`client_sse_transport.rs` 移除 Provider terminal sidecar 分支，按提交态协议生成中性 generic 终态；WebSocket Provider terminal 错误帧路径同步移除。
+- 同步更新 `.appsdk/requirements.json` 的 `routecodex-client-provider-error-decoupling` v11 与 `routecodex-precool-observation-and-healthy-alternative` v10、`docs/agent-routing/15-transparent-proxy-contract.md`、`docs/architecture/v3-verification-map.yml` 及 `bug0053` / `bug0054` / `client_transport_boundary_controlled` / `no_response_adjudication_blackbox` / relay controlled 回归测试。

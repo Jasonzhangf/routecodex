@@ -1200,8 +1200,10 @@ features:
   - routecodex-v3-cli config check and server status tests
   - routecodex-v3-debug pending endpoint event construction tests by server integration
   - routecodex-v3-error six-node pending endpoint projection tests by server integration
-  - post-commit Responses SSE failure traverses Error01-06 and projects one standard
-    error event before clean EOF; it never becomes a Hyper body decode error
+  - post-commit Responses SSE failure traverses Error01-06 and emits exactly one
+    protocol-native neutral server_error event before clean EOF; uncommitted or
+    non-streaming exhaustion aborts without a client error status or payload; it
+    never becomes a Hyper body decode error or projects raw Provider errors
   required_contract:
   - no TypeScript in V3 source scan
   - no config file IO outside routecodex-v3-config
@@ -3445,14 +3447,14 @@ features:
   - A real client disconnect while the outcome remains pending records one cancelled terminal before aborting only that request, including when only headers or keepalives have been delivered (7a07d21).
   - The Server commits the client SSE transport channel and its transport-only keepalives; the Runtime still buffers the full provider attempt before any provider payload byte is projected.
   - An outcome that arrives inside one keepalive interval keeps the exact runtime status, headers, and body; the committed channel carries only transport framing.
-  - The committed channel carries the projected client payload or typed final Provider error sidecar with SSE transport framing. The Server protocol owner prepares the sidecar before the transport consumes it.
+  - The committed channel carries only projected successful client payloads with SSE transport framing. Provider error sidecars and raw Provider HTTP errors are never prepared or carried. Before any business frame, an unsuccessful outcome emits exactly one protocol-native neutral generic server_error event and clean EOF; after a business frame it terminates detectably without injecting an error frame.
   - The keepalive has exactly one owner at a time: the committed channel while the runtime outcome is pending, and the drained SSE body afterwards.
-  - A successful runtime outcome delivers its payload. A qualified final Provider HTTP error may deliver one protocol error sidecar. Other unsuccessful outcomes end the affected transport without a fabricated client error or success.
+  - A successful runtime outcome delivers its payload. Any unsuccessful outcome before business commit on a committed SSE channel emits exactly one protocol-native neutral generic server_error event (upstream response unavailable) followed by clean EOF; an uncommitted or non-streaming outcome aborts without a client error status or payload. After a business frame, terminate detectably without injecting an error frame or fabricated completion. Raw Provider status, body, error and diagnostic metadata never reach the client.
   - A non-SSE client keeps waiting for the runtime outcome and never receives a committed channel.
   - An exec replacement atomically pauses new business dispatch and waits through active Body EOF, Hyper HTTP tail submission and actual ordered Front write/flush completion before sample preflight and idle transport cleanup; cancellation restores admission without cancelling healthy socket writes or shortening ordinary request deadlines.
   required_reverse:
   - A provider payload byte or provider status never reaches the client before the runtime outcome exists.
-  - Non-final Provider errors, internal status, and pool-exhaustion text stay out of a committed client body.
+  - Non-final Provider errors, internal status, final raw Provider HTTP errors, and pool-exhaustion text stay out of a committed client body.
   - The transport module never imports Runtime, provider transport, or payload-parsing code.
   - The restart operation budget must never become a body cutoff; control peer cancellation releases maintenance even when a healthy provider attempt remains pending.
   - An unqualified terminal keeps its typed transport break after the transport head has been sent.
@@ -3462,8 +3464,8 @@ features:
   - The buffered provider payload and the runtime terminal still stream through the committed channel once the provider is released.
   - A non-SSE client on the same entry receives no committed channel and still receives the runtime JSON outcome.
   - An SSE client whose released provider returns a complete JSON document receives that successful payload by SSE transport framing with no transport failure and no error frame.
-  - A controlled final Provider HTTP error released after transport-only commit delivers one protocol error with the source error content and no fabricated completion. Chat preserves the complete JSON error or valid UTF-8 text in the error message.
-  - final_provider_error_projects_native_responses_sse_error_event proves a held terminal error carries top-level Responses error fields and retains opaque Provider fields.
+  - A controlled final Provider HTTP error released after transport-only commit delivers exactly one protocol-native neutral generic server_error event (upstream response unavailable) and clean EOF without raw Provider status, body, provider identity, request identity, header, route, health, retry or diagnostic detail, and no fabricated completion.
+  - bug0053_client_never_sees_a_silent_eof_after_keepalive and chat_sse_head_commit_never_projects_a_provider_terminal_error prove committed SSE emits one neutral protocol-native server_error event and clean EOF, while uncommitted or non-streaming exhaustion aborts with no error payload and no raw Provider error.
   - exec_preparation_drains_an_in_flight_client_response_before_closing_transports proves preparation waits for a gated provider response and delivers its payload and terminal.
   - exec_preparation_waits_for_real_provider_timeout_without_fabricated_terminal proves the ordinary provider timeout ends an unsuccessful attempt without projected errors or fabricated completion.
   - borrowed_exec_preparation_cancellation_resumes_queued_dispatch_and_pending_sse proves borrowed-preflight cancellation restores queued provider dispatch after keepalive reuse and preserves complete pending SSE.
@@ -3479,7 +3481,7 @@ features:
   - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test client_cancel_terminal_public -- --nocapture --test-threads=1
   - npm run test:v3-client-sse-head-commit
   - npm run test:v3-client-transport-boundary
-  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test fa22072_error_decoupling final_provider_error_projects_native_responses_sse_error_event -- --exact --nocapture
+  - node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-server --test bug0053_responses_sse_terminal_after_keepalive -- --test-threads=1
   - npm run verify:v3-architecture-docs
   - npm run verify:architecture-wiki-html-sync
   - git diff --check
@@ -4801,7 +4803,7 @@ features:
   - case: provider_http_exhaustion
     level: installed_consumer
     fixtures: [provider-error-exhaustion]
-    expects: the only Provider returns a complete HTTP 429 and the client receives that status and exact error body
+    expects: the only Provider returns a complete HTTP 429; its status, body and raw error stay internal and the uncommitted/non-streaming client transport closes without an HTTP status or response body
     matrix: v3/scripts/tests/v3-protocol-live-mock-matrix.mjs
     manifest: v3/fixtures/protocol-live-mock-matrix/manifest.json
   - case: provider_stream_cut_recovery

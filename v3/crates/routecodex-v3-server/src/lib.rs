@@ -2094,11 +2094,11 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
         || (entry_protocol == "gemini" && path.ends_with(":streamGenerateContent")))
     .then_some(Duration::from_millis(state.server.http_sse_keepalive_ms))
     .filter(|interval| !interval.is_zero());
+    let client_sse_protocol = V3SseClientProtocol::from_entry_protocol(&entry_protocol);
     let client_disconnect_slot = client_sse_channel
         .is_some()
         .then(V3ClientDisconnectSlot::new);
     let flight_record_control = Arc::new(std::sync::Mutex::new(None));
-    let sse_protocol = V3SseClientProtocol::from_entry_protocol(&entry_protocol);
     let runtime_outcome: Pin<Box<dyn Future<Output = Response<Body>> + Send>> =
         Box::pin(pending_endpoint_after_json_parse(
             Arc::clone(&state),
@@ -2117,7 +2117,8 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
         ));
     let response = match client_sse_channel {
         Some(keepalive_interval) => {
-            let outcome_state = Arc::clone(&state);
+            let uncommitted_state = Arc::clone(&state);
+            let committed_state = Arc::clone(&state);
             // The committed channel owns the response head, so the client-response
             // sample recorder cannot travel through the runtime outcome response.
             // The channel hands it to this slot and the boundary reads it here.
@@ -2127,15 +2128,18 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
                 runtime_outcome,
                 Box::new(move |outcome| {
                     commit_model_transport_outcome(
-                        &outcome_state,
+                        &uncommitted_state,
                         front_connection_identity,
                         outcome,
                     )
                 }),
+                Box::new(move |outcome| {
+                    commit_model_transport_outcome_committed(&committed_state, outcome)
+                }),
                 keepalive_interval,
                 client_wire_capture,
                 client_disconnect_slot,
-                sse_protocol,
+                client_sse_protocol,
             )
             .await
         }

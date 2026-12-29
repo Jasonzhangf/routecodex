@@ -9,8 +9,6 @@ use std::time::Duration;
 use super::sse_frames::{
     project_v3_responses_direct_stream_error_frame_if_requested, responses_direct_output_response,
 };
-#[cfg(test)]
-use super::ws_frames::provider_terminal_sse_error_sidecar;
 
 pub(crate) async fn debug_status(State(state): State<Arc<V3ListenerState>>) -> Response<Body> {
     match state.debug.status() {
@@ -550,47 +548,4 @@ pub(crate) fn json_response(status: u16, body: serde_json::Value) -> Response<Bo
             serde_json::to_vec(&body).expect("JSON projection"),
         ))
         .expect("fixed response")
-}
-
-#[cfg(test)]
-mod provider_terminal_sse_error_tests {
-    use super::*;
-
-    #[test]
-    fn sidecar_preserves_anthropic_error_shape_without_inventing_message_fields() {
-        let witness = routecodex_v3_error::V3ExternalHttpWitness::new(
-            503,
-            vec![],
-            br#"{"error":"upstream unavailable"}"#.to_vec(),
-        );
-        let sidecar = provider_terminal_sse_error_sidecar("anthropic", &witness)
-            .expect("valid Anthropic JSON error must be representable");
-        assert_eq!(
-            sidecar.bytes,
-            b"event: error\ndata: {\"error\":\"upstream unavailable\",\"type\":\"error\"}\n\n"
-        );
-    }
-
-    #[test]
-    fn responses_sidecar_preserves_qualified_utf8_as_the_actual_error_message() {
-        let invalid_utf8 =
-            routecodex_v3_error::V3ExternalHttpWitness::new(503, vec![], vec![b'{', 0xff, b'}']);
-        assert!(
-            provider_terminal_sse_error_sidecar("responses", &invalid_utf8).is_none(),
-            "invalid UTF-8 must not be disguised in an SSE sidecar"
-        );
-
-        let raw_text = br#"{"error":"unterminated""#;
-        let text_error =
-            routecodex_v3_error::V3ExternalHttpWitness::new(503, vec![], raw_text.to_vec());
-        let sidecar = provider_terminal_sse_error_sidecar("responses", &text_error).unwrap();
-        let field = std::str::from_utf8(&sidecar.bytes)
-            .unwrap()
-            .lines()
-            .find_map(|line| line.strip_prefix("data: "))
-            .unwrap();
-        let event: Value = serde_json::from_str(field).unwrap();
-        assert_eq!(event["message"], std::str::from_utf8(raw_text).unwrap());
-        assert!(event["code"].is_null());
-    }
 }

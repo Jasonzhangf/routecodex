@@ -223,14 +223,15 @@ async fn server_executes_controlled_json_sse_error_and_isolation_without_second_
         }))
         .send()
         .await;
-    let error_response = error_result.expect("complete final provider HTTP error is projected");
-    assert_eq!(error_response.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(
-        error_response.json::<Value>().await.unwrap(),
-        json!({
-            "error": {"type": "rate_limit_error", "message": "controlled rate limit"}
-        })
-    );
+    let error = error_result
+        .expect_err("complete final provider HTTP error must not be projected as an HTTP response");
+    let error_text = error.to_string();
+    for forbidden in ["controlled rate limit", "rate_limit_error"] {
+        assert!(
+            !error_text.contains(forbidden),
+            "client transport error leaked {forbidden:?}: {error_text}"
+        );
+    }
     let error_capture = captures_rx.try_recv().expect("one Provider failure");
     assert_eq!(
         error_capture.body.pointer("/messages/0/content"),
@@ -252,40 +253,62 @@ async fn server_executes_controlled_json_sse_error_and_isolation_without_second_
         .send()
         .await;
     {
-        let mut response = sse_error_result.expect("final HTTP witness reaches the SSE client");
-        if response.status() == StatusCode::OK {
-            assert_eq!(response.headers()["content-type"], "text/event-stream");
-            let mut wire = Vec::new();
-            tokio::time::timeout(Duration::from_secs(10), async {
-                loop {
-                    match response.chunk().await {
-                        Ok(Some(chunk)) => wire.extend_from_slice(&chunk),
-                        Ok(None) => break,
-                        Err(error) => panic!("complete final HTTP witness must finish: {error}"),
-                    }
+        match sse_error_result {
+            Err(error) => {
+                // Uncommitted SSE exhaustion aborts before writing any response
+                // head; the transport error must not echo provider evidence.
+                let text = error.to_string();
+                for forbidden in ["controlled rate limit", "rate_limit_error"] {
+                    assert!(!text.contains(forbidden), "{text:?}");
                 }
-            })
-            .await
-            .expect("streaming provider terminal must settle promptly");
-            let wire_text = String::from_utf8_lossy(&wire);
-            let events: Vec<Value> = wire_text
-                .lines()
-                .filter_map(|line| line.strip_prefix("data:"))
-                .map(|data| serde_json::from_str(data.trim()).expect("projected error JSON"))
-                .collect();
-            assert_eq!(
-                events,
-                vec![json!({"error": {
-                    "type": "rate_limit_error", "message": "controlled rate limit"
-                }})]
-            );
-            assert!(!wire_text.contains("[DONE]"), "{wire_text}");
-        } else {
-            assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
-            assert_eq!(
-                response.json::<Value>().await.unwrap(),
-                json!({"error":{"type":"rate_limit_error","message":"controlled rate limit"}})
-            );
+            }
+            Ok(mut response) => {
+                // A committed SSE channel receives exactly one neutral generic
+                // Chat server_error event and finishes cleanly.
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(response.headers()["content-type"], "text/event-stream");
+                let mut wire = Vec::new();
+                let mut transport_error = None;
+                let mut clean_eof = false;
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        match response.chunk().await {
+                            Ok(Some(chunk)) => wire.extend_from_slice(&chunk),
+                            Ok(None) => {
+                                clean_eof = true;
+                                break;
+                            }
+                            Err(error) => {
+                                transport_error = Some(error.to_string());
+                                break;
+                            }
+                        }
+                    }
+                })
+                .await
+                .expect("streaming provider terminal must settle promptly");
+                assert!(
+                    clean_eof && transport_error.is_none(),
+                    "committed SSE exhaustion must finish with one generic event and clean EOF"
+                );
+                let wire_text = String::from_utf8_lossy(&wire);
+                let frames: Vec<Value> = wire_text
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("data:"))
+                    .map(|data| serde_json::from_str(data.trim()).expect("generic terminal JSON"))
+                    .collect();
+                assert_eq!(
+                    frames,
+                    vec![json!({"error": {
+                        "message": "upstream response unavailable",
+                        "type": "server_error"
+                    }})],
+                    "{wire_text:?}"
+                );
+                for forbidden in ["controlled rate limit", "rate_limit_error", "[DONE]"] {
+                    assert!(!wire_text.contains(forbidden), "{wire_text:?}");
+                }
+            }
         }
         let sse_failure_capture = captures_rx
             .try_recv()

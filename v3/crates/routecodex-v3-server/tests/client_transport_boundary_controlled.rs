@@ -4,7 +4,7 @@
 //! `cargo test -p routecodex-v3-server --test client_transport_boundary_controlled`):
 //! - `chat_sse_head_commit_keeps_the_client_transport_live_while_the_provider_stalls`
 //! - `chat_json_client_still_waits_for_the_runtime_outcome`
-//! - `chat_sse_head_commit_projects_only_the_qualified_final_provider_terminal`
+//! - `chat_sse_head_commit_never_projects_a_provider_terminal_error`
 //! - `chat_sse_head_commit_carries_a_json_success_for_an_sse_client`
 //! - `exec_preparation_drains_an_in_flight_client_response_before_closing_transports`
 //! - `exec_preparation_waits_for_real_provider_timeout_without_fabricated_terminal`
@@ -364,21 +364,13 @@ async fn chat_json_client_still_waits_for_the_runtime_outcome() {
 }
 
 #[tokio::test]
-async fn chat_sse_head_commit_projects_only_the_qualified_final_provider_terminal() {
+async fn chat_sse_head_commit_never_projects_a_provider_terminal_error() {
     let _guard = TEST_LOCK.lock().await;
-    assert_chat_sse_provider_terminal(
-        "fail-slow",
-        json!({"error":{"type":"invalid_api_key","message":"raw provider secret detail"}}),
-    )
-    .await;
-    assert_chat_sse_provider_terminal(
-        "fail-slow-text",
-        json!({"error":{"message": PLAIN_PROVIDER_ERROR}}),
-    )
-    .await;
+    assert_chat_sse_provider_terminal("fail-slow").await;
+    assert_chat_sse_provider_terminal("fail-slow-text").await;
 }
 
-async fn assert_chat_sse_provider_terminal(prompt: &str, expected: Value) {
+async fn assert_chat_sse_provider_terminal(prompt: &str) {
     // A failed last identity must not wait for the request recovery budget.
     let mut entry = start_controlled_entry_with_timeout_and_budget(None, Some(1800)).await;
     let started = std::time::Instant::now();
@@ -410,13 +402,20 @@ async fn assert_chat_sse_provider_terminal(prompt: &str, expected: Value) {
 
     entry.release_provider();
     let mut received = Vec::new();
+    let mut transport_error = false;
+    let mut clean_eof = false;
     loop {
         match tokio::time::timeout(Duration::from_secs(5), body.next()).await {
             Ok(Some(Ok(chunk))) => received.extend_from_slice(&chunk),
-            Ok(Some(Err(_))) | Err(_) => {
+            Ok(Some(Err(_))) => {
+                transport_error = true;
                 break;
             }
-            Ok(None) => break,
+            Err(_) => break,
+            Ok(None) => {
+                clean_eof = true;
+                break;
+            }
         }
     }
     let elapsed = started.elapsed();
@@ -425,16 +424,36 @@ async fn assert_chat_sse_provider_terminal(prompt: &str, expected: Value) {
         elapsed < Duration::from_secs(6),
         "provider failure must complete within bounded 3-attempt backoff without waiting for the retired recovery budget"
     );
+    assert!(
+        clean_eof && !transport_error,
+        "a committed SSE provider terminal must finish with one neutral generic error event and clean EOF for {prompt}"
+    );
     let received = String::from_utf8(received).unwrap();
-    let frames: Vec<Value> = received
+    let terminal_frames: Vec<&str> = received
         .lines()
         .filter_map(|line| line.strip_prefix("data: "))
-        .map(|data| serde_json::from_str(data).unwrap())
         .collect();
-    assert!(
-        frames.contains(&expected),
-        "final provider HTTP error must be projected to SSE client before any business frame for {prompt}: {frames:?}"
+    assert_eq!(
+        terminal_frames.len(),
+        1,
+        "expected exactly one generic terminal event for {prompt}: {received:?}"
     );
+    let event: Value = serde_json::from_str(terminal_frames[0]).unwrap();
+    assert_eq!(
+        event,
+        json!({"error":{"message":"upstream response unavailable","type":"server_error"}}),
+        "the committed SSE terminal must carry only the neutral generic error for {prompt}"
+    );
+    for forbidden in [
+        "invalid_api_key",
+        "raw provider secret detail",
+        PLAIN_PROVIDER_ERROR,
+    ] {
+        assert!(
+            !received.contains(forbidden),
+            "provider terminal leaked {forbidden:?} for {prompt}: {received:?}"
+        );
+    }
 }
 
 /// A successful runtime outcome must reach an SSE client even when the projected

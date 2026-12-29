@@ -1,6 +1,6 @@
 use crate::*;
 use axum::body::Body;
-use axum::http::{HeaderName, HeaderValue, Response, StatusCode};
+use axum::http::{Response, StatusCode};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -12,32 +12,25 @@ pub(crate) struct V3ModelClientNoResponse {
     pub(crate) diagnostic_cause: Option<routecodex_v3_error::V3Error01SourceRaised>,
 }
 
-const WS_HOP_BY_HOP_HEADERS: &[(&str, bool)] = &[
-    ("connection", true),
-    ("keep-alive", true),
-    ("proxy-authenticate", true),
-    ("proxy-authorization", true),
-    ("te", true),
-    ("trailer", true),
-    ("transfer-encoding", true),
-    ("upgrade", true),
-    ("content-length", true),
-];
-
 pub(crate) fn model_no_response_output(
     streaming: bool,
-    protocol: V3SseClientProtocol,
+    protocol: Option<V3SseClientProtocol>,
 ) -> Response<Body> {
     let mut response = Response::new(Body::empty());
     response.extensions_mut().insert(V3ModelClientNoResponse {
         streaming,
-        protocol: Some(protocol),
+        protocol,
         diagnostic_source: None,
         diagnostic_cause: None,
     });
     response
 }
 
+/// Convert a model-entry no-response outcome on the uncommitted transport path.
+///
+/// The client has not received an HTTP response head yet, so the connection is
+/// aborted without a status line or body: no provider error, synthesized error
+/// response, or fabricated success reaches the client.
 pub(crate) fn commit_model_transport_outcome(
     state: &V3ListenerState,
     connection: Option<V3FrontConnectionIdentity>,
@@ -53,16 +46,34 @@ pub(crate) fn commit_model_transport_outcome(
     let Some((streaming, protocol)) = outcome else {
         return response;
     };
-    // A model-entry outcome with no client payload never fabricates success or
-    // projects provider evidence. SSE ends with one protocol-native generic
-    // error event and a clean EOF; non-streaming still aborts the connection.
-    let mut broken = model_transport_break_response(
-        state,
-        connection,
-        routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse,
-        streaming,
-        protocol,
-    );
+    let mut broken = break_model_transport_response(state, connection, streaming, protocol, false);
+    transfer_v3_live_client_capture(&mut response, &mut broken);
+    broken
+}
+
+/// Convert a model-entry no-response outcome after the client SSE channel
+/// already committed its HTTP 200 `text/event-stream` transport head.
+///
+/// The client has received SSE framing, so ending by truncating the chunked
+/// body would surface as a generic read error. Emit exactly one
+/// protocol-native neutral `server_error` event and finish the response cleanly.
+/// No provider status, body, request id, route, health, retry, or diagnostic
+/// detail enters the event.
+pub(crate) fn commit_model_transport_outcome_committed(
+    state: &V3ListenerState,
+    mut response: Response<Body>,
+) -> Response<Body> {
+    let outcome = response
+        .extensions()
+        .get::<V3ModelClientNoResponse>()
+        .map(|outcome| {
+            append_v3_model_no_response_diagnostic(state, outcome);
+            outcome.protocol
+        });
+    let Some(protocol) = outcome else {
+        return response;
+    };
+    let mut broken = break_model_transport_response(state, None, true, protocol, true);
     transfer_v3_live_client_capture(&mut response, &mut broken);
     broken
 }
@@ -106,20 +117,14 @@ pub(crate) struct V3ProviderTerminalEvidence<'a> {
     pub request_id: &'a str,
 }
 
-/// A client-protocol error frame prepared by the Server protocol owner.
+/// Record the typed failure, then terminate the affected client transport.
 ///
-/// The committed SSE transport may consume this sidecar, but it must not
-/// inspect provider status or body bytes to reconstruct terminal eligibility.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct V3ClientSseProtocolErrorSidecar {
-    pub(crate) bytes: Vec<u8>,
-}
-
-/// Record the typed failure before applying the terminal disposition. A
-/// qualified final HTTP error reaches the client through its protocol boundary.
+/// The disposition's witness is provider-private evidence: no provider status,
+/// headers, code, or body byte is projected to a model client. HTTP, SSE, and
+/// WebSocket all share the no-response boundary.
 pub(crate) fn provider_terminal_response(
     state: &Arc<V3ListenerState>,
-    connection: Option<V3FrontConnectionIdentity>,
+    _connection: Option<V3FrontConnectionIdentity>,
     disposition: routecodex_v3_error::V3ProviderTerminalDisposition,
     requested_stream: bool,
     evidence: V3ProviderTerminalEvidence<'_>,
@@ -132,203 +137,15 @@ pub(crate) fn provider_terminal_response(
         evidence.request_id,
         &disposition,
     );
-    if let routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(witness) =
-        &disposition
-    {
-        let mut response = provider_terminal_http_error_response(witness);
-        if requested_stream {
-            if let Some(sidecar) =
-                provider_terminal_sse_error_sidecar(evidence.entry_protocol, witness)
-            {
-                response.extensions_mut().insert(sidecar);
-            }
-        }
-        return response;
-    }
-    model_transport_break_response(
-        state,
-        connection,
-        disposition,
+    model_no_response_output(
         requested_stream,
         V3SseClientProtocol::from_entry_protocol(evidence.entry_protocol),
     )
 }
 
-fn provider_terminal_http_error_response(
-    witness: &routecodex_v3_error::V3ExternalHttpWitness,
-) -> Response<Body> {
-    let witness = witness.client_projection();
-    let connection_headers = witness
-        .headers()
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("connection"))
-        .flat_map(|(_, value)| value.split(|byte| *byte == b','))
-        .filter_map(|name| HeaderName::from_bytes(name.trim_ascii()).ok())
-        .collect::<std::collections::HashSet<_>>();
-    let mut builder = Response::builder()
-        .status(StatusCode::from_u16(witness.status()).expect("provider status"));
-    for (name, value) in witness.headers() {
-        let Ok(name) = HeaderName::from_bytes(name.as_bytes()) else {
-            continue;
-        };
-        if is_hop_by_hop_header(&name) || connection_headers.contains(&name) {
-            continue;
-        }
-        let Ok(value) = HeaderValue::from_bytes(value) else {
-            continue;
-        };
-        builder = builder.header(name, value);
-    }
-    builder
-        .body(Body::from(witness.body().to_vec()))
-        .expect("provider HTTP error response")
-}
-
-pub(super) fn provider_terminal_sse_error_sidecar(
-    entry_protocol: &str,
-    witness: &routecodex_v3_error::V3ExternalHttpWitness,
-) -> Option<V3ClientSseProtocolErrorSidecar> {
-    let witness = witness.client_projection();
-    if entry_protocol == "responses" {
-        let body = responses_provider_error_body(witness)?;
-        let mut event = body.as_object().cloned().unwrap_or_default();
-        for (name, value) in responses_provider_error_details(&body) {
-            if name != "type" && name != "error" {
-                event.insert(name, value);
-            }
-        }
-        event.insert("type".to_string(), json!("error"));
-        event.insert("sequence_number".to_string(), json!(0));
-        return Some(V3ClientSseProtocolErrorSidecar {
-            bytes: encode_provider_sse_error_event(
-                Some("error"),
-                &serde_json::to_vec(&event).ok()?,
-            )?,
-        });
-    }
-    let mut body = match serde_json::from_slice::<Value>(witness.body()) {
-        Ok(body) => body,
-        Err(_) if entry_protocol == "openai_chat" => {
-            let message = std::str::from_utf8(witness.body()).ok()?;
-            let error = serde_json::to_vec(&json!({"error":{"message":message}})).ok()?;
-            return Some(V3ClientSseProtocolErrorSidecar {
-                bytes: encode_provider_sse_error_event(None, &error)?,
-            });
-        }
-        Err(_) => return None,
-    };
-    let event_name = match entry_protocol {
-        // These profiles require an explicit SSE error event and an object with
-        // the protocol error type. Add only that required outer field.
-        "anthropic" => {
-            let object = body.as_object_mut()?;
-            let already_typed = object
-                .get("type")
-                .and_then(Value::as_str)
-                .is_some_and(|value| value == "error");
-            object
-                .entry("type")
-                .or_insert_with(|| Value::String("error".to_string()));
-            Some(("error", already_typed))
-        }
-        // Chat and Gemini carry the complete provider error JSON as the SSE
-        // data value. Keep its original valid UTF-8 bytes unchanged.
-        "openai_chat" | "gemini" => None,
-        _ => return None,
-    };
-    let (event_name, already_typed) = match event_name {
-        Some((name, already_typed)) => (Some(name), already_typed),
-        None => (None, false),
-    };
-    let encoded_body = if already_typed {
-        // Preserve the Provider's exact JSON representation when it already
-        // satisfies the entry protocol's required error type.
-        witness.body().to_vec()
-    } else if event_name.is_some() {
-        serde_json::to_vec(&body).ok()?
-    } else {
-        witness.body().to_vec()
-    };
-    Some(V3ClientSseProtocolErrorSidecar {
-        bytes: encode_provider_sse_error_event(event_name, &encoded_body)?,
-    })
-}
-
-fn responses_provider_error_body(
-    witness: &routecodex_v3_error::V3ExternalHttpWitness,
-) -> Option<Value> {
-    match serde_json::from_slice(witness.body()) {
-        Ok(body) => Some(body),
-        Err(_) => Some(Value::String(
-            std::str::from_utf8(witness.body()).ok()?.to_owned(),
-        )),
-    }
-}
-
-fn responses_provider_error_details(body: &Value) -> serde_json::Map<String, Value> {
-    let detail = body.get("error").unwrap_or(body);
-    let mut fields = detail.as_object().cloned().unwrap_or_default();
-    let message = fields.remove("message").unwrap_or_else(|| detail.clone());
-    fields.insert("message".to_string(), responses_error_string(message));
-    for field in ["code", "param"] {
-        let value = fields.remove(field).unwrap_or(Value::Null);
-        fields.insert(
-            field.to_string(),
-            if value.is_null() {
-                value
-            } else {
-                responses_error_string(value)
-            },
-        );
-    }
-    fields
-}
-
-fn responses_error_string(value: Value) -> Value {
-    match value {
-        Value::String(_) => value,
-        value => Value::String(value.to_string()),
-    }
-}
-
-pub(crate) fn responses_websocket_provider_error_event(
-    witness: &routecodex_v3_error::V3ExternalHttpWitness,
-) -> Option<Value> {
-    let witness = witness.client_projection();
-    let body = responses_provider_error_body(witness)?;
-    let mut event = match body.get("error") {
-        Some(_) => body.as_object().cloned().unwrap_or_default(),
-        None => serde_json::Map::new(),
-    };
-    let mut error = responses_provider_error_details(&body);
-    let error_type = error.remove("type").unwrap_or_else(|| json!("error"));
-    error.insert("type".to_string(), responses_error_string(error_type));
-    event.insert("type".to_string(), json!("error"));
-    event.insert("status".to_string(), json!(witness.status()));
-    event.insert("error".to_string(), Value::Object(error));
-    Some(Value::Object(event))
-}
-
-fn encode_provider_sse_error_event(event_name: Option<&str>, body: &[u8]) -> Option<Vec<u8>> {
-    let body = std::str::from_utf8(body).ok()?;
-    let mut encoded = Vec::with_capacity(body.len() + 32);
-    if let Some(event_name) = event_name {
-        encoded.extend_from_slice(b"event: ");
-        encoded.extend_from_slice(event_name.as_bytes());
-        encoded.extend_from_slice(b"\n");
-    }
-    for line in body.split('\n') {
-        encoded.extend_from_slice(b"data: ");
-        encoded.extend_from_slice(line.strip_suffix('\r').unwrap_or(line).as_bytes());
-        encoded.extend_from_slice(b"\n");
-    }
-    encoded.extend_from_slice(b"\n");
-    Some(encoded)
-}
-
 #[cfg(test)]
 #[test]
-fn bug0054_terminal_http_and_ws_consume_one_projection() {
+fn bug0054_provider_terminal_keeps_witness_private_in_disposition() {
     use routecodex_v3_error::{
         build_v3_error_01_source_raised_external, V3ErrorHandlingCenter, V3ErrorSourceKind,
         V3ExternalErrorKind, V3ExternalErrorLink, V3ExternalHttpWitness,
@@ -372,77 +189,50 @@ fn bug0054_terminal_http_and_ws_consume_one_projection() {
     let Terminal::ProjectExternalHttp(http) =
         decide(V3ExternalErrorKind::Provider, Some(429), real.clone())
     else {
-        panic!("real HTTP error must project");
+        panic!("real HTTP error must stay typed provider evidence");
     };
     assert_eq!(http, real);
-    let response = provider_terminal_http_error_response(&http);
-    assert_eq!(response.status(), 429);
-    assert_eq!(response.headers()["retry-after"], "30");
-    assert_eq!(
-        responses_websocket_provider_error_event(&http).unwrap()["status"],
-        429
-    );
     let Terminal::ProjectExternalHttp(event) = decide(
         V3ExternalErrorKind::ProviderApplicationEvent,
         Some(200),
         head.clone(),
     ) else {
-        panic!("explicit relay event must project");
+        panic!("explicit relay event must stay typed provider evidence");
     };
     assert_eq!(event.status(), head.status());
     assert_eq!(event.body(), head.body());
     assert_eq!(event.headers(), head.headers());
-    let response = provider_terminal_http_error_response(&event);
-    assert_eq!(response.status(), 502);
-    assert_eq!(response.headers()["content-type"], "application/json");
-    let ws = responses_websocket_provider_error_event(&event).unwrap();
-    assert_eq!(ws["status"], 502);
-    assert_eq!(ws["error"]["type"], "provider_response_empty");
-    assert_eq!(ws["error"]["message"], "explicit");
-}
-
-fn is_hop_by_hop_header(name: &HeaderName) -> bool {
-    routecodex_v3_config::table_fsm::contains_key(WS_HOP_BY_HOP_HEADERS, name.as_str())
 }
 
 /// Terminate a model request whose terminal outcome has no client payload.
 ///
-/// This is the single implementation of the model-client terminal boundary. The
-/// provider terminal entry records its witness first and delegates here; a
-/// model-entry outcome without a provider response enters through
-/// `commit_model_transport_outcome`. Neither entry projects provider status,
-/// headers, or body to the client.
+/// There are two client-visible boundaries:
 ///
-/// A streaming client has already committed an SSE response whenever any
-/// transport keepalive reached the wire. Ending that response by truncating the
-/// chunked body turns every server-side exhaustion into a generic client
-/// `error decoding response body`. Instead, the committed channel and the
-/// uncommitted path share one protocol-native generic `server_error` event
-/// followed by a clean EOF. The event carries no provider status, body, route,
-/// health, retry, or diagnostic detail. Non-streaming clients still receive the
-/// headerless connection abort.
-fn model_transport_break_response(
+/// - Uncommitted: the client has not received an HTTP response head. The Front
+///   connection is aborted without status, headers, or body.
+/// - Committed SSE with no business frame: send exactly one protocol-native
+///   generic `server_error` event with the neutral message
+///   `upstream response unavailable`, then finish cleanly. Provider evidence
+///   never enters the event.
+///
+/// Once a business frame has been committed, the streaming body owner ends the
+/// transport detectably without injecting an error frame or fabricated
+/// completion.
+fn break_model_transport_response(
     state: &V3ListenerState,
     connection: Option<V3FrontConnectionIdentity>,
-    disposition: routecodex_v3_error::V3ProviderTerminalDisposition,
     requested_stream: bool,
     protocol: Option<V3SseClientProtocol>,
+    committed_sse: bool,
 ) -> Response<Body> {
-    match disposition {
-        // An unqualified real upstream HTTP error is still provider evidence only.
-        // The qualified variant is handled before this break path.
-        routecodex_v3_error::V3ProviderTerminalDisposition::ExternalHttp(_)
-        | routecodex_v3_error::V3ProviderTerminalDisposition::ProjectExternalHttp(_)
-        | routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse => {}
-    }
-    if requested_stream {
+    if requested_stream && committed_sse {
         let body = generic_protocol_sse_error_terminal(protocol);
         return Response::builder()
             .status(StatusCode::OK)
             .header("content-type", "text/event-stream")
             .header("cache-control", "no-cache")
             .body(Body::from(body))
-            .expect("V3 SSE terminal error response");
+            .expect("V3 SSE generic terminal response");
     }
     let Some(connection) = connection else {
         // A model-entry outcome can reach this boundary before the Front
@@ -509,6 +299,59 @@ pub(crate) fn generic_protocol_sse_error_terminal(
         ),
     };
     let encoded = serde_json::to_vec(&body).expect("generic SSE terminal JSON");
-    encode_provider_sse_error_event(event_name, &encoded)
+    encode_generic_sse_error_event(event_name, &encoded)
         .expect("generic SSE terminal event encoding")
+}
+
+fn encode_generic_sse_error_event(event_name: Option<&str>, body: &[u8]) -> Option<Vec<u8>> {
+    let body = std::str::from_utf8(body).ok()?;
+    let mut encoded = Vec::with_capacity(body.len() + 32);
+    if let Some(event_name) = event_name {
+        encoded.extend_from_slice(b"event: ");
+        encoded.extend_from_slice(event_name.as_bytes());
+        encoded.extend_from_slice(b"\n");
+    }
+    for line in body.split('\n') {
+        encoded.extend_from_slice(b"data: ");
+        encoded.extend_from_slice(line.strip_suffix('\r').unwrap_or(line).as_bytes());
+        encoded.extend_from_slice(b"\n");
+    }
+    encoded.extend_from_slice(b"\n");
+    Some(encoded)
+}
+
+#[cfg(test)]
+mod generic_terminal_tests {
+    use super::*;
+
+    fn text(protocol: Option<V3SseClientProtocol>) -> String {
+        String::from_utf8(generic_protocol_sse_error_terminal(protocol)).unwrap()
+    }
+
+    #[test]
+    fn generic_terminal_is_protocol_native_and_carries_only_the_neutral_message() {
+        let chat = text(Some(V3SseClientProtocol::OpenAiChat));
+        assert!(chat.contains(r#""type":"server_error""#), "{chat}");
+        assert!(chat.contains("upstream response unavailable"), "{chat}");
+        assert!(!chat.contains("event:"), "{chat}");
+        for protocol in [
+            V3SseClientProtocol::Responses,
+            V3SseClientProtocol::Anthropic,
+        ] {
+            let event = text(Some(protocol));
+            assert!(event.starts_with("event: error\ndata: "), "{event}");
+            assert!(event.contains("upstream response unavailable"), "{event}");
+        }
+        let gemini = text(Some(V3SseClientProtocol::Gemini));
+        assert!(gemini.starts_with("data: "), "{gemini}");
+        assert!(gemini.contains("upstream response unavailable"), "{gemini}");
+        for rendered in [chat, text(Some(V3SseClientProtocol::Responses)), gemini] {
+            for forbidden in ["429", "retry-after", "provider_id", "request_id", "secret"] {
+                assert!(
+                    !rendered.contains(forbidden),
+                    "leaked {forbidden}: {rendered}"
+                );
+            }
+        }
+    }
 }

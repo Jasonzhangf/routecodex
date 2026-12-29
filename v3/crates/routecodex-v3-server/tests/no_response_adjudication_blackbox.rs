@@ -337,32 +337,20 @@ async fn chat_sse_provider_stream_cut_exhaustion_public() {
             assert!(!body.contains("earlier witness"), "{id}: {body}");
             assert_no_error_payload(body);
         } else {
-            assert_eq!(consumed.status, Some(StatusCode::OK), "{id}");
-            assert!(consumed.transport_error.is_none(), "{id}: {consumed:?}");
-            let frames = events(body);
-            assert_eq!(
-                frames.len(),
-                1,
-                "{id}: exactly one generic terminal error event expected: {body:?}"
-            );
-            let frame = &frames[0];
-            assert_eq!(frame["error"]["type"], "server_error", "{id}: {frame}");
             assert!(
-                frame.get("type").is_none() || frame["type"] == "error",
-                "{id}: optional top-level type must be error: {frame}"
+                consumed.status.is_none(),
+                "{id}: an uncommitted exhausted SSE request must abort without an HTTP response head: {consumed:?}"
             );
             assert!(
-                body.lines()
-                    .all(|line| matches!(line, "" | ":" | ": keepalive")
-                        || line.starts_with("event: ")
-                        || line.starts_with("data: ")),
-                "{id}: malformed SSE terminal framing: {body:?}"
+                consumed.body.is_empty(),
+                "{id}: an aborted connection carries no client body: {:?}",
+                consumed.body
             );
-            assert!(!body.contains("\"500-211\""), "{id}: {body}");
-            assert!(!body.contains("internal_599"), "{id}: {body}");
-            assert!(!body.contains("provider_response_empty"), "{id}: {body}");
-            assert!(!body.contains("earlier witness"), "{id}: {body}");
-            assert!(!body.contains("\"retryable\""), "{id}: {body}");
+            assert!(
+                consumed.transport_error.is_some(),
+                "{id}: exhausted SSE must abort the transport: {consumed:?}"
+            );
+            assert_no_error_payload(&consumed.body);
         }
     }
 }

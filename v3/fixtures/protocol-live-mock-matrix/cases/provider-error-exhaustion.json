@@ -23,10 +23,8 @@
     "body": {"error": {"type": "rate_limit_error", "message": "controlled rate limit"}}
   },
   "expected_client": {
-    "transport": "complete",
-    "status": 429,
-    "body_must": {},
-    "body_exact": {"error": {"type": "rate_limit_error", "message": "controlled rate limit"}},
+    "transport": "closed",
+    "body_must_not": ["rate_limit_error", "controlled rate limit", "429"],
     "semantic_terminal_required": false
   },
   "assertions": {"provider_attempt_count": 1, "probe_attempts_may_occur": false, "no_control_leakage": true},
@@ -41,9 +39,9 @@
     "sha": "bfaedf18301d02a423bd5422d22e41432d231ab8",
     "files": ["internal/gateway/stream_error_open_test.go"],
     "tests": ["internal/gateway/stream_error_open_test.go::TestStreamErrorKeptOpenFailsOverAtOnce"],
-    "adaptation": "The only Provider receives one request. RCC returns its terminal HTTP 429 and exact error body."
+    "adaptation": "The only Provider receives one request. RCC keeps its terminal HTTP 429 and raw error body internal and aborts the uncommitted client transport without an HTTP status or response body."
   },
   "contract_differences": [
-    {"source_behavior": "Magpie fails over between accounts before reporting the terminal Provider error.", "rcc_requirement": "A request excludes the failed Provider and its accounts. On exhaustion, an eligible terminal HTTP witness is returned unchanged."}
+    {"source_behavior": "Magpie fails over between accounts before reporting the terminal Provider error.", "rcc_requirement": "A request excludes the failed Provider and its accounts. On exhaustion, the raw Provider HTTP error is never projected to the client; an uncommitted/non-streaming transport closes without an error status or payload."}
   ]
 }

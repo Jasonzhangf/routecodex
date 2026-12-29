@@ -22,10 +22,10 @@ const cases = [
     to: 'Provider-level Stage 1 is restored for 3 distinct keys.',
   },
   {
-    name: 'Precool contract references stale requirement version v8 instead of active v9',
+    name: 'Precool contract references stale requirement version v9 instead of active v10',
     file: 'docs/agent-routing/15-transparent-proxy-contract.md',
-    from: 'routecodex-precool-observation-and-healthy-alternative` v9',
-    to: 'routecodex-precool-observation-and-healthy-alternative` v8',
+    from: 'routecodex-precool-observation-and-healthy-alternative` v10',
+    to: 'routecodex-precool-observation-and-healthy-alternative` v9',
   },
 ];
 
