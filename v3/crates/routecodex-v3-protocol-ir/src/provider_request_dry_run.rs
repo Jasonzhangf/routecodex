@@ -141,12 +141,12 @@ mod tests {
             );
         }
 
-        let fallback = provider_request_dry_run_response_payload(
+        let passthrough = provider_request_dry_run_response_payload(
             "http://provider.invalid/other",
             json!("model"),
             &json!({"kept": true}),
         );
-        assert_eq!(fallback, json!({"kept": true}));
+        assert_eq!(passthrough, json!({"kept": true}));
     }
 
     #[test]
