@@ -29,8 +29,6 @@ struct InternalConfig {
     #[serde(default)]
     hidden_models: HiddenModels,
     #[serde(default)]
-    debug_samples: DebugSamples,
-    #[serde(default)]
     observability: Observability,
     #[serde(default)]
     chat_process: ChatProcess,
@@ -112,19 +110,6 @@ pub struct V3BuiltinModelDefaults {
     #[serde(default)]
     pub reasoning_efforts: Vec<String>,
     pub minimal_client_version: String,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DebugSamples {
-    #[serde(default = "default_error_samples_only")]
-    error_samples_only: bool,
-    #[serde(default)]
-    error_sample_skip_statuses: Vec<u16>,
-}
-
-fn default_error_samples_only() -> bool {
-    true
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -438,16 +423,6 @@ fn split_leading_digits(value: &str) -> Option<(u64, &str)> {
 /// （requested-model 过滤豁免）与 provider compat 面（hosted web_search 保留、
 /// 响应密文保留）与配置校验面（gpt 系列自动补 text 能力）共用。判定数据真源
 /// 在本层，路由 / 流水线 / 能力面节点只消费判定结果、不感知具体模型名。
-/// Whether ordinary debug samples are suppressed unless explicitly forced by error evidence.
-pub fn v3_error_samples_only() -> bool {
-    INTERNAL_CONFIG.debug_samples.error_samples_only
-}
-
-/// HTTP statuses whose forced error evidence should not be persisted.
-pub fn v3_error_sample_skip_statuses() -> &'static [u16] {
-    &INTERNAL_CONFIG.debug_samples.error_sample_skip_statuses
-}
-
 /// Maximum serialized bytes for one persisted WebUI observability record.
 pub fn v3_observability_max_record_bytes() -> u64 {
     INTERNAL_CONFIG.observability.max_record_bytes
@@ -470,9 +445,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn debug_sample_policy_is_internal_and_defaulted() {
-        assert!(v3_error_samples_only());
-        assert_eq!(v3_error_sample_skip_statuses(), &[401, 402, 403, 429, 503]);
+    fn observability_record_limit_is_internal_and_defaulted() {
         assert_eq!(v3_observability_max_record_bytes(), 100 * 1024 * 1024);
     }
 

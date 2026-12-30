@@ -1946,7 +1946,6 @@ mod direct_sse_observability_none_tests {
             codex_sample_store: Arc::new(routecodex_v3_debug::V3CodexSampleStore::new(
                 false,
                 routecodex_v3_debug::V3_CODEX_SAMPLE_REQUEST_RETENTION,
-                false,
             )),
             provider_health: Arc::new(
                 V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest),

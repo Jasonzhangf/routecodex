@@ -113,8 +113,6 @@ fn append_v3_model_no_response_diagnostic(
 #[derive(Clone, Copy)]
 pub(crate) struct V3ProviderTerminalEvidence<'a> {
     pub entry_protocol: &'a str,
-    pub endpoint: &'a str,
-    pub request_id: &'a str,
 }
 
 /// Record the typed failure, then terminate the affected client transport.
@@ -123,20 +121,12 @@ pub(crate) struct V3ProviderTerminalEvidence<'a> {
 /// headers, code, or body byte is projected to a model client. HTTP, SSE, and
 /// WebSocket all share the no-response boundary.
 pub(crate) fn provider_terminal_response(
-    state: &Arc<V3ListenerState>,
+    _state: &Arc<V3ListenerState>,
     _connection: Option<V3FrontConnectionIdentity>,
-    disposition: routecodex_v3_error::V3ProviderTerminalDisposition,
+    _disposition: routecodex_v3_error::V3ProviderTerminalDisposition,
     requested_stream: bool,
     evidence: V3ProviderTerminalEvidence<'_>,
 ) -> Response<Body> {
-    // The diagnostic sink reports persistence failures out of band.
-    persist_v3_provider_terminal_evidence(
-        state,
-        evidence.entry_protocol,
-        evidence.endpoint,
-        evidence.request_id,
-        &disposition,
-    );
     model_no_response_output(
         requested_stream,
         V3SseClientProtocol::from_entry_protocol(evidence.entry_protocol),

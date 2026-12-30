@@ -152,7 +152,6 @@ pub(crate) fn execute_v3_non_responses_protocol_branch<'a>(
                         Ok(output) => output,
                         Err(error) => project_v3_openai_chat_relay_runtime_failure(error),
                     };
-                persist_v3_chat_failure_evidence(state, entry_protocol, &path, &request_id, &output);
                 if let Some(disposition) = output.terminal_disposition.clone() {
                     return closeout_v3_non_responses_provider_terminal(
                         state,
@@ -201,7 +200,6 @@ pub(crate) fn execute_v3_non_responses_protocol_branch<'a>(
                     entry_protocol,
                     &path,
                     &request_id,
-                    &payload,
                     &mut output,
                 ) {
                     return response;
@@ -291,7 +289,6 @@ pub(crate) fn execute_v3_non_responses_protocol_branch<'a>(
                         Ok(output) => output,
                         Err(error) => project_v3_anthropic_relay_runtime_failure(error),
                     };
-                persist_v3_anthropic_relay_failure_evidence(state, &path, &request_id, &output);
                 if let Some(disposition) = output.terminal_disposition.clone() {
                     return closeout_v3_non_responses_provider_terminal(
                         state,
@@ -419,7 +416,6 @@ pub(crate) fn execute_v3_non_responses_protocol_branch<'a>(
                         Ok(output) => output,
                         Err(error) => project_v3_gemini_relay_runtime_failure(error),
                     };
-                persist_v3_gemini_relay_failure_evidence(state, &path, &request_id, &output);
                 if let Some(disposition) = output.terminal_disposition.clone() {
                     return closeout_v3_non_responses_provider_terminal(
                         state,

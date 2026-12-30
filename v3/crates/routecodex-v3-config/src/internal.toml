@@ -188,12 +188,6 @@ port = 8777
   future_family_prefix = "gpt-"
   future_min_version = [5, 6]
 
-# 内部 debug 样本策略：不暴露在用户 config manifest；显式 --snap/--snap-stages
-# 仍由 lifecycle 授权覆盖为全量样本。
-[debug_samples]
-  error_samples_only = true
-  error_sample_skip_statuses = [401, 402, 403, 429, 503]
-
 # WebUI observability persistence guard: one persisted row must stay bounded.
 [observability]
   max_record_bytes = 104857600

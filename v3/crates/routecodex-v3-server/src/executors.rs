@@ -215,11 +215,7 @@ fn record_and_respond_provider_terminal(
         front_connection_identity,
         disposition,
         requested_stream,
-        V3ProviderTerminalEvidence {
-            entry_protocol,
-            endpoint,
-            request_id,
-        },
+        V3ProviderTerminalEvidence { entry_protocol },
     )
 }
 
@@ -359,65 +355,57 @@ pub(crate) async fn execute_v3_openai_chat_direct_server_outcome(
     run_with_v3_pending_cancel_guard(console_context.clone(), async {
         let provider_failure_event_sink = build_v3_provider_failure_event_sink(&console_context);
         let route_selection_event_sink = build_v3_route_selection_event_sink(&console_context);
-    // Same-protocol Direct transport handoff requires the request pipeline
-    // identity; without it the provider transport handoff scope is incomplete.
-    let raw = build_v3_server_03_http_request_raw_with_purpose_and_scope(
-        state.server.id.clone(),
-        provider_failure_session_scope.clone(),
-        request_id.clone(),
-        execution_id,
-        method,
-        path.clone(),
-        request_purpose,
-        Some(state.server.port),
-        Some(request_identity.pipeline_id.clone()),
-        payload.clone(),
-    );
-    let now_epoch_ms = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
-        Ok(duration) => duration.as_millis() as u64,
-        Err(_) => 0,
-    };
-    let mut output =
-        routecodex_v3_runtime::execute_v3_direct_runtime_kernel_core_with_active_keys::<
-            V3ChatDirectCodec,
-            _,
-        >(
-            (),
-            &state.manifest,
-            raw,
-            routecodex_v3_runtime::default_responses_transport(),
-            state.provider_health.runtime_health(),
-            now_epoch_ms,
-            true,
-            Some(&provider_failure_event_sink),
-            Some(&route_selection_event_sink),
-            state.active_keys.clone(),
-        )
-        .await;
-    if let Some(handoff) = output.protocol_relay_handoff {
-        if request_purpose.is_compaction() {
-            persist_v3_chat_failure_evidence_sources(
-                state,
-                "openai_chat",
-                &path,
-                &request_id,
-                &handoff.provider_failure_events,
-                output.diagnostic_source.as_ref(),
-                output.diagnostic_cause.as_ref(),
-            );
-            return error_output_response_for_server(
-                &state.server,
-                &path,
-                &request_id,
-                project_http_input_error(
-                    V3HttpBoundaryErrorKind::EndpointNotEnabled,
-                    "compaction request cannot cross into Hub Relay",
-                ),
-                None,
-            );
-        }
-        let relay_trace = handoff.node_trace.clone();
-        let relay_result =
+        // Same-protocol Direct transport handoff requires the request pipeline
+        // identity; without it the provider transport handoff scope is incomplete.
+        let raw = build_v3_server_03_http_request_raw_with_purpose_and_scope(
+            state.server.id.clone(),
+            provider_failure_session_scope.clone(),
+            request_id.clone(),
+            execution_id,
+            method,
+            path.clone(),
+            request_purpose,
+            Some(state.server.port),
+            Some(request_identity.pipeline_id.clone()),
+            payload.clone(),
+        );
+        let now_epoch_ms = match std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        {
+            Ok(duration) => duration.as_millis() as u64,
+            Err(_) => 0,
+        };
+        let mut output =
+            routecodex_v3_runtime::execute_v3_direct_runtime_kernel_core_with_active_keys::<
+                V3ChatDirectCodec,
+                _,
+            >(
+                (),
+                &state.manifest,
+                raw,
+                routecodex_v3_runtime::default_responses_transport(),
+                state.provider_health.runtime_health(),
+                now_epoch_ms,
+                true,
+                Some(&provider_failure_event_sink),
+                Some(&route_selection_event_sink),
+                state.active_keys.clone(),
+            )
+            .await;
+        if let Some(handoff) = output.protocol_relay_handoff {
+            if request_purpose.is_compaction() {
+                return error_output_response_for_server(
+                    &state.server,
+                    &path,
+                    &request_id,
+                    project_http_input_error(
+                        V3HttpBoundaryErrorKind::EndpointNotEnabled,
+                        "compaction request cannot cross into Hub Relay",
+                    ),
+                    None,
+                );
+            }
+            let relay_trace = handoff.node_trace.clone();
+            let relay_result =
             execute_v3_openai_chat_relay_runtime_with_default_transport_provider_health_and_handoff(
                 &state.manifest,
                 V3OpenAiChatRelayRuntimeInput {
@@ -430,235 +418,184 @@ pub(crate) async fn execute_v3_openai_chat_direct_server_outcome(
                 handoff,
             )
             .await;
-        let mut relay_output = match relay_result {
-            Ok(output) => output,
-            Err(error) => project_v3_openai_chat_relay_runtime_failure(error),
-        };
-        persist_v3_chat_failure_evidence(state, "openai_chat", &path, &request_id, &relay_output);
-        if let Some(disposition) = relay_output.terminal_disposition.take() {
+            let mut relay_output = match relay_result {
+                Ok(output) => output,
+                Err(error) => project_v3_openai_chat_relay_runtime_failure(error),
+            };
+            if let Some(disposition) = relay_output.terminal_disposition.take() {
+                return record_and_respond_provider_terminal(
+                    state,
+                    front_connection_identity,
+                    "openai_chat",
+                    &path,
+                    &request_id,
+                    relay_output.status,
+                    relay_output.error_chain.as_deref().unwrap_or(&[]),
+                    relay_output.diagnostic_source.as_ref(),
+                    disposition,
+                    relay_output.error_class,
+                    false,
+                    v3_entry_request_wants_sse(request_headers, &console_payload),
+                );
+            }
+            let mut trace = relay_trace;
+            trace.extend(relay_output.node_trace);
+            relay_output.node_trace = trace;
+            if let Some(response) = capture_v3_relay_provider_snapshots(
+                state,
+                "openai_chat",
+                &path,
+                &request_id,
+                &mut relay_output.provider_snapshots,
+            ) {
+                return response;
+            }
+            if let Some(response) = capture_v3_openai_chat_relay_response(
+                state,
+                &V3DebugTraceScope {
+                    server_id: state.server.id.clone(),
+                    request_id: request_id.clone(),
+                    execution_id: String::new(),
+                },
+                "openai_chat",
+                &path,
+                &request_id,
+                &mut relay_output,
+            ) {
+                return response;
+            }
+            let stream_console_finalizer = match (
+                relay_output.stream_observation.clone(),
+                relay_output.observability.clone(),
+            ) {
+                (Some(stream_observation), Some(observability)) => Some(V3SseConsoleFinalizer {
+                    context: console_context.clone(),
+                    status: relay_output.status,
+                    node_trace: relay_output.node_trace.clone(),
+                    observability,
+                    stream_observation,
+                    started_at,
+                }),
+                _ => None,
+            };
+            if let Some(observability) = relay_output.observability.as_ref() {
+                emit_v3_observability_console_lines(
+                    &console_context,
+                    relay_output.status,
+                    &relay_output.node_trace,
+                    observability,
+                    started_at,
+                    relay_output.stream_observation.is_none(),
+                );
+            }
+            let client_response_capture = V3LiveSnapFinalSseResponseCapture::from_openai_chat_relay(
+                state,
+                "openai_chat",
+                &path,
+                &request_id,
+                &relay_output,
+            );
+            let response = openai_chat_relay_output_response(
+                relay_output,
+                stream_console_finalizer,
+                Duration::from_millis(state.server.http_sse_keepalive_ms),
+                v3_entry_request_wants_sse(request_headers, &console_payload),
+            );
+            return match client_response_capture {
+                Some(capture) => capture.defer_into(response),
+                None => response,
+            };
+        }
+        if let Some(foundation_output) = capture_v3_responses_direct_provider_snapshots(
+            state,
+            "openai_chat",
+            &path,
+            &request_id,
+            &mut output,
+        ) {
+            return foundation_output_response(foundation_output);
+        }
+        if let Some(disposition) = output.terminal_disposition {
             return record_and_respond_provider_terminal(
                 state,
                 front_connection_identity,
                 "openai_chat",
                 &path,
                 &request_id,
-                relay_output.status,
-                relay_output.error_chain.as_deref().unwrap_or(&[]),
-                relay_output.diagnostic_source.as_ref(),
+                output.client_payload.status,
+                output.error_chain.as_deref().unwrap_or(&[]),
+                output.diagnostic_source.as_ref(),
                 disposition,
-                relay_output.error_class,
-                false,
+                None,
+                true,
                 v3_entry_request_wants_sse(request_headers, &console_payload),
             );
         }
-        let mut trace = relay_trace;
-        trace.extend(relay_output.node_trace);
-        relay_output.node_trace = trace;
-        if let Some(response) = capture_v3_relay_provider_snapshots(
-            state,
-            "openai_chat",
-            &path,
-            &request_id,
-            &mut relay_output.provider_snapshots,
-        ) {
-            return response;
-        }
-        if let Some(response) = capture_v3_openai_chat_relay_response(
-            state,
-            &V3DebugTraceScope {
-                server_id: state.server.id.clone(),
-                request_id: request_id.clone(),
-                execution_id: String::new(),
-            },
-            "openai_chat",
-            &path,
-            &request_id,
-            &console_payload,
-            &mut relay_output,
-        ) {
-            return response;
-        }
-        let stream_console_finalizer = match (
-            relay_output.stream_observation.clone(),
-            relay_output.observability.clone(),
-        ) {
-            (Some(stream_observation), Some(observability)) => Some(V3SseConsoleFinalizer {
-                context: console_context.clone(),
-                status: relay_output.status,
-                node_trace: relay_output.node_trace.clone(),
-                observability,
-                stream_observation,
-                started_at,
-            }),
-            _ => None,
-        };
-        if let Some(observability) = relay_output.observability.as_ref() {
-            emit_v3_observability_console_lines(
-                &console_context,
-                relay_output.status,
-                &relay_output.node_trace,
-                observability,
-                started_at,
-                relay_output.stream_observation.is_none(),
-            );
-        }
-        let client_response_capture = V3LiveSnapFinalSseResponseCapture::from_openai_chat_relay(
-            state,
-            "openai_chat",
-            &path,
-            &request_id,
-            &relay_output,
+        let mut frame = build_v3_server_16_http_frame_from_v3_resp_15(
+            output.client_payload,
+            output.node_trace,
+            output.error_chain,
         );
-        let response = openai_chat_relay_output_response(
-            relay_output,
-            stream_console_finalizer,
-            Duration::from_millis(state.server.http_sse_keepalive_ms),
+        frame.observability = output.observability;
+        frame.stream_observation = output.stream_observation;
+        if let Some(response) = capture_v3_non_responses_direct_client_response(
+            state,
+            "openai_chat",
+            &path,
+            &request_id,
+            &mut frame,
+        ) {
+            return response;
+        }
+        let client_response_capture = V3LiveSnapFinalSseResponseCapture::from_direct_frame(
+            state,
+            "openai_chat",
+            &path,
+            &request_id,
+            &frame,
+        );
+        let stream_console_finalizer =
+            emit_v3_direct_frame_console_lines(&console_context, &frame, started_at);
+        if matches!(&frame.body, V3Server16Body::Sse(_)) {
+            let body = std::mem::replace(&mut frame.body, V3Server16Body::Bytes(Vec::new()));
+            let V3Server16Body::Sse(stream) = body else {
+                unreachable!("matched live OpenAI Chat SSE body")
+            };
+            frame.body = V3Server16Body::Sse(wrap_v3_live_sse_dump_stream(
+                stream,
+                state.sse_dump_enabled,
+                state.server.port,
+                &path,
+                &request_id,
+            ));
+        } else if matches!(&frame.body, V3Server16Body::CommittedSse(_)) {
+            let body = std::mem::replace(&mut frame.body, V3Server16Body::Bytes(Vec::new()));
+            let V3Server16Body::CommittedSse(stream) = body else {
+                unreachable!("matched committed OpenAI Chat SSE body")
+            };
+            frame.body = V3Server16Body::CommittedSse(wrap_v3_committed_sse_dump_stream(
+                stream,
+                state.sse_dump_enabled,
+                state.server.port,
+                &path,
+                &request_id,
+            ));
+        }
+        let frame = project_v3_protocol_stream_error_frame_if_requested(
+            frame,
             v3_entry_request_wants_sse(request_headers, &console_payload),
+            V3SseClientProtocol::OpenAiChat,
         );
-        return match client_response_capture {
+        let response = responses_direct_output_response_with_console_for_protocol(
+            frame,
+            stream_console_finalizer,
+            Some(Duration::from_millis(state.server.http_sse_keepalive_ms)),
+            V3SseClientProtocol::OpenAiChat,
+        );
+        match client_response_capture {
             Some(capture) => capture.defer_into(response),
             None => response,
-        };
-    }
-    if let Some(foundation_output) = capture_v3_responses_direct_provider_snapshots(
-        state,
-        "openai_chat",
-        &path,
-        &request_id,
-        &mut output,
-    ) {
-        return foundation_output_response(foundation_output);
-    }
-    persist_v3_chat_failure_evidence_sources(
-        state,
-        "openai_chat",
-        &path,
-        &request_id,
-        output
-            .observability
-            .as_ref()
-            .map(|observation| observation.provider_failure_events.as_slice())
-            .unwrap_or(&[]),
-        output.diagnostic_source.as_ref(),
-        output.diagnostic_cause.as_ref(),
-    );
-    if let Some(disposition) = output.terminal_disposition {
-        return record_and_respond_provider_terminal(
-            state,
-            front_connection_identity,
-            "openai_chat",
-            &path,
-            &request_id,
-            output.client_payload.status,
-            output.error_chain.as_deref().unwrap_or(&[]),
-            output.diagnostic_source.as_ref(),
-            disposition,
-            None,
-            true,
-            v3_entry_request_wants_sse(request_headers, &console_payload),
-        );
-    }
-    let mut frame = build_v3_server_16_http_frame_from_v3_resp_15(
-        output.client_payload,
-        output.node_trace,
-        output.error_chain,
-    );
-    frame.observability = output.observability;
-    frame.stream_observation = output.stream_observation;
-    // A provider switch can be recorded in observability while the final
-    // response succeeds. It must not create a client-facing error artifact.
-    if frame.status >= 400 || !frame.error_chain.is_empty() {
-        let error_status = (frame.status >= 400).then_some(frame.status);
-        let _ = persist_v3_error_evidence_payload(
-            state,
-            "openai_chat",
-            &path,
-            &request_id,
-            "request.json",
-            &state
-                .debug
-                .project_payload_verbatim(console_payload.clone()),
-            error_status,
-        );
-        let _ = persist_v3_error_evidence_payload(
-            state,
-            "openai_chat",
-            &path,
-            &request_id,
-            "error.json",
-            &state
-                .debug
-                .project_payload_verbatim(json!({
-                    "object": "routecodex.v3.error_evidence",
-                    "stage": "error",
-                    "status": frame.status,
-                    "request_id": request_id,
-                    "endpoint": path,
-                    "node_trace": frame.node_trace.clone(),
-                    "error_chain": frame.error_chain.clone(),
-                    "observability": frame.observability.as_ref().map(project_v3_runtime_observability_debug),
-                })),
-            error_status,
-        );
-    }
-    if let Some(response) = capture_v3_non_responses_direct_client_response(
-        state,
-        "openai_chat",
-        &path,
-        &request_id,
-        &mut frame,
-    ) {
-        return response;
-    }
-    let client_response_capture = V3LiveSnapFinalSseResponseCapture::from_direct_frame(
-        state,
-        "openai_chat",
-        &path,
-        &request_id,
-        &frame,
-    );
-    let stream_console_finalizer =
-        emit_v3_direct_frame_console_lines(&console_context, &frame, started_at);
-    if matches!(&frame.body, V3Server16Body::Sse(_)) {
-        let body = std::mem::replace(&mut frame.body, V3Server16Body::Bytes(Vec::new()));
-        let V3Server16Body::Sse(stream) = body else {
-            unreachable!("matched live OpenAI Chat SSE body")
-        };
-        frame.body = V3Server16Body::Sse(wrap_v3_live_sse_dump_stream(
-            stream,
-            state.sse_dump_enabled,
-            state.server.port,
-            &path,
-            &request_id,
-        ));
-    } else if matches!(&frame.body, V3Server16Body::CommittedSse(_)) {
-        let body = std::mem::replace(&mut frame.body, V3Server16Body::Bytes(Vec::new()));
-        let V3Server16Body::CommittedSse(stream) = body else {
-            unreachable!("matched committed OpenAI Chat SSE body")
-        };
-        frame.body = V3Server16Body::CommittedSse(wrap_v3_committed_sse_dump_stream(
-            stream,
-            state.sse_dump_enabled,
-            state.server.port,
-            &path,
-            &request_id,
-        ));
-    }
-    let frame = project_v3_protocol_stream_error_frame_if_requested(
-        frame,
-        v3_entry_request_wants_sse(request_headers, &console_payload),
-        V3SseClientProtocol::OpenAiChat,
-    );
-    let response = responses_direct_output_response_with_console_for_protocol(
-        frame,
-        stream_console_finalizer,
-        Some(Duration::from_millis(state.server.http_sse_keepalive_ms)),
-        V3SseClientProtocol::OpenAiChat,
-    );
-    match client_response_capture {
-        Some(capture) => capture.defer_into(response),
-        None => response,
-    }
+        }
     })
     .await
 }
@@ -753,7 +690,6 @@ pub(crate) async fn execute_v3_anthropic_direct_server_outcome(
             Ok(output) => output,
             Err(error) => project_v3_anthropic_relay_runtime_failure(error),
         };
-        persist_v3_anthropic_relay_failure_evidence(state, &path, &request_id, &relay_output);
         if let Some(disposition) = relay_output.terminal_disposition.clone() {
             return record_and_respond_provider_terminal(
                 state,
@@ -820,19 +756,6 @@ pub(crate) async fn execute_v3_anthropic_direct_server_outcome(
     ) {
         return foundation_output_response(foundation_output);
     }
-    persist_v3_chat_failure_evidence_sources(
-        state,
-        "anthropic",
-        &path,
-        &request_id,
-        output
-            .observability
-            .as_ref()
-            .map(|observation| observation.provider_failure_events.as_slice())
-            .unwrap_or(&[]),
-        output.diagnostic_source.as_ref(),
-        output.diagnostic_cause.as_ref(),
-    );
     if let Some(disposition) = output.terminal_disposition {
         return record_and_respond_provider_terminal(
             state,
@@ -968,7 +891,6 @@ pub(crate) async fn execute_v3_gemini_direct_server_outcome(
             Ok(output) => output,
             Err(error) => project_v3_gemini_relay_runtime_failure(error),
         };
-        persist_v3_gemini_relay_failure_evidence(state, &path, &request_id, &relay_output);
         if let Some(disposition) = relay_output.terminal_disposition.clone() {
             return record_and_respond_provider_terminal(
                 state,
@@ -1050,19 +972,6 @@ pub(crate) async fn execute_v3_gemini_direct_server_outcome(
     ) {
         return foundation_output_response(foundation_output);
     }
-    persist_v3_chat_failure_evidence_sources(
-        state,
-        "gemini",
-        &path,
-        &request_id,
-        output
-            .observability
-            .as_ref()
-            .map(|observation| observation.provider_failure_events.as_slice())
-            .unwrap_or(&[]),
-        output.diagnostic_source.as_ref(),
-        output.diagnostic_cause.as_ref(),
-    );
     if let Some(disposition) = output.terminal_disposition {
         return record_and_respond_provider_terminal(
             state,

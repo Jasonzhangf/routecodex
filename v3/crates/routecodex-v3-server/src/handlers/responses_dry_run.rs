@@ -286,14 +286,5 @@ fn finalize_v3_provider_request_dry_run_response(
     ) {
         return response;
     }
-    persist_v3_chat_failure_evidence_sources(
-        state,
-        entry_protocol,
-        path,
-        request_id,
-        &[],
-        output.diagnostic_source.as_ref(),
-        output.diagnostic_cause.as_ref(),
-    );
     foundation_output_response(output)
 }

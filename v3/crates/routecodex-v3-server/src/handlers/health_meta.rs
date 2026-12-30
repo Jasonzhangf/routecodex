@@ -1,7 +1,6 @@
 use crate::*;
 use axum::body::Body;
 use axum::http::Response;
-use serde_json::{json, Value};
 use std::sync::Arc;
 
 /// Record the terminal row for a client that disconnected while the runtime
@@ -87,44 +86,6 @@ fn record_v3_transport_disconnect_source_result(
     }
 }
 
-pub(crate) fn persist_responses_direct_frame_error_evidence(
-    state: &V3ListenerState,
-    entry_protocol: &str,
-    path: &str,
-    request_id: &str,
-    request_payload: &Value,
-    frame: &V3Server16HttpFrame,
-) {
-    if frame.status < 400 && frame.error_chain.is_empty() {
-        return;
-    }
-    let status = (frame.status >= 400).then_some(frame.status);
-    let _ = persist_v3_error_evidence_payload(
-        state,
-        entry_protocol,
-        path,
-        request_id,
-        "request.json",
-        &state
-            .debug
-            .project_payload_verbatim(request_payload.clone()),
-        status,
-    );
-    let _ = persist_v3_error_evidence_payload(
-        state, entry_protocol, path, request_id, "error.json",
-        &state.debug.project_payload_verbatim(json!({
-            "object": "routecodex.v3.error_evidence",
-            "stage": "error",
-            "status": frame.status,
-            "request_id": request_id,
-            "endpoint": path,
-            "node_trace": frame.node_trace.clone(),
-            "error_chain": frame.error_chain.clone(),
-            "observability": frame.observability.as_ref().map(project_v3_runtime_observability_debug),
-        })), status,
-    );
-}
-
 pub(crate) fn finish_v3_protocol_execution_plan_failure(
     state: &Arc<V3ListenerState>,
     front_connection_identity: Option<V3FrontConnectionIdentity>,
@@ -141,15 +102,6 @@ pub(crate) fn finish_v3_protocol_execution_plan_failure(
     let projected = match projected {
         Ok(projected) => projected,
         Err(fault) => {
-            persist_v3_chat_failure_evidence_sources(
-                state,
-                entry_protocol,
-                path,
-                request_id,
-                &[],
-                Some(fault.policy_failure.as_ref()),
-                fault.original_source.as_deref(),
-            );
             // The Error06 projection operator itself failed, so there is no
             // projected chain to carry; the typed policy source still names the
             // terminal cause. 599 is the established internal
