@@ -498,24 +498,26 @@ fn apply_record_query_parameter(
 
 fn project_record_query_sort_key(kind: RecordQuerySortKind, row: &QueryRow) -> String {
     match kind {
-        RecordQuerySortKind::Result => sort_result(row),
-        RecordQuerySortKind::ScopePort => sort_scope_port(row),
-        RecordQuerySortKind::MetaEntryProtocol => sort_meta_entry_protocol(row),
-        RecordQuerySortKind::MetaEndpoint => sort_meta_endpoint(row),
-        RecordQuerySortKind::MetaRouteReason => sort_meta_route_reason(row),
-        RecordQuerySortKind::MetaProvider => sort_meta_provider(row),
-        RecordQuerySortKind::MetaFinishReason => sort_meta_finish_reason(row),
-        RecordQuerySortKind::UpdatedEpochMs => sort_updated_epoch_ms(row),
-        RecordQuerySortKind::FinishedEpochMs => sort_finished_epoch_ms(row),
-        RecordQuerySortKind::DurationMs => sort_duration_ms(row),
-        RecordQuerySortKind::TimingInternalMs => sort_timing_internal_ms(row),
-        RecordQuerySortKind::Attempts => sort_attempts(row),
-        RecordQuerySortKind::FailedAttempts => sort_failed_attempts(row),
-        RecordQuerySortKind::Switches => sort_switches(row),
-        RecordQuerySortKind::UsageInputTokens => sort_usage_input_tokens(row),
-        RecordQuerySortKind::UsageOutputTokens => sort_usage_output_tokens(row),
-        RecordQuerySortKind::UsageTotalTokens => sort_usage_total_tokens(row),
-        RecordQuerySortKind::UsageCachedTokens => sort_usage_cached_tokens(row),
+        RecordQuerySortKind::Result => row.result.clone().unwrap_or_default(),
+        RecordQuerySortKind::ScopePort => numeric_text(row.scope.port as u64),
+        RecordQuerySortKind::MetaEntryProtocol => meta_text(row, "entry_protocol"),
+        RecordQuerySortKind::MetaEndpoint => meta_text(row, "endpoint"),
+        RecordQuerySortKind::MetaRouteReason => meta_text(row, "route_reason"),
+        RecordQuerySortKind::MetaProvider => meta_text(row, "provider"),
+        RecordQuerySortKind::MetaFinishReason => meta_text(row, "finish_reason"),
+        RecordQuerySortKind::UpdatedEpochMs => numeric_text(row.updated_epoch_ms),
+        RecordQuerySortKind::FinishedEpochMs => {
+            numeric_text(row.finished_epoch_ms.unwrap_or(u64::MAX))
+        }
+        RecordQuerySortKind::DurationMs => numeric_text(row.duration_ms.unwrap_or(u64::MAX)),
+        RecordQuerySortKind::TimingInternalMs => numeric_text(row.timing_internal_ms.unwrap_or(0)),
+        RecordQuerySortKind::Attempts => numeric_text(row.attempts),
+        RecordQuerySortKind::FailedAttempts => numeric_text(row.failed_attempts),
+        RecordQuerySortKind::Switches => numeric_text(row.switches),
+        RecordQuerySortKind::UsageInputTokens => numeric_text(usage_number(row, "input_tokens")),
+        RecordQuerySortKind::UsageOutputTokens => numeric_text(usage_number(row, "output_tokens")),
+        RecordQuerySortKind::UsageTotalTokens => numeric_text(usage_number(row, "total_tokens")),
+        RecordQuerySortKind::UsageCachedTokens => numeric_text(usage_number(row, "cached_tokens")),
     }
 }
 
@@ -537,61 +539,6 @@ fn meta_text(row: &QueryRow, name: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
-}
-
-fn sort_result(row: &QueryRow) -> String {
-    row.result.clone().unwrap_or_default()
-}
-fn sort_scope_port(row: &QueryRow) -> String {
-    numeric_text(row.scope.port as u64)
-}
-fn sort_meta_entry_protocol(row: &QueryRow) -> String {
-    meta_text(row, "entry_protocol")
-}
-fn sort_meta_endpoint(row: &QueryRow) -> String {
-    meta_text(row, "endpoint")
-}
-fn sort_meta_route_reason(row: &QueryRow) -> String {
-    meta_text(row, "route_reason")
-}
-fn sort_meta_provider(row: &QueryRow) -> String {
-    meta_text(row, "provider")
-}
-fn sort_meta_finish_reason(row: &QueryRow) -> String {
-    meta_text(row, "finish_reason")
-}
-fn sort_updated_epoch_ms(row: &QueryRow) -> String {
-    numeric_text(row.updated_epoch_ms)
-}
-fn sort_finished_epoch_ms(row: &QueryRow) -> String {
-    numeric_text(row.finished_epoch_ms.unwrap_or(u64::MAX))
-}
-fn sort_duration_ms(row: &QueryRow) -> String {
-    numeric_text(row.duration_ms.unwrap_or(u64::MAX))
-}
-fn sort_timing_internal_ms(row: &QueryRow) -> String {
-    numeric_text(row.timing_internal_ms.unwrap_or(0))
-}
-fn sort_attempts(row: &QueryRow) -> String {
-    numeric_text(row.attempts)
-}
-fn sort_failed_attempts(row: &QueryRow) -> String {
-    numeric_text(row.failed_attempts)
-}
-fn sort_switches(row: &QueryRow) -> String {
-    numeric_text(row.switches)
-}
-fn sort_usage_input_tokens(row: &QueryRow) -> String {
-    numeric_text(usage_number(row, "input_tokens"))
-}
-fn sort_usage_output_tokens(row: &QueryRow) -> String {
-    numeric_text(usage_number(row, "output_tokens"))
-}
-fn sort_usage_total_tokens(row: &QueryRow) -> String {
-    numeric_text(usage_number(row, "total_tokens"))
-}
-fn sort_usage_cached_tokens(row: &QueryRow) -> String {
-    numeric_text(usage_number(row, "cached_tokens"))
 }
 
 fn parse_query_u64(query_value: &str, field: &str) -> Result<u64, String> {

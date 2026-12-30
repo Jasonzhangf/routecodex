@@ -260,6 +260,19 @@ fn refresh_v3_obs_store(
     Ok(())
 }
 
+fn refresh_v3_obs_ports(
+    cache: &mut V3ObsStoreCache,
+    ports: &[(u16, PathBuf)],
+) -> Result<(), String> {
+    for (port, path) in ports {
+        refresh_v3_obs_store(cache, *port, path)?;
+    }
+    cache
+        .ports
+        .retain(|path, _| ports.iter().any(|(_, known)| known == path));
+    Ok(())
+}
+
 /// Visits the decoded raw rows of every configured listener store through the
 /// same incremental cache the records, detail and SSE paths use.
 ///
@@ -275,12 +288,7 @@ pub(crate) fn visit_v3_obs_stores(
     // always aggregated that as an empty history instead of failing.
     let ports = observability_store_sources(state)?;
     let mut cache = v3_obs_cache_guard();
-    for (port, path) in &ports {
-        refresh_v3_obs_store(&mut cache, *port, path)?;
-    }
-    cache
-        .ports
-        .retain(|path, _| ports.iter().any(|(_, known)| known == path));
+    refresh_v3_obs_ports(&mut cache, &ports)?;
     for (port, path) in &ports {
         if let Some(entry) = cache.ports.get(path) {
             visit(*port, &entry.rows);
@@ -312,22 +320,16 @@ pub(super) fn read_v3_obs_projection(
     let ports = observability_store_paths(state)
         .map_err(|error| (StatusCode::BAD_GATEWAY, json!({ "error": error })))?;
     let mut cache = v3_obs_cache_guard();
-    let mut projected_paths = Vec::with_capacity(ports.len());
-    let mut max_seq = 0u64;
-    for (port, path) in &ports {
-        if let Err(error) = refresh_v3_obs_store(&mut cache, *port, path) {
-            return Err((StatusCode::BAD_GATEWAY, json!({ "error": error })));
-        }
-        if let Some(entry) = cache.ports.get(path) {
-            if entry.present {
-                max_seq = max_seq.max(entry.max_seq);
-            }
-        }
-        projected_paths.push(path.clone());
-    }
-    cache
-        .ports
-        .retain(|path, _| ports.iter().any(|(_, known)| known == path));
+    refresh_v3_obs_ports(&mut cache, &ports)
+        .map_err(|error| (StatusCode::BAD_GATEWAY, json!({ "error": error })))?;
+    let max_seq = ports
+        .iter()
+        .filter_map(|(_, path)| cache.ports.get(path))
+        .filter(|entry| entry.present)
+        .map(|entry| entry.max_seq)
+        .max()
+        .unwrap_or(0);
+    let projected_paths: Vec<PathBuf> = ports.iter().map(|(_, path)| path.clone()).collect();
     if cache.projected.is_none() || cache.projected_paths != projected_paths {
         let folded = project_query_rows(
             ports
@@ -358,16 +360,8 @@ pub(super) fn read_v3_obs_rows_for_request_key(
     let ports = observability_store_paths(state)
         .map_err(|error| (StatusCode::BAD_GATEWAY, json!({ "error": error })))?;
     let mut cache = v3_obs_cache_guard();
-    for (port, path) in &ports {
-        if let Err(error) = refresh_v3_obs_store(&mut cache, *port, path) {
-            return Err((StatusCode::BAD_GATEWAY, json!({ "error": error })));
-        }
-    }
-    // Drop entries for ports the config no longer lists, so a removed listener
-    // does not keep a decoded store resident.
-    cache
-        .ports
-        .retain(|path, _| ports.iter().any(|(_, known)| known == path));
+    refresh_v3_obs_ports(&mut cache, &ports)
+        .map_err(|error| (StatusCode::BAD_GATEWAY, json!({ "error": error })))?;
     let mut matching = Vec::new();
     for (_, path) in &ports {
         if let Some(entry) = cache.ports.get(path) {

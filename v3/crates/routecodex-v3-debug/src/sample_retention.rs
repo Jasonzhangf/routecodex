@@ -26,12 +26,19 @@ fn next_v3_codex_sample_retention_entry(
     }
 }
 
-fn v3_codex_sample_retention_is_dir(entry: &fs::DirEntry) -> bool {
-    match entry.file_type() {
-        Ok(file_type) => file_type.is_dir(),
+fn visit_v3_codex_sample_child_dirs(dir: &Path, mut visit: impl FnMut(PathBuf)) {
+    let mut entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
         Err(error) => {
-            record_v3_codex_sample_retention_skip(&entry.path(), &error);
-            false
+            record_v3_codex_sample_retention_skip(dir, &error);
+            return;
+        }
+    };
+    while let Some(entry) = next_v3_codex_sample_retention_entry(&mut entries, dir) {
+        match entry.file_type() {
+            Ok(file_type) if file_type.is_dir() => visit(entry.path()),
+            Ok(_) => {}
+            Err(error) => record_v3_codex_sample_retention_skip(&entry.path(), &error),
         }
     }
 }
@@ -54,62 +61,23 @@ pub(crate) fn enforce_v3_codex_sample_global_retention(
     protected_request_dir: Option<&Path>,
     retention: usize,
 ) -> Result<(), String> {
-    let mut endpoint_dirs = match fs::read_dir(samples_root) {
-        Ok(endpoint_dirs) => endpoint_dirs,
-        Err(error) => {
-            record_v3_codex_sample_retention_skip(samples_root, &error);
-            return Ok(());
-        }
-    };
     let mut request_dirs = Vec::new();
-    while let Some(endpoint_dir) =
-        next_v3_codex_sample_retention_entry(&mut endpoint_dirs, samples_root)
-    {
-        if !v3_codex_sample_retention_is_dir(&endpoint_dir) {
-            continue;
-        }
-        let ports_dir = endpoint_dir.path().join("ports");
+    visit_v3_codex_sample_child_dirs(samples_root, |endpoint_path| {
+        let ports_dir = endpoint_path.join("ports");
         if !ports_dir.is_dir() {
-            continue;
+            return;
         }
-        let mut port_dirs = match fs::read_dir(&ports_dir) {
-            Ok(port_dirs) => port_dirs,
-            Err(error) => {
-                record_v3_codex_sample_retention_skip(&ports_dir, &error);
-                continue;
-            }
-        };
-        while let Some(port_dir) = next_v3_codex_sample_retention_entry(&mut port_dirs, &ports_dir)
-        {
-            if !v3_codex_sample_retention_is_dir(&port_dir) {
-                continue;
-            }
-            let port_path = port_dir.path();
-            let mut request_entries = match fs::read_dir(&port_path) {
-                Ok(request_entries) => request_entries,
-                Err(error) => {
-                    record_v3_codex_sample_retention_skip(&port_path, &error);
-                    continue;
-                }
-            };
-            while let Some(request_dir) =
-                next_v3_codex_sample_retention_entry(&mut request_entries, &port_path)
-            {
-                if !v3_codex_sample_retention_is_dir(&request_dir) {
-                    continue;
-                }
-                let path = request_dir.path();
-                let Ok(modified) = request_dir
-                    .metadata()
-                    .and_then(|metadata| metadata.modified())
+        visit_v3_codex_sample_child_dirs(&ports_dir, |port_path| {
+            visit_v3_codex_sample_child_dirs(&port_path, |path| {
+                let Ok(modified) = fs::metadata(&path).and_then(|metadata| metadata.modified())
                 else {
                     record_v3_codex_sample_retention_skip(&path, &"metadata unavailable");
-                    continue;
+                    return;
                 };
                 request_dirs.push((path, modified));
-            }
-        }
-    }
+            });
+        });
+    });
     if request_dirs.len() <= retention {
         return Ok(());
     }
