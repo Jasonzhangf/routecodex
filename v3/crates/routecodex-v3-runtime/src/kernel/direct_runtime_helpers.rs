@@ -311,8 +311,10 @@ pub(crate) fn direct_compaction_completed(body: &V3ClientBody, purpose: crate::n
     }
 }
 
-pub(crate) fn v3_direct_selection_now_ms(provider_health: &V3ProviderFailureRuntimeHealth) -> Result<u64, String> {
-    crate::provider_failure_runtime_policy::v3_relay_provider_policy_now_epoch_ms().map(|now_ms| provider_health.observation_now_ms(now_ms))
+pub(crate) fn v3_direct_selection_now_ms(
+    _provider_health: &V3ProviderFailureRuntimeHealth,
+) -> Result<u64, String> {
+    crate::provider_failure_runtime_policy::v3_relay_provider_policy_now_epoch_ms()
 }
 
 #[allow(clippy::too_many_arguments)]

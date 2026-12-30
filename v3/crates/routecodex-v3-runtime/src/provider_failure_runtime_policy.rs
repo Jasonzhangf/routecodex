@@ -1209,7 +1209,6 @@ impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
 pub struct V3ProviderFailureRuntimeHealth {
     store: V3ProviderHealthStore,
     probe_owner: std::sync::Arc<std::sync::Mutex<Option<probe_lifecycle::V3ManagedProbeSender>>>,
-    observation_clock: Option<Arc<dyn V3ProviderHealthObservationClock>>,
     turn_limits: Arc<std::sync::Mutex<V3ConversationTurnLimits>>,
     pub(crate) learned_compat:
         Arc<std::sync::Mutex<BTreeMap<String, Arc<provider_compat_core::LearnedCompatDenylist>>>>,
@@ -1294,18 +1293,6 @@ impl V3ProviderFailureRuntimeHealth {
 
 /// Observation time belongs to the health owner. Request residence and actual
 /// transport time remain independent of this injected dependency.
-pub trait V3ProviderHealthObservationClock: std::fmt::Debug + Send + Sync {
-    fn now_epoch_ms(&self) -> u64;
-}
-
-impl V3ProviderFailureRuntimeHealth {
-    pub(crate) fn observation_now_ms(&self, supplied_now_ms: u64) -> u64 {
-        self.observation_clock
-            .as_ref()
-            .map_or(supplied_now_ms, |clock| clock.now_epoch_ms())
-    }
-}
-
 impl V3ProviderSchedulingReader for V3ProviderFailureRuntimeHealth {
     fn scheduling_projection_for_interface(
         &self,
@@ -1315,7 +1302,6 @@ impl V3ProviderSchedulingReader for V3ProviderFailureRuntimeHealth {
         base_weight: u32,
         now_ms: u64,
     ) -> V3ProviderSchedulingProjection {
-        let now_ms = self.observation_now_ms(now_ms);
         self.store.scheduling_projection_for_interface(
             key_ref,
             interface_id,
@@ -1378,7 +1364,6 @@ impl V3ProviderSchedulingReader for V3ProviderFailureRuntimeHealth {
 
 pub(crate) struct V3SessionGlobalAvailabilityReader {
     session: V3ProviderSessionAvailabilityReader,
-    health: V3ProviderFailureRuntimeHealth,
 }
 
 impl V3ProviderAvailabilityReader for V3SessionGlobalAvailabilityReader {
@@ -1395,7 +1380,7 @@ impl V3ProviderAvailabilityReader for V3SessionGlobalAvailabilityReader {
             interface_id,
             auth_alias,
             model_id,
-            self.health.observation_now_ms(now_ms),
+            now_ms,
         )
     }
 
@@ -1418,7 +1403,6 @@ impl From<V3ProviderHealthStore> for V3ProviderFailureRuntimeHealth {
         Self {
             store,
             probe_owner: Default::default(),
-            observation_clock: None,
             turn_limits: Default::default(),
             learned_compat: Default::default(),
         }
@@ -1439,7 +1423,7 @@ impl V3ProviderAvailabilityReader for V3ProviderFailureRuntimeHealth {
             interface_id,
             auth_alias,
             model_id,
-            self.observation_now_ms(now_ms),
+            now_ms,
         )
     }
 
@@ -1943,18 +1927,6 @@ fn settle_v3_provider_failure_health_precheck_with_rules(
     } else {
         initial
     };
-    if outcome.interrupt_403
-        && input
-            .provider_http_status
-            .is_some_and(|status| matches!(status, 400..=402 | 404..=599))
-    {
-        input.provider_health.store().interrupt_http_403_streak(
-            &input.selected.candidate.provider_id,
-            &input.selected.candidate.interface_id,
-            &input.selected.candidate.auth_alias,
-            &input.selected.candidate.model_id,
-        )?;
-    }
     let record = match outcome.effect {
         ProviderHealthEffect::KeepNeutral(state) => Some(V3ProviderFailureRecord {
             scope_label: input.candidate_key.to_string(),
