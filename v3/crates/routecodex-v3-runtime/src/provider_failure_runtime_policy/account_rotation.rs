@@ -284,6 +284,11 @@ fn observe_dispatch_result_with_rules(
     }
 }
 
+pub(super) fn provider_error_http_status(error: &V3ProviderError) -> Option<u16> {
+    crate::provider_http_witness::external_http_witness_from_provider_error(error)
+        .map(|witness| witness.status())
+}
+
 fn should_rotate(error: &V3ProviderError) -> bool {
     let http = crate::provider_http_witness::external_http_witness_from_provider_error(error);
     let application_code = match error {

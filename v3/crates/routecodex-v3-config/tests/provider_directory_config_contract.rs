@@ -253,6 +253,67 @@ active_keys = { members = [{ provider = "external", alias = "key1" }] }"#,
 }
 
 #[test]
+fn directory_model_failover_keeps_standby_models_and_validates_entries() {
+    let root = temp_root("model-failover");
+    let token = write_token(&root, "external");
+    let path = write_provider(
+        &root,
+        "external",
+        "responses",
+        "gpt-6.3-astra",
+        &token,
+        r#"model_failover = { models = ["gpt-6.3-astra", "gpt-6.1-sol"] }"#,
+    );
+    let mut provider: toml::Value = fs::read_to_string(&path).unwrap().parse().unwrap();
+    let models = provider["provider"]["models"].as_table_mut().unwrap();
+    let mut standby = models["gpt-6.3-astra"].clone();
+    standby["wireName"] = toml::Value::String("gpt-6.1-sol".into());
+    standby["aliases"] = toml::Value::Array(vec![toml::Value::String("gpt-6.1-sol-alias".into())]);
+    models.insert("gpt-6.1-sol".into(), standby);
+    fs::write(&path, toml::to_string(&provider).unwrap()).unwrap();
+
+    let config_path = root.join("config.v3.toml");
+    // Only gpt-6.3-astra is referenced by the route; standby gpt-6.1-sol must stay compiled.
+    fs::write(
+        &config_path,
+        directory_root_config("external", "gpt-6.3-astra"),
+    )
+    .unwrap();
+    let manifest = V3ConfigStore::new(&config_path).load_snapshot().unwrap();
+    let compiled = &manifest.providers["external"];
+    assert_eq!(
+        compiled
+            .model_failover
+            .as_ref()
+            .expect("model_failover present")
+            .models,
+        ["gpt-6.3-astra", "gpt-6.1-sol"]
+    );
+    assert!(compiled.models.contains_key("gpt-6.3-astra"));
+    assert!(compiled.models.contains_key("gpt-6.1-sol"));
+
+    // Invalid declarations must fail validation.
+    for bad in [
+        "model_failover = { models = [] }",
+        r#"model_failover = { models = ["gpt-6.3-astra"] }"#,
+        r#"model_failover = { models = ["gpt-6.3-astra", "gpt-6.3-astra"] }"#,
+        r#"model_failover = { models = ["gpt-6.3-astra", ""] }"#,
+        r#"model_failover = { models = ["gpt-6.3-astra", "missing-model"] }"#,
+    ] {
+        let mut p: toml::Value = fs::read_to_string(&path).unwrap().parse().unwrap();
+        let bad_val: toml::Value = bad.parse().unwrap();
+        p["provider"]["v3"]["model_failover"] = bad_val["model_failover"].clone();
+        fs::write(&path, toml::to_string(&p).unwrap()).unwrap();
+        let error = V3ConfigStore::new(&config_path)
+            .load_snapshot()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("model_failover"), "{bad}: {error}");
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn provider_directory_responses_omitted_block_preserves_absence() {
     // A Responses provider that omits the whole Responses subconfiguration must
     // take the same-protocol Direct default instead of the force-Relay "chat"

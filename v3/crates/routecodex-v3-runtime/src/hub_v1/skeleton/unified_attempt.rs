@@ -196,6 +196,11 @@ impl<D> V3UnifiedAttemptSkeleton<D> {
             runtime_timing.finish_external_nonfatal(request_id, timing_stage);
             return Ok(V3SharedDispatchOutcome::SkipCandidate);
         }
+        crate::provider_failure_runtime_policy::model_failover::observe_dispatch_result(
+            &transport_result,
+            selected,
+            active_keys.map(std::sync::Arc::as_ref),
+        );
         let dispatched = account_rotation::dispatch_started(rotation_started.as_deref());
         Ok(V3SharedDispatchOutcome::Completed {
             result: transport_result,

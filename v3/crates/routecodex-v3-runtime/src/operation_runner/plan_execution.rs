@@ -260,6 +260,11 @@ impl PlanExecutionOperator {
                 }
             }
         };
+        crate::policy_api::apply_provider_model_failovers(
+            &self.manifest,
+            self.active_keys.as_deref(),
+            &mut expanded,
+        );
         if matches!(
             self.mode_policy,
             V3PlanExecutionModePolicy::NativeResponsesCompact { .. }
@@ -396,6 +401,12 @@ impl PlanExecutionOperator {
                 local_skipped_identities.insert(identity);
             } else if remaining_occurrence_retries > 0 {
                 remaining_occurrence_retries -= 1;
+                crate::policy_api::apply_provider_model_failovers(
+                    &self.manifest,
+                    self.active_keys.as_deref(),
+                    &mut expanded,
+                );
+                V3TargetInterpreter::refresh_turn_limit_exclusions(&self.manifest, &mut expanded);
             } else {
                 local_skipped_identities.insert(identity);
             }

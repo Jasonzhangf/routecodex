@@ -773,6 +773,24 @@ fn compile_providers(
             }
         }
         let models = compile_models(&id, provider.models)?;
+        if let Some(failover) = &provider.model_failover {
+            if failover.models.len() < 2 {
+                return Err(validation(format!(
+                    "provider {id} model_failover requires at least 2 models"
+                )));
+            }
+            let mut seen = BTreeSet::new();
+            for model_id in &failover.models {
+                if model_id.trim().is_empty()
+                    || !seen.insert(model_id)
+                    || !models.contains_key(model_id)
+                {
+                    return Err(validation(format!(
+                        "provider {id} model_failover model {model_id:?} must be a unique non-empty declared model"
+                    )));
+                }
+            }
+        }
         let interfaces = compile_provider_interfaces(
             &id,
             provider.legacy_provider_type,
@@ -815,6 +833,7 @@ fn compile_providers(
                 default_model: provider.default_model,
                 auth,
                 account_rotation: provider.account_rotation,
+                model_failover: provider.model_failover,
                 models,
                 responses,
                 concurrency: provider.concurrency,

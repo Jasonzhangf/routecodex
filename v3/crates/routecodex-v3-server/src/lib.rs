@@ -1006,6 +1006,10 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
         .providers
         .values()
         .any(|provider| provider.enabled && provider.account_rotation.is_some());
+    let has_model_failover = manifest
+        .providers
+        .values()
+        .any(|provider| provider.enabled && provider.model_failover.is_some());
     for (server, _, addr) in &bound {
         if server.id == "admin_webui" {
             continue;
@@ -1026,7 +1030,7 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
                 .map_err(std::io::Error::other)?;
             configure_listener_active_keys(&manifest, server, &state)?;
             state
-        } else if has_account_rotation {
+        } else if has_account_rotation || has_model_failover {
             match canonical_admin_config_path.as_ref() {
                 Some(config_path) => {
                     let file_name = format!(
@@ -1048,6 +1052,12 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
         state.enable_route_affinity(routecodex_v3_target::V3RouteAffinityConfig::default());
         if has_account_rotation {
             state.configure_provider_accounts(&manifest.providers);
+        }
+        if has_model_failover {
+            routecodex_v3_runtime::configure_v3_provider_model_failovers(
+                &state,
+                &manifest.providers,
+            );
         }
         active_key_states.insert(server.id.clone(), (Arc::new(state), has_active_keys));
     }

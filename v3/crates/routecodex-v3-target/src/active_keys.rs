@@ -485,12 +485,22 @@ pub struct V3ActiveKeySelectionState {
     path: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V3ProviderModelFailoverRing {
+    pub models: Vec<String>,
+    pub active_index: usize,
+    pub failed_in_cycle: usize,
+    pub exhausted: bool,
+}
+
 #[derive(Debug, Default)]
 struct Store {
     pools: BTreeMap<V3ActiveKeyScope, Pool>,
     provider_accounts: BTreeMap<String, super::account_rotation::ProviderAccount>,
+    model_failovers: BTreeMap<String, V3ProviderModelFailoverRing>,
     retained: BTreeMap<V3ActiveKeyScope, BTreeSet<V3ActiveKeyIdentity>>,
     retained_account_rotations: BTreeMap<String, Vec<String>>,
+    retained_model_failovers: BTreeMap<String, String>,
     route_affinity: Option<super::affinity::V3RouteAffinityStore>,
     tick: u64,
     persistence_error: Option<String>,
@@ -622,6 +632,28 @@ impl V3ActiveKeySelectionState {
             store.retained_account_rotations.insert(id.clone(), members);
             store.provider_accounts.insert(id, account);
         }
+    }
+
+    pub fn with_model_failovers<R>(
+        &self,
+        persist_after: bool,
+        f: impl FnOnce(
+            &mut BTreeMap<String, V3ProviderModelFailoverRing>,
+            &mut BTreeMap<String, String>,
+        ) -> (R, bool),
+    ) -> R {
+        let mut store = self.lock_store();
+        let Store {
+            model_failovers,
+            retained_model_failovers,
+            ..
+        } = &mut *store;
+        let (out, changed) = f(model_failovers, retained_model_failovers);
+        drop(store);
+        if persist_after && changed {
+            let _ = self.persist();
+        }
+        out
     }
 
     pub fn preview_provider_accounts<'a>(
@@ -804,6 +836,8 @@ struct Persisted {
     holds: Vec<PersistedPool>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     account_rotations: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    model_failovers: BTreeMap<String, String>,
 }
 
 fn reconcile_rotation_order(declared: &[String], saved: Option<&[String]>) -> Vec<String> {
@@ -845,28 +879,31 @@ impl V3ActiveKeySelectionState {
     /// production path or silently release holds after malformed state.
     pub fn from_file(path: impl Into<PathBuf>) -> Result<Self, V3ActiveKeyStateError> {
         let path = path.into();
-        let (retained, retained_account_rotations) = match std::fs::read(&path) {
-            Ok(bytes) => {
-                let state: Persisted = serde_json::from_slice(&bytes)
-                    .map_err(|error| V3ActiveKeyStateError::Persistence(error.to_string()))?;
-                (
-                    state
-                        .holds
-                        .into_iter()
-                        .map(|entry| (entry.scope, entry.held))
-                        .collect(),
-                    state.account_rotations,
-                )
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                (BTreeMap::new(), BTreeMap::new())
-            }
-            Err(error) => return Err(V3ActiveKeyStateError::Persistence(error.to_string())),
-        };
+        let (retained, retained_account_rotations, retained_model_failovers) =
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let state: Persisted = serde_json::from_slice(&bytes)
+                        .map_err(|error| V3ActiveKeyStateError::Persistence(error.to_string()))?;
+                    (
+                        state
+                            .holds
+                            .into_iter()
+                            .map(|entry| (entry.scope, entry.held))
+                            .collect(),
+                        state.account_rotations,
+                        state.model_failovers,
+                    )
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    (BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
+                }
+                Err(error) => return Err(V3ActiveKeyStateError::Persistence(error.to_string())),
+            };
         Ok(Self {
             store: Mutex::new(Store {
                 retained,
                 retained_account_rotations,
+                retained_model_failovers,
                 ..Store::default()
             }),
             persistence: Mutex::new(()),
@@ -1390,6 +1427,7 @@ impl V3ActiveKeySelectionState {
                 })
                 .collect(),
             account_rotations: store.retained_account_rotations.clone(),
+            model_failovers: store.retained_model_failovers.clone(),
         };
         drop(store);
         let result = write_state(path, &state);

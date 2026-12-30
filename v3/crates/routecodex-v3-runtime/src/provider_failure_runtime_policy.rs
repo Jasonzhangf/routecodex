@@ -24,6 +24,8 @@ use std::sync::Arc;
 
 pub(crate) mod account_rotation;
 mod account_rotation_chip;
+pub(crate) mod model_failover;
+pub(crate) use model_failover::apply_provider_model_failovers;
 
 pub use crate::global_probe_api::build_v3_provider_global_probe_target;
 pub(crate) use crate::global_probe_api::probe_v3_provider_global_target_impl;
@@ -527,6 +529,9 @@ fn selection_invalidation(
             && candidate.occurrences.contains(&selected.occurrence)
     });
     if !captured {
+        return Some(V3SelectionInvalidation::OccurrenceChanged);
+    }
+    if !model_failover::selection_model_current(selected, keys) {
         return Some(V3SelectionInvalidation::OccurrenceChanged);
     }
     if let Some(initial_alias) = expanded
