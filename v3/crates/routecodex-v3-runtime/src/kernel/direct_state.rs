@@ -1,8 +1,6 @@
 use super::{
-    BTreeSet, V3Error01SourceRaised, V3Error06ClientProjected, V3ErrorActionScope,
-    V3ProviderFailureRuntimeHealth, V3ProviderTerminalDisposition, V3RuntimeObservability,
-    V3RuntimeObservabilityAccumulator, V3RuntimeProviderFailureEventSink,
-    V3RuntimeRouteSelectionEventSink, V3RuntimeStreamObservation,
+    BTreeSet, V3Error01SourceRaised, V3Error06ClientProjected, V3ErrorActionScope, V3ProviderFailureRuntimeHealth, V3ProviderTerminalDisposition, V3RuntimeObservability,
+    V3RuntimeObservabilityAccumulator, V3RuntimeProviderFailureEventSink, V3RuntimeRouteSelectionEventSink, V3RuntimeStreamObservation,
 };
 
 pub(super) use crate::hub_v1::{V3ResponsesProtocolExecutionPlan, V3ResponsesProtocolRelayHandoff};
@@ -51,10 +49,7 @@ impl V3ResponsesDirectRuntimeSharedState {
         self
     }
 
-    pub fn with_active_keys(
-        mut self,
-        active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
-    ) -> Self {
+    pub fn with_active_keys(mut self, active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>) -> Self {
         self.active_keys = active_keys;
         self
     }
@@ -71,18 +66,12 @@ impl V3ResponsesDirectRuntimeSharedState {
         self
     }
 
-    pub fn with_provider_failure_event_sink(
-        mut self,
-        sink: Option<V3RuntimeProviderFailureEventSink>,
-    ) -> Self {
+    pub fn with_provider_failure_event_sink(mut self, sink: Option<V3RuntimeProviderFailureEventSink>) -> Self {
         self.provider_failure_event_sink = sink;
         self
     }
 
-    pub fn with_route_selection_event_sink(
-        mut self,
-        sink: Option<V3RuntimeRouteSelectionEventSink>,
-    ) -> Self {
+    pub fn with_route_selection_event_sink(mut self, sink: Option<V3RuntimeRouteSelectionEventSink>) -> Self {
         self.route_selection_event_sink = sink;
         self
     }
@@ -96,8 +85,7 @@ pub(crate) struct V3ResponsesDirectRuntimeCoreState {
     pub(crate) active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
     pub(crate) provider_health_neutral: bool,
     pub(crate) allow_exhaustion_rescue_probe: bool,
-    pub(crate) initial_selected_target:
-        Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
+    pub(crate) initial_selected_target: Option<routecodex_v3_target::V3Target10ConcreteProviderSelected>,
     pub(crate) initial_protocol_decision: Option<V3Execution11ProtocolDecision>,
     pub(crate) initial_standardized_request: Option<V3Req04StandardizedResponses>,
     pub(crate) request_origin_kind: crate::operation_runner::V3RequestOriginKind,
@@ -147,18 +135,12 @@ impl V3ResponsesDirectRuntimeCoreState {
         self
     }
 
-    pub(crate) fn with_provider_health(
-        mut self,
-        provider_health: V3ProviderFailureRuntimeHealth,
-    ) -> Self {
+    pub(crate) fn with_provider_health(mut self, provider_health: V3ProviderFailureRuntimeHealth) -> Self {
         self.provider_health = Some(provider_health);
         self
     }
 
-    pub(crate) fn with_active_keys(
-        mut self,
-        active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
-    ) -> Self {
+    pub(crate) fn with_active_keys(mut self, active_keys: Option<std::sync::Arc<routecodex_v3_target::V3ActiveKeySelectionState>>) -> Self {
         self.active_keys = active_keys;
         self
     }
@@ -178,18 +160,12 @@ impl V3ResponsesDirectRuntimeCoreState {
         self
     }
 
-    pub(crate) fn with_provider_failure_event_sink(
-        mut self,
-        sink: Option<V3RuntimeProviderFailureEventSink>,
-    ) -> Self {
+    pub(crate) fn with_provider_failure_event_sink(mut self, sink: Option<V3RuntimeProviderFailureEventSink>) -> Self {
         self.provider_failure_event_sink = sink;
         self
     }
 
-    pub(crate) fn with_route_selection_event_sink(
-        mut self,
-        sink: Option<V3RuntimeRouteSelectionEventSink>,
-    ) -> Self {
+    pub(crate) fn with_route_selection_event_sink(mut self, sink: Option<V3RuntimeRouteSelectionEventSink>) -> Self {
         self.route_selection_event_sink = sink;
         self
     }
@@ -210,18 +186,12 @@ impl V3ResponsesDirectRuntimeCoreState {
         self
     }
 
-    pub(crate) fn with_observability_accumulator(
-        mut self,
-        accumulator: Option<V3RuntimeObservabilityAccumulator>,
-    ) -> Self {
+    pub(crate) fn with_observability_accumulator(mut self, accumulator: Option<V3RuntimeObservabilityAccumulator>) -> Self {
         self.observability_accumulator = accumulator;
         self
     }
 
-    pub(crate) fn with_request_execution_control(
-        mut self,
-        control: Option<V3RequestExecutionControl>,
-    ) -> Self {
+    pub(crate) fn with_request_execution_control(mut self, control: Option<V3RequestExecutionControl>) -> Self {
         self.request_execution_control = control;
         self
     }
@@ -250,13 +220,7 @@ impl V3ResponsesProtocolExecutionPlan {
     // The kernel splices these into its trace when starting from this plan so
     // the client-visible node trace stays identical to the unplanned path.
     fn routing_trace_segment(&self) -> Vec<&'static str> {
-        self.node_trace
-            .iter()
-            .skip_while(|node| **node != "V3Req04StandardizedResponses")
-            .skip(1)
-            .take_while(|node| **node != "V3Target10ConcreteProviderSelected")
-            .copied()
-            .collect()
+        self.node_trace.iter().skip_while(|node| **node != "V3Req04StandardizedResponses").skip(1).take_while(|node| **node != "V3Target10ConcreteProviderSelected").copied().collect()
     }
 }
 
@@ -265,16 +229,11 @@ pub struct V3ResponsesProtocolExecutionPlanFailure {
     pub source: Box<V3Error01SourceRaised>,
     pub node_trace: Vec<&'static str>,
     pub error_operator_fault: Option<crate::V3RelayErrorOperatorFault>,
-    pub(crate) recovery_candidates:
-        Option<Box<routecodex_v3_target::V3Target09CandidateSetExpanded>>,
-    pub(crate) concurrency_wait_policy:
-        Option<crate::operation_runner::plan_execution::V3SaturatedWaitPolicy>,
+    pub(crate) recovery_candidates: Option<Box<routecodex_v3_target::V3Target09CandidateSetExpanded>>,
+    pub(crate) concurrency_wait_policy: Option<crate::operation_runner::plan_execution::V3SaturatedWaitPolicy>,
 }
 
-pub(crate) fn protocol_plan_operator_fault(
-    fault: crate::V3RelayErrorOperatorFault,
-    node_trace: Vec<&'static str>,
-) -> V3ResponsesProtocolExecutionPlanFailure {
+pub(crate) fn protocol_plan_operator_fault(fault: crate::V3RelayErrorOperatorFault, node_trace: Vec<&'static str>) -> V3ResponsesProtocolExecutionPlanFailure {
     V3ResponsesProtocolExecutionPlanFailure {
         source: Box::new((*fault.policy_failure).clone()),
         node_trace,
@@ -284,16 +243,9 @@ pub(crate) fn protocol_plan_operator_fault(
     }
 }
 
-pub fn project_v3_protocol_execution_plan_failure(
-    failure: V3ResponsesProtocolExecutionPlanFailure,
-) -> Result<V3Error06ClientProjected, crate::V3RelayErrorOperatorFault> {
+pub fn project_v3_protocol_execution_plan_failure(failure: V3ResponsesProtocolExecutionPlanFailure) -> Result<V3Error06ClientProjected, crate::V3RelayErrorOperatorFault> {
     if let Some(fault) = failure.error_operator_fault {
         return Err(fault);
     }
-    crate::provider_failure_runtime_policy::project_v3_relay_error_source(
-        *failure.source,
-        V3ErrorActionScope::None,
-        0,
-        None,
-    )
+    crate::provider_failure_runtime_policy::project_v3_relay_error_source(*failure.source, V3ErrorActionScope::None, 0, None)
 }

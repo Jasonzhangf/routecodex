@@ -1,17 +1,9 @@
-use super::direct_runtime_helpers_stream::{
-    candidate_key, client_payload_debug_value, debug_error_output, runtime_source,
-};
-use super::direct_state::{
-    V3DirectDebugNodePublication, V3ResponsesDirectRuntimeCoreState,
-    V3ResponsesDirectRuntimeOutput, V3ResponsesProtocolExecutionPlan,
-    V3ResponsesProtocolExecutionPlanFailure,
-};
+use super::direct_runtime_helpers_stream::{candidate_key, client_payload_debug_value, debug_error_output, runtime_source};
+use super::direct_state::{V3DirectDebugNodePublication, V3ResponsesDirectRuntimeCoreState, V3ResponsesDirectRuntimeOutput, V3ResponsesProtocolExecutionPlan, V3ResponsesProtocolExecutionPlanFailure};
 use super::execute_v3_responses_direct_runtime_kernel_core;
 use super::{
-    async_trait, json, Arc, BTreeSet, Mutex, ResponsesTransport, V3Config05ManifestPublished,
-    V3DebugError, V3DebugRuntime, V3DryRunFixture, V3Error01SourceRaised, V3ErrorSourceKind,
-    V3HookRegistry, V3ProviderError, V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope,
-    V3ProviderResp14Raw, V3ProviderResponseHeader, V3Transport13ResponsesHttpRequest, Value,
+    Arc, BTreeSet, Mutex, ResponsesTransport, V3Config05ManifestPublished, V3DebugError, V3DebugRuntime, V3DryRunFixture, V3Error01SourceRaised, V3ErrorSourceKind, V3HookRegistry, V3ProviderError,
+    V3ProviderFailureRuntimeHealth, V3ProviderFailureSessionScope, V3ProviderResp14Raw, V3ProviderResponseHeader, V3Transport13ResponsesHttpRequest, Value, async_trait, json,
 };
 
 /// Plan immediately under the request's original execution control.
@@ -22,11 +14,7 @@ use futures_util::StreamExt;
 const DIRECT_ENTRY_PROTOCOL_PREFIXES: &[(&str, &str)] = &[("/v1/messages", "anthropic")];
 
 fn direct_entry_protocol_for_endpoint(endpoint: &str) -> &'static str {
-    routecodex_v3_config::table_fsm::select(DIRECT_ENTRY_PROTOCOL_PREFIXES, |(prefix, _)| {
-        endpoint.starts_with(*prefix)
-    })
-    .map(|(_, protocol)| *protocol)
-    .unwrap_or("responses")
+    routecodex_v3_config::table_fsm::select(DIRECT_ENTRY_PROTOCOL_PREFIXES, |(prefix, _)| endpoint.starts_with(*prefix)).map(|(_, protocol)| *protocol).unwrap_or("responses")
 }
 
 pub async fn plan_v3_responses_protocol_execution_with_recovery(
@@ -36,36 +24,17 @@ pub async fn plan_v3_responses_protocol_execution_with_recovery(
     now_epoch_ms: u64,
     image_history: Option<crate::V3ImageHistoryView>,
     active_keys: Option<Arc<routecodex_v3_target::V3ActiveKeySelectionState>>,
-) -> Result<
-    (V3ResponsesProtocolExecutionPlan, V3RequestExecutionControl),
-    V3ResponsesProtocolExecutionPlanFailure,
-> {
+) -> Result<(V3ResponsesProtocolExecutionPlan, V3RequestExecutionControl), V3ResponsesProtocolExecutionPlanFailure> {
     let control = V3RequestExecutionControl::from_manifest(manifest, &raw.server_id)
-        .map_err(|error| {
-            protocol_plan_source_failure(
-                runtime_source("V3RequestExecutionControl", error.to_string()),
-                vec!["V3Config05ManifestPublished", "V3Server03HttpRequestRaw"],
-            )
-        })?
+        .map_err(|error| protocol_plan_source_failure(runtime_source("V3RequestExecutionControl", error.to_string()), vec!["V3Config05ManifestPublished", "V3Server03HttpRequestRaw"]))?
         .with_image_history(image_history);
     let provider_health: V3ProviderFailureRuntimeHealth = provider_health.into();
-    let residence_deadline =
-        tokio::time::Instant::from_std(control.attempt_budget().residence_deadline());
+    let residence_deadline = tokio::time::Instant::from_std(control.attempt_budget().residence_deadline());
     let plan = crate::operation_runner::plan_execution::run_with_concurrency_wait_shell(
         Some(&control),
         Some(residence_deadline),
         true,
-        || {
-            plan_v3_responses_protocol_execution_with_captured_target(
-                manifest,
-                raw.clone(),
-                provider_health.clone(),
-                now_epoch_ms,
-                &mut None,
-                control.image_history.as_ref(),
-                active_keys.clone(),
-            )
-        },
+        || plan_v3_responses_protocol_execution_with_captured_target(manifest, raw.clone(), provider_health.clone(), now_epoch_ms, &mut None, control.image_history.as_ref(), active_keys.clone()),
         |failure| failure.concurrency_wait_policy.clone(),
     )
     .await?;
@@ -78,15 +47,7 @@ pub fn plan_v3_responses_protocol_execution_with_provider_health(
     provider_health: impl Into<V3ProviderFailureRuntimeHealth>,
     now_epoch_ms: u64,
 ) -> Result<V3ResponsesProtocolExecutionPlan, V3ResponsesProtocolExecutionPlanFailure> {
-    plan_v3_responses_protocol_execution_with_captured_target(
-        manifest,
-        raw,
-        provider_health,
-        now_epoch_ms,
-        &mut None,
-        None,
-        None,
-    )
+    plan_v3_responses_protocol_execution_with_captured_target(manifest, raw, provider_health, now_epoch_ms, &mut None, None, None)
 }
 
 fn plan_v3_responses_protocol_execution_with_captured_target(
@@ -116,49 +77,17 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
         build_v3_req_04_standardized_responses_from_v3_server_03,
         |standardized| &mut standardized.body,
         move |standardized| {
-            if standardized
-                .body
-                .get("previous_response_id")
-                .is_some_and(|value| !value.is_null())
-            {
-                return Err(runtime_source(
-                    "V3HubReqInbound02Normalized",
-                    "protocol execution plan only handles non-continuation responses requests",
-                ));
+            if standardized.body.get("previous_response_id").is_some_and(|value| !value.is_null()) {
+                return Err(runtime_source("V3HubReqInbound02Normalized", "protocol execution plan only handles non-continuation responses requests"));
             }
-            let allowed_modes = match prepared_manifest
-                .servers
-                .get(&standardized.server_id)
-                .and_then(|server| server.execution.as_ref())
-            {
+            let allowed_modes = match prepared_manifest.servers.get(&standardized.server_id).and_then(|server| server.execution.as_ref()) {
                 Some(execution) => execution.allowed_modes.clone(),
-                None => {
-                    return Err(runtime_source(
-                        "V3Execution11ProtocolDecision",
-                        format!(
-                            "server {} lacks execution allowed_modes",
-                            standardized.server_id
-                        ),
-                    ))
-                }
+                None => return Err(runtime_source("V3Execution11ProtocolDecision", format!("server {} lacks execution allowed_modes", standardized.server_id))),
             };
-            let request_is_compaction = standardized.request_purpose.is_compaction()
-                || standardized
-                    .endpoint
-                    .trim_end_matches('/')
-                    .ends_with("/responses/compact");
+            let request_is_compaction = standardized.request_purpose.is_compaction() || standardized.endpoint.trim_end_matches('/').ends_with("/responses/compact");
             let entry_protocol = direct_entry_protocol_for_endpoint(&standardized.endpoint);
-            let has_history_images = entry_protocol == "responses"
-                && crate::image_history::has_unprojected_history_images(
-                    &standardized.body,
-                    image_history.as_ref(),
-                );
-            Ok(DirectPlanPreparation {
-                allowed_modes,
-                entry_protocol,
-                request_is_compaction,
-                has_history_images,
-            })
+            let has_history_images = entry_protocol == "responses" && crate::image_history::has_unprojected_history_images(&standardized.body, image_history.as_ref());
+            Ok(DirectPlanPreparation { allowed_modes, entry_protocol, request_is_compaction, has_history_images })
         },
         move |standardized, prepared| {
             if let Some(target) = captured.clone() {
@@ -177,10 +106,7 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
                     session_id: standardized.failure_session_scope.session_id().to_string(),
                     conversation_id: standardized.failure_session_scope.session_id().to_string(),
                     port: standardized.server_id.clone(),
-                    longcontext_threshold_tokens: crate::configured_v3_longcontext_threshold_tokens(
-                        &planned_manifest,
-                        &standardized.server_id,
-                    ),
+                    longcontext_threshold_tokens: crate::configured_v3_longcontext_threshold_tokens(&planned_manifest, &standardized.server_id),
                     is_compaction: prepared.request_is_compaction,
                     now_epoch_ms,
                 }
@@ -191,24 +117,17 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
         Ok(ingress) => ingress,
         Err(crate::operation_runner::V3DirectRequestIngressError::Normalize(error)) => {
             trace.push("V3Req04StandardizedResponses");
-            return Err(protocol_plan_source_failure(
-                runtime_source("V3Req04StandardizedResponses", error),
-                trace,
-            ));
+            return Err(protocol_plan_source_failure(runtime_source("V3Req04StandardizedResponses", error), trace));
         }
         Err(crate::operation_runner::V3DirectRequestIngressError::Prepare(error)) => {
             trace.push("V3Req04StandardizedResponses");
             return Err(protocol_plan_source_failure(error, trace));
         }
-        Err(crate::operation_runner::V3DirectRequestIngressError::Resolve(
-            crate::operation_runner::V3ResolveTargetOperatorError::Typed(source),
-        )) => {
+        Err(crate::operation_runner::V3DirectRequestIngressError::Resolve(crate::operation_runner::V3ResolveTargetOperatorError::Typed(source))) => {
             trace.push("V3Req04StandardizedResponses");
             return Err(protocol_plan_failure(source, trace));
         }
-        Err(crate::operation_runner::V3DirectRequestIngressError::Resolve(
-            crate::operation_runner::V3ResolveTargetOperatorError::OperatorFault(fault),
-        )) => {
+        Err(crate::operation_runner::V3DirectRequestIngressError::Resolve(crate::operation_runner::V3ResolveTargetOperatorError::OperatorFault(fault))) => {
             trace.push("V3Req04StandardizedResponses");
             return Err(crate::kernel::protocol_plan_operator_fault(fault, trace));
         }
@@ -224,91 +143,52 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
         route_policy_pending: resolved_target.route_policy_pending.clone(),
         route_policy_scope: resolved_target.route_policy_scope.clone(),
     });
-    trace.extend([
-        "V3Router05RequestClassified",
-        "V3Router06RoutePoolResolved",
-        "V3Router07OpaqueTargetHitOnce",
-    ]);
-    let deterministic_sample =
-        crate::provider_failure_runtime_policy::v3_relay_provider_target_selection_sample(
-            &standardized.request_id,
-        );
+    trace.extend(["V3Router05RequestClassified", "V3Router06RoutePoolResolved", "V3Router07OpaqueTargetHitOnce"]);
+    let deterministic_sample = crate::provider_failure_runtime_policy::v3_relay_provider_target_selection_sample(&standardized.request_id);
     let provider_health = provider_health.into();
-    let preplan =
-        match crate::operation_runner::plan_execution::run_v3_plan_execution_preplan_operator_with_active_keys(
-            standardized.body.clone(),
-            manifest.clone(),
-            crate::operation_runner::plan_execution::V3PlanExecutionTargetSource::OpaqueHit(
-                resolved_target.opaque_hit,
-            ),
-            standardized.failure_session_scope.clone(),
-            provider_health,
-            active_keys,
-            now_epoch_ms,
-            deterministic_sample,
-            crate::operation_runner::plan_execution::V3PlanExecutionModePolicy::responses_entry(
-                allowed_modes.clone(), standardized.request_purpose,
-            ),
-        ) {
-            Ok(preplan) => preplan,
-            Err(crate::operation_runner::plan_execution::V3PlanExecutionStop::Exhausted {
-                expanded,
-                exhaustion,
-                ..
-            }) => {
-                let mut failure = protocol_plan_source_failure(
-                    crate::shared_parts::direct_plain_error(
-                        V3ErrorSourceKind::TargetPoolExhausted,
-                        "V3Target10ConcreteProviderSelected",
-                        "selected_target_exhausted",
-                        format!(
-                            "{} candidates unavailable",
-                            exhaustion.attempted_candidates.len()
-                        ),
-                    ),
-                    trace,
-                );
-                if exhaustion.has_concurrency_saturated() || exhaustion.sticky_slot_wait.is_some() {
-                    failure.concurrency_wait_policy = Some(
-                        crate::operation_runner::plan_execution::saturated_wait_policy(
-                            &expanded,
-                            &exhaustion,
-                        ),
-                    );
-                }
-                failure.recovery_candidates = Some(expanded);
-                return Err(failure);
+    let preplan = match crate::operation_runner::plan_execution::run_v3_plan_execution_preplan_operator_with_active_keys(
+        standardized.body.clone(),
+        manifest.clone(),
+        crate::operation_runner::plan_execution::V3PlanExecutionTargetSource::OpaqueHit(resolved_target.opaque_hit),
+        standardized.failure_session_scope.clone(),
+        provider_health,
+        active_keys,
+        now_epoch_ms,
+        deterministic_sample,
+        crate::operation_runner::plan_execution::V3PlanExecutionModePolicy::responses_entry(allowed_modes.clone(), standardized.request_purpose),
+    ) {
+        Ok(preplan) => preplan,
+        Err(crate::operation_runner::plan_execution::V3PlanExecutionStop::Exhausted { expanded, exhaustion, .. }) => {
+            let mut failure = protocol_plan_source_failure(
+                crate::shared_parts::direct_plain_error(
+                    V3ErrorSourceKind::TargetPoolExhausted,
+                    "V3Target10ConcreteProviderSelected",
+                    "selected_target_exhausted",
+                    format!("{} candidates unavailable", exhaustion.attempted_candidates.len()),
+                ),
+                trace,
+            );
+            if exhaustion.has_concurrency_saturated() || exhaustion.sticky_slot_wait.is_some() {
+                failure.concurrency_wait_policy = Some(crate::operation_runner::plan_execution::saturated_wait_policy(&expanded, &exhaustion));
             }
-            Err(crate::operation_runner::plan_execution::V3PlanExecutionStop::Failed(source)) => {
-                return Err(protocol_plan_failure(source, trace))
-            }
-            Err(crate::operation_runner::plan_execution::V3PlanExecutionStop::OperatorFault(
-                fault,
-            )) => return Err(crate::kernel::protocol_plan_operator_fault(fault, trace)),
-        };
+            failure.recovery_candidates = Some(expanded);
+            return Err(failure);
+        }
+        Err(crate::operation_runner::plan_execution::V3PlanExecutionStop::Failed(source)) => return Err(protocol_plan_failure(source, trace)),
+        Err(crate::operation_runner::plan_execution::V3PlanExecutionStop::OperatorFault(fault)) => return Err(crate::kernel::protocol_plan_operator_fault(fault, trace)),
+    };
     trace.push("V3Target08KindClassified");
     trace.push("V3Target09CandidateSetExpanded");
     trace.push("V3Target10ConcreteProviderSelected");
     trace.push("V3Execution11ProtocolDecision");
-    let protocol_candidate_keys =
-        if standardized.request_purpose == crate::nodes::V3RequestPurpose::NativeCompaction {
-            preplan
-                .expanded
-                .candidates
-                .iter()
-                .map(candidate_key)
-                .collect()
-        } else {
-            match crate::nodes::v3_protocol_candidate_keys_for_decision_mode(
-                &preplan.expanded,
-                "responses",
-                &allowed_modes,
-                preplan.protocol_decision.mode,
-            ) {
-                Ok(keys) => keys,
-                Err(source) => return Err(protocol_plan_source_failure(source, trace)),
-            }
-        };
+    let protocol_candidate_keys = if standardized.request_purpose == crate::nodes::V3RequestPurpose::NativeCompaction {
+        preplan.expanded.candidates.iter().map(candidate_key).collect()
+    } else {
+        match crate::nodes::v3_protocol_candidate_keys_for_decision_mode(&preplan.expanded, "responses", &allowed_modes, preplan.protocol_decision.mode) {
+            Ok(keys) => keys,
+            Err(source) => return Err(protocol_plan_source_failure(source, trace)),
+        }
+    };
     Ok(V3ResponsesProtocolExecutionPlan {
         request_origin_kind: crate::operation_runner::V3RequestOriginKind::ClientEntry,
         refill_prefix: Default::default(),
@@ -323,32 +203,18 @@ fn plan_v3_responses_protocol_execution_with_captured_target(
     })
 }
 
-fn protocol_plan_failure(
-    source: V3Error01SourceRaised,
-    node_trace: Vec<&'static str>,
-) -> V3ResponsesProtocolExecutionPlanFailure {
-    V3ResponsesProtocolExecutionPlanFailure {
-        source: Box::new(source),
-        node_trace,
-        error_operator_fault: None,
-        recovery_candidates: None,
-        concurrency_wait_policy: None,
-    }
+fn protocol_plan_failure(source: V3Error01SourceRaised, node_trace: Vec<&'static str>) -> V3ResponsesProtocolExecutionPlanFailure {
+    V3ResponsesProtocolExecutionPlanFailure { source: Box::new(source), node_trace, error_operator_fault: None, recovery_candidates: None, concurrency_wait_policy: None }
 }
 
-pub(crate) fn protocol_plan_source_failure(
-    source: crate::shared_parts::V3DirectSourceError,
-    node_trace: Vec<&'static str>,
-) -> V3ResponsesProtocolExecutionPlanFailure {
+pub(crate) fn protocol_plan_source_failure(source: crate::shared_parts::V3DirectSourceError, node_trace: Vec<&'static str>) -> V3ResponsesProtocolExecutionPlanFailure {
     match source {
         Ok(source) => protocol_plan_failure(source, node_trace),
         Err(fault) => crate::kernel::protocol_plan_operator_fault(fault, node_trace),
     }
 }
 
-pub(crate) async fn execute_v3_responses_direct_runtime_kernel_with_transport_debug_core<
-    T: ResponsesTransport,
->(
+pub(crate) async fn execute_v3_responses_direct_runtime_kernel_with_transport_debug_core<T: ResponsesTransport>(
     state: V3ResponsesDirectRuntimeCoreState,
     manifest: &V3Config05ManifestPublished,
     raw: V3Server03HttpRequestRaw,
@@ -359,9 +225,7 @@ pub(crate) async fn execute_v3_responses_direct_runtime_kernel_with_transport_de
 ) -> V3ResponsesDirectRuntimeOutput {
     let scope = match debug.start_trace(&raw.server_id, &raw.request_id, &raw.execution_id) {
         Ok(scope) => scope,
-        Err(error) => {
-            return debug_error_output("V3Debug01TraceContextStarted", error, &hook_registry)
-        }
+        Err(error) => return debug_error_output("V3Debug01TraceContextStarted", error, &hook_registry),
     };
     if let Err(error) = debug.capture_raw_request(&scope, raw.body.clone()) {
         return debug_error_output("V3Debug02RawRequestCaptured", error, &hook_registry);
@@ -370,34 +234,18 @@ pub(crate) async fn execute_v3_responses_direct_runtime_kernel_with_transport_de
     let output = crate::attempt_recovery::scope_snapshot_capture(
         debug.should_capture_snapshot_stage("provider-request"),
         debug.should_capture_snapshot_stage("provider-response"),
-        execute_v3_responses_direct_runtime_kernel_core(
-            state,
-            manifest,
-            raw,
-            hook_registry,
-            transport,
-        ),
+        execute_v3_responses_direct_runtime_kernel_core(state, manifest, raw, hook_registry, transport),
     )
     .await;
 
     if node_publication == V3DirectDebugNodePublication::Runtime {
         for node_id in &output.node_trace {
-            if let Err(error) = debug.record_node_event(
-                &scope,
-                *node_id,
-                "executed",
-                output
-                    .error_chain
-                    .as_ref()
-                    .map(|chain| json!({"error_chain": chain})),
-            ) {
+            if let Err(error) = debug.record_node_event(&scope, *node_id, "executed", output.error_chain.as_ref().map(|chain| json!({"error_chain": chain}))) {
                 return debug_error_output("V3Debug01NodeEventRegistered", error, &hook_registry);
             }
         }
     }
-    if let Err(error) =
-        debug.capture_raw_response(&scope, client_payload_debug_value(&output.client_payload))
-    {
+    if let Err(error) = debug.capture_raw_response(&scope, client_payload_debug_value(&output.client_payload)) {
         if node_publication == V3DirectDebugNodePublication::ServerCloseout {
             eprintln!("V3 Direct response capture failed; retaining the composed runtime outcome: {error}");
         } else {
@@ -419,40 +267,28 @@ impl ResponsesTransport for V3DryRunNoNetworkTransport {
         true
     }
 
-    async fn send(
-        &self,
-        request: V3Transport13ResponsesHttpRequest,
-    ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
+    async fn send(&self, request: V3Transport13ResponsesHttpRequest) -> Result<V3ProviderResp14Raw, V3ProviderError> {
         if let Ok(mut captured) = self.captured_provider_request.lock() {
             *captured = Some(request.provider_request_projection());
         }
-        if let Some(response) =
-            crate::hub_v1::captured_provider_response_for_dry_run(&request, &self.response_payload)
-        {
+        if let Some(response) = crate::hub_v1::captured_provider_response_for_dry_run(&request, &self.response_payload) {
             return response;
         }
         Ok(V3ProviderResp14Raw::from_json(
             request.request_id(),
             request.provider_id(),
             200,
-            vec![V3ProviderResponseHeader {
-                name: "content-type".to_string(),
-                value: b"application/json".to_vec(),
-            }],
-            serde_json::to_vec(&self.response_payload).map_err(|error| {
-                V3ProviderError::ResponseBody {
-                    request_id: request.request_id().to_string(),
-                    provider_id: request.provider_id().to_string(),
-                    reason: error.to_string(),
-                }
+            vec![V3ProviderResponseHeader { name: "content-type".to_string(), value: b"application/json".to_vec() }],
+            serde_json::to_vec(&self.response_payload).map_err(|error| V3ProviderError::ResponseBody {
+                request_id: request.request_id().to_string(),
+                provider_id: request.provider_id().to_string(),
+                reason: error.to_string(),
             })?,
         ))
     }
 }
 
-async fn collect_v3_response_dry_run_client_payload(
-    payload: &mut V3Resp15ClientPayload,
-) -> Result<Value, String> {
+async fn collect_v3_response_dry_run_client_payload(payload: &mut V3Resp15ClientPayload) -> Result<Value, String> {
     let body = std::mem::replace(&mut payload.body, V3ClientBody::Bytes(Vec::new()));
     let body = match body {
         V3ClientBody::Json(body) => json!({"bodyKind": "json", "body": body}),
@@ -489,30 +325,12 @@ async fn collect_v3_response_dry_run_client_payload(
         "status": payload.status,
         "headers": payload.headers,
     });
-    projection
-        .as_object_mut()
-        .expect("client response projection must be an object")
-        .extend(
-            body.as_object()
-                .expect("client response body projection must be an object")
-                .clone(),
-        );
+    projection.as_object_mut().expect("client response projection must be an object").extend(body.as_object().expect("client response body projection must be an object").clone());
     Ok(projection)
 }
 
-pub async fn execute_v3_responses_direct_dry_run_runtime(
-    fixture: V3DryRunFixture,
-    manifest: &V3Config05ManifestPublished,
-    debug: &V3DebugRuntime,
-) -> crate::V3FoundationRuntimeOutput {
-    execute_v3_responses_direct_dry_run_runtime_with_client_identity(
-        fixture,
-        manifest,
-        debug,
-        None,
-        Vec::new(),
-    )
-    .await
+pub async fn execute_v3_responses_direct_dry_run_runtime(fixture: V3DryRunFixture, manifest: &V3Config05ManifestPublished, debug: &V3DebugRuntime) -> crate::V3FoundationRuntimeOutput {
+    execute_v3_responses_direct_dry_run_runtime_with_client_identity(fixture, manifest, debug, None, Vec::new()).await
 }
 
 pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
@@ -522,8 +340,7 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
     initial_plan: Option<&V3ResponsesProtocolExecutionPlan>,
     client_identity_headers: Vec<(String, String)>,
 ) -> crate::V3FoundationRuntimeOutput {
-    let response_replay =
-        crate::hub_v1::is_captured_provider_response_for_dry_run(&fixture.response_payload);
+    let response_replay = crate::hub_v1::is_captured_provider_response_for_dry_run(&fixture.response_payload);
     if let Err(error) = debug.register_dry_run_fixture(fixture.clone()) {
         return crate::project_v3_debug_failure("V3DryRunFixtureRegistered", error);
     }
@@ -534,23 +351,15 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
     let execution_id = format!("dry-run-exec-{}", fixture.fixture_id);
     let scope = match debug.start_trace(&fixture.server_id, &request_id, &execution_id) {
         Ok(scope) => scope,
-        Err(error) => {
-            return crate::project_v3_debug_failure("V3Debug01TraceContextStarted", error)
-        }
+        Err(error) => return crate::project_v3_debug_failure("V3Debug01TraceContextStarted", error),
     };
     let session_id = match debug.start_snapshot_session(&scope, "dry-run") {
         Ok(session_id) => session_id,
         Err(error) => return crate::project_v3_debug_failure("V3SnapshotSessionStarted", error),
     };
     let captured_provider_request = Arc::new(Mutex::new(None));
-    let transport = V3DryRunNoNetworkTransport {
-        response_payload: fixture.response_payload.clone(),
-        captured_provider_request: Arc::clone(&captured_provider_request),
-    };
-    let dry_port = manifest
-        .servers
-        .get(&fixture.server_id)
-        .map(|server| server.port);
+    let transport = V3DryRunNoNetworkTransport { response_payload: fixture.response_payload.clone(), captured_provider_request: Arc::clone(&captured_provider_request) };
+    let dry_port = manifest.servers.get(&fixture.server_id).map(|server| server.port);
     let dry_pipeline_id = format!("dry-pipeline-{}", fixture.fixture_id);
     // Normalize the fixture under its isolated identity while reusing routing.
     let core_state = match initial_plan {
@@ -573,19 +382,11 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
             pipeline_id: Some(dry_pipeline_id.clone()),
             failure_session_scope: V3ProviderFailureSessionScope::new(
                 &fixture.server_id,
-                manifest
-                    .servers
-                    .get(&fixture.server_id)
-                    .map(|server| server.routing_group.as_str())
-                    .unwrap_or("dry-run"),
+                manifest.servers.get(&fixture.server_id).map(|server| server.routing_group.as_str()).unwrap_or("dry-run"),
                 "dry-run",
             )
             .expect("dry-run failure session scope")
-            .with_transport_handoff_scope(
-                dry_pipeline_id,
-                dry_port.expect("dry-run server port"),
-                1,
-            )
+            .with_transport_handoff_scope(dry_pipeline_id, dry_port.expect("dry-run server port"), 1)
             .expect("dry-run transport handoff scope"),
             request_id,
             execution_id,
@@ -600,14 +401,8 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
         V3DirectDebugNodePublication::Runtime,
     )
     .await;
-    if let Some(index) = output
-        .node_trace
-        .iter()
-        .position(|node| *node == "V3Transport13ResponsesHttpRequest")
-    {
-        output
-            .node_trace
-            .insert(index + 1, "V3DryRunNoNetworkTerminalEffect");
+    if let Some(index) = output.node_trace.iter().position(|node| *node == "V3Transport13ResponsesHttpRequest") {
+        output.node_trace.insert(index + 1, "V3DryRunNoNetworkTerminalEffect");
     }
     let client_response = if response_replay {
         match collect_v3_response_dry_run_client_payload(&mut output.client_payload).await {
@@ -617,10 +412,7 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
             }
             Err(error) => {
                 let _ = debug.release_snapshot_session(&scope, &session_id);
-                return crate::project_v3_debug_failure(
-                    "V3DryRunResponseReplayCaptured",
-                    V3DebugError::MalformedFixture(error),
-                );
+                return crate::project_v3_debug_failure("V3DryRunResponseReplayCaptured", V3DebugError::MalformedFixture(error));
             }
         }
     } else {
@@ -628,32 +420,19 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
     };
     output.node_trace.push("V3Server16HttpFrame");
     for node_id in ["V3DryRunNoNetworkTerminalEffect", "V3Server16HttpFrame"] {
-        if let Err(error) = debug.record_node_event(
-            &scope,
-            node_id,
-            "dry_run",
-            Some(json!({"terminal_effect": "no_network_send"})),
-        ) {
+        if let Err(error) = debug.record_node_event(&scope, node_id, "dry_run", Some(json!({"terminal_effect": "no_network_send"}))) {
             let _ = debug.release_snapshot_session(&scope, &session_id);
             return crate::project_v3_debug_failure("V3Debug01NodeEventRegistered", error);
         }
     }
     for node_id in &output.node_trace {
-        if let Err(error) = debug.record_snapshot(
-            &scope,
-            &session_id,
-            *node_id,
-            json!({"node_id": node_id, "dry_run": true}),
-        ) {
+        if let Err(error) = debug.record_snapshot(&scope, &session_id, *node_id, json!({"node_id": node_id, "dry_run": true})) {
             let _ = debug.release_snapshot_session(&scope, &session_id);
             return crate::project_v3_debug_failure("V3SnapshotNodeCaptured", error);
         }
     }
     let transient_snapshots = match debug.snapshots() {
-        Ok(snapshots) => snapshots
-            .into_iter()
-            .filter(|snapshot| snapshot.session_id == session_id)
-            .collect::<Vec<_>>(),
+        Ok(snapshots) => snapshots.into_iter().filter(|snapshot| snapshot.session_id == session_id).collect::<Vec<_>>(),
         Err(error) => {
             let _ = debug.release_snapshot_session(&scope, &session_id);
             return crate::project_v3_debug_failure("V3SnapshotProjectionRead", error);
@@ -668,22 +447,9 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
         "provider_network_send": false,
         "message": "routecodex provider-request dry-run stopped before provider send"
     });
-    let provider_request = captured_provider_request
-        .lock()
-        .ok()
-        .and_then(|captured| captured.clone())
-        .map(|request| debug.project_verbatim(request))
-        .unwrap_or_else(|| json!(null));
-    let dry_run_status = if response_replay || provider_request.is_null() {
-        output.client_payload.status
-    } else {
-        200
-    };
-    let kind = if response_replay {
-        "provider_response"
-    } else {
-        "provider_request"
-    };
+    let provider_request = captured_provider_request.lock().ok().and_then(|captured| captured.clone()).map(|request| debug.project_verbatim(request)).unwrap_or_else(|| json!(null));
+    let dry_run_status = if response_replay || provider_request.is_null() { output.client_payload.status } else { 200 };
+    let kind = if response_replay { "provider_response" } else { "provider_request" };
     crate::V3FoundationRuntimeOutput {
         status: dry_run_status,
         body: json!({
@@ -716,10 +482,7 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
             }
         }),
         debug_node: "V3DryRunNoNetworkTerminalEffect",
-        error_node: output
-            .error_chain
-            .as_ref()
-            .map_or("none", |_| "V3Error06ClientProjected"),
+        error_node: output.error_chain.as_ref().map_or("none", |_| "V3Error06ClientProjected"),
         error_chain: output.error_chain.unwrap_or_default(),
         node_trace: output.node_trace,
         stopped_before_provider_send: true,

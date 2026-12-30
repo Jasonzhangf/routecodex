@@ -40,6 +40,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 pub use routecodex_v3_protocol_ir::direct_request_key_hooks;
+#[rustfmt::skip]
 #[path = "kernel/direct_runtime_helpers_stream.rs"]
 pub(crate) mod direct_runtime_helpers_stream;
 pub(crate) use crate::direct_thinking_compat::wrap_v3_direct_responses_thinking_tag_consumer_stream;
@@ -47,6 +48,7 @@ pub(crate) use direct_runtime_helpers_stream::wrap_direct_sse_provider_event_jso
 pub(crate) use direct_runtime_helpers_stream::{
     require_static_hooks, runtime_source, validate_initial_direct_plan,
 };
+#[rustfmt::skip]
 #[path = "kernel/direct_protocol_plan.rs"]
 mod direct_protocol_plan;
 pub use direct_protocol_plan::{
@@ -57,6 +59,7 @@ pub use direct_protocol_plan::{
 };
 pub(crate) use direct_state::protocol_plan_operator_fault;
 mod direct_client_sse_collapse;
+#[rustfmt::skip]
 mod direct_execution_control;
 mod direct_runtime_timing;
 mod direct_sse_consumers;
@@ -91,7 +94,9 @@ pub use default_transport::{
     default_provider_transport_handoff_checkpoints,
     restore_default_provider_transport_handoff_checkpoints,
 };
+#[rustfmt::skip]
 mod direct_kernel_entrypoints;
+#[rustfmt::skip]
 mod direct_state;
 pub use direct_kernel_entrypoints::{
     execute_v3_responses_direct_runtime_kernel,
@@ -256,7 +261,9 @@ async fn execute_v3_responses_direct_runtime_kernel_core_resident<
     .await
 }
 
+#[rustfmt::skip]
 mod direct_runtime_helpers;
+#[rustfmt::skip]
 mod v3_direct_core;
 use direct_runtime_helpers::{
     build_v3_direct_source_raised_external, v3_direct_retired_continuation_error,
