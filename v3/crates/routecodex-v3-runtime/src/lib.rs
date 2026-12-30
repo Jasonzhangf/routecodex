@@ -84,9 +84,9 @@ pub use nodes::*;
 pub use operation_runner::provider_request::V3DirectOutboundHooks;
 pub use operation_runner::v3_dagpipe_inspect_report;
 pub use provider_failure_runtime_policy::{
-    build_v3_provider_global_probe_target, probe_v3_provider_global_target,
-    V3ProviderDiagnosticOutcome, V3ProviderFailureRuntimeHealth, V3ProviderHealthProbeFailure,
-    V3RelayErrorOperatorFault,
+    build_v3_provider_global_probe_target, model_failover::configure_v3_provider_model_failovers,
+    probe_v3_provider_global_target, V3ProviderDiagnosticOutcome, V3ProviderFailureRuntimeHealth,
+    V3ProviderHealthProbeFailure, V3RelayErrorOperatorFault,
 };
 pub use route_policy::*;
 pub use routecodex_v3_protocol_ir::direct_request_key_hooks::{

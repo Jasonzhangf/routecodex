@@ -4,9 +4,9 @@ use crate::{
     V3ProviderAccountRotation, V3ProviderAuthAuthoringConfig, V3ProviderAuthEntryAuthoringConfig,
     V3ProviderAuthType, V3ProviderAuthoringConfig, V3ProviderConcurrencyAuthoringConfig,
     V3ProviderHealthAuthoringConfig, V3ProviderInterfaceAuthoringConfig,
-    V3ProviderModelAuthoringConfig, V3ProviderRequestCleanupAuthoringConfig,
-    V3ProviderResponsesAuthoringConfig, V3ProviderSupplyKind, V3ResponsesTransportKind,
-    V3StreamingPolicy, V3WebSearchExecutionMode,
+    V3ProviderModelAuthoringConfig, V3ProviderModelFailover,
+    V3ProviderRequestCleanupAuthoringConfig, V3ProviderResponsesAuthoringConfig,
+    V3ProviderSupplyKind, V3ResponsesTransportKind, V3StreamingPolicy, V3WebSearchExecutionMode,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -150,9 +150,20 @@ pub(crate) fn compile_provider_directory(
         // An empty selection means the route uses the provider default model.
         // Keep the directory model table intact so validation can verify that
         // default_model is a canonical key before runtime target expansion.
+        let selected_models_expanded = if !selected_models.is_empty() {
+            v3.model_failover.as_ref().map(|mf| {
+                let mut expanded = selected_models.clone();
+                expanded.extend(mf.models.iter().cloned());
+                expanded
+            })
+        } else {
+            None
+        };
         let models = compile_v2_provider_models(
             provider.models,
-            (!selected_models.is_empty()).then_some(selected_models),
+            selected_models_expanded
+                .as_ref()
+                .or_else(|| (!selected_models.is_empty()).then_some(selected_models)),
         );
         providers.insert(
             provider_id.clone(),
@@ -163,6 +174,7 @@ pub(crate) fn compile_provider_directory(
                 default_model: provider.default_model,
                 auth,
                 account_rotation: v3.account_rotation,
+                model_failover: v3.model_failover,
                 models,
                 responses,
                 concurrency: provider.concurrency.map(|concurrency| {
@@ -511,6 +523,13 @@ pub struct V2ProviderV3Config {
         skip_serializing_if = "Option::is_none"
     )]
     pub account_rotation: Option<V3ProviderAccountRotation>,
+    #[serde(
+        default,
+        rename = "model_failover",
+        alias = "modelFailover",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub model_failover: Option<V3ProviderModelFailover>,
     #[serde(default, rename = "reasoning_effort")]
     pub reasoning_effort: Option<V3ReasoningEffort>,
     #[serde(default)]

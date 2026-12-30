@@ -899,3 +899,36 @@ fn single_slot_failure_rotation_persists_across_restart() {
 
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
+
+#[test]
+fn model_failovers_persist_reload_and_load_legacy_files() {
+    let path = temp_rotation_path("model-failover");
+    let state = V3ActiveKeySelectionState::from_file(&path).unwrap();
+    state.with_model_failovers(true, |rings, retained| {
+        rings.insert(
+            "xc".into(),
+            routecodex_v3_target::V3ProviderModelFailoverRing {
+                models: vec!["gpt-6.3-astra".into(), "gpt-6.1-sol".into()],
+                active_index: 1,
+                failed_in_cycle: 1,
+                exhausted: false,
+            },
+        );
+        retained.insert("xc".into(), "gpt-6.1-sol".into());
+        ((), true)
+    });
+    let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(raw["model_failovers"]["xc"], "gpt-6.1-sol");
+
+    let reloaded = V3ActiveKeySelectionState::from_file(&path).unwrap();
+    let saved = reloaded.with_model_failovers(false, |_, retained| (retained.clone(), false));
+    assert_eq!(saved.get("xc").map(String::as_str), Some("gpt-6.1-sol"));
+
+    // Legacy file without model_failovers loads cleanly.
+    std::fs::write(&path, br#"{"holds":[]}"#).unwrap();
+    let legacy = V3ActiveKeySelectionState::from_file(&path).unwrap();
+    let empty = legacy.with_model_failovers(false, |_, retained| (retained.clone(), false));
+    assert!(empty.is_empty());
+
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
