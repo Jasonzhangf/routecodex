@@ -5,7 +5,6 @@
 //! done, and terminal frame). Transport-level attempt budget sealing stays in
 //! runtime; this module owns the protocol JSON and frame content only.
 
-use crate::registry::embedded_protocol_ir;
 use crate::types::ProtocolId;
 use routecodex_v3_config::table_fsm;
 use routecodex_v3_config::table_fsm::l0_chips::{eval_slice_flag_pla, V3L0FlagPlaRow};
@@ -165,31 +164,16 @@ pub fn project_v3_responses_client_completed_response(response: &Value) -> Resul
     normalize_v3_responses_response_via_protocol_ir(&client_response)
 }
 
-fn normalize_v3_responses_response_via_protocol_ir(payload: &Value) -> Result<Value, String> {
-    if !payload.is_object() {
-        return Err("protocol IR Responses response payload must be an object".to_string());
-    }
-    let bytes = serde_json::to_vec(payload)
-        .map_err(|error| format!("protocol IR Responses response serialization failed: {error}"))?;
-    let state = embedded_protocol_ir()
-        .ok_or_else(|| "protocol IR embedded responses registry failed".to_string())?;
-    let engine = state.engine();
-    let output = match engine
-        .decode_response(ProtocolId::Responses, &bytes)
-        .and_then(|decoded| engine.encode_response(ProtocolId::Responses, decoded.value))
-        .and_then(|encoded| encoded.to_bytes())
-    {
-        Ok(output) => output,
-        Err(_) => {
-            // Client/provided field-type validation is owned by existing
-            // downstream typed validation; keep malformed payloads intact so
-            // that validation still projects its declared typed failure instead
-            // of being narrowed into an inbound decode error.
-            return Ok(payload.clone());
-        }
-    };
-    serde_json::from_slice(&output)
-        .map_err(|error| format!("protocol IR Responses response output parse failed: {error}"))
+pub(crate) fn normalize_v3_responses_response_via_protocol_ir(
+    payload: &Value,
+) -> Result<Value, String> {
+    crate::registry::roundtrip_embedded_protocol_json(
+        payload,
+        ProtocolId::Responses,
+        crate::registry::IrJsonSurface::Response,
+        "Responses response",
+        "responses",
+    )
 }
 
 pub fn materialize_v3_responses_terminal_usage(response: &mut Value) {

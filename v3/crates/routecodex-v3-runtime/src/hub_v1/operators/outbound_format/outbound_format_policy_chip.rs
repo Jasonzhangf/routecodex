@@ -1,36 +1,20 @@
 // @chip:circuit-pure
 //! Pure outbound-format selection policy circuit.
 //!
-//! The table below is the single owner for provider-wire target names. The
-//! `StaticChain` circuit resolves the standard transport intent (`stream`
-//! emission) from entry/target/intent facts; protocol field projection and
-//! role/part classification live in `routecodex-v3-protocol-ir`.
+//! The `StaticChain` circuit resolves the standard transport intent (`stream`
+//! emission) from entry/target/intent facts; target names and protocol field
+//! projection live in `routecodex-v3-protocol-ir`.
 
-use super::request_outbound_format::V3OutboundTargetProtocol;
 use appsdk_chip_compiler::compile_chips;
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::{cmp, logic};
-use routecodex_v3_config::table_fsm::select;
 
 use crate::hub_v1::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
 
-// @table:decisions object=OutboundTargetName module=outbound-format
-const OUTBOUND_TARGET_NAMES: &[(V3OutboundTargetProtocol, &str)] = &[
-    (V3OutboundTargetProtocol::OpenAiResponses, "responses"),
-    (V3OutboundTargetProtocol::OpenAiChat, "openai_chat"),
-    (V3OutboundTargetProtocol::Anthropic, "anthropic"),
-    (V3OutboundTargetProtocol::Gemini, "gemini"),
-];
+/// Cold policy slot retained for the typed pure circuit.
+pub(crate) struct V3OutboundFormatPolicyColdTable;
 
-/// Cold policy carrying the outbound target name table. The pure lookup
-/// helper reads through this typed cold slot; no `()` policy.
-pub(crate) struct V3OutboundFormatPolicyColdTable {
-    outbound_names: &'static [(V3OutboundTargetProtocol, &'static str)],
-}
-
-const DEFAULT_COLD: V3OutboundFormatPolicyColdTable = V3OutboundFormatPolicyColdTable {
-    outbound_names: OUTBOUND_TARGET_NAMES,
-};
+const DEFAULT_COLD: V3OutboundFormatPolicyColdTable = V3OutboundFormatPolicyColdTable;
 
 /// Hot transport-intent facts sampled at the outbound request boundary.
 pub(crate) struct OutboundTransportFacts {
@@ -126,28 +110,9 @@ pub(crate) fn emit_standard_stream(
         .expect("transport intent circuit resolves every entry/target/intent combination")
 }
 
-/// Outbound target selector -> registered outbound wire name.
-pub(crate) fn outbound_target_name(target: V3OutboundTargetProtocol) -> &'static str {
-    select(DEFAULT_COLD.outbound_names, |row| cmp::eq(row.0, target))
-        .map(|row| row.1)
-        .expect("outbound target name table covers every target protocol")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn outbound_target_names_cover_every_target() {
-        for target in [
-            V3OutboundTargetProtocol::OpenAiResponses,
-            V3OutboundTargetProtocol::OpenAiChat,
-            V3OutboundTargetProtocol::Anthropic,
-            V3OutboundTargetProtocol::Gemini,
-        ] {
-            assert!(!outbound_target_name(target).is_empty());
-        }
-    }
 
     #[test]
     fn transport_stream_matches_the_original_guarded_condition() {

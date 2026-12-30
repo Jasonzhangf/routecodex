@@ -1,9 +1,10 @@
 use super::{
-    project_v3_anthropic_message_as_responses_response_with_context,
-    ProviderRespCompat02ProviderCompat, V3AnthropicResponsesProjectionContext,
-    V3HubProviderWireProtocol, V3HubResponseNormalizedKind, V3HubTransportIntent,
-    V3ProviderRespInbound01Raw,
+    ProviderRespCompat02ProviderCompat, V3HubProviderWireProtocol, V3HubResponseNormalizedKind,
+    V3HubTransportIntent, V3ProviderRespInbound01Raw,
 };
+use routecodex_v3_protocol_ir::anthropic_codec::V3AnthropicResponsesProjectionContext;
+use routecodex_v3_protocol_ir::protocol_json_normalize as ir_json;
+use routecodex_v3_protocol_ir::response_inbound_normalize as ir_resp;
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -49,10 +50,7 @@ pub fn build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_reque
         == V3HubProviderWireProtocol::Anthropic
         && input.raw().transport_intent == V3HubTransportIntent::Json
     {
-        chat_request
-            .map(V3AnthropicResponsesProjectionContext::from_chat_canonical_request)
-            .transpose()
-            .map_err(|error| error.to_string())?
+        ir_resp::build_anthropic_projection_context(chat_request)?
     } else {
         None
     };
@@ -63,11 +61,8 @@ pub fn build_v3_hub_resp_inbound_02_from_provider_resp_compat_02_with_chat_reque
             normalized.normalize_gemini_business_response(request_id)?;
         }
         if normalized.source_terminal_reason.is_none() {
-            normalized.source_terminal_reason = normalized
-                .provider_payload()
-                .get("finishReason")
-                .and_then(Value::as_str)
-                .map(str::to_owned);
+            normalized.source_terminal_reason =
+                ir_resp::gemini_finish_reason(normalized.provider_payload());
         }
     }
     Ok(normalized)
@@ -77,16 +72,10 @@ pub(super) fn normalize_provider_response_with_context(
     mut input: ProviderRespCompat02ProviderCompat,
     projection_context: Option<&V3AnthropicResponsesProjectionContext>,
 ) -> Result<V3HubRespInbound02Normalized, String> {
-    let source_terminal_reason = input
-        .raw()
-        .payload
-        .0
-        .get("stop_reason")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    let source_terminal_reason = ir_resp::source_stop_reason(&input.raw().payload.0);
     let source_terminal_completed = input.raw().provider_protocol
         == V3HubProviderWireProtocol::Responses
-        && input.raw().payload.0.get("status").and_then(Value::as_str) == Some("completed");
+        && ir_resp::is_completed_responses_payload(&input.raw().payload.0);
     let mut semantic_protocol = input.raw().provider_protocol;
     if input.raw().provider_protocol == V3HubProviderWireProtocol::Anthropic {
         match input.raw().transport_intent {
@@ -100,20 +89,15 @@ pub(super) fn normalize_provider_response_with_context(
                         &default_context
                     }
                 };
-                let native_context;
-                let context = if input.raw().entry_protocol == super::V3HubEntryProtocol::Anthropic
-                    && input.raw().source_provider_protocol == V3HubProviderWireProtocol::Anthropic
-                {
-                    native_context = context.clone().with_native_search_blocks();
-                    &native_context
-                } else {
-                    context
-                };
-                let canonical = project_v3_anthropic_message_as_responses_response_with_context(
-                    input.raw().payload.0.as_ref(),
+                let native_context = ir_resp::select_anthropic_projection_context(
                     context,
-                )
-                .map_err(|error| error.to_string())?;
+                    input.raw().entry_protocol == super::V3HubEntryProtocol::Anthropic,
+                    input.raw().source_provider_protocol == V3HubProviderWireProtocol::Anthropic,
+                );
+                let canonical = ir_resp::project_anthropic_json_response(
+                    input.raw().payload.0.as_ref(),
+                    &native_context,
+                )?;
                 input.raw_mut().payload.0 = Arc::new(canonical);
                 semantic_protocol = V3HubProviderWireProtocol::Responses;
             }
@@ -126,9 +110,7 @@ pub(super) fn normalize_provider_response_with_context(
     }
     if input.raw().provider_protocol == V3HubProviderWireProtocol::Responses {
         let source_payload = input.raw().payload.0.clone();
-        let normalized = super::protocol_ir_bridge::normalize_v3_json_via_protocol_ir::<
-            super::protocol_ir_bridge::ResponsesResponseRoundtrip,
-        >(source_payload.as_ref())?;
+        let normalized = ir_json::normalize_v3_responses_response_json(source_payload.as_ref())?;
         if normalized != *source_payload {
             input.raw_mut().payload.0 = Arc::new(normalized);
         }
@@ -174,7 +156,9 @@ impl V3HubRespInbound02Normalized {
         let raw = self.provider_raw();
         raw.entry_protocol == super::V3HubEntryProtocol::Anthropic
             && raw.source_provider_protocol == V3HubProviderWireProtocol::Anthropic
-            && super::anthropic_response_has_native_search_result(self.provider_payload())
+            && routecodex_v3_protocol_ir::anthropic_response_outbound::anthropic_response_has_native_search_result(
+                self.provider_payload(),
+            )
     }
 
     pub(crate) fn provider_payload_mut(&mut self) -> &mut Arc<Value> {

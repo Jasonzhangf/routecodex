@@ -13,8 +13,6 @@ pub use common::{
     V3HubTransportIntent, V3ProviderCompatProfileId,
 };
 pub use common::{V3HubExecutionMode, V3HubProviderWireProtocol};
-#[path = "hub_v1/protocol_ir_bridge.rs"]
-mod protocol_ir_bridge;
 mod provider_compat_error;
 pub(crate) use provider_compat_error::classify_v3_provider_compat_error;
 pub(crate) use provider_compat_error::provider_request_payload_source;
@@ -71,7 +69,7 @@ pub(crate) use stream_transducer::SseStreamTransducer;
 mod outbound_format_policy_chip;
 #[path = "hub_v1/operators/outbound_format/request_outbound_format.rs"]
 mod request_outbound_format;
-pub(crate) use outbound_format_policy_chip::{emit_standard_stream, outbound_target_name};
+pub(crate) use outbound_format_policy_chip::emit_standard_stream;
 pub(crate) use request_outbound_format::{
     build_v3_anthropic_provider_request_source_from_chat_canonical_with_drops,
     build_v3_openai_chat_standard_request_from_chat_canonical_recording,
@@ -131,10 +129,8 @@ mod relay_request;
 pub use relay_request::*;
 #[path = "hub_v1/operators/chat_process_resp/tool_thinking_hooks.rs"]
 mod tool_thinking_hooks;
+pub use routecodex_v3_protocol_ir::anthropic_codec::*;
 pub use tool_thinking_hooks::*;
-#[path = "hub_v1/codecs/anthropic/anthropic_codec.rs"]
-mod anthropic_codec;
-pub use anthropic_codec::*;
 #[path = "hub_v1/codecs/gemini/gemini_codec.rs"]
 mod gemini_codec;
 #[path = "hub_v1/codecs/gemini/gemini_responses_codec.rs"]

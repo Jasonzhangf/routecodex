@@ -6,6 +6,7 @@ use crate::tables::{
     DirectionTables, FieldRule, NodeRuleSet, Predicate, ProtocolAdapterTable, RuleOp,
 };
 use crate::types::{Direction, NodeKind, ProtocolId};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
@@ -1094,4 +1095,47 @@ pub(crate) fn embedded_protocol_ir() -> Option<&'static EmbeddedProtocolIr> {
             Some(EmbeddedProtocolIr { hooks, registry })
         })
         .as_ref()
+}
+
+/// Direction of a JSON-roundtrip normalization through the embedded IR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IrJsonSurface {
+    Request,
+    Response,
+}
+
+/// Decode/encode a JSON payload through the embedded unified IR engine.
+/// Malformed payloads that fail engine decode/encode pass through intact so
+/// downstream typed validation still owns their declared failure.
+pub(crate) fn roundtrip_embedded_protocol_json(
+    payload: &Value,
+    protocol: ProtocolId,
+    surface_kind: IrJsonSurface,
+    surface: &str,
+    registry_label: &str,
+) -> Result<Value, String> {
+    if !payload.is_object() {
+        return Err(format!("protocol IR {surface} payload must be an object"));
+    }
+    let bytes = serde_json::to_vec(payload)
+        .map_err(|error| format!("protocol IR {surface} serialization failed: {error}"))?;
+    let state = embedded_protocol_ir()
+        .ok_or_else(|| format!("protocol IR embedded {registry_label} registry failed"))?;
+    let engine = state.engine();
+    let output = match surface_kind {
+        IrJsonSurface::Request => engine
+            .decode_request(protocol, &bytes)
+            .and_then(|decoded| engine.encode_request(protocol, decoded.value))
+            .and_then(|encoded| encoded.to_bytes()),
+        IrJsonSurface::Response => engine
+            .decode_response(protocol, &bytes)
+            .and_then(|decoded| engine.encode_response(protocol, decoded.value))
+            .and_then(|encoded| encoded.to_bytes()),
+    };
+    let output = match output {
+        Ok(output) => output,
+        Err(_) => return Ok(payload.clone()),
+    };
+    serde_json::from_slice(&output)
+        .map_err(|error| format!("protocol IR {surface} output parse failed: {error}"))
 }

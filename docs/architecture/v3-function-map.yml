@@ -1630,8 +1630,9 @@ features:
     owner_boundary: Responses/OpenAI shared codec helpers; called by node files, not
       a node owner
   - file: v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs
-    owner_boundary: provider-standard request format helpers; no lifecycle/node transition
-      owner
+    owner_boundary: runtime thin wrappers and Gemini preprojection include bridge
+      only; pure dispatch, projection transforms and drop aggregation live in
+      routecodex-v3-protocol-ir::request_outbound_dispatch
   - file: v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_responses_items.rs
     owner_boundary: Responses item and content projection helpers owned by provider-standard
       request formatting; no lifecycle/node transition owner
@@ -2095,8 +2096,8 @@ features:
   - live Relay Server entry wiring
   - P6 cutover or deletion
 - feature_id: v3.protocol_anthropic_codec_characterization
-  owner_crate: routecodex-v3-runtime
-  owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
+  owner_crate: routecodex-v3-protocol-ir
+  owner_file: v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
   resource_bindings:
   - v3.hub.entry_protocol
   - v3.hub.provider_protocol
@@ -2112,20 +2113,20 @@ features:
   - v3-protocol-anthropic-03
   - v3-protocol-anthropic-04
   entry_symbols:
-  - validate_v3_anthropic_client_input_payload
+  - validate_anthropic_client_input_payload
   - encode_v3_anthropic_request_as_responses_semantic
   - encode_v3_responses_semantic_as_anthropic_request
-  - validate_v3_anthropic_provider_response_payload
+  - validate_anthropic_provider_response_payload
   - project_v3_anthropic_message_as_responses_response
   allowed_paths:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/projection_context.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/message_encoding.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/namespace_tool_names.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/reasoning_projection.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/responses_to_anthropic.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec_tool_projection.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_request_field_projection.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/projection_context.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/message_encoding.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/namespace_tool_names.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/reasoning_projection.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/responses_to_anthropic.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec_tool_projection.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_request_field_projection.rs
   - v3/crates/routecodex-v3-runtime/tests/hub_anthropic_codec_characterization.rs
   - v3/scripts/architecture/verify-v3-anthropic-codec-characterization.mjs
   - v3/scripts/tests/v3-anthropic-codec-characterization-red-fixtures.mjs
@@ -2659,7 +2660,7 @@ features:
   allowed_paths:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/provider_sse_json_codec.rs
   - v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs
@@ -2847,13 +2848,14 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_dry_run.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_types.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/projection_context.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/reasoning_projection.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/responses_to_anthropic.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/namespace_tool_names.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec_tool_projection.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_request_field_projection.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/projection_context.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/reasoning_projection.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/responses_to_anthropic.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/namespace_tool_names.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/message_encoding.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec_tool_projection.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_request_field_projection.rs
   - v3/crates/routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
   resource_bindings:
@@ -3030,10 +3032,14 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_tests_extra.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_types.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/projection_context.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/reasoning_projection.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/responses_to_anthropic.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/projection_context.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/reasoning_projection.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/responses_to_anthropic.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/namespace_tool_names.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/message_encoding.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec_tool_projection.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_request_field_projection.rs
   - v3/crates/routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
   - v3/crates/routecodex-v3-runtime/tests/responses_relay_field_parity_integration.rs
@@ -4799,9 +4805,16 @@ features:
     Responses provider response normalization, Responses client completed
     response outbound, Responses client response JSON body projection and
     Responses client progress/terminal SSE frame construction now live in
-    protocol-ir; Responses provider response normalization keeps the temporary
-    runtime JSON bridge while Responses client response outbound uses the
-    embedded registry directly; Gemini and Responses client request inbound final
+    protocol-ir; Responses provider response normalization and OpenAI Chat
+    request JSON normalization run through the embedded registry in
+    `protocol_json_normalize`; request inbound history merge, caller
+    projection-key scrub and Anthropic canonicalization live in
+    `request_inbound_normalize`; response inbound terminal facts and Anthropic
+    JSON projection live in `response_inbound_normalize`; outbound target
+    dispatch, projection transforms and drop aggregation live in
+    `request_outbound_dispatch`; the runtime JSON bridge is deleted and
+    Responses client response outbound uses the embedded registry directly;
+    Gemini and Responses client request inbound final
     assemblies, the OpenAI Chat provider response to Responses semantic
     assembly, Responses provider request outbound assembly, OpenAI Chat
     client response outbound assembly, Anthropic client request inbound, request outbound and
@@ -4848,10 +4861,12 @@ features:
   - v3/crates/routecodex-v3-protocol-ir/src/direct_response_compat.rs
   - v3/crates/routecodex-v3-protocol-ir/src/direct_thinking_compat
   - v3/crates/routecodex-v3-protocol-ir/tables
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/protocol_ir_bridge.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/protocol_json_normalize.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/request_inbound_normalize.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/request_outbound_dispatch.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/response_inbound_normalize.rs
   allowed_paths:
   - v3/crates/routecodex-v3-protocol-ir
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/protocol_ir_bridge.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/req_inbound_02_normalized.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_inbound_02_normalized.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
@@ -4861,7 +4876,10 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs
   - v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
   - v3/crates/routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/protocol_json_normalize.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/request_inbound_normalize.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/request_outbound_dispatch.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/response_inbound_normalize.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_responses_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/req_chat_process_04_governed.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs
@@ -5753,10 +5771,10 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_chat_conversion.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec_tool_projection.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/projection_context.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/responses_to_anthropic.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec_tool_projection.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/projection_context.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/responses_to_anthropic.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_builtin_tool_projection.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime_sse.rs
@@ -5799,10 +5817,10 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_chat_conversion.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec_tool_projection.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/projection_context.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/responses_to_anthropic.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec_tool_projection.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/projection_context.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/responses_to_anthropic.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_builtin_tool_projection.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime_sse.rs

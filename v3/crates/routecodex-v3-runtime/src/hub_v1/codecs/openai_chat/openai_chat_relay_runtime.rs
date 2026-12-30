@@ -314,10 +314,9 @@ fn project_json_response(
             )?;
         }
         V3HubProviderWireProtocol::Anthropic => {
-            validate_v3_anthropic_provider_response_payload(
+            routecodex_v3_protocol_ir::anthropic_codec::validate_anthropic_provider_response_payload(
                 &provider_value,
-                provider_protocol,
-                transport_intent,
+                transport_intent == V3HubTransportIntent::Sse,
             )
             .map_err(|error| V3OpenAiChatRelayRuntimeError::Target(error.to_string()))?;
         }
