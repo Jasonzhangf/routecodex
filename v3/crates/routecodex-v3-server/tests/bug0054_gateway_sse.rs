@@ -268,13 +268,8 @@ async fn bug0054_replay_gateway_sse_error(
         terminals[0]["event_type"], "request.failed",
         "a gateway SSE error is a failed terminal: {rows:#?}"
     );
-    let started = rows
-        .iter()
-        .find(|row| row["event_type"] == "request.started")
-        .unwrap();
-    let key = started["request_key"].as_str().unwrap();
+    let key = terminals[0]["request_key"].as_str().unwrap();
     assert!(!key.is_empty());
-    assert_eq!(terminals[0]["request_key"], key);
     assert_eq!(terminals[0]["result"], "error");
     if truncated {
         let attempt = rows

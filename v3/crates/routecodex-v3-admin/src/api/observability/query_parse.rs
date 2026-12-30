@@ -404,40 +404,96 @@ fn apply_record_query_parameter(
     value: &str,
 ) -> Result<(), String> {
     match kind {
-        RecordQueryParamKind::Page => apply_query_page(query, value),
-        RecordQueryParamKind::PageSize => apply_query_page_size(query, value),
-        RecordQueryParamKind::Range => apply_query_range(query, value),
-        RecordQueryParamKind::SortBy => apply_query_sort_by(query, value),
-        RecordQueryParamKind::SortOrder => apply_query_sort_order(query, value),
-        RecordQueryParamKind::TimeFromMs => apply_query_time_from_ms(query, value),
-        RecordQueryParamKind::TimeToMs => apply_query_time_to_ms(query, value),
-        RecordQueryParamKind::Port => apply_query_port(query, value),
-        RecordQueryParamKind::Provider => apply_query_provider(query, value),
-        RecordQueryParamKind::ProviderId => apply_query_provider_id(query, value),
-        RecordQueryParamKind::Ports => apply_query_ports(query, value),
-        RecordQueryParamKind::ProviderIds => apply_query_provider_ids(query, value),
+        RecordQueryParamKind::Page => query.page = parse_query_u64(value, "page")?,
+        RecordQueryParamKind::PageSize => {
+            query.page_size = parse_query_u64(value, "page_size")?;
+        }
+        RecordQueryParamKind::Range => {
+            if !routecodex_v3_config::table_fsm::contains_key(QUERY_ACCEPTED_RANGES, value) {
+                return Err(format!("invalid range: {value}"));
+            }
+            query.range = value.to_string();
+        }
+        RecordQueryParamKind::SortBy => {
+            let known = select(RECORD_QUERY_SORT_KEY_TABLE, |entry| entry.0 == value).is_some()
+                || value == "started_epoch_ms";
+            if !known {
+                return Err(format!("invalid sort field: {value}"));
+            }
+            query.sort_by = value.to_string();
+        }
+        RecordQueryParamKind::SortOrder => {
+            query.sort_desc = match value {
+                "asc" => false,
+                "desc" => true,
+                _ => return Err(format!("invalid sort order: {value}")),
+            };
+        }
+        RecordQueryParamKind::TimeFromMs => {
+            query.time_from_ms = Some(parse_query_u64(value, "time_from_ms")?);
+        }
+        RecordQueryParamKind::TimeToMs => {
+            query.time_to_ms = Some(parse_query_u64(value, "time_to_ms")?);
+        }
+        RecordQueryParamKind::Port => {
+            query.port = Some(
+                value
+                    .parse()
+                    .map_err(|_| format!("invalid port: {value}"))?,
+            );
+        }
+        RecordQueryParamKind::Ports => {
+            query.ports = serde_json::from_str::<Vec<u16>>(value)
+                .map_err(|_| format!("invalid ports: {value}"))?;
+        }
+        RecordQueryParamKind::ProviderIds => {
+            query.provider_ids = parse_json_string_array(value, "provider_ids")?;
+        }
         RecordQueryParamKind::IncludeProviderUsage => {
-            apply_query_include_provider_usage(query, value)
+            query.skip_provider_usage = !value
+                .parse::<bool>()
+                .map_err(|_| format!("invalid include_provider_usage: {value}"))?;
         }
-        RecordQueryParamKind::Model => apply_query_model(query, value),
-        RecordQueryParamKind::Endpoint => apply_query_endpoint(query, value),
-        RecordQueryParamKind::Route => apply_query_route(query, value),
-        RecordQueryParamKind::EntryProtocol => apply_query_entry_protocol(query, value),
-        RecordQueryParamKind::ExecutionMode => apply_query_execution_mode(query, value),
-        RecordQueryParamKind::Transport => apply_query_transport(query, value),
-        RecordQueryParamKind::Status => apply_query_status(query, value),
-        RecordQueryParamKind::ResponseType => apply_query_response_type(query, value),
-        RecordQueryParamKind::ErrorCategory => apply_query_error_category(query, value),
-        RecordQueryParamKind::ErrorStatusCode => apply_query_error_status_code(query, value),
-        RecordQueryParamKind::ErrorOrigin => apply_query_error_origin(query, value),
-        RecordQueryParamKind::Session => apply_query_session(query, value),
-        RecordQueryParamKind::Search => apply_query_search(query, value),
+        RecordQueryParamKind::ErrorStatusCode => {
+            if !routecodex_v3_config::table_fsm::contains_key(QUERY_ERROR_STATUS_CODE_NAMES, value)
+                && value.parse::<u16>().is_err()
+            {
+                return Err(format!("invalid error_status_code: {value}"));
+            }
+            query.error_status_code = Some(value.to_string());
+        }
+        RecordQueryParamKind::ErrorOrigin => {
+            if !routecodex_v3_config::table_fsm::contains_key(QUERY_ERROR_ORIGINS, value) {
+                return Err(format!("invalid error_origin: {value}"));
+            }
+            query.error_origin = Some(value.to_string());
+        }
         RecordQueryParamKind::TimezoneOffsetMinutes => {
-            apply_query_timezone_offset_minutes(query, value)
+            query.timezone_offset_minutes = value
+                .parse()
+                .map_err(|_| format!("invalid timezone_offset_minutes: {value}"))?;
         }
-        RecordQueryParamKind::From => apply_query_from(query, value),
-        RecordQueryParamKind::To => apply_query_to(query, value),
+        RecordQueryParamKind::From => {
+            query.time_from_ms = Some(parse_unix_ms(value, "from")?);
+        }
+        RecordQueryParamKind::To => {
+            query.time_to_ms = Some(parse_unix_ms(value, "to")?);
+        }
+        RecordQueryParamKind::Provider => query.provider = Some(value.to_string()),
+        RecordQueryParamKind::ProviderId => query.provider_id = Some(value.to_string()),
+        RecordQueryParamKind::Model => query.model = Some(value.to_string()),
+        RecordQueryParamKind::Endpoint => query.endpoint = Some(value.to_string()),
+        RecordQueryParamKind::Route => query.route = Some(value.to_string()),
+        RecordQueryParamKind::EntryProtocol => query.entry_protocol = Some(value.to_string()),
+        RecordQueryParamKind::ExecutionMode => query.execution_mode = Some(value.to_string()),
+        RecordQueryParamKind::Transport => query.transport = Some(value.to_string()),
+        RecordQueryParamKind::Status => query.status = Some(value.to_string()),
+        RecordQueryParamKind::ResponseType => query.response_type = Some(value.to_string()),
+        RecordQueryParamKind::ErrorCategory => query.error_category = Some(value.to_string()),
+        RecordQueryParamKind::Session => query.session = Some(value.to_string()),
+        RecordQueryParamKind::Search => query.search = Some(value.to_string()),
     }
+    Ok(())
 }
 
 fn project_record_query_sort_key(kind: RecordQuerySortKind, row: &QueryRow) -> String {
@@ -542,152 +598,6 @@ fn parse_query_u64(query_value: &str, field: &str) -> Result<u64, String> {
     query_value
         .parse()
         .map_err(|_| format!("invalid {field}: {query_value}"))
-}
-
-fn apply_query_page(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.page = parse_query_u64(value, "page")?;
-    Ok(())
-}
-fn apply_query_page_size(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.page_size = parse_query_u64(value, "page_size")?;
-    Ok(())
-}
-fn apply_query_range(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    if !routecodex_v3_config::table_fsm::contains_key(QUERY_ACCEPTED_RANGES, value) {
-        return Err(format!("invalid range: {value}"));
-    }
-    query.range = value.to_string();
-    Ok(())
-}
-fn apply_query_sort_by(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    let known = select(RECORD_QUERY_SORT_KEY_TABLE, |entry| entry.0 == value).is_some()
-        || value == "started_epoch_ms";
-    if !known {
-        return Err(format!("invalid sort field: {value}"));
-    }
-    query.sort_by = value.to_string();
-    Ok(())
-}
-fn apply_query_sort_order(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.sort_desc = match value {
-        "asc" => false,
-        "desc" => true,
-        _ => return Err(format!("invalid sort order: {value}")),
-    };
-    Ok(())
-}
-fn apply_query_time_from_ms(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.time_from_ms = Some(parse_query_u64(value, "time_from_ms")?);
-    Ok(())
-}
-fn apply_query_time_to_ms(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.time_to_ms = Some(parse_query_u64(value, "time_to_ms")?);
-    Ok(())
-}
-fn apply_query_port(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.port = Some(
-        value
-            .parse()
-            .map_err(|_| format!("invalid port: {value}"))?,
-    );
-    Ok(())
-}
-fn apply_query_provider(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.provider = Some(value.to_string());
-    Ok(())
-}
-fn apply_query_provider_id(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.provider_id = Some(value.to_string());
-    Ok(())
-}
-fn apply_query_ports(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.ports =
-        serde_json::from_str::<Vec<u16>>(value).map_err(|_| format!("invalid ports: {value}"))?;
-    Ok(())
-}
-fn apply_query_provider_ids(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.provider_ids = parse_json_string_array(value, "provider_ids")?;
-    Ok(())
-}
-fn apply_query_include_provider_usage(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.skip_provider_usage = !value
-        .parse::<bool>()
-        .map_err(|_| format!("invalid include_provider_usage: {value}"))?;
-    Ok(())
-}
-fn apply_query_model(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.model = Some(value.to_string());
-    Ok(())
-}
-fn apply_query_endpoint(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.endpoint = Some(value.to_string());
-    Ok(())
-}
-fn apply_query_route(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.route = Some(value.to_string());
-    Ok(())
-}
-fn apply_query_entry_protocol(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.entry_protocol = Some(value.to_string());
-    Ok(())
-}
-fn apply_query_execution_mode(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.execution_mode = Some(value.to_string());
-    Ok(())
-}
-fn apply_query_transport(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.transport = Some(value.to_string());
-    Ok(())
-}
-fn apply_query_status(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.status = Some(value.to_string());
-    Ok(())
-}
-fn apply_query_response_type(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.response_type = Some(value.to_string());
-    Ok(())
-}
-fn apply_query_error_category(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.error_category = Some(value.to_string());
-    Ok(())
-}
-fn apply_query_error_status_code(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    if !routecodex_v3_config::table_fsm::contains_key(QUERY_ERROR_STATUS_CODE_NAMES, value)
-        && value.parse::<u16>().is_err()
-    {
-        return Err(format!("invalid error_status_code: {value}"));
-    }
-    query.error_status_code = Some(value.to_string());
-    Ok(())
-}
-fn apply_query_error_origin(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    if !routecodex_v3_config::table_fsm::contains_key(QUERY_ERROR_ORIGINS, value) {
-        return Err(format!("invalid error_origin: {value}"));
-    }
-    query.error_origin = Some(value.to_string());
-    Ok(())
-}
-fn apply_query_session(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.session = Some(value.to_string());
-    Ok(())
-}
-fn apply_query_search(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.search = Some(value.to_string());
-    Ok(())
-}
-fn apply_query_timezone_offset_minutes(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.timezone_offset_minutes = value
-        .parse()
-        .map_err(|_| format!("invalid timezone_offset_minutes: {value}"))?;
-    Ok(())
-}
-fn apply_query_from(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.time_from_ms = Some(parse_unix_ms(value, "from")?);
-    Ok(())
-}
-fn apply_query_to(query: &mut RecordQuery, value: &str) -> Result<(), String> {
-    query.time_to_ms = Some(parse_unix_ms(value, "to")?);
-    Ok(())
 }
 
 pub(crate) fn query_params(raw_query: &RawQuery) -> HashMap<String, String> {
