@@ -67,10 +67,7 @@ pub struct V3DebugRuntimeConfig {
     pub snapshots_enabled: bool,
     pub snapshot_stages: Option<String>,
     pub dry_run_enabled: bool,
-    pub raw_request_retention: usize,
-    pub raw_response_retention: usize,
     pub event_retention: usize,
-    pub redaction: V3RedactionPolicy,
 }
 
 impl Default for V3DebugRuntimeConfig {
@@ -81,20 +78,8 @@ impl Default for V3DebugRuntimeConfig {
             snapshots_enabled: false,
             snapshot_stages: None,
             dry_run_enabled: false,
-            raw_request_retention: 0,
-            raw_response_retention: 0,
             event_retention: 0,
-            redaction: V3RedactionPolicy,
         }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3RedactionPolicy;
-
-impl Default for V3RedactionPolicy {
-    fn default() -> Self {
-        Self
     }
 }
 
@@ -103,15 +88,6 @@ pub struct V3DebugTraceScope {
     pub server_id: String,
     pub request_id: String,
     pub execution_id: String,
-}
-
-impl V3DebugTraceScope {
-    fn key(&self) -> String {
-        format!(
-            "{}:{}:{}",
-            self.server_id, self.request_id, self.execution_id
-        )
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -124,27 +100,6 @@ pub struct V3DebugEventProjection {
     pub event: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub details: Option<Value>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct V3DebugRawCaptureProjection {
-    pub sequence: u64,
-    pub server_id: String,
-    pub request_id: String,
-    pub execution_id: String,
-    pub kind: String,
-    pub payload: Value,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct V3DebugSnapshotProjection {
-    pub sequence: u64,
-    pub session_id: String,
-    pub server_id: String,
-    pub request_id: String,
-    pub execution_id: String,
-    pub node_id: String,
-    pub payload: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -160,9 +115,6 @@ pub struct V3DebugStatusProjection {
     pub snapshot_stages: String,
     pub dry_run_enabled: bool,
     pub event_count: usize,
-    pub raw_request_count: usize,
-    pub raw_response_count: usize,
-    pub snapshot_count: usize,
     pub dry_run_fixture_count: usize,
 }
 
@@ -191,8 +143,6 @@ pub enum V3DebugError {
     FixtureNotFound(String),
     MalformedFixture(String),
     Sink(String),
-    SnapshotSessionNotFound(String),
-    SnapshotScopeMismatch(String),
     Poisoned(String),
 }
 
@@ -205,12 +155,6 @@ impl std::fmt::Display for V3DebugError {
                 write!(formatter, "malformed dry-run fixture: {message}")
             }
             Self::Sink(message) => write!(formatter, "debug sink failed: {message}"),
-            Self::SnapshotSessionNotFound(id) => {
-                write!(formatter, "snapshot session not found: {id}")
-            }
-            Self::SnapshotScopeMismatch(id) => {
-                write!(formatter, "snapshot session scope mismatch: {id}")
-            }
             Self::Poisoned(message) => write!(formatter, "debug runtime lock poisoned: {message}"),
         }
     }
@@ -246,16 +190,7 @@ pub struct V3DebugRuntime {
 #[derive(Debug, Default)]
 struct V3DebugState {
     events: VecDeque<V3DebugEventProjection>,
-    raw_requests: VecDeque<V3DebugRawCaptureProjection>,
-    raw_responses: VecDeque<V3DebugRawCaptureProjection>,
-    snapshot_sessions: BTreeMap<String, V3SnapshotSession>,
-    snapshots: VecDeque<V3DebugSnapshotProjection>,
     dry_run_fixtures: BTreeMap<String, V3DryRunFixture>,
-}
-
-#[derive(Debug, Clone)]
-struct V3SnapshotSession {
-    scope_key: String,
 }
 
 impl V3DebugRuntime {
@@ -333,8 +268,7 @@ impl V3DebugRuntime {
             execution_id: scope.execution_id.clone(),
             node_id: node_id.into(),
             event: event.into(),
-            details: details
-                .map(|value| project_debug_value_verbatim(&self.config.redaction, value)),
+            details,
         };
         if self.config.event_retention > 0 {
             let mut state = self.write_state()?;
@@ -349,175 +283,11 @@ impl V3DebugRuntime {
         self.write_log_line(line)
     }
 
-    pub fn project_payload_verbatim(&self, payload: Value) -> Value {
-        project_debug_value_verbatim(&self.config.redaction, payload)
-    }
-
-    pub fn capture_raw_request(
-        &self,
-        scope: &V3DebugTraceScope,
-        payload: Value,
-    ) -> V3DebugResult<Option<V3DebugRawCaptureProjection>> {
-        self.capture_raw(scope, "request", payload, self.config.raw_request_retention)
-    }
-
-    pub fn capture_raw_response(
-        &self,
-        scope: &V3DebugTraceScope,
-        payload: Value,
-    ) -> V3DebugResult<Option<V3DebugRawCaptureProjection>> {
-        self.capture_raw(
-            scope,
-            "response",
-            payload,
-            self.config.raw_response_retention,
-        )
-    }
-
-    fn capture_raw(
-        &self,
-        scope: &V3DebugTraceScope,
-        kind: &str,
-        payload: Value,
-        retention: usize,
-    ) -> V3DebugResult<Option<V3DebugRawCaptureProjection>> {
-        if retention == 0 {
-            return Ok(None);
-        }
-        let mut state = self.write_state()?;
-        if let Some(existing) = match kind {
-            "request" => state.raw_requests.iter().find(|capture| {
-                capture.server_id == scope.server_id
-                    && capture.request_id == scope.request_id
-                    && capture.execution_id == scope.execution_id
-            }),
-            "response" => state.raw_responses.iter().find(|capture| {
-                capture.server_id == scope.server_id
-                    && capture.request_id == scope.request_id
-                    && capture.execution_id == scope.execution_id
-            }),
-            _ => unreachable!("fixed raw capture kind"),
-        } {
-            return Ok(Some(existing.clone()));
-        }
-        let projection = V3DebugRawCaptureProjection {
-            sequence: self.sequence.fetch_add(1, Ordering::SeqCst),
-            server_id: scope.server_id.clone(),
-            request_id: scope.request_id.clone(),
-            execution_id: scope.execution_id.clone(),
-            kind: kind.to_string(),
-            payload: project_debug_value_verbatim(&self.config.redaction, payload),
-        };
-        match kind {
-            "request" => {
-                state.raw_requests.push_back(projection.clone());
-                retain_latest(&mut state.raw_requests, retention);
-            }
-            "response" => {
-                state.raw_responses.push_back(projection.clone());
-                retain_latest(&mut state.raw_responses, retention);
-            }
-            _ => unreachable!("fixed raw capture kind"),
-        }
-        Ok(Some(projection))
-    }
-
-    pub fn start_snapshot_session(
-        &self,
-        scope: &V3DebugTraceScope,
-        reason: impl AsRef<str>,
-    ) -> V3DebugResult<String> {
-        if !self.config.snapshots_enabled {
-            return Err(V3DebugError::Disabled("snapshots"));
-        }
-        let session_id = format!(
-            "snap-{}-{}",
-            reason.as_ref(),
-            self.sequence.fetch_add(1, Ordering::SeqCst)
-        );
-        self.write_state()?.snapshot_sessions.insert(
-            session_id.clone(),
-            V3SnapshotSession {
-                scope_key: scope.key(),
-            },
-        );
-        Ok(session_id)
-    }
-
     pub fn should_capture_snapshot_stage(&self, stage: &str) -> bool {
         if !self.config.snapshots_enabled {
             return false;
         }
         should_capture_v3_snapshot_stage(self.config.snapshot_stages.as_deref(), stage)
-    }
-
-    pub fn record_snapshot(
-        &self,
-        scope: &V3DebugTraceScope,
-        session_id: &str,
-        node_id: impl Into<String>,
-        payload: Value,
-    ) -> V3DebugResult<V3DebugSnapshotProjection> {
-        if !self.config.snapshots_enabled {
-            return Err(V3DebugError::Disabled("snapshots"));
-        }
-        let mut state = self.write_state()?;
-        let session = state
-            .snapshot_sessions
-            .get(session_id)
-            .ok_or_else(|| V3DebugError::SnapshotSessionNotFound(session_id.to_string()))?;
-        if session.scope_key != scope.key() {
-            return Err(V3DebugError::SnapshotScopeMismatch(session_id.to_string()));
-        }
-        let snapshot = V3DebugSnapshotProjection {
-            sequence: self.sequence.fetch_add(1, Ordering::SeqCst),
-            session_id: session_id.to_string(),
-            server_id: scope.server_id.clone(),
-            request_id: scope.request_id.clone(),
-            execution_id: scope.execution_id.clone(),
-            node_id: node_id.into(),
-            payload,
-        };
-        state.snapshots.push_back(snapshot.clone());
-        retain_latest(&mut state.snapshots, self.config.event_retention);
-        Ok(snapshot)
-    }
-
-    pub fn close_snapshot_session_keep_snapshots(
-        &self,
-        scope: &V3DebugTraceScope,
-        session_id: &str,
-    ) -> V3DebugResult<()> {
-        let mut state = self.write_state()?;
-        let session = state
-            .snapshot_sessions
-            .get(session_id)
-            .ok_or_else(|| V3DebugError::SnapshotSessionNotFound(session_id.to_string()))?;
-        if session.scope_key != scope.key() {
-            return Err(V3DebugError::SnapshotScopeMismatch(session_id.to_string()));
-        }
-        state.snapshot_sessions.remove(session_id);
-        Ok(())
-    }
-
-    pub fn release_snapshot_session(
-        &self,
-        scope: &V3DebugTraceScope,
-        session_id: &str,
-    ) -> V3DebugResult<()> {
-        let mut state = self.write_state()?;
-        let session = state
-            .snapshot_sessions
-            .get(session_id)
-            .ok_or_else(|| V3DebugError::SnapshotSessionNotFound(session_id.to_string()))?;
-        if session.scope_key != scope.key() {
-            return Err(V3DebugError::SnapshotScopeMismatch(session_id.to_string()));
-        }
-        state.snapshot_sessions.remove(session_id);
-        state
-            .snapshots
-            .retain(|snapshot| snapshot.session_id != session_id);
-        Ok(())
     }
 
     pub fn register_dry_run_fixture(&self, fixture: V3DryRunFixture) -> V3DebugResult<()> {
@@ -585,31 +355,12 @@ impl V3DebugRuntime {
             .to_string(),
             dry_run_enabled: self.config.dry_run_enabled,
             event_count: state.events.len(),
-            raw_request_count: state.raw_requests.len(),
-            raw_response_count: state.raw_responses.len(),
-            snapshot_count: state.snapshots.len(),
             dry_run_fixture_count: state.dry_run_fixtures.len(),
         })
     }
 
     pub fn logs(&self) -> V3DebugResult<Vec<V3DebugEventProjection>> {
         Ok(self.read_state()?.events.iter().cloned().collect())
-    }
-
-    pub fn snapshots(&self) -> V3DebugResult<Vec<V3DebugSnapshotProjection>> {
-        Ok(self.read_state()?.snapshots.iter().cloned().collect())
-    }
-
-    pub fn raw_requests(&self) -> V3DebugResult<Vec<V3DebugRawCaptureProjection>> {
-        Ok(self.read_state()?.raw_requests.iter().cloned().collect())
-    }
-
-    pub fn raw_responses(&self) -> V3DebugResult<Vec<V3DebugRawCaptureProjection>> {
-        Ok(self.read_state()?.raw_responses.iter().cloned().collect())
-    }
-
-    pub fn project_verbatim(&self, value: Value) -> Value {
-        project_debug_value_verbatim(&self.config.redaction, value)
     }
 
     fn write_state(&self) -> V3DebugResult<std::sync::RwLockWriteGuard<'_, V3DebugState>> {
@@ -808,8 +559,4 @@ fn retain_latest<T>(values: &mut VecDeque<T>, limit: usize) {
     while values.len() > limit {
         values.pop_front();
     }
-}
-
-pub fn project_debug_value_verbatim(_policy: &V3RedactionPolicy, value: Value) -> Value {
-    value
 }

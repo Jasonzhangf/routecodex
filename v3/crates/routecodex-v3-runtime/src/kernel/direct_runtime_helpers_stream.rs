@@ -1617,22 +1617,6 @@ pub(crate) fn debug_error_output(stage: &'static str, error: V3DebugError, hook_
     }
 }
 
-pub(crate) fn client_payload_debug_value(payload: &V3Resp15ClientPayload) -> Value {
-    match &payload.body {
-        V3ClientBody::Json(value) => value.clone(),
-        V3ClientBody::Bytes(bytes) => json!({
-            "body_kind": "bytes",
-            "byte_len": bytes.len()
-        }),
-        V3ClientBody::Sse(_) => json!({
-            "body_kind": "sse_stream"
-        }),
-        V3ClientBody::CommittedSse(_) => json!({
-            "body_kind": "sse_stream"
-        }),
-    }
-}
-
 pub(crate) fn candidate_key(candidate: &V3TargetCandidate) -> String {
     crate::shared_parts::v3_provider_candidate_key(candidate)
 }

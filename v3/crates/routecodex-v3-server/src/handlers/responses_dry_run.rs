@@ -66,8 +66,6 @@ pub(crate) fn execute_v3_provider_request_dry_run_branch<'a>(
     request_id: String,
     payload: Value,
     provider_failure_session_scope: V3ProviderFailureSessionScope,
-    trace_scope: &'a V3DebugTraceScope,
-    snapshot_session_id: Option<&'a str>,
     request_console_project_path: Option<&'a str>,
     responses_protocol_plan: Option<&'a V3MetadataCenterExecutionPlan>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Response<Body>> + Send + 'a>> {
@@ -133,8 +131,6 @@ pub(crate) fn execute_v3_provider_request_dry_run_branch<'a>(
             }
             return finalize_v3_provider_request_dry_run_response(
                 state,
-                trace_scope,
-                snapshot_session_id,
                 entry_protocol,
                 execution_mode,
                 &path,
@@ -174,8 +170,6 @@ pub(crate) fn execute_v3_provider_request_dry_run_branch<'a>(
             );
             return finalize_v3_provider_request_dry_run_response(
                 state,
-                trace_scope,
-                snapshot_session_id,
                 entry_protocol,
                 execution_mode,
                 &path,
@@ -209,8 +203,6 @@ pub(crate) fn execute_v3_provider_request_dry_run_branch<'a>(
             .await;
             return finalize_v3_provider_request_dry_run_response(
                 state,
-                trace_scope,
-                snapshot_session_id,
                 entry_protocol,
                 execution_mode,
                 &path,
@@ -257,27 +249,14 @@ fn emit_v3_provider_request_dry_run_console_lines(
 #[allow(clippy::too_many_arguments)]
 fn finalize_v3_provider_request_dry_run_response(
     state: &Arc<V3ListenerState>,
-    trace_scope: &V3DebugTraceScope,
-    snapshot_session_id: Option<&str>,
     entry_protocol: &str,
     execution_mode: V3EntryProtocolExecutionMode,
     path: &str,
     request_id: &str,
     output: V3FoundationRuntimeOutput,
 ) -> Response<Body> {
-    if let Some(response) = record_v3_live_snapshot_projection(
-        state,
-        trace_scope,
-        snapshot_session_id,
-        output.status,
-        &output.node_trace,
-        "provider_request_dry_run",
-    ) {
-        return response;
-    }
     if let Some(response) = capture_v3_foundation_runtime_response(
         state,
-        trace_scope,
         entry_protocol,
         execution_mode,
         path,

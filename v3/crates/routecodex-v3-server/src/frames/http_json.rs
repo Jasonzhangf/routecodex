@@ -45,15 +45,6 @@ pub(crate) async fn debug_logs(State(state): State<Arc<V3ListenerState>>) -> Res
     }
 }
 
-pub(crate) async fn debug_snapshots(State(state): State<Arc<V3ListenerState>>) -> Response<Body> {
-    match state.debug.snapshots() {
-        Ok(snapshots) => json_response(200, json!({ "snapshots": snapshots })),
-        Err(error) => {
-            foundation_output_response(project_v3_debug_failure("V3DebugSnapshotsProjected", error))
-        }
-    }
-}
-
 pub(crate) async fn debug_dry_run(
     State(state): State<Arc<V3ListenerState>>,
     request: Request,
@@ -332,10 +323,7 @@ pub(crate) fn build_v3_debug_runtime_from_manifest(
         snapshots_enabled: manifest.snapshots,
         snapshot_stages: manifest.snapshot_stages.clone(),
         dry_run_enabled: manifest.dry_run,
-        raw_request_retention: debug_retention("raw_requests", 16, 0),
-        raw_response_retention: debug_retention("raw_responses", 16, 0),
         event_retention: debug_retention("events", 256, 0),
-        redaction: V3RedactionPolicy,
     })
 }
 
