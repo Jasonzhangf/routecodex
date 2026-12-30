@@ -4,15 +4,43 @@
 use super::QueryRow;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, TimeZone, Utc};
 use chrono_tz::Tz;
-use routecodex_v3_debug::{
-    V3ProviderUsageCoverage, V3ProviderUsageFact, V3ProviderUsageFactResult, V3ProviderUsageRead,
-};
 use routecodex_v3_runtime::hub_v1::usage_normalization::{
     read_v3_canonical_usage_cache_fields, split_v3_canonical_usage_cache,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UsageResult {
+    Success,
+    Error,
+    Cancelled,
+    Active,
+    FailedAttempt,
+    Issue,
+    Unknown,
+}
+
+#[derive(Debug, Clone)]
+struct RetainedUsageFact {
+    listener_id: u16,
+    request_key: String,
+    attempt_ordinal: Option<u64>,
+    request_started_epoch_ms: u64,
+    result: UsageResult,
+    provider_id: Option<String>,
+    usage: Option<Value>,
+}
+
+#[derive(Debug, Clone)]
+struct RetainedCoverage {
+    listener_id: u16,
+    statistics_started_epoch_ms: Option<u64>,
+    detail_started_epoch_ms: Option<u64>,
+    detail_incomplete: bool,
+    gaps: Vec<String>,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UsageView {
@@ -308,20 +336,18 @@ struct UsageAccumulator {
 }
 
 impl UsageAccumulator {
-    fn add_request(&mut self, fact: &V3ProviderUsageFact) {
-        if fact.result == V3ProviderUsageFactResult::Active {
+    fn add_request(&mut self, fact: &RetainedUsageFact) {
+        if fact.result == UsageResult::Active {
             self.active_count += 1;
             return;
         }
         self.request_count += 1;
         match fact.result {
-            V3ProviderUsageFactResult::Success => self.success_count += 1,
-            V3ProviderUsageFactResult::Cancelled => self.cancelled_count += 1,
-            V3ProviderUsageFactResult::Error
-            | V3ProviderUsageFactResult::Issue
-            | V3ProviderUsageFactResult::Unknown => self.error_count += 1,
-            V3ProviderUsageFactResult::Active => unreachable!(),
-            V3ProviderUsageFactResult::FailedAttempt => unreachable!(),
+            UsageResult::Success => self.success_count += 1,
+            UsageResult::Cancelled => self.cancelled_count += 1,
+            UsageResult::Error | UsageResult::Issue | UsageResult::Unknown => self.error_count += 1,
+            UsageResult::Active => unreachable!(),
+            UsageResult::FailedAttempt => unreachable!(),
         }
         if fact
             .provider_id
@@ -334,7 +360,7 @@ impl UsageAccumulator {
         }
     }
 
-    fn add_success(&mut self, fact: &V3ProviderUsageFact) {
+    fn add_success(&mut self, fact: &RetainedUsageFact) {
         self.add_usage(fact);
     }
 
@@ -342,7 +368,7 @@ impl UsageAccumulator {
         self.failed_attempt_count += 1;
     }
 
-    fn add_usage(&mut self, fact: &V3ProviderUsageFact) {
+    fn add_usage(&mut self, fact: &RetainedUsageFact) {
         let Some(usage) = fact.usage.as_ref().and_then(Value::as_object) else {
             return;
         };
@@ -538,71 +564,6 @@ pub(crate) struct ProviderUsageResponse {
     pub coverage: Value,
 }
 
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ProviderUsageSourceFilters {
-    ports: Option<HashSet<u16>>,
-    provider_ids: Option<HashSet<Option<String>>>,
-    uses_retained_scope: bool,
-    detail_only: bool,
-}
-
-impl ProviderUsageSourceFilters {
-    pub(super) fn new(
-        port: Option<u16>,
-        ports: &[u16],
-        provider: Option<&str>,
-        provider_id: Option<&str>,
-        provider_ids: &[String],
-        detail_only: bool,
-    ) -> Self {
-        let mut selected_ports = HashSet::new();
-        if let Some(port) = port {
-            selected_ports.insert(port);
-        }
-        selected_ports.extend(ports);
-        let mut selected_providers = HashSet::new();
-        if let Some(provider) = provider_id.map(str::trim).filter(|value| !value.is_empty()) {
-            selected_providers.insert(Some(provider.to_string()));
-        }
-        for provider in provider_ids.iter().map(String::as_str) {
-            selected_providers.insert(Some(provider.to_string()));
-        }
-        Self {
-            ports: (!selected_ports.is_empty()).then_some(selected_ports),
-            provider_ids: (!selected_providers.is_empty()).then_some(selected_providers),
-            uses_retained_scope: provider.is_some_and(|value| !value.trim().is_empty()),
-            detail_only,
-        }
-    }
-
-    pub(super) fn matches(&self, fact: &V3ProviderUsageFact) -> bool {
-        self.ports
-            .as_ref()
-            .is_none_or(|ports| ports.contains(&fact.listener_id))
-            && self.provider_ids.as_ref().is_none_or(|providers| {
-                providers.contains(&fact.provider_id.as_deref().map(str::to_string))
-            })
-    }
-
-    pub(super) fn uses_retained_scope(&self) -> bool {
-        self.uses_retained_scope || self.detail_only
-    }
-
-    pub(super) fn selected_ports(&self) -> Option<&HashSet<u16>> {
-        self.ports.as_ref()
-    }
-
-    fn has_provider_filter(&self) -> bool {
-        self.uses_retained_scope || self.provider_ids.is_some()
-    }
-
-    fn matches_listener(&self, listener_id: u16) -> bool {
-        self.ports
-            .as_ref()
-            .is_none_or(|ports| ports.contains(&listener_id))
-    }
-}
-
 /// Normalizes one retained usage object for the detail API.
 ///
 /// Provider usage statistics use the same accumulator, but this projection is
@@ -652,24 +613,17 @@ pub(super) fn normalize_retained_usage(usage: &Value) -> Value {
     })
 }
 
-fn fact_from_retained_row(row: &QueryRow) -> V3ProviderUsageFact {
+fn fact_from_retained_row(row: &QueryRow) -> RetainedUsageFact {
     let result = match row.result.as_deref() {
-        Some("success") => V3ProviderUsageFactResult::Success,
-        Some("error") => V3ProviderUsageFactResult::Error,
-        Some("cancelled") => V3ProviderUsageFactResult::Cancelled,
-        Some("issue") => V3ProviderUsageFactResult::Issue,
-        Some("failed-attempt") => V3ProviderUsageFactResult::FailedAttempt,
-        None if row.finished_epoch_ms.is_none() => V3ProviderUsageFactResult::Active,
-        Some(_) | None => V3ProviderUsageFactResult::Unknown,
+        Some("success") => UsageResult::Success,
+        Some("error") => UsageResult::Error,
+        Some("cancelled") => UsageResult::Cancelled,
+        Some("issue") => UsageResult::Issue,
+        Some("failed-attempt") => UsageResult::FailedAttempt,
+        None if row.finished_epoch_ms.is_none() => UsageResult::Active,
+        Some(_) | None => UsageResult::Unknown,
     };
-    let mut gaps = Vec::new();
-    if result == V3ProviderUsageFactResult::Success && row.usage.is_none() {
-        gaps.push("missing_usage".to_string());
-    }
-    if row.result.as_deref() == Some("failed-attempt") {
-        gaps.push("retained_attempt_ordinal_unavailable".to_string());
-    }
-    V3ProviderUsageFact {
+    RetainedUsageFact {
         listener_id: row.scope.port,
         request_key: row.request_key.clone(),
         attempt_ordinal: row
@@ -687,14 +641,13 @@ fn fact_from_retained_row(row: &QueryRow) -> V3ProviderUsageFact {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .map(str::to_string),
-        usage: (result == V3ProviderUsageFactResult::Success)
+        usage: (result == UsageResult::Success)
             .then(|| row.usage.clone())
             .flatten(),
-        gaps,
     }
 }
 
-fn coverage_for_retained_rows(rows: &[QueryRow]) -> Vec<V3ProviderUsageCoverage> {
+fn coverage_for_retained_rows(rows: &[QueryRow]) -> Vec<RetainedCoverage> {
     let mut listeners = BTreeMap::<u16, u64>::new();
     for row in rows {
         listeners
@@ -704,7 +657,7 @@ fn coverage_for_retained_rows(rows: &[QueryRow]) -> Vec<V3ProviderUsageCoverage>
     }
     listeners
         .into_iter()
-        .map(|(listener_id, started)| V3ProviderUsageCoverage {
+        .map(|(listener_id, started)| RetainedCoverage {
             listener_id,
             statistics_started_epoch_ms: Some(started),
             detail_started_epoch_ms: Some(started),
@@ -716,8 +669,6 @@ fn coverage_for_retained_rows(rows: &[QueryRow]) -> Vec<V3ProviderUsageCoverage>
 
 pub(super) fn build_provider_usage(
     query: &ProviderUsageQuery,
-    source_filters: &ProviderUsageSourceFilters,
-    facts: &V3ProviderUsageRead,
     rows: &[QueryRow],
     matching_detail_from_ms: Option<u64>,
     now_ms: u64,
@@ -733,24 +684,10 @@ pub(super) fn build_provider_usage(
     let mut providers: BTreeMap<Option<String>, ProviderUsageAggregate> = BTreeMap::new();
     let mut buckets: BTreeMap<String, UsageAccumulator> = BTreeMap::new();
 
-    // A retained-scope filter cannot be applied to durable facts that do not
-    // carry the filtered detail fields. In that case the complete report uses
-    // the same retained rows as the detail list and declares that source.
-    let use_retained = facts.facts.is_empty() || source_filters.uses_retained_scope();
-
-    let retained_facts =
-        use_retained.then(|| rows.iter().map(fact_from_retained_row).collect::<Vec<_>>());
-    for fact in facts
-        .facts
-        .iter()
-        .filter(|_| !use_retained)
-        .chain(retained_facts.iter().flatten())
-    {
+    let facts = rows.iter().map(fact_from_retained_row).collect::<Vec<_>>();
+    for fact in &facts {
         let started = fact.request_started_epoch_ms;
         if from_ms.is_some_and(|from| started < from) || to_ms.is_some_and(|to| started >= to) {
-            continue;
-        }
-        if !source_filters.matches(fact) {
             continue;
         }
         let provider = fact
@@ -764,7 +701,7 @@ pub(super) fn build_provider_usage(
             .or_insert_with(|| (UsageAccumulator::default(), HashSet::<(u16, String)>::new()));
         let bucket_key = bucket_label(fact.request_started_epoch_ms, query.grain, timezone);
         let bucket = buckets.entry(bucket_key).or_default();
-        if fact.result == V3ProviderUsageFactResult::FailedAttempt {
+        if fact.result == UsageResult::FailedAttempt {
             summary.0.add_attempt();
             provider_entry.add_attempt();
             bucket.add_attempt();
@@ -777,7 +714,7 @@ pub(super) fn build_provider_usage(
             summary.0.add_request(fact);
             provider_entry.add_request(fact);
             bucket.add_request(fact);
-            if fact.result == V3ProviderUsageFactResult::Success {
+            if fact.result == UsageResult::Success {
                 summary.0.add_success(fact);
                 provider_entry.add_success(fact);
                 bucket.add_success(fact);
@@ -809,11 +746,7 @@ pub(super) fn build_provider_usage(
         })
         .collect::<Vec<_>>();
 
-    let mut coverage_entries = if use_retained {
-        coverage_for_retained_rows(rows)
-    } else {
-        facts.coverage.clone()
-    };
+    let mut coverage_entries = coverage_for_retained_rows(rows);
     for entry in coverage_entries.iter_mut() {
         if entry.statistics_started_epoch_ms.is_none() {
             entry.gaps.push("statistics_start_unknown".to_string());
@@ -827,41 +760,34 @@ pub(super) fn build_provider_usage(
     coverage_entries.sort_by_key(|entry| entry.listener_id);
     let listener_detail_from_ms = coverage_entries
         .iter()
-        .filter(|entry| source_filters.matches_listener(entry.listener_id))
         .filter_map(|entry| entry.detail_started_epoch_ms)
         .min();
-    // Durable coverage is listener-scoped. When a Provider filter is active,
-    // only matching retained detail can prove that Provider's detail start.
-    let detail_from_ms = if source_filters.has_provider_filter() {
-        matching_detail_from_ms
-    } else {
-        listener_detail_from_ms.or(matching_detail_from_ms)
-    };
-    let statistics_from_coverage_ms = coverage_entries
+    let detail_from_ms = listener_detail_from_ms.or(matching_detail_from_ms);
+    let statistics_from_ms = coverage_entries
         .iter()
         .filter_map(|entry| entry.statistics_started_epoch_ms)
-        .min();
-    let facts_started = facts
-        .facts
-        .iter()
-        .map(|fact| fact.request_started_epoch_ms)
-        .min();
-    let statistics_from_ms = statistics_from_coverage_ms.or(facts_started);
-    let facts_unavailable = facts.facts.is_empty();
-    let source = if use_retained {
-        "retained_detail"
-    } else {
-        "durable_facts"
-    };
-    let partial = facts_unavailable
-        || coverage_entries.iter().any(|entry| {
-            entry.detail_incomplete
-                || from_ms.is_some_and(|from| {
-                    entry
-                        .statistics_started_epoch_ms
-                        .is_some_and(|started| started > from)
-                })
-        });
+        .min()
+        .or_else(|| facts.iter().map(|fact| fact.request_started_epoch_ms).min());
+    let partial = coverage_entries.iter().any(|entry| {
+        entry.detail_incomplete
+            || from_ms.is_some_and(|from| {
+                entry
+                    .statistics_started_epoch_ms
+                    .is_some_and(|started| started > from)
+            })
+    });
+    let listeners = coverage_entries
+        .into_iter()
+        .map(|entry| {
+            json!({
+                "listener_id": entry.listener_id,
+                "statistics_started_epoch_ms": entry.statistics_started_epoch_ms,
+                "detail_started_epoch_ms": entry.detail_started_epoch_ms,
+                "detail_incomplete": entry.detail_incomplete,
+                "gaps": entry.gaps,
+            })
+        })
+        .collect::<Vec<_>>();
     Ok(ProviderUsageResponse {
         summary: summary.0.finish(),
         by_provider,
@@ -874,13 +800,13 @@ pub(super) fn build_provider_usage(
             "resolved_to_ms": to_ms,
         }),
         coverage: json!({
-            "source": source,
+            "source": "retained_detail",
             "complete": !partial,
             "statistics_started_epoch_ms": statistics_from_ms,
             "detail_started_epoch_ms": detail_from_ms,
             "retained_from_ms": detail_from_ms,
             "partial": partial,
-            "listeners": coverage_entries,
+            "listeners": listeners,
         }),
     })
 }

@@ -2,14 +2,13 @@ use super::projection::{
     merge_v3_obs_request_meta, resolve_v3_obs_raw_artifact_ref, v3_runtime_usage_is_zero_issue,
 };
 use super::types::*;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const V3_WEBUI_RECENT_REQUEST_CAPACITY: usize = 10_000;
 const V3_WEBUI_PERSISTENCE_QUEUE_CAPACITY: usize = 1_024;
-const V3_WEBUI_PERSISTENCE_GAP_CAPACITY: usize = 256;
 pub(crate) const V3_WEBUI_HISTORY_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// in-process cache used to merge lifecycle fields and enforce terminal
@@ -28,97 +27,13 @@ pub(crate) struct V3WebuiObservabilityInner {
 
 #[derive(Debug)]
 pub(crate) enum V3WebuiObservabilityPersistenceCommand {
-    Append {
-        row: V3ObsRequestRow,
-        attempt_ordinal: Option<u64>,
-    },
+    Append { row: V3ObsRequestRow },
     Flush(mpsc::Sender<Result<(), String>>),
     Shutdown(mpsc::Sender<Result<(), String>>),
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct V3WebuiObservabilityQueueGap {
-    pub(crate) listener_id: u16,
-    pub(crate) request_key: String,
-    pub(crate) started_epoch_ms: u64,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct V3WebuiObservabilityPersistenceGaps {
-    pub(crate) pending: VecDeque<V3WebuiObservabilityQueueGap>,
-    pub(crate) dropped_listeners: std::collections::BTreeSet<u16>,
-}
-
-impl V3WebuiObservabilityPersistenceGaps {
-    pub(crate) fn push(&mut self, gap: V3WebuiObservabilityQueueGap) {
-        if self.pending.len() >= V3_WEBUI_PERSISTENCE_GAP_CAPACITY {
-            self.dropped_listeners.insert(gap.listener_id);
-            return;
-        }
-        self.pending.push_back(gap);
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct V3WebuiObservabilityGapQueue {
-    pub(crate) pending: Arc<std::sync::Mutex<V3WebuiObservabilityPersistenceGaps>>,
-}
-
-impl V3WebuiObservabilityGapQueue {
-    pub(crate) fn new() -> Self {
-        Self {
-            pending: Arc::new(std::sync::Mutex::new(
-                V3WebuiObservabilityPersistenceGaps::default(),
-            )),
-        }
-    }
-
-    pub(crate) fn push(&self, gap: V3WebuiObservabilityQueueGap, alarm: &RwLock<Option<String>>) {
-        match self.pending.lock() {
-            Ok(mut pending) => pending.push(gap),
-            Err(error) => set_v3_webui_observability_alarm(
-                alarm,
-                format!("observability persistence gap state poisoned: {error}"),
-            ),
-        }
-    }
-
-    pub(crate) fn front(&self) -> Result<Option<V3WebuiObservabilityQueueGap>, String> {
-        self.pending
-            .lock()
-            .map(|pending| pending.pending.front().cloned())
-            .map_err(|error| format!("observability persistence gap state poisoned: {error}"))
-    }
-
-    pub(crate) fn pop_front(&self) -> Result<(), String> {
-        self.pending
-            .lock()
-            .map(|mut pending| {
-                pending.pending.pop_front();
-            })
-            .map_err(|error| format!("observability persistence gap state poisoned: {error}"))
-    }
-
-    pub(crate) fn first_dropped_listener(&self) -> Result<Option<u16>, String> {
-        self.pending
-            .lock()
-            .map(|pending| pending.dropped_listeners.first().copied())
-            .map_err(|error| format!("observability persistence gap state poisoned: {error}"))
-    }
-
-    pub(crate) fn clear_dropped_listener(&self, listener_id: u16) -> Result<(), String> {
-        self.pending
-            .lock()
-            .map(|mut pending| {
-                pending.dropped_listeners.remove(&listener_id);
-            })
-            .map_err(|error| format!("observability persistence gap state poisoned: {error}"))
-    }
-}
-
-#[derive(Debug, Clone)]
 pub(crate) struct V3WebuiObservabilityPersistenceWriter {
-    pub(crate) gaps: V3WebuiObservabilityGapQueue,
     pub(crate) alarm: Arc<RwLock<Option<String>>>,
     #[allow(dead_code)] // Retained by the writer and inspected by selected fixture consumers.
     pub(crate) pending_write_error: Arc<std::sync::Mutex<Option<String>>>,
@@ -217,27 +132,17 @@ impl V3WebuiObservabilityPersistenceWriter {
         history_max_bytes: u64,
     ) -> Self {
         let (sender, receiver) = mpsc::sync_channel(V3_WEBUI_PERSISTENCE_QUEUE_CAPACITY);
-        let gaps = V3WebuiObservabilityGapQueue::new();
         let pending_write_error = Arc::new(std::sync::Mutex::new(None));
         let writer_alarm = Arc::clone(&alarm);
-        let writer_gaps = gaps.clone();
         let writer_pending_error = Arc::clone(&pending_write_error);
-        #[cfg(test)]
-        let fact_limits = take_v3_webui_test_fact_limits().unwrap_or_default();
-        #[cfg(not(test))]
-        let fact_limits =
-            routecodex_v3_debug::observability_store::V3ProviderUsagePersistenceLimits::default();
         let spawned = Self::spawn_writer(
             path,
             receiver,
-            writer_gaps,
             writer_alarm,
             writer_pending_error,
             history_max_bytes,
-            fact_limits,
         );
         Self::after_spawn(
-            gaps,
             alarm,
             pending_write_error,
             sender,
@@ -249,11 +154,9 @@ impl V3WebuiObservabilityPersistenceWriter {
     pub(crate) fn spawn_writer(
         path: PathBuf,
         receiver: mpsc::Receiver<V3WebuiObservabilityPersistenceCommand>,
-        gaps: V3WebuiObservabilityGapQueue,
         writer_alarm: Arc<RwLock<Option<String>>>,
         pending_write_error: Arc<std::sync::Mutex<Option<String>>>,
         history_max_bytes: u64,
-        fact_limits: routecodex_v3_debug::observability_store::V3ProviderUsagePersistenceLimits,
     ) -> std::io::Result<std::thread::JoinHandle<()>> {
         #[cfg(test)]
         {
@@ -263,39 +166,20 @@ impl V3WebuiObservabilityPersistenceWriter {
                 ));
             }
         }
-        let spawned = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("v3-webui-observability-writer".to_string())
             .spawn(move || {
-                let store =
-                    match routecodex_v3_debug::V3ProviderUsagePersistenceStore::open_with_limits(
-                        &path,
-                        fact_limits,
-                    ) {
-                        Ok(store) => store,
-                        Err(error) => {
-                            set_v3_webui_observability_alarm(
-                                &writer_alarm,
-                                format!(
-                                "observability persistence write failed: store open failed: {error}"
-                            ),
-                            );
-                            return;
-                        }
-                    };
                 run_v3_webui_observability_persistence_writer(
-                    store,
+                    path,
                     receiver,
-                    gaps,
                     writer_alarm,
                     pending_write_error,
                     history_max_bytes,
                 );
-            });
-        spawned
+            })
     }
 
     pub(crate) fn after_spawn(
-        gaps: V3WebuiObservabilityGapQueue,
         alarm: Arc<RwLock<Option<String>>>,
         pending_write_error: Arc<std::sync::Mutex<Option<String>>>,
         sender: mpsc::SyncSender<V3WebuiObservabilityPersistenceCommand>,
@@ -322,7 +206,6 @@ impl V3WebuiObservabilityPersistenceWriter {
             }
         }
         Self {
-            gaps,
             alarm,
             pending_write_error,
             history_max_bytes,
@@ -330,10 +213,7 @@ impl V3WebuiObservabilityPersistenceWriter {
         }
     }
 
-    pub(crate) fn enqueue(&self, row: V3ObsRequestRow, attempt_ordinal: Option<u64>) {
-        let listener_id = row.scope.port;
-        let request_key = row.request_key.clone();
-        let started_epoch_ms = row.started_epoch_ms;
+    pub(crate) fn enqueue(&self, row: V3ObsRequestRow) {
         let error = {
             let state = match self.lifecycle.state.lock() {
                 Ok(state) => state,
@@ -348,24 +228,9 @@ impl V3WebuiObservabilityPersistenceWriter {
             let Some(sender) = state.sender.as_ref() else {
                 return;
             };
-            let error = sender
-                .try_send(V3WebuiObservabilityPersistenceCommand::Append {
-                    row,
-                    attempt_ordinal,
-                })
-                .err();
-            if error.is_some() {
-                // Seal admission and rejected-work coverage under the same lock.
-                self.gaps.push(
-                    V3WebuiObservabilityQueueGap {
-                        listener_id,
-                        request_key,
-                        started_epoch_ms,
-                    },
-                    &self.alarm,
-                );
-            }
-            error
+            sender
+                .try_send(V3WebuiObservabilityPersistenceCommand::Append { row })
+                .err()
         };
         if let Some(error) = error {
             set_v3_webui_observability_alarm(
@@ -480,32 +345,20 @@ impl V3WebuiObservabilityPersistenceWriter {
 }
 
 pub(crate) fn run_v3_webui_observability_persistence_writer(
-    mut store: routecodex_v3_debug::V3ProviderUsagePersistenceStore,
+    path: PathBuf,
     receiver: mpsc::Receiver<V3WebuiObservabilityPersistenceCommand>,
-    gaps: V3WebuiObservabilityGapQueue,
     writer_alarm: Arc<RwLock<Option<String>>>,
     pending_write_error: Arc<std::sync::Mutex<Option<String>>>,
     history_max_bytes: u64,
 ) {
-    if let Err(error) = store.backfill_detail() {
-        set_v3_webui_observability_alarm(
-            &writer_alarm,
-            format!("provider usage backfill failed: {error}"),
-        );
-    }
     while let Ok(command) = receiver.recv() {
         match command {
-            V3WebuiObservabilityPersistenceCommand::Append {
-                row,
-                attempt_ordinal,
-            } => {
-                let result = V3WebuiObservability::persist_usage_then_detail(
-                    &mut store,
+            V3WebuiObservabilityPersistenceCommand::Append { row } => {
+                if let Err(error) = V3WebuiObservability::append_persisted_row_with_limit(
+                    &path,
                     &row,
-                    attempt_ordinal,
                     history_max_bytes,
-                );
-                if let Err(error) = result {
+                ) {
                     if let Ok(mut pending_error) = pending_write_error.lock() {
                         if pending_error.is_none() {
                             *pending_error = Some(error.clone());
@@ -523,20 +376,12 @@ pub(crate) fn run_v3_webui_observability_persistence_writer(
                     .map_err(|error| {
                         format!("observability persistence write error state poisoned: {error}")
                     })
-                    .map(|mut pending| pending.take());
-                let gap_result = persist_queue_gaps(&mut store, &gaps);
-                let result = match (gap_result, pending_result) {
-                    (Err(gap_error), Err(pending_error)) => {
-                        Err(format!("{pending_error}; {gap_error}"))
-                    }
-                    (Err(error), _) | (Ok(()), Err(error)) => Err(error),
-                    (Ok(()), Ok(Some(error))) => Err(error),
-                    (Ok(()), Ok(None)) => Ok(()),
-                };
-                if let Err(ref error) = result {
+                    .map(|mut pending| pending.take())
+                    .and_then(|pending| pending.map_or(Ok(()), Err));
+                if let Err(ref error) = pending_result {
                     set_v3_webui_observability_alarm(&writer_alarm, error.clone());
                 }
-                let _ = receipt.send(result);
+                let _ = receipt.send(pending_result);
             }
             V3WebuiObservabilityPersistenceCommand::Shutdown(receipt) => {
                 let pending_result = pending_write_error
@@ -544,55 +389,16 @@ pub(crate) fn run_v3_webui_observability_persistence_writer(
                     .map_err(|error| {
                         format!("observability persistence write error state poisoned: {error}")
                     })
-                    .map(|mut pending| pending.take());
-                let gap_result = persist_queue_gaps(&mut store, &gaps);
-                let close_result = store
-                    .close_generation()
-                    .map_err(|error| format!("observability persistence close failed: {error}"));
-                let pending_error = pending_result.unwrap_or_else(Some);
-                let errors: Vec<_> = [pending_error, gap_result.err(), close_result.err()]
-                    .into_iter()
-                    .flatten()
-                    .collect();
-                let result = if errors.is_empty() {
-                    Ok(())
-                } else {
-                    Err(errors.join("; "))
-                };
-                if let Err(ref error) = result {
+                    .map(|mut pending| pending.take())
+                    .and_then(|pending| pending.map_or(Ok(()), Err));
+                if let Err(ref error) = pending_result {
                     set_v3_webui_observability_alarm(&writer_alarm, error.clone());
                 }
-                let _ = receipt.send(result);
+                let _ = receipt.send(pending_result);
                 break;
             }
         }
     }
-}
-
-fn persist_queue_gaps(
-    store: &mut routecodex_v3_debug::V3ProviderUsagePersistenceStore,
-    gaps: &V3WebuiObservabilityGapQueue,
-) -> Result<(), String> {
-    while let Some(gap) = gaps.front()? {
-        store
-            .persist_queue_gap(
-                gap.listener_id,
-                &gap.request_key,
-                gap.started_epoch_ms,
-                "persistence_queue_rejected",
-            )
-            .map_err(|error| format!("observability persistence queue gap failed: {error}"))?;
-        gaps.pop_front()?;
-    }
-    while let Some(listener_id) = gaps.first_dropped_listener()? {
-        store
-            .mark_coverage_gap_only(listener_id, "persistence_gap_queue_overflow")
-            .map_err(|error| format!("observability persistence gap overflow failed: {error}"))?;
-        gaps.clear_dropped_listener(listener_id)?;
-    }
-    store
-        .flush()
-        .map_err(|error| format!("observability persistence queue gap failed: {error}"))
 }
 
 fn set_v3_webui_observability_alarm(alarm: &RwLock<Option<String>>, message: String) {
@@ -622,20 +428,11 @@ pub(crate) fn take_v3_webui_force_writer_spawn_failure() -> bool {
 thread_local! {
     pub(crate) static V3_WEBUI_TEST_HISTORY_MAX_BYTES: std::cell::Cell<Option<u64>> =
         const { std::cell::Cell::new(None) };
-    pub(crate) static V3_WEBUI_TEST_FACT_LIMITS: std::cell::Cell<
-        Option<routecodex_v3_debug::observability_store::V3ProviderUsagePersistenceLimits>,
-    > = const { std::cell::Cell::new(None) };
 }
 
 #[cfg(test)]
 pub(crate) fn take_v3_webui_test_history_max_bytes() -> Option<u64> {
     V3_WEBUI_TEST_HISTORY_MAX_BYTES.with(|limit| limit.take())
-}
-
-#[cfg(test)]
-pub(crate) fn take_v3_webui_test_fact_limits(
-) -> Option<routecodex_v3_debug::observability_store::V3ProviderUsagePersistenceLimits> {
-    V3_WEBUI_TEST_FACT_LIMITS.with(|cell| cell.take())
 }
 
 impl Default for V3WebuiObservability {
@@ -803,7 +600,6 @@ impl V3WebuiObservability {
         // `merge_v3_obs_error_truth` owns that precedence, and it is monotonic, so
         // a later lane can only strengthen the recorded truth, never weaken it.
         let mut row;
-        let mut persistence_attempt_ordinal = None;
         if terminal_event_after_terminal_row {
             // A request terminates once. A second terminal event must not
             // restart the row's outcome, duration or counters; it only merges
@@ -871,7 +667,6 @@ impl V3WebuiObservability {
                     if let Some(truth) = row.meta.observed_error.as_mut() {
                         truth.attempt_index = Some(attempt_index);
                     }
-                    persistence_attempt_ordinal = Some(attempt_index);
                 }
                 V3ObsEventType::ProviderSwitched => row.switches += 1,
                 V3ObsEventType::Completed => {
@@ -959,7 +754,7 @@ impl V3WebuiObservability {
             row.meta.observed_error = None;
         }
         if let Some(writer) = self.persistence_writer.as_ref() {
-            writer.enqueue(row, persistence_attempt_ordinal);
+            writer.enqueue(row);
         }
         Ok(1)
     }
@@ -977,66 +772,5 @@ impl V3WebuiObservability {
             max_history_bytes,
         )
         .map_err(|error| format!("write observability store failed: {error}"))
-    }
-
-    pub(crate) fn persist_usage_then_detail(
-        store: &mut routecodex_v3_debug::V3ProviderUsagePersistenceStore,
-        row: &V3ObsRequestRow,
-        attempt_ordinal: Option<u64>,
-        max_history_bytes: u64,
-    ) -> Result<(), String> {
-        let path = store.observability_path().to_path_buf();
-        let value = serde_json::to_value(row)
-            .map_err(|error| format!("encode observability record failed: {error}"))?;
-        let fact_result =
-            store.persist_row_before_detail(&value, attempt_ordinal, attempt_ordinal.is_some());
-        if let Err(fact_error) = fact_result {
-            let detail_result =
-                routecodex_v3_debug::v3_webui_observability_append_row_without_retention_hard_cap(
-                    &path,
-                    &value,
-                    max_history_bytes,
-                );
-            let (failure_result, detail_overflowed) = match detail_result {
-                Ok(()) => (
-                    Err(format!(
-                        "persist provider usage fact failed: {fact_error}; detail appended within hard limit without retention"
-                    )),
-                    false,
-                ),
-                Err(detail_error) => {
-                    (
-                        Err(format!(
-                            "persist provider usage fact failed: {fact_error}; detail dropped at hard limit: {detail_error}; fact_write_failed_detail_overflow"
-                        )),
-                        true,
-                    )
-                }
-            };
-            let _ = store.mark_fact_write_failure(
-                row.scope.port,
-                row.started_epoch_ms,
-                detail_overflowed,
-            );
-            return failure_result;
-        }
-        Self::append_persisted_row_with_limit(&path, row, max_history_bytes).map_err(
-            |detail_error| {
-                if let Err(gap_error) = store.mark_gap(
-                    row.scope.port,
-                    &row.request_key,
-                    attempt_ordinal,
-                    "detail_append_failed",
-                ) {
-                    return format!(
-                        "write observability store failed: {detail_error}; mark detail gap failed: {gap_error}"
-                    );
-                }
-                format!("write observability store failed: {detail_error}")
-            },
-        )?;
-        store
-            .mark_detail_started(row.scope.port, row.started_epoch_ms)
-            .map_err(|error| format!("mark provider usage detail coverage failed: {error}"))
     }
 }

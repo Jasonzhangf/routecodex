@@ -20,9 +20,7 @@ use self::artifacts::{
 use self::cooldown::{add_cooldown, cooldown_pool, probe_cooldown, remove_cooldown};
 use self::provider_usage::{build_provider_usage, normalize_retained_usage, UsageView};
 pub(crate) use self::store_cache::visit_v3_obs_stores;
-use self::store_cache::{
-    read_provider_usage_facts, read_v3_obs_projection, read_v3_obs_rows_for_request_key,
-};
+use self::store_cache::{read_v3_obs_projection, read_v3_obs_rows_for_request_key};
 use self::stream::stream;
 use crate::AppState;
 use axum::extract::{Path as AxumPath, RawQuery, State};
@@ -118,17 +116,8 @@ async fn records(
     // Calendar bounds and detail view are still owned by query.usage. Only
     // the extra facts read and provider aggregation depend on this opt-out.
     let usage = query.usage.as_ref().filter(|_| !query.skip_provider_usage);
-    let source_filters = query.provider_usage_source_filters();
-    let needs_facts = usage.is_some() && !source_filters.uses_retained_scope();
-    let facts_state = state.clone();
-    let selected_ports = source_filters.selected_ports().cloned();
     let projection_task =
         tokio::task::spawn_blocking(move || read_v3_obs_projection(&projection_state));
-    let facts_task = needs_facts.then(|| {
-        tokio::task::spawn_blocking(move || {
-            read_provider_usage_facts(&facts_state, selected_ports.as_ref())
-        })
-    });
     let projection = match projection_task.await {
         Ok(Ok(projection)) => projection,
         Ok(Err((status, body))) => return (status, Json(body)).into_response(),
@@ -141,22 +130,6 @@ async fn records(
             )
                 .into_response()
         }
-    };
-    let facts = match facts_task {
-        Some(task) => match task.await {
-            Ok(Ok(facts)) => facts,
-            Ok(Err((status, body))) => return (status, Json(body)).into_response(),
-            Err(error) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({
-                        "error": format!("provider usage facts read task failed: {error}")
-                    })),
-                )
-                    .into_response()
-            }
-        },
-        None => routecodex_v3_debug::V3ProviderUsageRead::default(),
     };
     // The matched rows are materialised as an owned, contiguous Vec: the stats,
     // facet and by-port passes below all walk it after the page sort, and
@@ -558,14 +531,7 @@ async fn records(
     facets.insert("error_status_origins".to_string(), json!(status_origins));
     let provider_usage = match usage {
         Some(usage) => {
-            match build_provider_usage(
-                usage,
-                &source_filters,
-                &facts,
-                &usage_rows,
-                matching_detail_from_ms,
-                now_ms,
-            ) {
+            match build_provider_usage(usage, &usage_rows, matching_detail_from_ms, now_ms) {
                 Ok(value) => Some(value),
                 Err(error) => {
                     return (StatusCode::BAD_REQUEST, Json(json!({ "error": error })))
