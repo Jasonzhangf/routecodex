@@ -2879,7 +2879,7 @@ chains:
     caller_symbol: govern_thinking
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_tool_markup.rs
     callee_symbol: project_v3_thinking_tag_text_with_tools
-    callee_file: v3/crates/routecodex-v3-runtime/src/shared_direct_thinking_compat.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/direct_thinking_compat/mod.rs
     status: anchored
     binding_kind: adjacent_protocol_codec_helper
     owner_feature_id: v3.anthropic_control_text_resp03
