@@ -139,9 +139,6 @@ pub use tool_thinking_hooks::*;
 #[path = "hub_v1/codecs/anthropic/anthropic_codec.rs"]
 mod anthropic_codec;
 pub use anthropic_codec::*;
-#[path = "hub_v1/codecs/openai_chat/openai_chat_codec.rs"]
-mod openai_chat_codec;
-pub use openai_chat_codec::*;
 #[path = "hub_v1/codecs/gemini/gemini_codec.rs"]
 mod gemini_codec;
 #[path = "hub_v1/codecs/gemini/gemini_responses_codec.rs"]
@@ -165,9 +162,6 @@ pub use anthropic_relay_hooks::*;
 #[path = "hub_v1/codecs/anthropic/anthropic_relay_runtime.rs"]
 mod anthropic_relay_runtime;
 pub use anthropic_relay_runtime::*;
-#[path = "hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs"]
-mod anthropic_relay_runtime_codec;
-pub use anthropic_relay_runtime_codec::*;
 #[path = "hub_v1/skeleton/relay_sse_hooks.rs"]
 mod relay_sse_hooks;
 #[path = "hub_v1/skeleton/resource_hooks.rs"]

@@ -5,6 +5,10 @@ use crate::nodes::{V3ClientBody, V3Resp15ClientPayload};
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::V3ProviderFailureSessionScope;
+use routecodex_v3_protocol_ir::openai_chat_validation::{
+    validate_v3_openai_chat_client_input_payload,
+    validate_v3_openai_chat_provider_response_payload, V3OpenAiChatCodecError,
+};
 use routecodex_v3_provider_responses::{ResponsesTransport, V3ProviderError, V3ProviderSseStream};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
@@ -305,8 +309,8 @@ fn project_json_response(
         V3HubProviderWireProtocol::OpenAiChat => {
             validate_v3_openai_chat_provider_response_payload(
                 &provider_value,
-                provider_protocol,
-                transport_intent,
+                provider_protocol == V3HubProviderWireProtocol::OpenAiChat,
+                transport_intent == V3HubTransportIntent::Sse,
             )?;
         }
         V3HubProviderWireProtocol::Anthropic => {
@@ -372,11 +376,12 @@ fn project_json_response(
         },
         move |payload, source_terminal_reason, source_terminal_completed| {
             if payload.get("output").and_then(Value::as_array).is_some() {
-                super::openai_chat_codec::project_v3_openai_chat_client_response_with_source_terminal(
-                    &payload,
-                    source_terminal_reason.as_deref(),
-                    source_terminal_completed,
-                )
+                routecodex_v3_protocol_ir::openai_chat_response_outbound::
+                    project_v3_openai_chat_client_response_with_source_terminal(
+                        &payload,
+                        source_terminal_reason.as_deref(),
+                        source_terminal_completed,
+                    )
                 .map_err(V3OpenAiChatRelayRuntimeError::Target)
             } else {
                 Ok(payload)
@@ -680,8 +685,11 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
     }
 
     fn validate_client_payload(payload: &Value) -> Result<(), V3RelayCoreError> {
-        validate_v3_openai_chat_client_input_payload(payload, V3HubEntryProtocol::OpenAiChat)
-            .map_err(|error| V3RelayCoreError::Target(error.to_string()))
+        validate_v3_openai_chat_client_input_payload(
+            payload,
+            Self::ENTRY_PROTOCOL == V3HubEntryProtocol::OpenAiChat,
+        )
+        .map_err(|error| V3RelayCoreError::Target(error.to_string()))
     }
 
     fn project_json_response(

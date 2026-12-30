@@ -1,7 +1,13 @@
-use super::anthropic_relay_runtime_codec::project_v3_anthropic_client_response_with_refill_prefix;
 use super::relay_runtime_shared::provider_response_governance_failure;
 use super::relay_runtime_shared::V3RelayErrorShape;
 use super::*;
+pub use routecodex_v3_protocol_ir::anthropic_response_outbound::{
+    anthropic_response_has_native_search_result, project_v3_anthropic_client_events,
+    project_v3_openai_chat_completion_as_anthropic_message,
+    project_v3_responses_error_as_anthropic_error, project_v3_responses_json_as_anthropic_events,
+    project_v3_responses_json_as_anthropic_message,
+};
+use routecodex_v3_protocol_ir::ProtocolId;
 #[path = "anthropic_relay_runtime/response_closeout.rs"]
 mod response_closeout;
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
@@ -425,12 +431,18 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
             trace,
             Some(refill),
             move |finalized, prior_output_items| {
-                project_v3_anthropic_client_response_with_refill_prefix(
-                    finalized,
-                    provider_wire_protocol,
-                    transport_intent,
-                    prior_output_items,
-                )
+                let client_protocol_id = match provider_wire_protocol {
+                    V3HubProviderWireProtocol::OpenAiChat => ProtocolId::OpenaiChat,
+                    V3HubProviderWireProtocol::Anthropic => ProtocolId::Anthropic,
+                    _ => ProtocolId::Responses,
+                };
+                routecodex_v3_protocol_ir::anthropic_response_outbound::
+                    project_v3_anthropic_client_response_with_refill_prefix_for_protocol(
+                        finalized,
+                        client_protocol_id,
+                        transport_intent == V3HubTransportIntent::Sse,
+                        prior_output_items,
+                    )
                 .map_err(V3AnthropicRelayRuntimeError::from)
             },
         )
@@ -475,12 +487,18 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
                 trace,
                 Some(refill),
                 move |finalized, prior_output_items| {
-                    project_v3_anthropic_client_response_with_refill_prefix(
-                        finalized,
-                        provider_wire_protocol,
-                        transport_intent,
-                        prior_output_items,
-                    )
+                    let client_protocol_id = match provider_wire_protocol {
+                        V3HubProviderWireProtocol::OpenAiChat => ProtocolId::OpenaiChat,
+                        V3HubProviderWireProtocol::Anthropic => ProtocolId::Anthropic,
+                        _ => ProtocolId::Responses,
+                    };
+                    routecodex_v3_protocol_ir::anthropic_response_outbound::
+                        project_v3_anthropic_client_response_with_refill_prefix_for_protocol(
+                            finalized,
+                            client_protocol_id,
+                            transport_intent == V3HubTransportIntent::Sse,
+                            prior_output_items,
+                        )
                     .map_err(V3AnthropicRelayRuntimeError::from)
                 },
             )

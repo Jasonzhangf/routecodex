@@ -1,4 +1,9 @@
-use super::{V3HubEntryProtocol, V3HubProviderWireProtocol, V3HubTransportIntent};
+//! OpenAI Chat protocol shape validation.
+//!
+//! Runtime protocol identity and transport intent enums stay at the runtime
+//! boundary and are passed in as booleans; the validation rules and error
+//! classification are protocol-neutral and owned here.
+
 use serde_json::{Map, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -21,9 +26,9 @@ pub enum V3OpenAiChatCodecError {
 
 pub fn validate_v3_openai_chat_client_input_payload(
     payload: &Value,
-    entry_protocol: V3HubEntryProtocol,
+    entry_protocol_is_openai_chat: bool,
 ) -> Result<(), V3OpenAiChatCodecError> {
-    if entry_protocol != V3HubEntryProtocol::OpenAiChat {
+    if !entry_protocol_is_openai_chat {
         return Err(V3OpenAiChatCodecError::EntryProtocolNotOpenAiChat);
     }
     validate_request(payload)
@@ -31,16 +36,18 @@ pub fn validate_v3_openai_chat_client_input_payload(
 
 pub fn validate_v3_openai_chat_provider_response_payload(
     payload: &Value,
-    provider_protocol: V3HubProviderWireProtocol,
-    transport_intent: V3HubTransportIntent,
+    provider_protocol_is_openai_chat: bool,
+    transport_is_sse: bool,
 ) -> Result<(), V3OpenAiChatCodecError> {
-    if provider_protocol != V3HubProviderWireProtocol::OpenAiChat {
+    if !provider_protocol_is_openai_chat {
         return Err(V3OpenAiChatCodecError::ProviderProtocolNotOpenAiChat);
     }
-    validate_response(payload, transport_intent)
+    if transport_is_sse {
+        validate_sse_event(payload)
+    } else {
+        validate_json_response(payload)
+    }
 }
-
-pub(crate) use routecodex_v3_protocol_ir::openai_chat_response_outbound::project_v3_openai_chat_client_response_with_source_terminal;
 
 fn validate_request(payload: &Value) -> Result<(), V3OpenAiChatCodecError> {
     payload
@@ -48,16 +55,6 @@ fn validate_request(payload: &Value) -> Result<(), V3OpenAiChatCodecError> {
         .and_then(Value::as_array)
         .ok_or(V3OpenAiChatCodecError::MessagesNotArray)?;
     Ok(())
-}
-
-fn validate_response(
-    payload: &Value,
-    transport: V3HubTransportIntent,
-) -> Result<(), V3OpenAiChatCodecError> {
-    match transport {
-        V3HubTransportIntent::Json => validate_json_response(payload),
-        V3HubTransportIntent::Sse => validate_sse_event(payload),
-    }
 }
 
 fn validate_json_response(payload: &Value) -> Result<(), V3OpenAiChatCodecError> {
@@ -85,13 +82,11 @@ fn validate_sse_event(payload: &Value) -> Result<(), V3OpenAiChatCodecError> {
 }
 
 fn validate_provider_error(payload: &Value) -> Result<(), V3OpenAiChatCodecError> {
-    let valid = payload
+    let message = payload
         .get("error")
         .and_then(Value::as_object)
-        .and_then(|error| error.get("message"))
-        .and_then(Value::as_str)
-        .is_some_and(|message| !message.is_empty());
-    if valid {
+        .and_then(|error| error.get("message"));
+    if crate::provider_sse_outcome::has_non_empty_string(message) {
         Ok(())
     } else {
         Err(V3OpenAiChatCodecError::MalformedProviderError)

@@ -3,11 +3,10 @@
 //! Continuation was removed from V3: these cases only pin request/response field
 //! projection and malformed-argument preservation on the current Relay runtime.
 
-use routecodex_v3_runtime::{
-    execute_v3_responses_relay_runtime, validate_v3_openai_chat_client_input_payload,
-    validate_v3_openai_chat_provider_response_payload, V3HubEntryProtocol,
-    V3HubProviderWireProtocol, V3HubTransportIntent,
+use routecodex_v3_protocol_ir::openai_chat_validation::{
+    validate_v3_openai_chat_client_input_payload, validate_v3_openai_chat_provider_response_payload,
 };
+use routecodex_v3_runtime::execute_v3_responses_relay_runtime;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -518,7 +517,7 @@ fn responses_openai_chat_field_parity_request_matrix() {
         "stream": false,
         "metadata": {"trace": "request-matrix"}
     });
-    validate_v3_openai_chat_client_input_payload(&request, V3HubEntryProtocol::OpenAiChat)
+    validate_v3_openai_chat_client_input_payload(&request, true)
         .expect("request must validate as a Hub semantic payload");
 }
 
@@ -535,12 +534,8 @@ fn responses_openai_chat_field_parity_response_matrix() {
         }],
         "usage": {"prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7}
     });
-    validate_v3_openai_chat_provider_response_payload(
-        &response,
-        V3HubProviderWireProtocol::OpenAiChat,
-        V3HubTransportIntent::Json,
-    )
-    .expect("response must validate as provider wire");
+    validate_v3_openai_chat_provider_response_payload(&response, true, false)
+        .expect("response must validate as provider wire");
 }
 
 #[tokio::test]
