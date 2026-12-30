@@ -174,7 +174,7 @@ pub(crate) fn run_json_response_hooks_with_invocation_source(
                 std::sync::Arc::make_mut(resp03.previous.provider_payload_mut()),
                 &namespace_registry.restore_aliases(),
             );
-            super::resp_chat_process_codex_integer_values::normalize_v3_codex_integer_tool_values_at_resp03(
+            routecodex_v3_protocol_ir::chat_process_resp::codex_integer_values::normalize_codex_integer_tool_values_at_resp03(
                 &provider_semantic_body_gov,
                 std::sync::Arc::make_mut(resp03.previous.provider_payload_mut()),
             );

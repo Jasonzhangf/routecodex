@@ -119,9 +119,9 @@ where
             // source wire was Anthropic and its native `stop_reason` was consumed
             // by the projection. Keep the source witness so a provider-declared
             // output-cap truncation stays deliverable.
-            if !crate::hub_v1::v3_provider_json_attempt_has_deliverable_business_content_for_source(
-                resp02.provider_raw().source_provider_protocol,
-                resp02.semantic_protocol(),
+            if !routecodex_v3_protocol_ir::provider_business_content::provider_json_attempt_has_deliverable_business_content_for_source(
+                resp02.provider_raw().source_provider_protocol.into(),
+                resp02.semantic_protocol().into(),
                 resp02_payload,
             ) && !resp02.has_native_anthropic_search_result()
             {

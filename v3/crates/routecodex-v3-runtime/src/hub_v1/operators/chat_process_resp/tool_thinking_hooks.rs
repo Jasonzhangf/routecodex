@@ -4,6 +4,11 @@ pub use crate::protocol_contract::V3ToolThinkingTurnContext;
 use routecodex_v3_protocol_ir::chat_process_resp::tool_thinking_hooks as ir;
 use serde_json::Value;
 
+pub(crate) use ir::{
+    current_payload_start as current_v3_tool_thinking_payload_start,
+    is_output_continuation as is_v3_tool_thinking_output_continuation,
+};
+
 pub(crate) fn compile_v3_tool_thinking_turn_context_at_req04(
     payload: &mut Value,
     current_payload_start: usize,
@@ -22,12 +27,4 @@ pub(crate) fn compile_v3_tool_thinking_turn_context_at_req04(
                 V3HubRelayRequestError::CurrentPayloadBoundaryInvalid { start, len }
             }
         })
-}
-
-pub(crate) fn current_v3_tool_thinking_payload_start(payload: &Value) -> Result<usize, String> {
-    ir::current_payload_start(payload)
-}
-
-pub(crate) fn is_v3_tool_thinking_output_continuation(payload: &Value) -> bool {
-    ir::is_output_continuation(payload)
 }

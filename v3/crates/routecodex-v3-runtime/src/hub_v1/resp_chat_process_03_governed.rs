@@ -7,6 +7,12 @@ use routecodex_v3_protocol_ir::chat_process_resp::governed::{
     project_apply_patch_freeform_calls, restore_tool_thinking_custom_calls_in_payload,
     strip_tool_thinking_fields, Resp03ProtocolGovernance,
 };
+pub(crate) use routecodex_v3_protocol_ir::chat_process_resp::governed::{
+    map_anthropic_tool_thinking_stream_event as map_v3_anthropic_tool_thinking_stream_event_at_resp03,
+    map_tool_thinking_stream_event as map_v3_tool_thinking_stream_event_at_resp03,
+    restore_tool_thinking_custom_calls_in_payload as restore_v3_tool_thinking_custom_calls_in_payload_at_resp03,
+    strip_tool_thinking_fields as strip_v3_tool_thinking_fields_at_resp03,
+};
 use routecodex_v3_protocol_ir::chat_process_resp::{
     ChatProcessEntryProtocol, ChatProcessRespError, ChatProcessResponseNormalizedKind,
     ChatProcessResponseTerminality, ChatProcessToolKind, ChatProcessTransportIntent,
@@ -426,9 +432,9 @@ fn govern_v3_hub_relay_response(
     }
     if profile.complete_provider_attempt {
         let has_business_content =
-            super::v3_provider_attempt_has_deliverable_business_content_for_source(
-                input.provider_raw().source_provider_protocol,
-                input.semantic_protocol(),
+            routecodex_v3_protocol_ir::provider_business_content::provider_attempt_has_deliverable_business_content_for_source(
+                input.provider_raw().source_provider_protocol.into(),
+                input.semantic_protocol().into(),
                 input.provider_payload(),
             ) || input.has_native_anthropic_search_result();
         if !has_business_content {
@@ -474,39 +480,6 @@ fn inspect_v3_resp03_finish_reason(
     governance: &Resp03ProtocolGovernance,
 ) -> V3Resp03FinishReasonBranch {
     inspect_finish_reason(input.provider_payload(), governance)
-}
-
-pub(crate) fn restore_v3_tool_thinking_custom_calls_in_payload_at_resp03(
-    payload: &mut Value,
-    original_custom_tool_names: &BTreeSet<String>,
-) {
-    restore_tool_thinking_custom_calls_in_payload(payload, original_custom_tool_names);
-}
-
-pub(crate) fn strip_v3_tool_thinking_fields_at_resp03(payload: &mut Value, enabled: bool) {
-    strip_tool_thinking_fields(payload, enabled);
-}
-
-pub(crate) fn map_v3_anthropic_tool_thinking_stream_event_at_resp03(
-    payload: &mut Value,
-    argument_buffers: &mut Vec<String>,
-) {
-    routecodex_v3_protocol_ir::chat_process_resp::governed::map_anthropic_tool_thinking_stream_event(
-        payload,
-        argument_buffers,
-    );
-}
-
-pub(crate) fn map_v3_tool_thinking_stream_event_at_resp03(
-    payload: &mut Value,
-    enabled: bool,
-    argument_buffers: Option<&mut Vec<String>>,
-) {
-    routecodex_v3_protocol_ir::chat_process_resp::governed::map_tool_thinking_stream_event(
-        payload,
-        enabled,
-        argument_buffers,
-    );
 }
 
 fn project_v3_apply_patch_freeform_calls_at_resp03(input: &mut V3HubRespInbound02Normalized) {

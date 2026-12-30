@@ -114,6 +114,31 @@ impl V3ProjectionDropRecord {
 ///
 /// `client_original` 是 ReqInbound01 的客户端原始 payload 句柄（Arc），因此
 /// stage 3 只看到 canonical payload 时仍能取到 `source_value`。
+/// Projection stage result carrier: resolved node plus projection drops that
+/// still need request-scope restamping and emission.
+#[derive(Debug)]
+pub struct ProjectedWithDrops<T> {
+    pub node: T,
+    pub drops: Vec<V3ProjectionDropRecord>,
+}
+
+impl<T> std::ops::Deref for ProjectedWithDrops<T> {
+    type Target = T;
+    fn deref(&self) -> &Self::Target {
+        &self.node
+    }
+}
+
+/// Request-scope closeout: restamp drop identity, emit records and return the
+/// projected node. Every relay entry must use this to avoid silent drop gaps.
+pub fn record_projected_drops<T>(
+    drop_context: &V3ProjectionDropContext,
+    mut projected: ProjectedWithDrops<T>,
+) -> T {
+    drop_context.restamp_and_emit(&mut projected.drops);
+    projected.node
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct V3ProjectionDropContext {
     pub request_id: String,

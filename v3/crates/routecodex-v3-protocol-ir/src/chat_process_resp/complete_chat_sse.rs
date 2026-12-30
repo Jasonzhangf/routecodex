@@ -1,4 +1,5 @@
 use super::tool_markup::{harvest_chat_text, SerializedToolContext};
+use crate::provider_business_content::{ProviderAttemptBusinessContent, ProviderBusinessProtocol};
 use routecodex_v3_config::table_fsm;
 use routecodex_v3_sse::{
     build_sse_transport_in_02_from_fields, build_sse_transport_in_03_from_sse_transport_in_02,
@@ -53,6 +54,26 @@ pub fn decode<T: AsRef<[u8]>>(
     decoder.finish().map_err(|e| e.to_string())?;
     Ok(events)
 }
+pub fn projected_sse_frame_input<T: AsRef<[u8]>>(
+    protocol: ProviderBusinessProtocol,
+    frames: &[T],
+) -> Result<Option<(Value, ProviderAttemptBusinessContent)>, String> {
+    let mut facts = ProviderAttemptBusinessContent::default();
+    let mut final_event = None;
+    for (_, value) in decode(frames)? {
+        if let Some(value) = value {
+            if value.is_object() {
+                if let Some(previous) = final_event.replace(value) {
+                    facts.observe_event(protocol, &previous);
+                }
+            } else {
+                facts.observe_event(protocol, &value);
+            }
+        }
+    }
+    Ok(final_event.map(|event| (event, facts)))
+}
+
 pub fn encode_rewritten_event(
     frame: &SseTransportIn03ValidatedFrameStream,
     payload: &Value,
@@ -595,5 +616,20 @@ mod tests {
         let error = govern(&frames, Some(0), &declared_context(false))
             .expect_err("semantic damage must stay a processing failure");
         assert!(matches!(error, CompleteChatSseError::Processing(_)));
+    }
+
+    #[test]
+    fn projected_sse_frame_input_returns_final_event_and_accumulated_business_facts() {
+        let frames = vec![
+            chunk(json!({"content": "visible"}), Value::Null),
+            chunk(json!({"role": "assistant"}), json!("stop")),
+            done(),
+        ];
+        let (final_event, facts) =
+            projected_sse_frame_input(ProviderBusinessProtocol::OpenAiChat, &frames)
+                .expect("projected SSE frames decode")
+                .expect("final JSON event is returned");
+        assert_eq!(final_event["choices"][0]["finish_reason"], "stop");
+        assert!(facts.has_deliverable_business_content());
     }
 }

@@ -2,8 +2,10 @@
 use super::resp_chat_process_03_governed::{
     V3HubRelayResponseError, V3HubRelaySerializedToolContext,
 };
-use super::{V3HubProviderWireProtocol, V3ProviderAttemptBusinessContent};
+#[cfg(test)]
+use super::V3HubProviderWireProtocol;
 use routecodex_v3_protocol_ir::chat_process_resp::complete_chat_sse::{self, CompleteChatSseError};
+#[cfg(test)]
 use serde_json::Value;
 
 #[derive(Debug, thiserror::Error)]
@@ -31,36 +33,18 @@ impl From<CompleteChatSseError> for V3RelayCompleteResponseError {
     }
 }
 
-pub(crate) fn projected_sse_frame_input<T: AsRef<[u8]>>(
-    protocol: V3HubProviderWireProtocol,
-    frames: &[T],
-) -> Result<Option<(Value, V3ProviderAttemptBusinessContent)>, String> {
-    let mut facts = V3ProviderAttemptBusinessContent::default();
-    let mut final_event = None;
-    for (_, value) in complete_chat_sse::decode(frames)? {
-        if let Some(value) = value {
-            if value.is_object() {
-                if let Some(previous) = final_event.replace(value) {
-                    facts.observe_event(protocol, &previous);
-                }
-            } else {
-                facts.observe_event(protocol, &value);
-            }
-        }
-    }
-    Ok(final_event.map(|event| (event, facts)))
-}
-
 #[cfg(test)]
 fn projected_sse_has_business_content<T: AsRef<[u8]>>(
     protocol: V3HubProviderWireProtocol,
     frames: &[T],
 ) -> Result<bool, String> {
     Ok(
-        projected_sse_frame_input(protocol, frames)?.is_some_and(|(event, mut facts)| {
-            facts.observe_event(protocol, &event);
-            facts.has_deliverable_business_content()
-        }),
+        complete_chat_sse::projected_sse_frame_input(protocol.into(), frames)?.is_some_and(
+            |(event, mut facts)| {
+                facts.observe_event(protocol.into(), &event);
+                facts.has_deliverable_business_content()
+            },
+        ),
     )
 }
 

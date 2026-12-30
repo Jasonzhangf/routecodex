@@ -182,9 +182,9 @@ pub(super) async fn build_v3_hub_resp_inbound_02_from_provider_stream_events_for
         provider_protocol
     };
     let has_business_content =
-        crate::hub_v1::v3_provider_attempt_has_deliverable_business_content_for_source(
-            provider_protocol,
-            semantic_protocol,
+        routecodex_v3_protocol_ir::provider_business_content::provider_attempt_has_deliverable_business_content_for_source(
+            provider_protocol.into(),
+            semantic_protocol.into(),
             &response,
         ) || (provider_protocol == V3HubProviderWireProtocol::Anthropic
             && anthropic_context.preserves_native_search_blocks()

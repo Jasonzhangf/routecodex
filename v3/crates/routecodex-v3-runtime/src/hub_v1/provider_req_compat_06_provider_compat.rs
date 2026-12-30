@@ -121,18 +121,20 @@ pub(crate) fn adjust_relay_provider_request(
         restore_plan = Some(V3CompatRestorePlan(Arc::new(plan)));
     }
     drops.extend(projection_drops);
-    Ok(ProviderReqCompat06Projected {
-        node: ProviderReqCompat06ProviderCompat {
-            restore_plan,
-            previous: input,
-            profile,
-            payload: V3HubOpaquePayload(Arc::new(output)),
-            opencode_zen_tcm_bridge,
-            custom_tool_function_binding,
-            namespace_registry,
+    Ok(
+        routecodex_v3_protocol_ir::projection_drop_log::ProjectedWithDrops {
+            node: ProviderReqCompat06ProviderCompat {
+                restore_plan,
+                previous: input,
+                profile,
+                payload: V3HubOpaquePayload(Arc::new(output)),
+                opencode_zen_tcm_bridge,
+                custom_tool_function_binding,
+                namespace_registry,
+            },
+            drops,
         },
-        drops,
-    })
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

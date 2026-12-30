@@ -75,7 +75,11 @@ fn frame_projected_sse_attempt(
             V3HubRelayResponseError::GovernedAttemptEmpty,
         )
     };
-    let (final_event, mut facts) = projected_sse_frame_input(protocol, committed.frames())
+    let (final_event, mut facts) =
+        routecodex_v3_protocol_ir::chat_process_resp::complete_chat_sse::projected_sse_frame_input(
+            protocol.into(),
+            committed.frames(),
+        )
         .map_err(|reason| {
             V3RelayAttemptCollectFailure::ResponseGovernance(
                 V3HubRelayResponseError::ProviderCompatFailed { reason },
@@ -86,7 +90,7 @@ fn frame_projected_sse_attempt(
         .run(
             final_event,
             move |final_event| {
-                facts.observe_event(protocol, &final_event);
+                facts.observe_event(protocol.into(), &final_event);
                 if !facts.has_deliverable_business_content() {
                     return Err(empty());
                 }
@@ -2395,8 +2399,8 @@ where
                     )
                     .then(|| provider_value.clone());
                 let has_business_content =
-                    v3_provider_json_attempt_has_deliverable_business_content(
-                        provider_wire_protocol,
+                    routecodex_v3_protocol_ir::provider_business_content::provider_json_attempt_has_deliverable_business_content(
+                        provider_wire_protocol.into(),
                         &provider_value,
                     );
                 let projection = if has_business_content {
