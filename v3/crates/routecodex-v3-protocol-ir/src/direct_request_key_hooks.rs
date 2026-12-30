@@ -208,7 +208,7 @@ pub(crate) fn parse_v3_direct_request_key_view(
                     }
                 }
             }
-            collect_v3_direct_response_tools(object.get("tools"), &mut tools);
+            collect_v3_direct_tools(object.get("tools"), &mut tools, "/name", "/description");
         }
         V3DirectRequestProtocol::OpenAiChat => {
             if let Some(messages) = object.get("messages").and_then(Value::as_array) {
@@ -234,7 +234,7 @@ pub(crate) fn parse_v3_direct_request_key_view(
                     }
                 }
             }
-            collect_v3_direct_anthropic_tools(object.get("tools"), &mut tools);
+            collect_v3_direct_tools(object.get("tools"), &mut tools, "/name", "/description");
         }
         V3DirectRequestProtocol::Gemini => {
             collect_v3_direct_gemini_system(object.get("systemInstruction"), &mut system);
@@ -297,13 +297,6 @@ fn collect_v3_direct_tools(
     }
 }
 
-fn collect_v3_direct_response_tools(
-    tools_value: Option<&Value>,
-    output: &mut Vec<V3DirectRequestToolKey>,
-) {
-    collect_v3_direct_tools(tools_value, output, "/name", "/description");
-}
-
 fn collect_v3_direct_chat_tools(
     tools_value: Option<&Value>,
     output: &mut Vec<V3DirectRequestToolKey>,
@@ -328,13 +321,6 @@ fn collect_v3_direct_anthropic_system(value: Option<&Value>, output: &mut Vec<St
         }
         _ => {}
     }
-}
-
-fn collect_v3_direct_anthropic_tools(
-    tools_value: Option<&Value>,
-    output: &mut Vec<V3DirectRequestToolKey>,
-) {
-    collect_v3_direct_tools(tools_value, output, "/name", "/description");
 }
 
 fn collect_v3_direct_gemini_system(value: Option<&Value>, output: &mut Vec<String>) {

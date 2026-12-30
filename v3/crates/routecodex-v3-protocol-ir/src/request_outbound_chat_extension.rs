@@ -48,7 +48,7 @@ pub fn project_responses_request_chat_extension_to_openai_responses(
     projected: &mut Value,
 ) -> Result<(), String> {
     consume_anthropic_system_block_text(projected);
-    let Some(extension) = take_responses_request_chat_extension(projected, "responses")? else {
+    let Some(extension) = take_responses_request_chat_extension(projected)? else {
         return Ok(());
     };
     let row = projected
@@ -85,8 +85,7 @@ pub fn project_responses_request_chat_extension_to_openai_chat(
     drops: &mut Vec<OutboundProjectionDrop>,
 ) -> Result<(), String> {
     consume_anthropic_system_block_text(projected);
-    let Some(mut extension) = take_responses_request_chat_extension(projected, "openai_chat")?
-    else {
+    let Some(mut extension) = take_responses_request_chat_extension(projected)? else {
         return Ok(());
     };
     let row = projected
@@ -254,7 +253,6 @@ fn record_unmapped_responses_text_format_keys(
 
 fn take_responses_request_chat_extension(
     projected: &mut Value,
-    _target_protocol: &str,
 ) -> Result<Option<Map<String, Value>>, String> {
     let Some(row) = projected.as_object_mut() else {
         return Ok(None);

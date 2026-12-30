@@ -110,32 +110,20 @@ pub fn normalize_v3_provider_sse_json_data_for_event_name(
         SseField::Named { name, value } if name == "event" => Some(value.as_str()),
         _ => None,
     });
-    normalize_v3_provider_sse_json_data_with_event_name(
-        provider_protocol,
-        data.as_ref(),
-        event_name,
-    )
-}
-
-pub fn normalize_v3_provider_sse_json_data_with_event_name(
-    provider_protocol: ProviderSseProtocol,
-    data: &str,
-    event_name: Option<&str>,
-) -> Result<String, String> {
     if is_v3_provider_sse_keepalive_event_name(event_name) {
         return Ok(String::new());
     }
     if provider_protocol != ProviderSseProtocol::Responses {
-        return Ok(data.to_owned());
+        return Ok(data.into_owned());
     }
-    let Some(mut event) = parse_v3_provider_sse_json_data(data)? else {
-        return Ok(data.to_owned());
+    let Some(mut event) = parse_v3_provider_sse_json_data(data.as_ref())? else {
+        return Ok(data.into_owned());
     };
     let arguments_normalized = normalize_v3_responses_function_call_arguments(&mut event)?;
     if arguments_normalized {
         serde_json::to_string(&event).map_err(|error| error.to_string())
     } else {
-        Ok(data.to_owned())
+        Ok(data.into_owned())
     }
 }
 

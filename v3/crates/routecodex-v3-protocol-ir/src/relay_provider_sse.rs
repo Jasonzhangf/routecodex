@@ -39,6 +39,23 @@ use routecodex_v3_sse::{
 use serde_json::{json, Value};
 use thiserror::Error;
 
+macro_rules! relay_event_error_bail {
+    ($event:expr $(,)?) => {
+        if let Some(error) = extract_relay_provider_event_error($event) {
+            return Err(error);
+        }
+    };
+}
+
+macro_rules! relay_stop_after_terminal {
+    ($self:expr $(,)?) => {
+        if $self.terminal_seen {
+            $self.stop_after_terminal = true;
+            return Ok(false);
+        }
+    };
+}
+
 const PROVIDER_RESPONSE_ITEM_EVENT_TYPES: &[(&str, bool)] = &[
     ("response.output_item.added", true),
     ("response.output_item.done", true),
@@ -215,9 +232,7 @@ pub fn observe_responses_sse_semantic_frame_typed_with_hook(
     }
     normalize_v3_responses_function_call_arguments(&mut event)
         .map_err(RelayProviderSseError::ProviderResponseEventCodec)?;
-    if let Some(error) = extract_relay_provider_event_error(&event) {
-        return Err(error);
-    }
+    relay_event_error_bail!(&event);
     let event_type = event
         .get("type")
         .and_then(Value::as_str)
@@ -289,9 +304,7 @@ pub fn apply_relay_responses_typed_event(
     terminal_original_slots: &[usize],
     observation: Option<&dyn RelayProviderSseObservation>,
 ) -> Result<Option<Value>, RelayProviderSseError> {
-    if let Some(error) = extract_relay_provider_event_error(event) {
-        return Err(error);
-    }
+    relay_event_error_bail!(event);
     if let Some(event_type) = event.get("type").and_then(Value::as_str).map(str::trim) {
         if is_v3_cross_protocol_anthropic_sse_event_type(event_type) {
             return Err(RelayProviderSseError::ProviderResponseEventCodec(format!(
@@ -623,12 +636,6 @@ pub struct ResponsesProviderSseMaterializer {
     terminal_response: Option<Value>,
 }
 
-impl Default for ResponsesProviderSseMaterializer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl ResponsesProviderSseMaterializer {
     pub fn new() -> Self {
         Self {
@@ -695,21 +702,11 @@ pub struct AnthropicProviderSseMaterializer {
     state: V3AnthropicSseReducerState,
 }
 
-impl Default for AnthropicProviderSseMaterializer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl AnthropicProviderSseMaterializer {
     pub fn new() -> Self {
         Self {
             state: V3AnthropicSseReducerState::default(),
         }
-    }
-
-    pub fn is_terminal_seen(&self) -> bool {
-        self.state.is_message_stop()
     }
 
     /// Returns `true` when `message_stop` was reached and current-chunk frame
@@ -727,9 +724,7 @@ impl AnthropicProviderSseMaterializer {
                 "Anthropic provider event stream emitted data after message_stop".to_string(),
             ));
         }
-        if let Some(error) = extract_relay_provider_event_error(&event) {
-            return Err(error);
-        }
+        relay_event_error_bail!(&event);
         self.state.apply_event(&event).map_err(|error| {
             let message = match error {
                 V3AnthropicSseTreeError::DuplicateMessageMismatch => {
@@ -808,12 +803,6 @@ pub struct OpenAiChatProviderSseMaterializer {
     stop_after_terminal: bool,
 }
 
-impl Default for OpenAiChatProviderSseMaterializer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl OpenAiChatProviderSseMaterializer {
     pub fn new() -> Self {
         Self {
@@ -858,10 +847,7 @@ impl OpenAiChatProviderSseMaterializer {
             return Ok(true);
         }
         if !object.is_json_valid() {
-            if self.terminal_seen {
-                self.stop_after_terminal = true;
-                return Ok(false);
-            }
+            relay_stop_after_terminal!(self);
             return Err(RelayProviderSseError::ProviderResponseEventCodec(
                 "OpenAI Chat provider event stream event is malformed".to_string(),
             ));
@@ -872,10 +858,7 @@ impl OpenAiChatProviderSseMaterializer {
             )
         })?;
         if !event.is_object() {
-            if self.terminal_seen {
-                self.stop_after_terminal = true;
-                return Ok(false);
-            }
+            relay_stop_after_terminal!(self);
             return Ok(true);
         }
         if self.done_seen {
@@ -883,10 +866,7 @@ impl OpenAiChatProviderSseMaterializer {
             {
                 return Ok(true);
             }
-            if self.terminal_seen {
-                self.stop_after_terminal = true;
-                return Ok(false);
-            }
+            relay_stop_after_terminal!(self);
             return Err(RelayProviderSseError::ProviderResponseEventCodec(
                 "OpenAI Chat provider event stream emitted data after [DONE]".to_string(),
             ));
@@ -898,9 +878,7 @@ impl OpenAiChatProviderSseMaterializer {
             self.stop_after_terminal = true;
             return Ok(false);
         }
-        if let Some(error) = extract_relay_provider_event_error(&event) {
-            return Err(error);
-        }
+        relay_event_error_bail!(&event);
         if let Some(message) = openai_chat_provider_network_error_message(&event) {
             return Err(RelayProviderSseError::ProviderResponseSemanticFailure {
                 status: 502,
@@ -1028,12 +1006,6 @@ pub struct GeminiProviderSseMaterializer {
     response: Value,
 }
 
-impl Default for GeminiProviderSseMaterializer {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl GeminiProviderSseMaterializer {
     pub fn new() -> Self {
         Self {
@@ -1049,9 +1021,7 @@ impl GeminiProviderSseMaterializer {
         let Some(event) = parse_relay_provider_sse_frame_value(frame)? else {
             return Ok(());
         };
-        if let Some(error) = extract_relay_provider_event_error(&event) {
-            return Err(error);
-        }
+        relay_event_error_bail!(&event);
         if let Some(observation) = observation {
             observation
                 .record_provider_event_json(&event)

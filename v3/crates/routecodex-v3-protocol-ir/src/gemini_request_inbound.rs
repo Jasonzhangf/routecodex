@@ -40,6 +40,30 @@ const GEMINI_THINKING_FIELDS: [&str; 4] = [
     "reasoning_effort",
 ];
 
+fn gemini_obj<'a>(value: &'a Value, msg: &str) -> Result<&'a Map<String, Value>, String> {
+    value.as_object().ok_or_else(|| msg.to_string())
+}
+
+fn gemini_arr<'a>(value: &'a Value, msg: &str) -> Result<&'a [Value], String> {
+    value
+        .as_array()
+        .ok_or_else(|| msg.to_string())
+        .map(|array| array.as_slice())
+}
+
+fn gemini_lookup(
+    kind: V3TableKind,
+    key: &str,
+    label: &str,
+) -> Result<Option<&'static str>, String> {
+    table_map_value(kind, V3_GEMINI_PROTOCOL, key, V3TableDirection::Inbound)
+        .map_err(|error| format!("Gemini {label} lookup failed: {error}"))
+}
+
+fn gemini_nonempty_str(value: &Value) -> Option<&str> {
+    value.as_str().filter(|value| !value.is_empty())
+}
+
 /// 把 Gemini 客户端请求归一化为 canonical Chat payload（`messages` + 已登记标量）。
 ///
 /// 字段路由与处理顺序按已登记的 Gemini 映射直接构造 canonical Chat payload；
@@ -47,9 +71,10 @@ const GEMINI_THINKING_FIELDS: [&str; 4] = [
 pub fn build_v3_chat_canonical_request_from_gemini_payload(
     payload: &Value,
 ) -> Result<Value, String> {
-    let root = payload.as_object().ok_or_else(|| {
-        "Gemini request payload must be an object before Chat canonicalization".to_string()
-    })?;
+    let root = gemini_obj(
+        payload,
+        "Gemini request payload must be an object before Chat canonicalization",
+    )?;
     let contents = root
         .get("contents")
         .and_then(Value::as_array)
@@ -68,9 +93,10 @@ pub fn build_v3_chat_canonical_request_from_gemini_payload(
         }
     }
     for (content_index, content) in contents.iter().enumerate() {
-        let content = content.as_object().ok_or_else(|| {
-            "Gemini content must be an object before Chat canonicalization".to_string()
-        })?;
+        let content = gemini_obj(
+            content,
+            "Gemini content must be an object before Chat canonicalization",
+        )?;
         let raw_role = content
             .get("role")
             .and_then(Value::as_str)
@@ -176,26 +202,15 @@ fn gemini_chat_role(raw_role: &str) -> Result<&'static str, String> {
     } else {
         raw_role
     };
-    table_map_value(
-        V3TableKind::Role,
-        V3_GEMINI_PROTOCOL,
-        role,
-        V3TableDirection::Inbound,
-    )
-    .map_err(|error| format!("Gemini role_map lookup failed: {error}"))?
-    .ok_or_else(|| format!("Gemini content role '{raw_role}' has no registered inbound Chat role"))
+    gemini_lookup(V3TableKind::Role, role, "role_map")?.ok_or_else(|| {
+        format!("Gemini content role '{raw_role}' has no registered inbound Chat role")
+    })
 }
 
 /// 查 part_type_map 的 gemini 列，得到已登记 part 类型的 hub 值。未登记的
 /// Gemini 字段返回 None，由相邻 container 逻辑按 residual 保留。
 fn gemini_registered_part_hub(field: &str) -> Result<Option<&'static str>, String> {
-    table_map_value(
-        V3TableKind::PartType,
-        V3_GEMINI_PROTOCOL,
-        field,
-        V3TableDirection::Inbound,
-    )
-    .map_err(|error| format!("Gemini part_type_map lookup failed: {error}"))
+    gemini_lookup(V3TableKind::PartType, field, "part_type_map")
 }
 
 /// 构造一个 native source-association record：显式记录 source 结构位置、本轮已实现
@@ -327,13 +342,12 @@ fn append_gemini_content_turn(
     let mut tool_calls: Vec<Value> = Vec::new();
     let mut tool_messages: Vec<Value> = Vec::new();
     for (part_index, part) in parts.iter().enumerate() {
-        let part = part.as_object().ok_or_else(|| {
-            "Gemini content part must be an object before Chat canonicalization".to_string()
-        })?;
+        let part = gemini_obj(
+            part,
+            "Gemini content part must be an object before Chat canonicalization",
+        )?;
         if let Some(function_call) = part.get("functionCall") {
-            let function_call = function_call
-                .as_object()
-                .ok_or_else(|| "Gemini functionCall must be an object".to_string())?;
+            let function_call = gemini_obj(function_call, "Gemini functionCall must be an object")?;
             tool_calls.push(build_gemini_tool_call(
                 part,
                 function_call,
@@ -343,9 +357,10 @@ fn append_gemini_content_turn(
             continue;
         }
         if let Some(function_response) = part.get("functionResponse") {
-            let function_response = function_response
-                .as_object()
-                .ok_or_else(|| "Gemini functionResponse must be an object".to_string())?;
+            let function_response = gemini_obj(
+                function_response,
+                "Gemini functionResponse must be an object",
+            )?;
             tool_messages.push(build_gemini_function_response_message(
                 content_index,
                 part_index,
@@ -366,33 +381,24 @@ fn append_gemini_content_turn(
     } else {
         Value::Array(content_parts)
     };
-    if hub_role == "assistant" {
-        if has_tool_calls || has_content_parts || has_content_records {
-            let mut message = Map::new();
-            message.insert("role".to_string(), Value::String("assistant".to_string()));
-            message.insert("content".to_string(), content_value);
-            if has_tool_calls {
-                message.insert("tool_calls".to_string(), Value::Array(tool_calls));
-            }
-            let mut records = vec![native_container_record(
-                content_index,
-                role_present,
-                gemini_content_siblings(content),
-            )];
-            records.extend(content_records);
-            attach_native_records(&mut message, records);
-            messages.push(Value::Object(message));
-        }
-    } else if has_content_parts || has_content_records {
+    let mut records = vec![native_container_record(
+        content_index,
+        role_present,
+        gemini_content_siblings(content),
+    )];
+    records.extend(content_records);
+    let emit = if hub_role == "assistant" {
+        has_tool_calls || has_content_parts || has_content_records
+    } else {
+        has_content_parts || has_content_records
+    };
+    if emit {
         let mut message = Map::new();
         message.insert("role".to_string(), Value::String(hub_role.to_string()));
         message.insert("content".to_string(), content_value);
-        let mut records = vec![native_container_record(
-            content_index,
-            role_present,
-            gemini_content_siblings(content),
-        )];
-        records.extend(content_records);
+        if hub_role == "assistant" && has_tool_calls {
+            message.insert("tool_calls".to_string(), Value::Array(tool_calls));
+        }
         attach_native_records(&mut message, records);
         messages.push(Value::Object(message));
     }
@@ -411,10 +417,7 @@ fn append_gemini_content_turn(
 }
 
 fn gemini_function_response_id(function_response: &Map<String, Value>) -> Option<&str> {
-    function_response
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
+    function_response.get("id").and_then(gemini_nonempty_str)
 }
 
 /// 把单个 Gemini part 转成 0..n 个 canonical Chat content part，并返回未映射
@@ -475,9 +478,7 @@ fn gemini_content_part(
         }
     }
     if let Some(inline_data) = part.get("inlineData") {
-        let inline_data = inline_data
-            .as_object()
-            .ok_or_else(|| "Gemini inlineData must be an object".to_string())?;
+        let inline_data = gemini_obj(inline_data, "Gemini inlineData must be an object")?;
         if gemini_registered_part_hub("inlineData")?.is_some() {
             let paths: &[&[&str]] = &[&["inlineData", "mimeType"], &["inlineData", "data"]];
             if let Some(media) = gemini_inline_data_as_image_url(inline_data) {
@@ -520,9 +521,7 @@ fn gemini_content_part(
         return opaque();
     }
     if let Some(file_data) = part.get("fileData") {
-        let file_data = file_data
-            .as_object()
-            .ok_or_else(|| "Gemini fileData must be an object".to_string())?;
+        let file_data = gemini_obj(file_data, "Gemini fileData must be an object")?;
         if let Some(media) = gemini_file_data_as_image_url(file_data) {
             return Ok(mapped(
                 media,
@@ -566,16 +565,23 @@ fn gemini_opaque_part_record(
     )
 }
 
+fn gemini_image_url_part(url: &str) -> Value {
+    json!({"type":"image_url","image_url":{"url":url}})
+}
+
+fn gemini_file_part(field: &str, url: &str) -> Value {
+    json!({"type":"file","file":{field:url}})
+}
+
 fn gemini_inline_data_as_image_url(inline_data: &Map<String, Value>) -> Option<Value> {
     let mime_type = inline_data.get("mimeType").and_then(Value::as_str)?;
     let data = inline_data.get("data").and_then(Value::as_str)?;
     if !mime_type.starts_with("image/") {
         return None;
     }
-    Some(json!({
-        "type":"image_url",
-        "image_url":{"url":format!("data:{mime_type};base64,{data}")}
-    }))
+    Some(gemini_image_url_part(&format!(
+        "data:{mime_type};base64,{data}"
+    )))
 }
 
 fn gemini_file_data_as_image_url(file_data: &Map<String, Value>) -> Option<Value> {
@@ -584,7 +590,7 @@ fn gemini_file_data_as_image_url(file_data: &Map<String, Value>) -> Option<Value
     if !mime_type.starts_with("image/") || file_uri.is_empty() {
         return None;
     }
-    Some(json!({"type":"image_url","image_url":{"url":file_uri}}))
+    Some(gemini_image_url_part(file_uri))
 }
 
 /// inlineData 的非图片文件按已确认 MIME 生成 canonical Chat File part。只对带
@@ -596,10 +602,10 @@ fn gemini_inline_data_as_file(inline_data: &Map<String, Value>) -> Option<Value>
     if mime_type != "application/pdf" || data.is_empty() {
         return None;
     }
-    Some(json!({
-        "type":"file",
-        "file":{"file_data":format!("data:{mime_type};base64,{data}")}
-    }))
+    Some(gemini_file_part(
+        "file_data",
+        &format!("data:{mime_type};base64,{data}"),
+    ))
 }
 
 /// fileData 的非图片 URI 文件保留为 canonical Chat File `file_url` extension
@@ -611,10 +617,7 @@ fn gemini_file_data_as_file(file_data: &Map<String, Value>) -> Option<Value> {
     if file_uri.is_empty() || mime_type.is_some_and(|mime| mime.starts_with("image/")) {
         return None;
     }
-    Some(json!({
-        "type":"file",
-        "file":{"file_url":file_uri}
-    }))
+    Some(gemini_file_part("file_url", file_uri))
 }
 
 /// Gemini functionCall -> canonical Chat assistant tool_call。显式 id 原样保留；
@@ -628,8 +631,7 @@ fn build_gemini_tool_call(
 ) -> Result<Value, String> {
     let name = function_call
         .get("name")
-        .and_then(Value::as_str)
-        .filter(|name| !name.is_empty())
+        .and_then(gemini_nonempty_str)
         .ok_or_else(|| {
             "Gemini functionCall.name is required before Chat canonicalization".to_string()
         })?;
@@ -653,11 +655,7 @@ fn build_gemini_tool_call(
         function.insert("arguments".to_string(), json!(arguments));
     }
     let mut tool_call = Map::new();
-    if let Some(id) = function_call
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-    {
+    if let Some(id) = function_call.get("id").and_then(gemini_nonempty_str) {
         tool_call.insert("id".to_string(), json!(id));
         bindings.push(native_binding(&["functionCall", "id"], &["id"], "identity"));
     }
@@ -707,9 +705,10 @@ fn build_gemini_function_response_message(
             containers.push(json!({"source_path": ["functionResponse", "parts"], "empty": true}));
         }
         for (nested_index, nested_part) in nested.iter().enumerate() {
-            let nested_part = nested_part.as_object().ok_or_else(|| {
-                "Gemini functionResponse.parts item must be an object".to_string()
-            })?;
+            let nested_part = gemini_obj(
+                nested_part,
+                "Gemini functionResponse.parts item must be an object",
+            )?;
             let (canonical, mut opaque) =
                 gemini_content_part(content_index, part_index, Some(nested_index), nested_part)?;
             parts.extend(canonical);
@@ -777,17 +776,19 @@ fn gemini_tool_content_value(parts: Vec<Value>) -> Value {
 }
 
 fn gemini_system_instruction_text(system_instruction: &Value) -> Result<Option<String>, String> {
-    let system_instruction = system_instruction
-        .as_object()
-        .ok_or_else(|| "Gemini systemInstruction must be an object".to_string())?;
+    let system_instruction = gemini_obj(
+        system_instruction,
+        "Gemini systemInstruction must be an object",
+    )?;
     let Some(parts) = system_instruction.get("parts").and_then(Value::as_array) else {
         return Ok(None);
     };
     let mut segments = Vec::new();
     for part in parts {
-        let part = part
-            .as_object()
-            .ok_or_else(|| "Gemini systemInstruction.parts item must be an object".to_string())?;
+        let part = gemini_obj(
+            part,
+            "Gemini systemInstruction.parts item must be an object",
+        )?;
         if let Some(text) = part.get("text").and_then(Value::as_str) {
             if !text.is_empty() {
                 segments.push(text.to_string());
@@ -809,15 +810,11 @@ fn build_gemini_canonical_tools_with_bindings(
     let Some(tools) = tools else {
         return Ok((None, None));
     };
-    let tools = tools
-        .as_array()
-        .ok_or_else(|| "Gemini tools must be an array".to_string())?;
+    let tools = gemini_arr(tools, "Gemini tools must be an array")?;
     let mut canonical = Vec::new();
     let mut declaration_fields = Vec::new();
     for (tool_index, tool) in tools.iter().enumerate() {
-        let tool = tool
-            .as_object()
-            .ok_or_else(|| "Gemini tools item must be an object".to_string())?;
+        let tool = gemini_obj(tool, "Gemini tools item must be an object")?;
         let Some(declarations) = tool.get("functionDeclarations") else {
             // 非 functionDeclaration 的 Gemini 工具（如 googleSearch）没有 Chat
             // 等价，原样保留为 opaque 声明。
@@ -831,13 +828,11 @@ fn build_gemini_canonical_tools_with_bindings(
             }));
             continue;
         };
-        let declarations = declarations
-            .as_array()
-            .ok_or_else(|| "Gemini functionDeclarations must be an array".to_string())?;
+        let declarations =
+            gemini_arr(declarations, "Gemini functionDeclarations must be an array")?;
         for (declaration_index, declaration) in declarations.iter().enumerate() {
-            let declaration = declaration
-                .as_object()
-                .ok_or_else(|| "Gemini functionDeclaration must be an object".to_string())?;
+            let declaration =
+                gemini_obj(declaration, "Gemini functionDeclaration must be an object")?;
             let mut function = declaration.clone();
             let parameters_json_schema = function.remove("parametersJsonSchema");
             if let Some(schema) = parameters_json_schema.clone() {
@@ -908,9 +903,7 @@ fn build_gemini_canonical_tool_choice_with_bindings(
             residual: None,
         });
     };
-    let tool_config = tool_config
-        .as_object()
-        .ok_or_else(|| "Gemini toolConfig must be an object".to_string())?;
+    let tool_config = gemini_obj(tool_config, "Gemini toolConfig must be an object")?;
     let Some(function_calling_config) = tool_config
         .get("functionCallingConfig")
         .and_then(Value::as_object)
@@ -923,19 +916,12 @@ fn build_gemini_canonical_tool_choice_with_bindings(
     let mut choice: Option<Value> = None;
     if let Some(mode) = function_calling_config
         .get("mode")
-        .and_then(Value::as_str)
-        .filter(|mode| !mode.is_empty())
+        .and_then(gemini_nonempty_str)
     {
-        let hub = table_map_value(
-            V3TableKind::ToolChoice,
-            V3_GEMINI_PROTOCOL,
-            mode,
-            V3TableDirection::Inbound,
-        )
-        .map_err(|error| format!("Gemini tool_choice_map lookup failed: {error}"))?
-        .ok_or_else(|| {
-            format!("Gemini toolConfig mode '{mode}' has no registered Chat tool_choice")
-        })?;
+        let hub =
+            gemini_lookup(V3TableKind::ToolChoice, mode, "tool_choice_map")?.ok_or_else(|| {
+                format!("Gemini toolConfig mode '{mode}' has no registered Chat tool_choice")
+            })?;
         choice = Some(Value::String(hub.to_string()));
     }
     let mut residual = tool_config.clone();
@@ -966,9 +952,10 @@ fn apply_gemini_generation_config(
     let Some(generation_config) = generation_config else {
         return Ok(());
     };
-    let generation_config = generation_config
-        .as_object()
-        .ok_or_else(|| "Gemini generationConfig must be an object".to_string())?;
+    let generation_config = gemini_obj(
+        generation_config,
+        "Gemini generationConfig must be an object",
+    )?;
     let mut mapped_fields = Vec::new();
     for hub_field in V3_GEMINI_GENERATION_SCALAR_FIELDS {
         if let Some(protocol_field) =

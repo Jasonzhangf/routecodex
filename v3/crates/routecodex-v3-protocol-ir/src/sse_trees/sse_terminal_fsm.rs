@@ -1,21 +1,12 @@
-//! Pure zero-IO FSM operator for upstream SSE stream terminal transitions and
-//! deliverability classification across OpenAI Chat and Responses.
+//! Pure zero-IO terminal classification and stream-phase transition operator for
+//! upstream SSE streams across OpenAI Chat and Responses.
 //!
 //! Single source of truth for:
 //! - Stream lifecycle phase (`AwaitingStart -> Streaming -> Terminal`)
-//! - Operation enablement (`enabled_upstream_sse_operations`)
-//! - Zero-side-effect transition evaluation (`evaluate_upstream_sse_transition`)
-//! - Deterministic state folding (`apply_upstream_sse_transition`).
+//! - Deliverability terminal kind classification.
 
-use routecodex_v3_config::table_fsm::{self, decide_one, select, TableFsmEnabledOp};
+use routecodex_v3_config::table_fsm::{self, select};
 use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum V3UpstreamSseProtocol {
-    OpenAiChat,
-    Responses,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -64,21 +55,6 @@ pub enum V3UpstreamSseStreamOp {
     ObserveTerminal,
 }
 
-pub type V3UpstreamSseEnabledOp = TableFsmEnabledOp<V3UpstreamSseStreamOp>;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct V3UpstreamSseOpContext {
-    pub protocol: V3UpstreamSseProtocol,
-    pub observed_terminal: Option<V3UpstreamSseTerminalKind>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3UpstreamSseTransitionPlan {
-    EnterStreaming,
-    StayInPhase { phase: V3UpstreamSseStreamPhase },
-    ReachTerminal { kind: V3UpstreamSseTerminalKind },
-}
-
 use V3UpstreamSseTerminalKind::{
     self as Kind, Completed, ContentFilter, FunctionCall, Length, Opaque, ToolCalls,
 };
@@ -112,12 +88,6 @@ pub(super) fn resolve_chat_finish_reason(
     Ok((alias.unwrap_or(raw).to_owned(), *kind))
 }
 
-/// Canonical OpenAI Chat `finish_reason` normalization and terminal mapping.
-pub fn normalize_openai_chat_finish_reason(raw: &str) -> (String, V3UpstreamSseTerminalKind) {
-    resolve_chat_finish_reason(raw, CHAT_FINISH)
-        .expect("unique and complete Chat finish_reason table")
-}
-
 /// Canonical Responses SSE terminal event mapping.
 pub fn classify_responses_sse_terminal_event(
     event_type: &str,
@@ -129,330 +99,32 @@ pub fn classify_responses_sse_terminal_event(
         ("response.cancelled", Kind::Cancelled),
         ("response.canceled", Kind::Cancelled),
     ];
-    table_fsm::select(TERMINALS, |(key, _)| *key == event_type).map(|(_, kind)| *kind)
+    select(TERMINALS, |(key, _)| *key == event_type).map(|(_, kind)| *kind)
 }
 
-fn guard_receive_start(
-    _phase: V3UpstreamSseStreamPhase,
-    _ctx: &V3UpstreamSseOpContext,
-) -> Result<(), String> {
-    Ok(())
-}
-
-fn guard_receive_delta(
-    _phase: V3UpstreamSseStreamPhase,
-    _ctx: &V3UpstreamSseOpContext,
-) -> Result<(), String> {
-    Ok(())
-}
-
-fn guard_receive_ping(
-    _phase: V3UpstreamSseStreamPhase,
-    _ctx: &V3UpstreamSseOpContext,
-) -> Result<(), String> {
-    Ok(())
-}
-
-fn guard_observe_terminal(
-    _phase: V3UpstreamSseStreamPhase,
-    ctx: &V3UpstreamSseOpContext,
-) -> Result<(), String> {
-    match ctx.observed_terminal {
-        None => Err("terminal transition requires a classified terminal kind".into()),
-        Some(_) => Ok(()),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UpstreamSseTablePhase {
-    AwaitingStart,
-    Streaming,
-    TerminalObserved,
-}
-
-fn upstream_sse_to_table_phase(phase: V3UpstreamSseStreamPhase) -> UpstreamSseTablePhase {
-    match phase {
-        V3UpstreamSseStreamPhase::AwaitingStart => UpstreamSseTablePhase::AwaitingStart,
-        V3UpstreamSseStreamPhase::Streaming => UpstreamSseTablePhase::Streaming,
-        V3UpstreamSseStreamPhase::Terminal { .. } => UpstreamSseTablePhase::TerminalObserved,
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UpstreamSseGuard {
-    ReceiveStart,
-    ReceiveDelta,
-    ReceivePing,
-    ObserveTerminal,
-}
-
-fn upstream_sse_guard(
-    guard: UpstreamSseGuard,
-    phase: V3UpstreamSseStreamPhase,
-    ctx: &V3UpstreamSseOpContext,
-) -> Result<(), String> {
-    match guard {
-        UpstreamSseGuard::ReceiveStart => guard_receive_start(phase, ctx),
-        UpstreamSseGuard::ReceiveDelta => guard_receive_delta(phase, ctx),
-        UpstreamSseGuard::ReceivePing => guard_receive_ping(phase, ctx),
-        UpstreamSseGuard::ObserveTerminal => guard_observe_terminal(phase, ctx),
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-struct UpstreamSseTransition {
-    from: UpstreamSseTablePhase,
+/// Advance the stream phase in place for one observed operation.
+///
+/// Terminal observation requires a classified terminal kind; every other
+/// operation is always admitted. Semantics match the declarative transition
+/// table: a start frame enters streaming, a delta before the first frame
+/// enters streaming, later deltas and pings keep the current phase, and a
+/// terminal observation reaches the terminal phase.
+pub fn step_upstream_sse_phase(
+    phase: &mut V3UpstreamSseStreamPhase,
     op: V3UpstreamSseStreamOp,
-    guard: UpstreamSseGuard,
-    #[allow(dead_code)] // declarative transition metadata for table extraction
-    to: UpstreamSseTablePhase,
-    emit: &'static str,
-}
-
-// @table:transitions object=UpstreamSseStream module=protocols initial=AwaitingStart
-const UPSTREAM_SSE_TRANSITIONS: &[UpstreamSseTransition] = &[
-    UpstreamSseTransition {
-        from: UpstreamSseTablePhase::AwaitingStart,
-        op: V3UpstreamSseStreamOp::ReceiveStart,
-        guard: UpstreamSseGuard::ReceiveStart,
-        to: UpstreamSseTablePhase::Streaming,
-        emit: "sse.upstream.enter_streaming",
-    },
-    UpstreamSseTransition {
-        from: UpstreamSseTablePhase::AwaitingStart,
-        op: V3UpstreamSseStreamOp::ReceiveDelta,
-        guard: UpstreamSseGuard::ReceiveDelta,
-        to: UpstreamSseTablePhase::Streaming,
-        emit: "sse.upstream.enter_streaming",
-    },
-    UpstreamSseTransition {
-        from: UpstreamSseTablePhase::AwaitingStart,
-        op: V3UpstreamSseStreamOp::ReceivePing,
-        guard: UpstreamSseGuard::ReceivePing,
-        to: UpstreamSseTablePhase::AwaitingStart,
-        emit: "sse.upstream.stay_in_phase",
-    },
-    UpstreamSseTransition {
-        from: UpstreamSseTablePhase::AwaitingStart,
-        op: V3UpstreamSseStreamOp::ObserveTerminal,
-        guard: UpstreamSseGuard::ObserveTerminal,
-        to: UpstreamSseTablePhase::TerminalObserved,
-        emit: "sse.upstream.reach_terminal",
-    },
-    UpstreamSseTransition {
-        from: UpstreamSseTablePhase::Streaming,
-        op: V3UpstreamSseStreamOp::ReceiveStart,
-        guard: UpstreamSseGuard::ReceiveStart,
-        to: UpstreamSseTablePhase::Streaming,
-        emit: "sse.upstream.enter_streaming",
-    },
-    UpstreamSseTransition {
-        from: UpstreamSseTablePhase::Streaming,
-        op: V3UpstreamSseStreamOp::ReceiveDelta,
-        guard: UpstreamSseGuard::ReceiveDelta,
-        to: UpstreamSseTablePhase::Streaming,
-        emit: "sse.upstream.stay_in_phase",
-    },
-    UpstreamSseTransition {
-        from: UpstreamSseTablePhase::Streaming,
-        op: V3UpstreamSseStreamOp::ReceivePing,
-        guard: UpstreamSseGuard::ReceivePing,
-        to: UpstreamSseTablePhase::Streaming,
-        emit: "sse.upstream.stay_in_phase",
-    },
-    UpstreamSseTransition {
-        from: UpstreamSseTablePhase::Streaming,
-        op: V3UpstreamSseStreamOp::ObserveTerminal,
-        guard: UpstreamSseGuard::ObserveTerminal,
-        to: UpstreamSseTablePhase::TerminalObserved,
-        emit: "sse.upstream.reach_terminal",
-    },
-    UpstreamSseTransition {
-        from: UpstreamSseTablePhase::TerminalObserved,
-        op: V3UpstreamSseStreamOp::ReceiveStart,
-        guard: UpstreamSseGuard::ReceiveStart,
-        to: UpstreamSseTablePhase::Streaming,
-        emit: "sse.upstream.enter_streaming",
-    },
-    UpstreamSseTransition {
-        from: UpstreamSseTablePhase::TerminalObserved,
-        op: V3UpstreamSseStreamOp::ReceiveDelta,
-        guard: UpstreamSseGuard::ReceiveDelta,
-        to: UpstreamSseTablePhase::TerminalObserved,
-        emit: "sse.upstream.stay_in_phase",
-    },
-    UpstreamSseTransition {
-        from: UpstreamSseTablePhase::TerminalObserved,
-        op: V3UpstreamSseStreamOp::ReceivePing,
-        guard: UpstreamSseGuard::ReceivePing,
-        to: UpstreamSseTablePhase::TerminalObserved,
-        emit: "sse.upstream.stay_in_phase",
-    },
-    UpstreamSseTransition {
-        from: UpstreamSseTablePhase::TerminalObserved,
-        op: V3UpstreamSseStreamOp::ObserveTerminal,
-        guard: UpstreamSseGuard::ObserveTerminal,
-        to: UpstreamSseTablePhase::TerminalObserved,
-        emit: "sse.upstream.reach_terminal",
-    },
-];
-
-const UPSTREAM_SSE_OPS: &[V3UpstreamSseStreamOp] = &[
-    V3UpstreamSseStreamOp::ReceiveStart,
-    V3UpstreamSseStreamOp::ReceiveDelta,
-    V3UpstreamSseStreamOp::ReceivePing,
-    V3UpstreamSseStreamOp::ObserveTerminal,
-];
-
-fn plan_upstream_sse_enter_streaming(
-    _phase: V3UpstreamSseStreamPhase,
-    _ctx: &V3UpstreamSseOpContext,
-) -> V3UpstreamSseTransitionPlan {
-    V3UpstreamSseTransitionPlan::EnterStreaming
-}
-
-fn plan_upstream_sse_stay_in_phase(
-    phase: V3UpstreamSseStreamPhase,
-    _ctx: &V3UpstreamSseOpContext,
-) -> V3UpstreamSseTransitionPlan {
-    V3UpstreamSseTransitionPlan::StayInPhase { phase }
-}
-
-fn plan_upstream_sse_reach_terminal(
-    _phase: V3UpstreamSseStreamPhase,
-    ctx: &V3UpstreamSseOpContext,
-) -> V3UpstreamSseTransitionPlan {
-    V3UpstreamSseTransitionPlan::ReachTerminal {
-        kind: ctx.observed_terminal.expect("guarded"),
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum UpstreamSsePlanKind {
-    EnterStreaming,
-    StayInPhase,
-    ReachTerminal,
-}
-
-type UpstreamSsePlanRow = (&'static str, UpstreamSsePlanKind);
-
-const UPSTREAM_SSE_PLAN_ROWS: &[UpstreamSsePlanRow] = &[
-    (
-        "sse.upstream.enter_streaming",
-        UpstreamSsePlanKind::EnterStreaming,
-    ),
-    (
-        "sse.upstream.stay_in_phase",
-        UpstreamSsePlanKind::StayInPhase,
-    ),
-    (
-        "sse.upstream.reach_terminal",
-        UpstreamSsePlanKind::ReachTerminal,
-    ),
-];
-
-fn project_upstream_sse_plan(
-    kind: UpstreamSsePlanKind,
-    phase: V3UpstreamSseStreamPhase,
-    ctx: &V3UpstreamSseOpContext,
-) -> V3UpstreamSseTransitionPlan {
-    match kind {
-        UpstreamSsePlanKind::EnterStreaming => plan_upstream_sse_enter_streaming(phase, ctx),
-        UpstreamSsePlanKind::StayInPhase => plan_upstream_sse_stay_in_phase(phase, ctx),
-        UpstreamSsePlanKind::ReachTerminal => plan_upstream_sse_reach_terminal(phase, ctx),
-    }
-}
-
-fn upstream_sse_deny_reason(
-    phase: V3UpstreamSseStreamPhase,
-    op: V3UpstreamSseStreamOp,
-    ctx: &V3UpstreamSseOpContext,
-) -> String {
-    let table_phase = upstream_sse_to_table_phase(phase);
-    select(UPSTREAM_SSE_TRANSITIONS, |row| {
-        row.from == table_phase && row.op == op
-    })
-    .and_then(|row| upstream_sse_guard(row.guard, phase, ctx).err())
-    .unwrap_or_else(|| "upstream SSE transition is not allowed".to_string())
-}
-
-pub fn enabled_upstream_sse_operations(
-    phase: V3UpstreamSseStreamPhase,
-    ctx: &V3UpstreamSseOpContext,
-) -> Vec<V3UpstreamSseEnabledOp> {
-    let table_phase = upstream_sse_to_table_phase(phase);
-    UPSTREAM_SSE_OPS
-        .iter()
-        .map(|&op| {
-            let allowed = decide_one(
-                UPSTREAM_SSE_TRANSITIONS,
-                |row| {
-                    row.from == table_phase
-                        && row.op == op
-                        && upstream_sse_guard(row.guard, phase, ctx).is_ok()
-                },
-                |row| *row,
-            )
-            .is_ok();
-            V3UpstreamSseEnabledOp {
-                op,
-                enabled: allowed,
-                reason: (!allowed).then(|| upstream_sse_deny_reason(phase, op, ctx)),
-            }
-        })
-        .collect()
-}
-
-pub fn evaluate_upstream_sse_transition(
-    phase: V3UpstreamSseStreamPhase,
-    op: V3UpstreamSseStreamOp,
-    ctx: &V3UpstreamSseOpContext,
-) -> Result<V3UpstreamSseTransitionPlan, String> {
-    let table_phase = upstream_sse_to_table_phase(phase);
-    let row = decide_one(
-        UPSTREAM_SSE_TRANSITIONS,
-        |row| {
-            row.from == table_phase
-                && row.op == op
-                && upstream_sse_guard(row.guard, phase, ctx).is_ok()
+    observed_terminal: Option<V3UpstreamSseTerminalKind>,
+) -> Result<(), ()> {
+    let next = match op {
+        V3UpstreamSseStreamOp::ObserveTerminal => observed_terminal
+            .map(|kind| V3UpstreamSseStreamPhase::Terminal { kind })
+            .ok_or(())?,
+        V3UpstreamSseStreamOp::ReceiveStart => V3UpstreamSseStreamPhase::Streaming,
+        V3UpstreamSseStreamOp::ReceiveDelta => match *phase {
+            V3UpstreamSseStreamPhase::AwaitingStart => V3UpstreamSseStreamPhase::Streaming,
+            other => other,
         },
-        |row| *row,
-    )
-    .map_err(|_| upstream_sse_deny_reason(phase, op, ctx))?;
-    select(UPSTREAM_SSE_PLAN_ROWS, |candidate| candidate.0 == row.emit)
-        .map(|candidate| project_upstream_sse_plan(candidate.1, phase, ctx))
-        .ok_or_else(|| "upstream SSE transition has no plan projection".to_string())
-}
-
-pub fn apply_upstream_sse_transition(
-    _phase: V3UpstreamSseStreamPhase,
-    plan: &V3UpstreamSseTransitionPlan,
-) -> V3UpstreamSseStreamPhase {
-    match *plan {
-        V3UpstreamSseTransitionPlan::EnterStreaming => V3UpstreamSseStreamPhase::Streaming,
-        V3UpstreamSseTransitionPlan::StayInPhase { phase } => phase,
-        V3UpstreamSseTransitionPlan::ReachTerminal { kind } => {
-            V3UpstreamSseStreamPhase::Terminal { kind }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn openai_chat_finish_reason_normalization_maps_aliases_consistently() {
-        assert_eq!(
-            normalize_openai_chat_finish_reason("max_output_tokens"),
-            ("length".to_string(), V3UpstreamSseTerminalKind::Length)
-        );
-        assert_eq!(
-            normalize_openai_chat_finish_reason("content_filter"),
-            (
-                "content_filter".to_string(),
-                V3UpstreamSseTerminalKind::ContentFilter
-            )
-        );
-    }
+        V3UpstreamSseStreamOp::ReceivePing => *phase,
+    };
+    *phase = next;
+    Ok(())
 }

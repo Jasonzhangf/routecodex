@@ -4,11 +4,8 @@
 use routecodex_v3_config::table_fsm;
 use serde_json::{Map, Value};
 
-use super::sse_terminal_fsm::{
-    apply_upstream_sse_transition, evaluate_upstream_sse_transition, V3UpstreamSseOpContext,
-    V3UpstreamSseProtocol, V3UpstreamSseStreamOp, V3UpstreamSseStreamPhase,
-    V3UpstreamSseTerminalKind,
-};
+pub use super::sse_terminal_fsm::step_upstream_sse_phase;
+use super::sse_terminal_fsm::{V3UpstreamSseStreamOp, V3UpstreamSseTerminalKind};
 
 /// Shared transport-frame wrapper for protocol SSE trees.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,22 +50,6 @@ pub fn lookup_sse_event_row<A: Copy + 'static>(
     event_type: &str,
 ) -> Option<&'static SseEventTableRow<A>> {
     table_fsm::select(table, |row| row.event_type == event_type)
-}
-
-/// Evaluates and applies a single `UPSTREAM_SSE_FSM` transition in-place.
-pub fn step_upstream_sse_phase(
-    phase: &mut V3UpstreamSseStreamPhase,
-    protocol: V3UpstreamSseProtocol,
-    op: V3UpstreamSseStreamOp,
-    observed_terminal: Option<V3UpstreamSseTerminalKind>,
-) -> Result<(), String> {
-    let ctx = V3UpstreamSseOpContext {
-        protocol,
-        observed_terminal,
-    };
-    let plan = evaluate_upstream_sse_transition(*phase, op, &ctx)?;
-    *phase = apply_upstream_sse_transition(*phase, &plan);
-    Ok(())
 }
 
 pub fn json_str(object: &Map<String, Value>, field: &str) -> Option<String> {

@@ -2,16 +2,16 @@
 use crate::anthropic_stopped_delta::{classify_stopped_block_delta, StoppedBlockDeltaAction};
 use crate::model::StreamEvent;
 use crate::registry::embedded_protocol_ir;
+use crate::sse_trees::sse_table_engine::{
+    collect_extensions_from_map, collect_extensions_from_value, insert_extensions, insert_opt_str,
+    insert_opt_u64, json_str, json_u64,
+};
 use crate::types::ProtocolId;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use thiserror::Error;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3AnthropicSseExtension {
-    pub name: String,
-    pub value: Value,
-}
+pub use crate::sse_trees::sse_table_engine::V3SseExtension as V3AnthropicSseExtension;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AnthropicSseEventAction {
@@ -128,8 +128,6 @@ fn lookup_sse_event_row(event_type: &str) -> Option<AnthropicEventRow> {
 pub struct V3AnthropicSseProtocolMetadata {
     pub event_type: String,
     pub index: Option<usize>,
-    pub message_id: Option<String>,
-    pub sequence_number: Option<u64>,
 }
 
 impl V3AnthropicSseProtocolMetadata {
@@ -149,13 +147,6 @@ impl V3AnthropicSseProtocolMetadata {
                 .get("index")
                 .and_then(Value::as_u64)
                 .and_then(|value| usize::try_from(value).ok()),
-            message_id: json_str(object, "message_id").or_else(|| {
-                event
-                    .pointer("/message/id")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            }),
-            sequence_number: json_u64(object, "sequence_number"),
         })
     }
 }
@@ -559,18 +550,14 @@ impl V3AnthropicSseReducerState {
                     }
                 }
             }
-            for extension in &block.extensions {
-                item.insert(extension.name.clone(), extension.value.clone());
-            }
+            insert_extensions(&mut item, &block.extensions);
             content.push(Value::Object(item));
         }
         value.insert("content".to_owned(), Value::Array(content));
         if let Some(usage) = self.usage.clone().or_else(|| message.usage.clone()) {
             value.insert("usage".to_owned(), usage.to_value());
         }
-        for extension in &message.extensions {
-            value.insert(extension.name.clone(), extension.value.clone());
-        }
+        insert_extensions(&mut value, &message.extensions);
         Ok(Value::Object(value))
     }
 }
@@ -812,29 +799,21 @@ pub fn parse_usage(value: &Value) -> Result<V3AnthropicSseUsage, V3AnthropicSseT
     let object = value
         .as_object()
         .ok_or(V3AnthropicSseTreeError::UsageNotObject)?;
-    let mut usage = V3AnthropicSseUsage {
+    Ok(V3AnthropicSseUsage {
         input_tokens: json_u64(object, "input_tokens"),
         output_tokens: json_u64(object, "output_tokens"),
         cache_read_input_tokens: json_u64(object, "cache_read_input_tokens"),
         cache_creation_input_tokens: json_u64(object, "cache_creation_input_tokens"),
-        extensions: Vec::new(),
-    };
-    for (name, field_value) in object {
-        if ![
-            "input_tokens",
-            "output_tokens",
-            "cache_read_input_tokens",
-            "cache_creation_input_tokens",
-        ]
-        .contains(&name.as_str())
-        {
-            usage.extensions.push(V3AnthropicSseExtension {
-                name: name.clone(),
-                value: field_value.clone(),
-            });
-        }
-    }
-    Ok(usage)
+        extensions: collect_extensions_from_map(
+            object,
+            &[
+                "input_tokens",
+                "output_tokens",
+                "cache_read_input_tokens",
+                "cache_creation_input_tokens",
+            ],
+        ),
+    })
 }
 
 impl V3AnthropicSseUsage {
@@ -852,9 +831,7 @@ impl V3AnthropicSseUsage {
             "cache_creation_input_tokens",
             self.cache_creation_input_tokens,
         );
-        for extension in &self.extensions {
-            value.insert(extension.name.clone(), extension.value.clone());
-        }
+        insert_extensions(&mut value, &self.extensions);
         Value::Object(value)
     }
 }
@@ -877,42 +854,6 @@ fn merge_usage(
             Some(previous)
         }
         (previous, incoming) => previous.or(incoming),
-    }
-}
-
-fn json_str(object: &Map<String, Value>, field: &str) -> Option<String> {
-    object.get(field).and_then(Value::as_str).map(str::to_owned)
-}
-
-fn json_u64(object: &Map<String, Value>, field: &str) -> Option<u64> {
-    object.get(field).and_then(Value::as_u64)
-}
-
-fn collect_extensions_from_value(value: &Value, known: &[&str]) -> Vec<V3AnthropicSseExtension> {
-    value
-        .as_object()
-        .map(|object| {
-            object
-                .iter()
-                .filter(|(name, _)| !known.contains(&name.as_str()))
-                .map(|(name, value)| V3AnthropicSseExtension {
-                    name: name.clone(),
-                    value: value.clone(),
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn insert_opt_str(map: &mut Map<String, Value>, key: &str, value: &Option<String>) {
-    if let Some(value) = value {
-        map.insert(key.to_owned(), Value::String(value.clone()));
-    }
-}
-
-fn insert_opt_u64(map: &mut Map<String, Value>, key: &str, value: Option<u64>) {
-    if let Some(value) = value {
-        map.insert(key.to_owned(), Value::from(value));
     }
 }
 

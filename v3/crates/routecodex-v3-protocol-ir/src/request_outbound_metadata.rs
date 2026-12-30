@@ -45,13 +45,6 @@ fn contains_key<T>(table: &[(&str, T)], value: &str) -> bool {
     table.iter().any(|(key, _)| *key == value)
 }
 
-fn select<'a, 'b, T>(
-    table: &'a [(&'b str, T)],
-    mut accepts: impl FnMut(&(&'b str, T)) -> bool,
-) -> Option<&'a (&'b str, T)> {
-    table.iter().find(|row| accepts(row))
-}
-
 pub fn is_supported_client_metadata_key(key: &str) -> bool {
     REGISTERED_CLIENT_METADATA_KEYS
         .iter()
@@ -152,10 +145,10 @@ pub fn project_openai_chat_reasoning_summary_policy(projected: &mut Value) -> Re
     let summary_effort = summary
         .as_str()
         .and_then(|policy| {
-            select(OPENAI_CHAT_REASONING_SUMMARY_POLICY_EFFORT, |row| {
-                row.0 == policy
-            })
-            .map(|row| row.1)
+            OPENAI_CHAT_REASONING_SUMMARY_POLICY_EFFORT
+                .iter()
+                .find(|row| row.0 == policy)
+                .map(|row| row.1)
         })
         .ok_or_else(|| {
             "MalformedOutboundField target_protocol=openai_chat path=$.request.reasoning_summary_policy"
@@ -223,7 +216,10 @@ pub fn project_openai_chat_reasoning_context_policy(projected: &mut Value) -> Re
 }
 
 fn reasoning_effort_rank(value: &str) -> Option<u8> {
-    select(REASONING_EFFORT_RANKS, |row| row.0 == value).map(|row| row.1)
+    REASONING_EFFORT_RANKS
+        .iter()
+        .find(|row| row.0 == value)
+        .map(|row| row.1)
 }
 
 #[cfg(test)]

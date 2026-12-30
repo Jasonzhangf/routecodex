@@ -82,12 +82,10 @@ impl V3AnthropicResponseContentBlockKind {
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
             .ok_or(V3AnthropicCodecError::MalformedResponseContentBlockType { index })?;
-        match routecodex_v3_config::table_fsm::select(
+        match routecodex_v3_config::table_fsm::lookup_value(
             ANTHROPIC_RESPONSE_CONTENT_BLOCK_TYPES,
-            |row| row.0 == content_type,
-        )
-        .map(|row| row.1)
-        {
+            content_type,
+        ) {
             Some(kind) => Ok(kind),
             None => {
                 eprintln!(
@@ -180,15 +178,14 @@ pub(super) fn project_v3_anthropic_terminal_as_responses_terminal(
         reason: format!("unknown value '{stop_reason}'"),
     })?;
 
-    let kind =
-        routecodex_v3_config::table_fsm::select(ANTHROPIC_TERMINAL_KINDS_BY_HUB_REASON, |row| {
-            row.0 == hub_reason
-        })
-        .map(|row| row.1)
-        .ok_or_else(|| V3AnthropicCodecError::InvalidTerminalField {
-            field: "stop_reason",
-            reason: format!("finish_reason_map produced unsupported hub value '{hub_reason}'"),
-        })?;
+    let kind = routecodex_v3_config::table_fsm::lookup_value(
+        ANTHROPIC_TERMINAL_KINDS_BY_HUB_REASON,
+        hub_reason,
+    )
+    .ok_or_else(|| V3AnthropicCodecError::InvalidTerminalField {
+        field: "stop_reason",
+        reason: format!("finish_reason_map produced unsupported hub value '{hub_reason}'"),
+    })?;
 
     let stop_sequence = match (kind, object.get("stop_sequence")) {
         (V3AnthropicTerminalKind::StopSequence, Some(Value::String(value)))

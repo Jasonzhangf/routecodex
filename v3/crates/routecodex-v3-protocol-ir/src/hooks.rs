@@ -1,6 +1,3 @@
-use crate::tables::ProtocolAdapterTable;
-use crate::types::Direction;
-use crate::ProtocolIrError;
 use serde_json::value::RawValue;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -37,32 +34,5 @@ impl HookRegistry {
 
     pub fn get(&self, hook_id: &str) -> Option<&Arc<dyn SharedHook>> {
         self.hooks.get(hook_id)
-    }
-
-    pub fn validate_table(
-        &self,
-        table: &ProtocolAdapterTable,
-        direction: Direction,
-    ) -> Result<(), ProtocolIrError> {
-        let nodes = match direction {
-            Direction::Decode => &table.decode,
-            Direction::Encode => &table.encode,
-        };
-        for (node, rule_set) in nodes {
-            for rule in &rule_set.rules {
-                if let crate::tables::RuleOp::Hook { hook_id, .. } = &rule.op {
-                    if !self.contains(hook_id) {
-                        return Err(ProtocolIrError::UnknownHook {
-                            table_id: table.table_id.clone(),
-                            direction,
-                            node: *node,
-                            field: rule.field.clone(),
-                            hook_id: hook_id.clone(),
-                        });
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 }

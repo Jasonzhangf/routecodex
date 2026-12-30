@@ -60,7 +60,6 @@ pub struct StreamAccumulator {
     status: Option<crate::model::ResponseStatus>,
     status_present: bool,
     extensions: Extensions,
-    completed: bool,
     terminal_error: Option<String>,
 }
 
@@ -69,22 +68,8 @@ impl StreamAccumulator {
         Self::default()
     }
 
-    pub fn is_started(&self) -> bool {
-        self.started
-    }
-
-    pub fn is_completed(&self) -> bool {
-        self.completed
-    }
-
     pub fn terminal_error(&self) -> Option<&str> {
         self.terminal_error.as_deref()
-    }
-
-    pub fn has_tool_calls(&self) -> bool {
-        self.items
-            .values()
-            .any(|item| matches!(item.item, Item::ToolCall(_)))
     }
 
     pub fn apply_canonical(
@@ -379,7 +364,6 @@ impl StreamAccumulator {
             }
         }
         self.items_present |= response.items_present || !self.items.is_empty();
-        self.completed = true;
         Ok(())
     }
 

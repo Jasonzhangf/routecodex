@@ -20,20 +20,6 @@ fn read_v3_trimmed_string(value: Option<&Value>) -> Option<String> {
         .map(str::to_string)
 }
 
-fn select<'a, 'b, T>(
-    table: &'a [(&'b str, T)],
-    mut accepts: impl FnMut(&(&'b str, T)) -> bool,
-) -> Option<&'a (&'b str, T)> {
-    table.iter().find(|row| accepts(row))
-}
-
-fn matching_map<'a, R, T: 'a>(
-    rows: &'a [R],
-    project: impl FnMut(&'a R) -> Option<T> + 'a,
-) -> impl DoubleEndedIterator<Item = T> + 'a {
-    rows.iter().filter_map(project)
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct V3ClientCustomToolName {
     name: String,
@@ -276,10 +262,10 @@ fn project_openai_chat_choices_to_responses_output(
     // Content filtering and output caps are business terminals, represented by
     // Responses incomplete details without changing the provider output.
     let incomplete_reason = finish_reason.as_deref().and_then(|reason| {
-        select(RESPONSES_OPENAI_CHAT_INCOMPLETE_REASONS, |row| {
-            row.0 == reason
-        })
-        .map(|row| row.1)
+        RESPONSES_OPENAI_CHAT_INCOMPLETE_REASONS
+            .iter()
+            .find(|row| row.0 == reason)
+            .map(|row| row.1)
     });
     let mut stage_context = Map::new();
     stage_context.insert(
@@ -330,10 +316,10 @@ pub fn build_v3_responses_reasoning_item_from_openai_chat_message(
     if summary.is_empty() {
         const RESPONSES_REASONING_ALIAS_FIELDS: &[(&str, bool)] =
             &[("reasoning_content", true), ("reasoning_text", true)];
-        if let Some(text) = matching_map(RESPONSES_REASONING_ALIAS_FIELDS, |&(key, _)| {
-            message.get(key).and_then(flatten_v3_reasoning_text)
-        })
-        .next()
+        if let Some(text) = RESPONSES_REASONING_ALIAS_FIELDS
+            .iter()
+            .filter_map(|&(key, _)| message.get(key).and_then(flatten_v3_reasoning_text))
+            .next()
         {
             summary.push(v3_reasoning_summary_text_entry(text));
         }

@@ -1,4 +1,4 @@
-use super::table_fsm;
+use routecodex_v3_config::table_fsm;
 use serde_json::{json, Map, Value};
 
 const RESPONSES_TOOL_OUTPUT_TEXT_PART_TYPES: &[(&str, bool)] =
@@ -36,11 +36,10 @@ pub fn canonical_content(output: &Value) -> Result<Value, String> {
                             )
                         } else if part.get("type").and_then(Value::as_str).is_some_and(
                             |part_type| {
-                                table_fsm::select(
+                                table_fsm::contains_key(
                                     RESPONSES_TOOL_OUTPUT_TEXT_PART_TYPES,
-                                    |&(row, _)| row == part_type,
+                                    part_type,
                                 )
-                                .is_some()
                             },
                         ) && part.get("text").is_some_and(Value::is_string)
                         {

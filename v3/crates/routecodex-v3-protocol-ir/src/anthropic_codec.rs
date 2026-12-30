@@ -36,9 +36,7 @@ const ANTHROPIC_REASONING_BLOCK_TYPES: &[(&str, bool)] =
     &[("thinking", true), ("redacted_thinking", true)];
 
 pub(super) fn in_anthropic_set(allowed: &[(&str, bool)], value: &str) -> bool {
-    routecodex_v3_config::table_fsm::select(allowed, |(candidate, _)| *candidate == value)
-        .map(|(_, keep)| *keep)
-        .unwrap_or(false)
+    routecodex_v3_config::table_fsm::enabled_key(allowed, value)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,11 +55,11 @@ const ANTHROPIC_THINKING_MODE_CLASSES: &[(&str, AnthropicThinkingModeClass)] = &
 ];
 
 fn classify_anthropic_thinking_mode(mode: &str) -> AnthropicThinkingModeClass {
-    routecodex_v3_config::table_fsm::select(ANTHROPIC_THINKING_MODE_CLASSES, |(candidate, _)| {
-        *candidate == mode
-    })
-    .map(|(_, class)| *class)
-    .unwrap_or(AnthropicThinkingModeClass::Unsupported)
+    routecodex_v3_config::table_fsm::lookup_value_or(
+        ANTHROPIC_THINKING_MODE_CLASSES,
+        mode,
+        AnthropicThinkingModeClass::Unsupported,
+    )
 }
 
 #[path = "anthropic_codec/message_encoding.rs"]
@@ -102,10 +100,6 @@ pub const ANTHROPIC_NATIVE_SEARCH_BLOCKS_RESPONSE_EXTENSION: &str =
     "anthropic_native_search_blocks_response";
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum V3AnthropicCodecError {
-    #[error("Anthropic codec accepts only the Anthropic entry protocol")]
-    EntryProtocolNotAnthropic,
-    #[error("Anthropic codec accepts only the Anthropic provider protocol")]
-    ProviderProtocolNotAnthropic,
     #[error("Anthropic codec payload must be an object")]
     PayloadNotObject,
     #[error("Anthropic request messages must be an array")]
@@ -127,14 +121,8 @@ pub enum V3AnthropicCodecError {
     AmbiguousToolDispatch { reason: String },
     #[error("Anthropic terminal field {field} is invalid: {reason}")]
     InvalidTerminalField { field: &'static str, reason: String },
-    #[error("Anthropic stop_reason '{stop_reason}' is unsupported for Responses projection")]
-    UnsupportedStopReason { stop_reason: String },
     #[error("Anthropic provider response.content[{index}].type is missing or malformed")]
     MalformedResponseContentBlockType { index: usize },
-    #[error("Anthropic provider response.content[{index}].type '{content_type}' is unknown")]
-    UnknownResponseContentBlock { index: usize, content_type: String },
-    #[error("Anthropic provider response.content[{index}].type '{content_type}' is source-roundtrip-only and unsupported for Responses Relay")]
-    UnsupportedResponseContentBlock { index: usize, content_type: String },
     #[error(
         "Anthropic provider response.content[{index}].type '{content_type}' is malformed: {reason}"
     )]
@@ -143,8 +131,6 @@ pub enum V3AnthropicCodecError {
         content_type: String,
         reason: String,
     },
-    #[error("Anthropic provider response.content[{index}].type 'server_tool_use' name '{name}' is unsupported for Responses Relay")]
-    UnsupportedServerToolUse { index: usize, name: String },
     #[error("Anthropic provider response.content[{index}].type 'web_search_tool_result' tool_use_id '{tool_use_id}' has no matching server_tool_use")]
     UnpairedWebSearchToolResult { index: usize, tool_use_id: String },
 }
@@ -718,15 +704,18 @@ fn record_unmapped_anthropic_payload_extensions(
     let Some(extension) = extension else {
         return Ok(());
     };
+    let mut record_drop = |path: String, item: Value| {
+        drops.push(V3ProjectionDropRecord::new(
+            "anthropic",
+            path,
+            "unmapped_target_protocol_field_unrepresentable",
+            item,
+            "record_unmapped_anthropic_payload_extensions",
+        ));
+    };
     for (key, value) in extension {
         if !in_anthropic_set(ANTHROPIC_UNMAPPED_EXTENSION_KEYS, key.as_str()) {
-            drops.push(V3ProjectionDropRecord::new(
-                "anthropic",
-                format!("$.{key}"),
-                "unmapped_target_protocol_field_unrepresentable",
-                value.clone(),
-                "record_unmapped_anthropic_payload_extensions",
-            ));
+            record_drop(format!("$.{key}"), value.clone());
         }
     }
     if extension
@@ -748,13 +737,10 @@ fn record_unmapped_anthropic_payload_extensions(
             let key = path
                 .strip_prefix("$.request.client_metadata.")
                 .unwrap_or(path.as_str());
-            drops.push(V3ProjectionDropRecord::new(
-                "anthropic",
+            record_drop(
                 format!("$.client_metadata.{key}"),
-                "unmapped_target_protocol_field_unrepresentable",
                 client_metadata.get(key).cloned().unwrap_or(Value::Null),
-                "record_unmapped_anthropic_payload_extensions",
-            ));
+            );
         }
     }
     if let Some(text) = extension.get("text") {
@@ -765,13 +751,7 @@ fn record_unmapped_anthropic_payload_extensions(
             })?;
         for (key, value) in text {
             if !in_anthropic_set(ANTHROPIC_TEXT_EXTENSION_KEYS, key.as_str()) {
-                drops.push(V3ProjectionDropRecord::new(
-                    "anthropic",
-                    format!("$.text.{key}"),
-                    "unmapped_target_protocol_field_unrepresentable",
-                    value.clone(),
-                    "record_unmapped_anthropic_payload_extensions",
-                ));
+                record_drop(format!("$.text.{key}"), value.clone());
             }
         }
     }
@@ -804,12 +784,11 @@ fn project_chat_reasoning_effort_as_anthropic_output_config(
             field: "reasoning_effort",
         })?
         .to_ascii_lowercase();
-    let value =
-        routecodex_v3_config::table_fsm::select(ANTHROPIC_REASONING_EFFORT_PROJECTION, |row| {
-            row.0 == value.as_str()
-        })
-        .map(|row| row.1)
-        .unwrap_or("medium");
+    let value = routecodex_v3_config::table_fsm::lookup_value_or(
+        ANTHROPIC_REASONING_EFFORT_PROJECTION,
+        value.as_str(),
+        "medium",
+    );
     let output_config = output
         .entry("output_config".to_string())
         .or_insert_with(|| Value::Object(Map::new()))

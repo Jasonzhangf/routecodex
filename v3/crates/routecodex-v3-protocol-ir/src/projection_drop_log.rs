@@ -62,20 +62,15 @@ impl V3ProjectionDropRecord {
         canonical_value: Value,
         drop_site: impl Into<String>,
     ) -> Self {
-        Self {
-            ts: 0,
-            request_id: String::new(),
-            entry_port: String::new(),
-            route_name: None,
-            provider_id: None,
-            target_protocol: target_protocol.into(),
-            stage: V3_PROJECTION_DROP_STAGE3.to_string(),
-            json_path: json_path.into(),
-            reason: reason.into(),
-            source_value: Value::Null,
+        Self::record(
+            target_protocol,
+            json_path,
+            reason,
+            Value::Null,
             canonical_value,
-            drop_site: drop_site.into(),
-        }
+            drop_site,
+            V3_PROJECTION_DROP_STAGE3,
+        )
     }
 
     /// 响应侧不可表示字段省略记录：保留 Provider 原样 `source_value`（而非请求原值）。
@@ -87,6 +82,26 @@ impl V3ProjectionDropRecord {
         canonical_value: Value,
         drop_site: impl Into<String>,
     ) -> Self {
+        Self::record(
+            target_protocol,
+            json_path,
+            reason,
+            source_value,
+            canonical_value,
+            drop_site,
+            V3_PROJECTION_DROP_STAGE_RESPONSE,
+        )
+    }
+
+    fn record(
+        target_protocol: impl Into<String>,
+        json_path: impl Into<String>,
+        reason: impl Into<String>,
+        source_value: Value,
+        canonical_value: Value,
+        drop_site: impl Into<String>,
+        stage: &str,
+    ) -> Self {
         Self {
             ts: 0,
             request_id: String::new(),
@@ -94,7 +109,7 @@ impl V3ProjectionDropRecord {
             route_name: None,
             provider_id: None,
             target_protocol: target_protocol.into(),
-            stage: V3_PROJECTION_DROP_STAGE_RESPONSE.to_string(),
+            stage: stage.to_string(),
             json_path: json_path.into(),
             reason: reason.into(),
             source_value,
@@ -235,15 +250,8 @@ impl V3ProjectionDropContext {
         if records.is_empty() {
             return;
         }
+        self.restamp_identity(records);
         for record in records.iter_mut() {
-            record.request_id = self.request_id.clone();
-            record.entry_port = self.entry_port.clone();
-            if record.route_name.is_none() {
-                record.route_name = self.route_name.clone();
-            }
-            if record.provider_id.is_none() {
-                record.provider_id = self.provider_id.clone();
-            }
             record.source_value =
                 if record.reason == "provider_profile_omitted_unrepresentable_content_part" {
                     // Private opaque parts must never be copied into diagnostics.
@@ -270,6 +278,11 @@ impl V3ProjectionDropContext {
         if records.is_empty() {
             return;
         }
+        self.restamp_identity(records);
+        self.emit(records);
+    }
+
+    fn restamp_identity(&self, records: &mut [V3ProjectionDropRecord]) {
         for record in records.iter_mut() {
             record.request_id = self.request_id.clone();
             record.entry_port = self.entry_port.clone();
@@ -280,7 +293,6 @@ impl V3ProjectionDropContext {
                 record.provider_id = self.provider_id.clone();
             }
         }
-        self.emit(records);
     }
 
     /// PRINT 每条丢弃记录，并在配置了日志路径时 append 到独立 JSONL 文件。

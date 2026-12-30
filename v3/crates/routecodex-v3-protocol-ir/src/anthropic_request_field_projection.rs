@@ -5,6 +5,16 @@ const ANTHROPIC_TEXT_VERBOSITY_VALUES: &[(&str, bool)] =
     &[("low", true), ("medium", true), ("high", true)];
 use crate::projection_drop_log::V3ProjectionDropRecord;
 
+fn push_drop(drops: &mut Vec<V3ProjectionDropRecord>, path: &str, item: Value, source: &str) {
+    drops.push(V3ProjectionDropRecord::new(
+        "anthropic",
+        path.to_string(),
+        "unmapped_target_protocol_field_unrepresentable",
+        item,
+        source,
+    ));
+}
+
 pub fn project_chat_store_to_anthropic_wire(
     projected: &mut Value,
     drops: &mut Vec<V3ProjectionDropRecord>,
@@ -22,13 +32,12 @@ pub fn project_chat_store_to_anthropic_wire(
             )
             .map_err(|error| error.to_string())?;
             if *enabled {
-                drops.push(V3ProjectionDropRecord::new(
-                    "anthropic",
+                push_drop(
+                    drops,
                     "$.store",
-                    "unmapped_target_protocol_field_unrepresentable",
                     store.clone(),
                     "project_chat_store_to_anthropic_wire",
-                ));
+                );
             }
             projected.as_object_mut().unwrap().remove("store");
             if let Some(extension) = projected
@@ -78,8 +87,20 @@ pub(super) fn anthropic_store_value<'a>(
 pub(super) fn responses_metadata_as_anthropic_metadata(
     responses_request_extension: Option<&Map<String, Value>>,
 ) -> Result<Option<Value>, V3AnthropicCodecError> {
-    let public_user_id = responses_public_metadata_user_id(responses_request_extension)?;
-    let client_user_id = responses_client_user_id(responses_request_extension)?;
+    let public_user_id = responses_metadata_user_id(
+        responses_request_extension,
+        "metadata",
+        "routecodex_chat_extension.responses_request.metadata",
+        "routecodex_chat_extension.responses_request.metadata.user_id",
+        true,
+    )?;
+    let client_user_id = responses_metadata_user_id(
+        responses_request_extension,
+        "client_metadata",
+        "routecodex_chat_extension.responses_request.client_metadata",
+        "routecodex_chat_extension.responses_request.client_metadata.user_id",
+        false,
+    )?;
     let user_id = match (public_user_id, client_user_id) {
         (Some(public), Some(client)) if public != client => {
             return Err(V3AnthropicCodecError::MalformedField {
@@ -110,13 +131,12 @@ pub(super) fn validate_responses_cache_and_store_for_anthropic(
                 field: "routecodex_chat_extension.responses_request.prompt_cache_key",
             });
         }
-        drops.push(V3ProjectionDropRecord::new(
-            "anthropic",
+        push_drop(
+            drops,
             "$.prompt_cache_key",
-            "unmapped_target_protocol_field_unrepresentable",
             prompt_cache_key.clone(),
             "validate_responses_cache_and_store_for_anthropic",
-        ));
+        );
     }
     if let Some(store) = extension.get("store") {
         let Some(enabled) = store.as_bool() else {
@@ -125,13 +145,12 @@ pub(super) fn validate_responses_cache_and_store_for_anthropic(
             });
         };
         if enabled {
-            drops.push(V3ProjectionDropRecord::new(
-                "anthropic",
+            push_drop(
+                drops,
                 "$.store",
-                "unmapped_target_protocol_field_unrepresentable",
                 store.clone(),
                 "validate_responses_cache_and_store_for_anthropic",
-            ));
+            );
         }
     }
     Ok(())
@@ -195,13 +214,12 @@ pub(super) fn project_responses_text_as_anthropic_output_config(
                 )?;
             }
             Some(_) => {
-                drops.push(V3ProjectionDropRecord::new(
-                    "anthropic",
+                push_drop(
+                    drops,
                     "$.text.format",
-                    "unmapped_target_protocol_field_unrepresentable",
                     Value::Object(format.clone()),
                     "project_responses_text_as_anthropic_output_config",
-                ));
+                );
             }
             None => {
                 return Err(V3AnthropicCodecError::MalformedField {
@@ -219,13 +237,12 @@ pub(super) fn project_responses_text_as_anthropic_output_config(
                 field: "routecodex_chat_extension.responses_request.text.verbosity",
             });
         }
-        drops.push(V3ProjectionDropRecord::new(
-            "anthropic",
+        push_drop(
+            drops,
             "$.text.verbosity",
-            "unmapped_target_protocol_field_unrepresentable",
             verbosity.clone(),
             "project_responses_text_as_anthropic_output_config",
-        ));
+        );
     }
     if !output_config.is_empty() {
         output.insert("output_config".to_string(), Value::Object(output_config));
@@ -283,67 +300,42 @@ fn record_unmapped_anthropic_text_format_fields(
         if routecodex_v3_config::table_fsm::select(allowed, |&field| field == key).is_some() {
             continue;
         }
-        drops.push(V3ProjectionDropRecord::new(
-            "anthropic",
-            format!("$.text.format.{key}"),
-            "unmapped_target_protocol_field_unrepresentable",
+        push_drop(
+            drops,
+            &format!("$.text.format.{key}"),
             value.clone(),
             "record_unmapped_anthropic_text_format_fields",
-        ));
+        );
     }
 }
 
-fn responses_public_metadata_user_id(
-    extension: Option<&Map<String, Value>>,
-) -> Result<Option<&str>, V3AnthropicCodecError> {
-    let Some(metadata) = extension.and_then(|row| row.get("metadata")) else {
+fn responses_metadata_user_id<'a>(
+    extension: Option<&'a Map<String, Value>>,
+    carrier_key: &str,
+    carrier_field: &'static str,
+    user_id_field: &'static str,
+    null_as_missing: bool,
+) -> Result<Option<&'a str>, V3AnthropicCodecError> {
+    let Some(carrier) = extension.and_then(|row| row.get(carrier_key)) else {
         return Ok(None);
     };
-    let metadata = metadata
+    let carrier = carrier
         .as_object()
         .ok_or(V3AnthropicCodecError::MalformedField {
-            field: "routecodex_chat_extension.responses_request.metadata",
+            field: carrier_field,
         })?;
-    // Arbitrary public Responses metadata is not provider-wire metadata for Anthropic.
-    // V3AnthropicResponsesProjectionContext carries it on the adjacent response projection;
-    // this helper extracts only the exact Anthropic metadata.user_id intersection.
-    let Some(user_id) = metadata.get("user_id") else {
+    let Some(user_id) = carrier.get("user_id") else {
         return Ok(None);
     };
-    if user_id.is_null() {
+    if null_as_missing && user_id.is_null() {
         return Ok(None);
     }
-    let user_id = user_id
-        .as_str()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or(V3AnthropicCodecError::MalformedField {
-            field: "routecodex_chat_extension.responses_request.metadata.user_id",
-        })?;
-    Ok(Some(user_id))
-}
-
-fn responses_client_user_id(
-    extension: Option<&Map<String, Value>>,
-) -> Result<Option<&str>, V3AnthropicCodecError> {
-    let Some(client_metadata) = extension.and_then(|row| row.get("client_metadata")) else {
-        return Ok(None);
-    };
-    let client_metadata =
-        client_metadata
-            .as_object()
-            .ok_or(V3AnthropicCodecError::MalformedField {
-                field: "routecodex_chat_extension.responses_request.client_metadata",
-            })?;
-    let Some(user_id) = client_metadata.get("user_id") else {
-        return Ok(None);
-    };
     user_id
         .as_str()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(Some)
         .ok_or(V3AnthropicCodecError::MalformedField {
-            field: "routecodex_chat_extension.responses_request.client_metadata.user_id",
+            field: user_id_field,
         })
 }
