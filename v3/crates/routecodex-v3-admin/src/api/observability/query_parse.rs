@@ -1,6 +1,6 @@
 use super::super::timeseries::local_day_start;
 use super::dto::{QueryRow, RecordQuery};
-use super::provider_usage::{CalendarPeriod, ProviderUsageQuery, ProviderUsageSourceFilters};
+use super::provider_usage::{CalendarPeriod, ProviderUsageQuery};
 use super::row_projection::{attempt_status_code, row_error_origin_opt, row_status_code};
 use axum::extract::RawQuery;
 use routecodex_v3_config::table_fsm::select;
@@ -384,29 +384,6 @@ impl RecordQuery {
             Some(usage) => (usage.resolved_from_ms, usage.resolved_to_ms),
             None => (self.time_from_ms, self.time_to_ms),
         }
-    }
-
-    pub(crate) fn provider_usage_source_filters(&self) -> ProviderUsageSourceFilters {
-        ProviderUsageSourceFilters::new(
-            self.port,
-            &self.ports,
-            self.provider.as_deref(),
-            self.provider_id.as_deref(),
-            &self.provider_ids,
-            self.status.is_some()
-                || self.error_status_code.is_some()
-                || self.error_origin.is_some()
-                || self.response_type.is_some()
-                || self.error_category.is_some()
-                || self.model.is_some()
-                || self.endpoint.is_some()
-                || self.route.is_some()
-                || self.entry_protocol.is_some()
-                || self.execution_mode.is_some()
-                || self.transport.is_some()
-                || self.session.is_some()
-                || self.search.is_some(),
-        )
     }
 
     pub(crate) fn sort_key(&self, row: &QueryRow) -> (String, u64) {
