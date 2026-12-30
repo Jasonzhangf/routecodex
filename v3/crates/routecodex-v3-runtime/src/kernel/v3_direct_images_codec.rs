@@ -332,6 +332,7 @@ fn project_images_raw_verbatim(
         },
         stream_observation: None,
         compat_plan,
+        sse_frame_interval_timeout: None,
     })
 }
 

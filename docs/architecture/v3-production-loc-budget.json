@@ -5,11 +5,11 @@
   "methodology": "Production Rust LOC: scan v3/crates/**/*.rs; exclude target/tests dirs, test_*.rs, *_test.rs, files whose stem contains tests, inline #[cfg(test)] items and standalone #[test]/#[tokio::test] functions; keep comments and blank lines.",
   "redline_50pct": 99333,
   "target": 94100,
-  "total": 198637,
-  "nonempty_total": 188865,
+  "total": 193087,
+  "nonempty_total": 183322,
   "crates": {
     "routecodex-v3-runtime": {
-      "current": 75661,
+      "current": 46049,
       "target": 39500
     },
     "routecodex-v3-server": {
@@ -33,7 +33,7 @@
       "target": 4700
     },
     "routecodex-v3-protocol-ir": {
-      "current": 47719,
+      "current": 44945,
       "target": 1800
     },
     "routecodex-v3-target": {

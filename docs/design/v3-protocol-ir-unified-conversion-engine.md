@@ -395,7 +395,7 @@
 
 ### 8.27 已落地进度：Protocol IR SSE/Stream 状态机与中间处理净删消融（2026-12-30）
 
-- 基线 `main` `15fe2be5e3`，独立 worktree 完成；本轮只改 `routecodex-v3-protocol-ir`，未触碰 `engine.rs`、runtime、docs 生成面以外的运行态安装/重启。
+- 基线 `main` `15fe2be5e3`，独立 worktree 完成；合入最新 `origin/main`（`107d38643e`，含 engine/direct/runtime 并行消融与 refill 修复）后重基预算，仅保留 `routecodex-v3-protocol-ir` 内消融变更，未触碰 `engine.rs`、runtime、运行态安装/重启。
 - 状态机与 SSE 树物理消融：
   - `sse_trees/sse_terminal_fsm.rs` 439 → 130 生产 LOC：删除无生产消费者的 12 行转移表、plan/guard/公开包装与死 API，保留 `ObserveTerminal -> Terminal`、`ReceiveStart -> Streaming`、`ReceiveDelta AwaitingStart -> Streaming`、`ReceivePing` 保持语义；`sse_table_engine.rs` 收敛到终态 FSM 唯一实现并删除旧副本。
   - `sse_trees/openai_chat_sse_tree.rs` 1357 → 1146、`responses_sse_tree.rs` 1465 → 1272：JSON document 改为 Value-backed，删除 `V3OpenAiChatJsonChoice/Message/Content/ContentPart/ToolCall`、16 变体 `TypedOutputItem`、`ItemPayload`、`MessageContentPart`、`ReasoningSummary`、`V3ResponsesSseUsage`、`V3ResponsesSseResponseError` 等层级，保留外部 reducer/projection API、拒绝边界、字段规范化顺序与扩展保留；合并 usage/part 解析重复 helper。
@@ -408,5 +408,5 @@
   - `anthropic_codec.rs`/`responses_to_anthropic.rs`/`anthropic_response_outbound.rs`/`anthropic_request_field_projection.rs`：drop 构造与 SSE block frame helper 收敛，删除 6 个零生产者错误变体。
   - `responses_request_inbound.rs` 1921 → 1867：本地重复 `table_fsm` 改为共享 `routecodex-v3-config::table_fsm`，table 查询闭包下沉共享 helper；`registry.rs` 1141 → 994、`hooks.rs` 68 → 38、`diagnostics.rs` 134 → 129：删除重复 Hook 校验与死 `MissingProtocolTable`，校验错误构造闭包化；各 request/response outbound 文件清理恒等包装/死形参/重复 helper。
 - 等价验证：`cargo fmt --all --check`、`cargo check -p routecodex-v3-protocol-ir -p routecodex-v3-runtime`（0 error/0 warning）、protocol-ir lib 235/235、protocol-ir 集成 383/383、runtime lib 300/300 与 runtime tests 563/563（1 ignored）全绿；未修改任何集成测试断言。
-- 预算与缺口：`routecodex-v3-protocol-ir` 生产 LOC 更新为 47719（较 49163 减 1444），全库生产 LOC 197104（相对 198637 基线净减 1533，`nonempty` 187463）。本轮结构级净删未达到 ≥2000 行硬目标，缺口 467 行；经多轮逐文件审计，剩余大块为 token/白名单/state-machine parity 逻辑与受 chip/table 门禁保护的表及字段；继续删除需要跨协议共享 codec 或开放受保护文件/运行态属主，未越界强行削减。
+- 预算与缺口：与最新 `origin/main`（`107d38643e`）合并后，`routecodex-v3-protocol-ir` 生产 LOC 更新为 44945（main 46390 基础上再减 1445）；全库生产 LOC 191640（相对当前 193087 基线净减 1447，`nonempty` 181941）。本任务相对原 `15fe2be5e3` 基线实测消融贡献为 -1533 行；相对合入后的当前基线 -1447 行，未达到 ≥2000 行硬目标，当前基线缺口 553 行。经多轮逐文件审计，剩余大块为 token/白名单/state-machine parity 逻辑与受 chip/table 门禁保护的表及字段；继续删除需要跨协议共享 codec 或开放受保护文件/运行态属主，未越界强行削减。
 - 未安装或重启运行态；PR/CI 状态以交付回执为准。
