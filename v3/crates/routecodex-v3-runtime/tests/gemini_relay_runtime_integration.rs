@@ -1084,11 +1084,6 @@ data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"late
             "{case} failed-attempt bytes crossed the Broker boundary: {client_error}"
         );
 
-        let cooldown_entries = provider_health.store().cooldown_entries(u64::MAX);
-        assert!(
-            cooldown_entries.is_empty(),
-            "{case} response-processing failure must not create a cooldown: {cooldown_entries:?}"
-        );
         for identity in [server_id.to_string(), format!("{server_id}_spare")] {
             assert!(
                 provider_health
@@ -1134,13 +1129,6 @@ data: {"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"late
             .provider_failure_attempts
             .iter()
             .all(|attempt| attempt.wait_ms.is_none()));
-        assert!(
-            provider_health
-                .store()
-                .cooldown_entries(u64::MAX)
-                .is_empty(),
-            "{case} repeated response-processing failure must stay health-neutral"
-        );
     }
 }
 
@@ -1196,10 +1184,6 @@ async fn malformed_then_terminal_sse_keeps_fresh_request_immediate() {
             .provider_failure_attempts
             .iter()
             .all(|attempt| attempt.wait_ms.is_none()));
-        assert!(provider_health
-            .store()
-            .cooldown_entries(u64::MAX)
-            .is_empty());
         assert!(
             provider_health
                 .store()

@@ -46,7 +46,7 @@ entry_protocol_bindings = [
   {{ entry_protocol = "gemini", endpoint_patterns = ["/v1beta/models/:model/generateContent"], execution_mode = "relay", protocol_profile_owner = "v3.gemini_relay_runtime_integration", implemented = true, forbidden_reentry_behavior = "Gemini endpoint must not fall through to pending or direct runtime.", runtime_owner_symbol = "execute_v3_gemini_relay_runtime_with_default_transport", runtime_owner_path = "v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_relay_runtime.rs" }},
   {{ entry_protocol = "openai_images", endpoint_patterns = ["/v1/images/generations", "/v1/images/edits"], execution_mode = "direct", protocol_profile_owner = "v3.entry_protocol_registry_contract", implemented = true, forbidden_reentry_behavior = "OpenAI Images endpoint must enter its Direct runtime owner and must not enter Chat Process, Relay, or pending runtime.", runtime_owner_symbol = "execute_v3_openai_images_direct_server_outcome", runtime_owner_path = "v3/crates/routecodex-v3-server/src/executors.rs" }},
 ]
-resources = {{ metadata_center = {{ kind = "control", scope = "request" }}, error_chain = {{ kind = "error", scope = "request" }}, debug_artifact = {{ kind = "debug", scope = "debug" }}, snapshot_buffer = {{ kind = "snapshot", scope = "debug" }}, provider_health = {{ kind = "provider_health", scope = "provider" }} }}
+resources = {{ metadata_center = {{ kind = "control", scope = "request" }}, error_chain = {{ kind = "error", scope = "request" }}, debug_artifact = {{ kind = "debug", scope = "debug" }}, snapshot_buffer = {{ kind = "snapshot", scope = "debug" }} }}
 hooks = [
   {hooks}
 ]

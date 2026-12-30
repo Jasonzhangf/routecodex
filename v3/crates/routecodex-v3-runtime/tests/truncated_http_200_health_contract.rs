@@ -244,14 +244,13 @@ async fn truncated_http_200_records_failure_on_exact_identity_and_isolates_other
     assert_eq!(event.provider_key, "limited:default:key1:gpt-5.5");
     assert_eq!(event.status, 502);
     assert_eq!(event.action, "switch_provider");
-    // A real upstream body interruption with a surviving candidate is charged
-    // on the exact failed identity, so the streak increments while the identity
-    // stays routable below the cooldown threshold.
+    // A real upstream body interruption with a surviving candidate switches
+    // locally; no cross-request failure counter, state or cooldown is stored.
     assert_eq!(
-        event.failure_count, 1,
-        "an upstream body interruption with a usable successor must be charged"
+        event.failure_count, 0,
+        "a request-local Provider failure stores no cross-request failure counter"
     );
-    assert_eq!(event.health_state, "provider_failure_observed");
+    assert_eq!(event.health_state, "healthy");
     assert_eq!(event.cooldown_until_ms, None);
 
     let now = u64::MAX;
@@ -260,7 +259,7 @@ async fn truncated_http_200_records_failure_on_exact_identity_and_isolates_other
             .store()
             .availability("limited", Some("key1"), Some("gpt-5.5"), now)
             .available,
-        "the exact failed identity must stay routable below the cooldown threshold"
+        "the exact failed identity stays routable for later requests"
     );
     assert!(
         provider_health

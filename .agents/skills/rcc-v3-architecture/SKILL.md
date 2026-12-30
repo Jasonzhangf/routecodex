@@ -38,5 +38,5 @@ description: "查询 RouteCodex V3 的唯一 owner、模块边界、相邻调用
 
 - V3 是唯一生产实现；V2 已退役；V4 是独立重构域，不代表当前 V3 接线。
 - 透明代理、错误链和运行时所有权以 [透明代理合同](../../../docs/agent-routing/15-transparent-proxy-contract.md) 为准。
-- Provider 健康只有 `v3.provider.health_state` 单状态/单表 owner（`routecodex-v3-provider-responses/src/health/single_state.rs`）；用户配置只保留 `provider.health.enabled`，旧健康字段、旧 policy DSL 和旧 probe/score/cooldown owner 已移除。需要修改时按 [Provider 健康单状态/单表](../rcc-dev-skills/references/15-provider-health-single-state.md) 核对 owner 与门禁。
+- Provider 无跨请求健康子系统：不存在 health store、状态机、冷却、恢复 trial、probe、持久化或 `provider.health.enabled` 配置；Provider 失败只在当前请求内排除完整 Provider ID 并切换下一候选，最终失败按透明代理合同内部收口。需要修改时按 [Provider 请求内故障切换](../rcc-dev-skills/references/15-provider-health-single-state.md) 核对 owner 与门禁。
 - 历史 map、Wiki 或 goal 只有在当前入口显式引用时才能作为任务依据。

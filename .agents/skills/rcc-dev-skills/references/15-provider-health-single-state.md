@@ -1,31 +1,29 @@
-# Provider Health Single-State / Single-Table Flow
+# Provider Request-Local Failure Failover Flow
 
 ## When
 
-Use for any change touching provider health, cooldown, recovery trial, failure disposition, provider-health config, admin cooldown/probe views, or provider failure projection. Read [single-state design](../../../../docs/design/v3-provider-health-single-state-design.md) and the provider-health clauses in [transparent proxy contract](../../../../docs/agent-routing/15-transparent-proxy-contract.md) before editing.
+Use for any change touching provider failure handling, candidate exclusion/reselection, failover exhaustion, typed failure diagnostics, active-key/account rotation, or provider availability. Read the provider-failure clauses in [transparent proxy contract](../../../../docs/agent-routing/15-transparent-proxy-contract.md) before editing.
 
 ## Truth And Owner
 
-- Resource truth: `v3.provider.health_state` in `docs/architecture/v3-resource-operation-map.yml`.
-- Feature bindings: query `v3.provider_key_health_model_granularity` and `v3.provider_health_persistence_isolation` in the four V3 maps before editing.
-- Unique state/table/persistence owner: `v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs` and `V3ProviderHealthStore` in `health.rs`.
-- Runtime consumes typed store/disposition results; Target reads scheduling/availability projections only; Admin and diagnostics read or issue declared manual operations only. Error keeps non-provider failure and terminal projection ownership.
+- Request-local exclusion and candidate switching are owned by Runtime/Error over the expanded Target candidate set; a failed business attempt excludes the whole Provider ID (all keys, models, interfaces) for the current request only.
+- Target expands candidates and reselects only inside the selected target; declared tiers, pools, default pool, `enabled`, priority and routing configuration are the only provider-scope eligibility.
+- Provider failures stay in the typed Error chain and request-scoped observability records. The final or only eligible Provider failure keeps the real Provider HTTP error internal and terminates the request transport per `routecodex-client-provider-error-decoupling`.
+- Active-key/account rotation queue state is listener-local and independent of request-local Provider exclusion.
 
 ## Change Rules
 
-- Keep exactly one four-state machine (`Healthy / Cooling / Probing / Blocked`) and one exhaustive `V3_PROVIDER_FAILURE_DISPOSITION_TABLE`. Every `FailureKind` must have exactly one row; callers must not re-derive policy from raw status, adapter constants, or a second health score.
-- Health identity is listener/provider/interface/auth_alias/model plus optional session. Parent rows are hard constraints; session rows may only narrow them. `Auth`/`QuotaBilling` block at parent scope; other rows use their declared `SelfKey` scope.
-- Recovery is business-request-owned: `Cooling` expiry becomes `Probing`, the first eligible business request may acquire one trial, success returns `Healthy`, failure applies row backoff, cancellation only releases ownership. Do not add background half-open/probe loops or automatic recovery requests. Diagnostic/admin probes are observation-only.
-- User authoring exposes only `provider.health.enabled`. Retired health tuning fields, `error.provider_error_action_policy`, `provider_error_default_path`, provider `semantic_error_policy`, internal `health_policy`, and legacy policy matching must stay deleted and fail-fast; do not add compatibility fallback or shadow state.
-- Non-provider errors (client malformed, cancel, local response-processing, observation/persistence failures) never enter the disposition table and never mutate provider health. Preserve transparent-proxy status/SSE/final-candidate-health-neutral contracts.
-- Physical cleanup belongs in the same single-switch change: remove old modules, types, config fields, tests, and map bindings; update architecture maps, Ontology, rendered caller-flow surfaces, and verification metadata rather than leaving parallel owners.
+- There is no cross-request provider health subsystem. Do not reintroduce a health state store, four-state machine, failure-disposition table, cooldown, recovery trial, probing, persistence, probe ladder, score/EWMA, correlation signature, account-rotation health sync, admin cooldown/probe action, or `provider.health.enabled` config.
+- User authoring exposes no provider health switch. Unknown/retired health fields (`provider.health.*`, `health_policy`, `provider_error_action_policy`, `provider_error_default_path`, semantic error policy) must stay rejected fail-fast; do not add compatibility fallback or shadow state.
+- Failed-attempt diagnostics are request-scoped only. They never become a second eligibility source, never block later requests, and never mutate provider configuration.
+- Non-provider errors (client malformed, cancel, local response-processing, observation/persistence failures) stay outside provider failure classification and never exclude a Provider.
+- Physical cleanup belongs in the same single-switch change: remove old modules, types, config fields, tests, and map bindings; update architecture maps and rendered caller-flow surfaces rather than leaving parallel owners.
 
 ## Verify
 
 Run the mapped gates for the changed surface, at minimum:
 
 ```bash
-npm run test:v3-provider-health-contract
 CARGO_NET_OFFLINE=true cargo test --manifest-path v3/Cargo.toml -p routecodex-v3-config --test config_v3_contract
 npm run verify:v3-architecture-ci
 npm run verify:fallback-hardcode
@@ -37,7 +35,7 @@ Runtime-path changes additionally follow [运行验收](50-rcc-config-ssot.md): 
 
 ## Anti-Patterns
 
-- Adding a second score, EWMA, stage, correlation, session/auth-key/global cooldown, probe ladder, or rescue loop beside the single state store.
-- Reconstructing health policy in Runtime, Target, Server, Admin, SSE, or business payload from HTTP status or debug text.
-- Leaving old config fields accepted/ignored or keeping old matching/probe modules behind a compatibility branch.
-- Letting diagnostic/admin probes or persistence failures mutate health or settle a business recovery trial.
+- Adding a cross-request health score, EWMA, cooldown, recovery trial, probe ladder, or rescue loop.
+- Reconstructing provider failure policy in Target, Server, Admin, SSE, or business payload from HTTP status or debug text.
+- Persisting request-local failure exclusions across requests or listeners.
+- Leaving old config fields accepted/ignored or keeping old health modules behind a compatibility branch.

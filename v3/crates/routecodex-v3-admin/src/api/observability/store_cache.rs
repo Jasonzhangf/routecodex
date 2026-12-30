@@ -16,13 +16,6 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
-pub(super) fn configured_ports(state: &AppState) -> Result<Vec<u16>, String> {
-    Ok(observability_store_paths(state)?
-        .into_iter()
-        .map(|(port, _)| port)
-        .collect())
-}
-
 /// Configured listener ports paired with their per-listener JSONL store path.
 ///
 /// Server and Admin derive the path from the shared config helper using the

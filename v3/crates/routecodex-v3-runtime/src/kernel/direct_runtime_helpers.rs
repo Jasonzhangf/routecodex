@@ -338,8 +338,6 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
         return Ok((V3DirectProviderFailurePolicyResult { decision, retry_selected: None, event: None, durability_diagnostic: None }, normalized_source));
     }
     let failure_now_ms = v3_direct_selection_now_ms(context.provider_health).map_err(|error| direct_policy_failure(&source, "V3Target10ConcreteProviderSelected", error))?;
-    let frame_failure = routecodex_v3_error::is_v3_recoverable_response_processing_source(&source)
-        && source.internal_error.as_ref().is_some_and(|error| error.internal_code == routecodex_v3_error::V3InternalErrorCode::V3DirectResp15ClientPayloadReady.registry_entry().code);
     let provider_http_status = source.external_error.as_ref().and_then(|error| error.provider_http_status());
     let timed_out =
         source.code == "provider_response_sse_inter_event_timeout" && source.external_error.as_ref().and_then(|link| link.code.as_deref()) == Some("PROVIDER_RESPONSE_SSE_INTER_EVENT_TIMEOUT");
@@ -362,7 +360,6 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
         source_stage,
         error_type: error_type_owned.as_deref(),
         message: &message_owned,
-        health_error_code_override: None,
         attempt_source: source,
         normalize_active_key_dispatched: has_episode.then_some(dispatched),
         observe_stream_rotation_failure: dispatched,
@@ -371,7 +368,6 @@ fn run_v3_direct_provider_failure_policy_inner<R: V3ProviderAvailabilityReader>(
         witness,
         body_read_failure: None,
         transport_timed_out: timed_out,
-        frame_failure,
         require_terminal_or_reselect: true,
         record_error_chain_trace: true,
         failure_now_ms,

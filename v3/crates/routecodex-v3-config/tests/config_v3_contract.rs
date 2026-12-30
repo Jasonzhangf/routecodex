@@ -70,7 +70,6 @@ default_model = "gpt-5.5"
 auth = { type = "api_key", entries = [{ alias = "key1", env = "CC_API_KEY" }] }
 responses = { process = "chat", streaming = "always" }
 concurrency = { max_in_flight = 8, acquire_timeout_ms = 60000, stale_lease_ms = 300000 }
-health = { enabled = true }
 provider_request_cleanup = { historical_fields = ["reasoning.encrypted_content"] }
 
 [providers.cc.models."gpt-5.5"]
@@ -450,13 +449,6 @@ fn parses_full_config_v3_without_interpreting_targets() {
         vec!["cc-gpt-5.6"]
     );
     assert_eq!(manifest.providers["asxs"].auth.entries.len(), 2);
-    assert!(
-        manifest.providers["cc"]
-            .health
-            .as_ref()
-            .expect("health declaration")
-            .enabled
-    );
     assert_eq!(
         manifest.providers["cc"]
             .provider_request_cleanup
@@ -1392,7 +1384,7 @@ fn compiles_hub_v1_declarations_without_request_branch_decisions() {
         .entry_protocol_binding_for_endpoint("/v1/unknown")
         .is_none());
     assert_eq!(hub.hooks.len(), 30);
-    assert_eq!(hub.resources.len(), 5);
+    assert_eq!(hub.resources.len(), 4);
     assert!(hub
         .resources
         .values()
@@ -1742,31 +1734,12 @@ fn rejects_ambiguous_cross_provider_alias_invalid_health_and_unknown_endpoint() 
         .to_string()
         .contains("ambiguous client alias cc-gpt-5.6"));
 
-    for (retired_health, expected) in [
-        (
-            "health = { enabled = true, failure_threshold = 3 }",
-            "failure_threshold",
-        ),
-        (
-            "health = { enabled = true, cooldown_ms = 900000 }",
-            "cooldown_ms",
-        ),
-        (
-            "health = { enabled = true, probe_interval_ms = 5000 }",
-            "probe_interval_ms",
-        ),
-        (
-            "health = { enabled = true, advisory_probe = true }",
-            "advisory_probe",
-        ),
-    ] {
-        let invalid_health = FULL_CONFIG.replace("health = { enabled = true }", retired_health);
-        let error = match parse_v3_config_02_authoring(&invalid_health) {
-            Ok(authoring) => compile_v3_config_05_manifest(authoring).unwrap_err(),
-            Err(error) => error.into(),
-        };
-        assert!(error.to_string().contains(expected), "{error}");
-    }
+    let invalid_health = FULL_CONFIG.replace(
+        "responses = { process = \"chat\", streaming = \"always\" }",
+        "responses = { process = \"chat\", streaming = \"always\" }\nhealth = { enabled = true }",
+    );
+    let error = parse_v3_config_02_authoring(&invalid_health).unwrap_err();
+    assert!(error.to_string().contains("health"), "{error}");
 
     let unknown_endpoint = FULL_CONFIG.replace(
         "endpoints = [\"responses\"]",
@@ -1826,7 +1799,7 @@ entry_protocol_bindings = [
   { entry_protocol = "gemini", endpoint_patterns = ["/v1beta/models/:model/generateContent"], execution_mode = "relay", protocol_profile_owner = "v3.gemini_relay_runtime_integration", implemented = true, forbidden_reentry_behavior = "Gemini endpoint must not fall through to pending or direct runtime.", runtime_owner_symbol = "execute_v3_gemini_relay_runtime_with_default_transport", runtime_owner_path = "v3/crates/routecodex-v3-runtime/src/hub_v1/gemini_relay_runtime.rs" },
   { entry_protocol = "openai_images", endpoint_patterns = ["/v1/images/generations", "/v1/images/edits"], execution_mode = "direct", protocol_profile_owner = "v3.entry_protocol_registry_contract", implemented = true, forbidden_reentry_behavior = "OpenAI Images endpoint must enter its Direct runtime owner and must not enter Chat Process, Relay, or pending runtime.", runtime_owner_symbol = "execute_v3_openai_images_direct_server_outcome", runtime_owner_path = "v3/crates/routecodex-v3-server/src/executors.rs" },
 ]
-resources = { metadata_center = { kind = "control", scope = "request" }, error_chain = { kind = "error", scope = "request" }, debug_artifact = { kind = "debug", scope = "debug" }, snapshot_buffer = { kind = "snapshot", scope = "debug" }, provider_health = { kind = "provider_health", scope = "provider" } }
+resources = { metadata_center = { kind = "control", scope = "request" }, error_chain = { kind = "error", scope = "request" }, debug_artifact = { kind = "debug", scope = "debug" }, snapshot_buffer = { kind = "snapshot", scope = "debug" } }
 hooks = [
   { hook_id = "hub_v1.V3HubReqInbound01ClientRaw.entry.not_implemented", node = "V3HubReqInbound01ClientRaw", phase = "entry", requirement = "required", priority = 0, order = 0, allowed_resources = [], forbidden_resources = [] },
   { hook_id = "hub_v1.V3HubReqInbound01ClientRaw.exit.not_implemented", node = "V3HubReqInbound01ClientRaw", phase = "exit", requirement = "required", priority = 0, order = 1, allowed_resources = [], forbidden_resources = [] },

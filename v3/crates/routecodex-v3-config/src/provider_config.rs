@@ -3,8 +3,7 @@ use crate::{
     provider_directory::V3ProviderDirectorySource, validation, V3ConfigError,
     V3ProviderAccountRotation, V3ProviderAuthAuthoringConfig, V3ProviderAuthEntryAuthoringConfig,
     V3ProviderAuthType, V3ProviderAuthoringConfig, V3ProviderConcurrencyAuthoringConfig,
-    V3ProviderHealthAuthoringConfig, V3ProviderInterfaceAuthoringConfig,
-    V3ProviderModelAuthoringConfig, V3ProviderModelFailover,
+    V3ProviderInterfaceAuthoringConfig, V3ProviderModelAuthoringConfig, V3ProviderModelFailover,
     V3ProviderRequestCleanupAuthoringConfig, V3ProviderResponsesAuthoringConfig,
     V3ProviderSupplyKind, V3ResponsesTransportKind, V3StreamingPolicy, V3WebSearchExecutionMode,
 };
@@ -186,7 +185,6 @@ pub(crate) fn compile_provider_directory(
                         backoff_ladder_ms: concurrency.backoff_ladder_ms,
                     }
                 }),
-                health: v3.health,
                 provider_request_cleanup: v3.provider_request_cleanup,
                 reasoning_effort: v3.reasoning_effort,
                 compatibility_profile,
@@ -532,8 +530,6 @@ pub struct V2ProviderV3Config {
     pub model_failover: Option<V3ProviderModelFailover>,
     #[serde(default, rename = "reasoning_effort")]
     pub reasoning_effort: Option<V3ReasoningEffort>,
-    #[serde(default)]
-    pub health: Option<V3ProviderHealthAuthoringConfig>,
     #[serde(default, alias = "provider_request_cleanup")]
     pub provider_request_cleanup: V3ProviderRequestCleanupAuthoringConfig,
     #[serde(default)]

@@ -1632,12 +1632,12 @@ async fn assert_issue720eb7f_group_isolation(response_failure: bool) {
                     "a declared provider policy may not wait the request: scoped={scoped}, group={group}, response={response_failure}"
                 );
                 assert_eq!(
-                    event.failure_count, 1,
-                    "the actual provider failure counts once: scoped={scoped}, group={group}, response={response_failure}"
+                    event.failure_count, 0,
+                    "a request-local Provider failure stores no cross-request failure counter: scoped={scoped}, group={group}, response={response_failure}"
                 );
                 assert_eq!(
-                    event.health_state, "provider_failure_observed",
-                    "retain the exact observation owner: scoped={scoped}, group={group}, response={response_failure}"
+                    event.health_state, "healthy",
+                    "no cross-request health state is persisted: scoped={scoped}, group={group}, response={response_failure}"
                 );
                 assert!(
                     event.cooldown_until_ms.is_none(),
@@ -1925,12 +1925,12 @@ async fn responses_relay_provider_response_decode_error_reselects_next_candidate
     );
     assert_eq!(provider_event.wait_ms, None);
     assert_eq!(
-        provider_event.failure_count, 1,
-        "a malformed provider body counts once below the cooldown threshold: {provider_event:#?}"
+        provider_event.failure_count, 0,
+        "a malformed provider body stores no cross-request failure counter: {provider_event:#?}"
     );
     assert_eq!(
-        provider_event.health_state, "provider_failure_observed",
-        "a decode failure must not create a cooldown below threshold: {provider_event:#?}"
+        provider_event.health_state, "healthy",
+        "a decode failure must not create a cross-request health state: {provider_event:#?}"
     );
     assert!(provider_event.cooldown_until_ms.is_none());
 
@@ -2323,7 +2323,7 @@ async fn responses_relay_provider_duplicate_tool_identity_preserves_single_candi
 }
 
 #[tokio::test]
-async fn responses_relay_shared_health_keeps_subthreshold_provider_routable() {
+async fn responses_relay_request_local_failure_is_not_remembered_across_requests() {
     let server_id = "responses_shared_health";
     let manifest = responses_reselect_manifest_for_scope(server_id);
     let provider_health =
@@ -2372,17 +2372,17 @@ async fn responses_relay_shared_health_keeps_subthreshold_provider_routable() {
     let first_event = &observability.provider_failure_events[0];
     assert_eq!(first_event.wait_ms, None);
     assert_eq!(
-        first_event.failure_count, 1,
-        "the non-final Provider HTTP error must count exactly once: {first_event:#?}"
+        first_event.failure_count, 0,
+        "a request-local Provider failure stores no cross-request failure counter: {first_event:#?}"
     );
     assert!(
         provider_health
             .store()
             .availability("limited", Some("key1"), Some("gpt-5.5"), u64::MAX)
             .available,
-        "the first recoverable failure must leave the exact identity routable"
+        "a request-local failure must leave the exact identity routable"
     );
-    assert_eq!(first_event.health_state, "provider_failure_observed");
+    assert_eq!(first_event.health_state, "healthy");
     assert!(first_event.cooldown_until_ms.is_none());
 
     for turn in 1..=1 {
@@ -2419,9 +2419,8 @@ async fn responses_relay_shared_health_keeps_subthreshold_provider_routable() {
         let events = &observability.provider_failure_events;
         assert_eq!(events.len(), 1);
         assert_eq!(
-            events[0].failure_count,
-            turn + 1,
-            "reachability alone must preserve the business failure streak"
+            events[0].failure_count, 0,
+            "reachability alone must not preserve a cross-request failure streak"
         );
         assert_eq!(events[0].wait_ms, None);
         assert!(events[0].cooldown_until_ms.is_none());
@@ -2457,12 +2456,12 @@ async fn responses_relay_shared_health_keeps_subthreshold_provider_routable() {
         Some("minimax:default:key1:MiniMax-M3")
     );
     assert_eq!(observability.provider_failure_events.len(), 1);
-    assert_eq!(observability.provider_failure_events[0].failure_count, 3);
+    assert_eq!(observability.provider_failure_events[0].failure_count, 0);
     assert!(observability.provider_failure_events[0]
         .cooldown_until_ms
-        .is_some());
+        .is_none());
     assert!(
-        !provider_health
+        provider_health
             .store()
             .availability("limited", Some("key1"), Some("gpt-5.5"), 0)
             .available
@@ -2497,7 +2496,7 @@ async fn responses_relay_shared_health_keeps_subthreshold_provider_routable() {
         observability.provider_key.as_deref(),
         Some("minimax:default:key1:MiniMax-M3")
     );
-    assert!(observability.provider_failure_events.is_empty());
+    assert_eq!(observability.provider_failure_events.len(), 1);
 
     let captures = transport.captures.lock().unwrap();
     let provider_sequence: Vec<&str> = captures
@@ -2506,7 +2505,7 @@ async fn responses_relay_shared_health_keeps_subthreshold_provider_routable() {
         .collect();
     assert_eq!(
         provider_sequence,
-        ["limited", "minimax", "limited", "minimax", "limited", "minimax", "minimax"]
+        ["limited", "minimax", "limited", "minimax", "limited", "minimax", "limited", "minimax"]
     );
 }
 
@@ -3008,24 +3007,17 @@ async fn responses_relay_event_payload_json_error_is_not_transport_malformed_sse
 }
 
 #[test]
-fn provider_key_failure_uses_single_state_backoff_and_recovers() {
-    let store = V3ProviderHealthStore::from_manifest_without_persistence(
-        &responses_single_limited_manifest(),
-    );
+fn provider_failure_stays_request_local_without_cross_request_health_state() {
+    let manifest = responses_single_limited_manifest();
+    let store = V3ProviderHealthStore::from_manifest_without_persistence(&manifest);
     let failure_session_scope = routecodex_v3_error::V3ProviderFailureSessionScope::new(
         "test-server",
         "test-group",
         "provider-key-cooldown",
     )
     .expect("test provider failure session scope");
-    let action = routecodex_v3_error::V3ProviderFailureAction::recoverable("controlled failure");
-    for _ in 0..3 {
-        store
-            .record_provider_failure_action("limited", "key1", "gpt-5.5", &action, 1_000)
-            .unwrap();
-    }
     assert!(
-        !store
+        store
             .availability_for_session(
                 &failure_session_scope,
                 "limited",
@@ -3037,63 +3029,7 @@ fn provider_key_failure_uses_single_state_backoff_and_recovers() {
     );
     assert!(
         store
-            .availability("limited", Some("key1"), Some("other-model"), 10_999,)
-            .available
-    );
-
-    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
-        store
-            .acquire_provider_business_recovery_trial_for_interface(
-                "limited",
-                "default",
-                Some("key1"),
-                Some("gpt-5.5"),
-                11_000,
-            )
-            .unwrap()
-    else {
-        panic!("expected business recovery trial at first cooldown expiry");
-    };
-    store
-        .complete_provider_recovery_trial_failure_with_permit(&permit, 11_000)
-        .unwrap();
-    assert!(
-        !store
-            .availability_for_session(
-                &failure_session_scope,
-                "limited",
-                Some("key1"),
-                Some("gpt-5.5"),
-                30_999,
-            )
-            .available
-    );
-
-    let routecodex_v3_provider_responses::V3ProviderBusinessRecoveryAcquisition::Acquired(permit) =
-        store
-            .acquire_provider_business_recovery_trial_for_interface(
-                "limited",
-                "default",
-                Some("key1"),
-                Some("gpt-5.5"),
-                31_000,
-            )
-            .unwrap()
-    else {
-        panic!("expected business recovery trial after second backoff");
-    };
-    assert!(store
-        .complete_provider_business_recovery_success_with_permit(&permit, 31_001)
-        .unwrap());
-    assert!(
-        store
-            .availability_for_session(
-                &failure_session_scope,
-                "limited",
-                Some("key1"),
-                Some("gpt-5.5"),
-                31_002,
-            )
+            .availability("limited", Some("key1"), Some("other-model"), 10_999)
             .available
     );
 }

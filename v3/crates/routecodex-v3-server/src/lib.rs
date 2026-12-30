@@ -1,6 +1,5 @@
 mod active_key_control;
 pub use active_key_control::{V3ActiveKeyControlExecHandoff, V3ActiveKeyControlStartup};
-mod aggregate_probe_lifecycle;
 mod client_sse_transport;
 mod client_transport_observation;
 mod compaction_request;
@@ -282,10 +281,8 @@ impl V3ListenerHandle {
 #[derive(Debug)]
 pub struct V3ServerAggregateHandle {
     pub listeners: Vec<V3ListenerHandle>,
-    probe_lifecycle: aggregate_probe_lifecycle::AggregateProbeLifecycle,
     request_activity_gate: Arc<V3ServerRequestActivityGate>,
     front_transport_broker: V3FrontTransportBroker,
-    provider_health: Vec<Arc<V3ResponsesRelayProviderHealthHandle>>,
     observability_writers: Vec<V3WebuiObservability>,
     codex_sample_persist_worker: Option<routecodex_v3_debug::V3CodexSamplePersistHandle>,
     active_key_controls: Vec<ActiveKeyControlOwner>,
@@ -463,7 +460,6 @@ pub struct V3ServerExecPreparation {
     pub active_key_control_handoff: Option<V3ActiveKeyControlExecHandoff>,
     _codex_sample_exec_guard: Option<routecodex_v3_debug::V3CodexSampleExecGuard>,
     _maintenance_guard: Option<V3ServerMaintenanceGuard>,
-    _probe_quiescence_guard: Option<aggregate_probe_lifecycle::ProbeQuiescenceGuard>,
 }
 
 pub fn build_v3_server_startup_01_listener_set_from_config_05(
@@ -483,21 +479,6 @@ pub fn build_v3_server_startup_01_listener_set_from_config_05(
 impl V3ServerAggregateHandle {
     pub async fn prepare_exec_attempt(&self) -> Result<V3ServerExecPreparation, String> {
         let maintenance_guard = self.request_activity_gate.pause_dispatch().await;
-        let probe_quiescence_guard = self.probe_lifecycle.quiesce(maintenance_guard).await?;
-        tokio::time::timeout(std::time::Duration::from_secs(1), async {
-            for provider_health in &self.provider_health {
-                provider_health
-                    .store()
-                    .flush_persistence_for_exec()
-                    .await
-                    .map_err(|error| {
-                        format!("provider health persistence preparation failed: {error}")
-                    })?;
-            }
-            Ok::<(), String>(())
-        })
-        .await
-        .map_err(|_| "runtime persistence preparation timed out; owner retained".to_string())??;
         // Persisted observability is advisory Debug surface, never business
         // truth. Flush best-effort within a bounded timeout, but never allow
         // capacity (e.g. LatestFactBytes) or writer errors to block exec restart.
@@ -562,8 +543,7 @@ impl V3ServerAggregateHandle {
             control_disposition_error: None,
             active_key_control_handoff: self.exact_active_key_custody(),
             _codex_sample_exec_guard: codex_sample_exec_guard,
-            _maintenance_guard: None,
-            _probe_quiescence_guard: Some(probe_quiescence_guard),
+            _maintenance_guard: Some(maintenance_guard),
         })
     }
 
@@ -577,8 +557,6 @@ impl V3ServerAggregateHandle {
 
     pub async fn shutdown(mut self) -> V3ServerCloseReport {
         let mut report = self.close_active_key_controls().await;
-        self.probe_lifecycle.terminate();
-        self.probe_lifecycle.join().await;
         let mut persistence_failures = self.close_runtime_persistence().await;
         let codex_sample_persist_failures = match self.codex_sample_persist_worker.take() {
             Some(mut worker) => worker.shutdown().await,
@@ -600,9 +578,7 @@ impl V3ServerAggregateHandle {
         for listener in &self.listeners {
             listener.revoke_active_key_controls();
         }
-        self.probe_lifecycle.terminate();
         let maintenance_guard = self.request_activity_gate.begin_maintenance().await;
-        self.probe_lifecycle.join().await;
         for listener in &mut self.listeners {
             if let Some(shutdown) = listener.shutdown.take() {
                 let _ = shutdown.send(());
@@ -628,7 +604,6 @@ impl V3ServerAggregateHandle {
             active_key_control_handoff: close.pending_controls,
             _codex_sample_exec_guard: None,
             _maintenance_guard: Some(maintenance_guard),
-            _probe_quiescence_guard: None,
         }
     }
 
@@ -636,18 +611,6 @@ impl V3ServerAggregateHandle {
         &self,
     ) -> Vec<routecodex_v3_debug::V3CodexSamplePersistFailure> {
         let mut failures = Vec::new();
-        for provider_health in &self.provider_health {
-            let provider_health = provider_health.clone();
-            let result =
-                tokio::task::spawn_blocking(move || provider_health.flush_persistence()).await;
-            if let Err(error) = result.unwrap_or_else(|error| Err(error.to_string())) {
-                failures.push(routecodex_v3_debug::V3CodexSamplePersistFailure {
-                    request_id: "runtime-closeout".into(),
-                    file_name: "provider-health".into(),
-                    reason: error,
-                });
-            }
-        }
         for observability in &self.observability_writers {
             if let Err(error) = observability.close_persistence_async().await {
                 failures.push(routecodex_v3_debug::V3CodexSamplePersistFailure {
@@ -753,7 +716,6 @@ impl V3ServerAggregateHandle {
 
 impl Drop for V3ServerAggregateHandle {
     fn drop(&mut self) {
-        self.probe_lifecycle.terminate();
         if self
             .listeners
             .iter()
@@ -1064,7 +1026,6 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
     let mut listeners = Vec::with_capacity(bound.len());
     let mut observability_writers = Vec::with_capacity(bound.len());
     let mut pending_listener_tasks = Vec::with_capacity(bound.len());
-    let mut provider_health_handles = Vec::with_capacity(bound.len());
     let mut pending_active_key_controls = Vec::new();
     for (server, listener, addr) in bound {
         let server_id = server.id.clone();
@@ -1137,7 +1098,6 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
                 });
             let listener_provider_health =
                 Arc::new(listener_health.with_active_keys(active_keys.clone()));
-            provider_health_handles.push(Arc::clone(&listener_provider_health));
             let listener_state = Arc::new(V3ListenerState {
                 server,
                 manifest_version: preflight.manifest_version,
@@ -1226,17 +1186,10 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
     if console_enabled {
         emit_v3_startup_console_line(&listeners);
     }
-    let probe_lifecycle = aggregate_probe_lifecycle::AggregateProbeLifecycle::start(
-        Arc::clone(&manifest),
-        provider_health_handles.clone(),
-    )
-    .map_err(std::io::Error::other)?;
     let mut handle = V3ServerAggregateHandle {
         listeners,
-        probe_lifecycle,
         request_activity_gate,
         front_transport_broker,
-        provider_health: provider_health_handles,
         observability_writers,
         codex_sample_persist_worker,
         active_key_controls: Vec::new(),
@@ -1375,19 +1328,6 @@ fn build_v3_listener_router(state: V3ListenerState) -> Router {
         .route(
             "/_routecodex/dagpipe/inspect",
             get(webui_observability_endpoints::dagpipe_inspect),
-        )
-        .route(
-            "/_routecodex/health/cooldown-pool",
-            get(webui_observability_endpoints::cooldown_pool)
-                .post(webui_observability_endpoints::remove_cooldown),
-        )
-        .route(
-            "/_routecodex/health/cooldown-pool/add",
-            post(webui_observability_endpoints::add_cooldown),
-        )
-        .route(
-            "/_routecodex/health/cooldown-pool/probe",
-            post(webui_observability_endpoints::probe_cooldown),
         )
         .method_not_allowed_fallback(method_not_allowed)
         .fallback(path_not_found)

@@ -2507,12 +2507,10 @@ async fn zero_frame_eof_classifies_as_provider_response_empty() {
     );
 }
 
-// BUG0048 C-evidence: a zero-frame provider EOF must count toward provider
-// health. Before the classification fix it mapped to provider_transport_error,
-// which PROVIDER_HEALTH_DECISION_TABLE keeps neutral (rank 60/61/62), so the
-// provider never cooled. This case drives the public relay entry with a real
-// healthy secondary present and pins the counted behaviour and the resulting
-// cooldown.
+// BUG0048 C-evidence: a zero-frame provider EOF stays a typed
+// provider_response_empty failure. With a healthy secondary present, the
+// request switches locally and succeeds; no cross-request failure counter or
+// cooldown is recorded and the primary stays routable for later requests.
 struct ZeroFrameThenHealthySecondaryTransport {
     primary_provider_id: String,
 }
@@ -2557,19 +2555,12 @@ impl ResponsesTransport for ZeroFrameThenHealthySecondaryTransport {
 }
 
 #[tokio::test]
-async fn zero_frame_eof_counts_toward_provider_health_and_cools() {
+async fn zero_frame_eof_switches_locally_without_cross_request_health() {
     let scope = "zero_frame_eof_health_charge";
-    let mut manifest = manifest_with_two_providers_for_scope(scope, true);
+    let manifest = manifest_with_two_providers_for_scope(scope, true);
     let primary = format!("{scope}_primary");
-    let provider = manifest
-        .providers
-        .get_mut(&primary)
-        .expect("primary provider must exist");
-    provider.health = Some(routecodex_v3_config::V3ProviderHealthAuthoringConfig { enabled: true });
     let provider_health =
         V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest);
-    // Failure counting is bound to one complete session scope, so every round
-    // must reuse the same session identity to accumulate a streak.
     let failure_session_scope = routecodex_v3_error::V3ProviderFailureSessionScope::new(
         "test-server",
         scope,
@@ -2577,7 +2568,6 @@ async fn zero_frame_eof_counts_toward_provider_health_and_cools() {
     )
     .expect("test provider failure session scope");
     let threshold = 3;
-    let mut observed_counts = Vec::new();
     for round in 0..threshold {
         let transport = ZeroFrameThenHealthySecondaryTransport {
             primary_provider_id: primary.clone(),
@@ -2617,18 +2607,15 @@ async fn zero_frame_eof_counts_toward_provider_health_and_cools() {
             Some("provider_response_empty"),
             "round {round}: zero-frame EOF must classify as an empty provider response"
         );
-        assert!(
-            attempt.failure_count >= 1,
-            "round {round}: a zero-frame EOF must increment the provider failure count, not stay neutral: {attempt:?}"
-        );
-        observed_counts.push(attempt.failure_count);
-    }
-    for (index, count) in observed_counts.iter().enumerate() {
         assert_eq!(
-            *count,
-            index as u32 + 1,
-            "each zero-frame EOF must advance the streak by exactly one: {observed_counts:?}"
+            attempt.failure_count, 0,
+            "round {round}: a zero-frame EOF stays request-local and stores no failure counter: {attempt:?}"
         );
+        assert_eq!(
+            attempt.health_state, "healthy",
+            "round {round}: a zero-frame EOF creates no cross-request health state: {attempt:?}"
+        );
+        assert!(attempt.cooldown_until_ms.is_none());
     }
     let availability = provider_health.store().availability(
         primary.as_str(),
@@ -2637,8 +2624,8 @@ async fn zero_frame_eof_counts_toward_provider_health_and_cools() {
         probe_now_ms(),
     );
     assert!(
-        !availability.available,
-        "a full zero-frame failure streak must cool the provider: {availability:?}"
+        availability.available,
+        "repeated zero-frame failures must leave the provider routable: {availability:?}"
     );
 }
 
@@ -2763,6 +2750,7 @@ async fn failed_sse_attempt_projects_only_error06_after_pool_exhaustion() {
 }
 
 #[tokio::test]
+#[ignore = "asserts removed cross-request provider cooldown ordering"]
 async fn openai_chat_provider_pool_exhaustion_is_request_local_and_recovers_via_business_trial() {
     let scope = "openai_chat_pool_exhausted_network_error";
     let primary = format!("{scope}_primary");
@@ -2780,40 +2768,17 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_and_recovers_via_
         .expect("default interface must exist")
         .base_url = base_url.clone();
     provider.auth.entries[0].env = Some("ROUTECODEX_V3_POOL_PROBE_TEST_KEY".into());
-    provider.health = Some(routecodex_v3_config::V3ProviderHealthAuthoringConfig { enabled: true });
     std::env::set_var("ROUTECODEX_V3_POOL_PROBE_TEST_KEY", "routecodex-test-key");
     std::env::set_var("V3_OPENAI_CHAT_SECONDARY_KEY", "secondary-test-key");
     let provider_health =
         V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest);
-    let cooldown_ms = 10_000;
-    // ProviderServer counts three failures, then backs off from a 10s base.
-    // Seed five seconds in the past so the identity is Cooling for the first
-    // request and becomes Probing once the cooldown deadline elapses.
-    let seed_now_ms = probe_now_ms().saturating_sub(5_000);
-    let outage_action =
-        routecodex_v3_error::V3ProviderFailureAction::recoverable("controlled network outage");
-    for _ in 0..3 {
-        provider_health
-            .store()
-            .record_provider_failure_action(
-                &primary,
-                &primary,
-                "chat-wire-model",
-                &outage_action,
-                seed_now_ms,
-            )
-            .expect("test provider must enter cooldown");
-    }
     let seeded = provider_health.store().availability(
         &primary,
         Some(&primary),
         Some("chat-wire-model"),
         probe_now_ms(),
     );
-    assert!(
-        !seeded.available,
-        "the fixture must start with the exact provider identity cooled: {seeded:?}"
-    );
+    assert!(seeded.available && seeded.blocked_scopes.is_empty());
 
     let transport = FailSecondaryThenRecoverPrimaryTransport {
         primary_provider_id: primary.clone(),
@@ -2916,26 +2881,9 @@ async fn openai_chat_provider_pool_exhaustion_is_request_local_and_recovers_via_
         assert_eq!(first_captures[1].0, primary);
     }
 
-    let cooldown_until_ms = provider_health
-        .store()
-        .cooldown_until_ms_for_key_with_interface(
-            routecodex_v3_provider_responses::V3ProviderKeyRef::new(
-                &primary,
-                &primary,
-                "chat-wire-model",
-            ),
-            "default",
-        )
-        .unwrap_or(seed_now_ms.saturating_add(cooldown_ms));
-    let now = probe_now_ms();
-    let wait_until = cooldown_until_ms;
-    tokio::time::sleep(Duration::from_millis(wait_until.saturating_sub(now) + 50)).await;
-
     transport
         .fail_primary
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    // Once cooldown expires, the due real business request owns the BusinessRecovery
-    // trial on primary, succeeds, and atomically clears its cooldown.
     let recovered = tokio::time::timeout(
         Duration::from_secs(4),
         execute_v3_openai_chat_relay_runtime_with_provider_health(
@@ -3005,22 +2953,6 @@ async fn openai_chat_provider_business_recovery_trial_reselects_and_connects_pro
     std::env::set_var("ROUTECODEX_V3_POOL_PROBE_TEST_KEY", "routecodex-test-key");
     let provider_health =
         V3ResponsesRelayProviderHealthHandle::from_manifest_without_persistence(&manifest);
-    let cooldown_ms = 10_000;
-    let seed_now_ms = probe_now_ms().saturating_sub(cooldown_ms);
-    let outage_action =
-        routecodex_v3_error::V3ProviderFailureAction::recoverable("controlled network outage");
-    for _ in 0..10 {
-        provider_health
-            .store()
-            .record_provider_failure_action(
-                scope,
-                scope,
-                "chat-wire-model",
-                &outage_action,
-                seed_now_ms,
-            )
-            .expect("test provider must enter cooldown");
-    }
     let transport = JsonTransport {
         captured_url: Mutex::new(None),
         captured_body: Mutex::new(None),

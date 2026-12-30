@@ -10,22 +10,22 @@ mkdirSync(tempParent, { recursive: true });
 
 const cases = [
   {
-    name: 'Provider health contract loses the single disposition table marker',
+    name: 'Provider health removal contract references stale requirement version',
     file: 'docs/agent-routing/15-transparent-proxy-contract.md',
-    from: 'V3_PROVIDER_FAILURE_DISPOSITION_TABLE',
-    to: 'LEGACY_HEALTH_DISPOSITION_TABLE',
+    from: 'routecodex-provider-health-subsystem-removed` v1',
+    to: 'routecodex-provider-health-subsystem-removed` v0',
   },
   {
-    name: 'Provider health contract regresses to retired stage policy',
+    name: 'Provider health contract drops the removed-subsystem clause',
     file: 'docs/agent-routing/15-transparent-proxy-contract.md',
-    from: 'There is no parallel score, EWMA, stage, correlation, independent session/auth-key/global cooldown, or probe ladder.',
-    to: 'Provider-level Stage 1 is restored for 3 distinct keys.',
+    from: 'There is no cross-request provider health subsystem',
+    to: 'There is a cross-request provider health cache',
   },
   {
-    name: 'Precool contract references stale requirement version v9 instead of active v10',
+    name: 'Provider health contract regresses to a removed disposition table',
     file: 'docs/agent-routing/15-transparent-proxy-contract.md',
-    from: 'routecodex-precool-observation-and-healthy-alternative` v10',
-    to: 'routecodex-precool-observation-and-healthy-alternative` v9',
+    from: '- Provider: wire construction, auth, and transport.',
+    to: '- Provider: wire construction, auth, transport, and V3_PROVIDER_FAILURE_DISPOSITION_TABLE.',
   },
 ];
 

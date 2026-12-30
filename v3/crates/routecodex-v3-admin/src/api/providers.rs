@@ -18,13 +18,11 @@ use routecodex_v3_provider_responses::{discover_v3_provider_models, V3ProviderEr
 use routecodex_v3_runtime::build_v3_provider_global_probe_target;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/api/providers", get(list_providers))
         .route("/api/providers/:id", get(provider_detail))
-        .route("/api/providers/:id/health", get(provider_runtime_health))
         .route("/api/providers/:id/health-test", post(health_test))
 }
 
@@ -205,115 +203,6 @@ async fn provider_detail(
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct ProviderHealthListenerProjection {
-    pub port: u16,
-    pub server_id: Option<String>,
-    pub reachable: bool,
-    pub error: Option<String>,
-    /// 该 listener 上属于本 provider 的 cooldown 条目（runtime 原样投影）。
-    pub entries: Vec<serde_json::Value>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct ProviderRuntimeHealth {
-    pub provider_id: String,
-    /// 唯一真源标识：runtime 进程内 cooldown 投影，不是 admin 侧缓存。
-    pub source: &'static str,
-    pub observed_at_epoch_ms: u64,
-    /// 任一 listener 报告该 provider 处于冷却中。
-    pub cooled: bool,
-    pub listeners: Vec<ProviderHealthListenerProjection>,
-}
-
-/// GET /api/providers/:id/health — runtime cooldown truth。
-///
-/// 逐个读取已配置 listener 的 loopback cooldown 投影并按 provider 过滤。
-/// 任一 listener 不可达即显式失败（502），不回退到任何 admin 侧缓存。
-async fn provider_runtime_health(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> Result<Json<ProviderRuntimeHealth>, (axum::http::StatusCode, String)> {
-    let config_dir = config_dir(&state);
-    read_provider_file(&config_dir, &id)
-        .map_err(|error| (axum::http::StatusCode::NOT_FOUND, error))?;
-    let ports =
-        configured_ports(&state).map_err(|error| (axum::http::StatusCode::BAD_GATEWAY, error))?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(3))
-        .build()
-        .map_err(|error| {
-            (
-                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-                format!("health client build failed: {error}"),
-            )
-        })?;
-    let mut listeners = Vec::new();
-    for port in ports {
-        let url = format!("http://127.0.0.1:{port}/_routecodex/health/cooldown-pool");
-        let response = client.get(&url).send().await.map_err(|error| {
-            (
-                axum::http::StatusCode::BAD_GATEWAY,
-                format!("runtime listener {port} unavailable: {error}"),
-            )
-        })?;
-        let status = response.status();
-        let body =
-            response
-                .json::<serde_json::Value>()
-                .await
-                .map_err(|error| {
-                    (
-                axum::http::StatusCode::BAD_GATEWAY,
-                format!("runtime listener {port} returned an invalid cooldown projection: {error}"),
-            )
-                })?;
-        if !status.is_success() {
-            return Err((
-                axum::http::StatusCode::BAD_GATEWAY,
-                format!(
-                    "runtime listener {port} cooldown projection failed with HTTP {}: {body}",
-                    status.as_u16()
-                ),
-            ));
-        }
-        let entries = body
-            .get("entries")
-            .and_then(serde_json::Value::as_array)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .filter(|entry| {
-                        entry.get("provider_id").and_then(serde_json::Value::as_str)
-                            == Some(id.as_str())
-                    })
-                    .cloned()
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        listeners.push(ProviderHealthListenerProjection {
-            port,
-            server_id: body
-                .get("server_id")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_string),
-            reachable: true,
-            error: None,
-            entries,
-        });
-    }
-    let cooled = listeners
-        .iter()
-        .any(|listener| !listener.entries.is_empty());
-    Ok(Json(ProviderRuntimeHealth {
-        provider_id: id,
-        source: "runtime_cooldown_pool",
-        observed_at_epoch_ms: now_ms(),
-        cooled,
-        listeners,
-    }))
-}
-
-#[derive(Debug, Clone, Serialize)]
 pub struct AdHocHealthTestResult {
     pub provider_id: String,
     pub interface_id: String,
@@ -415,25 +304,6 @@ async fn health_test(
         }
     }
     Ok(Json(outcome))
-}
-
-pub(crate) fn configured_ports(state: &AppState) -> Result<Vec<u16>, String> {
-    let authoring = state
-        .store
-        .read_authoring()
-        .map_err(|error| format!("provider health config read failed: {error}"))?;
-    let mut ports = authoring
-        .servers
-        .values()
-        .filter(|server| server.enabled)
-        .map(|server| server.port)
-        .collect::<Vec<_>>();
-    ports.sort_unstable();
-    ports.dedup();
-    if ports.is_empty() {
-        return Err("no enabled listener to read runtime provider health from".to_string());
-    }
-    Ok(ports)
 }
 
 pub(crate) fn now_ms() -> u64 {

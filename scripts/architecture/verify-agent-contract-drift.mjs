@@ -84,7 +84,7 @@ for (const [surface, text] of surfaceTexts) {
 // leave the only authoritative summary stale.
 const requiredVersionAnchors = [
   ['docs/agent-routing/15-transparent-proxy-contract.md', 'routecodex-client-provider-error-decoupling'],
-  ['docs/agent-routing/15-transparent-proxy-contract.md', 'routecodex-precool-observation-and-healthy-alternative'],
+  ['docs/agent-routing/15-transparent-proxy-contract.md', 'routecodex-provider-health-subsystem-removed'],
   ['docs/agent-routing/15-transparent-proxy-contract.md', 'routecodex-active-key-queue'],
 ];
 for (const [surface, id] of requiredVersionAnchors) {
@@ -103,34 +103,35 @@ for (const [surface, id] of requiredVersionAnchors) {
   }
 }
 
-// Provider health is governed by the active single-state/single-table contract.
-// The contract surface must stay aligned with the ledger and must not retain
-// retired score/stage/streak/cooldown clauses.
-const precoolId = 'routecodex-precool-observation-and-healthy-alternative';
-const precool = requirements.get(precoolId);
-if (!precool || precool.status !== 'active') {
-  fail(`cannot verify ${precoolId} single-state contract because its latest ledger entry is not active`);
+// Provider health is removed: only request-local Provider exclusion and candidate
+// failover remain. The contract surface must state that truth and must not retain
+// the removed cross-request health state/table/config clauses.
+const removedHealthId = 'routecodex-provider-health-subsystem-removed';
+const removedHealth = requirements.get(removedHealthId);
+if (!removedHealth || removedHealth.status !== 'active') {
+  fail(`cannot verify ${removedHealthId} contract because its latest ledger entry is not active`);
 } else {
-  const contractMarkers = [
-    ['four-state machine', /Healthy\s*\/\s*Cooling\s*\/\s*Probing\s*\/\s*Blocked/u],
-    ['single disposition table', /V3_PROVIDER_FAILURE_DISPOSITION_TABLE/u],
-    ['single health config switch', /provider\.health\.enabled/u],
-  ];
-  for (const [label, pattern] of contractMarkers) {
-    if (!pattern.test(precool.text)) {
-      fail(`${precoolId}: active ledger text is missing ${label}`);
-    }
-  }
-
   const contractSurface = 'docs/agent-routing/15-transparent-proxy-contract.md';
   const contractText = surfaceTexts.get(contractSurface) ?? read(contractSurface);
-  for (const [label, pattern] of contractMarkers) {
+  const removalMarkers = [
+    ['request-local Provider exclusion', /request-local/i],
+    ['removed cross-request health clause', /no cross-request provider health subsystem/i],
+    ['retired health config fail-fast', /provider\.health\.enabled/u],
+  ];
+  for (const [label, pattern] of removalMarkers) {
+    if (!pattern.test(removedHealth.text)) {
+      fail(`${removedHealthId}: active ledger text is missing ${label}`);
+    }
     if (!pattern.test(contractText)) {
       fail(`${contractSurface}: missing ${label}`);
     }
   }
 
-  const legacyHealthPatterns = [
+  const forbiddenHealthPatterns = [
+    ['four-state health machine', /Healthy\s*\/\s*Cooling\s*\/\s*Probing\s*\/\s*Blocked/u],
+    ['single disposition table', /V3_PROVIDER_FAILURE_DISPOSITION_TABLE/u],
+    ['single-state health resource', /v3\.provider\.health_state/u],
+    ['single-state health owner file', /health\/single_state\.rs/u],
     ['Provider-level Stage 1', /Provider-level\s+Stage\s+1/iu],
     ['Stage 2', /Stage\s*2/u],
     ['unified consecutive-error threshold', /unified\s+\d+-consecutive-error\s+threshold/iu],
@@ -138,9 +139,9 @@ if (!precool || precool.status !== 'active') {
     ['ten responses within 120 seconds', /ten responses within 120 seconds/iu],
   ];
   for (const [surface, text] of surfaceTexts) {
-    for (const [label, pattern] of legacyHealthPatterns) {
+    for (const [label, pattern] of forbiddenHealthPatterns) {
       if (pattern.test(text)) {
-        fail(`${surface}: contains retired provider-health policy ${label}`);
+        fail(`${surface}: contains removed provider-health policy ${label}`);
       }
     }
   }

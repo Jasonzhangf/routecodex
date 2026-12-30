@@ -9,7 +9,6 @@
 // behind the router-wide admin token layer.
 
 mod artifacts;
-mod cooldown;
 mod provider_usage;
 mod store_cache;
 mod stream;
@@ -17,7 +16,6 @@ mod stream;
 use self::artifacts::{
     artifact_content, artifacts, list_v3_obs_artifacts, resolve_v3_obs_sample_dir,
 };
-use self::cooldown::{add_cooldown, cooldown_pool, probe_cooldown, remove_cooldown};
 use self::provider_usage::{build_provider_usage, normalize_retained_usage, UsageView};
 pub(crate) use self::store_cache::visit_v3_obs_stores;
 use self::store_cache::{read_v3_obs_projection, read_v3_obs_rows_for_request_key};
@@ -58,18 +56,6 @@ pub(crate) fn routes() -> axum::Router<crate::AppState> {
             axum::routing::get(artifact_content),
         )
         .route("/api/observability/stream", axum::routing::get(stream))
-        .route(
-            "/api/observability/cooldown-pool",
-            axum::routing::get(cooldown_pool).post(remove_cooldown),
-        )
-        .route(
-            "/api/observability/cooldown-pool/add",
-            axum::routing::post(add_cooldown),
-        )
-        .route(
-            "/api/observability/cooldown-pool/probe",
-            axum::routing::post(probe_cooldown),
-        )
 }
 
 mod dto;

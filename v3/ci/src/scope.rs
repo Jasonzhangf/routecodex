@@ -309,6 +309,7 @@ const REQUIREMENT_GATES: &[(&[&str], &[Binding])] = &[
     (
         &[
             "routecodex-client-provider-error-decoupling",
+            "routecodex-provider-health-subsystem-removed",
             "routecodex-sse-committed-terminal-frame",
             "routecodex-last-provider-failure-terminal-policy",
             "routecodex-post-filter-attempt-deliverability",

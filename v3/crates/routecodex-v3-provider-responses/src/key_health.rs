@@ -1,21 +1,5 @@
-use crate::health::V3ProviderHealthStore;
 use crate::provider_identity::V3ProviderKeyRef;
 use serde::Serialize;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct V3ProviderKeyHealthProjection {
-    pub provider_id: String,
-    pub interface_id: String,
-    pub auth_alias: String,
-    pub model_id: String,
-    pub score_milli: u32,
-    pub failure_streak: u32,
-    pub success_streak: u32,
-    pub cooldown: bool,
-    pub cooldown_until_ms: Option<u64>,
-    pub available: bool,
-    pub score_generation: u64,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct V3ProviderSchedulingProjection {
@@ -31,99 +15,6 @@ pub struct V3ProviderSchedulingProjection {
     pub available: bool,
     pub blocked_scopes: Vec<String>,
     pub score_generation: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3ProviderHealthProbePermit {
-    provider_id: String,
-    interface_id: String,
-    auth_alias: Option<String>,
-    model_id: Option<String>,
-    expected_generation: u64,
-    purpose: V3ProviderProbePurpose,
-    pub(crate) acquisition_id: V3ProbeAcquisitionId,
-    pub(crate) business_cooldown_until_ms: Option<u64>,
-}
-
-/// Physical probe purpose for one owned acquisition.
-///
-/// The purpose qualifies only which control-plane owner may hold the single
-/// physical probe slot. It never classifies business health and never by
-/// itself authorizes a cooldown or score change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3ProviderProbePurpose {
-    /// Exclusive ownership of an expired cooldown by one genuine business
-    /// request. Only that request's governed success may clear the episode.
-    BusinessRecovery,
-}
-
-/// Result of trying to attach a real business attempt to an expired cooldown.
-#[derive(Debug)]
-pub enum V3ProviderBusinessRecoveryAcquisition {
-    NotRequired,
-    Acquired(V3ProviderHealthProbePermit),
-    Contended,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct V3ProbeAcquisitionId(u64);
-
-impl V3ProbeAcquisitionId {
-    pub(crate) fn raw(self) -> u64 {
-        self.0
-    }
-
-    pub(crate) fn from_raw(raw: u64) -> Self {
-        Self(raw)
-    }
-}
-
-impl V3ProviderHealthProbePermit {
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn new_with_purpose(
-        provider_id: String,
-        interface_id: String,
-        auth_alias: Option<String>,
-        model_id: Option<String>,
-        expected_generation: u64,
-        acquisition_id: V3ProbeAcquisitionId,
-        purpose: V3ProviderProbePurpose,
-    ) -> Self {
-        Self {
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            expected_generation,
-            purpose,
-            acquisition_id,
-            business_cooldown_until_ms: None,
-        }
-    }
-
-    pub fn provider_id(&self) -> &str {
-        &self.provider_id
-    }
-
-    pub fn auth_alias(&self) -> Option<&str> {
-        self.auth_alias.as_deref()
-    }
-
-    pub fn interface_id(&self) -> &str {
-        &self.interface_id
-    }
-
-    pub fn model_id(&self) -> Option<&str> {
-        self.model_id.as_deref()
-    }
-
-    pub fn expected_generation(&self) -> u64 {
-        self.expected_generation
-    }
-
-    pub fn purpose(&self) -> V3ProviderProbePurpose {
-        self.purpose
-    }
 }
 
 pub trait V3ProviderSchedulingReader {
@@ -230,6 +121,3 @@ impl V3ProviderSchedulingProjection {
         }
     }
 }
-
-// Compatibility name only. State and transitions live in V3ProviderHealthStore.
-pub type V3ProviderKeyHealthStore = V3ProviderHealthStore;

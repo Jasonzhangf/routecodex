@@ -85,8 +85,8 @@ pub use operation_runner::provider_request::V3DirectOutboundHooks;
 pub use operation_runner::v3_dagpipe_inspect_report;
 pub use provider_failure_runtime_policy::{
     build_v3_provider_global_probe_target, model_failover::configure_v3_provider_model_failovers,
-    probe_v3_provider_global_target, V3ProviderDiagnosticOutcome, V3ProviderFailureRuntimeHealth,
-    V3ProviderHealthProbeFailure, V3RelayErrorOperatorFault,
+    probe_v3_provider_global_target, V3ProviderFailureRuntimeHealth, V3ProviderHealthProbeFailure,
+    V3RelayErrorOperatorFault,
 };
 pub use route_policy::*;
 pub use routecodex_v3_protocol_ir::direct_request_key_hooks::{
@@ -96,9 +96,8 @@ pub use routecodex_v3_protocol_ir::direct_request_key_hooks::{
     V3DirectRequestProtocol, V3DirectRequestToolInjection, V3DirectRequestToolKey,
 };
 pub use routecodex_v3_provider_responses::{
-    evaluate_cooldown_transition, V3CooldownEntryKind, V3CooldownLifecycleState, V3CooldownOp,
-    V3CooldownOpContext, V3ProviderHealthListenerScope, V3ProviderIdentityRef, V3ProviderKeyRef,
-    V3ProviderRawHttpBody, V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES,
+    V3ProviderHealthListenerScope, V3ProviderIdentityRef, V3ProviderKeyRef, V3ProviderRawHttpBody,
+    V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES,
 };
 pub mod routing_topology;
 pub use routing_topology::{

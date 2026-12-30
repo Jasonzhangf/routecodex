@@ -772,7 +772,6 @@ type = "{protocol}"
 base_url = "{upstream}"
 default_model = "{wire_model}"
 auth = {{ type = "api_key", entries = [{{ alias = "k", env = "{key_env}" }}] }}
-health = {{ enabled = false }}
 [providers.{routing_group}.models."{wire_model}"]
 wire_name = "{wire_model}"
 aliases = ["{client_model}"]

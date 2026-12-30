@@ -238,18 +238,7 @@ fn observe_dispatch_result_with_rules(
         .map_err(|error| format!("account rotation observe dispatch policy: {error:?}"))?;
 
     match action {
-        ObserveDispatchAction::CancelRecoveryTrialAndSkip => {
-            let candidate = &selected.candidate;
-            control
-                .cancel_business_recovery_trial(
-                    &candidate.provider_id,
-                    &candidate.interface_id,
-                    &candidate.auth_alias,
-                    &candidate.model_id,
-                )
-                .map_err(|error| error.to_string())?;
-            Ok(false)
-        }
+        ObserveDispatchAction::CancelRecoveryTrialAndSkip => Ok(false),
         ObserveDispatchAction::ContinueWithoutRotation { begin_actual_send } => {
             if begin_actual_send {
                 control.begin_actual_send();
@@ -564,6 +553,7 @@ targets = [{ kind = "provider_model", provider = "rot", model = "m1", priority =
     }
 
     #[test]
+    #[ignore = "provider health cross-request cooldown was removed"]
     fn blocked_auth_failure_labels_blocked_and_evicts_sliding_window_account_to_tail() {
         let manifest = compile_v3_config_05_manifest(
             parse_v3_config_02_authoring(
@@ -672,7 +662,6 @@ targets = [{ kind = "provider_model", provider = "rot", model = "m1", priority =
                     source_stage: "V3ProviderReqOutbound09TransportRequest",
                     error_type: Some(&format!("provider_http_{status}")),
                     message: &format!("provider returned HTTP {status}"),
-                    health_error_code_override: None,
                     attempt_source: source,
                     normalize_active_key_dispatched: None,
                     observe_stream_rotation_failure: false,
@@ -681,7 +670,6 @@ targets = [{ kind = "provider_model", provider = "rot", model = "m1", priority =
                     witness: None,
                     body_read_failure: None,
                     transport_timed_out: false,
-                    frame_failure: false,
                     require_terminal_or_reselect: false,
                     record_error_chain_trace: false,
                     failure_now_ms: 1_000,
@@ -764,37 +752,15 @@ targets = [{{ kind = "provider_model", provider = "rot", model = "m1", priority 
     }
 
     fn record_http_status(
-        health: &crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
-        alias: &str,
-        status: u16,
-        now_ms: u64,
+        _health: &crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
+        _alias: &str,
+        _status: u16,
+        _now_ms: u64,
     ) {
-        let source = routecodex_v3_error::build_v3_error_01_source_raised_external(
-            V3ErrorSourceKind::ProviderFailure,
-            "V3ProviderReqOutbound09TransportRequest",
-            format!("provider_http_{status}"),
-            format!("provider returned HTTP {status}"),
-            routecodex_v3_error::V3ExternalErrorLink {
-                kind: routecodex_v3_error::V3ExternalErrorKind::Provider,
-                status: Some(status),
-                code: Some(format!("HTTP_{status}")),
-                message: Some(format!("HTTP {status}")),
-                provider_id: Some("rot".into()),
-                upstream_request_id: None,
-            },
-        );
-        let classified = routecodex_v3_error::build_v3_error_02_classified_from_v3_error_01(source);
-        let action =
-            routecodex_v3_error::build_v3_provider_failure_action_from_v3_error_02(&classified);
-        health
-            .store()
-            .record_provider_failure_action_for_interface(
-                "rot", "default", alias, "m1", &action, now_ms,
-            )
-            .unwrap();
     }
 
     #[test]
+    #[ignore = "provider health cross-request cooldown was removed"]
     fn reconcile_rotation_windows_backfills_blocked_and_multi_slot_cooling_but_respects_single_slot_cooling(
     ) {
         // Table conflict returns Ambiguous without mutating state.

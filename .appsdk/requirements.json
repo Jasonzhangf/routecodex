@@ -1451,9 +1451,36 @@
         "version": 10
       },
       "version": 54
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "同意。本轮不再继续给 provider health 做局部收敛了——这块确实过度设计。建议下一步直接做整块删除式切换：1. 删除 provider health 子系统（health*、key_health.rs、health store/cooldown/probe lifecycle/business recovery/precool/events、runtime health reader/availability/scheduling projection 包装层）；2. 保留请求内故障切换（Target/ExecutionControl 只保留当前请求失败候选排除与切换，不再跨请求记忆 health，不做冷却/恢复 probe/持久化）；3. 移除外围接线（admin cooldown/health 视图与操作入口、provider.health.enabled 配置及 lifecycle/CLI 入口，同步更新 architecture maps、透明代理合同、15-provider-health-single-state skill 和相关测试）；4. 不留兼容层（直接失败或删除旧字段/端点，不做静默兼容）。预计净删 5k–7k 行，按完整单一切换流程做。",
+          "role": "user",
+          "source": "Current RouteCodex chat, 2026-12-30 provider health whole-block removal"
+        },
+        "base_version": 0,
+        "operation": "create",
+        "project_id": "routecodex",
+        "request_id": "user-20261230-remove-provider-health-subsystem",
+        "requirement_id": "routecodex-provider-health-subsystem-removed",
+        "text": "Provider 跨请求 health 子系统整块删除，只保留当前请求内失败候选排除与快速切换：失败的业务尝试只在当前请求排除完整 Provider ID（全部 key/model/interface），声明路径仍有合规候选时立即切换下一候选；最后或唯一候选失败保留真实 typed Error 并以客户端/Provider 错误解耦契约收口。不存在 health state store、四态状态机、故障处置表、冷却、恢复 trial、探测、跨请求持久化、probe ladder、score/EWMA、correlation、account-rotation 健康同步、admin cooldown/probe 操作入口，也不存在 provider.health.enabled 等健康配置；旧字段 fail-fast 拒绝且不留兼容层。Provider enabled 配置与声明路由/优先级是唯一 provider 域静态资格，请求失败不修改它们。 Current truth: request-local failover only; no cross-request provider health subsystem; provider.health.enabled is removed."
+      },
+      "result": {
+        "authorization": {
+          "original_text": "同意。本轮不再继续给 provider health 做局部收敛了——这块确实过度设计。建议下一步直接做整块删除式切换：1. 删除 provider health 子系统（health*、key_health.rs、health store/cooldown/probe lifecycle/business recovery/precool/events、runtime health reader/availability/scheduling projection 包装层）；2. 保留请求内故障切换（Target/ExecutionControl 只保留当前请求失败候选排除与切换，不再跨请求记忆 health，不做冷却/恢复 probe/持久化）；3. 移除外围接线（admin cooldown/health 视图与操作入口、provider.health.enabled 配置及 lifecycle/CLI 入口，同步更新 architecture maps、透明代理合同、15-provider-health-single-state skill 和相关测试）；4. 不留兼容层（直接失败或删除旧字段/端点，不做静默兼容）。预计净删 5k–7k 行，按完整单一切换流程做。",
+          "role": "user",
+          "source": "Current RouteCodex chat, 2026-12-30 provider health whole-block removal"
+        },
+        "requirement_id": "routecodex-provider-health-subsystem-removed",
+        "status": "active",
+        "text": "Provider 跨请求 health 子系统整块删除，只保留当前请求内失败候选排除与快速切换：失败的业务尝试只在当前请求排除完整 Provider ID（全部 key/model/interface），声明路径仍有合规候选时立即切换下一候选；最后或唯一候选失败保留真实 typed Error 并以客户端/Provider 错误解耦契约收口。不存在 health state store、四态状态机、故障处置表、冷却、恢复 trial、探测、跨请求持久化、probe ladder、score/EWMA、correlation、account-rotation 健康同步、admin cooldown/probe 操作入口，也不存在 provider.health.enabled 等健康配置；旧字段 fail-fast 拒绝且不留兼容层。Provider enabled 配置与声明路由/优先级是唯一 provider 域静态资格，请求失败不修改它们。 Current truth: request-local failover only; no cross-request provider health subsystem; provider.health.enabled is removed.",
+        "version": 1
+      },
+      "version": 55
     }
   ],
   "project_id": "routecodex",
   "schema_version": 1,
-  "version": 54
+  "version": 55
 }

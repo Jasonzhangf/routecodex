@@ -135,13 +135,6 @@ pub(crate) fn default_hub_v1_authoring() -> V3HubV1AuthoringConfig {
                     scope: V3HubResourceScope::Debug,
                 },
             ),
-            (
-                "provider_health".to_string(),
-                V3HubResourceAuthoringConfig {
-                    kind: V3HubResourceKind::ProviderHealth,
-                    scope: V3HubResourceScope::Provider,
-                },
-            ),
         ]),
         hooks: default_hub_v1_hooks(),
     }
