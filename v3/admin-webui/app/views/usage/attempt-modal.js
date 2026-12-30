@@ -127,16 +127,7 @@ export function renderDetailBody() {
     const ok = await copyText(errorDetailText(row, detail));
     showStatus(ok ? "ok" : "err", ok ? "Copied error detail." : "Clipboard unavailable (browser permission denied).");
   });
-  const exportFlight = el("button", "btn", "Export flight record");
-  const flightReqId = row.meta?.request_id || row.request_key;
-  exportFlight.disabled = !flightReqId;
-  exportFlight.addEventListener("click", () => {
-    if (!flightReqId) return;
-    const params = new URLSearchParams({ export: "1" });
-    if (row.scope?.port != null) params.set("port", String(row.scope.port));
-    window.open(`/api/debug/flight-records/${encodeURIComponent(flightReqId)}?${params}`, "_blank", "noopener");
-  });
-  actions.append(copyId, copyError, exportFlight);
+  actions.append(copyId, copyError);
   body.replaceChildren(
     actions,
     detailGrid(row),

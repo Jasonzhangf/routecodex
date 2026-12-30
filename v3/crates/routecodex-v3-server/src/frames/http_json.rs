@@ -399,25 +399,18 @@ pub(crate) async fn read_json_payload(
             ),
         )
     }))?;
-    Ok(ParsedJsonPayload {
-        value,
-        raw: Arc::new(bytes),
-    })
+    Ok(ParsedJsonPayload { value })
 }
 
 #[derive(Debug)]
 pub(crate) struct ParsedJsonPayload {
     pub value: Value,
-    pub raw: Arc<bytes::Bytes>,
 }
 
 impl ParsedJsonPayload {
     pub(crate) fn from_received_bytes(bytes: bytes::Bytes) -> Result<Self, serde_json::Error> {
         let value = serde_json::from_slice(&bytes)?;
-        Ok(Self {
-            value,
-            raw: Arc::new(bytes),
-        })
+        Ok(Self { value })
     }
 }
 

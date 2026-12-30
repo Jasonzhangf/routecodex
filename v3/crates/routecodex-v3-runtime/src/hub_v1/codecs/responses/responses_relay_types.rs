@@ -113,7 +113,7 @@ pub struct V3ResponsesRelayRuntimeOutput {
     pub finalized_response: Option<Value>,
     pub provider_snapshots: Option<V3RelayProviderSnapshots>,
     pub protocol_direct_handoff: Option<V3ResponsesProtocolDirectHandoff>,
-    /// Request-local execution custody retained for Server flight-record closeout.
+    /// Request-local execution custody retained for Server closeout.
     pub request_execution_control: Option<crate::nodes::V3RequestExecutionControl>,
 }
 

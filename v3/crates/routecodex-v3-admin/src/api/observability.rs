@@ -14,7 +14,6 @@ mod provider_usage;
 mod store_cache;
 mod stream;
 
-pub(crate) use self::artifacts::resolve_v3_obs_sample_dirs;
 use self::artifacts::{
     artifact_content, artifacts, list_v3_obs_artifacts, resolve_v3_obs_sample_dir,
 };
