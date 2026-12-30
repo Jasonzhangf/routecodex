@@ -13,6 +13,7 @@ appsdk-chip-compiler.workspace = true
 bytes.workspace = true
 pipeline_runtime.workspace = true
 provider-compat-core.workspace = true
+regex.workspace = true
 routecodex-v3-config = { path = "../routecodex-v3-config" }
 routecodex-v3-sse = { path = "../routecodex-v3-sse" }
 serde.workspace = true

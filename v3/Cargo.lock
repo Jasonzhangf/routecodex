@@ -1379,6 +1379,7 @@ dependencies = [
  "bytes",
  "pipeline_runtime",
  "provider-compat-core",
+ "regex",
  "routecodex-v3-config",
  "routecodex-v3-sse",
  "serde",
