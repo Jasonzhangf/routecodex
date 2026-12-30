@@ -10,6 +10,7 @@ pub mod anthropic_request_field_projection;
 pub mod anthropic_response_outbound;
 pub mod anthropic_stopped_delta;
 pub mod anthropic_stream;
+pub mod chat_process_resp;
 pub mod chip_registry;
 pub mod client_sse_outbound;
 pub mod diagnostics;

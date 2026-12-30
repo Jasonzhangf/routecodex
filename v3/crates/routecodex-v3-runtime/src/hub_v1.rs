@@ -59,11 +59,7 @@ pub(crate) use relay_runtime_core::{
     v3_relay_transport_send_timeout, V3RelayCoreError, V3RelayProtocolCodec,
 };
 pub use responses_sse_tree::*;
-pub(crate) use routecodex_v3_protocol_ir::responses_request_inbound::{
-    build_v3_chat_assistant_message_from_responses_output_item,
-    build_v3_chat_assistant_reasoning_message_from_responses_output_item,
-    build_v3_chat_canonical_request_from_responses_payload_for_req_inbound,
-};
+pub(crate) use routecodex_v3_protocol_ir::responses_request_inbound::build_v3_chat_canonical_request_from_responses_payload_for_req_inbound;
 pub use routecodex_v3_protocol_ir::sse_trees::openai_chat_sse_tree;
 pub use routecodex_v3_protocol_ir::sse_trees::responses_sse_tree;
 pub use routecodex_v3_protocol_ir::sse_trees::sse_table_engine;
