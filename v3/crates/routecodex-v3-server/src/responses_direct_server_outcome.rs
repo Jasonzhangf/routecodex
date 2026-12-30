@@ -11,7 +11,6 @@ pub(super) struct V3ResponsesDirectTerminalOutcome {
     pub node_trace: Vec<&'static str>,
     pub observability: Option<V3RuntimeObservability>,
     pub diagnostic_source: Option<routecodex_v3_error::V3Error01SourceRaised>,
-    pub diagnostic_cause: Option<routecodex_v3_error::V3Error01SourceRaised>,
     pub error_chain: Option<Vec<&'static str>>,
     pub status: u16,
 }
@@ -48,38 +47,30 @@ impl V3ResponsesDirectServerOutcome {
         &self,
         state: &V3ListenerState,
         scope: Option<&V3DebugTraceScope>,
-        entry_protocol: &str,
-        path: &str,
-        request_id: &str,
+        _entry_protocol: &str,
+        _path: &str,
+        _request_id: &str,
     ) {
         match self {
             Self::DirectFrame(frame) => publish_v3_responses_closeout_observations(
                 state,
                 scope,
-                entry_protocol,
-                path,
-                request_id,
                 &frame.node_trace,
                 (!frame.error_chain.is_empty()).then_some(frame.error_chain.as_slice()),
-                frame.observability.as_ref(),
-                frame.diagnostic_source.as_ref(),
-                frame.diagnostic_cause.as_ref(),
             ),
             Self::RelayOutput(output) => publish_v3_responses_closeout_observations(
                 state,
                 scope,
-                entry_protocol,
-                path,
-                request_id,
                 &output.node_trace,
                 output.error_chain.as_deref(),
-                output.observability.as_ref(),
-                output.diagnostic_source.as_ref(),
-                output.diagnostic_cause.as_ref(),
             ),
-            Self::ProviderTerminal(terminal) => {
-                publish_responses_direct_terminal_outcome(state, scope, path, request_id, terminal)
-            }
+            Self::ProviderTerminal(terminal) => publish_responses_direct_terminal_outcome(
+                state,
+                scope,
+                _path,
+                _request_id,
+                terminal,
+            ),
         }
     }
 }
@@ -94,7 +85,6 @@ pub(super) fn take_responses_direct_terminal_outcome(
             node_trace: output.node_trace.clone(),
             observability: output.observability.clone(),
             diagnostic_source: output.diagnostic_source.clone(),
-            diagnostic_cause: output.diagnostic_cause.clone(),
             error_chain: output.error_chain.clone(),
             status: output.client_payload.status,
         },
@@ -111,14 +101,8 @@ fn publish_responses_direct_terminal_outcome(
     publish_v3_responses_closeout_observations(
         state,
         scope,
-        "responses",
-        path,
-        request_id,
         &output.node_trace,
         output.error_chain.as_deref(),
-        output.observability.as_ref(),
-        output.diagnostic_source.as_ref(),
-        output.diagnostic_cause.as_ref(),
     );
     // A Responses Direct provider terminal ends the client transport without a
     // client payload, so the request never reaches the Direct frame closeout

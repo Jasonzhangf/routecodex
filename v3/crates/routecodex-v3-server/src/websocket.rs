@@ -112,28 +112,6 @@ async fn responses_websocket_upgrade(
     })
 }
 
-/// Record a provider terminal on the WebSocket entry as provider-private
-/// evidence, exactly as the HTTP/SSE entry does.
-///
-/// The WebSocket client boundary is a transport break, so this is the only
-/// reader the witness has on this entry. The artifact and its shape have one
-/// owner (`persist_v3_provider_terminal_evidence`); this only supplies the
-/// entry identity, which the endpoint guard above already pins to
-/// `/v1/responses` over the `responses` entry protocol.
-fn record_responses_websocket_provider_terminal_evidence(
-    state: &Arc<V3ListenerState>,
-    request_id: &str,
-    disposition: &routecodex_v3_error::V3ProviderTerminalDisposition,
-) {
-    persist_v3_provider_terminal_evidence(
-        state,
-        "responses",
-        "/v1/responses",
-        request_id,
-        disposition,
-    );
-}
-
 // feature_id: v3.responses_inbound_websocket_proxy
 pub(crate) async fn responses_websocket_session(
     state: Arc<V3ListenerState>,
@@ -302,12 +280,7 @@ async fn deliver_responses_websocket_outcome(
     outcome: V3ResponsesDirectServerOutcome,
 ) -> Result<(), ()> {
     match outcome {
-        V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) => {
-            record_responses_websocket_provider_terminal_evidence(
-                state,
-                evidence_request_id,
-                &terminal.disposition,
-            );
+        V3ResponsesDirectServerOutcome::ProviderTerminal(_terminal) => {
             // Provider terminal evidence stays private. End the affected socket
             // transport without an application error message or close code.
             Err(())
@@ -497,13 +470,12 @@ pub(crate) async fn send_responses_websocket_frame(
 }
 
 pub(crate) async fn send_responses_relay_websocket_output(
-    state: &Arc<V3ListenerState>,
-    request_id: &str,
+    _state: &Arc<V3ListenerState>,
+    _request_id: &str,
     socket: &mut WebSocket,
     output: V3ResponsesRelayRuntimeOutput,
 ) -> Result<(), ()> {
-    if let Some(disposition) = output.terminal_disposition.as_ref() {
-        record_responses_websocket_provider_terminal_evidence(state, request_id, disposition);
+    if output.terminal_disposition.is_some() {
         // Provider terminal evidence stays private. End the affected socket
         // transport without an application error message or close code.
         return Err(());

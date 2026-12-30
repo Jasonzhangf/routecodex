@@ -1278,7 +1278,6 @@ pub struct V3DebugManifest {
     pub dry_run: bool,
     pub retention: BTreeMap<String, u64>,
     /// 内部运行时授权（非用户配置面）：显式 `--snap`/`--snap-stages` 时置位，
-    /// 关闭 internal `[debug_samples] error_samples_only` 的默认只落错误样本策略，
     /// 允许全量样本落盘。仅 lifecycle 在内存中设置，不写回用户 TOML。
     pub full_codex_sampling: bool,
 }

@@ -99,8 +99,6 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
     // One allocation: every terminal branch records this same request identity.
     let terminal_evidence = V3ProviderTerminalEvidence {
         entry_protocol: &entry_protocol,
-        endpoint: &path,
-        request_id: &request_id,
     };
     let console_log_session_id = request_console_identity.session_id.clone();
     let responses_entry_facts =
@@ -249,7 +247,6 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                 plan
             }
             Err(failure) => {
-                let node_trace = failure.node_trace.clone();
                 let projected = match finish_v3_protocol_execution_plan_failure(
                     &state,
                     front_connection_identity,
@@ -269,17 +266,6 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                     // response to witness and the client boundary is the
                     // transport break. The Error06 body stays provider-private
                     // evidence on disk, never a client payload.
-                    if let Some(response) = persist_v3_projected_terminal_error_evidence(
-                        &state,
-                        &entry_protocol,
-                        &path,
-                        &request_id,
-                        &payload,
-                        &node_trace,
-                        &projected,
-                    ) {
-                        return response;
-                    }
                     record_v3_provider_terminal_request_row(
                         &state,
                         &entry_protocol,
@@ -475,14 +461,8 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                 publish_v3_responses_closeout_observations(
                     &state,
                     Some(&trace_scope),
-                    &entry_protocol,
-                    &path,
-                    &request_id,
                     &output.node_trace,
                     output.error_chain.as_deref(),
-                    output.observability.as_ref(),
-                    output.diagnostic_source.as_ref(),
-                    output.diagnostic_cause.as_ref(),
                 );
             }
             let closeout_ctx = V3ResponsesCloseoutContext {
@@ -702,20 +682,10 @@ struct V3ResponsesCloseoutContext<'a> {
 
 fn try_closeout_v3_responses_relay_terminal_disposition(
     ctx: &V3ResponsesCloseoutContext<'_>,
-    request_payload: &Value,
+    _request_payload: &Value,
     output: &routecodex_v3_runtime::V3ResponsesRelayRuntimeOutput,
 ) -> Option<Response<Body>> {
     let disposition = output.terminal_disposition.clone()?;
-    if let Some(response) = persist_v3_responses_relay_terminal_error_evidence(
-        ctx.state,
-        ctx.entry_protocol,
-        ctx.path,
-        ctx.request_id,
-        request_payload,
-        output,
-    ) {
-        return Some(response);
-    }
     if let Some(response) = project_v3_responses_relay_error_chain(
         ctx.state,
         ctx.trace_scope,
@@ -766,22 +736,12 @@ fn closeout_v3_responses_relay_output(
 fn closeout_v3_responses_direct_server_outcome(
     ctx: &V3ResponsesCloseoutContext<'_>,
     outcome: V3ResponsesDirectServerOutcome,
-    direct_evidence_payload: &Value,
+    _direct_evidence_payload: &Value,
     relay_closeout_payload: &Value,
     is_relay_handoff: bool,
 ) -> Response<Body> {
     match outcome {
         V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) => {
-            if let Some(response) = persist_v3_responses_direct_terminal_error_evidence(
-                ctx.state,
-                ctx.entry_protocol,
-                ctx.path,
-                ctx.request_id,
-                direct_evidence_payload,
-                &terminal,
-            ) {
-                return response;
-            }
             if record_v3_live_snapshot_projection(
                 ctx.state,
                 ctx.trace_scope,
@@ -803,14 +763,6 @@ fn closeout_v3_responses_direct_server_outcome(
             )
         }
         V3ResponsesDirectServerOutcome::DirectFrame(mut frame) => {
-            persist_responses_direct_frame_error_evidence(
-                ctx.state,
-                ctx.entry_protocol,
-                ctx.path,
-                ctx.request_id,
-                direct_evidence_payload,
-                &frame,
-            );
             if let Some(response) = capture_v3_responses_direct_response(
                 ctx.state,
                 ctx.entry_protocol,

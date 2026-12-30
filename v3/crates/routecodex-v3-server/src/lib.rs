@@ -871,9 +871,6 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
     let codex_sample_store = Arc::new(routecodex_v3_debug::V3CodexSampleStore::new(
         manifest.debug.codex_samples,
         routecodex_v3_debug::V3_CODEX_SAMPLE_REQUEST_RETENTION,
-        routecodex_v3_config::internal::v3_error_samples_only()
-            && !manifest.debug.full_codex_sampling
-            && !manifest.debug.codex_samples,
     ));
     for server in &preflight.listeners {
         // Retention tolerates per-entry housekeeping failures inside the Debug
@@ -1974,15 +1971,6 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
             let projected = match *projected {
                 Ok(projected) => projected,
                 Err(fault) => {
-                    persist_v3_chat_failure_evidence_sources(
-                        &state,
-                        &entry_protocol,
-                        &path,
-                        &request_id,
-                        &[],
-                        Some(fault.policy_failure.as_ref()),
-                        fault.original_source.as_deref(),
-                    );
                     return foundation_output_response(foundation_output_from_error_sdk_result(
                         "V3Server03HttpRequestRaw",
                         vec!["V3Server03HttpRequestRaw"],
@@ -2344,23 +2332,14 @@ fn client_response_wire_capture_enabled(state: &V3ListenerState) -> bool {
 /// v3.protocol.pending_projection：尚未实现协议绑定的客户端响应统一由
 /// foundation pending 投影出站（见 v3-resource-operation-map.yml 同名资源）。
 fn pending_binding_output_response(
-    state: &V3ListenerState,
+    _state: &V3ListenerState,
     output: V3FoundationRuntimeOutput,
-    entry_protocol: &str,
-    endpoint: &str,
-    request_id: &str,
+    _entry_protocol: &str,
+    _endpoint: &str,
+    _request_id: &str,
     _pending_not_implemented: &str,
     _pending_owner: &str,
 ) -> Response<Body> {
-    persist_v3_chat_failure_evidence_sources(
-        state,
-        entry_protocol,
-        endpoint,
-        request_id,
-        &[],
-        output.diagnostic_source.as_ref(),
-        output.diagnostic_cause.as_ref(),
-    );
     foundation_output_response(output)
 }
 
@@ -2580,75 +2559,6 @@ fn get_failure_session_scope_with_protocol(
         format!("request-local-{request_id}"),
     )?
     .as_request_local())
-}
-
-/// Record private Chat Relay failure evidence through the shared serializer.
-pub(crate) fn persist_v3_chat_failure_evidence(
-    state: &Arc<V3ListenerState>,
-    entry_protocol: &str,
-    endpoint: &str,
-    request_id: &str,
-    output: &V3OpenAiChatRelayRuntimeOutput,
-) {
-    let attempts = match output.observability.as_ref() {
-        Some(observation) => &observation.provider_failure_events,
-        None => &output.provider_failure_attempts,
-    };
-    persist_v3_chat_failure_evidence_sources(
-        state,
-        entry_protocol,
-        endpoint,
-        request_id,
-        attempts,
-        output.diagnostic_source.as_ref(),
-        output.diagnostic_cause.as_ref(),
-    );
-}
-
-pub(crate) fn persist_v3_anthropic_relay_failure_evidence(
-    state: &Arc<V3ListenerState>,
-    endpoint: &str,
-    request_id: &str,
-    output: &routecodex_v3_runtime::V3AnthropicRelayRuntimeOutput,
-) {
-    let attempts = output
-        .observability
-        .as_ref()
-        .map_or(output.provider_failure_attempts.as_slice(), |observation| {
-            observation.provider_failure_events.as_slice()
-        });
-    persist_v3_chat_failure_evidence_sources(
-        state,
-        "anthropic",
-        endpoint,
-        request_id,
-        attempts,
-        output.diagnostic_source.as_ref(),
-        output.diagnostic_cause.as_ref(),
-    );
-}
-
-pub(crate) fn persist_v3_gemini_relay_failure_evidence(
-    state: &Arc<V3ListenerState>,
-    endpoint: &str,
-    request_id: &str,
-    output: &routecodex_v3_runtime::V3GeminiRelayRuntimeOutput,
-) {
-    let attempts = output
-        .observability
-        .as_ref()
-        .map_or(output.provider_failure_attempts.as_slice(), |observation| {
-            observation.provider_failure_events.as_slice()
-        });
-    persist_v3_chat_failure_evidence_sources(
-        state,
-        "gemini",
-        endpoint,
-        request_id,
-        attempts,
-        output.diagnostic_source.as_ref(),
-        output.diagnostic_cause.as_ref(),
-    );
 }
 
 /// Process-unique temporary path for a test instance.

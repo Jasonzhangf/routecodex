@@ -5,30 +5,18 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::SystemTime;
 
-use crate::sample_retention::{
-    admit_v3_codex_sample_failure, enforce_v3_codex_sample_global_retention,
-    enforce_v3_codex_sample_global_retention_at, read_v3_codex_sample_retention_kind,
-    write_v3_codex_sample_retention_marker, V3CodexSampleRetentionAdmission,
-    V3CodexSampleRetentionKind,
-};
+use crate::sample_retention::enforce_v3_codex_sample_global_retention;
 
-/// Error snapshots are retained by request-id directory.  A request may have
-/// client request/response plus provider request/response files, but those four
-/// files are one evidence record and must consume one retention slot.
+/// Samples are retained by request-id directory. A request may have client
+/// request/response plus provider request/response files, but those files are
+/// one sample record and consume one retention slot.
 pub const V3_CODEX_SAMPLE_REQUEST_RETENTION: usize = 100;
-const V3_CODEX_SAMPLE_PERSIST_QUEUE_BYTE_BUDGET: u32 = 64 * 1024 * 1024;
-/// Fixed allocation cost of one queued persistence job (channel slot, job
-/// metadata, and Arc/Value overhead). Charging it to the byte budget keeps the
-/// total queued memory bounded even when every payload serializes to a few bytes.
-const V3_CODEX_SAMPLE_PERSIST_JOB_OVERHEAD_BYTES: u32 = 4096;
 const V3_CODEX_SAMPLE_PERSIST_FAILURE_LIMIT: usize = 256;
 
 enum V3CodexSamplePersistQueueMessage {
     Persist {
         job: V3CodexSamplePersistJob,
-        _payload_permit: tokio::sync::OwnedSemaphorePermit,
     },
     Barrier {
         reply: tokio::sync::oneshot::Sender<Vec<V3CodexSamplePersistFailure>>,
@@ -81,12 +69,8 @@ struct V3CodexSamplePersistFailureLedger {
 pub struct V3CodexSampleStore {
     enabled: bool,
     retention: usize,
-    /// 只落错误样本（force=true 的 error evidence）；由 server 从 internal 默认值
-    /// 与 `--snap` 运行时授权（full_codex_sampling）组合传入。
-    error_samples_only: bool,
     enqueue: RwLock<V3CodexSamplePersistAdmission>,
     submitted_write: AtomicBool,
-    queued_payload_bytes: Arc<tokio::sync::Semaphore>,
     persist_failures: Mutex<V3CodexSamplePersistFailureLedger>,
 }
 
@@ -112,8 +96,6 @@ pub struct V3CodexSamplePersistJob {
     pub request_id: String,
     pub file_name: String,
     pub payload: Arc<Value>,
-    pub force: bool,
-    pub status: Option<u16>,
 }
 
 impl Default for V3CodexSamplePersistJob {
@@ -125,8 +107,6 @@ impl Default for V3CodexSamplePersistJob {
             request_id: "req-test".to_string(),
             file_name: "request.json".to_string(),
             payload: Arc::new(Value::Object(Map::new())),
-            force: false,
-            status: None,
         }
     }
 }
@@ -236,16 +216,12 @@ impl V3CodexSamplePersistHandle {
 }
 
 impl V3CodexSampleStore {
-    pub fn new(enabled: bool, retention: usize, error_samples_only: bool) -> Self {
+    pub fn new(enabled: bool, retention: usize) -> Self {
         Self {
             enabled,
             retention,
-            error_samples_only,
             enqueue: RwLock::new(V3CodexSamplePersistAdmission::default()),
             submitted_write: AtomicBool::new(false),
-            queued_payload_bytes: Arc::new(tokio::sync::Semaphore::new(
-                V3_CODEX_SAMPLE_PERSIST_QUEUE_BYTE_BUDGET as usize,
-            )),
             persist_failures: Mutex::new(V3CodexSamplePersistFailureLedger::default()),
         }
     }
@@ -258,16 +234,6 @@ impl V3CodexSampleStore {
         self.retention
     }
 
-    fn should_persist(&self, force: bool, status: Option<u16>) -> bool {
-        decide_sample_persist_admission(
-            self.enabled,
-            self.error_samples_only,
-            force,
-            status,
-            routecodex_v3_config::internal::v3_error_sample_skip_statuses(),
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub fn persist(
         &self,
@@ -277,106 +243,30 @@ impl V3CodexSampleStore {
         request_id: &str,
         file_name: &str,
         payload: &Value,
-        force: bool,
-        status: Option<u16>,
     ) -> Result<(), String> {
-        self.persist_with_clock(
-            port,
-            entry_protocol,
-            endpoint,
-            request_id,
-            file_name,
-            payload,
-            force,
-            status,
-            SystemTime::now,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn persist_with_clock<F>(
-        &self,
-        port: u16,
-        entry_protocol: &str,
-        endpoint: &str,
-        request_id: &str,
-        file_name: &str,
-        payload: &Value,
-        force: bool,
-        status: Option<u16>,
-        mut clock: F,
-    ) -> Result<(), String>
-    where
-        F: FnMut() -> SystemTime,
-    {
-        if !self.should_persist(force, status) {
+        if !self.enabled {
             return Ok(());
         }
         let samples_root = resolve_v3_codex_samples_root()?;
         let _filesystem_guard = lock_v3_codex_sample_filesystem(&samples_root)?;
-        let admission_at = clock();
         let dir = v3_codex_sample_request_dir(port, entry_protocol, endpoint, request_id)?;
         let is_new_request_dir = !dir.is_dir();
-        let existing_kind = if is_new_request_dir {
-            V3CodexSampleRetentionKind::Success {
-                first_persisted: None,
-            }
-        } else {
-            read_v3_codex_sample_retention_kind(&dir)
-        };
-        let starts_failure_record =
-            force && !matches!(existing_kind, V3CodexSampleRetentionKind::Failure { .. });
-        if starts_failure_record
-            && matches!(
-                admit_v3_codex_sample_failure(&samples_root, None, admission_at)?,
-                V3CodexSampleRetentionAdmission::FailureReserveFull
-            )
-        {
-            self.record_persist_failure(
-                request_id.to_string(),
-                file_name.to_string(),
-                "diagnostic overflow: 256-directory failure reserve full; persistence skipped"
-                    .to_string(),
-            );
-            return Ok(());
-        }
         fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
         // 样本含敏感请求/错误载荷：目录 0700、文件 0600（不依赖 umask）。
         fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
             .map_err(|error| error.to_string())?;
         let path = dir.join(file_name);
-        let payload = merge_provider_snapshot_attempts(&path, file_name, payload)?;
         let file = fs::File::create(&path).map_err(|error| error.to_string())?;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
             .map_err(|error| error.to_string())?;
         let mut file = BufWriter::new(file);
-        serde_json::to_writer_pretty(&mut file, &payload).map_err(|error| error.to_string())?;
+        serde_json::to_writer_pretty(&mut file, payload).map_err(|error| error.to_string())?;
         file.write_all(b"\n").map_err(|error| error.to_string())?;
         file.flush().map_err(|error| error.to_string())?;
-        // The retention floor and this write's sweep start when the first
-        // artifact is safely flushed; admission has its own, earlier clock.
-        let persisted_at = clock();
-        let retention_marker = match existing_kind {
-            V3CodexSampleRetentionKind::Failure { .. } => None,
-            V3CodexSampleRetentionKind::Success {
-                first_persisted: Some(_),
-            } if !force => None,
-            V3CodexSampleRetentionKind::Success { .. } => Some(persisted_at),
-        };
-        if let Some(first_persisted) = retention_marker {
-            write_v3_codex_sample_retention_marker(&dir, force, first_persisted)?;
-        }
         // Retention counts request directories, so the full-tree sweep only needs
-        // to run when this write created one. Re-scanning the whole samples root
-        // for every file of a request multiplied the Debug worker cost by the
-        // per-request file count.
+        // to run when this write created one.
         if is_new_request_dir {
-            enforce_v3_codex_sample_global_retention_at(
-                &samples_root,
-                Some(&dir),
-                self.retention,
-                persisted_at,
-            )?;
+            enforce_v3_codex_sample_global_retention(&samples_root, Some(&dir), self.retention)?;
         }
         Ok(())
     }
@@ -412,21 +302,6 @@ impl V3CodexSampleStore {
             .snapshot()
     }
 
-    fn record_persist_failure(&self, request_id: String, file_name: String, reason: String) {
-        let mut failures = self.persist_failures.lock().unwrap_or_else(|error| {
-            eprintln!("codex sample persist failure ledger lock poisoned: {error}");
-            error.into_inner()
-        });
-        let failure = V3CodexSamplePersistFailure {
-            request_id,
-            file_name,
-            reason,
-        };
-        if failures.record(failure.clone()) {
-            eprintln!("codex sample persist failed: {failure}");
-        }
-    }
-
     /// Spawn the single async owner for sample persistence.
     pub fn start_persist_worker(self: &Arc<Self>) -> tokio::io::Result<V3CodexSamplePersistHandle> {
         let mut enqueue = self.enqueue.write().map_err(|error| {
@@ -455,7 +330,7 @@ impl V3CodexSampleStore {
     /// Hot-path enqueue owner. A rejected diagnostic write is reported out of band so it
     /// cannot turn a passable business request into a server error.
     pub fn enqueue_persist(self: &Arc<Self>, job: V3CodexSamplePersistJob) -> Result<(), String> {
-        if !self.should_persist(job.force, job.status) {
+        if !self.enabled {
             return Ok(());
         }
         let failure_request_id = job.request_id.clone();
@@ -490,54 +365,12 @@ impl V3CodexSampleStore {
             );
             return Ok(());
         };
-        let payload_size = match serialized_v3_codex_sample_payload_size(&job.payload) {
-            Ok(payload_size) => payload_size,
-            Err(error) => {
-                record_v3_codex_sample_persist_failure(
-                    self,
-                    failure_request_id,
-                    failure_file_name,
-                    format!("codex sample payload size could not be measured: {error}"),
-                );
-                return Ok(());
-            }
-        };
-        let payload_size_with_overhead =
-            payload_size.saturating_add(u64::from(V3_CODEX_SAMPLE_PERSIST_JOB_OVERHEAD_BYTES));
-        let payload_permits = match u32::try_from(payload_size_with_overhead) {
-            Ok(payload_permits) => payload_permits,
-            Err(_) => {
-                record_v3_codex_sample_persist_failure(
-                    self,
-                    failure_request_id,
-                    failure_file_name,
-                    "payload exceeds 64 MiB persistence budget".to_string(),
-                );
-                return Ok(());
-            }
-        };
-        let payload_permit =
-            match Arc::clone(&self.queued_payload_bytes).try_acquire_many_owned(payload_permits) {
-                Ok(payload_permit) => payload_permit,
-                Err(_) => {
-                    record_v3_codex_sample_persist_failure(
-                        self,
-                        failure_request_id,
-                        failure_file_name,
-                        "payload exceeds 64 MiB persistence budget".to_string(),
-                    );
-                    return Ok(());
-                }
-            };
         self.submitted_write.store(true, Ordering::Relaxed);
-        let message = V3CodexSamplePersistQueueMessage::Persist {
-            job,
-            _payload_permit: payload_permit,
-        };
+        let message = V3CodexSamplePersistQueueMessage::Persist { job };
         match sender.send(message) {
             Ok(()) => Ok(()),
             Err(tokio::sync::mpsc::error::SendError(
-                V3CodexSamplePersistQueueMessage::Persist { job, .. },
+                V3CodexSamplePersistQueueMessage::Persist { job },
             )) => {
                 record_v3_codex_sample_persist_failure(
                     self,
@@ -552,69 +385,13 @@ impl V3CodexSampleStore {
     }
 }
 
-type SamplePersistAdmissionRule = (bool, Option<bool>, Option<bool>, Option<bool>, bool);
-
-// @table:decisions object=CodexSamplePersistAdmission module=debug
-const SAMPLE_PERSIST_ADMISSION_RULES: &[SamplePersistAdmissionRule] = &[
-    (false, Some(false), None, None, false),
-    (false, Some(true), Some(true), None, false),
-    (false, Some(true), Some(false), None, true),
-    (true, None, None, Some(true), false),
-    (true, None, None, Some(false), true),
-];
-
-pub fn decide_sample_persist_admission(
-    enabled: bool,
-    error_samples_only: bool,
-    force: bool,
-    status: Option<u16>,
-    skip_statuses: &[u16],
-) -> bool {
-    let skipped = status.is_some_and(|code| {
-        routecodex_v3_config::table_fsm::select(skip_statuses, |s| *s == code).is_some()
-    });
-    routecodex_v3_config::table_fsm::decide_one(
-        SAMPLE_PERSIST_ADMISSION_RULES,
-        |(req_force, req_enabled, req_err_only, req_skipped, _)| {
-            *req_force == force
-                && req_enabled.is_none_or(|v| v == enabled)
-                && req_err_only.is_none_or(|v| v == error_samples_only)
-                && req_skipped.is_none_or(|v| v == skipped)
-        },
-        |(_, _, _, _, admit)| *admit,
-    )
-    .expect("sample persist admission table is exhaustive")
-}
-
-fn serialized_v3_codex_sample_payload_size(payload: &Value) -> serde_json::Result<u64> {
-    struct CountingWriter(u64);
-
-    impl Write for CountingWriter {
-        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
-            self.0 = self.0.saturating_add(buffer.len() as u64);
-            Ok(buffer.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    let mut writer = CountingWriter(0);
-    serde_json::to_writer(&mut writer, payload)?;
-    Ok(writer.0)
-}
-
 async fn run_v3_codex_sample_persist_worker(
     store: Arc<V3CodexSampleStore>,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<V3CodexSamplePersistQueueMessage>,
 ) {
     while let Some(message) = rx.recv().await {
         match message {
-            V3CodexSamplePersistQueueMessage::Persist {
-                job,
-                _payload_permit,
-            } => {
+            V3CodexSamplePersistQueueMessage::Persist { job } => {
                 persist_v3_codex_sample_persist_job(Arc::clone(&store), job).await;
             }
             V3CodexSamplePersistQueueMessage::Barrier { reply } => {
@@ -642,8 +419,6 @@ async fn persist_v3_codex_sample_persist_job(
             &job.request_id,
             &job.file_name,
             &job.payload,
-            job.force,
-            job.status,
         );
         if let Err(error) = result {
             record_v3_codex_sample_persist_failure(
@@ -725,61 +500,6 @@ impl V3CodexSamplePersistFailureLedger {
         }
         failures
     }
-}
-
-const CODEX_SAMPLE_PROVIDER_SNAPSHOT_FILES: &[(&str, bool)] = &[
-    ("provider-request.json", true),
-    ("provider-response.json", true),
-];
-
-fn merge_provider_snapshot_attempts(
-    path: &Path,
-    file_name: &str,
-    incoming: &Value,
-) -> Result<Value, String> {
-    let is_provider_snapshot = routecodex_v3_config::table_fsm::select(
-        CODEX_SAMPLE_PROVIDER_SNAPSHOT_FILES,
-        |&(row, _)| row == file_name,
-    )
-    .is_some();
-    if !is_provider_snapshot || !incoming.is_object() || !path.is_file() {
-        return Ok(incoming.clone());
-    }
-    let existing_text = fs::read_to_string(path).map_err(|error| error.to_string())?;
-    let mut existing: Value =
-        serde_json::from_str(&existing_text).map_err(|error| error.to_string())?;
-    let (Some(existing_object), Some(incoming_object)) =
-        (existing.as_object_mut(), incoming.as_object())
-    else {
-        return Ok(incoming.clone());
-    };
-    if existing_object.get("object") != incoming_object.get("object")
-        || existing_object.get("stage") != incoming_object.get("stage")
-        || existing_object
-            .get("attempts")
-            .and_then(Value::as_array)
-            .is_none()
-        || incoming_object
-            .get("attempts")
-            .and_then(Value::as_array)
-            .is_none()
-    {
-        return Ok(incoming.clone());
-    }
-    let existing_attempts = existing_object
-        .get_mut("attempts")
-        .and_then(Value::as_array_mut)
-        .expect("provider snapshot attempts validated above");
-    for attempt in incoming_object
-        .get("attempts")
-        .and_then(Value::as_array)
-        .expect("provider snapshot attempts validated above")
-    {
-        if !existing_attempts.iter().any(|known| known == attempt) {
-            existing_attempts.push(attempt.clone());
-        }
-    }
-    Ok(existing)
 }
 
 /// Single owner of the debug sample root: `<HOME>/.rcc/codex-samples`.

@@ -108,15 +108,6 @@ pub(crate) fn gemini_error_body_for_console(body: &V3GeminiRelayClientBody) -> O
 
 /// `true` when a relay/direct runtime output carries a terminal client error.
 ///
-/// The client status is the whole predicate: the output's Error chain is not
-/// consulted, because a terminal failure is already visible to the client as an
-/// error status, and requiring a chain here would drop error evidence for a
-/// failure the client really received. This is the contract the recovered-attempt
-/// test asserts (`recovered_provider_attempts_do_not_create_terminal_client_error_truth`).
-pub(crate) fn v3_output_has_terminal_client_error(status: u16) -> bool {
-    status >= 400
-}
-
 #[derive(Clone)]
 pub(crate) struct V3LiveSnapSseRecorderCore {
     state: Arc<V3ListenerState>,
@@ -777,27 +768,9 @@ pub(crate) fn capture_v3_openai_chat_relay_response(
     entry_protocol: &str,
     endpoint: &str,
     request_id: &str,
-    raw_request_payload: &Value,
     output: &mut V3OpenAiChatRelayRuntimeOutput,
 ) -> Option<Response<Body>> {
-    let force_error_evidence = v3_output_has_terminal_client_error(output.status);
-    if force_error_evidence {
-        if let Some(response) = persist_v3_terminal_error_evidence_pair_with_fields(
-            state,
-            entry_protocol,
-            endpoint,
-            request_id,
-            raw_request_payload,
-            output.status,
-            &output.node_trace,
-            &output.error_chain,
-            output.observability.as_ref(),
-        ) {
-            return Some(response);
-        }
-    }
-    let capture_client_response =
-        state.debug.should_capture_snapshot_stage("client-response") || force_error_evidence;
+    let capture_client_response = state.debug.should_capture_snapshot_stage("client-response");
     let capture_provider_response = state
         .debug
         .should_capture_snapshot_stage("provider-response");
@@ -828,7 +801,6 @@ pub(crate) fn capture_v3_openai_chat_relay_response(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
 fn capture_v3_provider_snapshot_values(
     state: &V3ListenerState,
     entry_protocol: &str,
@@ -836,9 +808,6 @@ fn capture_v3_provider_snapshot_values(
     request_id: &str,
     provider_request: Option<Value>,
     provider_response: Option<Value>,
-    capture_for_evidence: bool,
-    force_error_evidence: bool,
-    error_status: Option<u16>,
 ) -> Option<Response<Body>> {
     let stages = [
         (
@@ -855,37 +824,20 @@ fn capture_v3_provider_snapshot_values(
         ),
     ];
     for (stage, filename, value, debug_stage) in stages {
-        if !capture_for_evidence && !state.debug.should_capture_snapshot_stage(stage) {
+        if !state.debug.should_capture_snapshot_stage(stage) {
             continue;
         }
         let Some(value) = value else { continue };
         let value = state.debug.project_payload_verbatim(value);
-        let result = if force_error_evidence {
-            persist_v3_error_evidence_payload(
-                state,
-                entry_protocol,
-                endpoint,
-                request_id,
-                filename,
-                &value,
-                error_status,
-            )
-        } else {
-            persist_v3_codex_sample_payload(
-                state,
-                entry_protocol,
-                endpoint,
-                request_id,
-                filename,
-                &value,
-            )
-        };
+        let result = persist_v3_codex_sample_payload(
+            state,
+            entry_protocol,
+            endpoint,
+            request_id,
+            filename,
+            &value,
+        );
         if let Err(error) = result {
-            let debug_stage = if capture_for_evidence {
-                debug_stage
-            } else {
-                "V3DebugProviderSnapshotCaptured"
-            };
             return Some(foundation_output_response(project_v3_debug_failure(
                 debug_stage,
                 V3DebugError::Sink(error),
@@ -902,22 +854,6 @@ pub(crate) fn capture_v3_responses_relay_provider_snapshots(
     request_id: &str,
     output: &mut V3ResponsesRelayRuntimeOutput,
 ) -> Option<Response<Body>> {
-    let terminal_error_evidence = v3_output_has_terminal_client_error(output.status);
-    let provider_attempt_evidence = output
-        .observability
-        .as_ref()
-        .is_some_and(|observability| !observability.provider_failure_events.is_empty());
-    let capture_for_evidence = terminal_error_evidence || provider_attempt_evidence;
-    if !state
-        .debug
-        .should_capture_snapshot_stage("provider-request")
-        && !state
-            .debug
-            .should_capture_snapshot_stage("provider-response")
-        && !capture_for_evidence
-    {
-        return None;
-    }
     let snapshots = output.provider_snapshots.as_mut()?;
     capture_v3_provider_snapshot_values(
         state,
@@ -926,9 +862,6 @@ pub(crate) fn capture_v3_responses_relay_provider_snapshots(
         request_id,
         snapshots.provider_request.take(),
         snapshots.provider_response.take(),
-        capture_for_evidence,
-        terminal_error_evidence,
-        (output.status >= 400).then_some(output.status),
     )
 }
 
@@ -956,9 +889,6 @@ pub(crate) fn capture_v3_relay_provider_snapshots(
         request_id,
         snapshots.provider_request.take(),
         snapshots.provider_response.take(),
-        false,
-        false,
-        None,
     )
 }
 
@@ -1028,180 +958,6 @@ pub(crate) fn capture_v3_gemini_relay_response(
         "live_server_gemini_response",
         capture_client_response,
         capture_provider_response,
-    )
-}
-
-/// Write the provider-private evidence pair for a terminal client error.
-///
-/// Every provider terminal ends the client transport without a client payload,
-/// so a request that really failed would leave no `request.json`/`error.json`
-/// evidence on disk and no artifact reference to resolve. This is the single
-/// owner of that file pair; callers supply only the typed chain they hold.
-/// Returns a debug-failure response when the debug sink itself fails; `None`
-/// means the status is not a terminal client error.
-fn persist_v3_terminal_error_evidence_pair(
-    state: &Arc<V3ListenerState>,
-    entry_protocol: &str,
-    endpoint: &str,
-    request_id: &str,
-    raw_request_payload: &Value,
-    error_evidence: Value,
-    status: u16,
-) -> Option<Response<Body>> {
-    if !v3_output_has_terminal_client_error(status) {
-        return None;
-    }
-    if let Err(error) = persist_v3_error_evidence_payload(
-        state,
-        entry_protocol,
-        endpoint,
-        request_id,
-        "request.json",
-        &state
-            .debug
-            .project_payload_verbatim(raw_request_payload.clone()),
-        Some(status),
-    ) {
-        return Some(foundation_output_response(project_v3_debug_failure(
-            "V3DebugErrorEvidenceCaptured",
-            V3DebugError::Sink(error),
-        )));
-    }
-    if let Err(error) = persist_v3_error_evidence_payload(
-        state,
-        entry_protocol,
-        endpoint,
-        request_id,
-        "error.json",
-        &state.debug.project_payload_verbatim(error_evidence),
-        Some(status),
-    ) {
-        return Some(foundation_output_response(project_v3_debug_failure(
-            "V3DebugErrorEvidenceCaptured",
-            V3DebugError::Sink(error),
-        )));
-    }
-    None
-}
-
-/// Persist the error evidence for a Responses relay output that ends in a
-/// terminal client error.
-///
-/// Both the ordinary relay closeout and the provider-terminal-disposition
-/// closeout need this. A provider terminal ends the client transport without a
-/// client payload, so without an explicit call a request that really failed
-/// would leave no `request.json`/`error.json` evidence on disk and no artifact
-/// reference to resolve. Returns a debug-failure response when the debug sink
-/// itself fails; `None` means the output is not a terminal client error.
-pub(crate) fn persist_v3_responses_relay_terminal_error_evidence(
-    state: &Arc<V3ListenerState>,
-    entry_protocol: &str,
-    endpoint: &str,
-    request_id: &str,
-    raw_request_payload: &Value,
-    output: &V3ResponsesRelayRuntimeOutput,
-) -> Option<Response<Body>> {
-    persist_v3_terminal_error_evidence_pair_with_fields(
-        state,
-        entry_protocol,
-        endpoint,
-        request_id,
-        raw_request_payload,
-        output.status,
-        &output.node_trace,
-        &output.error_chain,
-        output.observability.as_ref(),
-    )
-}
-
-pub(crate) fn persist_v3_responses_direct_terminal_error_evidence(
-    state: &Arc<V3ListenerState>,
-    entry_protocol: &str,
-    endpoint: &str,
-    request_id: &str,
-    raw_request_payload: &Value,
-    terminal: &super::responses_direct_server_outcome::V3ResponsesDirectTerminalOutcome,
-) -> Option<Response<Body>> {
-    persist_v3_terminal_error_evidence_pair_with_fields(
-        state,
-        entry_protocol,
-        endpoint,
-        request_id,
-        raw_request_payload,
-        terminal.status,
-        &terminal.node_trace,
-        &terminal.error_chain,
-        terminal.observability.as_ref(),
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn persist_v3_terminal_error_evidence_pair_with_fields(
-    state: &Arc<V3ListenerState>,
-    entry_protocol: &str,
-    endpoint: &str,
-    request_id: &str,
-    raw_request_payload: &Value,
-    status: u16,
-    node_trace: &[&'static str],
-    error_chain: &Option<Vec<&'static str>>,
-    observability: Option<&V3RuntimeObservability>,
-) -> Option<Response<Body>> {
-    persist_v3_terminal_error_evidence_pair(
-        state,
-        entry_protocol,
-        endpoint,
-        request_id,
-        raw_request_payload,
-        json!({
-            "object": "routecodex.v3.error_evidence",
-            "stage": "error",
-            "status": status,
-            "request_id": request_id,
-            "endpoint": endpoint,
-            "node_trace": node_trace,
-            "error_chain": error_chain,
-            "observability": observability.map(project_v3_runtime_observability_debug),
-        }),
-        status,
-    )
-}
-
-/// Persist the error evidence for a provider terminal that ends the client
-/// transport before any runtime output exists.
-///
-/// A selection-time pool exhaustion is decided while the protocol execution
-/// plan is built, so no relay/direct runtime output carries the evidence. The
-/// Error06 projection is still the real typed truth, and it has to stay on disk
-/// as provider-private evidence even though the client boundary is a transport
-/// break. Returns a debug-failure response when the debug sink itself fails;
-/// `None` means the projection is not a terminal client error.
-pub(crate) fn persist_v3_projected_terminal_error_evidence(
-    state: &Arc<V3ListenerState>,
-    entry_protocol: &str,
-    endpoint: &str,
-    request_id: &str,
-    raw_request_payload: &Value,
-    node_trace: &[&'static str],
-    projected: &routecodex_v3_error::V3Error06ClientProjected,
-) -> Option<Response<Body>> {
-    persist_v3_terminal_error_evidence_pair(
-        state,
-        entry_protocol,
-        endpoint,
-        request_id,
-        raw_request_payload,
-        json!({
-            "object": "routecodex.v3.error_evidence",
-            "stage": "error",
-            "status": projected.status,
-            "request_id": request_id,
-            "endpoint": endpoint,
-            "node_trace": node_trace,
-            "error_chain": projected.chain,
-            "observability": Value::Null,
-        }),
-        projected.status,
     )
 }
 
@@ -1338,70 +1094,6 @@ pub(crate) fn finalize_v3_responses_relay_server_output(
     raw_request_payload: &Value,
     keepalive_interval: Option<Duration>,
 ) -> Response<Body> {
-    if let Some(response) = persist_v3_responses_relay_terminal_error_evidence(
-        state,
-        entry_protocol,
-        endpoint,
-        request_id,
-        raw_request_payload,
-        &output,
-    ) {
-        return response;
-    }
-    if v3_output_has_terminal_client_error(output.status) {
-        // Direct provider failures can happen before the protocol handoff to
-        // relay. In that case the relay snapshot carrier is absent, but the
-        // direct SSE observer still owns the provider bytes already received.
-        // Preserve those bytes in the same request-id evidence directory so a
-        // failed provider attempt is not replaced by the later successful
-        // provider after switching.
-        let has_provider_response_snapshot = output
-            .provider_snapshots
-            .as_ref()
-            .and_then(|snapshots| snapshots.provider_response.as_ref())
-            .is_some();
-        if !has_provider_response_snapshot {
-            if let Some(stream_observation) = output.stream_observation.as_ref() {
-                match stream_observation.snapshot() {
-                    Ok(snapshot) => {
-                        if !snapshot.provider_raw_sse.is_empty() {
-                            if let Err(error) = persist_v3_error_evidence_payload(
-                                state,
-                                entry_protocol,
-                                endpoint,
-                                request_id,
-                                "provider-response.json",
-                                &state.debug.project_payload_verbatim(json!({
-                                    "object": "routecodex.v3.provider_response_snapshots",
-                                    "stage": "provider-response",
-                                    "source": "direct_provider_sse_observation",
-                                    "attempts": [{
-                                        "attempt": 1,
-                                        "response": {
-                                            "bodyKind": "sse",
-                                            "rawSse": snapshot.provider_raw_sse,
-                                        }
-                                    }]
-                                })),
-                                (output.status >= 400).then_some(output.status),
-                            ) {
-                                return foundation_output_response(project_v3_debug_failure(
-                                    "V3DebugProviderResponseCaptured",
-                                    V3DebugError::Sink(error),
-                                ));
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        return foundation_output_response(project_v3_debug_failure(
-                            "V3DebugProviderResponseCaptured",
-                            V3DebugError::Sink(error),
-                        ));
-                    }
-                }
-            }
-        }
-    }
     if let Some(response) = capture_v3_responses_relay_provider_snapshots(
         state,
         entry_protocol,
@@ -1615,6 +1307,9 @@ pub(crate) fn persist_v3_codex_sample_payload(
     file_name: &str,
     payload: &Value,
 ) -> Result<(), String> {
+    if !state.codex_sample_store.is_enabled() {
+        return Ok(());
+    }
     state
         .codex_sample_store
         .enqueue_persist(routecodex_v3_debug::V3CodexSamplePersistJob {
@@ -1624,31 +1319,6 @@ pub(crate) fn persist_v3_codex_sample_payload(
             request_id: request_id.to_owned(),
             file_name: file_name.to_owned(),
             payload: Arc::new(payload.clone()),
-            force: false,
-            status: None,
-        })
-}
-
-pub(crate) fn persist_v3_error_evidence_payload(
-    state: &V3ListenerState,
-    entry_protocol: &str,
-    endpoint: &str,
-    request_id: &str,
-    file_name: &str,
-    payload: &Value,
-    status: Option<u16>,
-) -> Result<(), String> {
-    state
-        .codex_sample_store
-        .enqueue_persist(routecodex_v3_debug::V3CodexSamplePersistJob {
-            port: state.server.port,
-            entry_protocol: entry_protocol.to_owned(),
-            endpoint: endpoint.to_owned(),
-            request_id: request_id.to_owned(),
-            file_name: file_name.to_owned(),
-            payload: Arc::new(payload.clone()),
-            force: true,
-            status,
         })
 }
 
