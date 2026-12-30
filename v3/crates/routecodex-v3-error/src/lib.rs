@@ -1041,27 +1041,6 @@ pub fn v3_server_websocket_error_spec(
     (row.1, "V3ServerRespOutbound06ClientFrame", row.2)
 }
 
-pub fn raise_v3_sse_provider_failure(
-    code: impl Into<String>,
-    message: impl Into<String>,
-) -> V3Error01SourceRaised {
-    build_v3_error_01_source_raised(
-        V3ErrorSourceKind::ProviderFailure,
-        "V3ProviderRespInbound01Raw",
-        code,
-        message,
-    )
-}
-
-pub fn raise_v3_sse_client_disconnect() -> V3Error01SourceRaised {
-    build_v3_error_01_source_raised(
-        V3ErrorSourceKind::ClientDisconnect,
-        "V3ServerRespOutbound06ClientFrame",
-        "client_disconnect",
-        "client disconnected before provider SSE stream completed",
-    )
-}
-
 #[cfg(test)]
 pub fn project_v3_post_commit_sse_source(
     source: V3Error01SourceRaised,

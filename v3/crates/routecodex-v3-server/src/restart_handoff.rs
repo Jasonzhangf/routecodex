@@ -92,10 +92,6 @@ pub struct V3FrontFrameSequence {
 }
 
 impl V3FrontFrameSequence {
-    pub fn observe_provider(&mut self, sequence: u64) -> V3FrontFrameDecision {
-        observe_next(&mut self.next_provider_sequence, sequence)
-    }
-
     pub fn client_next(&self) -> u64 {
         self.next_client_sequence
     }

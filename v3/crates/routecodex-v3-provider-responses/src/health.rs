@@ -477,13 +477,6 @@ impl V3ProviderHealthStore {
         Self::from_manifest_internal(manifest, None)
     }
 
-    pub fn from_manifest_with_persistence_path(
-        manifest: &V3Config05ManifestPublished,
-        persistence_path: PathBuf,
-    ) -> Self {
-        Self::from_manifest_internal(manifest, Some(persistence_path))
-    }
-
     fn from_manifest_internal(
         manifest: &V3Config05ManifestPublished,
         persistence_path: Option<PathBuf>,
@@ -759,24 +752,6 @@ impl V3ProviderHealthStore {
         })
     }
 
-    pub fn record_provider_success_in_session(
-        &self,
-        failure_session_scope: &V3ProviderFailureSessionScope,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        now_ms: u64,
-    ) -> Result<(), V3ProviderHealthError> {
-        self.record_provider_success_in_session_for_interface(
-            failure_session_scope,
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-            now_ms,
-        )
-    }
-
     pub fn record_provider_success_in_session_for_interface(
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
@@ -795,22 +770,6 @@ impl V3ProviderHealthStore {
             self.publish_availability_change();
         }
         Ok(())
-    }
-
-    pub fn record_provider_key_success(
-        &self,
-        provider_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        now_ms: u64,
-    ) -> Result<V3ProviderKeyHealthProjection, String> {
-        self.record_provider_key_success_for_interface(
-            provider_id,
-            "default",
-            auth_alias,
-            model_id,
-            now_ms,
-        )
     }
 
     pub fn record_provider_key_success_for_interface(
@@ -908,22 +867,6 @@ impl V3ProviderHealthStore {
             self.publish_availability_change();
         }
         Ok(completed)
-    }
-
-    pub fn complete_provider_recovery_trial_failure_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        now_ms: u64,
-    ) -> Result<(), V3ProviderHealthError> {
-        let key = health_key(provider_id, interface_id, auth_alias, model_id);
-        self.machine
-            .record_failure(&key, V3ProviderFailureKind::ProviderServer, now_ms);
-        self.persist_best_effort();
-        self.publish_availability_change();
-        Ok(())
     }
 
     pub fn complete_provider_recovery_trial_failure_with_permit(

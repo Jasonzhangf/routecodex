@@ -36,7 +36,3 @@ pub fn recognized_v3_custom_tool_wrapper_input(wrapper: &Map<String, Value>) -> 
     }
     wrapper.get("input")?.as_str()
 }
-
-pub fn tool_thinking_response_field_names() -> &'static [(&'static str, bool)] {
-    TOOL_THINKING_RESPONSE_FIELDS
-}

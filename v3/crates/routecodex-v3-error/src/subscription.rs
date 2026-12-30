@@ -120,12 +120,6 @@ impl V3ProviderFailureAction {
     pub fn recoverable(class_code: &str) -> Self {
         Self::from_settings(class_code, class_code_fingerprint(class_code), RECOVERABLE)
     }
-
-    pub fn recoverable_session(class_code: &str) -> Self {
-        let mut action = Self::recoverable(class_code);
-        action.scope = V3ProviderHealthScope::SessionProviderKey;
-        action
-    }
 }
 
 pub fn build_v3_provider_failure_action_from_v3_error_02(

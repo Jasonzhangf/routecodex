@@ -376,43 +376,6 @@ pub fn is_cc_sol_thinking_tags_profile(profile: &str) -> bool {
     CC_SOL_THINKING_TAG_PROFILES.contains(&profile.trim())
 }
 
-/// Provider-private chunk rewrite: cc-sol thinking tags on a Responses SSE frame.
-pub fn apply_cc_sol_thinking_tags_to_sse_chunk(chunk: &[u8]) -> Vec<u8> {
-    let Ok(text) = std::str::from_utf8(chunk) else {
-        return chunk.to_vec();
-    };
-    let mut output = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        let Some(data) = line.strip_prefix("data:") else {
-            output.push_str(line);
-            continue;
-        };
-        let data = data.strip_prefix(' ').unwrap_or(data);
-        let data = data.trim_end_matches(['\r', '\n']);
-        let Ok(payload) = serde_json::from_str::<Value>(data) else {
-            output.push_str(line);
-            continue;
-        };
-        let payload = provider_compat_core::apply_cc_sol_response_compat(payload);
-        let encoded = match serde_json::to_string(&payload) {
-            Ok(encoded) => encoded,
-            Err(_) => {
-                output.push_str(line);
-                continue;
-            }
-        };
-        output.push_str("data:");
-        if line.strip_prefix("data: ").is_some() {
-            output.push(' ');
-        }
-        output.push_str(&encoded);
-        if line.ends_with('\n') {
-            output.push('\n');
-        }
-    }
-    output.into_bytes()
-}
-
 /// Provider-private chunk rewrite: deepseek console-go SSE frame compat.
 pub fn apply_deepseek_console_go_sse_chunk(frame: &[u8]) -> Vec<u8> {
     let text = String::from_utf8_lossy(frame);

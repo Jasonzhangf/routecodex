@@ -6,9 +6,9 @@ use routecodex_v3_protocol_ir::provider_responses_classifier::ResponsesProviderS
 
 pub(crate) use routecodex_v3_protocol_ir::provider_sse_json_codec::{
     collect_v3_provider_sse_json_data_cow, is_v3_provider_sse_keepalive_candidate,
-    is_v3_provider_sse_keepalive_text, is_v3_provider_sse_transport_keepalive_data,
-    is_v3_provider_sse_transport_keepalive_frame, normalize_v3_responses_function_call_arguments,
-    parse_v3_provider_sse_json_data, ProviderSseCodecProbe, ProviderSseProtocol,
+    is_v3_provider_sse_transport_keepalive_data, is_v3_provider_sse_transport_keepalive_frame,
+    normalize_v3_responses_function_call_arguments, parse_v3_provider_sse_json_data,
+    ProviderSseCodecProbe, ProviderSseProtocol,
 };
 pub(crate) use routecodex_v3_protocol_ir::provider_sse_outcome::ProviderSseFrameOutcome as V3ProviderResponsesJsonFrameOutcome;
 
@@ -95,17 +95,6 @@ pub(crate) fn normalize_v3_provider_sse_json_value_with_event_name(
         expect_provider_sse_protocol(provider_protocol),
         event,
         event_name,
-    )
-}
-
-pub(crate) fn classify_v3_provider_sse_json_data(
-    provider_protocol: V3HubProviderWireProtocol,
-    data: &str,
-) -> Result<Option<V3ProviderResponsesJsonFrameOutcome>, String> {
-    routecodex_v3_protocol_ir::provider_sse_json_codec::classify_v3_provider_sse_json_data(
-        expect_provider_sse_protocol(provider_protocol),
-        data,
-        &RuntimeResponsesSseContentProbe,
     )
 }
 
@@ -354,25 +343,6 @@ pub(crate) fn record_v3_provider_sse_json_event_for_protocol(
         )
     } else {
         stream_observation.record_provider_event_json(event)
-    }
-}
-
-impl V3RuntimeStreamObservation {
-    /// classified from its own output so text and tool terminals stay distinct.
-    pub fn record_direct_responses_payload_observation(
-        &self,
-        payload: &Value,
-    ) -> Result<(), String> {
-        // The generic writer remains the owner of typed semantic-terminal state
-        // and receives the original frame unchanged, exactly as before Direct
-        // reason inference existed. Reason inference writes the diagnostic
-        // snapshot only, so it cannot alter terminal or generic state.
-        self.record_provider_event_json(payload)?;
-        self.record_direct_responses_finish_reason(
-            read_direct_responses_explicit_reason(payload),
-            v3_direct_responses_finish_reason(payload),
-            direct_responses_completion_is_terminal(payload),
-        )
     }
 }
 

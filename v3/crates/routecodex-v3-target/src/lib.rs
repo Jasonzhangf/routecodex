@@ -1376,18 +1376,6 @@ impl V3TargetInterpreter {
         Self::candidate_in_availability_window(candidate, now_ms)
     }
 
-    /// Number of candidates inside their declared availability windows.
-    pub fn admitted_candidate_count(
-        expanded: &V3Target09CandidateSetExpanded,
-        now_ms: u64,
-    ) -> usize {
-        expanded
-            .candidates
-            .iter()
-            .filter(|candidate| Self::candidate_admitted(candidate, now_ms))
-            .count()
-    }
-
     pub fn select_available_with_health<R: V3ProviderSchedulingReader>(
         &self,
         expanded: V3Target09CandidateSetExpanded,
@@ -1711,28 +1699,6 @@ impl V3TargetInterpreter {
             attempted_candidates: unavailable,
             sticky_slot_wait: None,
         })
-    }
-
-    /// Returns the captured route-plan tier containing a concrete candidate.
-    ///
-    /// Target owns this provenance lookup so runtime rescue logic can inspect
-    /// tier precedence without copying route-plan semantics.
-    pub fn route_tier_index_for_candidate(
-        route: &V3Router07OpaqueTargetHitOnce,
-        candidate: &V3TargetCandidate,
-    ) -> usize {
-        candidate
-            .pool_ids
-            .iter()
-            .filter_map(|pool_id| {
-                route
-                    .target_plan
-                    .iter()
-                    .find(|entry| entry.pool_id == *pool_id)
-                    .map(|entry| entry.tier_index)
-            })
-            .min()
-            .unwrap_or(usize::MAX)
     }
 
     fn provider_priority_schedule_priority(
