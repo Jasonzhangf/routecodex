@@ -85,7 +85,7 @@ pub fn decide_refill(
     has_tool_calls: bool,
     has_source_summary: bool,
     response_completed: bool,
-    has_client_tools: bool,
+    _has_client_tools: bool,
     has_complete_nonempty_answer: bool,
     refill_used: u32,
     max_consecutive_refills: u32,
@@ -94,7 +94,7 @@ pub fn decide_refill(
         || has_source_summary
         || !response_completed
         || refill_used >= max_consecutive_refills
-        || (!has_client_tools && has_complete_nonempty_answer);
+        || has_complete_nonempty_answer;
     if deny {
         RefillDecision::Deliver
     } else {
@@ -682,26 +682,25 @@ pub fn accumulate_refill_usage(
         *accumulated = Some(round);
         return;
     };
-    let pairs = [
-        (&mut accumulated.input_tokens, round.input_tokens),
-        (&mut accumulated.output_tokens, round.output_tokens),
-        (&mut accumulated.total_tokens, round.total_tokens),
-        (&mut accumulated.cached_tokens, round.cached_tokens),
-        (
-            &mut accumulated.cache_read_input_tokens,
-            round.cache_read_input_tokens,
-        ),
-        (
-            &mut accumulated.cache_creation_input_tokens,
-            round.cache_creation_input_tokens,
-        ),
-    ];
-    for (current, value) in pairs {
-        *current = match (*current, value) {
-            (Some(current), Some(value)) => Some(current.saturating_add(value)),
-            _ => None,
-        };
-    }
+    let (acc, r) = (accumulated, round);
+    acc.input_tokens = acc.input_tokens.and(r.input_tokens);
+    acc.cached_tokens = acc.cached_tokens.and(r.cached_tokens);
+    acc.cache_read_input_tokens = acc.cache_read_input_tokens.and(r.cache_read_input_tokens);
+    acc.cache_creation_input_tokens = acc
+        .cache_creation_input_tokens
+        .and(r.cache_creation_input_tokens);
+    acc.output_tokens = acc
+        .output_tokens
+        .zip(r.output_tokens)
+        .map(|(c, n)| c.saturating_add(n));
+    let sum = acc
+        .input_tokens
+        .zip(acc.output_tokens)
+        .map(|(i, o)| i.saturating_add(o));
+    acc.total_tokens = acc
+        .total_tokens
+        .and(r.total_tokens)
+        .and(sum.or(r.total_tokens));
 }
 
 pub fn write_refill_usage(finalized_response: &mut Value, usage: &RefillUsageSummary) {
@@ -888,8 +887,8 @@ mod tests {
             decide_refill(false, false, true, false, true, 0, 2),
             deliver
         );
-        // Tools present but a complete nonempty answer still may refill.
-        assert_eq!(decide_refill(false, false, true, true, true, 0, 2), go);
+        // Any complete nonempty answer stops the chain, even in a tool session.
+        assert_eq!(decide_refill(false, false, true, true, true, 0, 2), deliver);
         // Zero budget disables refill entirely.
         assert_eq!(
             decide_refill(false, false, true, true, false, 0, 0),
@@ -1052,9 +1051,9 @@ mod tests {
             }),
         );
         let usage = accumulated.unwrap();
-        assert_eq!(usage.input_tokens, Some(30));
+        assert_eq!(usage.input_tokens, Some(20));
         assert_eq!(usage.output_tokens, None);
-        assert_eq!(usage.total_tokens, Some(40));
+        assert_eq!(usage.total_tokens, Some(25));
         assert_eq!(usage.cached_tokens, None);
 
         let mut finalized = json!({"status": "completed"});
@@ -1106,9 +1105,41 @@ mod tests {
         assert_eq!(output.len(), 2);
         assert_eq!(output[0]["content"][0]["text"], "prior");
         let usage = finalized["usage"].as_object().unwrap();
-        assert_eq!(usage["input_tokens"], json!(13));
+        assert_eq!(usage["input_tokens"], json!(3));
         assert_eq!(usage["output_tokens"], json!(6));
-        assert_eq!(usage["total_tokens"], json!(19));
+        assert_eq!(usage["total_tokens"], json!(9));
+    }
+
+    #[test]
+    fn refill_usage_keeps_latest_prompt_and_cache_without_doubling() {
+        let mut accumulated: Option<RefillUsageSummary> = None;
+        accumulate_refill_usage(
+            &mut accumulated,
+            Some(RefillUsageSummary {
+                input_tokens: Some(100_000),
+                output_tokens: Some(200),
+                total_tokens: Some(100_200),
+                cached_tokens: Some(98_000),
+                cache_read_input_tokens: None,
+                cache_creation_input_tokens: None,
+            }),
+        );
+        accumulate_refill_usage(
+            &mut accumulated,
+            Some(RefillUsageSummary {
+                input_tokens: Some(100_500),
+                output_tokens: Some(500),
+                total_tokens: Some(101_000),
+                cached_tokens: Some(99_800),
+                cache_read_input_tokens: None,
+                cache_creation_input_tokens: None,
+            }),
+        );
+        let usage = accumulated.unwrap();
+        assert_eq!(usage.input_tokens, Some(100_500));
+        assert_eq!(usage.cached_tokens, Some(99_800));
+        assert_eq!(usage.output_tokens, Some(700));
+        assert_eq!(usage.total_tokens, Some(101_200));
     }
 
     #[test]

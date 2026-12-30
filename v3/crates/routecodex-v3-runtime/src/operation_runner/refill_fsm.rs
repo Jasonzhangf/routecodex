@@ -54,11 +54,8 @@ fn deny_refill_expired_deadline(ctx: &V3RefillOpContext) -> bool {
     logic::not(ctx.deadline_active)
 }
 
-fn deny_refill_toolless_complete_nonempty_answer(ctx: &V3RefillOpContext) -> bool {
-    logic::and(
-        logic::not(ctx.has_client_tools),
-        ctx.has_complete_nonempty_answer,
-    )
+fn deny_refill_complete_nonempty_answer(ctx: &V3RefillOpContext) -> bool {
+    ctx.has_complete_nonempty_answer
 }
 
 fn is_refill_terminal(state: V3RefillChainState) -> bool {
@@ -124,7 +121,7 @@ impl V3L0FlagPlaPolicy<BudgetVerifiedRefillRoundPort, V3RefillTransitionPlan>
             deny_refill_budget_exhausted(&input.ctx),
             deny_refill_missing_finalized_snapshot(&input.ctx),
             deny_refill_expired_deadline(&input.ctx),
-            deny_refill_toolless_complete_nonempty_answer(&input.ctx),
+            deny_refill_complete_nonempty_answer(&input.ctx),
         ]
     }
 
@@ -296,6 +293,17 @@ mod tests {
                 &V3RefillOpContext {
                     has_client_tools: true,
                     has_complete_nonempty_answer: true,
+                    ..base_ctx()
+                },
+            ),
+            V3RefillTransitionPlan::DeliverFinal
+        );
+        assert_eq!(
+            evaluate_refill_round(
+                V3RefillChainState::InitialRound,
+                &V3RefillOpContext {
+                    has_client_tools: true,
+                    has_complete_nonempty_answer: false,
                     ..base_ctx()
                 },
             ),
