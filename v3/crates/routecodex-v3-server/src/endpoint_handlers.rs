@@ -3,7 +3,6 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Response};
 use serde_json::{json, Value};
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// Record the terminal row for a client that disconnected while the runtime
@@ -38,7 +37,6 @@ pub(crate) fn pending_endpoint_after_json_parse(
     request_purpose: V3RequestPurpose,
     payload: ParsedJsonPayload,
     client_disconnect_slot: Option<crate::V3ClientDisconnectSlot>,
-    flight_record_control: Arc<Mutex<Option<V3RequestExecutionControl>>>,
 ) -> std::pin::Pin<Box<impl std::future::Future<Output = Response<Body>> + Send>> {
     // Avoid a second poll frame for the large protocol-dispatch future.
     Box::pin(pending_endpoint_after_json_parse_inner(
@@ -54,7 +52,6 @@ pub(crate) fn pending_endpoint_after_json_parse(
         request_purpose,
         payload,
         client_disconnect_slot,
-        flight_record_control,
     ))
 }
 
@@ -71,9 +68,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
     request_purpose: V3RequestPurpose,
     payload: ParsedJsonPayload,
     client_disconnect_slot: Option<crate::V3ClientDisconnectSlot>,
-    flight_record_control: Arc<Mutex<Option<V3RequestExecutionControl>>>,
 ) -> Response<Body> {
-    let raw_client_request = Arc::clone(&payload.raw);
     let payload = payload.value;
     let client_keepalive_interval = Some(Duration::from_millis(state.server.http_sse_keepalive_ms));
     let request_identity = match allocate_v3_console_request_identity(&state, &path, Some(&payload))
@@ -82,40 +77,7 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
         Err(response) => return *response,
     };
     let request_id = request_identity.request_id.clone();
-    let ingress_control =
-        match V3RequestExecutionControl::from_manifest(&state.manifest, &state.server.id) {
-            Ok(control) => control,
-            Err(error) => {
-                return error_output_response_for_server(
-                    &state.server,
-                    &path,
-                    &request_id,
-                    project_v3_server_boundary_error_via_sdk(
-                        V3ErrorSourceKind::RuntimeFailure,
-                        "V3RequestExecutionControl",
-                        "request_execution_control_failed",
-                        error.to_string(),
-                        Some(598),
-                        None,
-                    ),
-                    None,
-                )
-            }
-        };
-    ingress_control.attach_flight_record(build_v3_flight_record_capture(
-        &state,
-        &request_headers,
-        &method,
-        &path,
-        &request_id,
-        raw_client_request,
-    ));
     request_headers.remove("x-routecodex-debug");
-    *flight_record_control
-        .lock()
-        .expect("flight record control custody") = Some(ingress_control.clone());
-    ingress_control
-        .scope_flight_record(Box::pin(async move {
     let request_console_identity =
         resolve_v3_console_log_identity_from_parts(&request_headers, &payload, &request_id);
     if let Some(client_disconnect_slot) = &client_disconnect_slot {
@@ -190,24 +152,24 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
         Some(&payload),
         &request_id,
     ) {
-            Ok(scope) => scope,
-            Err(message) => {
-                return error_output_response_for_server(
-                    &state.server,
-                    &path,
-                    &request_id,
-                    project_v3_server_boundary_error_via_sdk(
-                        V3ErrorSourceKind::RuntimeFailure,
-                        "V3Server03HttpRequestRaw",
-                        "provider_transport_handoff_scope_incomplete",
-                        message,
-                        Some(598),
-                        None,
-                    ),
+        Ok(scope) => scope,
+        Err(message) => {
+            return error_output_response_for_server(
+                &state.server,
+                &path,
+                &request_id,
+                project_v3_server_boundary_error_via_sdk(
+                    V3ErrorSourceKind::RuntimeFailure,
+                    "V3Server03HttpRequestRaw",
+                    "provider_transport_handoff_scope_incomplete",
+                    message,
+                    Some(598),
                     None,
-                );
-            }
-        };
+                ),
+                None,
+            );
+        }
+    };
     let provider_failure_session_scope = match provider_failure_session_scope
         .with_transport_handoff_scope(
             request_identity.pipeline_id.clone(),
@@ -283,9 +245,6 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
         .await;
         let plan = match plan_result {
             Ok((plan, control)) => {
-                *flight_record_control
-                    .lock()
-                    .expect("flight record control custody") = Some(control.clone());
                 responses_request_execution_control = Some(control);
                 plan
             }
@@ -421,7 +380,10 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
         .await;
     }
     if entry_protocol != "responses"
-        && routecodex_v3_config::table_fsm::contains_key(NON_RESPONSES_ENTRY_PROTOCOLS, entry_protocol.as_str())
+        && routecodex_v3_config::table_fsm::contains_key(
+            NON_RESPONSES_ENTRY_PROTOCOLS,
+            entry_protocol.as_str(),
+        )
         && matches!(
             execution_mode,
             V3EntryProtocolExecutionMode::Direct | V3EntryProtocolExecutionMode::Relay
@@ -467,7 +429,8 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             &console_payload,
         );
         return run_with_v3_pending_cancel_guard(console_context.clone(), async {
-            let provider_failure_event_sink = build_v3_provider_failure_event_sink(&console_context);
+            let provider_failure_event_sink =
+                build_v3_provider_failure_event_sink(&console_context);
             let route_selection_event_sink = build_v3_route_selection_event_sink(&console_context);
             // Keep raw provider attempts in the request-scoped recorder so terminal
             // errors can flush the original wire evidence even when normal debug
@@ -484,12 +447,14 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                 plan.map(|plan| plan.decision.target.clone()),
                 plan.map(|plan| plan.expanded.clone()),
                 {
-                    let mut seeds = plan.map_or_else(V3ResponsesRelayRuntimeSeeds::default, |plan| {
-                        plan.relay_runtime_seeds()
-                    });
+                    let mut seeds = plan
+                        .map_or_else(V3ResponsesRelayRuntimeSeeds::default, |plan| {
+                            plan.relay_runtime_seeds()
+                        });
                     seeds.request_execution_control = responses_request_execution_control.clone();
                     seeds.request_purpose = Some(request_purpose);
-                    seeds.client_identity_headers = responses_client_identity_headers(&request_headers);
+                    seeds.client_identity_headers =
+                        responses_client_identity_headers(&request_headers);
                     seeds
                 },
             )
@@ -603,7 +568,8 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             &console_payload,
         );
         run_with_v3_pending_cancel_guard(console_context.clone(), async {
-            let provider_failure_event_sink = build_v3_provider_failure_event_sink(&console_context);
+            let provider_failure_event_sink =
+                build_v3_provider_failure_event_sink(&console_context);
             let route_selection_event_sink = build_v3_route_selection_event_sink(&console_context);
             let outcome = execute_responses_direct_server_outcome(
                 &state,
@@ -716,8 +682,6 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             request_console_project_path.as_deref(),
         )
     }
-    }))
-    .await
 }
 
 struct V3ResponsesCloseoutContext<'a> {

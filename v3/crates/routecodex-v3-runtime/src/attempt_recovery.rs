@@ -6,15 +6,11 @@ use crate::{
 use bytes::Bytes;
 use provider_compat_core::{recognize_unsupported_parameter, CompatPath, LearnedCompatDenylist};
 use routecodex_v3_config::V3Config05ManifestPublished;
-use routecodex_v3_debug::{AttemptTraceRecord, CompatPatchSummary, FlightRecordTrigger};
 use routecodex_v3_error::{V3AttemptRecoveryAction, V3ProviderFailureSessionScope};
 use routecodex_v3_provider_responses::*;
 use routecodex_v3_target::V3TargetCandidate;
 use serde_json::Value;
-use std::{
-    sync::{atomic::Ordering, Arc},
-    time::Duration,
-};
+use std::{sync::Arc, time::Duration};
 
 tokio::task_local! {
     static SNAPSHOT_CAPTURE: (bool, bool);
@@ -192,17 +188,6 @@ impl ReplayTemplate {
     }
 }
 
-fn trigger(control: &V3RequestExecutionControl, value: FlightRecordTrigger) {
-    if let Some(capture) = control
-        .flight_record
-        .lock()
-        .expect("flight record custody")
-        .as_mut()
-    {
-        capture.trigger(value);
-    }
-}
-
 /// Runs before business frames can commit. Replays never enter routing, health,
 /// active-key settlement, history normalization or tool execution.
 #[allow(clippy::too_many_arguments)]
@@ -221,9 +206,6 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
     // WebSocket data is already encoded in an opaque Provider envelope. HTTP
     // rejections are the only recovery input; preserve the native WS transport.
     if request.transport_kind() != V3ProviderTransportKind::Http {
-        control
-            .wire_dispatch_ordinal
-            .fetch_add(1, Ordering::Relaxed);
         return transport.send(request).await;
     }
     let target =
@@ -294,13 +276,6 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
         .provider_headers()
         .iter()
         .any(|h| h.name().eq_ignore_ascii_case("x-routecodex-debug"));
-    if request
-        .provider_headers()
-        .iter()
-        .any(|h| h.name().eq_ignore_ascii_case("x-routecodex-debug") && h.value() == "1")
-    {
-        trigger(control, FlightRecordTrigger::ExplicitDebug);
-    }
     let patched = if learned.has_entry(&selected.provider_id, &selected.model_id) {
         let body = template.body_mut()?;
         learned.apply(&selected.provider_id, &selected.model_id, body)
@@ -332,53 +307,7 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
         if let Some(auth) = &auth {
             request = request.with_resolved_auth(auth.clone());
         }
-        let ordinal = control
-            .wire_dispatch_ordinal
-            .fetch_add(1, Ordering::Relaxed)
-            + 1;
-        let request_bytes = control
-            .flight_record
-            .lock()
-            .expect("flight record custody")
-            .as_ref()
-            .map(|_| {
-                Arc::new(request.shared_json_body().unwrap_or_else(|| {
-                    Bytes::from(serde_json::to_vec(request.body()).expect("JSON wire encoding"))
-                }))
-            });
         let result = transport.send(request).await;
-        let status = match &result {
-            Ok(raw) => Some(raw.status()),
-            Err(V3ProviderError::HttpStatus { response }) => Some(response.status),
-            _ => None,
-        };
-        let mut trace = AttemptTraceRecord {
-            ordinal,
-            provider: selected.provider_id.clone(),
-            model: selected.model_id.clone(),
-            interface: selected.interface_id.clone(),
-            key_alias: selected.auth_alias.clone(),
-            upstream_status: status,
-            provider_request: request_bytes,
-            ..Default::default()
-        };
-        if let Err(V3ProviderError::HttpStatus { response }) = &result {
-            trace
-                .provider_response
-                .push(Arc::new(Bytes::copy_from_slice(&response.body)));
-            trace.response_headers = response
-                .headers
-                .iter()
-                .filter_map(|h| {
-                    String::from_utf8(h.value.clone())
-                        .ok()
-                        .map(|v| (h.name.clone(), v))
-                })
-                .collect();
-        }
-        if status.is_some_and(|s| !(200..300).contains(&s)) {
-            trigger(control, FlightRecordTrigger::ProviderHttpError);
-        }
         let action = match &result {
             Err(V3ProviderError::HttpStatus { response }) => {
                 let body = template.body_mut()?;
@@ -405,7 +334,6 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
         };
         let replay = match action {
             V3AttemptRecoveryAction::StripUnsupportedOptionalParameter { path } => {
-                trigger(control, FlightRecordTrigger::CompatSelfHeal);
                 let path = CompatPath::new(path).expect("recognized path");
                 let recorded = {
                     let body = template.body_mut()?;
@@ -413,10 +341,6 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
                         && path.remove(body)
                 };
                 if recorded {
-                    trace.compat_patches.push(CompatPatchSummary {
-                        path: path.as_str().into(),
-                        action: "remove".into(),
-                    });
                     Some(template.build())
                 } else {
                     None
@@ -434,18 +358,10 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
                 {
                     Ok(Some(refreshed)) => {
                         auth = Some(refreshed);
-                        trace.refresh_replay_outcome = Some("refreshed".into());
                         Some(Ok(refresh_request))
                     }
-                    Ok(None) => {
-                        trace.refresh_replay_outcome = Some("not_eligible".into());
-                        None
-                    }
-                    Err(error) => {
-                        trace.refresh_replay_outcome = Some("refresh_failed".into());
-                        trace
-                            .routing_transitions
-                            .push(format!("oauth_refresh_failed:{error}"));
+                    Ok(None) => None,
+                    Err(_) => {
                         // Refresh diagnostics must not replace the genuine HTTP
                         // witness or change Error's provider-health classification.
                         None
@@ -454,99 +370,12 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
             }
             V3AttemptRecoveryAction::None => None,
         };
-        if result
-            .as_ref()
-            .err()
-            .is_some_and(|e| !matches!(e, V3ProviderError::HttpStatus { .. }))
-        {
-            trigger(control, FlightRecordTrigger::AbnormalStreamTermination);
-        }
-        if let Some(capture) = control
-            .flight_record
-            .lock()
-            .expect("flight record custody")
-            .as_mut()
-        {
-            capture.record_attempt(trace);
-        }
         match replay {
             Some(next) => {
                 request = next?;
                 replaying = true;
             }
-            None => return result.map(|raw| retain_response(raw, control, ordinal)),
-        }
-    }
-}
-
-/// Retain shared handles into the existing Provider stream, including chunks
-/// preceding a late failure. No second byte accumulator is created.
-fn retain_response(
-    raw: V3ProviderResp14Raw,
-    control: &V3RequestExecutionControl,
-    ordinal: u32,
-) -> V3ProviderResp14Raw {
-    use futures_util::StreamExt;
-    if control
-        .flight_record
-        .lock()
-        .expect("flight record custody")
-        .is_none()
-    {
-        return raw;
-    }
-    let request_id = raw.request_id().to_owned();
-    let provider_id = raw.provider_id().to_owned();
-    let status = raw.status();
-    let headers = raw.headers().to_vec();
-    let profile = raw.compatibility_profile().map(str::to_owned);
-    let timeout = raw.sse_first_frame_timeout_ms();
-    let elapsed = raw.sse_first_frame_elapsed_ms();
-    match raw.into_body() {
-        V3ProviderResponseBody::Json(body) => {
-            if let Some(capture) = control
-                .flight_record
-                .lock()
-                .expect("flight record custody")
-                .as_mut()
-            {
-                if let Some(attempt) = capture.attempts.iter_mut().find(|a| a.ordinal == ordinal) {
-                    attempt.provider_response.push(Arc::new(body.clone()));
-                }
-            }
-            V3ProviderResp14Raw::from_json(request_id, provider_id, status, headers, body)
-                .with_compatibility_profile(profile)
-                .with_sse_first_frame_timeout_ms(timeout)
-                .with_sse_first_frame_elapsed_ms(elapsed)
-        }
-        V3ProviderResponseBody::Sse(stream) => {
-            let capture = control.flight_record.clone();
-            let retained = stream.inspect(move |item| {
-                if let Some(capture) = capture.lock().expect("flight record custody").as_mut() {
-                    match item {
-                        Ok(bytes) => {
-                            if let Some(attempt) =
-                                capture.attempts.iter_mut().find(|a| a.ordinal == ordinal)
-                            {
-                                attempt.response_format =
-                                    routecodex_v3_debug::FlightRecordResponseFormat::Sse;
-                                attempt.provider_response.push(Arc::new(bytes.clone()));
-                            }
-                        }
-                        Err(_) => capture.trigger(FlightRecordTrigger::AbnormalStreamTermination),
-                    }
-                }
-            });
-            V3ProviderResp14Raw::from_sse(
-                request_id,
-                provider_id,
-                status,
-                headers,
-                Box::pin(retained),
-            )
-            .with_compatibility_profile(profile)
-            .with_sse_first_frame_timeout_ms(timeout)
-            .with_sse_first_frame_elapsed_ms(elapsed)
+            None => return result,
         }
     }
 }
@@ -604,13 +433,4 @@ impl ProviderRequestEvidence {
             "headers":headers, "body":serde_json::from_slice::<Value>(&self.body).expect("retained JSON wire"),
             "streamIntent":if self.intent == V3ResponsesStreamIntent::Sse {"sse"} else {"json"}})
     }
-}
-
-pub(crate) fn diagnostics_triggered(control: &V3RequestExecutionControl) -> bool {
-    control
-        .flight_record
-        .lock()
-        .expect("flight record custody")
-        .as_ref()
-        .is_some_and(|capture| !capture.triggers.is_empty())
 }

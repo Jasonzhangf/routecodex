@@ -247,11 +247,10 @@ pub(crate) fn commit_route_policy_pending_nonfatal(
 
 pub(crate) fn should_capture_provider_snapshot(
     manifest: &routecodex_v3_config::V3Config05ManifestPublished,
-    control: &V3RequestExecutionControl,
+    _control: &V3RequestExecutionControl,
     stage: &str,
 ) -> bool {
     crate::attempt_recovery::capture_snapshot_stage(manifest, stage)
-        || crate::attempt_recovery::diagnostics_triggered(control)
 }
 
 pub(crate) fn capture_attempt_images(
