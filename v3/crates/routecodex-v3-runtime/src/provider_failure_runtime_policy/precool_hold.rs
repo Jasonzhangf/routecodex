@@ -95,7 +95,7 @@ impl V3ProviderFailureRuntimeHealth {
                 auth_alias,
                 model_id,
                 action,
-                self.observation_now_ms(now_ms),
+                now_ms,
             )?;
             record.state = deferred_health_state(&projection)?.into();
             record.failure_count = projection.failure_streak;
@@ -115,7 +115,6 @@ impl V3ProviderFailureRuntimeHealth {
                     .into(),
             );
         };
-        let now_ms = self.observation_now_ms(now_ms);
         if let Some(cooled) = self
             .store
             .record_provider_failure_action_if_cooled_for_interface(

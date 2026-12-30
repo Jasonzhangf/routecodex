@@ -50,7 +50,7 @@ impl V3ProviderFailureRuntimeHealth {
                 interface_id,
                 auth_alias,
                 model_id,
-                self.observation_now_ms(now_ms),
+                now_ms,
             )
             .map_err(|error| error.to_string())
     }
@@ -74,7 +74,7 @@ impl V3ProviderFailureRuntimeHealth {
                     interface_id,
                     auth_alias,
                     model_id,
-                    self.observation_now_ms(now_ms),
+                    now_ms,
                 )
                 .map_err(|error| error.to_string())?,
             _ => None,
@@ -112,7 +112,7 @@ impl V3ProviderFailureRuntimeHealth {
                 interface_id,
                 auth_alias,
                 model_id,
-                self.observation_now_ms(now_ms),
+                now_ms,
                 has_alternative,
                 error_signature,
             )
@@ -126,7 +126,6 @@ impl V3ProviderFailureRuntimeHealth {
             probe_owner: Default::default(),
             turn_limits: Default::default(),
             learned_compat: Default::default(),
-            observation_clock: None,
         }
     }
 
@@ -137,7 +136,6 @@ impl V3ProviderFailureRuntimeHealth {
             probe_owner: Default::default(),
             turn_limits: Default::default(),
             learned_compat: Default::default(),
-            observation_clock: None,
         }
     }
 
@@ -155,7 +153,6 @@ impl V3ProviderFailureRuntimeHealth {
             probe_owner: Default::default(),
             turn_limits: Default::default(),
             learned_compat: Default::default(),
-            observation_clock: None,
         }
     }
 
@@ -172,7 +169,6 @@ impl V3ProviderFailureRuntimeHealth {
             probe_owner: Default::default(),
             turn_limits: Default::default(),
             learned_compat: Default::default(),
-            observation_clock: None,
         }
     }
 
@@ -302,7 +298,7 @@ impl V3ProviderFailureRuntimeHealth {
                 interface_id,
                 auth_alias,
                 model_id,
-                self.observation_now_ms(now_ms),
+                now_ms,
             )
             .map_err(|error| error.to_string())
     }
@@ -355,7 +351,6 @@ impl V3ProviderFailureRuntimeHealth {
         failure_session_scope: &V3ProviderFailureSessionScope,
     ) -> V3SessionGlobalAvailabilityReader {
         V3SessionGlobalAvailabilityReader {
-            health: self.clone(),
             session: V3ProviderSessionAvailabilityReader::new(
                 self.store.clone(),
                 failure_session_scope.clone(),

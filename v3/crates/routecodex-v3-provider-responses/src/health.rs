@@ -603,16 +603,6 @@ impl V3ProviderHealthStore {
         let _ = self.flush_persistence();
     }
 
-    pub fn interrupt_http_403_streak(
-        &self,
-        _provider_id: &str,
-        _interface_id: &str,
-        _auth_alias: &str,
-        _model_id: &str,
-    ) -> Result<(), String> {
-        Ok(())
-    }
-
     fn projection_for_key(
         &self,
         key: &V3ProviderHealthKey,
@@ -770,26 +760,6 @@ impl V3ProviderHealthStore {
             self.publish_availability_change();
         }
         Ok(())
-    }
-
-    pub fn record_provider_key_success_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        now_ms: u64,
-    ) -> Result<V3ProviderKeyHealthProjection, String> {
-        let key = health_key(provider_id, interface_id, Some(auth_alias), Some(model_id));
-        let cleared = self.machine.record_success(&key, now_ms);
-        if cleared {
-            self.persist_best_effort();
-            self.publish_availability_change();
-        }
-        Ok(key_health_projection(
-            &self.projection_for_key(&key, now_ms),
-            self.machine.generation_for_key(&key),
-        ))
     }
 
     fn probe_permit_to_machine_permit(
