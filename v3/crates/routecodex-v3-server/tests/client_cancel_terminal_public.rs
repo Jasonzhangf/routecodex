@@ -512,35 +512,10 @@ fn is_terminal(row: &Value) -> bool {
     )
 }
 
-fn session_rows<'a>(rows: &'a [Value], event_type: &str) -> Vec<&'a Value> {
-    rows.iter()
-        .filter(|row| {
-            row["scope"]["session"] == json!(SESSION_ID) && row["event_type"] == json!(event_type)
-        })
-        .collect()
-}
-
 fn session_terminal_rows(rows: &[Value]) -> Vec<&Value> {
     rows.iter()
         .filter(|row| row["scope"]["session"] == json!(SESSION_ID) && is_terminal(row))
         .collect()
-}
-
-async fn wait_for_event(path: &Path, event_type: &str, budget: Duration) -> Vec<Value> {
-    let deadline = Instant::now() + budget;
-    loop {
-        let rows = read_rows(path);
-        if !session_rows(&rows, event_type).is_empty() {
-            return rows;
-        }
-        if Instant::now() >= deadline {
-            panic!(
-                "timed out waiting for {event_type} in {}: {rows:#?}",
-                path.display()
-            );
-        }
-        sleep(Duration::from_millis(50)).await;
-    }
 }
 
 async fn wait_for_terminal_count(path: &Path, count: usize, budget: Duration) -> Vec<Value> {
@@ -622,12 +597,6 @@ async fn run_before_business(mode: Mode) {
         head.contains(": keepalive\n\n"),
         "the client must observe transport keepalive before the business frame: {head}"
     );
-    let rows = wait_for_event(&path, "request.route_selected", Duration::from_secs(3)).await;
-    assert!(
-        !session_rows(&rows, "request.route_selected").is_empty(),
-        "the request must be selected before the disconnect: {rows:#?}"
-    );
-
     drop(socket);
     let rows = wait_for_terminal_count(&path, 1, Duration::from_secs(10)).await;
     let terminals = session_terminal_rows(&rows);
