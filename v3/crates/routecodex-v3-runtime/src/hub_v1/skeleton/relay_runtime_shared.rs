@@ -288,24 +288,44 @@ pub struct V3RelayProviderFailure {
     pub error_shape: V3RelayErrorShape,
 }
 
+impl V3RelayProviderFailure {
+    fn base(
+        status: u16,
+        provider_status: Option<u16>,
+        client_response: Value,
+        source_stage: &'static str,
+        error_shape: V3RelayErrorShape,
+    ) -> Self {
+        Self {
+            status,
+            provider_status,
+            provider_body_read_failure: None,
+            client_response,
+            source_stage,
+            attempt_source: None,
+            terminal_projection: None,
+            terminal_disposition: None,
+            error_operator_fault: None,
+            failed_attempt_evidence: None,
+            error_shape,
+        }
+    }
+}
+
 /// Keep a planning operator fault typed until the Relay failure output consumes
 /// it. Reselection retains any preceding provider witness in the terminalizer.
 pub(crate) fn provider_operator_fault_failure(
     fault: V3RelayErrorOperatorFault,
 ) -> V3RelayProviderFailure {
-    V3RelayProviderFailure {
-        status: 599,
-        provider_status: None,
-        provider_body_read_failure: None,
-        client_response: Value::Null,
-        source_stage: fault.policy_failure.source_stage,
-        attempt_source: None,
-        terminal_projection: None,
-        terminal_disposition: None,
-        error_operator_fault: Some(fault),
-        failed_attempt_evidence: None,
-        error_shape: V3RelayErrorShape::CodeStyle,
-    }
+    let mut failure = V3RelayProviderFailure::base(
+        599,
+        None,
+        Value::Null,
+        fault.policy_failure.source_stage,
+        V3RelayErrorShape::CodeStyle,
+    );
+    failure.error_operator_fault = Some(fault);
+    failure
 }
 
 /// code/status 风格错误提取（gemini / openai / responses 形状：`error.code` 或 `error.status`）。
@@ -429,12 +449,7 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
                 dispatched,
             ),
         );
-        failure.terminal_disposition = Some(
-            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                failure.terminal_disposition.take(),
-                state.last_external_http.take(),
-            ),
-        );
+        settle_fault_terminal_evidence(&mut failure, state.last_external_http.take());
         return Ok(Some(failure));
     }
     if failure.terminal_projection.is_some() && (active_keys.is_none() || episode.is_none()) {
@@ -477,9 +492,7 @@ pub(crate) async fn handle_provider_failure_with_response_code_and_active_keys(
                 ),
             );
             failure.error_operator_fault = Some(fault);
-            failure.terminal_disposition = Some(crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                failure.terminal_disposition.take(), state.last_external_http.take(),
-            ));
+            settle_fault_terminal_evidence(&mut failure, state.last_external_http.take());
             return Ok(Some(failure));
         }
     };
@@ -626,19 +639,13 @@ pub fn provider_http_failure(
     _provider_id: &str,
 ) -> V3RelayProviderFailure {
     let body = crate::provider_http_error::decode_provider_http_error(status, body, true);
-    V3RelayProviderFailure {
+    V3RelayProviderFailure::base(
         status,
-        provider_status: Some(status),
-        provider_body_read_failure: None,
-        client_response: body,
-        source_stage: "V3ProviderReqOutbound09TransportRequest",
-        attempt_source: None,
-        terminal_projection: None,
-        terminal_disposition: None,
-        error_operator_fault: None,
-        failed_attempt_evidence: None,
-        error_shape: V3RelayErrorShape::CodeStyle,
-    }
+        Some(status),
+        body,
+        "V3ProviderReqOutbound09TransportRequest",
+        V3RelayErrorShape::CodeStyle,
+    )
 }
 
 pub(crate) use crate::provider_http_witness::external_http_witness_from_provider_error;
@@ -913,38 +920,20 @@ pub fn provider_request_failure_with_body(
     client_response: Value,
     error_shape: V3RelayErrorShape,
 ) -> V3RelayProviderFailure {
-    V3RelayProviderFailure {
-        status: 502,
-        provider_status: None,
-        provider_body_read_failure: None,
-        client_response,
-        source_stage,
-        attempt_source: None,
-        terminal_projection: None,
-        terminal_disposition: None,
-        error_operator_fault: None,
-        failed_attempt_evidence: None,
-        error_shape,
-    }
+    V3RelayProviderFailure::base(502, None, client_response, source_stage, error_shape)
 }
 
 pub fn provider_http_failure_type_style(
     status: u16,
     client_response: Value,
 ) -> V3RelayProviderFailure {
-    V3RelayProviderFailure {
+    V3RelayProviderFailure::base(
         status,
-        provider_status: Some(status),
-        provider_body_read_failure: None,
+        Some(status),
         client_response,
-        source_stage: "V3ProviderReqOutbound09TransportRequest",
-        attempt_source: None,
-        terminal_projection: None,
-        terminal_disposition: None,
-        error_operator_fault: None,
-        failed_attempt_evidence: None,
-        error_shape: V3RelayErrorShape::TypeStyle,
-    }
+        "V3ProviderReqOutbound09TransportRequest",
+        V3RelayErrorShape::TypeStyle,
+    )
 }
 
 /// provider 运行时失败（共享版；gemini/openai/responses 形状；client_disconnect
@@ -1107,12 +1096,7 @@ pub fn terminalize_provider_failure_with_source(
         return failure;
     }
     if failure.error_operator_fault.is_some() {
-        failure.terminal_disposition = Some(
-            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                failure.terminal_disposition.take(),
-                last_external_http,
-            ),
-        );
+        settle_fault_terminal_evidence(&mut failure, last_external_http);
         return failure;
     }
     failure.client_response = json!({
@@ -1143,15 +1127,22 @@ fn finish_relay_terminal(
         }
         Err(fault) => {
             failure.error_operator_fault = Some(fault);
-            failure.terminal_disposition = Some(
-                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                    failure.terminal_disposition.take(),
-                    last_external_http,
-                ),
-            );
+            settle_fault_terminal_evidence(&mut failure, last_external_http);
         }
     }
     failure
+}
+
+fn settle_fault_terminal_evidence(
+    failure: &mut V3RelayProviderFailure,
+    last_external_http: Option<V3ExternalHttpWitness>,
+) {
+    failure.terminal_disposition = Some(
+        crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
+            failure.terminal_disposition.take(),
+            last_external_http,
+        ),
+    );
 }
 
 pub fn terminalize_provider_failure(
@@ -1165,12 +1156,7 @@ pub fn terminalize_provider_failure(
         return terminalize_provider_failure_with_source(failure, Some(source), last_external_http);
     }
     if failure.error_operator_fault.is_some() {
-        failure.terminal_disposition = Some(
-            crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                failure.terminal_disposition.take(),
-                last_external_http,
-            ),
-        );
+        settle_fault_terminal_evidence(&mut failure, last_external_http);
         return failure;
     }
     let (external_code, external_link_code) = failure_external_classification(&failure);
@@ -1197,12 +1183,7 @@ pub fn terminalize_provider_failure(
         Ok(source) => source,
         Err(fault) => {
             failure.error_operator_fault = Some(fault);
-            failure.terminal_disposition = Some(
-                crate::provider_failure_runtime_policy::sdk_fault_terminal_evidence(
-                    failure.terminal_disposition.take(),
-                    last_external_http,
-                ),
-            );
+            settle_fault_terminal_evidence(&mut failure, last_external_http);
             return failure;
         }
     };

@@ -97,6 +97,65 @@ pub(super) fn relay_failure_to_responses_failure(
     responses_failure
 }
 
+fn relay_request_failure_or_runtime(
+    error: V3ResponsesRelayRuntimeError,
+    provider_id: &str,
+) -> V3RelayProviderFailure {
+    let failure = provider_request_relay_failure(error, provider_id, None).unwrap_or_else(|err| {
+        super::responses_relay_failures::provider_runtime_failure(
+            V3ProviderError::Transport {
+                request_id: String::new(),
+                provider_id: provider_id.to_string(),
+                reason: err.to_string(),
+            },
+            provider_id,
+            None,
+        )
+    });
+    responses_failure_to_relay_failure(failure).0
+}
+
+fn relay_response_failure_or_runtime(
+    error: V3ResponsesRelayRuntimeError,
+    request_id: &str,
+    provider_id: &str,
+) -> (
+    V3RelayProviderFailure,
+    Option<routecodex_v3_error::V3InternalErrorCode>,
+) {
+    let failure = provider_response_stream_relay_failure(error, request_id, provider_id, None)
+        .unwrap_or_else(|err| {
+            super::responses_relay_failures::provider_runtime_failure(
+                V3ProviderError::ResponseBody {
+                    request_id: request_id.to_string(),
+                    provider_id: provider_id.to_string(),
+                    reason: err.to_string(),
+                },
+                provider_id,
+                None,
+            )
+        });
+    responses_failure_to_relay_failure(failure)
+}
+
+fn retryable_response_failure(
+    error: V3ResponsesRelayRuntimeError,
+    request_id: &str,
+    provider_id: &str,
+) -> Result<
+    (
+        V3RelayProviderFailure,
+        Option<routecodex_v3_error::V3InternalErrorCode>,
+    ),
+    V3RelayMaterializedResponseError,
+> {
+    let failure = provider_response_stream_relay_failure(error, request_id, provider_id, None)
+        .map_err(|err| {
+            V3RelayMaterializedResponseError::Fatal(V3RelayCoreError::Target(err.to_string()))
+        })?;
+    Ok(responses_failure_to_relay_failure(failure))
+}
+
 pub(crate) fn map_responses_relay_core_error(
     error: V3RelayCoreError,
 ) -> V3ResponsesRelayRuntimeError {
@@ -168,23 +227,10 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         error: super::V3ProviderCompatError,
         provider_id: &str,
     ) -> V3RelayProviderFailure {
-        let failure = provider_request_relay_failure(
+        relay_request_failure_or_runtime(
             V3ResponsesRelayRuntimeError::ProviderCompat(error),
             provider_id,
-            None,
         )
-        .unwrap_or_else(|err| {
-            super::responses_relay_failures::provider_runtime_failure(
-                V3ProviderError::Transport {
-                    request_id: String::new(),
-                    provider_id: provider_id.to_string(),
-                    reason: err.to_string(),
-                },
-                provider_id,
-                None,
-            )
-        });
-        responses_failure_to_relay_failure(failure).0
     }
 
     fn init_request_state(
@@ -195,13 +241,12 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
         invocation_source: V3HubInvocationSource,
         _options: &V3RelayExecutionOptions,
     ) -> Result<Self::RequestState, V3RelayCoreError> {
-        let _local_tool_output_ids =
-            find_responses_tool_output_ids(payload).map_err(|error| match error {
-                V3ResponsesRelayRuntimeError::ClientInboundCanonical(msg) => {
-                    V3RelayCoreError::ClientInboundCanonical(msg)
-                }
-                other => V3RelayCoreError::Target(other.to_string()),
-            })?;
+        validate_responses_tool_output_ids(payload).map_err(|error| match error {
+            V3ResponsesRelayRuntimeError::ClientInboundCanonical(msg) => {
+                V3RelayCoreError::ClientInboundCanonical(msg)
+            }
+            other => V3RelayCoreError::Target(other.to_string()),
+        })?;
         if payload
             .get("previous_response_id")
             .is_some_and(|value| !value.is_null())
@@ -271,19 +316,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             expected_intent,
             request.stream_intent(),
         ) {
-            let failure =
-                provider_request_relay_failure(error, provider_id, None).unwrap_or_else(|err| {
-                    super::responses_relay_failures::provider_runtime_failure(
-                        V3ProviderError::Transport {
-                            request_id: String::new(),
-                            provider_id: provider_id.to_string(),
-                            reason: err.to_string(),
-                        },
-                        provider_id,
-                        None,
-                    )
-                });
-            return Err(responses_failure_to_relay_failure(failure).0);
+            return Err(relay_request_failure_or_runtime(error, provider_id));
         }
         Ok(request)
     }
@@ -417,20 +450,7 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                     },
                     (_, error) => error,
                 };
-                let failure =
-                    provider_response_stream_relay_failure(error, request_id, provider_id, None)
-                        .unwrap_or_else(|err| {
-                            super::responses_relay_failures::provider_runtime_failure(
-                                V3ProviderError::ResponseBody {
-                                    request_id: request_id.to_string(),
-                                    provider_id: provider_id.to_string(),
-                                    reason: err.to_string(),
-                                },
-                                provider_id,
-                                None,
-                            )
-                        });
-                responses_failure_to_relay_failure(failure)
+                relay_response_failure_or_runtime(error, request_id, provider_id)
             })
         })
     }
@@ -453,18 +473,11 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
             ) {
                 Ok(value) => value,
                 Err(error) => {
-                    let failure = provider_response_stream_relay_failure(
+                    let (relay_failure, code) = retryable_response_failure(
                         V3ResponsesRelayRuntimeError::ProviderResponseProjection(error.to_string()),
                         input.request_id,
                         input.provider_id,
-                        None,
-                    )
-                    .map_err(|err| {
-                        V3RelayMaterializedResponseError::Fatal(V3RelayCoreError::Target(
-                            err.to_string(),
-                        ))
-                    })?;
-                    let (relay_failure, code) = responses_failure_to_relay_failure(failure);
+                    )?;
                     return Err(V3RelayMaterializedResponseError::Retryable(
                         relay_failure,
                         code,
@@ -491,19 +504,14 @@ impl V3RelayProtocolCodec for V3ResponsesRelayCodec {
                 &hook_provider_value,
             )
         {
-            let failure = provider_response_stream_relay_failure(
+            let (relay_failure, code) = retryable_response_failure(
                 crate::hub_v1::empty_provider_attempt_failure_with_response(
                     hook_provider_protocol,
                     Some(&hook_provider_value),
                 ),
                 input.request_id,
                 input.provider_id,
-                None,
-            )
-            .map_err(|err| {
-                V3RelayMaterializedResponseError::Fatal(V3RelayCoreError::Target(err.to_string()))
-            })?;
-            let (relay_failure, code) = responses_failure_to_relay_failure(failure);
+            )?;
             return Err(V3RelayMaterializedResponseError::Retryable(
                 relay_failure,
                 code,
@@ -738,21 +746,13 @@ pub(crate) fn execute_v3_responses_relay_runtime_inner<'a, T: ResponsesTransport
     })
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct V3ResponsesRelayToolOutputIds {
-    pub(crate) consumed_ids: Vec<String>,
-}
-
 const RESPONSES_RELAY_TOOL_OUTPUT_ITEM_TYPES: &[(&str, bool)] = &[
     ("function_call_output", true),
     ("custom_tool_call_output", true),
     ("tool_call_output", true),
 ];
 
-pub(crate) fn find_responses_tool_output_ids(
-    payload: &Value,
-) -> Result<V3ResponsesRelayToolOutputIds, V3ResponsesRelayRuntimeError> {
-    let mut ids = V3ResponsesRelayToolOutputIds::default();
+fn validate_responses_tool_output_ids(payload: &Value) -> Result<(), V3ResponsesRelayRuntimeError> {
     for item in payload
         .get("input")
         .and_then(Value::as_array)
@@ -772,29 +772,24 @@ pub(crate) fn find_responses_tool_output_ids(
         if !is_tool_output {
             continue;
         }
-        let id = item
+        let has_id = item
             .get("call_id")
             .or_else(|| item.get("tool_call_id"))
             .and_then(Value::as_str)
-            .filter(|value| !value.is_empty());
-        let Some(id) = id else {
-            // 命名无配对输出（name+namespace，无 call_id）是合法客户端语义：
-            // 它没有可消费的 call 身份，身份由 name/namespace 承载，下游 canonical
-            // 保留该身份且不得伪造 call_id。只有既无 call_id 又无 name 才是畸形输入。
-            if item
+            .is_some_and(|value| !value.is_empty());
+        // 命名无配对输出（name+namespace，无 call_id）是合法客户端语义：身份由
+        // name/namespace 承载，下游 canonical 保留该身份且不得伪造 call_id。
+        // 只有既无 call_id 又无 name 才是畸形输入。
+        if !has_id
+            && item
                 .get("name")
                 .and_then(Value::as_str)
-                .is_some_and(|value| !value.trim().is_empty())
-            {
-                continue;
-            }
+                .is_none_or(|value| value.trim().is_empty())
+        {
             return Err(V3ResponsesRelayRuntimeError::ClientInboundCanonical(
                 "Responses tool output requires call_id".to_string(),
             ));
-        };
-        if !ids.consumed_ids.iter().any(|existing| existing == id) {
-            ids.consumed_ids.push(id.to_owned());
         }
     }
-    Ok(ids)
+    Ok(())
 }

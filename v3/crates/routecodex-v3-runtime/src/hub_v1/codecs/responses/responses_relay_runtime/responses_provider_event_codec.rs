@@ -1,7 +1,9 @@
 use super::*;
 use crate::hub_v1::relay_sse_hooks::V3RelaySseHookCatalog;
+#[cfg(test)]
+use routecodex_v3_protocol_ir::relay_provider_sse;
 use routecodex_v3_protocol_ir::relay_provider_sse::{
-    self, RelayProviderSseError, RelayProviderSseObservation,
+    RelayProviderSseError, RelayProviderSseObservation,
 };
 
 impl RelayProviderSseObservation for V3RuntimeStreamObservation {
@@ -123,41 +125,7 @@ pub(super) fn observe_v3_runtime_responses_sse_transport_chunk_typed_with_hook(
     .map_err(Into::into)
 }
 
-#[allow(dead_code)]
-pub(super) fn observe_v3_runtime_responses_sse_semantic_frame_typed(
-    frame: &routecodex_v3_sse::SseTransportIn03ValidatedFrameStream,
-    observation: &V3RuntimeStreamObservation,
-    reducer: &mut V3ResponsesSseReducerState,
-) -> Result<Option<Value>, V3ResponsesRelayRuntimeError> {
-    let mut hook = V3ResponsesRelayTypedSemanticHook {
-        observation,
-        catalog: compile_v3_hub_relay_response_hooks().typed_sse_catalog(),
-    };
-    observe_v3_runtime_responses_sse_semantic_frame_typed_with_hook(
-        frame,
-        observation,
-        reducer,
-        &mut hook,
-    )
-}
-
-#[allow(dead_code)]
-pub(super) fn observe_v3_runtime_responses_sse_semantic_frame_typed_with_hook(
-    frame: &routecodex_v3_sse::SseTransportIn03ValidatedFrameStream,
-    observation: &V3RuntimeStreamObservation,
-    reducer: &mut V3ResponsesSseReducerState,
-    hook: &mut impl V3ResponsesSseSemanticHook,
-) -> Result<Option<Value>, V3ResponsesRelayRuntimeError> {
-    relay_provider_sse::observe_responses_sse_semantic_frame_typed_with_hook(
-        frame,
-        Some(observation),
-        reducer,
-        hook,
-    )
-    .map_err(Into::into)
-}
-
-#[allow(dead_code)]
+#[cfg(test)]
 fn apply_v3_typed_responses_event(
     event: &Value,
     reducer: &mut V3ResponsesSseReducerState,
@@ -173,26 +141,12 @@ fn apply_v3_typed_responses_event(
     .map_err(Into::into)
 }
 
-#[allow(dead_code)]
-fn build_typed_responses_terminal_response(
-    event: &Value,
-    reducer: &V3ResponsesSseReducerState,
-    terminal_original_slots: &[usize],
-) -> Result<Value, V3ResponsesRelayRuntimeError> {
-    relay_provider_sse::build_relay_responses_terminal_response(
-        event,
-        reducer,
-        terminal_original_slots,
-    )
-    .map_err(Into::into)
-}
-
-#[allow(dead_code)]
+#[cfg(test)]
 fn is_supported_typed_responses_event(event_type: &str) -> bool {
     relay_provider_sse::is_supported_typed_responses_event(event_type)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) fn extract_v3_provider_event_error(
     payload: &Value,
 ) -> Option<V3ResponsesRelayRuntimeError> {

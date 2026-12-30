@@ -12,21 +12,7 @@ pub(super) fn provider_failure_output(
         trace,
         "terminal OpenAI Chat provider failure must carry typed Error06 projection",
     );
-    V3OpenAiChatRelayRuntimeOutput {
-        status: out.status,
-        terminal_disposition: out.terminal_disposition,
-        client_body: V3OpenAiChatRelayClientBody::Json(out.body),
-        node_trace: out.node_trace,
-        error_chain: out.error_chain,
-        error_class: out.error_class,
-        error_detail: out.error_detail,
-        observability: None,
-        stream_observation: None,
-        provider_snapshots: None,
-        provider_failure_attempts,
-        diagnostic_source: Some(out.diagnostic_source),
-        diagnostic_cause: out.diagnostic_cause,
-    }
+    V3RelayCodecOutput::relay_failure(out, provider_failure_attempts)
 }
 
 pub(super) fn error_output(
@@ -49,21 +35,7 @@ pub(super) fn error_output_from_projection(
     let out = crate::hub_v1::relay_failure_output::assemble_local_error_output(
         projected, trace, false, None,
     );
-    V3OpenAiChatRelayRuntimeOutput {
-        status: out.status,
-        terminal_disposition: out.terminal_disposition,
-        client_body: V3OpenAiChatRelayClientBody::Json(out.body),
-        node_trace: out.node_trace,
-        error_chain: out.error_chain,
-        error_class: out.error_class,
-        error_detail: out.error_detail,
-        provider_failure_attempts: Vec::new(),
-        diagnostic_source: Some(out.diagnostic_source),
-        diagnostic_cause: out.diagnostic_cause,
-        observability: None,
-        stream_observation: None,
-        provider_snapshots: None,
-    }
+    V3RelayCodecOutput::relay_failure(out, Vec::new())
 }
 
 #[cfg(test)]

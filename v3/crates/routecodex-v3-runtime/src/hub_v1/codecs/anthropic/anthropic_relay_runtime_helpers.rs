@@ -274,18 +274,10 @@ fn provider_runtime_failure(error: V3ProviderError, provider_id: &str) -> V3Rela
     failure
 }
 
-fn provider_failure_output(
-    failure: V3RelayProviderFailure,
-    trace: Vec<&'static str>,
+fn output_from_relay_failure(
+    out: crate::hub_v1::relay_failure_output::RelayFailureOutput,
     provider_failure_attempts: Vec<V3RuntimeProviderFailureObservation>,
 ) -> V3AnthropicRelayRuntimeOutput {
-    let out = crate::hub_v1::relay_failure_output::assemble_relay_failure_output(
-        failure.error_operator_fault,
-        failure.terminal_projection,
-        failure.terminal_disposition,
-        trace,
-        "terminal Anthropic provider failure must carry typed Error06 projection",
-    );
     V3AnthropicRelayRuntimeOutput {
         status: out.status,
         terminal_disposition: out.terminal_disposition,
@@ -302,6 +294,21 @@ fn provider_failure_output(
     }
 }
 
+fn provider_failure_output(
+    failure: V3RelayProviderFailure,
+    trace: Vec<&'static str>,
+    provider_failure_attempts: Vec<V3RuntimeProviderFailureObservation>,
+) -> V3AnthropicRelayRuntimeOutput {
+    let out = crate::hub_v1::relay_failure_output::assemble_relay_failure_output(
+        failure.error_operator_fault,
+        failure.terminal_projection,
+        failure.terminal_disposition,
+        trace,
+        "terminal Anthropic provider failure must carry typed Error06 projection",
+    );
+    output_from_relay_failure(out, provider_failure_attempts)
+}
+
 fn error_output_from_projection(
     projected: Result<
         routecodex_v3_error::V3Error06ClientProjected,
@@ -312,20 +319,7 @@ fn error_output_from_projection(
     let out = crate::hub_v1::relay_failure_output::assemble_local_error_output(
         projected, trace, false, None,
     );
-    V3AnthropicRelayRuntimeOutput {
-        status: out.status,
-        terminal_disposition: out.terminal_disposition,
-        client_response: out.body,
-        client_body: V3AnthropicRelayClientBody::Json,
-        node_trace: out.node_trace,
-        error_chain: out.error_chain,
-        observability: None,
-        provider_failure_attempts: Vec::new(),
-        diagnostic_source: Some(out.diagnostic_source),
-        diagnostic_cause: out.diagnostic_cause,
-        stream_observation: None,
-        provider_snapshots: None,
-    }
+    output_from_relay_failure(out, Vec::new())
 }
 
 /// Anthropic client 响应 usage 归一化提取：JSON 路径 client_response 是 message

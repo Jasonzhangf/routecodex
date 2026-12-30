@@ -111,7 +111,7 @@ pub struct V3ResponsesRelayRuntimeOutput {
     pub diagnostic_cause: Option<V3Error01SourceRaised>,
     pub stream_observation: Option<V3RuntimeStreamObservation>,
     pub finalized_response: Option<Value>,
-    pub provider_snapshots: Option<V3ResponsesRelayProviderSnapshots>,
+    pub provider_snapshots: Option<V3RelayProviderSnapshots>,
     pub protocol_direct_handoff: Option<V3ResponsesProtocolDirectHandoff>,
     /// Request-local execution custody retained for Server flight-record closeout.
     pub request_execution_control: Option<crate::nodes::V3RequestExecutionControl>,
@@ -175,12 +175,6 @@ impl V3ResponsesRelayProviderSnapshotCapture {
             provider_response,
         }
     }
-}
-
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct V3ResponsesRelayProviderSnapshots {
-    pub provider_request: Option<Value>,
-    pub provider_response: Option<Value>,
 }
 
 /// Provider-wire evidence carried beside relay output until the server snapshot
@@ -785,15 +779,137 @@ pub(crate) struct V3LiveSnapProviderSnapshotState {
 }
 
 impl V3LiveSnapProviderSnapshotRecorder {
+    fn lock(
+        &self,
+        request_id: &str,
+        provider_id: &str,
+    ) -> Result<std::sync::MutexGuard<'_, V3LiveSnapProviderSnapshotState>, V3ProviderError> {
+        self.inner.lock().map_err(|_| V3ProviderError::Transport {
+            request_id: request_id.to_string(),
+            provider_id: provider_id.to_string(),
+            reason: "V3 live snap provider snapshot recorder lock is poisoned".to_string(),
+        })
+    }
+
+    fn error_identity(error: &V3ProviderError) -> (String, String) {
+        match error {
+            V3ProviderError::HttpStatus { response } => {
+                (response.request_id.clone(), response.provider_id.clone())
+            }
+            V3ProviderError::InvalidWireBody { request_id }
+            | V3ProviderError::InvalidStreamIntent { request_id }
+            | V3ProviderError::NamespaceToolFlattenFailed { request_id, .. }
+            | V3ProviderError::FunctionToolShapeFailed { request_id, .. }
+            | V3ProviderError::InvalidDataImage { request_id, .. } => {
+                (request_id.clone(), "unknown".to_string())
+            }
+            V3ProviderError::Transport {
+                request_id,
+                provider_id,
+                ..
+            }
+            | V3ProviderError::ResponseBodyUnreadable {
+                request_id,
+                provider_id,
+                ..
+            }
+            | V3ProviderError::InternalTransport {
+                request_id,
+                provider_id,
+                ..
+            }
+            | V3ProviderError::WebSocketTransport {
+                request_id,
+                provider_id,
+                ..
+            }
+            | V3ProviderError::WebSocketProtocol {
+                request_id,
+                provider_id,
+                ..
+            }
+            | V3ProviderError::WebSocketProviderEvent {
+                request_id,
+                provider_id,
+                ..
+            }
+            | V3ProviderError::UnexpectedContentType {
+                request_id,
+                provider_id,
+                ..
+            }
+            | V3ProviderError::SseBodyRead {
+                request_id,
+                provider_id,
+                ..
+            }
+            | V3ProviderError::ResponseBody {
+                request_id,
+                provider_id,
+                ..
+            }
+            | V3ProviderError::MalformedSse {
+                request_id,
+                provider_id,
+                ..
+            }
+            | V3ProviderError::ClientDisconnect {
+                request_id,
+                provider_id,
+            }
+            | V3ProviderError::ConcurrencyBusy {
+                request_id,
+                provider_id,
+            }
+            | V3ProviderError::ProviderModelBindingMismatch {
+                request_id,
+                provider_id,
+                ..
+            }
+            | V3ProviderError::InvalidBaseUrl {
+                request_id,
+                provider_id,
+                ..
+            }
+            | V3ProviderError::MissingAuthSecret {
+                request_id,
+                provider_id,
+                ..
+            }
+            | V3ProviderError::AuthSecretRead {
+                request_id,
+                provider_id,
+                ..
+            }
+            | V3ProviderError::OAuthCredential {
+                request_id,
+                provider_id,
+                ..
+            }
+            | V3ProviderError::NotSent {
+                request_id,
+                provider_id,
+                ..
+            } => (request_id.clone(), provider_id.clone()),
+        }
+    }
+
+    fn response_entry_mut<'a>(
+        state: &'a mut V3LiveSnapProviderSnapshotState,
+        attempt: usize,
+    ) -> Option<&'a mut Value> {
+        state
+            .responses
+            .iter_mut()
+            .rev()
+            .find(|entry| entry.get("attempt").and_then(Value::as_u64) == Some(attempt as u64))
+    }
+
     pub(crate) fn record_provider_request(
         &self,
         request: &V3Transport13ResponsesHttpRequest,
     ) -> Result<usize, V3ProviderError> {
-        let mut state = self.inner.lock().map_err(|_| V3ProviderError::Transport {
-            request_id: request.request_id().to_string(),
-            provider_id: request.provider_id().to_string(),
-            reason: "V3 live snap provider request recorder lock is poisoned".to_string(),
-        })?;
+        let mut state = self.lock(request.request_id(), request.provider_id())?;
         let attempt = state.requests.len() + 1;
         state.requests.push(json!({
             "attempt": attempt,
@@ -884,96 +1000,10 @@ impl V3LiveSnapProviderSnapshotRecorder {
                 &response.headers,
                 &response.body,
             ),
-            V3ProviderError::Transport {
-                request_id,
-                provider_id,
-                ..
+            other => {
+                let (request_id, provider_id) = Self::error_identity(other);
+                self.record_transport_provider_error(attempt, &request_id, &provider_id, other)
             }
-            | V3ProviderError::ResponseBodyUnreadable {
-                request_id,
-                provider_id,
-                ..
-            }
-            | V3ProviderError::InternalTransport {
-                request_id,
-                provider_id,
-                ..
-            }
-            | V3ProviderError::WebSocketTransport {
-                request_id,
-                provider_id,
-                ..
-            }
-            | V3ProviderError::SseBodyRead {
-                request_id,
-                provider_id,
-                ..
-            }
-            | V3ProviderError::WebSocketProtocol {
-                request_id,
-                provider_id,
-                ..
-            }
-            | V3ProviderError::WebSocketProviderEvent {
-                request_id,
-                provider_id,
-                ..
-            }
-            | V3ProviderError::UnexpectedContentType {
-                request_id,
-                provider_id,
-                ..
-            }
-            | V3ProviderError::ResponseBody {
-                request_id,
-                provider_id,
-                ..
-            }
-            | V3ProviderError::MalformedSse {
-                request_id,
-                provider_id,
-                ..
-            }
-            | V3ProviderError::ClientDisconnect {
-                request_id,
-                provider_id,
-            }
-            | V3ProviderError::ConcurrencyBusy {
-                request_id,
-                provider_id,
-            } => self.record_transport_provider_error(attempt, request_id, provider_id, error),
-            V3ProviderError::ProviderModelBindingMismatch {
-                request_id,
-                provider_id,
-                ..
-            } => self.record_transport_provider_error(attempt, request_id, provider_id, error),
-            V3ProviderError::InvalidWireBody { request_id }
-            | V3ProviderError::InvalidStreamIntent { request_id }
-            | V3ProviderError::InvalidDataImage { request_id, .. }
-            | V3ProviderError::NamespaceToolFlattenFailed { request_id, .. }
-            | V3ProviderError::FunctionToolShapeFailed { request_id, .. } => {
-                self.record_transport_provider_error(attempt, request_id, "unknown", error)
-            }
-            V3ProviderError::InvalidBaseUrl {
-                request_id,
-                provider_id,
-                ..
-            }
-            | V3ProviderError::MissingAuthSecret {
-                request_id,
-                provider_id,
-                ..
-            }
-            | V3ProviderError::AuthSecretRead {
-                request_id,
-                provider_id,
-                ..
-            }
-            | V3ProviderError::OAuthCredential {
-                request_id,
-                provider_id,
-                ..
-            } => self.record_transport_provider_error(attempt, request_id, provider_id, error),
         }
     }
 
@@ -986,11 +1016,7 @@ impl V3LiveSnapProviderSnapshotRecorder {
         headers: &[V3ProviderResponseHeader],
         body: &[u8],
     ) -> Result<(), V3ProviderError> {
-        let mut state = self.inner.lock().map_err(|_| V3ProviderError::Transport {
-            request_id: request_id.to_string(),
-            provider_id: provider_id.to_string(),
-            reason: "V3 live snap provider response recorder lock is poisoned".to_string(),
-        })?;
+        let mut state = self.lock(request_id, provider_id)?;
         state.responses.push(json!({
             "attempt": attempt,
             "response": {
@@ -1013,11 +1039,7 @@ impl V3LiveSnapProviderSnapshotRecorder {
         status: u16,
         headers: &[V3ProviderResponseHeader],
     ) -> Result<(), V3ProviderError> {
-        let mut state = self.inner.lock().map_err(|_| V3ProviderError::Transport {
-            request_id: request_id.to_string(),
-            provider_id: provider_id.to_string(),
-            reason: "V3 live snap provider response recorder lock is poisoned".to_string(),
-        })?;
+        let mut state = self.lock(request_id, provider_id)?;
         state.responses.push(json!({
             "attempt": attempt,
             "response": {
@@ -1039,16 +1061,8 @@ impl V3LiveSnapProviderSnapshotRecorder {
         provider_id: &str,
         chunk: &[u8],
     ) -> Result<(), V3ProviderError> {
-        let mut state = self.inner.lock().map_err(|_| V3ProviderError::Transport {
-            request_id: request_id.to_string(),
-            provider_id: provider_id.to_string(),
-            reason: "V3 live snap provider response recorder lock is poisoned".to_string(),
-        })?;
-        let Some(Value::String(raw_sse)) = state
-            .responses
-            .iter_mut()
-            .rev()
-            .find(|entry| entry.get("attempt").and_then(Value::as_u64) == Some(attempt as u64))
+        let mut state = self.lock(request_id, provider_id)?;
+        let Some(Value::String(raw_sse)) = Self::response_entry_mut(&mut state, attempt)
             .and_then(|entry| entry.pointer_mut("/response/rawSse"))
         else {
             return Err(V3ProviderError::Transport {
@@ -1070,17 +1084,8 @@ impl V3LiveSnapProviderSnapshotRecorder {
         provider_id: &str,
         error: &V3ProviderError,
     ) -> Result<(), V3ProviderError> {
-        let mut state = self.inner.lock().map_err(|_| V3ProviderError::Transport {
-            request_id: request_id.to_string(),
-            provider_id: provider_id.to_string(),
-            reason: "V3 live snap provider response recorder lock is poisoned".to_string(),
-        })?;
-        let Some(entry) = state
-            .responses
-            .iter_mut()
-            .rev()
-            .find(|entry| entry.get("attempt").and_then(Value::as_u64) == Some(attempt as u64))
-        else {
+        let mut state = self.lock(request_id, provider_id)?;
+        let Some(entry) = Self::response_entry_mut(&mut state, attempt) else {
             return Err(V3ProviderError::Transport {
                 request_id: request_id.to_string(),
                 provider_id: provider_id.to_string(),
@@ -1102,11 +1107,7 @@ impl V3LiveSnapProviderSnapshotRecorder {
         provider_id: &str,
         error: &V3ProviderError,
     ) -> Result<(), V3ProviderError> {
-        let mut state = self.inner.lock().map_err(|_| V3ProviderError::Transport {
-            request_id: request_id.to_string(),
-            provider_id: provider_id.to_string(),
-            reason: "V3 live snap provider response recorder lock is poisoned".to_string(),
-        })?;
+        let mut state = self.lock(request_id, provider_id)?;
         state.responses.push(json!({
             "attempt": attempt,
             "response": {
@@ -1149,8 +1150,8 @@ impl V3LiveSnapProviderSnapshotRecorder {
         self,
         capture_provider_request: bool,
         capture_provider_response: bool,
-    ) -> V3ResponsesRelayProviderSnapshots {
-        V3ResponsesRelayProviderSnapshots {
+    ) -> V3RelayProviderSnapshots {
+        V3RelayProviderSnapshots {
             provider_request: capture_provider_request
                 .then(|| self.provider_request_payload())
                 .flatten(),
