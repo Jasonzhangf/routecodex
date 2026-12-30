@@ -180,7 +180,6 @@ type = "responses"
 base_url = "http://{addr}/v1"
 default_model = "wire"
 auth = {{ type = "api_key", entries = [{{ alias = "key", env = "AA8D483_KEY" }}] }}
-health = {{ enabled = false }}
 [providers.strict.models.wire]
 wire_name = "wire"
 aliases = ["client"]

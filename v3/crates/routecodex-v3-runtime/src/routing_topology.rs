@@ -59,23 +59,6 @@ pub fn project_v3_routing_topology_with_active_keys(
     let server = manifest.servers.get(server_id)?;
     let group = manifest.route_groups.get(&server.routing_group)?;
 
-    let mut cooldown_by_identity: BTreeMap<(String, String, Option<String>, String), i64> =
-        BTreeMap::new();
-    for entry in health.store().cooldown_entries(now_ms) {
-        let key = (
-            entry.provider_id,
-            entry.interface_id,
-            entry.model_id,
-            entry.auth_alias.unwrap_or_default(),
-        );
-        if let Some(remaining) = entry.remaining_ms {
-            cooldown_by_identity
-                .entry(key)
-                .and_modify(|existing| *existing = (*existing).max(remaining))
-                .or_insert(remaining);
-        }
-    }
-
     let learned_by_model = collect_learned_paths_for_server(health, server_id);
 
     let mut pools = Vec::new();
@@ -105,22 +88,7 @@ pub fn project_v3_routing_topology_with_active_keys(
                 .interface
                 .clone()
                 .unwrap_or_else(|| "default".to_string());
-            let cooldown_remaining_ms = cooldown_by_identity
-                .get(&(
-                    provider_id.clone(),
-                    interface_id.clone(),
-                    Some(model_id.clone()),
-                    key_alias.clone(),
-                ))
-                .or_else(|| {
-                    cooldown_by_identity.get(&(
-                        provider_id.clone(),
-                        interface_id.clone(),
-                        None,
-                        key_alias.clone(),
-                    ))
-                })
-                .copied();
+            let cooldown_remaining_ms = None;
             let (facts, verdict) = routecodex_v3_target::collect_v3_topology_target_live_facts(
                 routecodex_v3_target::V3TopologyTargetFactInput {
                     manifest,

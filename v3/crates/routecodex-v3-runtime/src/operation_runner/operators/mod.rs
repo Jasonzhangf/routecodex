@@ -10,6 +10,7 @@ thread_local! {
 pub(crate) fn err01_execution_count_for_test() -> usize {
     ERR01_EXECUTIONS.with(std::cell::Cell::get)
 }
+#[cfg(test)]
 mod err02_classified;
 
 pub(super) use capture_client_json::{
@@ -17,6 +18,7 @@ pub(super) use capture_client_json::{
 };
 pub(crate) use err01_source_raised::run_v3_err01_source_raised_operator;
 pub use err01_source_raised::V3Err01SourceInput;
+#[cfg(test)]
 pub(crate) use err02_classified::run_v3_err02_classified_operator;
 mod err06_client_projected;
 

@@ -217,7 +217,6 @@ pub enum V3HubResourceKind {
     Debug,
     Error,
     Snapshot,
-    ProviderHealth,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -606,8 +605,6 @@ pub struct V3ProviderAuthoringConfig {
     #[serde(default)]
     pub concurrency: Option<V3ProviderConcurrencyAuthoringConfig>,
     #[serde(default)]
-    pub health: Option<V3ProviderHealthAuthoringConfig>,
-    #[serde(default)]
     pub provider_request_cleanup: V3ProviderRequestCleanupAuthoringConfig,
     #[serde(default)]
     pub reasoning_effort: Option<V3ReasoningEffort>,
@@ -676,12 +673,6 @@ pub fn default_provider_sse_first_frame_timeout_ms() -> u64 {
 pub struct V3ProviderRequestCleanupAuthoringConfig {
     #[serde(default)]
     pub historical_fields: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct V3ProviderHealthAuthoringConfig {
-    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1216,7 +1207,6 @@ pub struct V3ProviderManifest {
     pub model_failover: Option<V3ProviderModelFailover>,
     pub models: BTreeMap<String, V3ProviderModelManifest>,
     pub concurrency: Option<V3ProviderConcurrencyAuthoringConfig>,
-    pub health: Option<V3ProviderHealthAuthoringConfig>,
     pub provider_request_cleanup: V3ProviderRequestCleanupAuthoringConfig,
     pub reasoning_effort: Option<V3ReasoningEffort>,
     pub compatibility_profile: Option<String>,

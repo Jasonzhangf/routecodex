@@ -35,15 +35,9 @@ use crate::operation_runner::{
 };
 use crate::provider_failure_observation::V3RuntimeProviderFailedAttemptEvidence;
 pub(crate) use events::v3_relay_provider_policy_now_epoch_ms;
-pub use probe_lifecycle::V3ProviderDiagnosticOutcome;
-pub(crate) use {
-    events::{
-        build_v3_relay_provider_failure_policy_event, V3RelayProviderFailurePolicyEventInput,
-    },
-    health::classify_v3_provider_health_source_via_err02,
+pub(crate) use events::{
+    build_v3_relay_provider_failure_policy_event, V3RelayProviderFailurePolicyEventInput,
 };
-
-pub(crate) const V3_PROVIDER_HEALTH_PROBE_MAX_CONCURRENCY: usize = 4;
 
 #[derive(Debug)]
 pub enum V3ProviderHealthProbeFailure {
@@ -702,7 +696,7 @@ pub(crate) fn prepare_selected_dispatch(
     let failed_retry = episode
         .as_ref()
         .is_some_and(|episode| episode.can_retry(true));
-    let authorization = match refresh_selected_dispatch(
+    if let Err(reason) = refresh_selected_dispatch(
         selected,
         expanded,
         keys,
@@ -713,34 +707,17 @@ pub(crate) fn prepare_selected_dispatch(
         now_ms,
         transport_is_offline,
     ) {
-        Ok(action) => action,
-        Err(reason) => {
-            if failed_retry || reason == V3SelectionInvalidation::Unavailable {
-                control.record_undispatched_identity_skip(candidate.active_key_identity());
-            }
-            return Ok(false);
+        if failed_retry || reason == V3SelectionInvalidation::Unavailable {
+            control.record_undispatched_identity_skip(candidate.active_key_identity());
         }
-    };
-    if authorization == routecodex_v3_target::V3DispatchAuthorization::AcquireTrial
-        && !health.acquire_business_recovery_trial(
-            control,
-            &candidate.provider_id,
-            &candidate.interface_id,
-            &candidate.auth_alias,
-            &candidate.model_id,
-            now_ms,
-        )?
-    {
-        control.record_undispatched_identity_skip(candidate.active_key_identity());
         return Ok(false);
     }
     let ready = begin_v3_active_dispatch(
         selected,
         keys,
         episode,
-        control,
         now_ms.saturating_add(started.elapsed().as_millis() as u64),
-    )?;
+    );
     if !ready && failed_retry {
         control.record_undispatched_identity_skip(candidate.active_key_identity());
     }
@@ -751,9 +728,8 @@ pub(crate) fn begin_v3_active_dispatch(
     selected: &V3Target10ConcreteProviderSelected,
     keys: Option<&routecodex_v3_target::V3ActiveKeySelectionState>,
     mut episode: Option<&mut routecodex_v3_target::V3ActiveKeyEpisode>,
-    control: &crate::execution_control::V3RequestExecutionControl,
     now_ms: u64,
-) -> Result<bool, String> {
+) -> bool {
     let current = V3TargetInterpreter::candidate_admitted(&selected.candidate, now_ms)
         && match episode.as_deref_mut() {
             Some(episode) => {
@@ -765,19 +741,11 @@ pub(crate) fn begin_v3_active_dispatch(
             None => selected.active_selection.is_none(),
         };
     if !current {
-        control
-            .cancel_business_recovery_trial(
-                &selected.candidate.provider_id,
-                &selected.candidate.interface_id,
-                &selected.candidate.auth_alias,
-                &selected.candidate.model_id,
-            )
-            .map_err(|error| error.to_string())?;
         if let Some(episode) = episode {
             episode.cancel();
         }
     }
-    Ok(current)
+    current
 }
 
 /// Selection storage is an internal control diagnostic, never another
@@ -1191,7 +1159,6 @@ impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
 #[derive(Debug, Clone)]
 pub struct V3ProviderFailureRuntimeHealth {
     store: V3ProviderHealthStore,
-    probe_owner: std::sync::Arc<std::sync::Mutex<Option<probe_lifecycle::V3ManagedProbeSender>>>,
     turn_limits: Arc<std::sync::Mutex<V3ConversationTurnLimits>>,
     pub(crate) learned_compat:
         Arc<std::sync::Mutex<BTreeMap<String, Arc<provider_compat_core::LearnedCompatDenylist>>>>,
@@ -1326,13 +1293,11 @@ impl V3ProviderSchedulingReader for V3ProviderFailureRuntimeHealth {
 pub(crate) type V3SessionGlobalAvailabilityReader = V3ProviderSessionAvailabilityReader;
 
 mod health;
-mod precool_hold;
 
 impl From<V3ProviderHealthStore> for V3ProviderFailureRuntimeHealth {
     fn from(store: V3ProviderHealthStore) -> Self {
         Self {
             store,
-            probe_owner: Default::default(),
             turn_limits: Default::default(),
             learned_compat: Default::default(),
         }
@@ -1481,49 +1446,27 @@ pub(crate) fn attempt_recovery(
 }
 
 pub(crate) struct V3SharedProviderFailureHealthInput<'a> {
-    pub(crate) provider_health: &'a V3ProviderFailureRuntimeHealth,
-    pub(crate) recovery_control: Option<&'a crate::execution_control::V3RequestExecutionControl>,
-    pub(crate) selected: &'a V3Target10ConcreteProviderSelected,
     pub(crate) candidate_key: &'a str,
-    pub(crate) source_kind: &'a V3ErrorSourceKind,
     pub(crate) provider_http_status: Option<u16>,
     pub(crate) source_stage: &'a str,
     pub(crate) error_type: Option<&'a str>,
     pub(crate) body_read_failure: Option<&'a V3ProviderBodyReadFailure>,
     pub(crate) is_response_processing_failure: bool,
     pub(crate) session_turn_limit_rejected: bool,
-    pub(crate) cancel_recovery_trial: bool,
     pub(crate) decision: &'a V3Error05ExecutionDecision,
     pub(crate) reason: Option<&'a str>,
-    pub(crate) error_signature: Option<&'a str>,
-    pub(crate) failure_now_ms: u64,
 }
 
-pub(crate) fn apply_v3_session_turn_limit_and_trial_cancel(
+pub(crate) fn apply_v3_session_turn_limit(
     provider_health: &V3ProviderFailureRuntimeHealth,
     failure_session_scope: &V3ProviderFailureSessionScope,
-    recovery_control: Option<&crate::execution_control::V3RequestExecutionControl>,
     selected: &V3Target10ConcreteProviderSelected,
     session_turn_limit_rejected: bool,
-    cancel_recovery_trial: bool,
-) -> Result<(), String> {
+) {
     if session_turn_limit_rejected {
         provider_health
             .record_session_turn_limit(failure_session_scope, &selected.candidate.provider_id);
     }
-    if cancel_recovery_trial {
-        if let Some(control) = recovery_control {
-            control
-                .cancel_business_recovery_trial(
-                    &selected.candidate.provider_id,
-                    &selected.candidate.interface_id,
-                    &selected.candidate.auth_alias,
-                    &selected.candidate.model_id,
-                )
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1757,7 +1700,7 @@ fn settle_v3_provider_failure_health_precheck_with_rules(
             .health_affecting;
     let upstream_body_interruption_with_successor =
         upstream_body_interruption_with_successor(input.body_read_failure, input.decision);
-    let initial = resolve_provider_health_decision(
+    let outcome = resolve_provider_health_decision(
         rules,
         input.source_stage,
         input.error_type,
@@ -1769,40 +1712,6 @@ fn settle_v3_provider_failure_health_precheck_with_rules(
         reselect_health_affecting,
         false,
     )?;
-    let trial_failed = match input
-        .recovery_control
-        .filter(|_| !input.cancel_recovery_trial)
-    {
-        Some(control) if !matches!(input.source_kind, V3ErrorSourceKind::ClientDisconnect) => input
-            .provider_health
-            .settle_business_recovery_failure_with_signature(
-                control,
-                &input.selected.candidate.provider_id,
-                &input.selected.candidate.interface_id,
-                &input.selected.candidate.auth_alias,
-                &input.selected.candidate.model_id,
-                input.failure_now_ms,
-                initial.authorized,
-                input.error_signature,
-            )?,
-        _ => false,
-    };
-    let outcome = if trial_failed {
-        resolve_provider_health_decision(
-            rules,
-            input.source_stage,
-            input.error_type,
-            input.provider_http_status,
-            input.session_turn_limit_rejected,
-            input.is_response_processing_failure,
-            input.body_read_failure,
-            upstream_body_interruption_with_successor,
-            reselect_health_affecting,
-            true,
-        )?
-    } else {
-        initial
-    };
     let record = match outcome.effect {
         ProviderHealthEffect::KeepNeutral(state) => Some(V3ProviderFailureRecord {
             scope_label: input.candidate_key.to_string(),
@@ -1845,7 +1754,6 @@ pub(crate) struct V3SharedOuterFailureSettlementInput<'a> {
     pub(crate) source_stage: &'static str,
     pub(crate) error_type: Option<&'a str>,
     pub(crate) message: &'a str,
-    pub(crate) health_error_code_override: Option<&'a str>,
     pub(crate) attempt_source: V3Error01SourceRaised,
     pub(crate) normalize_active_key_dispatched: Option<bool>,
     pub(crate) observe_stream_rotation_failure: bool,
@@ -1854,7 +1762,6 @@ pub(crate) struct V3SharedOuterFailureSettlementInput<'a> {
     pub(crate) witness: Option<&'a V3ExternalHttpWitness>,
     pub(crate) body_read_failure: Option<&'a V3ProviderBodyReadFailure>,
     pub(crate) transport_timed_out: bool,
-    pub(crate) frame_failure: bool,
     pub(crate) require_terminal_or_reselect: bool,
     pub(crate) record_error_chain_trace: bool,
     pub(crate) failure_now_ms: u64,
@@ -2095,97 +2002,38 @@ pub(crate) fn settle_v3_provider_failure_outer(
     } else if reselect {
         input.trace.push("V3TargetLocalReselected");
     }
-    apply_v3_session_turn_limit_and_trial_cancel(
+    apply_v3_session_turn_limit(
         input.provider_health,
         input.failure_session_scope,
-        input.recovery_control,
         input.selected,
         session_turn_limit_rejected,
-        session_turn_limit_rejected || input.frame_failure,
-    )
-    .map_err(|message| V3OuterFailureSettlementError::RecoveryOrHealth {
-        stage: "V3ProviderHealthStateMutated",
-        message,
-    })?;
-    let candidate_key = v3_relay_provider_candidate_key(&input.selected.candidate);
-    let mut health_classified =
-        std::borrow::Cow::Borrowed(&decision.exhaustion.local_action.classified);
-    if let Some(code_override) = input
-        .health_error_code_override
-        .filter(|code| *code != health_classified.source.code)
-    {
-        let mut overridden = health_classified.into_owned();
-        overridden.source.code = code_override.to_owned();
-        health_classified = std::borrow::Cow::Owned(overridden);
-    }
-    let failure_action = routecodex_v3_error::build_v3_provider_failure_action_from_v3_error_02(
-        health_classified.as_ref(),
     );
-    let correlation_signature =
-        routecodex_v3_provider_responses::provider_correlation_signature(&failure_action);
+    let candidate_key = v3_relay_provider_candidate_key(&input.selected.candidate);
     let precheck =
         settle_v3_provider_failure_health_precheck(&V3SharedProviderFailureHealthInput {
-            provider_health: input.provider_health,
-            recovery_control: input.recovery_control,
-            selected: input.selected,
             candidate_key: &candidate_key,
-            source_kind: &attempt_source.source_kind,
             provider_http_status: input.provider_http_status,
             source_stage: input.source_stage,
             error_type: input.error_type,
             body_read_failure: input.body_read_failure,
             is_response_processing_failure,
             session_turn_limit_rejected,
-            cancel_recovery_trial: session_turn_limit_rejected || input.frame_failure,
             decision: &decision,
             reason,
-            error_signature: Some(&correlation_signature),
-            failure_now_ms: input.failure_now_ms,
         })
         .map_err(|message| V3OuterFailureSettlementError::RecoveryOrHealth {
             stage: "V3ProviderHealthStateMutated",
             message,
         })?;
     let is_request_local_compat_failure = precheck.record.is_some();
-    let c = &input.selected.candidate;
-    let health_record = match precheck.record {
-        Some(record) => record,
-        None => input
-            .provider_health
-            .record_provider_failure_record_from_classified_for_interface(
-                input.failure_session_scope,
-                &c.provider_id,
-                &c.interface_id,
-                Some(&c.auth_alias),
-                Some(&c.model_id),
-                health_classified.as_ref(),
-                input.failure_now_ms,
-            )
-            .map_err(|message| V3OuterFailureSettlementError::RecoveryOrHealth {
-                stage: "V3ProviderHealthStateMutated",
-                message,
-            })?,
-    };
-    const PROVIDER_HEALTH_ROTATION_QUEUE_STATES: &[(&str, bool)] = &[
-        ("cooldown", true),
-        ("blocked", true),
-        ("recovery_trial_failed", true),
-    ];
-    if routecodex_v3_config::table_fsm::select(
-        PROVIDER_HEALTH_ROTATION_QUEUE_STATES,
-        |&(row, _)| row == health_record.state.as_str(),
-    )
-    .is_some()
-        && input
-            .selected
-            .account_rotation
-            .as_ref()
-            .is_some_and(|rot| rot.active_size() > 1)
-    {
-        if let Some(keys) = input.active_keys {
-            keys.evict_provider_account_to_tail(&c.provider_id, &c.auth_alias);
-        }
-    }
+    let health_record = precheck.record.unwrap_or_else(|| V3ProviderFailureRecord {
+        scope_label: candidate_key.clone(),
+        provider_key: candidate_key,
+        state: "healthy".to_string(),
+        failure_count: 0,
+        cooldown_until_ms: None,
+        reason: reason.map(str::to_string),
+    });
     let action_label = if reselect {
         "switch_provider"
     } else {
@@ -2287,9 +2135,6 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         source_stage,
         error_type: error_type.as_deref(),
         message: &message,
-        health_error_code_override: (is_real_http_failure && (400..=599).contains(&status))
-            .then_some(error_type.as_deref())
-            .flatten(),
         attempt_source: initial_source,
         normalize_active_key_dispatched: (active_keys.is_some()
             && selected.active_selection.is_some())
@@ -2300,7 +2145,6 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         witness: state.last_external_http.as_ref(),
         body_read_failure: provider_body_read_failure,
         transport_timed_out,
-        frame_failure: false,
         require_terminal_or_reselect: false,
         record_error_chain_trace: false,
         failure_now_ms,
@@ -2697,8 +2541,6 @@ pub(crate) fn resolve_v3_relay_target_outcome(
         Err(_exhausted) => V3RelayProviderTargetResolution::Exhausted,
     }
 }
-
-mod probe_lifecycle;
 
 fn target_resolution_source(
     stage: &'static str,

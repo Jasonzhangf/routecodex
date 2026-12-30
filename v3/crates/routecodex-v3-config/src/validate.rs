@@ -810,7 +810,6 @@ fn compile_providers(
         let provider_type = default_interface.provider_type.clone();
         let base_url = default_interface.base_url.clone();
         let responses = default_interface.responses.clone();
-        let health = compile_provider_health(&id, provider.health)?;
         let provider_request_cleanup =
             compile_provider_request_cleanup(&id, provider.provider_request_cleanup)?;
         // v3-native inline provider 只消费已登记给 v3-native 的默认映射
@@ -837,7 +836,6 @@ fn compile_providers(
                 models,
                 responses,
                 concurrency: provider.concurrency,
-                health,
                 provider_request_cleanup,
                 reasoning_effort: provider.reasoning_effort,
                 compatibility_profile,
@@ -896,13 +894,6 @@ use provider_interfaces::{
     compile_provider_interfaces, normalize_v3_provider_compatibility_profile,
     resolve_v3_native_provider_default_compatibility_profile,
 };
-
-fn compile_provider_health(
-    _provider_id: &str,
-    health: Option<V3ProviderHealthAuthoringConfig>,
-) -> Result<Option<V3ProviderHealthAuthoringConfig>, V3ConfigError> {
-    Ok(health)
-}
 
 fn compile_provider_request_cleanup(
     provider_id: &str,

@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 #[derive(Clone, Copy)]
 pub(super) enum ErrorStage {
     Source,
+    #[cfg(test)]
     Classify,
 }
 
@@ -23,6 +24,7 @@ impl ErrorStage {
     const fn node_id(self) -> &'static str {
         match self {
             Self::Source => "error_err01_source_raised",
+            #[cfg(test)]
             Self::Classify => "error_err02_classified",
         }
     }
@@ -269,7 +271,7 @@ mod tests {
         assert_eq!(report["ontology"]["receipt"]["status"], "ok");
         assert_eq!(
             report["ontology"]["write_guards"].as_array().unwrap().len(),
-            6
+            4
         );
         assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 14);
         assert_eq!(

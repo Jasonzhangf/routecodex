@@ -1,8 +1,9 @@
 //! db1f482 regression on the OpenAI Chat relay boundary: a truncated provider
-//! HTTP 200 SSE body is a typed provider transport failure. Its health effect
-//! must bind the exact `provider.interfaces.auth.key.model` identity only; it
-//! must not cool untried keys, other models, or other providers, and must hold
-//! even when the failed identity is the request's last eligible candidate.
+//! HTTP 200 SSE body is a typed provider transport failure. The failure stays
+//! request-local: it switches to an eligible successor when present, stores no
+//! cross-request failure counter/cooldown, and leaves every provider identity
+//! routable for later requests, including when the failed identity is the
+//! request's last eligible candidate.
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -267,7 +268,8 @@ async fn interrupted_chunked_sse_counts_once_before_switch() {
         events[0].external_error_code.as_deref(),
         Some("TRANSPORT_ERROR")
     );
-    assert_eq!(events[0].failure_count, 1, "{events:?}");
+    assert_eq!(events[0].failure_count, 0, "{events:?}");
+    assert_eq!(events[0].health_state, "healthy", "{events:?}");
     assert_eq!(events[0].cooldown_until_ms, None);
 }
 

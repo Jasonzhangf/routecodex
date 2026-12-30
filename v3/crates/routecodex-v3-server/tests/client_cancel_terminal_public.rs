@@ -325,7 +325,6 @@ type = "responses"
 base_url = "http://{upstream_addr}/v1"
 default_model = "{CLIENT_MODEL}"
 auth = {{type="api_key",entries=[{{alias="key",env="{AUTH_ENV}"}}]}}
-health = {{enabled=true}}
 responses = {{process="{process}",streaming="always"}}
 request_timeout_ms = 5000
 sse_first_frame_timeout_ms = 5000
@@ -357,7 +356,6 @@ type = "openai_chat"
 base_url = "http://{upstream_addr}/v1"
 default_model = "{CLIENT_MODEL}"
 auth = {{type="api_key",entries=[{{alias="key",env="{AUTH_ENV}"}}]}}
-health = {{enabled=true}}
 request_timeout_ms = 5000
 sse_first_frame_timeout_ms = 5000
 [providers.test.models.{CLIENT_MODEL}]
@@ -475,24 +473,6 @@ fn request_records_path(home: &Path, port: u16) -> PathBuf {
     home.join(".rcc")
         .join("logs")
         .join(format!("server-v3-{port}.request-records.jsonl"))
-}
-
-async fn cooldown_entries(
-    client: &reqwest::Client,
-    server_addr: std::net::SocketAddr,
-) -> Vec<Value> {
-    let response = client
-        .get(format!(
-            "http://{server_addr}/_routecodex/health/cooldown-pool"
-        ))
-        .send()
-        .await
-        .expect("cooldown pool endpoint");
-    assert_eq!(response.status(), StatusCode::OK);
-    response.json::<Value>().await.unwrap()["entries"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
 }
 
 fn read_rows(path: &Path) -> Vec<Value> {
@@ -614,10 +594,6 @@ async fn run_before_business(mode: Mode) {
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap();
-    assert!(
-        cooldown_entries(&client, server_addr).await.is_empty(),
-        "the cancelled request must not pollute provider health"
-    );
     let response = client
         .post(format!("http://{server_addr}{}", mode.endpoint_path()))
         .header("x-session-id", SESSION_ID)
@@ -640,10 +616,6 @@ async fn run_before_business(mode: Mode) {
             .to_string()
             .contains("complete after-cancel-success"),
         "{mode:?} recovery request must reach the provider with its marker: {capture}"
-    );
-    assert!(
-        cooldown_entries(&client, server_addr).await.is_empty(),
-        "the same-session recovery must leave provider health neutral"
     );
 
     let rows = wait_for_terminal_count(&path, 2, Duration::from_secs(10)).await;

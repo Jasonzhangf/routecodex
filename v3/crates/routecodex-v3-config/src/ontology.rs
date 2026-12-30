@@ -46,30 +46,6 @@ pub const OBJECTS: &[ObjectRule] = &[
         false,
     ),
     ObjectRule::new(
-        "HealthIdentity",
-        "complete_health_key",
-        "V3ProviderHealthStore::machine",
-        "V3ProviderSchedulingReader",
-        "routecodex-v3-provider-responses",
-        true,
-    ),
-    ObjectRule::new(
-        "CooldownEpisode",
-        "cooldown_probe_key",
-        "V3ProviderHealthStore::machine",
-        "V3ProviderAvailabilityReader",
-        "routecodex-v3-provider-responses",
-        true,
-    ),
-    ObjectRule::new(
-        "RecoveryTrialPermit",
-        "acquisition_id",
-        "V3ProviderHealthPermit",
-        "V3ProviderHealthProbePermit",
-        "routecodex-v3-provider-responses",
-        true,
-    ),
-    ObjectRule::new(
         "ActiveKeyPool",
         "active_pool_key",
         "V3ActiveKeySelectionState",
@@ -136,30 +112,9 @@ pub const RELATIONS: &[RelationRule] = &[
     },
     RelationRule {
         from: "Listener",
-        relation: "scopes_health",
-        to: "HealthIdentity",
-        cardinality: "0..*",
-        direction: "downward",
-    },
-    RelationRule {
-        from: "Listener",
         relation: "scopes_active_pool",
         to: "ActiveKeyPool",
         cardinality: "0..*",
-        direction: "downward",
-    },
-    RelationRule {
-        from: "HealthIdentity",
-        relation: "enters_cooldown",
-        to: "CooldownEpisode",
-        cardinality: "0..1",
-        direction: "downward",
-    },
-    RelationRule {
-        from: "CooldownEpisode",
-        relation: "allows_trial",
-        to: "RecoveryTrialPermit",
-        cardinality: "0..1",
         direction: "downward",
     },
     RelationRule {
@@ -214,26 +169,6 @@ pub fn bind_v3_relation(
     direction: &'static str,
 ) -> Result<BoundRelation<'static>, &'static str> {
     v3_ontology()?.relation(from, relation, to)?.bind(direction)
-}
-
-pub fn check_cooldown_trial_permit_count(post_count: usize) -> Result<(), &'static str> {
-    bind_v3_relation(
-        "CooldownEpisode",
-        "allows_trial",
-        "RecoveryTrialPermit",
-        "downward",
-    )?
-    .check_count(post_count)
-}
-
-pub fn check_health_cooldown_episode_count(post_count: usize) -> Result<(), &'static str> {
-    bind_v3_relation(
-        "HealthIdentity",
-        "enters_cooldown",
-        "CooldownEpisode",
-        "downward",
-    )?
-    .check_count(post_count)
 }
 
 pub fn check_request_active_attempt_count(post_count: usize) -> Result<(), &'static str> {
@@ -329,8 +264,6 @@ fn chip_verify_critical_relations(
             .bind(rel.direction)
             .map_err(str::to_owned)?;
     }
-    check_cooldown_trial_permit_count(1).map_err(str::to_owned)?;
-    check_health_cooldown_episode_count(1).map_err(str::to_owned)?;
     check_request_active_attempt_count(1).map_err(str::to_owned)?;
     check_request_refill_budget_count(1).map_err(str::to_owned)?;
     check_request_excluded_provider_count(2).map_err(str::to_owned)?;
@@ -445,18 +378,6 @@ pub fn v3_ontology_inspect_snapshot() -> Result<Value, String> {
         })).collect::<Vec<_>>(),
         "write_guards": [
             {
-                "guard": "check_cooldown_trial_permit_count",
-                "relation": "CooldownEpisode -allows_trial-> RecoveryTrialPermit",
-                "cardinality": "0..1",
-                "authority": "routecodex-v3-provider-responses::health::probe_schedule",
-            },
-            {
-                "guard": "check_health_cooldown_episode_count",
-                "relation": "HealthIdentity -enters_cooldown-> CooldownEpisode",
-                "cardinality": "0..1",
-                "authority": "routecodex-v3-provider-responses::health::record_provider_failure_action_impl",
-            },
-            {
                 "guard": "check_request_active_attempt_count",
                 "relation": "RequestExecution -active_attempt-> ProviderAttempt",
                 "cardinality": "0..1",
@@ -495,20 +416,6 @@ mod tests {
         assert_eq!(receipt["status"], "ok");
         assert_eq!(receipt["objects"], OBJECTS.len());
         assert_eq!(receipt["relations"], RELATIONS.len());
-
-        assert_eq!(check_cooldown_trial_permit_count(0), Ok(()));
-        assert_eq!(check_cooldown_trial_permit_count(1), Ok(()));
-        assert_eq!(
-            check_cooldown_trial_permit_count(2),
-            Err("ONTOLOGY_CARDINALITY_MISMATCH")
-        );
-
-        assert_eq!(check_health_cooldown_episode_count(0), Ok(()));
-        assert_eq!(check_health_cooldown_episode_count(1), Ok(()));
-        assert_eq!(
-            check_health_cooldown_episode_count(2),
-            Err("ONTOLOGY_CARDINALITY_MISMATCH")
-        );
 
         assert_eq!(check_request_active_attempt_count(0), Ok(()));
         assert_eq!(check_request_active_attempt_count(1), Ok(()));

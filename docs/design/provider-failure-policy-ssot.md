@@ -1,5 +1,7 @@
 # Provider Failure Policy SSOT 设计
 
+> 状态：已退役（2026-12-30）。跨请求 provider health/失败处置表子系统已整块删除，当前语义见 [Provider 请求内故障切换设计](v3-provider-health-single-state-design.md)。
+
 ## 索引概要
 - L1-L8 `purpose`：本设计文档的目标与适用范围。
 - L10-L31 `single-cognition`：唯一认知理念（什么是唯一真源、什么是第二中心）。

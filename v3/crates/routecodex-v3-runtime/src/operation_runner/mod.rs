@@ -55,7 +55,6 @@ pub use operators::V3Err01SourceInput;
 use operators::{capture_v3_operation_runner_client_json, CaptureClientJsonOperator};
 pub(crate) use operators::{
     execute_v3_operation_runner_error_err06_client_projected, run_v3_err01_source_raised_operator,
-    run_v3_err02_classified_operator,
 };
 #[cfg(feature = "test-hooks")]
 pub use precompiled::v3_test_error_operator_executions;

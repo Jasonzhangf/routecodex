@@ -33,23 +33,13 @@ impl<D> V3UnifiedAttemptSkeleton<D> {
     /// Caller must first finish governance and seal the complete business result.
     pub(crate) fn settle_success(
         &mut self,
-        receipt: &V3AttemptSuccessReceipt,
-        health: &V3ProviderFailureRuntimeHealth,
-        control: &V3RequestExecutionControl,
-        scope: &V3ProviderFailureSessionScope,
+        _receipt: &V3AttemptSuccessReceipt,
+        _health: &V3ProviderFailureRuntimeHealth,
+        _control: &V3RequestExecutionControl,
+        _scope: &V3ProviderFailureSessionScope,
         selected: &V3Target10ConcreteProviderSelected,
-        now_ms: u64,
+        _now_ms: u64,
     ) -> Result<(), String> {
-        health.record_provider_success_with_business_recovery(
-            control,
-            receipt,
-            scope,
-            &selected.candidate.provider_id,
-            &selected.candidate.interface_id,
-            Some(&selected.candidate.auth_alias),
-            Some(&selected.candidate.model_id),
-            now_ms,
-        )?;
         self.busy_candidates.remove(
             &crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
                 &selected.candidate,

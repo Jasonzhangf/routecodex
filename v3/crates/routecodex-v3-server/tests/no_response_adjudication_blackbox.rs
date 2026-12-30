@@ -152,7 +152,6 @@ type = "openai_chat"
 base_url = "{provider_base_url}"
 default_model = "test"
 auth = {{ type = "api_key", entries = [{{ alias = "key", env = "{KEY_ENV}" }}] }}
-health = {{ enabled = false }}
 responses = {{ process = "chat", streaming = "always" }}
 [providers.test.models.test]
 wire_name = "wire-test"
@@ -165,7 +164,6 @@ type = "openai_chat"
 base_url = "{provider_base_url}"
 default_model = "test"
 auth = {{ type = "api_key", entries = [{{ alias = "key", env = "{RECOVERY_KEY_ENV}" }}] }}
-health = {{ enabled = false }}
 responses = {{ process = "chat", streaming = "always" }}
 [providers.recovery.models.test]
 wire_name = "wire-recovery"

@@ -1503,60 +1503,34 @@ impl V3RelaySseOutcome for V3RelaySseProviderOutcome {
 
 pub(crate) struct V3RelaySseProviderOutcome {
     pub(crate) response_control: V3RuntimeStreamObservation,
-    pub(crate) provider_health:
-        crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
     pub(crate) failure_session_scope: routecodex_v3_error::V3ProviderFailureSessionScope,
-    pub(crate) provider_id: String,
-    pub(crate) interface_id: String,
-    pub(crate) auth_alias: String,
     pub(crate) model_id: String,
     pub(crate) recorded: bool,
 }
 
 impl V3RelaySseProviderOutcome {
     pub(crate) fn from_parts(
-        provider_health: &crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
+        _provider_health: &crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth,
         failure_session_scope: &routecodex_v3_error::V3ProviderFailureSessionScope,
-        provider_id: String,
-        interface_id: String,
-        auth_alias: String,
+        _provider_id: String,
+        _interface_id: String,
+        _auth_alias: String,
         model_id: String,
         recorded: bool,
         response_control: V3RuntimeStreamObservation,
     ) -> Self {
         Self {
             response_control,
-            provider_health: provider_health.clone(),
             failure_session_scope: failure_session_scope.clone(),
-            provider_id,
-            interface_id,
-            auth_alias,
             model_id,
             recorded,
         }
     }
 
-    pub(crate) async fn record_failure(&mut self, reason: &str) -> Result<(), String> {
+    pub(crate) async fn record_failure(&mut self, _reason: &str) -> Result<(), String> {
         if self.recorded || self.response_control.has_response_governance_failure()? {
             return Ok(());
         }
-        let (_, source) = crate::operation_runner::run_v3_err01_source_raised_operator(
-            V3ErrorSourceKind::ProviderFailure,
-            "V3ProviderResp14Raw",
-            "provider_response_sse_stream",
-            reason,
-            crate::operation_runner::V3Err01SourceInput::Plain,
-        )
-        .map_err(|error| error.to_string())?;
-        self.provider_health
-            .record_post_commit_provider_stream_failure_from_source_for_interface(
-                &self.failure_session_scope,
-                &self.provider_id,
-                &self.interface_id,
-                Some(&self.auth_alias),
-                Some(&self.model_id),
-                &source,
-            )?;
         self.recorded = true;
         Ok(())
     }

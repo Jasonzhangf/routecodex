@@ -271,12 +271,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn responses_sse_mid_stream_client_disconnect_is_health_neutral() {
+    async fn responses_sse_mid_stream_client_disconnect_surfaces_stream_error() {
         use futures_util::StreamExt;
-        use routecodex_v3_provider_responses::V3ProviderAvailabilityReader;
         let manifest = test_relay_manifest();
         let outcome = test_relay_outcome(&manifest);
-        let provider_health = outcome.provider_health.clone();
         let provider: V3ProviderSseStream = Box::pin(futures_util::stream::iter(vec![
             Ok(b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n".to_vec().into()),
             Err(V3ProviderError::ClientDisconnect {
@@ -304,25 +302,14 @@ mod tests {
             saw_error,
             "client disconnect mid-stream must surface as a stream error"
         );
-        let availability =
-            provider_health.availability("test", Some("key"), Some("model"), u64::MAX);
-        assert!(
-            availability.available && availability.blocked_scopes.is_empty(),
-            "client disconnect must not write provider cooldown/health: {:?}",
-            availability.blocked_scopes
-        );
     }
 
     fn test_relay_outcome(
-        manifest: &routecodex_v3_config::V3Config05ManifestPublished,
+        _manifest: &routecodex_v3_config::V3Config05ManifestPublished,
     ) -> V3OpenAiChatSseProviderOutcome {
         V3OpenAiChatSseProviderOutcome {
-            provider_health: V3ProviderFailureRuntimeHealth::from_manifest(manifest),
             failure_session_scope: V3ProviderFailureSessionScope::new("test", "default", "s1")
                 .expect("test scope"),
-            provider_id: "test".to_string(),
-            interface_id: "default".to_string(),
-            auth_alias: "key".to_string(),
             model_id: "model".to_string(),
             recorded: false,
             response_control: V3RuntimeStreamObservation::default(),

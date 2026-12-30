@@ -1,5 +1,7 @@
 # V3 Provider Key Health Scoring and Cooldown Design
 
+> 状态：已退役（2026-12-30）。跨请求 provider health/cooldown 子系统已整块删除，当前语义见 [Provider 请求内故障切换设计](v3-provider-health-single-state-design.md)。
+
 ## 现行冷却与恢复规则
 
 以 [项目需求](../../.appsdk/requirements.json) 中 `routecodex-precool-observation-and-healthy-alternative` v6 为准。Error 通过共享表引擎分类，Provider health 按监听器、Provider、接口、模型、认证别名隔离状态。当前请求排除失败 Provider 的全部候选，立即尝试下一个合规 Provider。最后或唯一 Provider 失败只保留错误与终点证据，不改变健康状态。

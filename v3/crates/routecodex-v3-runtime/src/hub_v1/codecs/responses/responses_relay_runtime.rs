@@ -130,14 +130,6 @@ impl V3ResponsesRelayProviderHealthHandle {
     pub fn runtime_health(&self) -> V3ProviderFailureRuntimeHealth {
         self.runtime_health.clone()
     }
-
-    pub fn flush_persistence(&self) -> Result<(), String> {
-        self.runtime_health.store().flush_persistence()
-    }
-
-    pub fn persistence_alarm(&self) -> Option<String> {
-        self.runtime_health.store().persistence_alarm()
-    }
 }
 pub use responses_relay_dry_run::{
     execute_v3_responses_relay_dry_run_orchestration_with_client_identity,

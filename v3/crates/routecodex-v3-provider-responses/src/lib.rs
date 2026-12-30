@@ -18,21 +18,12 @@ pub use error::{
     V3ProviderBodyReadFailure, V3ProviderBodyReadFailureOrigin, V3ProviderError,
     V3ProviderHttpFailure, V3ProviderInternalTransportLane,
 };
-pub use health::single_state::*;
 pub use health::{
-    apply_cooldown_transition, enabled_cooldown_operations, evaluate_cooldown_transition,
-    provider_correlation_signature, V3CooldownEnabledOp, V3CooldownEntryKind,
-    V3CooldownLifecycleState, V3CooldownOp, V3CooldownOpContext, V3CooldownTransitionPlan,
-    V3ProviderAllAvailable, V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader,
-    V3ProviderAvailabilityRegistry, V3ProviderFailureRecord, V3ProviderHealthError,
+    provider_correlation_signature, V3ProviderAllAvailable, V3ProviderAvailabilityProjection,
+    V3ProviderAvailabilityReader, V3ProviderAvailabilityRegistry, V3ProviderFailureRecord,
     V3ProviderHealthListenerScope, V3ProviderHealthStore, V3ProviderSessionAvailabilityReader,
-    V3_COOLDOWN_MANUAL_MAX_MS,
 };
-pub use key_health::{
-    V3ProviderBusinessRecoveryAcquisition, V3ProviderHealthProbePermit,
-    V3ProviderKeyHealthProjection, V3ProviderKeyHealthStore, V3ProviderProbePurpose,
-    V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
-};
+pub use key_health::{V3ProviderSchedulingProjection, V3ProviderSchedulingReader};
 pub use opencode_zen_headers::stamp_opencode_zen_dynamic_request_headers;
 pub use probe::{build_v3_provider_global_probe_request, build_v3_provider_global_request};
 pub use provider_auth::{V3DiscoveredModel, V3DiscoveredModelSource, V3ResolvedProviderAuth};
