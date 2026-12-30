@@ -166,7 +166,6 @@ pub(super) fn control_restart_plan(
         .filter(|value| !value.is_empty());
     let snapshots = record.as_ref().is_some_and(|record| record.snapshots);
     let snapshot_direct = record.as_ref().is_some_and(|record| record.snapshot_direct);
-    let sse_dump = record.as_ref().is_some_and(|record| record.sse_dump);
     Ok(Some(ControlRestartPlan {
         control_instance_id: current.instance_id.clone(),
         control_start_nonce: request.start_nonce.clone(),
@@ -175,7 +174,6 @@ pub(super) fn control_restart_plan(
         snapshots: snapshots || snapshot_stages.is_some(),
         snapshot_direct,
         snapshot_stages,
-        sse_dump,
     }))
 }
 

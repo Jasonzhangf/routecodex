@@ -31,8 +31,5 @@ pub(crate) fn build_foreground_exec_command(
     if lifecycle.force_console {
         command.arg("--console");
     }
-    if lifecycle.force_sse_dump {
-        command.arg("--sse-dump");
-    }
     command
 }

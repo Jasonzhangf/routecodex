@@ -553,31 +553,6 @@ pub(crate) async fn execute_v3_openai_chat_direct_server_outcome(
         );
         let stream_console_finalizer =
             emit_v3_direct_frame_console_lines(&console_context, &frame, started_at);
-        if matches!(&frame.body, V3Server16Body::Sse(_)) {
-            let body = std::mem::replace(&mut frame.body, V3Server16Body::Bytes(Vec::new()));
-            let V3Server16Body::Sse(stream) = body else {
-                unreachable!("matched live OpenAI Chat SSE body")
-            };
-            frame.body = V3Server16Body::Sse(wrap_v3_live_sse_dump_stream(
-                stream,
-                state.sse_dump_enabled,
-                state.server.port,
-                &path,
-                &request_id,
-            ));
-        } else if matches!(&frame.body, V3Server16Body::CommittedSse(_)) {
-            let body = std::mem::replace(&mut frame.body, V3Server16Body::Bytes(Vec::new()));
-            let V3Server16Body::CommittedSse(stream) = body else {
-                unreachable!("matched committed OpenAI Chat SSE body")
-            };
-            frame.body = V3Server16Body::CommittedSse(wrap_v3_committed_sse_dump_stream(
-                stream,
-                state.sse_dump_enabled,
-                state.server.port,
-                &path,
-                &request_id,
-            ));
-        }
         let frame = project_v3_protocol_stream_error_frame_if_requested(
             frame,
             v3_entry_request_wants_sse(request_headers, &console_payload),

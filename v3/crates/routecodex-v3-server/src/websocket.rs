@@ -32,19 +32,11 @@ async fn responses_websocket_upgrade(
         .as_ref()
         .and_then(|hub| hub.entry_protocol_binding_for_endpoint("/v1/responses"))
     else {
-        let request_id = match allocate_v3_console_request_id(&state, "/v1/responses", None) {
-            Ok(request_id) => request_id,
-            Err(response) => return *response,
-        };
-        return error_output_response_for_server(
-            &state.server,
+        return reject_v3_model_request(
+            &state,
             "/v1/responses",
-            &request_id,
-            project_http_input_error(
-                V3HttpBoundaryErrorKind::EndpointNotEnabled,
-                "endpoint path /v1/responses has no entry protocol binding",
-            ),
-            None,
+            V3HttpBoundaryErrorKind::EndpointNotEnabled,
+            "endpoint path /v1/responses has no entry protocol binding",
         );
     };
     let entry_protocol = binding.entry_protocol.clone();
@@ -57,54 +49,30 @@ async fn responses_websocket_upgrade(
             .iter()
             .any(|declared| declared == &entry_protocol)
     {
-        let request_id = match allocate_v3_console_request_id(&state, "/v1/responses", None) {
-            Ok(request_id) => request_id,
-            Err(response) => return *response,
-        };
-        return error_output_response_for_server(
-            &state.server,
+        return reject_v3_model_request(
+            &state,
             "/v1/responses",
-            &request_id,
-            project_http_input_error(
-                V3HttpBoundaryErrorKind::EndpointNotEnabled,
-                format!(
-                    "endpoint protocol {entry_protocol} is not enabled on server {}",
-                    state.server.id
-                ),
+            V3HttpBoundaryErrorKind::EndpointNotEnabled,
+            format!(
+                "endpoint protocol {entry_protocol} is not enabled on server {}",
+                state.server.id
             ),
-            None,
         );
     }
     let Some(ws) = ws else {
-        let request_id = match allocate_v3_console_request_id(&state, "/v1/responses", None) {
-            Ok(request_id) => request_id,
-            Err(response) => return *response,
-        };
-        return error_output_response_for_server(
-            &state.server,
+        return reject_v3_model_request(
+            &state,
             "/v1/responses",
-            &request_id,
-            project_http_input_error(
-                V3HttpBoundaryErrorKind::WebSocketUpgradeRequired,
-                "WebSocket upgrade is required for GET /v1/responses",
-            ),
-            None,
+            V3HttpBoundaryErrorKind::WebSocketUpgradeRequired,
+            "WebSocket upgrade is required for GET /v1/responses",
         );
     };
     if !has_responses_websocket_beta(&headers) {
-        let request_id = match allocate_v3_console_request_id(&state, "/v1/responses", None) {
-            Ok(request_id) => request_id,
-            Err(response) => return *response,
-        };
-        return error_output_response_for_server(
-            &state.server,
+        return reject_v3_model_request(
+            &state,
             "/v1/responses",
-            &request_id,
-            project_http_input_error(
-                V3HttpBoundaryErrorKind::WebSocketBetaRequired,
-                "OpenAI-Beta: responses_websockets=2026-02-06 is required for /v1/responses WebSocket",
-            ),
-            None,
+            V3HttpBoundaryErrorKind::WebSocketBetaRequired,
+            "OpenAI-Beta: responses_websockets=2026-02-06 is required for /v1/responses WebSocket",
         );
     }
     ws.on_upgrade(move |socket| {

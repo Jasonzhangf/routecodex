@@ -1637,6 +1637,25 @@ pub(crate) fn read_v3_environment_context_cwd_from_text(text: &str) -> Option<St
     }
 }
 
+fn format_v3_console_prefix_columns(
+    port_label: &str,
+    entry_protocol: &str,
+    project_path: Option<&str>,
+    route_model: String,
+) -> String {
+    let port_protocol = format!(
+        "{}:{}",
+        format_v3_console_safe_label(port_label),
+        format_v3_console_entry_protocol_label(entry_protocol)
+    );
+    let project = format_v3_console_project_name(project_path);
+    format!(
+        "[{}][{}][{route_model}]",
+        fit_v3_console_display_width(&port_protocol, V3_CONSOLE_PREFIX_PORT_PROTOCOL_COLUMN_WIDTH),
+        fit_v3_console_display_width(&project, V3_CONSOLE_PREFIX_PROJECT_COLUMN_WIDTH),
+    )
+}
+
 pub(crate) fn format_v3_console_human_prefix(
     port_label: &str,
     entry_protocol: &str,
@@ -1647,17 +1666,11 @@ pub(crate) fn format_v3_console_human_prefix(
     let model = format_v3_console_safe_label(model_scope);
     let route = format_v3_console_safe_label(route_scope);
     let route_model = crate::console_chip::combine_route_model(route.as_str(), model.as_str());
-    let port_protocol = format!(
-        "{}:{}",
-        format_v3_console_safe_label(port_label),
-        format_v3_console_entry_protocol_label(entry_protocol)
-    );
-    let project = format_v3_console_project_name(project_path);
-    format!(
-        "[{}][{}][{}]",
-        fit_v3_console_display_width(&port_protocol, V3_CONSOLE_PREFIX_PORT_PROTOCOL_COLUMN_WIDTH),
-        fit_v3_console_display_width(&project, V3_CONSOLE_PREFIX_PROJECT_COLUMN_WIDTH),
-        fit_v3_console_display_width(&route_model, V3_CONSOLE_PREFIX_ROUTE_MODEL_COLUMN_WIDTH)
+    format_v3_console_prefix_columns(
+        port_label,
+        entry_protocol,
+        project_path,
+        fit_v3_console_display_width(&route_model, V3_CONSOLE_PREFIX_ROUTE_MODEL_COLUMN_WIDTH),
     )
 }
 
@@ -1670,19 +1683,8 @@ pub(crate) fn format_v3_console_human_prefix_for_observability(
 ) -> String {
     let route = format_v3_console_safe_label(route_label);
     let target = format_v3_console_provider_target(observability);
-    let port_protocol = format!(
-        "{}:{}",
-        format_v3_console_safe_label(port_label),
-        format_v3_console_entry_protocol_label(entry_protocol)
-    );
-    let project = format_v3_console_project_name(project_path);
     let route_target = crate::console_chip::combine_route_model(route.as_str(), target.as_str());
-    format!(
-        "[{}][{}][{}]",
-        fit_v3_console_display_width(&port_protocol, V3_CONSOLE_PREFIX_PORT_PROTOCOL_COLUMN_WIDTH),
-        fit_v3_console_display_width(&project, V3_CONSOLE_PREFIX_PROJECT_COLUMN_WIDTH),
-        route_target,
-    )
+    format_v3_console_prefix_columns(port_label, entry_protocol, project_path, route_target)
 }
 
 pub(crate) fn format_v3_console_human_prefix_for_port(
@@ -1802,6 +1804,22 @@ pub(crate) fn resolve_v3_console_route_projection(
     }
 }
 
+fn format_v3_console_provider_label(
+    provider: &str,
+    alias: Option<&str>,
+    model: Option<&str>,
+    skip_dash_model: bool,
+) -> String {
+    let provider_label = match alias.filter(|value| !value.trim().is_empty()) {
+        Some(alias) => format!("{provider}[{alias}]"),
+        None => provider.to_string(),
+    };
+    match model.filter(|value| !value.trim().is_empty() && (!skip_dash_model || *value != "-")) {
+        Some(model) => format!("{provider_label}.{model}"),
+        None => provider_label,
+    }
+}
+
 pub(crate) fn format_v3_console_provider_target(observability: &V3RuntimeObservability) -> String {
     let (provider_from_key, alias_from_key, model_from_key) =
         parse_v3_console_provider_key(observability.provider_key.as_deref());
@@ -1813,43 +1831,25 @@ pub(crate) fn format_v3_console_provider_target(observability: &V3RuntimeObserva
     let alias = observability
         .auth_alias
         .as_deref()
-        .or(alias_from_key.as_deref())
-        .filter(|value| !value.trim().is_empty());
+        .or(alias_from_key.as_deref());
     let model = observability
         .wire_model
         .as_deref()
         .or(model_from_key.as_deref())
         .or(observability.model_id.as_deref());
-    let provider_label = match alias {
-        Some(alias) => format!("{provider}[{alias}]"),
-        None => provider.to_string(),
-    };
-    match model {
-        Some(model) if !model.trim().is_empty() && model != "-" => {
-            format!("{provider_label}.{model}")
-        }
-        _ => provider_label,
-    }
+    format_v3_console_provider_label(provider, alias, model, true)
 }
 
 pub(crate) fn format_v3_console_provider_key_label(provider_key: &str) -> String {
     let (provider_from_key, alias_from_key, model_from_key) =
         parse_v3_console_provider_key(Some(provider_key));
     let provider = provider_from_key.unwrap_or_else(|| provider_key.to_string());
-    let provider_label = match alias_from_key
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-    {
-        Some(alias) => format!("{provider}[{alias}]"),
-        None => provider,
-    };
-    match model_from_key
-        .as_deref()
-        .filter(|value| !value.trim().is_empty())
-    {
-        Some(model) => format!("{provider_label}.{model}"),
-        None => provider_label,
-    }
+    format_v3_console_provider_label(
+        provider.as_str(),
+        alias_from_key.as_deref(),
+        model_from_key.as_deref(),
+        false,
+    )
 }
 
 pub(crate) fn format_v3_console_single_line_message(message: &str) -> String {
@@ -1933,7 +1933,6 @@ mod direct_sse_observability_none_tests {
             manifest: Arc::clone(&manifest),
             debug,
             console_enabled: false,
-            sse_dump_enabled: false,
             request_counter: Arc::new(Mutex::new(V3RequestIdCounter {
                 state_file: crate::test_instance_path(
                     &format!("routecodex-v3-direct-sse-no-observability-{port}"),

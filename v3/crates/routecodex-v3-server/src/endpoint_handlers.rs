@@ -742,30 +742,6 @@ fn closeout_v3_responses_direct_server_outcome(
                 emit_v3_direct_frame_console_lines(ctx.console_context, &frame, ctx.started_at);
             if is_relay_handoff {
                 frame = project_v3_responses_direct_stream_error_frame_if_requested(frame, true);
-            } else if matches!(&frame.body, V3Server16Body::Sse(_)) {
-                let body = std::mem::replace(&mut frame.body, V3Server16Body::Bytes(Vec::new()));
-                let V3Server16Body::Sse(stream) = body else {
-                    unreachable!("matched live Direct SSE body")
-                };
-                frame.body = V3Server16Body::Sse(wrap_v3_live_sse_dump_stream(
-                    stream,
-                    ctx.state.sse_dump_enabled,
-                    ctx.state.server.port,
-                    ctx.path,
-                    ctx.request_id,
-                ));
-            } else if matches!(&frame.body, V3Server16Body::CommittedSse(_)) {
-                let body = std::mem::replace(&mut frame.body, V3Server16Body::Bytes(Vec::new()));
-                let V3Server16Body::CommittedSse(stream) = body else {
-                    unreachable!("matched committed Direct SSE body")
-                };
-                frame.body = V3Server16Body::CommittedSse(wrap_v3_committed_sse_dump_stream(
-                    stream,
-                    ctx.state.sse_dump_enabled,
-                    ctx.state.server.port,
-                    ctx.path,
-                    ctx.request_id,
-                ));
             }
             let response = responses_direct_output_response_with_console(
                 frame,

@@ -148,62 +148,55 @@ pub(crate) fn read_v3_console_string_path(value: &Value, path: &[&str]) -> Optio
         .map(str::to_string)
 }
 
+const CONSOLE_USAGE_INPUT_PATHS: &[&[&str]] = &[&["input_tokens"], &["prompt_tokens"]];
+const CONSOLE_USAGE_OUTPUT_PATHS: &[&[&str]] = &[&["output_tokens"], &["completion_tokens"]];
+const CONSOLE_USAGE_CACHED_PATHS: &[&[&str]] = &[
+    &["input_tokens_details", "cached_tokens"],
+    &["prompt_tokens_details", "cached_tokens"],
+];
+const CONSOLE_USAGE_CACHE_READ_PATHS: &[&[&str]] = &[
+    &["cache_read_input_tokens"],
+    &["input_tokens_details", "cached_read_tokens"],
+    &["input_tokens_details", "cache_read_tokens"],
+    &["prompt_tokens_details", "cached_read_tokens"],
+    &["prompt_tokens_details", "cache_read_tokens"],
+];
+const CONSOLE_USAGE_CACHE_CREATION_PATHS: &[&[&str]] = &[
+    &["cache_creation_input_tokens"],
+    &["input_tokens_details", "cached_write_tokens"],
+    &["prompt_tokens_details", "cache_creation_input_tokens"],
+    &["prompt_tokens_details", "cached_creation_input_tokens"],
+];
+
+fn read_v3_console_usage_u64_any(value: &Value, paths: &[&[&str]]) -> Option<u64> {
+    paths
+        .iter()
+        .find_map(|path| read_v3_console_usage_u64(value, path))
+}
+
 pub(crate) fn extract_v3_console_usage_summary(value: &Value) -> Option<V3RuntimeUsageSummary> {
     let usage = value.get("usage")?;
     let summary = V3RuntimeUsageSummary {
-        input_tokens: read_v3_console_usage_u64(usage, &["input_tokens"])
-            .or_else(|| read_v3_console_usage_u64(usage, &["prompt_tokens"])),
-        output_tokens: read_v3_console_usage_u64(usage, &["output_tokens"])
-            .or_else(|| read_v3_console_usage_u64(usage, &["completion_tokens"])),
+        input_tokens: read_v3_console_usage_u64_any(usage, CONSOLE_USAGE_INPUT_PATHS),
+        output_tokens: read_v3_console_usage_u64_any(usage, CONSOLE_USAGE_OUTPUT_PATHS),
         total_tokens: read_v3_console_usage_u64(usage, &["total_tokens"]),
-        cached_tokens: read_v3_console_usage_u64(usage, &["input_tokens_details", "cached_tokens"])
-            .or_else(|| {
-                read_v3_console_usage_u64(usage, &["prompt_tokens_details", "cached_tokens"])
-            }),
-        cache_read_input_tokens: read_v3_console_usage_u64(usage, &["cache_read_input_tokens"])
-            .or_else(|| {
-                read_v3_console_usage_u64(usage, &["input_tokens_details", "cached_read_tokens"])
-            })
-            .or_else(|| {
-                read_v3_console_usage_u64(usage, &["input_tokens_details", "cache_read_tokens"])
-            })
-            .or_else(|| {
-                read_v3_console_usage_u64(usage, &["prompt_tokens_details", "cached_read_tokens"])
-            })
-            .or_else(|| {
-                read_v3_console_usage_u64(usage, &["prompt_tokens_details", "cache_read_tokens"])
-            }),
-        cache_creation_input_tokens: read_v3_console_usage_u64(
+        cached_tokens: read_v3_console_usage_u64_any(usage, CONSOLE_USAGE_CACHED_PATHS),
+        cache_read_input_tokens: read_v3_console_usage_u64_any(
             usage,
-            &["cache_creation_input_tokens"],
-        )
-        .or_else(|| {
-            read_v3_console_usage_u64(usage, &["input_tokens_details", "cached_write_tokens"])
-        })
-        .or_else(|| {
-            read_v3_console_usage_u64(
-                usage,
-                &["prompt_tokens_details", "cache_creation_input_tokens"],
-            )
-        })
-        .or_else(|| {
-            read_v3_console_usage_u64(
-                usage,
-                &["prompt_tokens_details", "cached_creation_input_tokens"],
-            )
-        }),
+            CONSOLE_USAGE_CACHE_READ_PATHS,
+        ),
+        cache_creation_input_tokens: read_v3_console_usage_u64_any(
+            usage,
+            CONSOLE_USAGE_CACHE_CREATION_PATHS,
+        ),
     };
-    if summary.input_tokens.is_some()
+    (summary.input_tokens.is_some()
         || summary.output_tokens.is_some()
         || summary.total_tokens.is_some()
         || summary.cached_tokens.is_some()
         || summary.cache_read_input_tokens.is_some()
-        || summary.cache_creation_input_tokens.is_some()
-    {
-        Some(summary)
-    } else {
-        None
-    }
+        || summary.cache_creation_input_tokens.is_some())
+    .then_some(summary)
 }
 
 pub(crate) fn read_v3_console_usage_u64(value: &Value, path: &[&str]) -> Option<u64> {
@@ -462,7 +455,7 @@ pub(crate) fn emit_v3_startup_console_line(listeners: &[V3ListenerHandle]) {
     let _ = io::stdout().flush();
 }
 
-fn format_v3_plain_startup_console_line(listeners: &[V3ListenerHandle]) -> String {
+fn format_v3_startup_identity(listeners: &[V3ListenerHandle]) -> (String, String, String) {
     let addresses = listeners
         .iter()
         .map(|listener| listener.addr.to_string())
@@ -477,6 +470,11 @@ fn format_v3_plain_startup_console_line(listeners: &[V3ListenerHandle]) -> Strin
         .as_deref()
         .and_then(resolve_routecodex_package_version_from_executable)
         .unwrap_or_else(|| "unknown".to_string());
+    (addresses, binary, version)
+}
+
+fn format_v3_plain_startup_console_line(listeners: &[V3ListenerHandle]) -> String {
+    let (addresses, binary, version) = format_v3_startup_identity(listeners);
     format!(
         "[RouteCodexV3] Server started version={} crate={} binary={} on {addresses}",
         version,
@@ -486,20 +484,7 @@ fn format_v3_plain_startup_console_line(listeners: &[V3ListenerHandle]) -> Strin
 }
 
 pub(crate) fn format_v3_startup_console_block(listeners: &[V3ListenerHandle]) -> String {
-    let addresses = listeners
-        .iter()
-        .map(|listener| listener.addr.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let executable = std::env::current_exe().ok();
-    let binary = executable
-        .as_ref()
-        .map(|path| path.display().to_string())
-        .unwrap_or_else(|| "unknown".to_string());
-    let version = executable
-        .as_deref()
-        .and_then(resolve_routecodex_package_version_from_executable)
-        .unwrap_or_else(|| "unknown".to_string());
+    let (addresses, binary, version) = format_v3_startup_identity(listeners);
     let prefix = format_v3_console_human_prefix("server", "startup", None, "-", "-");
     let headline = format_v3_console_timed_content("✅ [RouteCodexV3]", "Server started");
     let debug = format!(
@@ -611,12 +596,16 @@ pub(crate) fn colorize_v3_error_console_line(
     colorize_v3_layered_console_line(block, ANSI_ERROR_RED, ANSI_DEBUG_DIM)
 }
 
-pub(crate) fn colorize_v3_single_error_console_line(human_prefix: &str, headline: &str) -> String {
-    let line = if human_prefix.is_empty() {
+fn format_v3_console_head(human_prefix: &str, headline: &str) -> String {
+    if human_prefix.is_empty() {
         headline.to_string()
     } else {
         format!("{human_prefix} {headline}")
-    };
+    }
+}
+
+pub(crate) fn colorize_v3_single_error_console_line(human_prefix: &str, headline: &str) -> String {
+    let line = format_v3_console_head(human_prefix, headline);
     if is_v3_console_color_enabled() {
         format!("{ANSI_ERROR_RED}{line}{ANSI_RESET}")
     } else {
@@ -629,21 +618,13 @@ pub(crate) fn colorize_v3_layered_console_line(
     headline_color: &str,
     debug_color: &str,
 ) -> String {
-    let human_line = if block.human_prefix.is_empty() {
-        block.headline.to_string()
-    } else {
-        format!("{} {}", block.human_prefix, block.headline)
-    };
+    let human_line = format_v3_console_head(block.human_prefix, block.headline);
     let diagnostic = block.diagnostic();
     format!("{headline_color}{human_line}{ANSI_RESET}{debug_color}  {diagnostic}{ANSI_RESET}")
 }
 
 pub(crate) fn format_v3_console_layered_block_plain(block: V3ConsoleLayeredBlock<'_>) -> String {
-    let head = if block.human_prefix.is_empty() {
-        block.headline.to_string()
-    } else {
-        format!("{} {}", block.human_prefix, block.headline)
-    };
+    let head = format_v3_console_head(block.human_prefix, block.headline);
     format!("{head}  {}", block.diagnostic())
 }
 

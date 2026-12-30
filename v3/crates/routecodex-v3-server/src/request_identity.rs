@@ -9,6 +9,25 @@ pub(crate) fn allocate_v3_console_request_id(
         .map(|identity| identity.request_id)
 }
 
+pub(crate) fn reject_v3_model_request(
+    state: &Arc<V3ListenerState>,
+    endpoint: &str,
+    kind: V3HttpBoundaryErrorKind,
+    message: impl Into<String>,
+) -> Response<Body> {
+    let request_id = match allocate_v3_console_request_id(state, endpoint, None) {
+        Ok(request_id) => request_id,
+        Err(response) => return *response,
+    };
+    error_output_response_for_server(
+        &state.server,
+        endpoint,
+        &request_id,
+        project_http_input_error(kind, message),
+        None,
+    )
+}
+
 pub(crate) fn allocate_v3_console_request_identity(
     state: &Arc<V3ListenerState>,
     endpoint: &str,
