@@ -1,4 +1,4 @@
-use super::direct_runtime_helpers_stream::{candidate_key, client_payload_debug_value, debug_error_output, runtime_source};
+use super::direct_runtime_helpers_stream::{candidate_key, debug_error_output, runtime_source};
 use super::direct_state::{V3DirectDebugNodePublication, V3ResponsesDirectRuntimeCoreState, V3ResponsesDirectRuntimeOutput, V3ResponsesProtocolExecutionPlan, V3ResponsesProtocolExecutionPlanFailure};
 use super::execute_v3_responses_direct_runtime_kernel_core;
 use super::{
@@ -227,9 +227,6 @@ pub(crate) async fn execute_v3_responses_direct_runtime_kernel_with_transport_de
         Ok(scope) => scope,
         Err(error) => return debug_error_output("V3Debug01TraceContextStarted", error, &hook_registry),
     };
-    if let Err(error) = debug.capture_raw_request(&scope, raw.body.clone()) {
-        return debug_error_output("V3Debug02RawRequestCaptured", error, &hook_registry);
-    }
 
     let output = crate::attempt_recovery::scope_snapshot_capture(
         debug.should_capture_snapshot_stage("provider-request"),
@@ -243,13 +240,6 @@ pub(crate) async fn execute_v3_responses_direct_runtime_kernel_with_transport_de
             if let Err(error) = debug.record_node_event(&scope, *node_id, "executed", output.error_chain.as_ref().map(|chain| json!({"error_chain": chain}))) {
                 return debug_error_output("V3Debug01NodeEventRegistered", error, &hook_registry);
             }
-        }
-    }
-    if let Err(error) = debug.capture_raw_response(&scope, client_payload_debug_value(&output.client_payload)) {
-        if node_publication == V3DirectDebugNodePublication::ServerCloseout {
-            eprintln!("V3 Direct response capture failed; retaining the composed runtime outcome: {error}");
-        } else {
-            return debug_error_output("V3Debug03RawResponseCaptured", error, &hook_registry);
         }
     }
     output
@@ -353,10 +343,6 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
         Ok(scope) => scope,
         Err(error) => return crate::project_v3_debug_failure("V3Debug01TraceContextStarted", error),
     };
-    let session_id = match debug.start_snapshot_session(&scope, "dry-run") {
-        Ok(session_id) => session_id,
-        Err(error) => return crate::project_v3_debug_failure("V3SnapshotSessionStarted", error),
-    };
     let captured_provider_request = Arc::new(Mutex::new(None));
     let transport = V3DryRunNoNetworkTransport { response_payload: fixture.response_payload.clone(), captured_provider_request: Arc::clone(&captured_provider_request) };
     let dry_port = manifest.servers.get(&fixture.server_id).map(|server| server.port);
@@ -411,7 +397,6 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
                 Some(client_response)
             }
             Err(error) => {
-                let _ = debug.release_snapshot_session(&scope, &session_id);
                 return crate::project_v3_debug_failure("V3DryRunResponseReplayCaptured", V3DebugError::MalformedFixture(error));
             }
         }
@@ -421,25 +406,8 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
     output.node_trace.push("V3Server16HttpFrame");
     for node_id in ["V3DryRunNoNetworkTerminalEffect", "V3Server16HttpFrame"] {
         if let Err(error) = debug.record_node_event(&scope, node_id, "dry_run", Some(json!({"terminal_effect": "no_network_send"}))) {
-            let _ = debug.release_snapshot_session(&scope, &session_id);
             return crate::project_v3_debug_failure("V3Debug01NodeEventRegistered", error);
         }
-    }
-    for node_id in &output.node_trace {
-        if let Err(error) = debug.record_snapshot(&scope, &session_id, *node_id, json!({"node_id": node_id, "dry_run": true})) {
-            let _ = debug.release_snapshot_session(&scope, &session_id);
-            return crate::project_v3_debug_failure("V3SnapshotNodeCaptured", error);
-        }
-    }
-    let transient_snapshots = match debug.snapshots() {
-        Ok(snapshots) => snapshots.into_iter().filter(|snapshot| snapshot.session_id == session_id).collect::<Vec<_>>(),
-        Err(error) => {
-            let _ = debug.release_snapshot_session(&scope, &session_id);
-            return crate::project_v3_debug_failure("V3SnapshotProjectionRead", error);
-        }
-    };
-    if let Err(error) = debug.release_snapshot_session(&scope, &session_id) {
-        return crate::project_v3_debug_failure("V3SnapshotSessionReleased", error);
     }
     let response_payload = json!({
         "object": "routecodex.provider_request_dry_run_terminal",
@@ -447,7 +415,7 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
         "provider_network_send": false,
         "message": "routecodex provider-request dry-run stopped before provider send"
     });
-    let provider_request = captured_provider_request.lock().ok().and_then(|captured| captured.clone()).map(|request| debug.project_verbatim(request)).unwrap_or_else(|| json!(null));
+    let provider_request = captured_provider_request.lock().ok().and_then(|captured| captured.clone()).unwrap_or_else(|| json!(null));
     let dry_run_status = if response_replay || provider_request.is_null() { output.client_payload.status } else { 200 };
     let kind = if response_replay { "provider_response" } else { "provider_request" };
     crate::V3FoundationRuntimeOutput {
@@ -477,8 +445,7 @@ pub async fn execute_v3_responses_direct_dry_run_runtime_with_client_identity(
                 "stopped_before_provider_send": true,
                 "provider_request": provider_request,
                 "node_ids": output.node_trace,
-                "snapshots": transient_snapshots,
-                "response_payload": debug.project_verbatim(response_payload)
+                "response_payload": response_payload
             }
         }),
         debug_node: "V3DryRunNoNetworkTerminalEffect",

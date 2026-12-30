@@ -12,64 +12,23 @@ use serde_json::{json, Value};
 
 pub(crate) fn capture_v3_foundation_runtime_response(
     state: &V3ListenerState,
-    trace_scope: &routecodex_v3_debug::V3DebugTraceScope,
     entry_protocol: &str,
     execution_mode: V3EntryProtocolExecutionMode,
     endpoint: &str,
     request_id: &str,
     output: &V3FoundationRuntimeOutput,
 ) -> Option<Response<Body>> {
-    if !state.debug.should_capture_snapshot_stage("client-response") {
-        return None;
-    }
-    if entry_protocol == "responses" && execution_mode == V3EntryProtocolExecutionMode::Direct {
-        if !v3_codex_sample_scope_allows(state, execution_mode) {
-            return None;
-        }
-        let payload = state.debug.project_payload_verbatim(output.body.clone());
-        if let Err(error) = persist_v3_codex_sample_payload(
-            state,
-            entry_protocol,
-            endpoint,
-            request_id,
-            "response.json",
-            &payload,
-        ) {
-            return Some(foundation_output_response(project_v3_debug_failure(
-                "V3Debug03RawResponseCaptured",
-                V3DebugError::Sink(error),
-            )));
-        }
-        return None;
-    }
-    let projection = match state
-        .debug
-        .capture_raw_response(trace_scope, output.body.clone())
-    {
-        Ok(projection) => projection,
-        Err(error) => {
-            return Some(foundation_output_response(project_v3_debug_failure(
-                "V3Debug03RawResponseCaptured",
-                error,
-            )));
-        }
-    };
-    if let Some(projection) = projection {
-        if let Err(error) = persist_v3_codex_sample_payload(
-            state,
-            entry_protocol,
-            endpoint,
-            request_id,
-            "response.json",
-            &projection.payload,
-        ) {
-            return Some(foundation_output_response(project_v3_debug_failure(
-                "V3Debug03RawResponseCaptured",
-                V3DebugError::Sink(error),
-            )));
-        }
-    }
-    None
+    persist_v3_stage_sample(
+        state,
+        "client-response",
+        execution_mode,
+        entry_protocol,
+        endpoint,
+        request_id,
+        "response.json",
+        &output.body,
+        "V3Debug03RawResponseCaptured",
+    )
 }
 
 pub(crate) fn project_v3_runtime_observability_debug(

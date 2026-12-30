@@ -154,7 +154,7 @@ fn capture_v3_non_responses_direct_client_response(
     {
         return None;
     }
-    let payload = state.debug.project_payload_verbatim(json!({
+    let payload = json!({
         "object": "routecodex.v3.client_response_snapshot",
         "stage": "client-response",
         "source": "live_server_direct_response",
@@ -164,7 +164,7 @@ fn capture_v3_non_responses_direct_client_response(
         "node_trace": frame.node_trace.clone(),
         "error_chain": frame.error_chain.clone(),
         "observability": frame.observability.as_ref().map(project_v3_runtime_observability_debug),
-    }));
+    });
     if let Err(error) = persist_v3_codex_sample_payload(
         state,
         entry_protocol,
@@ -452,11 +452,6 @@ pub(crate) async fn execute_v3_openai_chat_direct_server_outcome(
             }
             if let Some(response) = capture_v3_openai_chat_relay_response(
                 state,
-                &V3DebugTraceScope {
-                    server_id: state.server.id.clone(),
-                    request_id: request_id.clone(),
-                    execution_id: String::new(),
-                },
                 "openai_chat",
                 &path,
                 &request_id,

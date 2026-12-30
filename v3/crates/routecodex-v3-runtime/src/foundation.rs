@@ -207,9 +207,6 @@ pub fn execute_v3_p5_routing_runtime<R: V3ProviderAvailabilityReader>(
         Ok(scope) => scope,
         Err(error) => return project_v3_debug_failure("V3Debug01TraceContextStarted", error),
     };
-    if let Err(error) = debug.capture_raw_request(&scope, raw.body.clone()) {
-        return project_v3_debug_failure("V3Debug02RawRequestCaptured", error);
-    }
     if let Err(error) = debug.record_node_event(
         &scope,
         "V3Server03HttpRequestRaw",
@@ -430,9 +427,6 @@ pub fn execute_v3_foundation_pending_runtime(
         Ok(scope) => scope,
         Err(error) => return project_v3_debug_failure("V3Debug01TraceContextStarted", error),
     };
-    if let Err(error) = debug.capture_raw_request(&scope, input.payload.clone()) {
-        return project_v3_debug_failure("V3Debug02RawRequestCaptured", error);
-    }
     if let Err(error) = debug.record_node_event(
         &scope,
         "V3Server03HttpRequestRaw",
@@ -535,7 +529,7 @@ fn build_pending_projection(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use routecodex_v3_debug::{V3DebugRuntimeConfig, V3RedactionPolicy};
+    use routecodex_v3_debug::V3DebugRuntimeConfig;
     use std::fs;
 
     #[test]
@@ -759,10 +753,7 @@ mod tests {
             snapshots_enabled: false,
             snapshot_stages: None,
             dry_run_enabled: true,
-            raw_request_retention: 1,
-            raw_response_retention: 1,
             event_retention: 16,
-            redaction: V3RedactionPolicy,
         })
         .unwrap();
         let output = execute_v3_foundation_pending_runtime(
@@ -784,7 +775,6 @@ mod tests {
             V3ErrorSourceKind::PendingEndpoint
         );
         assert!(output.diagnostic_cause.is_none());
-        assert_eq!(debug.status().unwrap().raw_request_count, 1);
     }
 
     #[test]
@@ -1028,10 +1018,7 @@ mod tests {
             snapshots_enabled: false,
             snapshot_stages: None,
             dry_run_enabled: true,
-            raw_request_retention: 1,
-            raw_response_retention: 1,
             event_retention: 16,
-            redaction: V3RedactionPolicy,
         })
         .unwrap();
         fs::remove_file(&log_file).unwrap();

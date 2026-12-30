@@ -873,10 +873,7 @@ pub fn build_v3_error_06_client_projected_from_v3_error_05(
         "code": public_code,
         "message": public_message,
     });
-    let body = routecodex_v3_debug::project_debug_value_verbatim(
-        &routecodex_v3_debug::V3RedactionPolicy,
-        serde_json::json!({ "error": error }),
-    );
+    let body = serde_json::json!({ "error": error });
     V3Error06ClientProjected {
         status,
         body,

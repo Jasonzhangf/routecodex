@@ -78,7 +78,7 @@ use routecodex_v3_config::{
 };
 use routecodex_v3_debug::{
     V3DebugBoundedTextCapture, V3DebugError, V3DebugRuntime, V3DebugRuntimeConfig,
-    V3DebugTraceScope, V3DryRunFixture, V3RedactionPolicy,
+    V3DebugTraceScope, V3DryRunFixture,
 };
 use routecodex_v3_error::{
     V3Error01SourceRaised, V3ErrorSourceKind, V3HttpBoundaryErrorKind,
@@ -1361,7 +1361,6 @@ fn build_v3_listener_router(state: V3ListenerState) -> Router {
         .route("/v1beta/models/:model", post(pending_endpoint))
         .route("/_routecodex/debug/status", get(debug_status))
         .route("/_routecodex/debug/logs", get(debug_logs))
-        .route("/_routecodex/debug/snapshots", get(debug_snapshots))
         .route("/_routecodex/debug/dry-run", post(debug_dry_run))
         .route(
             "/_routecodex/selection/active-keys",

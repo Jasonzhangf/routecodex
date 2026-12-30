@@ -472,23 +472,19 @@ impl V3CodexSamplePersistFailureLedger {
     }
 
     fn snapshot(&self) -> Vec<V3CodexSamplePersistFailure> {
-        let mut failures = self.failures.clone();
-        if self.additional_failures > 0 {
-            failures.push(V3CodexSamplePersistFailure {
-                request_id: "multiple".to_string(),
-                file_name: "multiple".to_string(),
-                reason: format!(
-                    "{} additional codex sample persistence failures omitted",
-                    self.additional_failures
-                ),
-            });
-        }
-        failures
+        Self::with_omitted_summary(self.failures.clone(), self.additional_failures)
     }
 
     fn take(&mut self) -> Vec<V3CodexSamplePersistFailure> {
-        let mut failures = std::mem::take(&mut self.failures);
+        let failures = std::mem::take(&mut self.failures);
         let additional_failures = std::mem::take(&mut self.additional_failures);
+        Self::with_omitted_summary(failures, additional_failures)
+    }
+
+    fn with_omitted_summary(
+        mut failures: Vec<V3CodexSamplePersistFailure>,
+        additional_failures: usize,
+    ) -> Vec<V3CodexSamplePersistFailure> {
         if additional_failures > 0 {
             failures.push(V3CodexSamplePersistFailure {
                 request_id: "multiple".to_string(),

@@ -318,7 +318,6 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
     };
     if let Some(response) = capture_v3_live_raw_request(
         &state,
-        &trace_scope,
         &entry_protocol,
         execution_mode,
         &path,
@@ -327,15 +326,6 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
     ) {
         return response;
     }
-    let snapshot_session = if entry_protocol == "responses" {
-        match start_v3_live_snapshot_session(&state, &trace_scope) {
-            Ok(session) => session,
-            Err(response) => return *response,
-        }
-    } else {
-        None
-    };
-    let snapshot_session_id = snapshot_session.as_ref().map(|session| session.id.as_str());
     let request_console_project_path = resolve_v3_console_project_path(&request_headers, &payload);
     if is_provider_request_dry_run(&request_headers)
         && match entry_protocol.as_str() {
@@ -358,8 +348,6 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             request_id.clone(),
             payload.clone(),
             provider_failure_session_scope.clone(),
-            &trace_scope,
-            snapshot_session_id,
             request_console_project_path.as_deref(),
             responses_protocol_plan.as_ref(),
         )
@@ -392,7 +380,6 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             requested_stream,
             terminal_evidence,
             &trace_scope,
-            snapshot_session_id,
             request_console_project_path.as_deref(),
             &entry_protocol,
         )
@@ -468,7 +455,6 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             let closeout_ctx = V3ResponsesCloseoutContext {
                 state: &state,
                 trace_scope: &trace_scope,
-                snapshot_session_id,
                 entry_protocol: &entry_protocol,
                 path: &path,
                 request_id: &request_id,
@@ -580,7 +566,6 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             let closeout_ctx = V3ResponsesCloseoutContext {
                 state: &state,
                 trace_scope: &trace_scope,
-                snapshot_session_id,
                 entry_protocol: &entry_protocol,
                 path: &path,
                 request_id: &request_id,
@@ -628,16 +613,6 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
             },
             &state.debug,
         );
-        if let Some(response) = record_v3_live_snapshot_projection(
-            &state,
-            &trace_scope,
-            snapshot_session_id,
-            output.status,
-            &output.node_trace,
-            "live_response",
-        ) {
-            return response;
-        }
         pending_binding_output_response(
             &state,
             output,
@@ -667,7 +642,6 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
 struct V3ResponsesCloseoutContext<'a> {
     state: &'a Arc<V3ListenerState>,
     trace_scope: &'a V3DebugTraceScope,
-    snapshot_session_id: Option<&'a str>,
     entry_protocol: &'a str,
     path: &'a str,
     request_id: &'a str,
@@ -692,7 +666,7 @@ fn try_closeout_v3_responses_relay_terminal_disposition(
         ctx.entry_protocol,
         ctx.path,
         ctx.request_id,
-        ctx.snapshot_session_id,
+        Some(&ctx.console_context.identity.session_id),
         ctx.request_console_project_path,
         output,
     ) {
@@ -720,7 +694,6 @@ fn closeout_v3_responses_relay_output(
     finalize_v3_responses_relay_server_output(
         ctx.state,
         ctx.trace_scope,
-        ctx.snapshot_session_id,
         ctx.entry_protocol,
         ctx.path,
         ctx.request_id,
@@ -741,27 +714,13 @@ fn closeout_v3_responses_direct_server_outcome(
     is_relay_handoff: bool,
 ) -> Response<Body> {
     match outcome {
-        V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) => {
-            if record_v3_live_snapshot_projection(
-                ctx.state,
-                ctx.trace_scope,
-                ctx.snapshot_session_id,
-                terminal.status,
-                &terminal.node_trace,
-                "live_response",
-            )
-            .is_some()
-            {
-                eprintln!("V3 terminal snapshot capture failed; retaining the runtime outcome");
-            }
-            provider_terminal_response(
-                ctx.state,
-                ctx.front_connection_identity,
-                terminal.disposition,
-                ctx.requested_stream,
-                ctx.terminal_evidence,
-            )
-        }
+        V3ResponsesDirectServerOutcome::ProviderTerminal(terminal) => provider_terminal_response(
+            ctx.state,
+            ctx.front_connection_identity,
+            terminal.disposition,
+            ctx.requested_stream,
+            ctx.terminal_evidence,
+        ),
         V3ResponsesDirectServerOutcome::DirectFrame(mut frame) => {
             if let Some(response) = capture_v3_responses_direct_response(
                 ctx.state,
@@ -769,16 +728,6 @@ fn closeout_v3_responses_direct_server_outcome(
                 ctx.path,
                 ctx.request_id,
                 &mut frame,
-            ) {
-                return response;
-            }
-            if let Some(response) = record_v3_live_snapshot_projection(
-                ctx.state,
-                ctx.trace_scope,
-                ctx.snapshot_session_id,
-                frame.status,
-                &frame.node_trace,
-                "live_response",
             ) {
                 return response;
             }

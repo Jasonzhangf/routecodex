@@ -33,7 +33,6 @@ pub(crate) fn execute_v3_non_responses_protocol_branch<'a>(
     requested_stream: bool,
     terminal_evidence: V3ProviderTerminalEvidence<'a>,
     trace_scope: &'a V3DebugTraceScope,
-    snapshot_session_id: Option<&'a str>,
     request_console_project_path: Option<&'a str>,
     entry_protocol: &'a str,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Response<Body>> + Send + 'a>> {
@@ -175,7 +174,7 @@ pub(crate) fn execute_v3_non_responses_protocol_branch<'a>(
                         entry_protocol,
                         &path,
                         &request_id,
-                        snapshot_session_id,
+                        Some(&console_context.identity.session_id),
                         output.status,
                         output.error_chain.as_deref(),
                         openai_chat_error_body_for_console(&output.client_body),
@@ -196,7 +195,6 @@ pub(crate) fn execute_v3_non_responses_protocol_branch<'a>(
                 }
                 if let Some(response) = capture_v3_openai_chat_relay_response(
                     state,
-                    trace_scope,
                     entry_protocol,
                     &path,
                     &request_id,
@@ -311,7 +309,7 @@ pub(crate) fn execute_v3_non_responses_protocol_branch<'a>(
                     entry_protocol,
                     &path,
                     &request_id,
-                    snapshot_session_id,
+                    Some(&console_context.identity.session_id),
                     output.status,
                     output.error_chain.as_deref(),
                     Some(&output.client_response),
@@ -438,7 +436,7 @@ pub(crate) fn execute_v3_non_responses_protocol_branch<'a>(
                     entry_protocol,
                     &path,
                     &request_id,
-                    snapshot_session_id,
+                    Some(&console_context.identity.session_id),
                     output.status,
                     output.error_chain.as_deref(),
                     gemini_error_body_for_console(&output.client_body),
