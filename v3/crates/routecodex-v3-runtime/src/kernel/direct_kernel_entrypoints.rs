@@ -156,7 +156,8 @@ async fn execute_v3_responses_direct_runtime_kernel_with_refill(
         };
 
         let has_client_tools = crate::hub_v1::v3_chat_process_request_has_client_tools(&payload);
-        let has_complete_nonempty_answer = facts.response_completed && finalized_response.as_ref().is_some_and(crate::hub_v1::v3_chat_process_response_has_complete_nonempty_answer);
+        let has_complete_nonempty_answer = facts.response_completed
+            && (finalized_response.as_ref().is_some_and(crate::hub_v1::v3_chat_process_response_has_complete_nonempty_answer) || output.stream_observation.as_ref().and_then(|observation| observation.has_provider_business_content().ok()).unwrap_or(false));
         let refill_plan = crate::operation_runner::evaluate_refill_round(
             refill_state,
             &crate::operation_runner::V3RefillOpContext {
