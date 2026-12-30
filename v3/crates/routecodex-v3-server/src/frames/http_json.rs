@@ -315,23 +315,26 @@ pub(crate) fn build_v3_server_16_http_frame_from_error_sdk_result(
 pub(crate) fn build_v3_debug_runtime_from_manifest(
     manifest: &V3DebugManifest,
 ) -> Result<V3DebugRuntime, routecodex_v3_debug::V3DebugError> {
+    let debug_retention = |key: &str, enabled_default: u64, disabled_default: u64| {
+        manifest
+            .retention
+            .get(key)
+            .copied()
+            .unwrap_or(if manifest.snapshots {
+                enabled_default
+            } else {
+                disabled_default
+            }) as usize
+    };
     V3DebugRuntime::new(V3DebugRuntimeConfig {
         log_console: manifest.log_console,
         log_file: manifest.log_file.clone(),
         snapshots_enabled: manifest.snapshots,
         snapshot_stages: manifest.snapshot_stages.clone(),
         dry_run_enabled: manifest.dry_run,
-        raw_request_retention: manifest
-            .retention
-            .get("raw_requests")
-            .copied()
-            .unwrap_or(200) as usize,
-        raw_response_retention: manifest
-            .retention
-            .get("raw_responses")
-            .copied()
-            .unwrap_or(200) as usize,
-        event_retention: manifest.retention.get("events").copied().unwrap_or(512) as usize,
+        raw_request_retention: debug_retention("raw_requests", 16, 0),
+        raw_response_retention: debug_retention("raw_responses", 16, 0),
+        event_retention: debug_retention("events", 256, 0),
         redaction: V3RedactionPolicy,
     })
 }

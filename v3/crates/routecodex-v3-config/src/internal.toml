@@ -108,11 +108,10 @@ targets = []
 targets = []
 
 [debug]
-log_console = true
-log_file = "logs/server-v3-7777.log"
-snapshots = true
+log_console = false
+snapshots = false
 dry_run = true
-retention = { raw_requests = 16, raw_responses = 16, events = 256 }
+retention = { raw_requests = 0, raw_responses = 0, events = 0 }
 
 [admin_webui]
 enabled = true
