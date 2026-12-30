@@ -14,6 +14,7 @@ pub mod chat_process_resp;
 pub mod chip_registry;
 pub mod client_sse_outbound;
 pub mod diagnostics;
+#[rustfmt::skip]
 pub mod engine;
 pub mod gemini_client_response;
 pub mod gemini_request_inbound;
