@@ -1637,8 +1637,6 @@ pub(crate) struct ProviderHealthDecisionRule {
     pub(crate) reselect_health_affecting: Option<bool>,
     pub(crate) trial_failed: Option<bool>,
     pub(crate) authorized: bool,
-    pub(crate) request_local: bool,
-    pub(crate) interrupt_403: bool,
     pub(crate) effect: ProviderHealthEffect,
 }
 
@@ -1649,8 +1647,6 @@ impl ProviderHealthDecisionRule {
         reselect_health_affecting: Option<bool>,
         trial_failed: Option<bool>,
         authorized: bool,
-        request_local: bool,
-        interrupt_403: bool,
         effect: ProviderHealthEffect,
     ) -> Self {
         Self {
@@ -1659,8 +1655,6 @@ impl ProviderHealthDecisionRule {
             reselect_health_affecting,
             trial_failed,
             authorized,
-            request_local,
-            interrupt_403,
             effect,
         }
     }
@@ -1673,8 +1667,6 @@ impl ProviderHealthDecisionRule {
                 Some(true),
                 Some(false),
                 true,
-                true,
-                true,
                 ProviderHealthEffect::KeepNeutral("request_local_provider_compat"),
             ),
             1 => Self::new(
@@ -1683,8 +1675,6 @@ impl ProviderHealthDecisionRule {
                 Some(true),
                 Some(true),
                 true,
-                true,
-                false,
                 ProviderHealthEffect::KeepNeutral("request_local_provider_compat"),
             ),
             _ => Self::new(
@@ -1692,8 +1682,6 @@ impl ProviderHealthDecisionRule {
                 key,
                 None,
                 None,
-                false,
-                true,
                 false,
                 ProviderHealthEffect::KeepNeutral("request_local_provider_compat"),
             ),
@@ -1708,8 +1696,6 @@ impl ProviderHealthDecisionRule {
                 Some(true),
                 Some(true),
                 true,
-                false,
-                false,
                 ProviderHealthEffect::KeepNeutral("recovery_trial_failed"),
             ),
             1 => Self::new(
@@ -1718,8 +1704,6 @@ impl ProviderHealthDecisionRule {
                 Some(true),
                 Some(false),
                 true,
-                false,
-                false,
                 ProviderHealthEffect::RecordFailure,
             ),
             _ => Self::new(
@@ -1728,8 +1712,6 @@ impl ProviderHealthDecisionRule {
                 None,
                 None,
                 false,
-                false,
-                false,
                 ProviderHealthEffect::KeepNeutral("last_candidate_terminal"),
             ),
         }
@@ -1737,14 +1719,14 @@ impl ProviderHealthDecisionRule {
 }
 
 // Single unified precedence table governing request-compat neutrality, Error05
-// health authorization, 403-streak interruption, and provider health settlement.
+// health authorization, and provider health settlement.
 // @table:decisions object=ProviderAttempt module=failure-policy
 #[rustfmt::skip]
 const PROVIDER_HEALTH_DECISION_TABLE: &[ProviderHealthDecisionRule] = &[
-    ProviderHealthDecisionRule::new(10, ProviderHealthRuleKey::TurnLimit, Some(true), None, true, true, false, ProviderHealthEffect::KeepNeutral("session_turn_limit_exceeded")),
-    ProviderHealthDecisionRule::new(11, ProviderHealthRuleKey::TurnLimit, None, None, false, true, false, ProviderHealthEffect::KeepNeutral("session_turn_limit_exceeded")),
-    ProviderHealthDecisionRule::new(20, ProviderHealthRuleKey::ProcessingFailure, Some(true), None, true, true, false, ProviderHealthEffect::KeepNeutral("request_local_response_processing")),
-    ProviderHealthDecisionRule::new(21, ProviderHealthRuleKey::ProcessingFailure, None, None, false, true, false, ProviderHealthEffect::KeepNeutral("request_local_response_processing")),
+    ProviderHealthDecisionRule::new(10, ProviderHealthRuleKey::TurnLimit, Some(true), None, true, ProviderHealthEffect::KeepNeutral("session_turn_limit_exceeded")),
+    ProviderHealthDecisionRule::new(11, ProviderHealthRuleKey::TurnLimit, None, None, false, ProviderHealthEffect::KeepNeutral("session_turn_limit_exceeded")),
+    ProviderHealthDecisionRule::new(20, ProviderHealthRuleKey::ProcessingFailure, Some(true), None, true, ProviderHealthEffect::KeepNeutral("request_local_response_processing")),
+    ProviderHealthDecisionRule::new(21, ProviderHealthRuleKey::ProcessingFailure, None, None, false, ProviderHealthEffect::KeepNeutral("request_local_response_processing")),
     ProviderHealthDecisionRule::chargeable(25, ProviderHealthRuleKey::UpstreamBodyInterruption, 0),
     ProviderHealthDecisionRule::chargeable(26, ProviderHealthRuleKey::UpstreamBodyInterruption, 1),
     ProviderHealthDecisionRule::chargeable(27, ProviderHealthRuleKey::UpstreamBodyInterruption, 2),
@@ -1853,14 +1835,13 @@ fn successor_candidate_available(decision: &V3Error05ExecutionDecision) -> bool 
 
 pub(crate) struct V3ProviderHealthPrecheckOutcome {
     pub(crate) record: Option<V3ProviderFailureRecord>,
-    pub(crate) request_local: bool,
 }
 
 /// Shared Direct + Relay provider-failure health settlement precheck.
 /// Resolves request-compat neutrality and Error05 authorization from
 /// `PROVIDER_HEALTH_DECISION_TABLE`, settles any active business recovery trial,
-/// interrupts HTTP 403 streaks when authorized, and returns either a neutral record
-/// or `None` when the caller should record a real health mutation.
+/// and returns either a neutral record or `None` when the caller should record
+/// a real health mutation.
 pub(crate) fn settle_v3_provider_failure_health_precheck(
     input: &V3SharedProviderFailureHealthInput<'_>,
 ) -> Result<V3ProviderHealthPrecheckOutcome, String> {
@@ -1938,10 +1919,7 @@ fn settle_v3_provider_failure_health_precheck_with_rules(
         }),
         ProviderHealthEffect::RecordFailure => None,
     };
-    Ok(V3ProviderHealthPrecheckOutcome {
-        record,
-        request_local: outcome.request_local,
-    })
+    Ok(V3ProviderHealthPrecheckOutcome { record })
 }
 
 pub(crate) enum V3OuterFailureSettlementError {
@@ -2273,7 +2251,7 @@ pub(crate) fn settle_v3_provider_failure_outer(
             stage: "V3ProviderHealthStateMutated",
             message,
         })?;
-    let is_request_local_compat_failure = precheck.request_local;
+    let is_request_local_compat_failure = precheck.record.is_some();
     let c = &input.selected.candidate;
     let health_record = match precheck.record {
         Some(record) => record,
