@@ -410,6 +410,9 @@ version = 3
 
 {hub_v1_declaration}
 
+[debug]
+retention = {{ events = 64 }}
+
 [servers.controlled]
 bind = "127.0.0.1"
 port = {server_port}
