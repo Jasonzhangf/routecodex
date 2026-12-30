@@ -1,8 +1,6 @@
-use super::{
-    is_deepseek_compat_profile, is_v3_deepseek_v4_compat_model, V3HubProviderWireProtocol,
-    V3ProviderCompatError,
-};
-use crate::projection_drop_log::V3ProjectionDropRecord;
+//! Provider-private reasoning-effort projection and protocol cleanup.
+
+use crate::outbound_projection::OutboundProjectionDrop;
 use routecodex_v3_config::table_fsm::{decide_one, select, DecisionError};
 use serde_json::Value;
 
@@ -157,7 +155,7 @@ enum ApplyEffortPolicy {
 }
 
 type ReasoningEffortProtocolRow = (
-    V3HubProviderWireProtocol,
+    &'static str,
     Option<&'static str>,
     &'static str,
     &'static str,
@@ -169,7 +167,7 @@ type ReasoningEffortProtocolRow = (
 // @table:decisions object=ReasoningEffortProtocol module=provider-compat
 const REASONING_EFFORT_PROTOCOL_TABLE: &[ReasoningEffortProtocolRow] = &[
     (
-        V3HubProviderWireProtocol::Responses,
+        "responses",
         Some("/reasoning/effort"),
         "responses",
         "$.reasoning.effort",
@@ -178,7 +176,7 @@ const REASONING_EFFORT_PROTOCOL_TABLE: &[ReasoningEffortProtocolRow] = &[
         ApplyEffortPolicy::Responses,
     ),
     (
-        V3HubProviderWireProtocol::OpenAiChat,
+        "openai_chat",
         Some("/reasoning_effort"),
         "openai_chat",
         "$.reasoning_effort",
@@ -187,7 +185,7 @@ const REASONING_EFFORT_PROTOCOL_TABLE: &[ReasoningEffortProtocolRow] = &[
         ApplyEffortPolicy::Chat,
     ),
     (
-        V3HubProviderWireProtocol::Anthropic,
+        "anthropic",
         Some("/output_config/effort"),
         "anthropic",
         "$.output_config.effort",
@@ -196,7 +194,7 @@ const REASONING_EFFORT_PROTOCOL_TABLE: &[ReasoningEffortProtocolRow] = &[
         ApplyEffortPolicy::Unreachable,
     ),
     (
-        V3HubProviderWireProtocol::Gemini,
+        "gemini",
         None,
         "gemini",
         "$.generationConfig.thinkingConfig.thinkingLevel",
@@ -282,20 +280,30 @@ fn run_apply_effort(payload: &mut Value, projected: &str, policy: ApplyEffortPol
     }
 }
 
-pub(super) fn project_reasoning_effort_for_selected_target_with_drops(
+/// Neutral target context for provider-private reasoning effort projection.
+pub struct ReasoningEffortProjectionTarget<'a> {
+    pub compatibility_profile: Option<&'a str>,
+    pub provider_id: &'a str,
+    pub model_id: &'a str,
+    pub wire_model: &'a str,
+    pub has_configured_reasoning_effort: bool,
+}
+
+pub fn project_reasoning_effort(
     payload: &mut Value,
-    selected: &routecodex_v3_target::V3TargetCandidate,
-    provider_protocol: V3HubProviderWireProtocol,
-    drops: &mut Vec<V3ProjectionDropRecord>,
-) -> Result<(), V3ProviderCompatError> {
-    if selected.reasoning_effort.is_some() {
+    provider_protocol: &str,
+    target: ReasoningEffortProjectionTarget<'_>,
+    drops: &mut Vec<OutboundProjectionDrop>,
+) -> Result<(), String> {
+    if target.has_configured_reasoning_effort {
         return Ok(());
     }
-    let is_deepseek = is_deepseek_compat_profile(selected.compatibility_profile.as_deref())
-        || is_v3_deepseek_v4_compat_model(&selected.model_id)
-        || is_v3_deepseek_v4_compat_model(&selected.wire_model);
-    let is_minimax = selected.compatibility_profile.as_deref() == Some("chat:minimax");
-    let is_opencode_go_zen = selected.provider_id == "opencode-go-zen";
+    let is_deepseek =
+        provider_compat_core::is_deepseek_compat_profile(target.compatibility_profile)
+            || provider_compat_core::is_deepseek_v4_compat_model(target.model_id)
+            || provider_compat_core::is_deepseek_v4_compat_model(target.wire_model);
+    let is_minimax = target.compatibility_profile == Some("chat:minimax");
+    let is_opencode_go_zen = target.provider_id == "opencode-go-zen";
 
     let Some(&(
         _,
@@ -321,16 +329,7 @@ pub(super) fn project_reasoning_effort_for_selected_target_with_drops(
         .as_str()
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            V3ProviderCompatError::other(
-                "request_reasoning_effort_projection",
-                selected
-                    .compatibility_profile
-                    .clone()
-                    .unwrap_or_else(|| "protocol-default".to_string()),
-                format!("non_empty_string_required path={effort_path}"),
-            )
-        })?
+        .ok_or_else(|| format!("non_empty_string_required path={effort_path}"))?
         .to_ascii_lowercase();
 
     if is_minimax {
@@ -342,7 +341,7 @@ pub(super) fn project_reasoning_effort_for_selected_target_with_drops(
     // protocol codec has already validated/projected it; only provider
     // deviations belong in this compat owner. Do not rewrite the standard
     // Anthropic value here.
-    if matches!(provider_protocol, V3HubProviderWireProtocol::Anthropic) {
+    if provider_protocol == "anthropic" {
         return Ok(());
     }
 
@@ -358,19 +357,10 @@ pub(super) fn project_reasoning_effort_for_selected_target_with_drops(
         family,
         effort.as_str(),
     )
-    .map_err(|error| {
-        V3ProviderCompatError::other(
-            "request_reasoning_effort_projection",
-            selected
-                .compatibility_profile
-                .clone()
-                .unwrap_or_else(|| "protocol-default".to_string()),
-            format!("reasoning effort projection table conflict ({error:?})"),
-        )
-    })?;
+    .map_err(|error| format!("reasoning effort projection table conflict ({error:?})"))?;
 
     let Some(projected) = projected else {
-        drops.push(V3ProjectionDropRecord::new(
+        drops.push(OutboundProjectionDrop::new(
             target_protocol,
             json_path,
             "unmapped_target_protocol_field_unrepresentable",
@@ -388,61 +378,18 @@ pub(super) fn project_reasoning_effort_for_selected_target_with_drops(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use routecodex_v3_config::{
-        V3ProviderRequestCleanupAuthoringConfig, V3ResponsesTransportKind, V3WebSearchExecutionMode,
-    };
-    use routecodex_v3_target::V3TargetCandidate;
     use serde_json::json;
 
-    fn candidate(provider_id: &str, profile: Option<&str>) -> V3TargetCandidate {
-        V3TargetCandidate {
-            provider_id: provider_id.to_string(),
-            provider_type: "responses".to_string(),
-            interface_id: "default".to_string(),
-            auth_alias: "primary".to_string(),
-            model_id: "gpt-test".to_string(),
-            wire_model: "gpt-test".to_string(),
-            visible_model_ids: vec!["gpt-test".to_string()],
-            model_capabilities: vec!["text".to_string()],
-            web_search_execution_mode: V3WebSearchExecutionMode::None,
-            model_availability: None,
-            max_context_tokens: None,
-            max_tokens: None,
-            context_token_estimate_scale_bps: 10_000,
-            base_url: "https://example.invalid/v1".to_string(),
-            responses_process: None,
-            responses_transport: V3ResponsesTransportKind::Http,
-            websocket_v2_url: None,
-            provider_request_cleanup: V3ProviderRequestCleanupAuthoringConfig::default(),
-            reasoning_effort: None,
-            request_timeout_ms: 300_000,
-            priority: 0,
-            weight: 1,
-            sse_first_frame_timeout_ms: None,
-            initial_concurrency_budget: 8,
-            concurrency_acquire_timeout_ms: 60_000,
-            is_local: false,
-            supply_kind: routecodex_v3_config::V3ProviderSupplyKind::QuotaPool,
-            cache_stable: true,
-            concurrency_wait_until_slot: false,
-            concurrency_backoff_ladder_ms: None,
-            compatibility_profile: profile.map(str::to_string),
-            headers: Default::default(),
-            env_name: Some("TEST_TOKEN".to_string()),
-            token_file: None,
-            secret_file: None,
-            secret_key: None,
-            api_key: None,
-            oauth_declaration: None,
-            required_capabilities: Vec::new(),
-            pool_ids: vec!["default".to_string()],
-            occurrences: vec![routecodex_v3_target::V3TargetOccurrence {
-                pool_id: "default".into(),
-                tier_index: 0,
-                plan_index: 0,
-            }],
-            default_pool_member: true,
-            path: vec!["responses".to_string()],
+    fn target<'a>(
+        provider_id: &'a str,
+        profile: Option<&'a str>,
+    ) -> ReasoningEffortProjectionTarget<'a> {
+        ReasoningEffortProjectionTarget {
+            compatibility_profile: profile,
+            provider_id,
+            model_id: "gpt-test",
+            wire_model: "gpt-test",
+            has_configured_reasoning_effort: false,
         }
     }
 
@@ -490,14 +437,254 @@ mod tests {
 
         let mut payload = json!({"reasoning": {"effort": "bogus"}});
         let mut drops = Vec::new();
-        project_reasoning_effort_for_selected_target_with_drops(
+        project_reasoning_effort(
             &mut payload,
-            &candidate("opencode-go-zen", None),
-            V3HubProviderWireProtocol::Responses,
+            "responses",
+            target("opencode-go-zen", None),
             &mut drops,
         )
         .unwrap();
         assert!(payload.get("reasoning").is_none());
         assert_eq!(drops.len(), 1);
+    }
+
+    #[test]
+    fn standard_responses_and_chat_effort_are_projected() {
+        let mut payload = json!({"reasoning": {"effort": "max"}});
+        let mut drops = Vec::new();
+        project_reasoning_effort(
+            &mut payload,
+            "responses",
+            target("openai", None),
+            &mut drops,
+        )
+        .unwrap();
+        assert_eq!(payload, json!({"reasoning": {"effort": "xhigh"}}));
+        assert!(drops.is_empty());
+
+        let mut payload = json!({"reasoning_effort": "minimal"});
+        let mut drops = Vec::new();
+        project_reasoning_effort(
+            &mut payload,
+            "openai_chat",
+            target("openai", None),
+            &mut drops,
+        )
+        .unwrap();
+        assert_eq!(payload, json!({"reasoning_effort": "minimal"}));
+        assert!(drops.is_empty());
+    }
+
+    #[test]
+    fn deepseek_effort_projection_maps_lower_unknown_and_high_levels() {
+        for (input, expected) in [
+            ("none", "none"),
+            ("xhigh", "max"),
+            ("max", "max"),
+            ("ultra", "max"),
+            ("low", "high"),
+            ("unknown-custom", "high"),
+        ] {
+            let mut payload = json!({"reasoning": {"effort": input}});
+            let mut drops = Vec::new();
+            project_reasoning_effort(
+                &mut payload,
+                "responses",
+                ReasoningEffortProjectionTarget {
+                    compatibility_profile: None,
+                    provider_id: "deepseek",
+                    model_id: "deepseek-v4-flash",
+                    wire_model: "deepseek-v4-flash",
+                    has_configured_reasoning_effort: false,
+                },
+                &mut drops,
+            )
+            .unwrap();
+            assert_eq!(payload, json!({"reasoning": {"effort": expected}}));
+            assert!(drops.is_empty());
+        }
+
+        let mut payload = json!({"reasoning_effort": "xhigh"});
+        let mut drops = Vec::new();
+        project_reasoning_effort(
+            &mut payload,
+            "openai_chat",
+            ReasoningEffortProjectionTarget {
+                compatibility_profile: Some("chat:deepseek-max"),
+                provider_id: "deepseek",
+                model_id: "deepseek-v4",
+                wire_model: "deepseek-v4",
+                has_configured_reasoning_effort: false,
+            },
+            &mut drops,
+        )
+        .unwrap();
+        assert_eq!(payload, json!({"reasoning_effort": "max"}));
+        assert!(drops.is_empty());
+    }
+
+    #[test]
+    fn opencode_go_zen_projects_known_levels_and_drops_unknown() {
+        let mut payload = json!({"reasoning": {"effort": "medium"}});
+        let mut drops = Vec::new();
+        project_reasoning_effort(
+            &mut payload,
+            "responses",
+            target("opencode-go-zen", None),
+            &mut drops,
+        )
+        .unwrap();
+        assert_eq!(payload, json!({"reasoning": {"effort": "low"}}));
+        assert!(drops.is_empty());
+
+        let mut payload = json!({"reasoning": {"effort": "bogus"}, "input": "hi"});
+        let mut drops = Vec::new();
+        project_reasoning_effort(
+            &mut payload,
+            "responses",
+            target("opencode-go-zen", None),
+            &mut drops,
+        )
+        .unwrap();
+        assert_eq!(payload, json!({"input": "hi"}));
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].target_protocol, "responses");
+        assert_eq!(drops[0].json_path, "$.reasoning.effort");
+        assert_eq!(
+            drops[0].reason,
+            "unmapped_target_protocol_field_unrepresentable"
+        );
+        assert_eq!(drops[0].canonical_value, json!("bogus"));
+        assert_eq!(
+            drops[0].drop_site,
+            "project_reasoning_effort_for_selected_target_with_drops"
+        );
+
+        let mut payload = json!({"reasoning_effort": "bogus", "messages": []});
+        let mut drops = Vec::new();
+        project_reasoning_effort(
+            &mut payload,
+            "openai_chat",
+            target("opencode-go-zen", None),
+            &mut drops,
+        )
+        .unwrap();
+        assert_eq!(payload, json!({"messages": []}));
+        assert_eq!(drops.len(), 1);
+        assert_eq!(drops[0].target_protocol, "openai_chat");
+        assert_eq!(drops[0].json_path, "$.reasoning_effort");
+    }
+
+    #[test]
+    fn minimax_cleanup_matches_chat_and_anthropic_policies() {
+        let mut payload = json!({"reasoning_effort": "high", "messages": []});
+        let mut drops = Vec::new();
+        project_reasoning_effort(
+            &mut payload,
+            "openai_chat",
+            target("minimax", Some("chat:minimax")),
+            &mut drops,
+        )
+        .unwrap();
+        assert_eq!(payload, json!({"messages": []}));
+        assert!(drops.is_empty());
+
+        let mut payload = json!({
+            "output_config": {"effort": "high"},
+            "messages": []
+        });
+        let mut drops = Vec::new();
+        project_reasoning_effort(
+            &mut payload,
+            "anthropic",
+            target("minimax", Some("chat:minimax")),
+            &mut drops,
+        )
+        .unwrap();
+        assert_eq!(
+            payload,
+            json!({"messages": [], "thinking": {"type": "adaptive"}})
+        );
+
+        let mut payload = json!({
+            "output_config": {"effort": "none", "other": 1},
+            "messages": []
+        });
+        let mut drops = Vec::new();
+        project_reasoning_effort(
+            &mut payload,
+            "anthropic",
+            target("minimax", Some("chat:minimax")),
+            &mut drops,
+        )
+        .unwrap();
+        assert_eq!(
+            payload,
+            json!({"output_config": {"other": 1}, "messages": []})
+        );
+    }
+
+    #[test]
+    fn configured_effort_anthropic_gemini_and_non_string_payloads_are_preserved() {
+        let mut payload = json!({"reasoning": {"effort": "high"}});
+        let mut drops = Vec::new();
+        project_reasoning_effort(
+            &mut payload,
+            "responses",
+            ReasoningEffortProjectionTarget {
+                compatibility_profile: None,
+                provider_id: "openai",
+                model_id: "gpt-test",
+                wire_model: "gpt-test",
+                has_configured_reasoning_effort: true,
+            },
+            &mut drops,
+        )
+        .unwrap();
+        assert_eq!(payload, json!({"reasoning": {"effort": "high"}}));
+        assert!(drops.is_empty());
+
+        let mut payload = json!({"output_config": {"effort": "max"}});
+        let mut drops = Vec::new();
+        project_reasoning_effort(
+            &mut payload,
+            "anthropic",
+            target("openai", None),
+            &mut drops,
+        )
+        .unwrap();
+        assert_eq!(payload, json!({"output_config": {"effort": "max"}}));
+
+        let mut payload =
+            json!({"generationConfig": {"thinkingConfig": {"thinkingLevel": "high"}}});
+        let mut drops = Vec::new();
+        project_reasoning_effort(&mut payload, "gemini", target("openai", None), &mut drops)
+            .unwrap();
+        assert_eq!(
+            payload,
+            json!({"generationConfig": {"thinkingConfig": {"thinkingLevel": "high"}}})
+        );
+
+        let mut payload = json!({"reasoning_effort": 42});
+        let mut drops = Vec::new();
+        let error = project_reasoning_effort(
+            &mut payload,
+            "openai_chat",
+            target("openai", None),
+            &mut drops,
+        )
+        .unwrap_err();
+        assert_eq!(error, "non_empty_string_required path=/reasoning_effort");
+
+        let mut payload = json!({"reasoning_effort": "   "});
+        let mut drops = Vec::new();
+        let error = project_reasoning_effort(
+            &mut payload,
+            "openai_chat",
+            target("openai", None),
+            &mut drops,
+        )
+        .unwrap_err();
+        assert_eq!(error, "non_empty_string_required path=/reasoning_effort");
     }
 }

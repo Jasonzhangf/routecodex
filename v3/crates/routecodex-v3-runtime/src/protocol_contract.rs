@@ -1,5 +1,5 @@
 use routecodex_v3_target::V3TargetCandidate;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -151,6 +151,16 @@ pub(crate) fn v3_provider_profile_requires_upstream_sse(
     })
 }
 
+pub(crate) fn provider_wire_protocol_name(protocol: V3HubProviderWireProtocol) -> &'static str {
+    match protocol {
+        V3HubProviderWireProtocol::Responses => "responses",
+        V3HubProviderWireProtocol::Anthropic => "anthropic",
+        V3HubProviderWireProtocol::Gemini => "gemini",
+        V3HubProviderWireProtocol::OpenAiChat => "openai_chat",
+        V3HubProviderWireProtocol::OpenAiImages => "openai_images",
+    }
+}
+
 pub(crate) fn provider_protocol_compat_id(protocol: V3HubProviderWireProtocol) -> String {
     match protocol {
         V3HubProviderWireProtocol::Responses => "openai-responses",
@@ -256,39 +266,8 @@ impl V3ToolThinkingTurnContext {
     }
 }
 
-pub(crate) const IMAGE_PLACEHOLDER: &str = "[Image]";
-
 pub(crate) fn project_image_part(part: &mut Value, text_type: &str) -> bool {
-    let Some(part) = part.as_object_mut() else {
-        return false;
-    };
-    let is_image = match part.get("type").and_then(Value::as_str) {
-        Some("input_image" | "output_image" | "image_url" | "image") => true,
-        None => {
-            part.contains_key("image_url")
-                || part
-                    .get("data")
-                    .and_then(Value::as_str)
-                    .is_some_and(|data| data.starts_with("data:image/"))
-        }
-        _ => false,
-    };
-    if !is_image {
-        return false;
-    }
-    for field in [
-        "image_url",
-        "file_url",
-        "file_id",
-        "source",
-        "data",
-        "media_type",
-        "detail",
-        "url",
-    ] {
-        part.remove(field);
-    }
-    part.insert("type".into(), json!(text_type));
-    part.insert("text".into(), json!(IMAGE_PLACEHOLDER));
-    true
+    routecodex_v3_protocol_ir::provider_req_compat_06_image_placeholder::project_image_part(
+        part, text_type,
+    )
 }

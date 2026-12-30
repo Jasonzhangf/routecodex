@@ -13,8 +13,6 @@ pub use common::{
     V3HubTransportIntent, V3ProviderCompatProfileId,
 };
 pub use common::{V3HubExecutionMode, V3HubProviderWireProtocol};
-mod protocol_content_layout;
-pub(crate) use protocol_content_layout::protocol_content_layout;
 #[path = "hub_v1/protocol_ir_bridge.rs"]
 mod protocol_ir_bridge;
 mod provider_compat_error;
