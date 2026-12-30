@@ -6,7 +6,7 @@
 //! concurrent pollers. Extracted from `observability.rs` to keep that file under
 //! the module-size limit; behavior is unchanged.
 
-use super::{project_query_rows, QueryRow, SourceRow};
+use super::{project_query_rows, QueryRow};
 use crate::AppState;
 use axum::http::StatusCode;
 use serde_json::{json, Value};
@@ -90,7 +90,7 @@ struct V3ObsPortCache {
     offset: u64,
     line: usize,
     present: bool,
-    rows: Vec<SourceRow>,
+    rows: Vec<QueryRow>,
     max_seq: u64,
 }
 
@@ -192,7 +192,7 @@ fn refresh_v3_obs_port_cache(
         next_offset = read.next_offset;
         next_line = read.next_line_number;
         for value in read.rows {
-            let row = match serde_json::from_value::<SourceRow>(value) {
+            let row = match serde_json::from_value::<QueryRow>(value) {
                 Ok(row) => row,
                 Err(error) => {
                     reset_v3_obs_reader_position(entry);
@@ -269,7 +269,7 @@ fn refresh_v3_obs_store(
 /// re-reading whole stores through a second reader.
 pub(crate) fn visit_v3_obs_stores(
     state: &AppState,
-    mut visit: impl FnMut(u16, &[SourceRow]),
+    mut visit: impl FnMut(u16, &[QueryRow]),
 ) -> Result<(), String> {
     // A config that enables no listener has no store to visit. The overview has
     // always aggregated that as an empty history instead of failing.
@@ -354,7 +354,7 @@ pub(super) fn read_v3_obs_projection(
 pub(super) fn read_v3_obs_rows_for_request_key(
     state: &AppState,
     request_key: &str,
-) -> Result<Vec<SourceRow>, (StatusCode, Value)> {
+) -> Result<Vec<QueryRow>, (StatusCode, Value)> {
     let ports = observability_store_paths(state)
         .map_err(|error| (StatusCode::BAD_GATEWAY, json!({ "error": error })))?;
     let mut cache = v3_obs_cache_guard();

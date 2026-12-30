@@ -128,7 +128,7 @@ async fn overview(State(state): State<AppState>) -> Response {
             // The overview has always counted the latest row per request_key, the
             // folding of `v3_webui_observability_read_rows`, not every lifecycle
             // row.
-            let mut latest = BTreeMap::<&str, &crate::api::observability::SourceRow>::new();
+            let mut latest = BTreeMap::<&str, &crate::api::observability::QueryRow>::new();
             for row in rows {
                 latest.insert(row.request_key.as_str(), row);
             }
@@ -207,7 +207,7 @@ struct PersistedTrafficStats {
 }
 
 impl PersistedTrafficStats {
-    fn merge(&mut self, row: &crate::api::observability::SourceRow) {
+    fn merge(&mut self, row: &crate::api::observability::QueryRow) {
         self.received += 1;
         if row.result.as_deref() == Some("error") || row.failed_attempts > 0 {
             self.provider_errors += 1;

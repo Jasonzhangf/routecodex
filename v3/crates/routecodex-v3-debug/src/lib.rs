@@ -13,10 +13,7 @@ mod sample_retention;
 pub mod sample_store;
 
 pub use observability_store::{
-    v3_webui_observability_append_row, v3_webui_observability_append_row_with_retention,
-    v3_webui_observability_append_row_without_retention_hard_cap,
-    v3_webui_observability_read_raw_rows, v3_webui_observability_read_raw_rows_from,
-    v3_webui_observability_read_rows, v3_webui_observability_read_rows_bounded,
+    v3_webui_observability_append_row_with_retention, v3_webui_observability_read_raw_rows_from,
     V3WebuiObservabilityRawRead, V3WebuiObservabilityStoreError,
     V3_WEBUI_OBSERVABILITY_SCHEMA_VERSION,
 };
