@@ -892,19 +892,21 @@ pub(super) fn resolve_v3_projection_drop_log_file(
     resolved_log_file: Option<&str>,
     config_dir: &Path,
 ) -> Option<String> {
-    if let Some(configured) = configured {
+    let normalized = configured.map(|configured| {
         let path = Path::new(configured);
-        return Some(if path.is_relative() {
+        if path.is_relative() {
             config_dir.join(path).display().to_string()
         } else {
             configured.to_string()
-        });
+        }
+    });
+    if normalized.is_some() {
+        return normalized;
     }
-    let parent = resolved_log_file
+    resolved_log_file
         .and_then(|log_file| Path::new(log_file).parent())
         .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(config_dir);
-    Some(parent.join("projection-drops.jsonl").display().to_string())
+        .map(|parent| parent.join("projection-drops.jsonl").display().to_string())
 }
 
 #[cfg(test)]
@@ -926,10 +928,10 @@ mod tests {
     }
 
     #[test]
-    fn projection_drop_log_defaults_to_config_dir_without_debug_log() {
+    fn projection_drop_log_defaults_to_none_without_explicit_debug_log() {
         assert_eq!(
-            resolve_v3_projection_drop_log_file(None, None, Path::new("/etc/rcc")).as_deref(),
-            Some("/etc/rcc/projection-drops.jsonl")
+            resolve_v3_projection_drop_log_file(None, None, Path::new("/etc/rcc")),
+            None
         );
     }
 

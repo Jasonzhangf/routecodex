@@ -84,9 +84,9 @@ impl Default for V3DebugRuntimeConfig {
             snapshots_enabled: false,
             snapshot_stages: None,
             dry_run_enabled: false,
-            raw_request_retention: 16,
-            raw_response_retention: 16,
-            event_retention: 512,
+            raw_request_retention: 0,
+            raw_response_retention: 0,
+            event_retention: 0,
             redaction: V3RedactionPolicy,
         }
     }
@@ -307,6 +307,10 @@ impl V3DebugRuntime {
         )
     }
 
+    pub fn node_events_enabled(&self) -> bool {
+        self.config.event_retention > 0 || self.log_sink.is_some()
+    }
+
     pub fn record_node_event(
         &self,
         scope: &V3DebugTraceScope,
@@ -314,6 +318,17 @@ impl V3DebugRuntime {
         event: impl Into<String>,
         details: Option<Value>,
     ) -> V3DebugResult<V3DebugEventProjection> {
+        if !self.node_events_enabled() {
+            return Ok(V3DebugEventProjection {
+                sequence: 0,
+                server_id: scope.server_id.clone(),
+                request_id: scope.request_id.clone(),
+                execution_id: scope.execution_id.clone(),
+                node_id: node_id.into(),
+                event: event.into(),
+                details: None,
+            });
+        }
         let projection = V3DebugEventProjection {
             sequence: self.sequence.fetch_add(1, Ordering::SeqCst),
             server_id: scope.server_id.clone(),
@@ -324,7 +339,7 @@ impl V3DebugRuntime {
             details: details
                 .map(|value| project_debug_value_verbatim(&self.config.redaction, value)),
         };
-        {
+        if self.config.event_retention > 0 {
             let mut state = self.write_state()?;
             state.events.push_back(projection.clone());
             retain_latest(&mut state.events, self.config.event_retention);
@@ -357,7 +372,7 @@ impl V3DebugRuntime {
         self.capture_raw(
             scope,
             "response",
-            project_debug_value_verbatim(&self.config.redaction, payload),
+            payload,
             self.config.raw_response_retention,
         )
     }
