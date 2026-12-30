@@ -154,7 +154,15 @@ pub trait V3ProviderSchedulingReader {
         priority: i32,
         base_weight: u32,
         now_ms: u64,
-    ) -> V3ProviderSchedulingProjection;
+    ) -> V3ProviderSchedulingProjection {
+        self.scheduling_projection_for_interface(
+            V3ProviderKeyRef::new(provider_id, auth_alias, model_id),
+            "default",
+            priority,
+            base_weight,
+            now_ms,
+        )
+    }
 
     fn scheduling_cooldown_until_ms_for_interface(
         &self,

@@ -75,20 +75,21 @@ impl V3ResponsesRelayProviderHealthHandle {
             Some(&identity.model_id),
             now_ms,
         );
-        let score_milli = store
-            .scheduling_projection_for_key_with_interface(
-                routecodex_v3_provider_responses::V3ProviderKeyRef::new(
-                    &identity.provider_id,
-                    &identity.auth_alias,
-                    &identity.model_id,
-                ),
-                &identity.interface_id,
-                0,
-                100,
-                now_ms,
-            )
-            .ok()
-            .map(|scheduling| scheduling.score_milli);
+        let score_milli = Some(
+            store
+                .scheduling_projection_for_key_with_interface(
+                    routecodex_v3_provider_responses::V3ProviderKeyRef::new(
+                        &identity.provider_id,
+                        &identity.auth_alias,
+                        &identity.model_id,
+                    ),
+                    &identity.interface_id,
+                    0,
+                    100,
+                    now_ms,
+                )
+                .score_milli,
+        );
         (
             projection.available,
             projection.blocked_scopes.first().cloned(),

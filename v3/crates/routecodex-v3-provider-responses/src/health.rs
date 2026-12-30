@@ -76,7 +76,9 @@ pub trait V3ProviderAvailabilityReader {
         auth_alias: Option<&str>,
         model_id: Option<&str>,
         now_ms: u64,
-    ) -> V3ProviderAvailabilityProjection;
+    ) -> V3ProviderAvailabilityProjection {
+        self.availability_for_interface(provider_id, "default", auth_alias, model_id, now_ms)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -883,24 +885,6 @@ impl V3ProviderHealthStore {
         Ok(())
     }
 
-    pub fn scheduling_projection_for_key(
-        &self,
-        provider_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        priority: i32,
-        base_weight: u32,
-        now_ms: u64,
-    ) -> Result<V3ProviderSchedulingProjection, String> {
-        self.scheduling_projection_for_key_with_interface(
-            V3ProviderKeyRef::new(provider_id, auth_alias, model_id),
-            "default",
-            priority,
-            base_weight,
-            now_ms,
-        )
-    }
-
     pub fn scheduling_projection_for_key_with_interface(
         &self,
         key_ref: V3ProviderKeyRef<'_>,
@@ -908,7 +892,7 @@ impl V3ProviderHealthStore {
         priority: i32,
         base_weight: u32,
         now_ms: u64,
-    ) -> Result<V3ProviderSchedulingProjection, String> {
+    ) -> V3ProviderSchedulingProjection {
         let V3ProviderKeyRef {
             provider_id,
             auth_alias,
@@ -919,7 +903,7 @@ impl V3ProviderHealthStore {
         let disabled = self.disabled_providers.contains(provider_id);
         let health_disabled = self.health_disabled_providers.contains(provider_id);
         let score_milli = 1000;
-        Ok(V3ProviderSchedulingProjection {
+        V3ProviderSchedulingProjection {
             provider_id: provider_id.to_string(),
             interface_id: interface_id.to_string(),
             auth_alias: auth_alias.to_string(),
@@ -937,26 +921,7 @@ impl V3ProviderHealthStore {
                 blocked_scopes_for_projection(&projection, disabled)
             },
             score_generation: self.machine.generation_for_key(&key),
-        })
-    }
-
-    pub fn scheduling_projection(
-        &self,
-        provider_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        priority: i32,
-        base_weight: u32,
-        now_ms: u64,
-    ) -> Result<V3ProviderSchedulingProjection, String> {
-        self.scheduling_projection_for_key(
-            provider_id,
-            auth_alias,
-            model_id,
-            priority,
-            base_weight,
-            now_ms,
-        )
+        }
     }
 
     pub fn cooldown_until_ms_for_key_with_interface(
@@ -1187,11 +1152,6 @@ impl V3ProviderSchedulingReader for V3ProviderHealthStore {
         base_weight: u32,
         now_ms: u64,
     ) -> V3ProviderSchedulingProjection {
-        let V3ProviderKeyRef {
-            provider_id,
-            auth_alias,
-            model_id,
-        } = key_ref;
         self.scheduling_projection_for_key_with_interface(
             key_ref,
             interface_id,
@@ -1199,52 +1159,6 @@ impl V3ProviderSchedulingReader for V3ProviderHealthStore {
             base_weight,
             now_ms,
         )
-        .unwrap_or_else(|_| V3ProviderSchedulingProjection {
-            provider_id: provider_id.to_string(),
-            interface_id: interface_id.to_string(),
-            auth_alias: auth_alias.to_string(),
-            model_id: model_id.to_string(),
-            priority,
-            effective_priority: priority,
-            score_milli: 0,
-            base_weight,
-            effective_weight_milli: 0,
-            available: false,
-            blocked_scopes: vec!["provider_key_health_projection_failed".to_string()],
-            score_generation: 0,
-        })
-    }
-
-    fn scheduling_projection(
-        &self,
-        provider_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        priority: i32,
-        base_weight: u32,
-        now_ms: u64,
-    ) -> V3ProviderSchedulingProjection {
-        self.scheduling_projection_for_key_with_interface(
-            V3ProviderKeyRef::new(provider_id, auth_alias, model_id),
-            "default",
-            priority,
-            base_weight,
-            now_ms,
-        )
-        .unwrap_or_else(|_| V3ProviderSchedulingProjection {
-            provider_id: provider_id.to_string(),
-            interface_id: "default".to_string(),
-            auth_alias: auth_alias.to_string(),
-            model_id: model_id.to_string(),
-            priority,
-            effective_priority: priority,
-            score_milli: 0,
-            base_weight,
-            effective_weight_milli: 0,
-            available: false,
-            blocked_scopes: vec!["provider_key_health_projection_failed".to_string()],
-            score_generation: 0,
-        })
     }
 
     fn scheduling_cooldown_until_ms_for_interface(
@@ -1284,16 +1198,6 @@ impl V3ProviderAvailabilityReader for V3ProviderHealthStore {
     ) -> V3ProviderAvailabilityProjection {
         let key = health_key(provider_id, interface_id, auth_alias, model_id);
         self.availability_from_projection(&key, now_ms)
-    }
-
-    fn availability(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        now_ms: u64,
-    ) -> V3ProviderAvailabilityProjection {
-        self.availability_for_interface(provider_id, "default", auth_alias, model_id, now_ms)
     }
 }
 
