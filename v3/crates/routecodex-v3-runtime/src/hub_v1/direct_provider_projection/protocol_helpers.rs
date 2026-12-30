@@ -1,3 +1,10 @@
+//! Direct provider response projection runtime driver.
+//!
+//! Pure protocol transforms (response compat ordering, response-id stripping)
+//! live in `routecodex_v3_protocol_ir`; this module keeps runtime attempt
+//! carriers, provider response compat stage owner, JSON attempt admission,
+//! SSE transport first-frame guard/timeout and typed error mapping.
+
 use super::attempt_stream::V3SharedProviderAttemptSseStream as V3ProviderAttemptSseStream;
 use crate::direct_response_compat_plan::{V3DirectResponseCompatBlock, V3DirectResponseCompatPlan};
 use crate::hub_v1::{
@@ -404,13 +411,12 @@ pub(crate) fn project_direct_json_provider_body(
         (parsed, ()) = crate::operation_runner::response::ResponseStage::Compat.run(
             parsed,
             move |mut payload| {
-                if thinking_tags {
-                    payload = provider_compat_core::apply_cc_sol_response_compat(payload);
-                }
-                if deepseek_console_go {
-                    payload =
-                        provider_compat_core::apply_deepseek_console_go_response_compat(payload);
-                }
+                payload =
+                    routecodex_v3_protocol_ir::direct_response_compat::apply_v3_direct_json_response_compat(
+                        payload,
+                        thinking_tags,
+                        deepseek_console_go,
+                    );
                 if let Some(profile) = profile.as_deref() {
                     payload = apply_direct_provider_response_compat(
                         payload,
