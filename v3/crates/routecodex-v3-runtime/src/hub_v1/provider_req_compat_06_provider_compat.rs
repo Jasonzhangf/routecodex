@@ -6,6 +6,7 @@ use super::{
 #[cfg(test)]
 use crate::operation_runner::provider_request::RequestStage;
 use crate::projection_drop_log::V3ProjectionDropRecord;
+use crate::protocol_contract::provider_wire_protocol_name;
 use provider_compat_core::opencode_zen_tcm::{
     apply_opencode_zen_tcm_request, compile_opencode_zen_tcm_bridge, OpencodeZenTcmBridgeBinding,
     PROFILE as OPENCODE_ZEN_TCM_PROFILE,
@@ -259,23 +260,66 @@ pub(crate) fn adjust_v3_provider_request(
     } else {
         None
     };
+    let provider_protocol_name = provider_wire_protocol_name(provider_protocol);
     if selected
         .pool_ids
         .first()
         .is_some_and(|pool| pool == "default")
         && !selected.supports_vision()
     {
-        image_placeholder::project_default_text_attempt_images(&mut result, provider_protocol);
+        routecodex_v3_protocol_ir::provider_req_compat_06_image_placeholder::project_default_text_attempt_images(
+            &mut result,
+            provider_protocol_name,
+        );
     }
-    project_reasoning_effort_for_selected_target_with_drops(
+    let mut protocol_drops = Vec::new();
+    let reasoning_effort_outcome =
+        routecodex_v3_protocol_ir::provider_req_compat_06_reasoning_effort::project_reasoning_effort(
+            &mut result,
+            provider_protocol_name,
+            routecodex_v3_protocol_ir::provider_req_compat_06_reasoning_effort::ReasoningEffortProjectionTarget {
+                compatibility_profile: selected.compatibility_profile.as_deref(),
+                provider_id: &selected.provider_id,
+                model_id: &selected.model_id,
+                wire_model: &selected.wire_model,
+                has_configured_reasoning_effort: selected.reasoning_effort.is_some(),
+            },
+            &mut protocol_drops,
+        );
+    drops.extend(super::request_outbound_format::map_protocol_drops(
+        protocol_drops,
+    ));
+    reasoning_effort_outcome.map_err(|reason| {
+        V3ProviderCompatError::other(
+            "request_reasoning_effort_projection",
+            selected
+                .compatibility_profile
+                .clone()
+                .unwrap_or_else(|| "protocol-default".to_string()),
+            reason,
+        )
+    })?;
+    routecodex_v3_protocol_ir::provider_req_compat_06_deepseek::normalize_deepseek_tool_choice(
         &mut result,
-        selected,
-        provider_protocol,
-        &mut drops,
-    )?;
-    normalize_deepseek_tool_choice(&mut result, selected, provider_protocol);
-    drop_glm_unsupported_chat_fields(&mut result, selected, provider_protocol);
-    project_provider_declared_output_cap(&mut result, selected, provider_protocol);
+        selected.compatibility_profile.as_deref(),
+        &selected.model_id,
+        &selected.wire_model,
+        provider_protocol_name,
+    );
+    routecodex_v3_protocol_ir::provider_req_compat_06_glm::drop_glm_unsupported_chat_fields(
+        &mut result,
+        &selected.provider_id,
+        &selected.interface_id,
+        &selected.model_id,
+        &selected.wire_model,
+        selected.compatibility_profile.as_deref(),
+        provider_protocol_name,
+    );
+    routecodex_v3_protocol_ir::provider_req_compat_06_output_cap::project_provider_declared_output_cap(
+        &mut result,
+        selected.max_tokens,
+        provider_protocol_name,
+    );
     if let Some(effort) = selected.reasoning_effort {
         match provider_protocol {
             V3HubProviderWireProtocol::OpenAiChat => {
@@ -318,24 +362,3 @@ pub(crate) fn adjust_direct_provider_request(
     }
     Ok((body, binding))
 }
-
-#[path = "operators/provider_compat/provider_req_compat_06_output_cap.rs"]
-mod provider_req_compat_06_output_cap;
-use provider_req_compat_06_output_cap::project_provider_declared_output_cap;
-
-#[path = "operators/provider_compat/provider_req_compat_06_image_placeholder.rs"]
-mod image_placeholder;
-
-#[path = "operators/provider_compat/provider_req_compat_06_reasoning_effort.rs"]
-mod provider_req_compat_06_reasoning_effort;
-use provider_req_compat_06_reasoning_effort::project_reasoning_effort_for_selected_target_with_drops;
-
-#[path = "operators/provider_compat/provider_req_compat_06_deepseek.rs"]
-mod provider_req_compat_06_deepseek;
-use provider_req_compat_06_deepseek::{
-    is_deepseek_compat_profile, is_v3_deepseek_v4_compat_model, normalize_deepseek_tool_choice,
-};
-
-#[path = "operators/provider_compat/provider_req_compat_06_glm.rs"]
-mod provider_req_compat_06_glm;
-use provider_req_compat_06_glm::drop_glm_unsupported_chat_fields;
