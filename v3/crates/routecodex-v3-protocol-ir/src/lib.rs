@@ -27,6 +27,7 @@ pub mod openai_chat_response_outbound;
 pub mod outbound_projection;
 pub mod projection_drop_log;
 pub mod protocol_maps;
+pub mod provider_business_content;
 pub mod provider_req_compat_06_content_layout;
 pub mod provider_req_compat_06_deepseek;
 pub mod provider_req_compat_06_glm;
