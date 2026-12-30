@@ -2958,7 +2958,7 @@ chains:
     from_node: V3HubReqOutbound07ProviderSemantic
     to_node: ProviderReqCompat06ProviderCompat
     caller_symbol: apply_outbound_projection_transforms
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs
+    caller_file: v3/crates/routecodex-v3-protocol-ir/src/request_outbound_dispatch.rs
     callee_symbol: project_openai_client_metadata_to_metadata
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_metadata.rs
     status: anchored
@@ -2976,7 +2976,7 @@ chains:
     from_node: V3HubReqOutbound07ProviderSemantic
     to_node: ProviderReqCompat06ProviderCompat
     caller_symbol: apply_outbound_projection_transforms
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs
+    caller_file: v3/crates/routecodex-v3-protocol-ir/src/request_outbound_dispatch.rs
     callee_symbol: validate_openai_metadata
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_metadata.rs
     status: anchored
@@ -2994,7 +2994,7 @@ chains:
     from_node: V3HubReqOutbound07ProviderSemantic
     to_node: ProviderReqCompat06ProviderCompat
     caller_symbol: apply_outbound_projection_transforms
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs
+    caller_file: v3/crates/routecodex-v3-protocol-ir/src/request_outbound_dispatch.rs
     callee_symbol: project_openai_chat_reasoning_summary_policy
     callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_metadata.rs
     status: anchored
@@ -3011,10 +3011,10 @@ chains:
   - step_id: v3-protocol-field-parity-openai-outbound-tools-01
     from_node: V3HubReqOutbound07ProviderSemantic
     to_node: ProviderReqCompat06ProviderCompat
-    caller_symbol: normalize_openai_chat_messages_payload
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs
+    caller_symbol: apply_openai_chat_projection
+    caller_file: v3/crates/routecodex-v3-protocol-ir/src/request_outbound_dispatch.rs
     callee_symbol: project_openai_chat_provider_tools_with_drops
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_builtin_tool_projection.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/request_outbound_tool_projection.rs
     status: anchored
     binding_kind: adjacent_outbound_codec_helper
     owner_feature_id: v3.protocol_conversion_field_parity
@@ -3052,7 +3052,7 @@ chains:
     caller_symbol: execute_v3_responses_relay_runtime_inner
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
     callee_symbol: project_v3_anthropic_message_as_responses_response_with_context
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
     status: anchored
     binding_kind: adjacent_response_codec_with_typed_same_request_projection_context
     owner_feature_id: v3.protocol_conversion_field_parity
@@ -3314,8 +3314,8 @@ chains:
     to_node: V3AnthropicHubRequest02Semantic
     caller_symbol: request_characterization_preserves_anthropic_json_tool_result_and_reasoning_shape
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_anthropic_codec_characterization.rs
-    callee_symbol: validate_v3_anthropic_client_input_payload
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
+    callee_symbol: validate_anthropic_client_input_payload
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
     owner_feature_id: v3.protocol_anthropic_codec_characterization
@@ -3331,8 +3331,8 @@ chains:
     to_node: V3AnthropicHubRequest02Semantic
     caller_symbol: anthropic_image_source_url_maps_only_to_chat_image_url_url
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_anthropic_codec_characterization.rs
-    callee_symbol: validate_v3_anthropic_client_input_payload
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
+    callee_symbol: validate_anthropic_client_input_payload
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
     status: anchored
     binding_kind: protocol_shape_branch_semantic_test
     owner_feature_id: v3.protocol_anthropic_codec_characterization
@@ -3351,7 +3351,7 @@ chains:
     caller_symbol: request_characterization_preserves_anthropic_json_tool_result_and_reasoning_shape
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_anthropic_codec_characterization.rs
     callee_symbol: encode_v3_responses_semantic_as_anthropic_request
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
     owner_feature_id: v3.protocol_anthropic_codec_characterization
@@ -3369,7 +3369,7 @@ chains:
     caller_symbol: sse_characterization_preserves_individual_reasoning_and_tool_events_without_materialization
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_anthropic_codec_characterization.rs
     callee_symbol: project_v3_anthropic_message_as_responses_response_with_context
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
     owner_feature_id: v3.protocol_anthropic_codec_characterization
@@ -3386,8 +3386,8 @@ chains:
     to_node: V3AnthropicClientProjection06Semantic
     caller_symbol: sse_characterization_preserves_individual_reasoning_and_tool_events_without_materialization
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_anthropic_codec_characterization.rs
-    callee_symbol: validate_v3_anthropic_provider_response_payload
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
+    callee_symbol: validate_anthropic_provider_response_payload
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
     status: anchored
     binding_kind: protocol_characterization_test
     owner_feature_id: v3.protocol_anthropic_codec_characterization
@@ -5903,7 +5903,7 @@ chains:
     caller_symbol: anthropic_responses_field_parity_request_matrix
     caller_file: v3/crates/routecodex-v3-runtime/tests/anthropic_relay_runtime_integration.rs
     callee_symbol: encode_v3_anthropic_request_as_responses_semantic
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
     status: anchored
     binding_kind: protocol_field_parity_test_over_existing_relay_chain
     owner_feature_id: v3.protocol_conversion_field_parity
@@ -8177,9 +8177,9 @@ chains:
     from_node: ProviderRespCompat02ProviderCompat
     to_node: V3HubRespInbound02Normalized
     caller_symbol: project_v3_anthropic_message_as_responses_response_with_context
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
+    caller_file: v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
     callee_symbol: anthropic_tool_use_as_responses_call
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec_tool_projection.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec_tool_projection.rs
     status: anchored
     behavior_gap: current Anthropic bridge preserves the governed input for Resp03; remaining gap is a canonical client-response snapshot and raw duplicate-key negative evidence
     owner_feature_id: v3.tool_thinking_hook_skeleton

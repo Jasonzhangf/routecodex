@@ -1,6 +1,5 @@
-use routecodex_v3_runtime::{
-    encode_v3_anthropic_request_as_responses_semantic, validate_v3_anthropic_client_input_payload,
-    V3HubEntryProtocol,
+use routecodex_v3_protocol_ir::anthropic_codec::{
+    encode_v3_anthropic_request_as_responses_semantic, validate_anthropic_client_input_payload,
 };
 use serde_json::json;
 
@@ -37,5 +36,5 @@ fn anthropic_request_validation_preserves_messages_and_tools() {
         "thinking": {"type":"enabled","budget_tokens":1024},
         "stream": false
     });
-    validate_v3_anthropic_client_input_payload(&client, V3HubEntryProtocol::Anthropic).unwrap();
+    validate_anthropic_client_input_payload(&client).unwrap();
 }

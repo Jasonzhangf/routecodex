@@ -45,8 +45,9 @@ modules:
       - classify a user-defined same-named tool by name alone
       - recover fields from raw payload after Req02
   - module_id: v3.protocol_codec.openai_outbound
-    owner: routecodex-v3-runtime::hub_v1::request_outbound_format
+    owner: routecodex-v3-protocol-ir::request_outbound_dispatch
     owned_paths:
+      - v3/crates/routecodex-v3-protocol-ir/src/request_outbound_dispatch.rs
       - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs
       - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_metadata.rs
       - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_builtin_tool_projection.rs
@@ -62,14 +63,17 @@ modules:
       - read MetadataCenter or raw inbound payload
       - build Anthropic or Gemini wire fields
   - module_id: v3.protocol_codec.anthropic
-    owner: routecodex-v3-runtime::hub_v1::anthropic_codec
+    owner: routecodex-v3-protocol-ir::anthropic_codec
     owned_paths:
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec/projection_context.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec/response_projection.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec/responses_to_anthropic.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec_tool_projection.rs
-      - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_request_field_projection.rs
+      - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec.rs
+      - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/projection_context.rs
+      - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/response_projection.rs
+      - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/responses_to_anthropic.rs
+      - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec_tool_projection.rs
+      - v3/crates/routecodex-v3-protocol-ir/src/anthropic_request_field_projection.rs
+      - v3/crates/routecodex-v3-protocol-ir/src/request_inbound_normalize.rs
+      - v3/crates/routecodex-v3-protocol-ir/src/response_inbound_normalize.rs
+      - v3/crates/routecodex-v3-protocol-ir/src/protocol_json_normalize.rs
     allowed_operations:
       - decode Anthropic wire into Chat semantics
       - project governed Chat semantics into Anthropic wire
