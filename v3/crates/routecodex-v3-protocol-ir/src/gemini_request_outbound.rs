@@ -351,12 +351,12 @@ fn record_fields(record: &Value) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-fn record_index(record: &Value, key: &str, fallback: usize) -> usize {
+fn record_index(record: &Value, key: &str, default_index: usize) -> usize {
     record
         .get(key)
         .and_then(Value::as_u64)
         .map(|index| index as usize)
-        .unwrap_or(fallback)
+        .unwrap_or(default_index)
 }
 
 fn has_native_record(value: &Value) -> bool {

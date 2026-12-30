@@ -1868,7 +1868,7 @@ fn read_apply_patch_tool_name(row: &Map<String, Value>) -> Option<String> {
 }
 
 fn normalize_apply_patch_freeform_value_for_client(value: &Value) -> String {
-    let (parsed, fallback): (Value, String) = match value {
+    let (parsed, original_text): (Value, String) = match value {
         Value::String(raw) => match serde_json::from_str::<Value>(raw).ok() {
             Some(parsed) => (parsed, raw.to_string()),
             None => return raw.to_string(),
@@ -1877,14 +1877,14 @@ fn normalize_apply_patch_freeform_value_for_client(value: &Value) -> String {
         _ => return value.to_string(),
     };
     let Some(record) = parsed.as_object() else {
-        return fallback;
+        return original_text;
     };
     record
         .get("patch")
         .or_else(|| record.get("input"))
         .and_then(Value::as_str)
         .map(ToString::to_string)
-        .unwrap_or(fallback)
+        .unwrap_or(original_text)
 }
 
 pub fn has_source_explicit_nonempty_summary(payload: &Value) -> bool {
