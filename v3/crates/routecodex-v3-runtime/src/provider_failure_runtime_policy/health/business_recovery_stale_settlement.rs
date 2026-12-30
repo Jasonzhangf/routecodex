@@ -46,16 +46,13 @@ fn projection(
     health: &V3ProviderFailureRuntimeHealth,
     now_ms: u64,
 ) -> V3ProviderSchedulingProjection {
-    health
-        .store()
-        .scheduling_projection_for_key_with_interface(
-            V3ProviderKeyRef::new(PROVIDER, KEY, MODEL),
-            INTERFACE,
-            1,
-            1,
-            now_ms,
-        )
-        .expect("health projection")
+    health.store().scheduling_projection_for_key_with_interface(
+        V3ProviderKeyRef::new(PROVIDER, KEY, MODEL),
+        INTERFACE,
+        1,
+        1,
+        now_ms,
+    )
 }
 
 #[test]

@@ -120,23 +120,13 @@ impl V3ProviderFailureRuntimeHealth {
     }
 
     pub fn from_manifest_for_tests(manifest: &V3Config05ManifestPublished) -> Self {
-        let store = V3ProviderHealthStore::from_manifest_without_persistence(manifest);
-        Self {
-            store,
-            probe_owner: Default::default(),
-            turn_limits: Default::default(),
-            learned_compat: Default::default(),
-        }
+        Self::from(V3ProviderHealthStore::from_manifest_without_persistence(
+            manifest,
+        ))
     }
 
     pub fn from_manifest_for_isolated_tests(manifest: &V3Config05ManifestPublished) -> Self {
-        let store = V3ProviderHealthStore::from_manifest_without_persistence(manifest);
-        Self {
-            store,
-            probe_owner: Default::default(),
-            turn_limits: Default::default(),
-            learned_compat: Default::default(),
-        }
+        Self::from_manifest_for_tests(manifest)
     }
 
     /// Build the runtime health owned by one business listener.
@@ -147,13 +137,9 @@ impl V3ProviderFailureRuntimeHealth {
         manifest: &V3Config05ManifestPublished,
         listener: &V3ProviderHealthListenerScope,
     ) -> Self {
-        let store = V3ProviderHealthStore::from_manifest_for_listener(manifest, listener);
-        Self {
-            store,
-            probe_owner: Default::default(),
-            turn_limits: Default::default(),
-            learned_compat: Default::default(),
-        }
+        Self::from(V3ProviderHealthStore::from_manifest_for_listener(
+            manifest, listener,
+        ))
     }
 
     #[cfg(test)]
@@ -163,13 +149,7 @@ impl V3ProviderFailureRuntimeHealth {
 
     #[cfg(not(test))]
     pub(crate) fn from_manifest(manifest: &V3Config05ManifestPublished) -> Self {
-        let store = V3ProviderHealthStore::from_manifest(manifest);
-        Self {
-            store,
-            probe_owner: Default::default(),
-            turn_limits: Default::default(),
-            learned_compat: Default::default(),
-        }
+        Self::from(V3ProviderHealthStore::from_manifest(manifest))
     }
 
     pub(crate) fn record_provider_key_failure_action_for_interface(
@@ -350,11 +330,6 @@ impl V3ProviderFailureRuntimeHealth {
         &self,
         failure_session_scope: &V3ProviderFailureSessionScope,
     ) -> V3SessionGlobalAvailabilityReader {
-        V3SessionGlobalAvailabilityReader {
-            session: V3ProviderSessionAvailabilityReader::new(
-                self.store.clone(),
-                failure_session_scope.clone(),
-            ),
-        }
+        V3ProviderSessionAvailabilityReader::new(self.store.clone(), failure_session_scope.clone())
     }
 }

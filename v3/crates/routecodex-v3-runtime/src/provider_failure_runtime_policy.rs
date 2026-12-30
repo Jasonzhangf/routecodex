@@ -1156,28 +1156,6 @@ impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
             .scheduling_has_manual_hold_entry_for_interface(key_ref, interface_id)
     }
 
-    fn scheduling_projection(
-        &self,
-        provider_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        priority: i32,
-        base_weight: u32,
-        now_ms: u64,
-    ) -> V3ProviderSchedulingProjection {
-        self.scheduling_projection_for_interface(
-            routecodex_v3_provider_responses::V3ProviderKeyRef::new(
-                provider_id,
-                auth_alias,
-                model_id,
-            ),
-            "default",
-            priority,
-            base_weight,
-            now_ms,
-        )
-    }
-
     fn in_flight_count(&self, provider_id: &str, auth_alias: &str) -> usize {
         let key = format!("{provider_id}:{auth_alias}");
         let tracker =
@@ -1338,62 +1316,9 @@ impl V3ProviderSchedulingReader for V3ProviderFailureRuntimeHealth {
         self.store
             .scheduling_has_manual_hold_entry_for_interface(key_ref, interface_id)
     }
-
-    fn scheduling_projection(
-        &self,
-        provider_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        priority: i32,
-        base_weight: u32,
-        now_ms: u64,
-    ) -> V3ProviderSchedulingProjection {
-        self.scheduling_projection_for_interface(
-            routecodex_v3_provider_responses::V3ProviderKeyRef::new(
-                provider_id,
-                auth_alias,
-                model_id,
-            ),
-            "default",
-            priority,
-            base_weight,
-            now_ms,
-        )
-    }
 }
 
-pub(crate) struct V3SessionGlobalAvailabilityReader {
-    session: V3ProviderSessionAvailabilityReader,
-}
-
-impl V3ProviderAvailabilityReader for V3SessionGlobalAvailabilityReader {
-    fn availability_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        now_ms: u64,
-    ) -> V3ProviderAvailabilityProjection {
-        self.session.availability_for_interface(
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            now_ms,
-        )
-    }
-
-    fn availability(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        now_ms: u64,
-    ) -> V3ProviderAvailabilityProjection {
-        self.availability_for_interface(provider_id, "default", auth_alias, model_id, now_ms)
-    }
-}
+pub(crate) type V3SessionGlobalAvailabilityReader = V3ProviderSessionAvailabilityReader;
 
 mod health;
 mod precool_hold;
@@ -1425,16 +1350,6 @@ impl V3ProviderAvailabilityReader for V3ProviderFailureRuntimeHealth {
             model_id,
             now_ms,
         )
-    }
-
-    fn availability(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        now_ms: u64,
-    ) -> V3ProviderAvailabilityProjection {
-        self.availability_for_interface(provider_id, "default", auth_alias, model_id, now_ms)
     }
 }
 
@@ -1659,62 +1574,37 @@ impl ProviderHealthDecisionRule {
         }
     }
 
-    const fn neutral(rank: i32, key: ProviderHealthRuleKey, mode: u8) -> Self {
+    const fn mode_auth(
+        mode: u8,
+        trial_failed_on_mode_zero: bool,
+    ) -> (Option<bool>, Option<bool>, bool) {
         match mode {
-            0 => Self::new(
-                rank,
-                key,
-                Some(true),
-                Some(false),
-                true,
-                ProviderHealthEffect::KeepNeutral("request_local_provider_compat"),
-            ),
-            1 => Self::new(
-                rank,
-                key,
-                Some(true),
-                Some(true),
-                true,
-                ProviderHealthEffect::KeepNeutral("request_local_provider_compat"),
-            ),
-            _ => Self::new(
-                rank,
-                key,
-                None,
-                None,
-                false,
-                ProviderHealthEffect::KeepNeutral("request_local_provider_compat"),
-            ),
+            0 => (Some(true), Some(trial_failed_on_mode_zero), true),
+            1 => (Some(true), Some(!trial_failed_on_mode_zero), true),
+            _ => (None, None, false),
         }
     }
 
+    const fn neutral(rank: i32, key: ProviderHealthRuleKey, mode: u8) -> Self {
+        let (reselect, trial_failed, authorized) = Self::mode_auth(mode, false);
+        Self::new(
+            rank,
+            key,
+            reselect,
+            trial_failed,
+            authorized,
+            ProviderHealthEffect::KeepNeutral("request_local_provider_compat"),
+        )
+    }
+
     const fn chargeable(rank: i32, key: ProviderHealthRuleKey, mode: u8) -> Self {
-        match mode {
-            0 => Self::new(
-                rank,
-                key,
-                Some(true),
-                Some(true),
-                true,
-                ProviderHealthEffect::KeepNeutral("recovery_trial_failed"),
-            ),
-            1 => Self::new(
-                rank,
-                key,
-                Some(true),
-                Some(false),
-                true,
-                ProviderHealthEffect::RecordFailure,
-            ),
-            _ => Self::new(
-                rank,
-                key,
-                None,
-                None,
-                false,
-                ProviderHealthEffect::KeepNeutral("last_candidate_terminal"),
-            ),
-        }
+        let (reselect, trial_failed, authorized) = Self::mode_auth(mode, true);
+        let effect = match mode {
+            0 => ProviderHealthEffect::KeepNeutral("recovery_trial_failed"),
+            1 => ProviderHealthEffect::RecordFailure,
+            _ => ProviderHealthEffect::KeepNeutral("last_candidate_terminal"),
+        };
+        Self::new(rank, key, reselect, trial_failed, authorized, effect)
     }
 }
 
