@@ -6,12 +6,18 @@ use crate::hub_v1::{
 };
 use crate::refill_history::provider_refill_reasoning_items;
 use routecodex_v3_protocol_ir::chat_process_resp::refill as ir;
+use routecodex_v3_protocol_ir::provider_business_content::{
+    provider_json_attempt_has_deliverable_business_content, ProviderBusinessProtocol,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
-pub(crate) fn v3_chat_process_request_has_client_tools(request_payload: &Value) -> bool {
-    ir::request_has_client_tools(request_payload)
-}
+pub(crate) use ir::{
+    collect_business_output_items as collect_v3_chat_process_business_output_items,
+    merge_refill_output_items as merge_v3_chat_process_refill_output_items,
+    refill_max_consecutive as v3_chat_process_refill_max_consecutive,
+    request_has_client_tools as v3_chat_process_request_has_client_tools,
+};
 
 pub(crate) fn v3_chat_process_response_has_complete_nonempty_answer(
     finalized_response: &Value,
@@ -21,10 +27,19 @@ pub(crate) fn v3_chat_process_response_has_complete_nonempty_answer(
         .and_then(Value::as_str)
         .map(str::trim)
         == Some("completed")
-        && crate::hub_v1::v3_provider_json_attempt_has_deliverable_business_content(
-            crate::hub_v1::V3HubProviderWireProtocol::Responses,
+        && provider_json_attempt_has_deliverable_business_content(
+            ProviderBusinessProtocol::Responses,
             finalized_response,
         )
+}
+
+impl From<ir::RefillDecision> for V3ChatProcessRefillDisposition {
+    fn from(decision: ir::RefillDecision) -> Self {
+        match decision {
+            ir::RefillDecision::Continue => Self::RequestRefill,
+            ir::RefillDecision::Deliver => Self::Deliver,
+        }
+    }
 }
 
 pub(crate) fn decide_v3_chat_process_refill(
@@ -36,7 +51,7 @@ pub(crate) fn decide_v3_chat_process_refill(
     refill_used: u32,
     max_consecutive_refills: u32,
 ) -> V3ChatProcessRefillDisposition {
-    match ir::decide_refill(
+    ir::decide_refill(
         has_tool_calls,
         has_source_summary,
         response_completed,
@@ -44,10 +59,8 @@ pub(crate) fn decide_v3_chat_process_refill(
         has_complete_nonempty_answer,
         refill_used,
         max_consecutive_refills,
-    ) {
-        ir::RefillDecision::Continue => V3ChatProcessRefillDisposition::RequestRefill,
-        ir::RefillDecision::Deliver => V3ChatProcessRefillDisposition::Deliver,
-    }
+    )
+    .into()
 }
 
 pub(crate) type V3ChatProcessGovernedFacts = ir::RefillGovernedFacts;
@@ -65,10 +78,6 @@ pub(crate) fn collect_v3_governed_response_tool_calls(
             })
         })
         .collect()
-}
-
-pub(crate) fn v3_chat_process_refill_max_consecutive() -> u32 {
-    ir::refill_max_consecutive()
 }
 
 pub(crate) fn build_v3_chat_process_refill_continuation_request(
@@ -99,12 +108,6 @@ pub(crate) fn build_v3_chat_process_refill_continuation_request(
         current_execution_finalized_response,
         accepted_chat,
     )
-}
-
-pub(crate) fn collect_v3_chat_process_business_output_items(
-    finalized_response: &Value,
-) -> Vec<Value> {
-    ir::collect_business_output_items(finalized_response)
 }
 
 fn neutral_usage(usage: &V3RuntimeUsageSummary) -> ir::RefillUsageSummary {
@@ -145,13 +148,6 @@ pub(crate) fn apply_v3_chat_process_refill_accumulation(
         accumulated_usage.map(neutral_usage).as_ref(),
         round_usage,
     )
-}
-
-pub(crate) fn merge_v3_chat_process_refill_output_items(
-    finalized_response: &mut Value,
-    accumulated: &[Value],
-) {
-    ir::merge_refill_output_items(finalized_response, accumulated)
 }
 
 pub(crate) fn accumulate_v3_chat_process_refill_usage(

@@ -36,6 +36,7 @@ pub mod provider_req_compat_06_glm;
 pub mod provider_req_compat_06_image_placeholder;
 pub mod provider_req_compat_06_output_cap;
 pub mod provider_req_compat_06_reasoning_effort;
+pub mod provider_request_dry_run;
 pub mod provider_responses_classifier;
 pub mod provider_sse_classifier;
 pub mod provider_sse_json_codec;

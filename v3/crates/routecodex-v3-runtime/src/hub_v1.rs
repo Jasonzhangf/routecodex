@@ -114,15 +114,11 @@ mod provider_attempt_business_content;
 pub(crate) use provider_attempt_business_content::*;
 #[path = "hub_v1/operators/chat_process_resp/resp_chat_process_complete_chat_sse.rs"]
 mod resp_chat_process_complete_chat_sse;
-pub(crate) use resp_chat_process_complete_chat_sse::{
-    projected_sse_frame_input, V3RelayCompleteResponseError,
-};
+pub(crate) use resp_chat_process_complete_chat_sse::V3RelayCompleteResponseError;
 mod resp_inbound_02_normalized;
 pub use resp_inbound_02_normalized::*;
 mod resp_chat_process_03_governed;
 pub use resp_chat_process_03_governed::*;
-#[path = "hub_v1/operators/chat_process_resp/resp_chat_process_codex_integer_values.rs"]
-mod resp_chat_process_codex_integer_values;
 pub use responses_relay_runtime::execute_v3_responses_relay_runtime_with_default_transport_health;
 mod server_resp_outbound_06_client_frame;
 pub(crate) use server_resp_outbound_06_client_frame::{

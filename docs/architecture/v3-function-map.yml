@@ -686,6 +686,7 @@ features:
   - routecodex-v3-error
   - routecodex-v3-provider-responses
   - routecodex-v3-runtime
+  - routecodex-v3-protocol-ir
   - routecodex-v3-server
   owner_files:
   - v3/crates/routecodex-v3-debug/src/lib.rs
@@ -700,6 +701,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_failure_output.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/provider_compat/provider_request_dry_run.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/provider_request_dry_run.rs
   - v3/crates/routecodex-v3-runtime/src/kernel.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_protocol_plan.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_kernel_entrypoints.rs
@@ -2801,7 +2803,7 @@ features:
   - exception_id: v3.responses_relay.codex_builtin_integer_values
     status: source_controlled
     owner_symbol: normalize_v3_codex_integer_tool_values_at_resp03
-    owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_codex_integer_values.rs
+    owner_file: v3/crates/routecodex-v3-protocol-ir/src/chat_process_resp/codex_integer_values.rs
     allowed_stage: V3HubRespChatProcess03Governed
     source_contract: A registered Codex exec_command or write_stdin integer parameter may arrive from a Relay provider as an integral JSON float that Codex rejects before tool execution
     allowed_tools: [exec_command, write_stdin]
@@ -2826,7 +2828,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_openai_codec/tool_output.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec_extra_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec_tests.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/resp_chat_process_codex_integer_values.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/chat_process_resp/codex_integer_values.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime.rs
@@ -5264,7 +5266,6 @@ features:
   entry_symbols:
   - V3ProviderFailureDirective
   - run_v3_relay_provider_failure_policy
-  - v3_provider_attempt_has_deliverable_business_content
   - v3_provider_json_attempt_has_deliverable_business_content
   - V3ProviderAttemptBusinessContent
   - V3ProviderAttemptBusinessContent::observe_event

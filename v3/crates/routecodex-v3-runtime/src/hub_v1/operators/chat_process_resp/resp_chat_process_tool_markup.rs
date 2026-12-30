@@ -19,13 +19,15 @@ pub(super) fn govern(
 }
 
 pub(super) fn govern_thinking(input: &mut V3HubRespInbound02Normalized) {
-    use routecodex_v3_protocol_ir::direct_thinking_compat::project_v3_thinking_tag_text_with_tools;
     let mut next = input.provider_payload().as_ref().clone();
     govern_thinking_tags(
         &mut next,
         wire_protocol(input.semantic_protocol()),
         |text, has_tools| {
-            let projection = project_v3_thinking_tag_text_with_tools(text, has_tools);
+            let projection =
+                routecodex_v3_protocol_ir::direct_thinking_compat::project_v3_thinking_tag_text_with_tools(
+                    text, has_tools,
+                );
             ThinkingTagProjection {
                 visible: projection.visible,
                 reasoning: projection.reasoning,
