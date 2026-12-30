@@ -13,38 +13,13 @@ pub use crate::direct_response_compat_plan::{
     V3DirectResponseCompatPlan,
 };
 
-pub(crate) use crate::tool_markup::{
-    normalize_v3_direct_dsml_response, rewrite_v3_direct_dsml_attempt, V3DirectDsmlContext,
-};
+pub(crate) use crate::tool_markup::V3DirectDsmlContext;
 
 pub(crate) use crate::tool_markup::V3DirectResponseHookFailure;
 
-pub(crate) fn normalize_v3_direct_complete_json_response(
-    payload: &mut serde_json::Value,
-    context: &V3DirectDsmlContext,
-) -> Result<(), V3DirectResponseHookFailure> {
-    normalize_v3_direct_dsml_response(payload, context)?;
-    crate::shared_direct_thinking_compat::normalize_v3_direct_thinking_json(payload);
-    Ok(())
-}
-
-type V3DirectCompleteRewriteResult =
-    Result<Option<(Vec<Vec<u8>>, usize)>, V3DirectResponseHookFailure>;
-
-pub(crate) fn rewrite_v3_direct_complete_response_attempt(
-    frames: &[bytes::Bytes],
-    flushed: usize,
-    context: &V3DirectDsmlContext,
-) -> V3DirectCompleteRewriteResult {
-    let serialized_tools = rewrite_v3_direct_dsml_attempt(frames, flushed, context)?;
-    let thinking = match &serialized_tools {
-        Some((rewritten, _)) => {
-            crate::direct_thinking_compat::rewrite_v3_direct_thinking_attempt(rewritten)
-        }
-        None => crate::direct_thinking_compat::rewrite_v3_direct_thinking_attempt(frames),
-    };
-    Ok(thinking.or(serialized_tools))
-}
+pub(crate) use routecodex_v3_protocol_ir::direct_response_compat::{
+    normalize_v3_direct_complete_json_response, rewrite_v3_direct_complete_response_attempt,
+};
 
 /// The sole Direct response payload hook for protocol-neutral response cleanup.
 /// Both buffered JSON and SSE consumers call this owner; neither transport

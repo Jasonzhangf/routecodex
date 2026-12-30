@@ -70,6 +70,7 @@ pub mod wire;
 
 // Direct protocol path owners moved out of runtime codecs/SSE glue.
 pub mod direct_request_key_hooks;
+pub mod direct_response_compat;
 pub mod direct_sse;
 pub mod direct_thinking_compat;
 

@@ -885,6 +885,7 @@ features:
   - routecodex-v3-server
   owner_files:
   - v3/crates/routecodex-v3-runtime/src/direct_response_hooks.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/direct_response_compat.rs
   - v3/crates/routecodex-v3-protocol-ir/src/tool_markup/harvest.rs
   - v3/crates/routecodex-v3-protocol-ir/src/tool_markup/parser.rs
   - v3/crates/routecodex-v3-protocol-ir/src/direct_thinking_compat
@@ -892,7 +893,6 @@ features:
   - v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
   - v3/crates/routecodex-v3-runtime/src/hooks.rs
   - v3/crates/routecodex-v3-runtime/src/shared_parts/mod.rs
-  - v3/crates/routecodex-v3-runtime/src/shared_direct_thinking_compat.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs
   - v3/crates/routecodex-v3-runtime/src/direct_thinking_compat.rs
   - v3/crates/routecodex-v3-runtime/src/kernel/direct_response_thinking_compat_tests.rs
@@ -4829,7 +4829,12 @@ features:
     projection, protected-range scanning, output-item planning, thinking-tag
     consumer state machine, SSE attempt rewrite and chunk compat rewrites
     (`routecodex-v3-protocol-ir::direct_thinking_compat`; runtime keeps only the
-    async attempt-stream driver and error mapping) no
+    async attempt-stream driver and error mapping), plus Direct response
+    compatibility profile-to-block planning, complete response tool-markup +
+    thinking hook composition and JSON response compat ordering
+    (`routecodex-v3-protocol-ir::direct_response_compat`; runtime keeps only
+    the wire protocol enum adapter, provider response compat stage owner,
+    response cipher owner, attempt admission and typed error mapping) no
     longer use legacy stage_tables and are constructed directly pending full
     IR switch; runtime routing, transport and provider policy stay outside this
     owner. The legacy stage_tables module and its six stage map JSON files are
@@ -4838,6 +4843,7 @@ features:
   - routecodex-v3-protocol-ir
   owner_files:
   - v3/crates/routecodex-v3-protocol-ir/src/lib.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/direct_response_compat.rs
   - v3/crates/routecodex-v3-protocol-ir/src/direct_thinking_compat
   - v3/crates/routecodex-v3-protocol-ir/tables
   - v3/crates/routecodex-v3-runtime/src/hub_v1/protocol_ir_bridge.rs
@@ -4864,7 +4870,6 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/direct_provider_projection/sse_observation.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_sse_hooks.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs
-  - v3/crates/routecodex-v3-runtime/src/shared_direct_thinking_compat.rs
   - v3/crates/routecodex-v3-runtime/src/direct_thinking_compat.rs
   forbidden_paths:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/stage_tables.rs

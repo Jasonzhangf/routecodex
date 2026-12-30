@@ -9,8 +9,6 @@ use crate::shared_parts::V3SharedProviderAttemptSseStream as V3ProviderAttemptSs
 use futures_util::{stream, StreamExt};
 use routecodex_v3_protocol_ir::direct_thinking_compat::DirectThinkingTagConsumer;
 
-pub(crate) use routecodex_v3_protocol_ir::direct_thinking_compat::rewrite_v3_direct_thinking_attempt;
-
 pub(crate) fn runtime_source(
     stage: &'static str,
     error: impl std::fmt::Display,
