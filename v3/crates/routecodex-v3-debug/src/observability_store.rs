@@ -34,17 +34,6 @@ pub enum V3WebuiObservabilityStoreError {
     },
 }
 
-pub fn v3_webui_observability_append_row(
-    path: &Path,
-    row: &Value,
-) -> Result<(), V3WebuiObservabilityStoreError> {
-    let line_bytes = encode_observability_line(row)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    append_encoded_line(path, &line_bytes)
-}
-
 pub fn v3_webui_observability_append_row_with_retention(
     path: &Path,
     row: &Value,
@@ -68,85 +57,14 @@ pub fn v3_webui_observability_append_row_with_retention(
                 Err(error)
             }
         })?;
-    if current_bytes.saturating_add(line_bytes.len() as u64) <= max_history_bytes {
-        return append_encoded_line(path, &line_bytes);
-    }
-
-    let existing_rows = v3_webui_observability_read_raw_rows(path)?;
-    let retention_target = max_history_bytes
-        .saturating_div(2)
-        .max(line_bytes.len() as u64);
-    let mut retained = Vec::new();
-    let mut retained_bytes = line_bytes.len() as u64;
-    for existing_row in existing_rows.into_iter().rev() {
-        let existing_line = encode_observability_line(&existing_row)?;
-        let next_bytes = retained_bytes.saturating_add(existing_line.len() as u64);
-        if next_bytes > retention_target {
-            break;
+    // O(1) rotation: clearing the store on overflow avoids reading and
+    // re-encoding the whole history just to append one row.
+    if current_bytes.saturating_add(line_bytes.len() as u64) > max_history_bytes {
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
-        retained.push(existing_line);
-        retained_bytes = next_bytes;
-    }
-    retained.reverse();
-    retained.push(line_bytes);
-
-    let temp_path = path.with_extension(format!(
-        "jsonl.tmp-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|error| V3WebuiObservabilityStoreError::Io(std::io::Error::other(error)))?
-            .as_nanos()
-    ));
-    let result = (|| {
-        let file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temp_path)?;
-        let mut writer = BufWriter::new(file);
-        for line in &retained {
-            writer.write_all(line)?;
-            writer.write_all(b"\n")?;
-        }
-        writer.flush()?;
-        writer.get_ref().sync_all()?;
-        fs::rename(&temp_path, path)?;
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&temp_path);
-    }
-    result
-}
-
-pub fn v3_webui_observability_append_row_without_retention_hard_cap(
-    path: &Path,
-    row: &Value,
-    max_history_bytes: u64,
-) -> Result<(), V3WebuiObservabilityStoreError> {
-    let line_bytes = encode_observability_line(row)?;
-    let required_bytes = (line_bytes.len() as u64).saturating_add(1);
-    if required_bytes > max_history_bytes {
-        return Err(V3WebuiObservabilityStoreError::RecordTooLarge {
-            limit: max_history_bytes,
-        });
-    }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let current_bytes = fs::metadata(path)
-        .map(|metadata| metadata.len())
-        .or_else(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                Ok(0)
-            } else {
-                Err(error)
-            }
-        })?;
-    if current_bytes.saturating_add(required_bytes) > max_history_bytes {
-        return Err(V3WebuiObservabilityStoreError::RecordTooLarge {
-            limit: max_history_bytes,
-        });
     }
     append_encoded_line(path, &line_bytes)
 }
@@ -185,53 +103,6 @@ fn append_encoded_line(
     Ok(())
 }
 
-pub fn v3_webui_observability_read_rows(
-    path: &Path,
-) -> Result<Vec<Value>, V3WebuiObservabilityStoreError> {
-    v3_webui_observability_read_rows_bounded(path, usize::MAX)
-}
-
-pub fn v3_webui_observability_read_rows_bounded(
-    path: &Path,
-    max_rows: usize,
-) -> Result<Vec<Value>, V3WebuiObservabilityStoreError> {
-    if max_rows == 0 {
-        return Ok(Vec::new());
-    }
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let file = fs::File::open(path)?;
-    let mut latest_by_key = BTreeMap::<String, Value>::new();
-    let mut order = VecDeque::<String>::new();
-    for (line_number, line) in BufReader::new(file).lines().enumerate() {
-        let row = decode_observability_row(path, line_number, line?)?;
-        let key = row
-            .get("request_key")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                V3WebuiObservabilityStoreError::Decode(format!(
-                    "observability record {}:{} has no request_key",
-                    path.display(),
-                    line_number + 1
-                ))
-            })?;
-        if latest_by_key.contains_key(key) {
-            order.retain(|existing| existing != key);
-        } else if latest_by_key.len() >= max_rows {
-            if let Some(oldest) = order.pop_front() {
-                latest_by_key.remove(&oldest);
-            }
-        }
-        order.push_back(key.to_string());
-        latest_by_key.insert(key.to_string(), row);
-    }
-    Ok(order
-        .into_iter()
-        .filter_map(|key| latest_by_key.remove(&key))
-        .collect())
-}
-
 /// Rows plus per-line records that a strict read would have rejected. The
 /// store is Debug surface, never business truth, so a torn append or a legacy
 /// row must degrade into `skipped` evidence instead of failing the reader.
@@ -242,7 +113,7 @@ pub struct V3WebuiObservabilityLenientRead {
     pub skipped: Vec<String>,
 }
 
-/// Lenient sibling of `v3_webui_observability_read_rows_bounded`: identical
+/// Lenient sibling of the raw incremental reader: identical
 /// request_key folding and bounding, but undecodable lines and rows without a
 /// request_key are skipped and reported instead of aborting the whole read.
 /// This read never fails; even an unreadable file yields an empty report with
@@ -328,27 +199,6 @@ fn visit_observability_rows_lenient(
     }
 }
 
-/// Reads the store in file order without folding lifecycle rows by request_key.
-/// Admin uses this raw view so every failed provider attempt remains visible
-/// even when a later retry or completion succeeds.
-pub fn v3_webui_observability_read_raw_rows(
-    path: &Path,
-) -> Result<Vec<Value>, V3WebuiObservabilityStoreError> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let file = fs::File::open(path)?;
-    let mut rows = Vec::new();
-    for (line_number, line) in BufReader::new(file).lines().enumerate() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        rows.push(decode_observability_row(path, line_number, line)?);
-    }
-    Ok(rows)
-}
-
 /// Incremental result of a raw read starting at a byte offset.
 ///
 /// `next_offset` is the byte position after the last newline-terminated record,
@@ -362,10 +212,9 @@ pub struct V3WebuiObservabilityRawRead {
     pub next_line_number: usize,
 }
 
-/// Incremental sibling of `v3_webui_observability_read_raw_rows`: decodes only
-/// the complete lines appended since `offset`, returning the new rows and the
-/// resume offset. Admin's polling cache uses this to stop re-reading and
-/// re-decoding the whole append-only store on every request.
+/// Decodes only the complete lines appended since `offset`, returning the new
+/// rows and the resume offset. Admin's polling cache uses this to stop reading
+/// and decoding the whole append-only store on every request.
 pub fn v3_webui_observability_read_raw_rows_from(
     path: &Path,
     offset: u64,

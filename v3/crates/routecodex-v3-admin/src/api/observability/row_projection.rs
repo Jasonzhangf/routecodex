@@ -1,5 +1,5 @@
 use super::artifacts::resolve_v3_obs_sample_dir;
-use super::dto::{QueryRow, SourceRow};
+use super::dto::QueryRow;
 use routecodex_v3_config::table_fsm::select;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -102,7 +102,7 @@ pub(crate) fn error_category_status_code(category: Option<&str>) -> Option<Strin
     select(ERROR_CATEGORY_STATUS_TABLE, |row| row.0 == category).map(|row| row.1.to_string())
 }
 
-pub(crate) fn is_provider_attempt_failure(row: &SourceRow) -> bool {
+pub(crate) fn is_provider_attempt_failure(row: &QueryRow) -> bool {
     row.event_type == "request.provider_attempt_failed"
 }
 
@@ -125,10 +125,10 @@ pub(crate) fn attempt_status_code(row: &QueryRow) -> Option<String> {
 /// `failed-attempt` query row with its original status/category/detail, so a
 /// retry that eventually succeeds does not hide the non-normal attempt.
 pub(crate) fn project_query_rows<'a>(
-    rows: impl IntoIterator<Item = &'a SourceRow>,
+    rows: impl IntoIterator<Item = &'a QueryRow>,
 ) -> Vec<QueryRow> {
-    let mut latest: BTreeMap<(u16, &str), &'a SourceRow> = BTreeMap::new();
-    let mut attempt_rows: Vec<&'a SourceRow> = Vec::new();
+    let mut latest: BTreeMap<(u16, &str), &'a QueryRow> = BTreeMap::new();
+    let mut attempt_rows: Vec<&'a QueryRow> = Vec::new();
     for row in rows {
         if is_provider_attempt_failure(row) {
             attempt_rows.push(row);
@@ -138,9 +138,7 @@ pub(crate) fn project_query_rows<'a>(
     }
 
     let mut query_rows = Vec::with_capacity(latest.len() + attempt_rows.len());
-    for row in latest.into_values() {
-        query_rows.push(to_query_row(row));
-    }
+    query_rows.extend(latest.into_values().cloned());
     query_rows.extend(attempt_rows.into_iter().map(to_attempt_query_row));
     for row in query_rows.iter_mut() {
         row.error_origin = row_error_origin_opt(row).map(str::to_string);
@@ -148,58 +146,11 @@ pub(crate) fn project_query_rows<'a>(
     query_rows
 }
 
-/// Projects a stored row into its query shape.
-///
-/// `QueryRow` is `SourceRow` without `tokens_output` plus `error_origin`, so the
-/// projection is a direct field mapping. It previously round-tripped the row
-/// through `serde_json::to_value` + `from_value`, which serialized and reparsed
-/// every row of the whole history on every projection rebuild.
-pub(crate) fn to_query_row(row: &SourceRow) -> QueryRow {
-    QueryRow {
-        request_key: row.request_key.clone(),
-        event_type: row.event_type.clone(),
-        started_epoch_ms: row.started_epoch_ms,
-        updated_epoch_ms: row.updated_epoch_ms,
-        finished_epoch_ms: row.finished_epoch_ms,
-        duration_ms: row.duration_ms,
-        meta: row.meta.clone(),
-        scope: row.scope.clone(),
-        result: row.result.clone(),
-        error_origin: None,
-        attempts: row.attempts,
-        failed_attempts: row.failed_attempts,
-        switches: row.switches,
-        usage: row.usage.clone(),
-        usage_normalized: None,
-        timing_internal_ms: row.timing_internal_ms,
-        timing_external_ms: row.timing_external_ms,
-        servertool: row.servertool,
-        raw_artifact_ref: row.raw_artifact_ref.clone(),
-    }
-}
-
-pub(crate) fn to_attempt_query_row(row: &SourceRow) -> QueryRow {
-    QueryRow {
-        request_key: row.request_key.clone(),
-        event_type: row.event_type.clone(),
-        started_epoch_ms: row.started_epoch_ms,
-        updated_epoch_ms: row.updated_epoch_ms,
-        finished_epoch_ms: row.finished_epoch_ms,
-        duration_ms: row.duration_ms,
-        meta: row.meta.clone(),
-        scope: row.scope.clone(),
-        result: Some("failed-attempt".to_string()),
-        error_origin: None,
-        attempts: row.attempts,
-        failed_attempts: row.failed_attempts,
-        switches: row.switches,
-        usage: row.usage.clone(),
-        usage_normalized: None,
-        timing_internal_ms: row.timing_internal_ms,
-        timing_external_ms: row.timing_external_ms,
-        servertool: row.servertool,
-        raw_artifact_ref: row.raw_artifact_ref.clone(),
-    }
+pub(crate) fn to_attempt_query_row(row: &QueryRow) -> QueryRow {
+    let mut attempt = row.clone();
+    attempt.result = Some("failed-attempt".to_string());
+    attempt.error_origin = None;
+    attempt
 }
 
 /// Classifies a failure row from the typed `error_category`, never from the

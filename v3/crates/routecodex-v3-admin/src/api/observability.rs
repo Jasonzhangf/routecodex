@@ -563,7 +563,7 @@ async fn record_detail(
 ) -> Response {
     let detail_state = state.clone();
     let detail_key = request_key.clone();
-    let mut matching: Vec<SourceRow> = match tokio::task::spawn_blocking(move || {
+    let mut matching: Vec<QueryRow> = match tokio::task::spawn_blocking(move || {
         read_v3_obs_rows_for_request_key(&detail_state, &detail_key)
     })
     .await
@@ -604,10 +604,11 @@ async fn record_detail(
         .iter()
         .rev()
         .find(|row| !is_provider_attempt_failure(row))
-        .map(to_query_row)
+        .cloned()
         .unwrap_or_else(|| {
             to_attempt_query_row(matching.last().expect("matching rows are non-empty"))
         });
+    row.error_origin = row_error_origin_opt(&row).map(str::to_string);
     let observed_error = row
         .meta
         .get("observed_error")

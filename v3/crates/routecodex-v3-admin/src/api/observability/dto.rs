@@ -12,38 +12,6 @@ pub(crate) struct SourceScope {
     pub session: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-pub(crate) struct SourceRow {
-    pub request_key: String,
-    pub event_type: String,
-    pub started_epoch_ms: u64,
-    pub updated_epoch_ms: u64,
-    #[serde(default)]
-    pub finished_epoch_ms: Option<u64>,
-    #[serde(default)]
-    pub duration_ms: Option<u64>,
-    pub meta: serde_json::Value,
-    pub scope: SourceScope,
-    #[serde(default)]
-    pub result: Option<String>,
-    pub attempts: u64,
-    #[serde(default)]
-    pub failed_attempts: u64,
-    pub switches: u64,
-    #[serde(default)]
-    pub usage: Option<serde_json::Value>,
-    #[serde(default)]
-    pub timing_internal_ms: Option<u64>,
-    #[serde(default)]
-    pub timing_external_ms: Option<u64>,
-    #[serde(default)]
-    pub servertool: bool,
-    #[serde(default)]
-    pub tokens_output: Option<u64>,
-    #[serde(default)]
-    pub raw_artifact_ref: Option<String>,
-}
-
 #[derive(Debug, Clone, Default)]
 pub(crate) struct RecordQuery {
     pub(crate) page: u64,
