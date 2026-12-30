@@ -63,21 +63,22 @@ flowchart TD
   module_v3_provider_responses -->|1 edges / 1 paths| module_v3_runtime
   module_v3_runtime__hub_v1 -->|7 edges / 6 paths| module_provider_compat_core
   module_v3_runtime__hub_v1 -->|2 edges / 1 paths| module_routecodex_v3_agent_memory
-  module_v3_runtime__hub_v1 -->|10 edges / 5 paths| module_routecodex_v3_protocol_ir
+  module_v3_runtime__hub_v1 -->|12 edges / 6 paths| module_routecodex_v3_protocol_ir
   module_v3_runtime__hub_v1 -->|1 edges / 1 paths| module_routecodex_v3_sse
   module_v3_runtime__hub_v1 -->|1 edges / 1 paths| module_v3_error
   module_v3_runtime__hub_v1 -->|5 edges / 5 paths| module_v3_provider_responses
   module_v3_runtime__hub_v1 -->|21 edges / 8 paths| module_v3_runtime
-  module_v3_runtime__hub_v1 -->|139 edges / 31 paths| module_v3_runtime__hub_v1
+  module_v3_runtime__hub_v1 -->|137 edges / 31 paths| module_v3_runtime__hub_v1
   module_v3_runtime -->|1 edges / 1 paths| module_provider_compat_core
   module_v3_runtime -->|2 edges / 1 paths| module_routecodex_v3_agent_memory
+  module_v3_runtime -->|7 edges / 3 paths| module_routecodex_v3_protocol_ir
   module_v3_runtime -->|4 edges / 3 paths| module_routecodex_v3_route_classifier
   module_v3_runtime -->|1 edges / 1 paths| module_routecodex_v3_sse
   module_v3_runtime -->|5 edges / 1 paths| module_v3_debug
   module_v3_runtime -->|12 edges / 5 paths| module_v3_error
   module_v3_runtime -->|21 edges / 7 paths| module_v3_provider_responses
   module_v3_runtime -->|62 edges / 22 paths| module_v3_runtime
-  module_v3_runtime -->|45 edges / 14 paths| module_v3_runtime__hub_v1
+  module_v3_runtime -->|38 edges / 13 paths| module_v3_runtime__hub_v1
   module_v3_runtime -->|3 edges / 1 paths| module_v3_target
   module_v3_runtime -->|6 edges / 2 paths| module_v3_virtual_router
   module_v3_server -->|1 edges / 1 paths| module_routecodex_v3_sse
@@ -124,21 +125,22 @@ flowchart TD
 | v3-provider-responses | v3-runtime | 1 | `v3.provider_oauth_credentials.mainline` |
 | v3-runtime::hub_v1 | provider-compat-core | 7 | `v3.opencode_zen_tcm.request`<br/>`v3.opencode_zen_tcm.response`<br/>`v3.protocol_conversion_field_parity`<br/>`v3.provider_compat_profile.request`<br/>`v3.provider_compat_profile.response`<br/>`v3.selected_provider_model_binding` |
 | v3-runtime::hub_v1 | routecodex-v3-agent-memory | 2 | `v3.memory_raw_capture` |
-| v3-runtime::hub_v1 | routecodex-v3-protocol-ir | 10 | `v3.openai_chat_sse_typed_tree`<br/>`v3.protocol_conversion_field_parity`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_tool_markup.relay_parser_bindings`<br/>`v3.responses_chat_sse_typed_tree` |
+| v3-runtime::hub_v1 | routecodex-v3-protocol-ir | 12 | `v3.anthropic_relay.controlled_runtime`<br/>`v3.openai_chat_sse_typed_tree`<br/>`v3.protocol_conversion_field_parity`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_tool_markup.relay_parser_bindings`<br/>`v3.responses_chat_sse_typed_tree` |
 | v3-runtime::hub_v1 | routecodex-v3-sse | 1 | `v3.sse.protocol_codec_projection_boundary` |
 | v3-runtime::hub_v1 | v3-error | 1 | `v3.route_policy.condition_evaluation` |
 | v3-runtime::hub_v1 | v3-provider-responses | 5 | `v3.anthropic_relay.controlled_runtime`<br/>`v3.gemini_relay.controlled_runtime`<br/>`v3.hub_relay.runtime_closeout`<br/>`v3.openai_chat_relay.controlled_runtime`<br/>`v3.responses_relay.source_server_entry` |
 | v3-runtime::hub_v1 | v3-runtime | 21 | `v3.openai_chat_relay.controlled_runtime`<br/>`v3.operation_runner.dagpipe.request`<br/>`v3.operation_runner.dagpipe.response`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_declared_successor_selection`<br/>`v3.provider_global_subscription_probe`<br/>`v3.runtime_timing_observability.mainline`<br/>`v3.selected_provider_model_binding` |
-| v3-runtime::hub_v1 | v3-runtime::hub_v1 | 139 | `v3.anthropic_relay.controlled_runtime`<br/>`v3.config.provider_sse_timeout_projection.mainline`<br/>`v3.console_human_readable_layering.mainline`<br/>`v3.debug_error_foundation.mainline`<br/>`v3.execution_control_payload_architecture`<br/>`v3.gemini_relay.controlled_runtime`<br/>`v3.hub_pipeline.v1.relay_request_source_slice`<br/>`v3.hub_pipeline.v1.relay_response_source_slice`<br/>`v3.hub_pipeline.v1.request`<br/>`v3.hub_pipeline.v1.response`<br/>`v3.hub_relay.runtime_closeout`<br/>`v3.openai_chat_relay.controlled_runtime`<br/>`v3.openai_chat_sse_typed_tree`<br/>`v3.operation_runner.dagpipe.request`<br/>`v3.operation_runner.dagpipe.response`<br/>`v3.protocol_conversion.gemini_standard_bridge`<br/>`v3.protocol_conversion_field_parity`<br/>`v3.protocol_conversion_field_parity.outbound_helper_bindings`<br/>`v3.protocol_normalization_tool_governance_boundary`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_compat.request_invalid_error_source`<br/>`v3.provider_response_error_policy_closeout`<br/>`v3.provider_tool_markup.relay_parser_bindings`<br/>`v3.resp03_tool_governance_gap_closeout`<br/>`v3.responses_chat_sse_typed_tree`<br/>`v3.responses_direct_full_attempt_commit`<br/>`v3.responses_provider_event.gemini_materialization`<br/>`v3.responses_provider_event.terminal_merge`<br/>`v3.runtime_timing_observability.mainline`<br/>`v3.sse.protocol_codec_projection_boundary`<br/>`v3.tool_thinking_hook_skeleton.mainline` |
+| v3-runtime::hub_v1 | v3-runtime::hub_v1 | 137 | `v3.anthropic_relay.controlled_runtime`<br/>`v3.config.provider_sse_timeout_projection.mainline`<br/>`v3.console_human_readable_layering.mainline`<br/>`v3.debug_error_foundation.mainline`<br/>`v3.execution_control_payload_architecture`<br/>`v3.gemini_relay.controlled_runtime`<br/>`v3.hub_pipeline.v1.relay_request_source_slice`<br/>`v3.hub_pipeline.v1.relay_response_source_slice`<br/>`v3.hub_pipeline.v1.request`<br/>`v3.hub_pipeline.v1.response`<br/>`v3.hub_relay.runtime_closeout`<br/>`v3.openai_chat_relay.controlled_runtime`<br/>`v3.openai_chat_sse_typed_tree`<br/>`v3.operation_runner.dagpipe.request`<br/>`v3.operation_runner.dagpipe.response`<br/>`v3.protocol_conversion.gemini_standard_bridge`<br/>`v3.protocol_conversion_field_parity`<br/>`v3.protocol_conversion_field_parity.outbound_helper_bindings`<br/>`v3.protocol_normalization_tool_governance_boundary`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_compat.request_invalid_error_source`<br/>`v3.provider_response_error_policy_closeout`<br/>`v3.provider_tool_markup.relay_parser_bindings`<br/>`v3.resp03_tool_governance_gap_closeout`<br/>`v3.responses_chat_sse_typed_tree`<br/>`v3.responses_direct_full_attempt_commit`<br/>`v3.responses_provider_event.gemini_materialization`<br/>`v3.responses_provider_event.terminal_merge`<br/>`v3.runtime_timing_observability.mainline`<br/>`v3.sse.protocol_codec_projection_boundary`<br/>`v3.tool_thinking_hook_skeleton.mainline` |
 | v3-runtime | provider-compat-core | 1 | `v3.sse_error_and_direct_consumer_pre_wiring` |
 | v3-runtime | routecodex-v3-agent-memory | 2 | `v3.memory_raw_capture` |
+| v3-runtime | routecodex-v3-protocol-ir | 7 | `v3.protocol.openai_chat.characterization`<br/>`v3.protocol_conversion_field_parity`<br/>`v3.protocol_normalization_tool_governance_boundary` |
 | v3-runtime | routecodex-v3-route-classifier | 4 | `v3.route_classifier.facts_classification`<br/>`v3.route_policy.condition_evaluation`<br/>`vr.current_turn_typed_route_facts` |
 | v3-runtime | routecodex-v3-sse | 1 | `v3.sse_error_and_direct_consumer_pre_wiring` |
 | v3-runtime | v3-debug | 5 | `v3.debug_error_foundation.mainline` |
 | v3-runtime | v3-error | 12 | `v3.debug_error_foundation.mainline`<br/>`v3.execution_control_payload_architecture`<br/>`v3.hub_relay.response_failure_entry`<br/>`v3.provider_key_health_model_granularity`<br/>`v3.route_policy.condition_evaluation` |
 | v3-runtime | v3-provider-responses | 21 | `v3.debug_error_foundation.mainline`<br/>`v3.provider_global_cooldown_persistence`<br/>`v3.provider_global_subscription_probe`<br/>`v3.provider_key_health_model_granularity`<br/>`v3.responses_direct.required_mainline`<br/>`v3.route_policy.condition_evaluation`<br/>`v3.selected_provider_model_binding` |
 | v3-runtime | v3-runtime | 62 | `v3.console_human_readable_layering.mainline`<br/>`v3.debug_error_foundation.mainline`<br/>`v3.direct.request_key_hooks`<br/>`v3.direct_sse_accept_skeleton`<br/>`v3.execution_control_payload_architecture`<br/>`v3.memory_raw_capture`<br/>`v3.openai_chat_relay.controlled_runtime`<br/>`v3.operation_runner.dagpipe.error`<br/>`v3.operation_runner.dagpipe.request`<br/>`v3.operation_runner.dagpipe.response`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_declared_successor_selection`<br/>`v3.provider_global_subscription_probe`<br/>`v3.provider_response_error_policy_closeout`<br/>`v3.responses_direct.required_mainline`<br/>`v3.responses_direct_full_attempt_commit`<br/>`v3.route_policy.condition_evaluation`<br/>`v3.runtime_timing_observability.mainline`<br/>`v3.selected_provider_model_binding`<br/>`v3.sse_error_and_direct_consumer_pre_wiring`<br/>`v3.target.session_global_selection`<br/>`v3.tool_thinking_hook_skeleton.mainline` |
-| v3-runtime | v3-runtime::hub_v1 | 45 | `v3.console_human_readable_layering.mainline`<br/>`v3.error.raw_wire_evidence`<br/>`v3.hub_pipeline.v1.hook_registry_compile`<br/>`v3.hub_pipeline.v1.relay_payload_copy_runtime_probes`<br/>`v3.operation_runner.dagpipe.request`<br/>`v3.protocol.anthropic.characterization`<br/>`v3.protocol.gemini.characterization`<br/>`v3.protocol.openai_chat.characterization`<br/>`v3.protocol_conversion_field_parity`<br/>`v3.protocol_normalization_tool_governance_boundary`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_response_error_policy_closeout`<br/>`v3.runtime_timing_observability.mainline`<br/>`v3.tool_thinking_hook_skeleton.mainline` |
+| v3-runtime | v3-runtime::hub_v1 | 38 | `v3.console_human_readable_layering.mainline`<br/>`v3.error.raw_wire_evidence`<br/>`v3.hub_pipeline.v1.hook_registry_compile`<br/>`v3.hub_pipeline.v1.relay_payload_copy_runtime_probes`<br/>`v3.operation_runner.dagpipe.request`<br/>`v3.protocol.anthropic.characterization`<br/>`v3.protocol.gemini.characterization`<br/>`v3.protocol_conversion_field_parity`<br/>`v3.protocol_normalization_tool_governance_boundary`<br/>`v3.provider_action_gate.mainline`<br/>`v3.provider_response_error_policy_closeout`<br/>`v3.runtime_timing_observability.mainline`<br/>`v3.tool_thinking_hook_skeleton.mainline` |
 | v3-runtime | v3-target | 3 | `v3.responses_direct.required_mainline` |
 | v3-runtime | v3-virtual-router | 6 | `v3.responses_direct.required_mainline`<br/>`v3.route_policy.condition_evaluation` |
 | v3-server | routecodex-v3-sse | 1 | `v3.sse.http_keepalive_boundary` |
@@ -1500,13 +1502,13 @@ Owner feature: `v3.protocol_openai_chat_codec_characterization`
 
 ```mermaid
 flowchart TD
+  subgraph c_36_v3_protocol_openai_chat_characterization_m_routecodex_v3_protocol_ir["routecodex-v3-protocol-ir"]
+    c_36_v3_protocol_openai_chat_characterization_1["routecodex-v3-protocol-ir<br/>validate_v3_openai_chat_client_input_payload<br/><small>routecodex-v3-protocol-ir/src/openai_chat_validation.rs</small>"]
+    c_36_v3_protocol_openai_chat_characterization_3["routecodex-v3-protocol-ir<br/>validate_v3_openai_chat_provider_response_payload<br/><small>routecodex-v3-protocol-ir/src/openai_chat_validation.rs</small>"]
+  end
   subgraph c_36_v3_protocol_openai_chat_characterization_m_v3_runtime["v3-runtime"]
     c_36_v3_protocol_openai_chat_characterization_0["v3-runtime<br/>request_preserves_messages_multiple_tool_calls_and_matching_results<br/><small>routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs</small>"]
     c_36_v3_protocol_openai_chat_characterization_2["v3-runtime<br/>sse_characterization_preserves_individual_delta_events_without_materialization<br/><small>routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs</small>"]
-  end
-  subgraph c_36_v3_protocol_openai_chat_characterization_m_v3_runtime__hub_v1["v3-runtime::hub_v1"]
-    c_36_v3_protocol_openai_chat_characterization_1["v3-runtime::hub_v1<br/>validate_v3_openai_chat_client_input_payload<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs</small>"]
-    c_36_v3_protocol_openai_chat_characterization_3["v3-runtime::hub_v1<br/>validate_v3_openai_chat_provider_response_payload<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs</small>"]
   end
   c_36_v3_protocol_openai_chat_characterization_0 -->|v3-protocol-openai-chat-01<br/>V3OpenAiChatClientInput01Raw → V3OpenAiChatHubRequest02Semantic| c_36_v3_protocol_openai_chat_characterization_1
   c_36_v3_protocol_openai_chat_characterization_0 -->|v3-protocol-openai-chat-02<br/>V3OpenAiChatHubRequest02Semantic → V3OpenAiChatProviderWire03Payload| c_36_v3_protocol_openai_chat_characterization_1
@@ -1516,10 +1518,10 @@ flowchart TD
 
 | Step | Node edge | Status | Caller | Callee | Owner |
 | --- | --- | --- | --- | --- | --- |
-| `v3-protocol-openai-chat-01` | `V3OpenAiChatClientInput01Raw` → `V3OpenAiChatHubRequest02Semantic` | anchored | request_preserves_messages_multiple_tool_calls_and_matching_results<br/><small>routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs</small> | validate_v3_openai_chat_client_input_payload<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs</small> | `v3.protocol_openai_chat_codec_characterization` |
-| `v3-protocol-openai-chat-02` | `V3OpenAiChatHubRequest02Semantic` → `V3OpenAiChatProviderWire03Payload` | anchored | request_preserves_messages_multiple_tool_calls_and_matching_results<br/><small>routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs</small> | validate_v3_openai_chat_client_input_payload<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs</small> | `v3.protocol_openai_chat_codec_characterization` |
-| `v3-protocol-openai-chat-03` | `V3OpenAiChatProviderRaw04Response` → `V3OpenAiChatHubResponse05Semantic` | anchored | sse_characterization_preserves_individual_delta_events_without_materialization<br/><small>routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs</small> | validate_v3_openai_chat_provider_response_payload<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs</small> | `v3.protocol_openai_chat_codec_characterization` |
-| `v3-protocol-openai-chat-04` | `V3OpenAiChatHubResponse05Semantic` → `V3OpenAiChatClientProjection06Semantic` | anchored | sse_characterization_preserves_individual_delta_events_without_materialization<br/><small>routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs</small> | validate_v3_openai_chat_provider_response_payload<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs</small> | `v3.protocol_openai_chat_codec_characterization` |
+| `v3-protocol-openai-chat-01` | `V3OpenAiChatClientInput01Raw` → `V3OpenAiChatHubRequest02Semantic` | anchored | request_preserves_messages_multiple_tool_calls_and_matching_results<br/><small>routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs</small> | validate_v3_openai_chat_client_input_payload<br/><small>routecodex-v3-protocol-ir/src/openai_chat_validation.rs</small> | `v3.protocol_openai_chat_codec_characterization` |
+| `v3-protocol-openai-chat-02` | `V3OpenAiChatHubRequest02Semantic` → `V3OpenAiChatProviderWire03Payload` | anchored | request_preserves_messages_multiple_tool_calls_and_matching_results<br/><small>routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs</small> | validate_v3_openai_chat_client_input_payload<br/><small>routecodex-v3-protocol-ir/src/openai_chat_validation.rs</small> | `v3.protocol_openai_chat_codec_characterization` |
+| `v3-protocol-openai-chat-03` | `V3OpenAiChatProviderRaw04Response` → `V3OpenAiChatHubResponse05Semantic` | anchored | sse_characterization_preserves_individual_delta_events_without_materialization<br/><small>routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs</small> | validate_v3_openai_chat_provider_response_payload<br/><small>routecodex-v3-protocol-ir/src/openai_chat_validation.rs</small> | `v3.protocol_openai_chat_codec_characterization` |
+| `v3-protocol-openai-chat-04` | `V3OpenAiChatHubResponse05Semantic` → `V3OpenAiChatClientProjection06Semantic` | anchored | sse_characterization_preserves_individual_delta_events_without_materialization<br/><small>routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs</small> | validate_v3_openai_chat_provider_response_payload<br/><small>routecodex-v3-protocol-ir/src/openai_chat_validation.rs</small> | `v3.protocol_openai_chat_codec_characterization` |
 
 ## v3.protocol.gemini.characterization
 
@@ -1774,6 +1776,9 @@ Owner feature: `v3.anthropic_relay_runtime_integration`
 
 ```mermaid
 flowchart TD
+  subgraph c_41_v3_anthropic_relay_controlled_runtime_m_routecodex_v3_protocol_ir["routecodex-v3-protocol-ir"]
+    c_41_v3_anthropic_relay_controlled_runtime_20["routecodex-v3-protocol-ir<br/>project_v3_anthropic_client_response_with_refill_prefix_for_protocol<br/><small>routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs</small>"]
+  end
   subgraph c_41_v3_anthropic_relay_controlled_runtime_m_v3_provider_responses["v3-provider-responses"]
     c_41_v3_anthropic_relay_controlled_runtime_13["v3-provider-responses<br/>ResponsesTransport::send<br/><small>routecodex-v3-provider-responses/src/transport.rs</small>"]
   end
@@ -1796,7 +1801,6 @@ flowchart TD
     c_41_v3_anthropic_relay_controlled_runtime_17["v3-runtime::hub_v1<br/>run_v3_relay_response_json_graph<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs</small>"]
     c_41_v3_anthropic_relay_controlled_runtime_18["v3-runtime::hub_v1<br/>InverseProjectClientResponseOperator::new<br/><small>routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs</small>"]
     c_41_v3_anthropic_relay_controlled_runtime_19["v3-runtime::hub_v1<br/>project_buffered_sse_response<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs</small>"]
-    c_41_v3_anthropic_relay_controlled_runtime_20["v3-runtime::hub_v1<br/>project_v3_anthropic_client_response_for_provider<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs</small>"]
     c_41_v3_anthropic_relay_controlled_runtime_21["v3-runtime::hub_v1<br/>FrameCommittedClientResponseJsonOperator::new<br/><small>routecodex-v3-runtime/src/hub_v1/server_resp_outbound_06_client_frame.rs</small>"]
   end
   subgraph c_41_v3_anthropic_relay_controlled_runtime_m_v3_server["v3-server"]
@@ -1836,7 +1840,7 @@ flowchart TD
 | `v3-anthropic-relay-13` | `ProviderRespCompat02ProviderCompat` → `V3HubRespInbound02Normalized` | anchored | execute_v3_anthropic_relay_runtime<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs</small> | build_v3_hub_resp_inbound_02_from_provider_resp_compat_02<br/><small>routecodex-v3-runtime/src/hub_v1/resp_inbound_02_normalized.rs</small> | `v3.anthropic_relay_runtime_integration` |
 | `v3-anthropic-relay-14` | `V3HubRespInbound02Normalized` → `V3HubRespChatProcess03Governed` | anchored | execute_v3_anthropic_relay_runtime<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs</small> | V3HubRelayResponseHookRegistry::govern<br/><small>routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs</small> | `v3.anthropic_relay_runtime_integration` |
 | `v3-anthropic-relay-15` | `V3HubRespChatProcess03Governed` → `V3HubRespOutbound05ClientSemantic` | anchored | run_v3_relay_response_json_graph<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs</small> | InverseProjectClientResponseOperator::new<br/><small>routecodex-v3-runtime/src/hub_v1/resp_outbound_05_client_semantic.rs</small> | `v3.anthropic_relay_runtime_integration` |
-| `v3-anthropic-relay-client-intent-projection-01` | `V3HubRespChatProcess03Governed` → `V3HubRespOutbound05ClientSemantic` | anchored | project_buffered_sse_response<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs</small> | project_v3_anthropic_client_response_for_provider<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs</small> | `v3.anthropic_relay_runtime_integration` |
+| `v3-anthropic-relay-client-intent-projection-01` | `V3HubRespChatProcess03Governed` → `V3HubRespOutbound05ClientSemantic` | anchored | project_buffered_sse_response<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs</small> | project_v3_anthropic_client_response_with_refill_prefix_for_protocol<br/><small>routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs</small> | `v3.anthropic_relay_runtime_integration` |
 | `v3-anthropic-relay-16` | `V3HubRespOutbound05ClientSemantic` → `V3ServerRespOutbound06ClientFrame` | anchored | run_v3_relay_response_json_graph<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs</small> | FrameCommittedClientResponseJsonOperator::new<br/><small>routecodex-v3-runtime/src/hub_v1/server_resp_outbound_06_client_frame.rs</small> | `v3.anthropic_relay_runtime_integration` |
 
 ## v3.responses.websocket_v2.transport_hardening
@@ -2250,6 +2254,7 @@ flowchart TD
   end
   subgraph c_52_v3_protocol_conversion_field_parity_m_routecodex_v3_protocol_ir["routecodex-v3-protocol-ir"]
     c_52_v3_protocol_conversion_field_parity_9["routecodex-v3-protocol-ir<br/>project_v3_responses_client_completed_response<br/><small>routecodex-v3-protocol-ir/src/responses_response_outbound.rs</small>"]
+    c_52_v3_protocol_conversion_field_parity_17["routecodex-v3-protocol-ir<br/>project_v3_responses_json_as_anthropic_message<br/><small>routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs</small>"]
   end
   subgraph c_52_v3_protocol_conversion_field_parity_m_v3_runtime["v3-runtime"]
     c_52_v3_protocol_conversion_field_parity_2["v3-runtime<br/>responses_openai_chat_field_parity_request_matrix<br/><small>routecodex-v3-runtime/tests/responses_relay_field_parity_integration.rs</small>"]
@@ -2270,7 +2275,6 @@ flowchart TD
     c_52_v3_protocol_conversion_field_parity_11["v3-runtime::hub_v1<br/>build_v3_responses_provider_response_from_openai_chat_payload<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_chat_conversion.rs</small>"]
     c_52_v3_protocol_conversion_field_parity_13["v3-runtime::hub_v1<br/>build_provider_req_compat_06_from_v3_hub_req_outbound_07<br/><small>routecodex-v3-runtime/src/hub_v1/provider_req_compat_06_provider_compat.rs</small>"]
     c_52_v3_protocol_conversion_field_parity_15["v3-runtime::hub_v1<br/>encode_v3_anthropic_request_as_responses_semantic<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs</small>"]
-    c_52_v3_protocol_conversion_field_parity_17["v3-runtime::hub_v1<br/>project_v3_responses_json_as_anthropic_message<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs</small>"]
     c_52_v3_protocol_conversion_field_parity_19["v3-runtime::hub_v1<br/>execute_v3_openai_chat_relay_runtime<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs</small>"]
   end
   c_52_v3_protocol_conversion_field_parity_0 -->|v3-protocol-field-parity-responses-chat-inbound-order-01<br/>V3HubReqInbound01ClientRaw → V3HubReqInbound02Normalized| c_52_v3_protocol_conversion_field_parity_1
@@ -2295,7 +2299,7 @@ flowchart TD
 | `v3-protocol-field-parity-responses-chat-resp-01` | `V3ProviderRespInbound01Raw` → `V3HubRespInbound02Normalized` | anchored | responses_openai_chat_field_parity_response_matrix<br/><small>routecodex-v3-runtime/tests/responses_relay_field_parity_integration.rs</small> | build_v3_responses_provider_response_from_openai_chat_payload<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_chat_conversion.rs</small> | `v3.protocol_conversion_field_parity` |
 | `v3-protocol-field-parity-responses-anthropic-req-01` | `V3HubReqOutbound07ProviderSemantic` → `ProviderReqCompat06ProviderCompat` | anchored | responses_relay_reasoning_effort_projects_minimax_adaptive_thinking<br/><small>routecodex-v3-runtime/tests/responses_relay_anthropic_provider_wire_integration.rs</small> | build_provider_req_compat_06_from_v3_hub_req_outbound_07<br/><small>routecodex-v3-runtime/src/hub_v1/provider_req_compat_06_provider_compat.rs</small> | `v3.protocol_conversion_field_parity` |
 | `v3-protocol-field-parity-anthropic-responses-req-01` | `V3HubReqInbound02Normalized` → `V3HubReqOutbound07ProviderSemantic` | anchored | anthropic_responses_field_parity_request_matrix<br/><small>routecodex-v3-runtime/tests/anthropic_relay_runtime_integration.rs</small> | encode_v3_anthropic_request_as_responses_semantic<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs</small> | `v3.protocol_conversion_field_parity` |
-| `v3-protocol-field-parity-responses-anthropic-resp-01` | `V3HubRespOutbound05ClientSemantic` → `V3ServerRespOutbound06ClientFrame` | anchored | anthropic_responses_field_parity_response_matrix<br/><small>routecodex-v3-runtime/tests/anthropic_relay_runtime_integration.rs</small> | project_v3_responses_json_as_anthropic_message<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs</small> | `v3.protocol_conversion_field_parity` |
+| `v3-protocol-field-parity-responses-anthropic-resp-01` | `V3HubRespOutbound05ClientSemantic` → `V3ServerRespOutbound06ClientFrame` | anchored | anthropic_responses_field_parity_response_matrix<br/><small>routecodex-v3-runtime/tests/anthropic_relay_runtime_integration.rs</small> | project_v3_responses_json_as_anthropic_message<br/><small>routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs</small> | `v3.protocol_conversion_field_parity` |
 | `v3-protocol-field-parity-openai-chat-same-protocol-01` | `V3OpenAiChatRelayRuntimeInput` → `V3ServerRespOutbound06ClientFrame` | anchored | openai_chat_same_protocol_field_parity_request_response_matrix<br/><small>routecodex-v3-runtime/tests/openai_chat_relay_runtime_integration.rs</small> | execute_v3_openai_chat_relay_runtime<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs</small> | `v3.protocol_conversion_field_parity` |
 
 ## v3.responses_relay.source_server_entry
@@ -2493,6 +2497,10 @@ Manifest: `docs/architecture/manifests/v3.protocol_normalization_tool_governance
 
 ```mermaid
 flowchart TD
+  subgraph c_58_v3_protocol_normalization_tool_governance_boundary_m_routecodex_v3_protocol_ir["routecodex-v3-protocol-ir"]
+    c_58_v3_protocol_normalization_tool_governance_boundary_1["routecodex-v3-protocol-ir<br/>validate_v3_openai_chat_client_input_payload<br/><small>routecodex-v3-protocol-ir/src/openai_chat_validation.rs</small>"]
+    c_58_v3_protocol_normalization_tool_governance_boundary_8["routecodex-v3-protocol-ir<br/>validate_v3_openai_chat_provider_response_payload<br/><small>routecodex-v3-protocol-ir/src/openai_chat_validation.rs</small>"]
+  end
   subgraph c_58_v3_protocol_normalization_tool_governance_boundary_m_v3_runtime["v3-runtime"]
     c_58_v3_protocol_normalization_tool_governance_boundary_0["v3-runtime<br/>request_tool_identity_pairing_is_not_normalization<br/><small>routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs</small>"]
     c_58_v3_protocol_normalization_tool_governance_boundary_2["v3-runtime<br/>function_response_identity_pairing_is_not_normalization<br/><small>routecodex-v3-runtime/tests/hub_gemini_codec_characterization.rs</small>"]
@@ -2502,10 +2510,8 @@ flowchart TD
     c_58_v3_protocol_normalization_tool_governance_boundary_9["v3-runtime<br/>duplicate_response_tool_identity_preserves_function_and_custom_calls<br/><small>routecodex-v3-runtime/tests/hub_relay_response_semantics.rs</small>"]
   end
   subgraph c_58_v3_protocol_normalization_tool_governance_boundary_m_v3_runtime__hub_v1["v3-runtime::hub_v1"]
-    c_58_v3_protocol_normalization_tool_governance_boundary_1["v3-runtime::hub_v1<br/>validate_v3_openai_chat_client_input_payload<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs</small>"]
     c_58_v3_protocol_normalization_tool_governance_boundary_3["v3-runtime::hub_v1<br/>validate_v3_gemini_client_input_payload<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs</small>"]
     c_58_v3_protocol_normalization_tool_governance_boundary_5["v3-runtime::hub_v1<br/>govern_protocol_tool_identity_at_req04<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs</small>"]
-    c_58_v3_protocol_normalization_tool_governance_boundary_8["v3-runtime::hub_v1<br/>validate_v3_openai_chat_provider_response_payload<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs</small>"]
     c_58_v3_protocol_normalization_tool_governance_boundary_10["v3-runtime::hub_v1<br/>govern_v3_hub_relay_response<br/><small>routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs</small>"]
     c_58_v3_protocol_normalization_tool_governance_boundary_11["v3-runtime::hub_v1<br/>all_adjacent_builders_form_the_fixed_typed_topology<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/tests.rs</small>"]
     c_58_v3_protocol_normalization_tool_governance_boundary_12["v3-runtime::hub_v1<br/>build_provider_req_compat_06_from_v3_hub_req_outbound_07<br/><small>routecodex-v3-runtime/src/hub_v1/provider_req_compat_06_provider_compat.rs</small>"]
@@ -2523,11 +2529,11 @@ flowchart TD
 
 | Step | Node edge | Status | Caller | Callee | Owner |
 | --- | --- | --- | --- | --- | --- |
-| `v3-protocol-boundary-req-01` | `V3OpenAiChatClientInput01Raw` → `V3OpenAiChatHubRequest02Semantic` | anchored | request_tool_identity_pairing_is_not_normalization<br/><small>routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs</small> | validate_v3_openai_chat_client_input_payload<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs</small> | `v3.protocol_normalization_tool_governance_boundary` |
+| `v3-protocol-boundary-req-01` | `V3OpenAiChatClientInput01Raw` → `V3OpenAiChatHubRequest02Semantic` | anchored | request_tool_identity_pairing_is_not_normalization<br/><small>routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs</small> | validate_v3_openai_chat_client_input_payload<br/><small>routecodex-v3-protocol-ir/src/openai_chat_validation.rs</small> | `v3.protocol_normalization_tool_governance_boundary` |
 | `v3-protocol-boundary-req-02` | `V3GeminiClientInput01Raw` → `V3GeminiHubRequest02Semantic` | anchored | function_response_identity_pairing_is_not_normalization<br/><small>routecodex-v3-runtime/tests/hub_gemini_codec_characterization.rs</small> | validate_v3_gemini_client_input_payload<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs</small> | `v3.protocol_normalization_tool_governance_boundary` |
 | `v3-protocol-boundary-req-03` | `V3HubReqInbound02Normalized` → `V3HubReqChatProcess04Governed` | anchored | openai_chat_tool_identity_is_governed_at_req04_after_normalization<br/><small>routecodex-v3-runtime/tests/hub_relay_request_semantics.rs</small> | govern_protocol_tool_identity_at_req04<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs</small> | `v3.protocol_normalization_tool_governance_boundary` |
 | `v3-protocol-boundary-req-04` | `V3HubReqInbound02Normalized` → `V3HubReqChatProcess04Governed` | anchored | gemini_function_response_identity_is_governed_at_req04_after_normalization<br/><small>routecodex-v3-runtime/tests/hub_relay_request_semantics.rs</small> | govern_protocol_tool_identity_at_req04<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs</small> | `v3.protocol_normalization_tool_governance_boundary` |
-| `v3-protocol-boundary-resp-01` | `V3OpenAiChatProviderRaw04Response` → `V3OpenAiChatHubResponse05Semantic` | anchored | response_tool_identity_pairing_is_not_inbound_normalization<br/><small>routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs</small> | validate_v3_openai_chat_provider_response_payload<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs</small> | `v3.protocol_normalization_tool_governance_boundary` |
+| `v3-protocol-boundary-resp-01` | `V3OpenAiChatProviderRaw04Response` → `V3OpenAiChatHubResponse05Semantic` | anchored | response_tool_identity_pairing_is_not_inbound_normalization<br/><small>routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs</small> | validate_v3_openai_chat_provider_response_payload<br/><small>routecodex-v3-protocol-ir/src/openai_chat_validation.rs</small> | `v3.protocol_normalization_tool_governance_boundary` |
 | `v3-protocol-boundary-resp-02` | `V3HubRespInbound02Normalized` → `V3HubRespChatProcess03Governed` | anchored | duplicate_response_tool_identity_preserves_function_and_custom_calls<br/><small>routecodex-v3-runtime/tests/hub_relay_response_semantics.rs</small> | govern_v3_hub_relay_response<br/><small>routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs</small> | `v3.protocol_normalization_tool_governance_boundary` |
 | `v3-protocol-boundary-compat-01` | `HubReqOutbound05ProviderSemantic` → `ProviderReqCompat06ProviderCompat` | anchored | all_adjacent_builders_form_the_fixed_typed_topology<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/tests.rs</small> | build_provider_req_compat_06_from_v3_hub_req_outbound_07<br/><small>routecodex-v3-runtime/src/hub_v1/provider_req_compat_06_provider_compat.rs</small> | `v3.protocol_normalization_tool_governance_boundary` |
 | `v3-protocol-boundary-compat-02` | `ProviderRespInbound01Raw` → `ProviderRespCompat02ProviderCompat` | anchored | all_adjacent_builders_form_the_fixed_typed_topology<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/tests.rs</small> | build_provider_resp_compat_02_from_v3_provider_resp_inbound_01<br/><small>routecodex-v3-runtime/src/hub_v1/provider_resp_compat_02_provider_compat.rs</small> | `v3.protocol_normalization_tool_governance_boundary` |
@@ -3327,12 +3333,12 @@ Owner feature: `v3.responses_chat_sse_typed_tree_refactor`
 flowchart TD
   subgraph c_79_v3_openai_chat_sse_typed_tree_m_routecodex_v3_protocol_ir["routecodex-v3-protocol-ir"]
     c_79_v3_openai_chat_sse_typed_tree_1["routecodex-v3-protocol-ir<br/>classify_v3_openai_chat_sse_chunk<br/><small>routecodex-v3-protocol-ir/src/sse_trees/openai_chat_sse_tree.rs</small>"]
+    c_79_v3_openai_chat_sse_typed_tree_3["routecodex-v3-protocol-ir<br/>project_v3_openai_chat_client_response_with_source_terminal<br/><small>routecodex-v3-protocol-ir/src/openai_chat_response_outbound.rs</small>"]
     c_79_v3_openai_chat_sse_typed_tree_5["routecodex-v3-protocol-ir<br/>V3OpenAiChatJsonDocument::from_json<br/><small>routecodex-v3-protocol-ir/src/sse_trees/openai_chat_sse_tree.rs</small>"]
   end
   subgraph c_79_v3_openai_chat_sse_typed_tree_m_v3_runtime__hub_v1["v3-runtime::hub_v1"]
     c_79_v3_openai_chat_sse_typed_tree_0["v3-runtime::hub_v1<br/>enqueue_sse_client_chunks<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs</small>"]
     c_79_v3_openai_chat_sse_typed_tree_2["v3-runtime::hub_v1<br/>project_json_response<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs</small>"]
-    c_79_v3_openai_chat_sse_typed_tree_3["v3-runtime::hub_v1<br/>project_v3_openai_chat_client_response_with_source_terminal<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs</small>"]
     c_79_v3_openai_chat_sse_typed_tree_4["v3-runtime::hub_v1<br/>run_json_response_hooks<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs</small>"]
     c_79_v3_openai_chat_sse_typed_tree_6["v3-runtime::hub_v1<br/>V3HubRelayResponseHookRegistry::typed_sse_catalog<br/><small>routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs</small>"]
     c_79_v3_openai_chat_sse_typed_tree_7["v3-runtime::hub_v1<br/>V3RelaySseHookCatalog::rewrite_chat<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_sse_hooks.rs</small>"]
@@ -3346,7 +3352,7 @@ flowchart TD
 | Step | Node edge | Status | Caller | Callee | Owner |
 | --- | --- | --- | --- | --- | --- |
 | `v3-chat-sse-tree-01` | `ProviderRespInbound01Raw` → `HubRespInbound02Parsed` | anchored | enqueue_sse_client_chunks<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs</small> | classify_v3_openai_chat_sse_chunk<br/><small>routecodex-v3-protocol-ir/src/sse_trees/openai_chat_sse_tree.rs</small> | `v3.responses_chat_sse_typed_tree_refactor` |
-| `v3-chat-sse-tree-02` | `HubRespChatProcess03Governed` → `V3HubRespOutbound05ClientSemantic` | anchored | project_json_response<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs</small> | project_v3_openai_chat_client_response_with_source_terminal<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs</small> | `v3.responses_chat_sse_typed_tree_refactor` |
+| `v3-chat-sse-tree-02` | `HubRespChatProcess03Governed` → `V3HubRespOutbound05ClientSemantic` | anchored | project_json_response<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs</small> | project_v3_openai_chat_client_response_with_source_terminal<br/><small>routecodex-v3-protocol-ir/src/openai_chat_response_outbound.rs</small> | `v3.responses_chat_sse_typed_tree_refactor` |
 | `v3-chat-json-document-01` | `ProviderRespInbound01Raw` → `HubRespInbound02Parsed` | anchored | run_json_response_hooks<br/><small>routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs</small> | V3OpenAiChatJsonDocument::from_json<br/><small>routecodex-v3-protocol-ir/src/sse_trees/openai_chat_sse_tree.rs</small> | `v3.responses_chat_sse_typed_tree_refactor` |
 | `v3-relay-typed-hook-catalog-01` | `HubRespInbound02Parsed` → `V3HubRespOutbound05ClientSemantic` | anchored | V3HubRelayResponseHookRegistry::typed_sse_catalog<br/><small>routecodex-v3-runtime/src/hub_v1/resp_chat_process_03_governed.rs</small> | V3RelaySseHookCatalog::rewrite_chat<br/><small>routecodex-v3-runtime/src/hub_v1/skeleton/relay_sse_hooks.rs</small> | `v3.responses_chat_sse_typed_tree_refactor` |
 

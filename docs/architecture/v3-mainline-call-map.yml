@@ -3409,7 +3409,7 @@ chains:
     caller_symbol: request_preserves_messages_multiple_tool_calls_and_matching_results
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs
     callee_symbol: validate_v3_openai_chat_client_input_payload
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
     status: anchored
     binding_kind: protocol_characterization_test
     owner_feature_id: v3.protocol_openai_chat_codec_characterization
@@ -3426,7 +3426,7 @@ chains:
     caller_symbol: request_preserves_messages_multiple_tool_calls_and_matching_results
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs
     callee_symbol: validate_v3_openai_chat_client_input_payload
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
     status: anchored
     binding_kind: protocol_characterization_test
     owner_feature_id: v3.protocol_openai_chat_codec_characterization
@@ -3444,7 +3444,7 @@ chains:
     caller_symbol: sse_characterization_preserves_individual_delta_events_without_materialization
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs
     callee_symbol: validate_v3_openai_chat_provider_response_payload
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
     status: anchored
     binding_kind: protocol_characterization_test
     owner_feature_id: v3.protocol_openai_chat_codec_characterization
@@ -3462,7 +3462,7 @@ chains:
     caller_symbol: sse_characterization_preserves_individual_delta_events_without_materialization
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs
     callee_symbol: validate_v3_openai_chat_provider_response_payload
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
     status: anchored
     binding_kind: protocol_characterization_test
     owner_feature_id: v3.protocol_openai_chat_codec_characterization
@@ -4579,13 +4579,13 @@ chains:
     to_node: V3HubRespOutbound05ClientSemantic
     caller_symbol: project_buffered_sse_response
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs
-    callee_symbol: project_v3_anthropic_client_response_for_provider
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs
+    callee_symbol: project_v3_anthropic_client_response_with_refill_prefix_for_protocol
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs
     status: anchored
     binding_kind: relay_closeout_projection_closure
     owner_feature_id: v3.anthropic_relay_runtime_integration
     semantic_contract:
-      - In the Anthropic SSE response branch, execute_v3_anthropic_relay_runtime_inner passes project_v3_anthropic_client_response_for_provider as the closeout projection closure, and that closure captures the client's real transport intent. The upstream body is SSE only because the provider forced it, so a non-streaming Messages client receives one JSON message instead of an SSE envelope. closeout_anthropic_relay_sse_response forwards this closure to run_anthropic_response_graph with the normalized response.
+      - In the Anthropic SSE response branch, execute_v3_anthropic_relay_runtime_inner passes the closeout projection closure that maps the runtime provider wire protocol to ProtocolId and the real client transport intent to transport_is_sse, then calls protocol-ir project_v3_anthropic_client_response_with_refill_prefix_for_protocol directly. The upstream body is SSE only because the provider forced it, so a non-streaming Messages client receives one JSON message instead of an SSE envelope. closeout_anthropic_relay_sse_response forwards this closure to run_anthropic_response_graph with the normalized response.
     resource_flow:
       consumes:
       - v3.hub.response_semantic
@@ -5922,7 +5922,7 @@ chains:
     caller_symbol: anthropic_responses_field_parity_response_matrix
     caller_file: v3/crates/routecodex-v3-runtime/tests/anthropic_relay_runtime_integration.rs
     callee_symbol: project_v3_responses_json_as_anthropic_message
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs
     status: anchored
     binding_kind: protocol_field_parity_test_over_existing_relay_chain
     owner_feature_id: v3.protocol_conversion_field_parity
@@ -6430,7 +6430,7 @@ chains:
     caller_symbol: request_tool_identity_pairing_is_not_normalization
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs
     callee_symbol: validate_v3_openai_chat_client_input_payload
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
     status: anchored
     owner_feature_id: v3.protocol_normalization_tool_governance_boundary
     resource_flow:
@@ -6500,7 +6500,7 @@ chains:
     caller_symbol: response_tool_identity_pairing_is_not_inbound_normalization
     caller_file: v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs
     callee_symbol: validate_v3_openai_chat_provider_response_payload
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
     status: anchored
     owner_feature_id: v3.protocol_normalization_tool_governance_boundary
     resource_flow:
@@ -8638,7 +8638,7 @@ chains:
     caller_symbol: project_json_response
     caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
     callee_symbol: project_v3_openai_chat_client_response_with_source_terminal
-    callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+    callee_file: v3/crates/routecodex-v3-protocol-ir/src/openai_chat_response_outbound.rs
     status: anchored
     owner_feature_id: v3.responses_chat_sse_typed_tree_refactor
     resource_flow:
@@ -9765,11 +9765,11 @@ chains:
         direct_buffered_json: project_v3_direct_json_response
         chat_json_consumer:
           caller_symbol: project_v3_openai_chat_client_response_with_source_terminal
-          caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+          caller_file: v3/crates/routecodex-v3-protocol-ir/src/openai_chat_response_outbound.rs
           caller_context: OpenAI Chat JSON response closeout in openai_chat_relay_runtime.rs consumes the typed source terminal reason and source-protocol normal-completion witness.
         responses_sse_consumer:
-          caller_symbol: V3OpenAiChatResponsesSseTransducer::push_event
-          caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+          caller_symbol: RelaySseMainchain::push_event
+          caller_file: v3/crates/routecodex-v3-protocol-ir/src/sse_trees/relay_sse.rs
           caller_context: A Responses response.completed event is the protocol completion witness; nested incomplete_details reasons take precedence and are never replaced by stop.
         actual_ordinary_caller:
           caller_symbol: run_anthropic_response_graph

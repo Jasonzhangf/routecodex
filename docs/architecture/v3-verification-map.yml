@@ -1038,7 +1038,7 @@ features:
   owner_kind: rust_project_v3_protocol_codec_characterization
   owner_scope: Native OpenAI Chat protocol codec characterization only
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
   - v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs
   - scripts/architecture/verify-v3-openai-chat-codec-characterization.mjs
   - scripts/tests/v3-openai-chat-codec-characterization-red-fixtures.mjs
@@ -2014,7 +2014,7 @@ features:
   owner_scope: Anthropic /v1/messages controlled Relay through the sole Hub v1 request/response lifecycle and generic Responses provider transport
   owner_modules:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs
   - v3/crates/routecodex-v3-runtime/tests/anthropic_relay_anthropic_provider_wire_integration.rs
   - v3/crates/routecodex-v3-server/src/lib.rs
   - v3/crates/routecodex-v3-server/src/bin/v3-anthropic-relay-driver.rs
@@ -2497,7 +2497,7 @@ features:
   - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/responses_to_anthropic.rs
   - v3/crates/routecodex-v3-protocol-ir/src/anthropic_codec/reasoning_projection.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs
   - v3/crates/routecodex-v3-server/tests/issuefe23457_anthropic_tool_preservation_public.rs
   - v3/crates/routecodex-v3-runtime/tests/responses_direct_tool_passthrough.rs
   - v3/crates/routecodex-v3-server/tests/openai_chat_namespace_names.rs
@@ -3067,7 +3067,7 @@ features:
   owner_scope: V3 protocol normalization maps protocols and validates shape only; tool identity pairing and uniqueness checks live in Chat Process govern nodes; provider compat nodes are typed runtime nodes
     that forbid tool governance and fallback repair.
   owner_modules:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1.rs
@@ -3782,8 +3782,8 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_chat_conversion.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_responses_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/req_chat_process_04_governed.rs

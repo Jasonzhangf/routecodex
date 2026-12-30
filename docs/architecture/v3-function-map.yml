@@ -2157,7 +2157,7 @@ features:
   - live Anthropic replay
 - feature_id: v3.protocol_openai_chat_codec_characterization
   owner_crate: routecodex-v3-runtime
-  owner_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+  owner_file: v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
   resource_bindings:
   - v3.hub.entry_protocol
   - v3.hub.provider_protocol
@@ -2177,7 +2177,7 @@ features:
   - validate_v3_openai_chat_provider_response_payload
   - validate_v3_openai_chat_provider_response_payload
   allowed_paths:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/chat_process_resp/usage_normalization.rs
   - v3/crates/routecodex-v3-runtime/tests/hub_openai_chat_codec_characterization.rs
@@ -2357,7 +2357,7 @@ features:
   owner_files:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_helpers.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs
   - v3/crates/routecodex-v3-runtime/tests/anthropic_relay_anthropic_provider_wire_integration.rs
   - v3/crates/routecodex-v3-server/src/executors.rs
   - v3/crates/routecodex-v3-server/src/lib.rs
@@ -2410,7 +2410,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_hooks.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_helpers.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs
   - v3/crates/routecodex-v3-runtime/src/nodes.rs
   - v3/crates/routecodex-v3-runtime/tests/anthropic_relay_anthropic_provider_wire_integration.rs
@@ -2656,7 +2656,7 @@ features:
   - v3_direct_responses_finish_reason
   allowed_paths:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/provider_sse_json_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_relay_runtime.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_relay_runtime.rs
@@ -2852,7 +2852,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/namespace_tool_names.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec_tool_projection.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_request_field_projection.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
   resource_bindings:
   - v3.hub.entry_protocol
@@ -3032,7 +3032,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/projection_context.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/reasoning_projection.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/anthropic_codec/responses_to_anthropic.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
   - v3/crates/routecodex-v3-runtime/tests/responses_relay_field_parity_integration.rs
   - v3/crates/routecodex-v3-runtime/tests/responses_direct_tool_passthrough.rs
@@ -3706,7 +3706,7 @@ features:
     Resp Chat Process governance; provider compat nodes are typed runtime nodes that
     forbid tool governance and fallback repair.
   owner_files:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1.rs
@@ -3742,7 +3742,7 @@ features:
   - build_provider_resp_compat_02_from_v3_provider_resp_inbound_01
   - verify-v3-normalization-payload-logic-boundary
   allowed_paths:
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_request.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1.rs
@@ -4851,8 +4851,8 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_openai_chat_conversion.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/operators/outbound_format/request_outbound_format.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_relay_runtime_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/anthropic_response_outbound.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/anthropic/anthropic_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/gemini/gemini_responses_codec.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/req_chat_process_04_governed.rs
@@ -5949,7 +5949,7 @@ features:
   - v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/responses_sse_tree_tests.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_json_hooks.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs
-  - v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/openai_chat/openai_chat_codec.rs
+  - v3/crates/routecodex-v3-protocol-ir/src/openai_chat_validation.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/openai_chat_sse_tree.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/responses_relay_failures.rs
   - v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_sse_hooks.rs

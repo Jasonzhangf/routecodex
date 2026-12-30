@@ -1,7 +1,6 @@
-use routecodex_v3_runtime::{
+use routecodex_v3_protocol_ir::openai_chat_validation::{
     validate_v3_openai_chat_client_input_payload,
-    validate_v3_openai_chat_provider_response_payload, V3HubEntryProtocol,
-    V3HubProviderWireProtocol, V3HubTransportIntent, V3OpenAiChatCodecError,
+    validate_v3_openai_chat_provider_response_payload, V3OpenAiChatCodecError,
 };
 use serde_json::json;
 
@@ -19,7 +18,7 @@ fn openai_chat_request_validation_accepts_messages() {
         ]
     });
     assert_eq!(
-        validate_v3_openai_chat_client_input_payload(&request, V3HubEntryProtocol::OpenAiChat),
+        validate_v3_openai_chat_client_input_payload(&request, true),
         Ok(())
     );
 }
@@ -27,18 +26,15 @@ fn openai_chat_request_validation_accepts_messages() {
 #[test]
 fn openai_chat_request_validation_rejects_wrong_shape() {
     assert_eq!(
-        validate_v3_openai_chat_client_input_payload(&json!({}), V3HubEntryProtocol::Responses),
+        validate_v3_openai_chat_client_input_payload(&json!({}), false),
         Err(V3OpenAiChatCodecError::EntryProtocolNotOpenAiChat)
     );
     assert_eq!(
-        validate_v3_openai_chat_client_input_payload(&json!({}), V3HubEntryProtocol::OpenAiChat),
+        validate_v3_openai_chat_client_input_payload(&json!({}), true),
         Err(V3OpenAiChatCodecError::MessagesNotArray)
     );
     assert_eq!(
-        validate_v3_openai_chat_client_input_payload(
-            &json!({"model": "missing-messages"}),
-            V3HubEntryProtocol::OpenAiChat,
-        ),
+        validate_v3_openai_chat_client_input_payload(&json!({"model": "missing-messages"}), true,),
         Err(V3OpenAiChatCodecError::MessagesNotArray)
     );
 }
@@ -48,25 +44,21 @@ fn openai_chat_response_validation_checks_choices_and_error_shape() {
     assert_eq!(
         validate_v3_openai_chat_provider_response_payload(
             &json!({"choices": [{"index": 0, "message": {"role": "assistant", "content": "ok"}}]}),
-            V3HubProviderWireProtocol::OpenAiChat,
-            V3HubTransportIntent::Json,
+            true,
+            false,
         ),
         Ok(())
     );
     assert_eq!(
         validate_v3_openai_chat_provider_response_payload(
             &json!({"error": {"message": "limited"}}),
-            V3HubProviderWireProtocol::OpenAiChat,
-            V3HubTransportIntent::Json,
+            true,
+            false,
         ),
         Ok(())
     );
     assert_eq!(
-        validate_v3_openai_chat_provider_response_payload(
-            &json!({"choices": []}),
-            V3HubProviderWireProtocol::Responses,
-            V3HubTransportIntent::Json,
-        ),
+        validate_v3_openai_chat_provider_response_payload(&json!({"choices": []}), false, false,),
         Err(V3OpenAiChatCodecError::ProviderProtocolNotOpenAiChat)
     );
 }
