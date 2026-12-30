@@ -625,11 +625,6 @@ fn mixed_requirement_and_cli_preserve_both_plans() {
             "-p routecodex-v3-runtime -p routecodex-v3-server",
         ),
         (
-            "cli-health",
-            Some("routecodex-port-local-provider-health"),
-            "-p routecodex-v3-provider-responses",
-        ),
-        (
             "cli-restart",
             Some("routecodex-managed-restart-live-continuity"),
             "-p routecodex-v3-config",

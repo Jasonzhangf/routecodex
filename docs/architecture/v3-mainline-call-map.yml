@@ -439,99 +439,6 @@ chains:
       produces: [v3.hooks.delivery_ledger]
       side_channel_reads: []
       side_channel_writes: []
-- chain_id: v3.provider_global_cooldown_persistence
-  owner_feature_id: v3.provider_global_cooldown_persistence
-  summary: Provider cooldown state is loaded before listeners bind, persisted on provider health mutation, and probed once after ready before re-admission.
-  edges:
-  - step_id: v3-provider-global-cooldown-01
-    from_node: V3Config05ManifestPublished
-    to_node: V3ProviderHealthStore
-    caller_symbol: V3ProviderFailureRuntimeHealth::from_manifest
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-    callee_symbol: V3ProviderHealthStore::from_manifest
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    status: as_is_bound
-    owner_feature_id: v3.provider_global_cooldown_persistence
-    resource_flow:
-      consumes: [v3.config.published_manifest]
-      produces: [v3.provider.global_cooldown_persistence]
-      side_channel_reads: [v3.config.published_manifest]
-      side_channel_writes: []
-  - step_id: v3-provider-global-cooldown-02
-    from_node: V3ProviderHealthStore
-    to_node: V3ProviderCooldownCoordinator
-    caller_symbol: start_provider_health_persistence
-    caller_file: v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
-    callee_symbol: V3ProviderCooldownCoordinator::load
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_cooldown_persistence
-    resource_flow:
-      consumes: [v3.provider.global_cooldown_persistence]
-      produces: [v3.provider.global_cooldown_persistence]
-      side_channel_reads: []
-      side_channel_writes:
-      - v3.lifecycle.hooks_sidecar_process
-  - step_id: v3-provider-global-cooldown-03
-    from_node: V3ServerStartup01ListenerSetPreflight
-    to_node: V3ProviderHealthStore
-    caller_symbol: AggregateProbeLifecycle::start
-    caller_file: v3/crates/routecodex-v3-server/src/aggregate_probe_lifecycle.rs
-    callee_symbol: V3ProviderFailureRuntimeHealth::aggregate_provider_probe_lifecycle
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_cooldown_persistence
-    resource_flow:
-      consumes: [v3.provider.cooldown_probe_state, v3.provider.global_cooldown_persistence]
-      produces: [v3.provider.cooldown_probe_state, v3.provider.global_cooldown_persistence]
-      side_channel_reads: [v3.provider.cooldown_probe_state]
-      side_channel_writes: [v3.provider.global_cooldown_persistence]
-- chain_id: v3.provider_key_health_model_granularity
-  owner_feature_id: v3.provider_key_health_model_granularity
-  summary: Runtime passes the exact provider, auth alias, and model identity to the Provider-owned key health store; each identity starts at neutral score 100, every scored event clamps to 0..150, score zero admits an exact-identity cooldown, and Target reads only the resulting per-model scheduling projection.
-  edges:
-  - step_id: v3-provider-key-health-model-01
-    from_node: V3Error02Classified
-    to_node: V3ProviderFailureAction
-    caller_symbol: V3ProviderFailureRuntimeHealth::record_provider_failure_record_from_source
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-    callee_symbol: build_v3_provider_failure_action_from_v3_error_02
-    callee_file: v3/crates/routecodex-v3-error/src/subscription.rs
-    status: anchored
-    owner_feature_id: v3.debug_error_foundation
-    resource_flow:
-      consumes: [v3.error.classified]
-      produces: [v3.provider.failure_action]
-      side_channel_reads: [v3.error.classified]
-      side_channel_writes: [v3.provider.failure_action]
-  - step_id: v3-provider-key-health-model-02
-    from_node: V3ProviderFailureAction
-    to_node: V3ProviderHealthStore
-    caller_symbol: V3ProviderFailureRuntimeHealth::record_provider_key_failure_action
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-    callee_symbol: V3ProviderHealthStore::record_provider_failure_action
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    status: anchored
-    owner_feature_id: v3.provider_key_health_model_granularity
-    resource_flow:
-      consumes: [v3.provider.failure_action]
-      produces: [v3.provider.key_health_state]
-      side_channel_reads: [v3.provider.failure_action]
-      side_channel_writes: [v3.provider.key_health_state]
-  - step_id: v3-provider-key-health-model-03
-    from_node: V3Target09CandidateSetExpanded
-    to_node: V3Target10ConcreteProviderSelected
-    caller_symbol: V3TargetInterpreter::select_available_with_health
-    caller_file: v3/crates/routecodex-v3-target/src/lib.rs
-    callee_symbol: V3ProviderSchedulingReader::scheduling_projection
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    status: anchored
-    owner_feature_id: v3.virtual_router_target_interpreter
-    resource_flow:
-      consumes: [v3.provider.scheduling_projection]
-      produces: [v3.target.concrete_provider]
-      side_channel_reads: [v3.provider.scheduling_projection]
-      side_channel_writes: []
 - chain_id: v3.provider_oauth_credentials.mainline
   owner_feature_id: v3.provider_oauth_credentials
   summary: Config compiles typed OAuth declarations without reading credentials; Provider resolves the declared source and store, refreshes only when the access token is due, and keeps HTTP refresh in the Provider transport owner.
@@ -806,7 +713,7 @@ chains:
       side_channel_writes: []
   
 - chain_id: v3.provider_compat.zen_health_probe
-  owner_feature_id: v3.provider_global_subscription_probe
+  owner_feature_id: v3.provider_compat_profile_loading
   summary: The selected Zen private profile shapes inert streaming recovery probes before Provider transport; Runtime uses its existing semantic SSE decoder for recovery.
   edges:
   - step_id: v3-zen-health-probe-compat
@@ -818,11 +725,11 @@ chains:
     callee_file: v3/crates/provider-compat-core/src/opencode_zen_tcm.rs
     status: anchored
     binding_kind: provider_private_probe_compat
-    owner_feature_id: v3.provider_global_subscription_probe
+    owner_feature_id: v3.provider_compat_profile_loading
     resource_flow:
       consumes: [v3.config.published_manifest]
       produces: []
-      side_channel_reads: [v3.provider.cooldown_probe_state]
+      side_channel_reads: []
       side_channel_writes: []
 - chain_id: v3.provider_compat.request_invalid_error_source
   owner_feature_id: v3.provider_compat_profile_loading
@@ -930,7 +837,7 @@ chains:
       - Listener custody supplies the Target state handle. Attempt and episode witnesses remain request-local; health can end retries early. Versioned delivery feedback counts consecutive failures across requests; the fourth failure invalidates affinity and applies hold/tail once, while early episode closure preserves the streak.
       - Runtime owns optional listener custody and per-dispatch feedback through Direct and Relay. Server exposes read-only queue and health views plus exact-member release; control outcomes never enter business payloads.
     resource_flow:
-      consumes: [v3.target.candidate_set, v3.target.active_candidate_set, v3.target.active_key_policy, v3.provider.availability_projection]
+      consumes: [v3.target.candidate_set, v3.target.active_candidate_set, v3.target.active_key_policy]
       produces: [v3.target.concrete_provider, v3.target.active_key_attempt]
       side_channel_reads: [v3.target.active_key_state]
       side_channel_writes: [v3.target.active_key_state]
@@ -948,9 +855,9 @@ chains:
       - Live preplanning creates one typed request lifecycle control before waiting and returns it separately from the protocol plan; Server passes it unchanged to execution without placing it in MetadataCenter or renewing its deadline.
       - Dry-run planning remains synchronous and does not acquire a business lease.
     resource_flow:
-      consumes: [v3.target.candidate_set, v3.provider.availability_projection]
+      consumes: [v3.target.candidate_set]
       produces: [v3.target.concrete_provider]
-      side_channel_reads: [v3.provider.availability_projection]
+      side_channel_reads: []
       side_channel_writes: [v3.execution.request_lifecycle_control]
   - step_id: v3-rd-target-select-direct-plan
     from_node: V3Target09CandidateSetExpanded
@@ -966,9 +873,9 @@ chains:
       - Request-local exclusions are empty before the first provider attempt.
       - Target10 applies the candidate model context_token_estimate_scale_bps to route request_input_tokens, then compares max_context_tokens only as advisory ordering evidence inside the route tier; the scaled estimate never removes a healthy, capability-eligible, request-eligible candidate from the pool.
     resource_flow:
-      consumes: [v3.target.candidate_set, v3.provider.availability_projection]
+      consumes: [v3.target.candidate_set]
       produces: [v3.target.concrete_provider]
-      side_channel_reads: [v3.provider.availability_projection]
+      side_channel_reads: []
       side_channel_writes: [v3.target.concrete_provider]
   - step_id: v3-rd-target-select-rate-limit-alternative
     from_node: V3Target09CandidateSetExpanded
@@ -982,9 +889,9 @@ chains:
     semantic_contract:
       - Direct HTTP 429 excludes the failed Provider ID for this request and immediately selects an eligible alternative. The health owner records non-final observations only for the complete listener-local identity.
     resource_flow:
-      consumes: [v3.target.candidate_set, v3.provider.availability_projection]
+      consumes: [v3.target.candidate_set]
       produces: [v3.target.concrete_provider]
-      side_channel_reads: [v3.provider.availability_projection]
+      side_channel_reads: []
       side_channel_writes: [v3.target.concrete_provider]
   - step_id: v3-rd-target-select-direct-kernel
     from_node: V3Target09CandidateSetExpanded
@@ -1000,9 +907,9 @@ chains:
       - Global availability is selectable only when no nonfailed session alternative remains; failed candidate identities come from the request-local Error03 action state.
       - Context admission is recomputed from the immutable Target09 route facts; provider errors cannot rewrite its token estimate.
     resource_flow:
-      consumes: [v3.target.candidate_set, v3.provider.availability_projection, v3.error.action_plan]
+      consumes: [v3.target.candidate_set, v3.error.action_plan]
       produces: [v3.target.concrete_provider]
-      side_channel_reads: [v3.provider.availability_projection, v3.error.action_plan]
+      side_channel_reads: [v3.error.action_plan]
       side_channel_writes: [v3.target.concrete_provider]
   - step_id: v3-rd-target-select-relay-initial
     from_node: V3Target09CandidateSetExpanded
@@ -1017,9 +924,9 @@ chains:
       - Initial Relay resolution selects from Target09 with session availability and the request-local exclusion set supplied by the owning runtime.
       - Context token estimates only affect ordering within a tier. A model's declared turn threshold filters that candidate before scheduling a non-compact request.
     resource_flow:
-      consumes: [v3.target.candidate_set, v3.provider.availability_projection, v3.error.action_plan]
+      consumes: [v3.target.candidate_set, v3.error.action_plan]
       produces: [v3.target.concrete_provider]
-      side_channel_reads: [v3.provider.availability_projection, v3.error.action_plan]
+      side_channel_reads: [v3.error.action_plan]
       side_channel_writes: [v3.target.concrete_provider]
   - step_id: v3-rd-target-select-relay-reselection
     from_node: V3Target09CandidateSetExpanded
@@ -1035,9 +942,9 @@ chains:
       - Error03 request-local exclusions prevent reuse of a failed provider candidate.
       - Reselection preserves the same Target09 context-admission truth and does not infer tokens from the prior provider error.
     resource_flow:
-      consumes: [v3.target.candidate_set, v3.provider.availability_projection, v3.error.action_plan]
+      consumes: [v3.target.candidate_set, v3.error.action_plan]
       produces: [v3.target.concrete_provider]
-      side_channel_reads: [v3.provider.availability_projection, v3.error.action_plan]
+      side_channel_reads: [v3.error.action_plan]
       side_channel_writes: [v3.target.concrete_provider]
 - chain_id: v3.codex_sample_retention_snap_scope
   owner_feature_id: v3.codex_sample_retention_snap_scope
@@ -4082,80 +3989,6 @@ chains:
       side_channel_writes:
       - v3.debug.snapshot_session
     status: anchored
-  - step_id: v3-de-12
-    from_node: V3Error03TargetLocalAction
-    to_node: V3ProviderHealthStateMutated
-    caller_symbol: V3ProviderFailureRuntimeHealth::record_provider_failure_record_for_interface
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
-    callee_symbol: V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    owner_feature_id: v3.debug_error_foundation
-    resource_flow:
-      consumes:
-      - v3.error.action_plan
-      produces:
-      - v3.provider.health_state
-      side_channel_reads:
-      - v3.error.action_plan
-      side_channel_writes:
-      - v3.provider.health_state
-    status: anchored
-  - step_id: v3-de-13
-    from_node: V3ProviderHealthStateMutated
-    to_node: V3ProviderAvailabilityProjected
-    caller_symbol: V3ProviderSessionAvailabilityReader::availability
-    caller_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    callee_symbol: V3ProviderHealthStore::availability_for_session
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    owner_feature_id: v3.debug_error_foundation
-    resource_flow:
-      consumes:
-      - v3.provider.health_state
-      produces:
-      - v3.provider.availability_projection
-      side_channel_reads:
-      - v3.provider.health_state
-      side_channel_writes:
-      - v3.provider.availability_projection
-    status: anchored
-  - step_id: v3-de-14
-    from_node: V3Transport13ResponsesHttpRequest
-    to_node: V3ProviderHealthStateMutated
-    caller_symbol: V3ProviderFailureRuntimeHealth::record_provider_failure_record_for_interface
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
-    callee_symbol: V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    owner_feature_id: v3.debug_error_foundation
-    resource_flow:
-      consumes:
-      - v3.provider.transport_request
-      - v3.error.source
-      produces:
-      - v3.provider.health_state
-      side_channel_reads:
-      - v3.error.chain
-      side_channel_writes:
-      - v3.provider.health_state
-    status: anchored
-  - step_id: v3-de-15
-    from_node: V3ProviderResp14Raw
-    to_node: V3ProviderHealthStateMutated
-    caller_symbol: V3ProviderFailureRuntimeHealth::record_provider_success_in_failure_scope
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-    callee_symbol: V3ProviderHealthStore::record_provider_success_in_session
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    owner_feature_id: v3.debug_error_foundation
-    resource_flow:
-      consumes:
-      - v3.response.provider_raw
-      - v3.provider.health_state
-      produces:
-      - v3.provider.health_state
-      side_channel_reads:
-      - v3.provider.health_state
-      side_channel_writes:
-      - v3.provider.health_state
-    status: anchored
   - step_id: v3-de-16
     from_node: V3ProviderError
     to_node: V3Error01SourceRaised
@@ -4405,8 +4238,7 @@ chains:
       - v3.route.selection_plan
       produces:
       - v3.hub.resolved_target
-      side_channel_reads:
-      - v3.provider.availability_projection
+      side_channel_reads: []
       side_channel_writes: []
     status: anchored
   - step_id: v3-anthropic-relay-07
@@ -4745,8 +4577,7 @@ chains:
       - v3.route.selection_plan
       produces:
       - v3.hub.resolved_target
-      side_channel_reads:
-      - v3.provider.availability_projection
+      side_channel_reads: []
       side_channel_writes: []
   - step_id: v3-openai-chat-relay-07
     from_node: V3HubReqTarget06Resolved
@@ -4974,7 +4805,7 @@ chains:
     resource_flow:
       consumes: [v3.execution.target_plan, v3.execution.request_lifecycle_control]
       produces: [v3.hub.resolved_target]
-      side_channel_reads: [v3.provider.availability_projection]
+      side_channel_reads: []
       side_channel_writes: []
 - chain_id: v3.gemini_relay.controlled_runtime
   owner_feature_id: v3.gemini_relay_runtime_integration
@@ -5064,8 +4895,7 @@ chains:
       - v3.route.selection_plan
       produces:
       - v3.hub.resolved_target
-      side_channel_reads:
-      - v3.provider.availability_projection
+      side_channel_reads: []
       side_channel_writes: []
   - step_id: v3-gemini-relay-07
     from_node: V3HubReqTarget06Resolved
@@ -6395,12 +6225,10 @@ chains:
     resource_flow:
       consumes:
       - v3.request.normal_payload
-      - v3.provider.health_state
       produces:
       - v3.response.client_payload
       side_channel_reads:
       - v3.config.published_manifest
-      - v3.provider.health_state
       side_channel_writes: []
   - step_id: v3-inws-04
     from_node: V3Resp15ClientPayload
@@ -7258,7 +7086,7 @@ chains:
 
 - chain_id: v3.provider_action_gate.mainline
   owner_feature_id: v3.provider_action_gate
-  summary: V3 provider failure policy and typed Error05 action lane handle provider-bound request/response failures without request-path admission waits; post-commit SSE success/failure observation and provider response event-codec terminal evidence update background health, while the Server frame owner consumes typed Error05/Error06 terminal projections.
+  summary: V3 provider failure policy and typed Error05 action lane handle provider-bound request/response failures within the current request without admission waits; request-local failure exclusion drives candidate failover, while the Server frame owner consumes typed Error05/Error06 terminal projections without provider payload leakage.
   manifest: docs/architecture/manifests/v3.provider_action_gate.mainline.yml
   edges:
     - step_id: v3-provider-action-gate-01
@@ -7273,11 +7101,9 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.provider.health_state
         produces:
           - v3.error.execution_decision
-        side_channel_reads:
-          - v3.provider.health_state
+        side_channel_reads: []
         side_channel_writes:
           - v3.error.execution_decision
     - step_id: v3-provider-action-gate-02
@@ -7292,11 +7118,9 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.provider.health_state
         produces:
           - v3.error.execution_decision
-        side_channel_reads:
-          - v3.provider.health_state
+        side_channel_reads: []
         side_channel_writes:
           - v3.error.execution_decision
     - step_id: v3-provider-action-gate-05
@@ -7327,11 +7151,9 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.provider.health_state
         produces:
           - v3.error.execution_decision
-        side_channel_reads:
-          - v3.provider.health_state
+        side_channel_reads: []
         side_channel_writes:
           - v3.error.execution_decision
     - step_id: v3-provider-action-gate-15
@@ -7346,11 +7168,9 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.provider.health_state
         produces:
           - v3.error.execution_decision
-        side_channel_reads:
-          - v3.provider.health_state
+        side_channel_reads: []
         side_channel_writes:
           - v3.error.execution_decision
     - step_id: v3-provider-action-gate-16
@@ -7365,106 +7185,11 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.provider.health_state
         produces:
           - v3.error.execution_decision
-        side_channel_reads:
-          - v3.provider.health_state
+        side_channel_reads: []
         side_channel_writes:
           - v3.error.execution_decision
-    - step_id: v3-provider-action-gate-33
-      from_node: V3ProviderRespInbound01Raw
-      to_node: V3ProviderActionSuccessObserved
-      caller_symbol: execute_v3_direct_runtime_kernel_core_resident
-      caller_file: v3/crates/routecodex-v3-runtime/src/kernel/v3_direct_core.rs
-      callee_symbol: V3UnifiedAttemptSkeleton::settle_attempt_success_full
-      callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
-      status: anchored
-      owner_feature_id: v3.provider_action_gate
-      resource_flow:
-        consumes:
-          - v3.error.execution_decision
-          - v3.provider.health_state
-        produces:
-          - v3.provider.health_state
-        side_channel_reads:
-          - v3.provider.health_state
-        side_channel_writes: []
-    - step_id: v3-provider-action-gate-34
-      from_node: V3ProviderActionSuccessObserved
-      to_node: V3ProviderActionSuccessRecorded
-      caller_symbol: V3UnifiedAttemptSkeleton::settle_attempt_success_full
-      caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
-      callee_symbol: V3UnifiedAttemptSkeleton::settle_success
-      callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
-      status: anchored
-      owner_feature_id: v3.provider_action_gate
-      resource_flow:
-        consumes:
-          - v3.error.execution_decision
-          - v3.provider.health_state
-        produces:
-          - v3.provider.health_state
-        side_channel_reads:
-          - v3.provider.health_state
-        side_channel_writes:
-          - v3.provider.health_state
-    - step_id: v3-provider-action-gate-36
-      from_node: V3ProviderActionFailureObserved
-      to_node: V3ProviderActionFailureRecorded
-      caller_symbol: run_v3_direct_provider_failure_policy_inner
-      caller_file: v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs
-      callee_symbol: settle_v3_provider_failure_outer
-      callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-      status: anchored
-      owner_feature_id: v3.provider_action_gate
-      resource_flow:
-        consumes:
-          - v3.error.execution_decision
-          - v3.provider.health_state
-        produces:
-          - v3.provider.health_state
-        side_channel_reads:
-          - v3.provider.health_state
-        side_channel_writes:
-          - v3.provider.health_state
-    - step_id: v3-provider-action-gate-37
-      from_node: V3ProviderRespInbound01Raw
-      to_node: V3ProviderActionSuccessObserved
-      caller_symbol: execute_v3_relay_runtime_core_resident
-      caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/relay_runtime_core.rs
-      callee_symbol: V3UnifiedAttemptSkeleton::settle_attempt_success_full
-      callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
-      status: anchored
-      owner_feature_id: v3.provider_action_gate
-      resource_flow:
-        consumes:
-          - v3.error.execution_decision
-          - v3.provider.health_state
-        produces:
-          - v3.provider.health_state
-        side_channel_reads:
-          - v3.provider.health_state
-        side_channel_writes: []
-    - step_id: v3-provider-action-gate-38
-      from_node: V3ProviderActionSuccessObserved
-      to_node: V3ProviderActionSuccessRecorded
-      caller_symbol: V3UnifiedAttemptSkeleton::settle_success
-      caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/skeleton/unified_attempt.rs
-      callee_symbol: V3ProviderFailureRuntimeHealth::record_provider_success_with_business_recovery
-      callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
-      status: anchored
-      owner_feature_id: v3.provider_action_gate
-      resource_flow:
-        consumes:
-          - v3.error.execution_decision
-          - v3.provider.health_state
-        produces:
-          - v3.provider.health_state
-        side_channel_reads:
-          - v3.provider.health_state
-        side_channel_writes:
-          - v3.provider.health_state
     - step_id: v3-provider-action-gate-46
       from_node: V3AnthropicRelayRuntime
       to_node: V3RelayCore
@@ -7477,83 +7202,9 @@ chains:
       resource_flow:
         consumes:
           - v3.error.execution_decision
-          - v3.provider.health_state
         produces:
           - v3.error.execution_decision
-        side_channel_reads:
-          - v3.provider.health_state
-        side_channel_writes: []
-    - step_id: v3-provider-action-gate-48
-      from_node: V3ProviderRespInbound01Raw
-      to_node: V3ProviderResponsesEventCodec
-      caller_symbol: record_direct_sse_provider_event_json_chunk
-      caller_file: v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs
-      callee_symbol: classify_v3_provider_sse_json_data
-      callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/provider_sse_json_codec.rs
-      status: anchored
-      owner_feature_id: v3.provider_action_gate
-      resource_flow:
-        consumes:
-          - v3.response.provider_raw
-          - v3.provider.health_state
-        produces:
-          - v3.provider.health_state
-        side_channel_reads:
-          - v3.error.execution_decision
-        side_channel_writes: []
-    - step_id: v3-provider-action-gate-49
-      from_node: V3ProviderResponsesEventCodec
-      to_node: V3ProviderResponsesTerminalOrFailureObserved
-      caller_symbol: record_direct_sse_provider_event_json_chunk
-      caller_file: v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers_stream.rs
-      callee_symbol: project_frame
-      callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/sse_trees/stream_transducer.rs
-      status: anchored
-      owner_feature_id: v3.provider_action_gate
-      resource_flow:
-        consumes:
-          - v3.response.provider_raw
-          - v3.provider.health_state
-        produces:
-          - v3.provider.health_state
-        side_channel_reads:
-          - v3.error.execution_decision
-        side_channel_writes: []
-    - step_id: v3-provider-action-gate-50
-      from_node: V3ProviderRespInbound01Raw
-      to_node: V3ProviderResponsesEventCodec
-      caller_symbol: build_v3_hub_resp_inbound_02_from_responses_provider_stream_events
-      caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/provider_stream_materialization.rs
-      callee_symbol: observe_v3_runtime_responses_sse_semantic_frame_typed
-      callee_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs
-      status: anchored
-      owner_feature_id: v3.provider_action_gate
-      resource_flow:
-        consumes:
-          - v3.response.provider_raw
-          - v3.provider.health_state
-        produces:
-          - v3.provider.health_state
-        side_channel_reads:
-          - v3.error.execution_decision
-        side_channel_writes: []
-    - step_id: v3-provider-action-gate-51
-      from_node: V3ProviderResponsesEventCodec
-      to_node: V3ProviderResponsesTerminalOrFailureObserved
-      caller_symbol: apply_v3_typed_responses_event
-      caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime/responses_provider_event_codec.rs
-      callee_symbol: V3ResponsesSseReducerState::apply_event
-      callee_file: v3/crates/routecodex-v3-protocol-ir/src/sse_trees/responses_sse_tree.rs
-      status: anchored
-      owner_feature_id: v3.provider_action_gate
-      resource_flow:
-        consumes:
-          - v3.response.provider_raw
-          - v3.provider.health_state
-        produces:
-          - v3.provider.health_state
-        side_channel_reads:
-          - v3.error.execution_decision
+        side_channel_reads: []
         side_channel_writes: []
 
 - chain_id: v3.build_test_artifact_budget
@@ -7711,9 +7362,9 @@ chains:
       side_channel_reads: []
       side_channel_writes: []
 - chain_id: v3.provider_declared_successor_selection
-  owner_feature_id: v3.provider_global_subscription_probe
+  owner_feature_id: v3.virtual_router_target_interpreter
   summary: Direct and Relay use one pre-transport selection boundary that immediately scans captured declared successors and never waits on capacity, probes, cooldown recovery, or Router reentry.
-  exhaustion_contract: selection scans the captured declared tier, same-tier keys, and declared default successor exactly once; empty or unavailable tiers continue to declared successors, and a parseable accepted request never enters Deferred or capacity wait
+  exhaustion_contract: selection scans the captured declared tier, same-tier keys, and declared default successor exactly once; request-local exclusions and static provider enablement determine eligibility, and a parseable accepted request never enters Deferred or capacity wait
   edges:
   - step_id: v3-rd-target-select-direct-successor-scan
     from_node: V3Target09CandidateSetExpanded
@@ -7723,17 +7374,17 @@ chains:
     callee_symbol: run_v3_plan_execution_operator_with_probes
     callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
     status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
+    owner_feature_id: v3.virtual_router_target_interpreter
     semantic_contract:
       - Direct runtime selects from the captured Target09 candidate set through the successor-scan wrapper before provider transport.
       - The request path never acquires provider+authAlias capacity, a lease, a permit, a FIFO ticket, or a Deferred wait.
-      - A cooled preceding-tier candidate with another probe in flight stays unavailable; selection does not wait and proceeds to the eligible later tier.
+      - A request-local failed provider or identity stays excluded only for this request; selection proceeds immediately to the eligible later tier.
       - Same-provider sibling keys and declared tiers are considered without capacity checks.
       - The request never waits for capacity, probe, cooldown recovery, or the original deadline; selection is immediate.
     resource_flow:
-      consumes: [v3.target.candidate_set, v3.provider.availability_projection, v3.error.action_plan, v3.provider.responses_transport_capability]
+      consumes: [v3.target.candidate_set, v3.error.action_plan, v3.provider.responses_transport_capability]
       produces: [v3.target.concrete_provider]
-      side_channel_reads: [v3.provider.availability_projection, v3.error.action_plan]
+      side_channel_reads: [v3.error.action_plan]
       side_channel_writes: [v3.target.concrete_provider, v3.operation_runner.request_local_exclusions]
   - step_id: v3-rd-target-select-responses-direct-successor-scan
     from_node: V3Target09CandidateSetExpanded
@@ -7743,16 +7394,16 @@ chains:
     callee_symbol: run_v3_plan_execution_operator_with_probes
     callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
     status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
+    owner_feature_id: v3.virtual_router_target_interpreter
     semantic_contract:
       - Responses Direct runtime uses the same successor-scan wrapper for initial selection and request-local reselection.
-      - Responses Direct skips unavailable candidates only through exact-identity background health and request-local failed-key provenance; it never waits for capacity.
+      - Responses Direct skips request-local failed providers and identities plus static provider enablement; it never waits for capacity.
       - Selection never consumes or releases a provider admission lease, permit, or FIFO ticket.
-      - Empty or cooled tiers continue to the declared default successor without health mutation or recovery wait.
+      - Empty or exhausted tiers continue to the declared default successor without health mutation or recovery wait.
     resource_flow:
-      consumes: [v3.target.candidate_set, v3.provider.availability_projection, v3.error.action_plan, v3.provider.responses_transport_capability]
+      consumes: [v3.target.candidate_set, v3.error.action_plan, v3.provider.responses_transport_capability]
       produces: [v3.target.concrete_provider]
-      side_channel_reads: [v3.provider.availability_projection, v3.error.action_plan]
+      side_channel_reads: [v3.error.action_plan]
       side_channel_writes: [v3.target.concrete_provider, v3.operation_runner.request_local_exclusions]
   - step_id: v3-rd-target-select-relay-core-successor-scan
     from_node: V3Target09CandidateSetExpanded
@@ -7762,16 +7413,16 @@ chains:
     callee_symbol: run_v3_plan_execution_operator_with_probes
     callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
     status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
+    owner_feature_id: v3.virtual_router_target_interpreter
     semantic_contract:
       - Generic Relay runtime resolves Target09 through the same successor-scan wrapper before provider transport.
       - Relay uses no capacity admission, lease, permit, or FIFO ticket and never changes health.
-      - A cooled preceding-tier candidate with another probe in flight stays unavailable; selection does not wait and proceeds to the eligible later tier.
-      - Empty or cooled tiers continue to the declared default successor without provider-failure health recovery or capacity wait.
+      - A request-local failed provider or identity stays excluded only for this request; selection proceeds immediately to the eligible later tier.
+      - Empty or exhausted tiers continue to the declared default successor without provider-failure health recovery or capacity wait.
     resource_flow:
-      consumes: [v3.target.candidate_set, v3.provider.availability_projection, v3.error.action_plan, v3.provider.responses_transport_capability]
+      consumes: [v3.target.candidate_set, v3.error.action_plan, v3.provider.responses_transport_capability]
       produces: [v3.target.concrete_provider]
-      side_channel_reads: [v3.provider.availability_projection, v3.error.action_plan]
+      side_channel_reads: [v3.error.action_plan]
       side_channel_writes: [v3.target.concrete_provider, v3.operation_runner.request_local_exclusions]
   - step_id: v3-rd-target-select-responses-relay-successor-scan
     from_node: V3Target09CandidateSetExpanded
@@ -7781,16 +7432,16 @@ chains:
     callee_symbol: run_v3_plan_execution_operator_with_probes
     callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
     status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
+    owner_feature_id: v3.virtual_router_target_interpreter
     semantic_contract:
       - Responses Relay runtime uses the same successor-scan wrapper for selected Target10 resolution after its route facts are captured.
-      - A request-local failed key or cooled identity is skipped only as background visibility; capacity does not mutate failure policy or cooldown state.
+      - A request-local failed key or excluded identity is skipped only for this request; capacity does not mutate failure policy or cooldown state.
       - Provider transport never consumes an admission lease, permit, or FIFO ticket.
-      - Empty or cooled tiers continue to declared successors, and the request never waits for probe, cooldown recovery, or capacity.
+      - Empty or exhausted tiers continue to declared successors, and the request never waits for probe, cooldown recovery, or capacity.
     resource_flow:
-      consumes: [v3.target.candidate_set, v3.provider.availability_projection, v3.error.action_plan, v3.provider.responses_transport_capability]
+      consumes: [v3.target.candidate_set, v3.error.action_plan, v3.provider.responses_transport_capability]
       produces: [v3.target.concrete_provider]
-      side_channel_reads: [v3.provider.availability_projection, v3.error.action_plan]
+      side_channel_reads: [v3.error.action_plan]
       side_channel_writes: [v3.target.concrete_provider, v3.operation_runner.request_local_exclusions]
   - step_id: v3-rd-target-select-anthropic-relay-successor-scan
     from_node: V3Target09CandidateSetExpanded
@@ -7800,312 +7451,17 @@ chains:
     callee_symbol: run_v3_plan_execution_operator_with_probes
     callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/plan_execution.rs
     status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
+    owner_feature_id: v3.virtual_router_target_interpreter
     semantic_contract:
       - Anthropic Relay resolves Target09 through the same successor-scan wrapper before Provider transport.
       - Anthropic Relay uses no shared admission state and switches immediately to the next eligible candidate.
-      - A cooled preceding-tier candidate with another probe in flight stays unavailable; selection does not wait and proceeds to the eligible later tier.
-      - Empty or cooled tiers continue to the declared default successor without provider-failure health recovery or capacity wait.
+      - A request-local failed provider or identity stays excluded only for this request; selection proceeds immediately to the eligible later tier.
+      - Empty or exhausted tiers continue to the declared default successor without provider-failure health recovery or capacity wait.
     resource_flow:
-      consumes: [v3.target.candidate_set, v3.provider.availability_projection, v3.error.action_plan, v3.provider.responses_transport_capability]
+      consumes: [v3.target.candidate_set, v3.error.action_plan, v3.provider.responses_transport_capability]
       produces: [v3.target.concrete_provider]
-      side_channel_reads: [v3.provider.availability_projection, v3.error.action_plan]
+      side_channel_reads: [v3.error.action_plan]
       side_channel_writes: [v3.target.concrete_provider, v3.operation_runner.request_local_exclusions]
-
-- chain_id: v3.provider_global_subscription_probe
-  owner_feature_id: v3.provider_global_subscription_probe
-  summary: A reversible Server aggregate owner supervises fair bounded Runtime probe scheduling; rollback resumes normal due filtering, terminal exit joins owned work, and HTTP 2xx restores only the exact Provider identity.
-  manifest: docs/architecture/manifests/v3.provider_global_subscription_probe.mainline.yml
-  edges:
-  - step_id: v3-provider-global-probe-01
-    from_node: V3ProviderHealthStore
-    to_node: V3ProviderHealthProbePermit
-    caller_symbol: V3ExecutionControl::acquire_business_recovery_trial
-    caller_file: v3/crates/routecodex-v3-runtime/src/execution_control.rs
-    callee_symbol: V3ProviderHealthStore::acquire_provider_business_recovery_trial_for_interface
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/probe.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.global_subscription_health]
-      produces: [v3.provider.global_subscription_health]
-      side_channel_reads: [v3.provider.global_subscription_health]
-      side_channel_writes: [v3.provider.global_subscription_health]
-
-  - step_id: v3-provider-global-probe-02-owner
-    from_node: V3ServerAggregateLifecycle
-    to_node: V3ServerProbeOwner
-    caller_symbol: spawn_v3_server_aggregate_with_admin_and_hooks_sidecar_socket
-    caller_file: v3/crates/routecodex-v3-server/src/lib.rs
-    callee_symbol: AggregateProbeLifecycle::start
-    callee_file: v3/crates/routecodex-v3-server/src/aggregate_probe_lifecycle.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.global_subscription_health, v3.config.published_manifest]
-      produces: []
-      side_channel_reads: [v3.provider.global_subscription_health, v3.config.published_manifest]
-      side_channel_writes: []
-
-  - step_id: v3-provider-global-probe-02
-    from_node: V3ServerProbeOwner
-    to_node: V3ProviderGlobalProbeExecution
-    caller_symbol: AggregateProbeLifecycle::start
-    caller_file: v3/crates/routecodex-v3-server/src/aggregate_probe_lifecycle.rs
-    callee_symbol: V3ProviderFailureRuntimeHealth::aggregate_provider_probe_lifecycle
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.global_subscription_health, v3.config.published_manifest]
-      produces: [v3.provider.global_subscription_health]
-      side_channel_reads: [v3.provider.global_subscription_health, v3.config.published_manifest]
-      side_channel_writes: [v3.provider.global_subscription_health]
-
-  - step_id: v3-provider-global-probe-02-resume
-    from_node: V3ServerProbeOwner
-    to_node: V3ProviderGlobalProbeExecution
-    caller_symbol: AggregateProbeLifecycle::supervise
-    caller_file: v3/crates/routecodex-v3-server/src/aggregate_probe_lifecycle.rs
-    callee_symbol: V3ProviderFailureRuntimeHealth::aggregate_provider_probe_lifecycle_resume
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.global_subscription_health, v3.config.published_manifest]
-      produces: []
-      side_channel_reads: [v3.provider.global_subscription_health, v3.config.published_manifest]
-      side_channel_writes: []
-    semantic_contract:
-      - The Server owner retains old task custody through cancellation and join, then synchronously registers the due-only Runtime owner before releasing reversible maintenance.
-      - Preparation error, cancellation, drop and returned exec failure restore the retained runtime; terminal shutdown suppresses late restoration.
-      - Terminal supervisor exit cancels and joins every listener probe owner before aggregate shutdown or terminal exec preparation returns; a terminal notification alone is not a completed cleanup.
-      - Fault exit removes the completed handle and joins every surviving owner; registration failure drops only unspawned futures, so every supervisor return has no live detached child and never restores admission after terminal intent.
-
-  - step_id: v3-provider-global-probe-02-quiesce
-    from_node: V3ServerAggregateLifecycle
-    to_node: V3ServerProbeOwner
-    caller_symbol: V3ServerAggregateHandle::prepare_exec_attempt
-    caller_file: v3/crates/routecodex-v3-server/src/lib.rs
-    callee_symbol: AggregateProbeLifecycle::quiesce
-    callee_file: v3/crates/routecodex-v3-server/src/aggregate_probe_lifecycle.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: []
-      produces: []
-      side_channel_reads: [v3.provider.global_subscription_health]
-      side_channel_writes: []
-
-  - step_id: v3-provider-global-probe-02-schedule
-    from_node: V3ProviderGlobalProbeExecution
-    to_node: V3ProviderHealthStore
-    caller_symbol: V3ProviderFailureRuntimeHealth::aggregate_provider_probe_scheduler
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs
-    callee_symbol: V3ProviderHealthStore::provider_cooldown_probe_keys_with_interface
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/probe.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.cooldown_probe_state]
-      produces: []
-      side_channel_reads: [v3.provider.cooldown_probe_state]
-      side_channel_writes: []
-    semantic_contract:
-      - A scheduler-local complete-identity cursor rotates each ordered due snapshot after its last considered identity while preserving four manager slots.
-      - Capacity rejection releases acquisition and slot without mutating health, due deadlines or backoff; an independent later identity remains schedulable.
-
-  - step_id: v3-provider-global-probe-02-target
-    from_node: V3ProviderHealthProbePermit
-    to_node: V3ProviderGlobalProbeExecution
-    caller_symbol: V3ProviderFailureRuntimeHealth::diagnose_provider_once
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs
-    callee_symbol: probe_v3_provider_global_target
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.global_subscription_health, v3.config.published_manifest]
-      produces: [v3.provider.global_subscription_health]
-      side_channel_reads: [v3.provider.global_subscription_health]
-      side_channel_writes: [v3.provider.global_subscription_health]
-    semantic_contract:
-      - build_v3_provider_global_probe_target is the probe-only Runtime reader that copies the typed provider concurrency capability from the published manifest into the probe target.
-      - The probe target preserves acquireTimeoutMs for Responses, OpenAI Chat, Anthropic, and Gemini transport builders; this control value never enters provider, client, MetadataCenter, or Debug payloads.
-
-  - step_id: v3-provider-global-probe-http-status
-    from_node: V3ProviderGlobalProbeExecution
-    to_node: V3ProviderProbeHttpStatus
-    caller_symbol: probe_v3_provider_global_target_impl
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_global_probe.rs
-    callee_symbol: ProviderResponsesTransport::send_probe
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/transport/probe.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.global_subscription_health]
-      produces: []
-      side_channel_reads: [v3.provider.global_subscription_health]
-      side_channel_writes: []
-    semantic_contract:
-      - Probe and business transport share HTTP authentication, headers, timeout and cancellation construction.
-      - Probe success is determined solely by HTTP 2xx headers; the success body is dropped unread and cannot gate recovery.
-
-  - step_id: v3-provider-global-probe-02-success
-    from_node: V3ProviderGlobalProbeExecution
-    to_node: V3ProviderHealthStore
-    caller_symbol: V3ExecutionControl::settle_business_recovery_success
-    caller_file: v3/crates/routecodex-v3-runtime/src/execution_control.rs
-    callee_symbol: V3ProviderHealthStore::complete_provider_business_recovery_success_in_session
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.global_subscription_health]
-      produces: [v3.provider.global_subscription_health]
-      side_channel_reads: [v3.provider.global_subscription_health]
-      side_channel_writes: [v3.provider.global_subscription_health]
-
-  - step_id: v3-provider-real-http-failure-observed
-    from_node: V3Error03TargetLocalAction
-    to_node: V3ProviderHealthStore
-    caller_symbol: V3ProviderFailureRuntimeHealth::defer_provider_health_action
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/precool_hold.rs
-    callee_symbol: V3ProviderHealthStore::record_provider_failure_action_for_interface
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.error.source, v3.provider.global_subscription_health]
-      produces: [v3.provider.global_subscription_health]
-      side_channel_reads: [v3.provider.global_subscription_health]
-      side_channel_writes: [v3.provider.global_subscription_health]
-    semantic_contract:
-      - A genuine Provider HTTP failure with a typed health action updates its complete identity once through the listener health owner.
-      - Health observation does not decide request exhaustion or authorize projection of an earlier Provider error.
-
-  - step_id: v3-provider-precool-join-existing-cooldown
-    from_node: V3ProviderGlobalProbeExecution
-    to_node: V3ProviderHealthStore
-    caller_symbol: V3ProviderFailureRuntimeHealth::defer_provider_health_action
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/precool_hold.rs
-    callee_symbol: V3ProviderHealthStore::record_provider_failure_action_if_cooled_for_interface
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.global_subscription_health]
-      produces: [v3.provider.global_subscription_health]
-      side_channel_reads: [v3.provider.global_subscription_health]
-      side_channel_writes: [v3.provider.global_subscription_health]
-    semantic_contract:
-      - A late in-flight business failure retains its independent typed Error event and is counted once under the existing exact cooldown owner in the same Store lock; it never creates a second unacquirable precool lane or races a completed recovery into a new cooldown.
-
-  - step_id: v3-provider-global-probe-02-failure
-    from_node: V3ProviderGlobalProbeExecution
-    to_node: V3ProviderHealthStore
-    caller_symbol: V3ExecutionControl::settle_business_recovery_failure
-    caller_file: v3/crates/routecodex-v3-runtime/src/execution_control.rs
-    callee_symbol: V3ProviderHealthStore::complete_provider_recovery_trial_failure_with_permit
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.global_subscription_health]
-      produces: [v3.provider.global_subscription_health]
-      side_channel_reads: [v3.provider.global_subscription_health]
-      side_channel_writes: [v3.provider.global_subscription_health]
-
-  - step_id: v3-provider-global-probe-owner-cancel
-    from_node: V3ProviderProbeCancellationGuard
-    to_node: V3ProviderHealthStore
-    caller_symbol: V3ProviderProbeCancellationGuard::drop
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-    callee_symbol: V3ProviderHealthStore::cancel_provider_recovery_trial
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/probe.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.global_subscription_health]
-      produces: [v3.provider.global_subscription_health]
-      side_channel_reads: [v3.provider.global_subscription_health]
-      side_channel_writes: [v3.provider.global_subscription_health]
-    semantic_contract:
-      - Release only the permit's active acquisition; health generation does not gate cancellation and cancellation preserves health and stored schedule.
-
-  - step_id: v3-provider-global-probe-inline-rescue-success
-    from_node: V3ProviderGlobalProbeExecution
-    to_node: V3ProviderHealthStore
-    caller_symbol: V3ExecutionControl::settle_business_recovery_success
-    caller_file: v3/crates/routecodex-v3-runtime/src/execution_control.rs
-    callee_symbol: V3ProviderHealthStore::complete_provider_business_recovery_success_with_permit
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.global_subscription_health]
-      produces: [v3.provider.global_subscription_health]
-      side_channel_reads: [v3.provider.global_subscription_health]
-      side_channel_writes: [v3.provider.global_subscription_health]
-
-  - step_id: v3-provider-global-probe-inline-rescue-failure
-    from_node: V3ProviderGlobalProbeExecution
-    to_node: V3ProviderHealthStore
-    caller_symbol: V3ExecutionControl::settle_business_recovery_failure
-    caller_file: v3/crates/routecodex-v3-runtime/src/execution_control.rs
-    callee_symbol: V3ProviderHealthStore::complete_provider_recovery_trial_failure_with_permit
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.global_subscription_health]
-      produces: [v3.provider.global_subscription_health]
-      side_channel_reads: [v3.provider.global_subscription_health]
-      side_channel_writes: [v3.provider.global_subscription_health]
-
-  - step_id: v3-provider-global-probe-02-persistent
-    from_node: V3ServerAggregateLifecycle
-    to_node: V3ProviderGlobalProbeExecution
-    caller_symbol: spawn_v3_server_aggregate
-    caller_file: v3/crates/routecodex-v3-server/src/lib.rs
-    callee_symbol: V3ProviderFailureRuntimeHealth::aggregate_provider_probe_lifecycle
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/probe_lifecycle.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.global_subscription_health, v3.config.published_manifest]
-      produces: [v3.provider.global_subscription_health]
-      side_channel_reads: [v3.provider.global_subscription_health, v3.config.published_manifest]
-      side_channel_writes: [v3.provider.global_subscription_health]
-
-  - step_id: v3-provider-global-probe-03
-    from_node: V3Error02Classified
-    to_node: V3ProviderHealthStore
-    caller_symbol: execute_v3_responses_relay_runtime_inner
-    caller_file: v3/crates/routecodex-v3-runtime/src/hub_v1/codecs/responses/responses_relay_runtime_inner.rs
-    callee_symbol: V3ProviderFailureRuntimeHealth::record_provider_global_health_for_classified_error
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_global_probe.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.global_subscription_health, v3.error.classified]
-      produces: [v3.provider.global_subscription_health]
-      side_channel_reads: [v3.provider.global_subscription_health, v3.error.classified]
-      side_channel_writes: [v3.provider.global_subscription_health]
-  - step_id: v3-provider-global-probe-error-classification
-    from_node: V3Error01SourceRaised
-    to_node: V3Error02Classified
-    caller_symbol: classify_v3_provider_health_source_via_err02
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
-    callee_symbol: run_v3_err02_classified_operator
-    callee_file: v3/crates/routecodex-v3-runtime/src/operation_runner/operators/err02_classified.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.error.source]
-      produces: [v3.error.classified]
-      side_channel_reads: [v3.error.source]
-      side_channel_writes: [v3.error.classified]
 
 - chain_id: v3.tool_thinking_hook_skeleton.mainline
   owner_feature_id: v3.tool_thinking_hook_skeleton
@@ -8443,54 +7799,12 @@ chains:
     callee_symbol: build_v3_error_01_source_raised_external
     callee_file: v3/crates/routecodex-v3-error/src/lib.rs
     status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
+    owner_feature_id: v3.debug_error_foundation
     resource_flow:
       consumes: [v3.error.source]
       produces: [v3.error.source]
       side_channel_reads: [v3.error.source]
       side_channel_writes: [v3.error.source]
-  - step_id: v3-provider-global-probe-05
-    from_node: V3ProviderFailureRuntimeHealth
-    to_node: V3ProviderHealthStore
-    caller_symbol: V3ProviderFailureRuntimeHealth::record_provider_failure_record_from_classified_with_policy_for_interface
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy/health.rs
-    callee_symbol: V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider_error.policy_manifest, v3.provider.failure_session_scope]
-      produces: [v3.provider.health_state, v3.provider.auth_key_cooldown_state]
-      side_channel_reads: [v3.provider_error.policy_manifest, v3.provider.failure_session_scope]
-      side_channel_writes: [v3.provider.health_state, v3.provider.auth_key_cooldown_state]
-  - step_id: v3-provider-global-probe-07
-    from_node: V3ProviderFailureRuntimeHealth
-    to_node: V3ProviderHealthStore
-    caller_symbol: V3ProviderFailureRuntimeHealth::record_provider_success_in_failure_scope
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-    callee_symbol: V3ProviderHealthStore::record_provider_key_success
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.provider.global_subscription_health]
-      produces: [v3.provider.global_subscription_health]
-      side_channel_reads: [v3.provider.global_subscription_health]
-      side_channel_writes: [v3.provider.global_subscription_health]
-  - step_id: v3-provider-global-probe-08
-    from_node: V3ProviderFailureRuntimeHealth
-    to_node: V3ProviderGlobalSubscriptionFailureObservation
-    caller_symbol: record_v3_direct_provider_failure_record
-    caller_file: v3/crates/routecodex-v3-runtime/src/kernel/direct_runtime_helpers.rs
-    callee_symbol: V3ProviderFailureRuntimeHealth::record_provider_global_health_for_classified_error
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_global_probe.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.error.classified]
-      produces: [v3.provider.global_subscription_health]
-      side_channel_reads: [v3.error.classified]
-      side_channel_writes: [v3.provider.global_subscription_health]
   - step_id: v3-provider-global-probe-direct-error-classification
     from_node: V3Error01SourceRaised
     to_node: V3Error02Classified
@@ -8499,26 +7813,12 @@ chains:
     callee_symbol: build_v3_error_02_classified_from_v3_error_01
     callee_file: v3/crates/routecodex-v3-error/src/lib.rs
     status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
+    owner_feature_id: v3.debug_error_foundation
     resource_flow:
       consumes: [v3.error.source]
       produces: [v3.error.classified]
       side_channel_reads: [v3.error.source]
       side_channel_writes: [v3.error.classified]
-  - step_id: v3-provider-global-probe-09
-    from_node: V3ProviderGlobalSubscriptionFailureObservation
-    to_node: V3ProviderHealthStore
-    caller_symbol: V3ProviderFailureRuntimeHealth::record_post_commit_provider_stream_failure_from_source
-    caller_file: v3/crates/routecodex-v3-runtime/src/provider_failure_runtime_policy.rs
-    callee_symbol: V3ProviderFailureRuntimeHealth::record_provider_global_health_for_classified_error
-    callee_file: v3/crates/routecodex-v3-runtime/src/provider_failure_global_probe.rs
-    status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
-    resource_flow:
-      consumes: [v3.error.classified]
-      produces: [v3.provider.global_subscription_health]
-      side_channel_reads: [v3.error.classified]
-      side_channel_writes: [v3.provider.global_subscription_health]
   - step_id: v3-provider-global-probe-post-commit-error-classification
     from_node: V3Error01SourceRaised
     to_node: V3Error02Classified
@@ -8527,7 +7827,7 @@ chains:
     callee_symbol: build_v3_error_02_classified_from_v3_error_01
     callee_file: v3/crates/routecodex-v3-error/src/lib.rs
     status: anchored
-    owner_feature_id: v3.provider_global_subscription_probe
+    owner_feature_id: v3.debug_error_foundation
     resource_flow:
       consumes: [v3.error.source]
       produces: [v3.error.classified]
@@ -9084,21 +8384,6 @@ chains:
       produces: [v3.execution.attempt_success_receipt]
       side_channel_reads: [v3.execution.attempt_control_state]
       side_channel_writes: [v3.execution.attempt_success_receipt]
-  - step_id: v3-execution-control-health-persistence
-    from_node: V3ExecutionControl06SuccessCommitted
-    to_node: V3ExecutionControl07PersistenceQueued
-    caller_symbol: persist_cooldown_state
-    caller_file: v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
-    callee_symbol: V3ProviderHealthPersistenceTicket::enqueue
-    callee_file: v3/crates/routecodex-v3-provider-responses/src/health/single_state.rs
-    status: anchored
-    edge_kind: bounded_health_persistence_queue_after_write_guard_consumption
-    owner_feature_id: v3.provider_health_persistence_isolation
-    resource_flow:
-      consumes: [v3.execution.attempt_success_receipt, v3.provider.health_state]
-      produces: [v3.provider.health_persistence_queue]
-      side_channel_reads: [v3.execution.attempt_success_receipt]
-      side_channel_writes: [v3.provider.health_persistence_queue]
   - step_id: v3-execution-control-observability-persistence
     from_node: V3ExecutionControl06SuccessCommitted
     to_node: V3ExecutionControl07PersistenceQueued
@@ -9532,7 +8817,7 @@ chains:
     resource_flow:
       consumes: [v3.request.normal_payload, v3.route.opaque_target, v3.config.published_manifest]
       produces: [v3.request.normal_payload, v3.hub.resolved_target, v3.operation_runner.execution_mode]
-      side_channel_reads: [v3.provider.availability_projection, v3.operation_runner.request_local_exclusions]
+      side_channel_reads: [v3.operation_runner.request_local_exclusions]
       side_channel_writes: [v3.hub.resolved_target, v3.operation_runner.execution_mode, v3.operation_runner.request_local_exclusions]
   - step_id: v3-op-runner-req-anthropic-resolve-01
     from_node: V3AnthropicRelayRuntime
@@ -9560,7 +8845,7 @@ chains:
     resource_flow:
       consumes: [v3.request.normal_payload, v3.route.opaque_target, v3.config.published_manifest]
       produces: [v3.request.normal_payload, v3.hub.resolved_target, v3.operation_runner.execution_mode]
-      side_channel_reads: [v3.provider.availability_projection, v3.operation_runner.request_local_exclusions]
+      side_channel_reads: [v3.operation_runner.request_local_exclusions]
       side_channel_writes: [v3.hub.resolved_target, v3.operation_runner.execution_mode, v3.operation_runner.request_local_exclusions]
   - step_id: v3-op-runner-req-03
     from_node: V3OperationRunnerResolveTarget
@@ -9574,7 +8859,7 @@ chains:
     resource_flow:
       consumes: [v3.route.opaque_target, v3.config.published_manifest]
       produces: [v3.hub.resolved_target, v3.operation_runner.execution_mode]
-      side_channel_reads: [v3.route.opaque_target, v3.target.provider_account_rotation, v3.provider.health_state, v3.provider.key_health_state, v3.provider.availability_projection, v3.operation_runner.request_local_exclusions]
+      side_channel_reads: [v3.route.opaque_target, v3.target.provider_account_rotation, v3.operation_runner.request_local_exclusions]
       side_channel_writes: [v3.hub.resolved_target, v3.operation_runner.execution_mode, v3.target.provider_account_selection]
   - step_id: v3-op-runner-req-04
     from_node: V3OperationRunnerPlanExecution

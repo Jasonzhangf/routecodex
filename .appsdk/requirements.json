@@ -1478,9 +1478,69 @@
         "version": 1
       },
       "version": 55
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "同意。本轮不再继续给 provider health 做局部收敛了——这块确实过度设计。\n\n我审计了一下，当前 provider health 相关生产代码约 **8.2k 行**，复杂度主要不在四态状态机本身，而在外围：\n\n- `provider_failure_runtime_policy` 及子模块：约 **3.1k 行**\n  - Error05 决策表、外层 failure settlement、health precheck、probe lifecycle\n- `health.rs` + `single_state.rs` + `cooldown_ops`：约 **2.8k 行**\n  - 持久化、跨请求冷却、半开恢复 trial、父/子 scope 约束、availability/scheduling projection\n- account rotation / chip 表：约 **1.4k 行**\n- precool / events / business recovery 残留：约 **0.3k 行**\n- 另有大量测试、映射、契约和文档绑定\n\n真正有价值的其实只有：**单次请求内 provider 失败后快速切换到下一个候选、最终不把 provider 错误透传给客户端**。这套能力现有的请求执行控制/失败切候选已经覆盖；跨请求冷却、probe 恢复、持久化 health、账号轮换协同这些层，确实“没必要”。\n\n建议下一步直接做**整块删除式切换**：\n\n1. **删除 provider health 子系统**\n   - 删除 `routecodex-v3-provider-responses/src/health*`、`key_health.rs`\n   - 删除 `provider_failure_runtime_policy` 中的 health store、cooldown、probe lifecycle、business recovery、precool、events\n   - 删除 runtime health reader / availability / scheduling projection 的一堆包装层\n2. **保留请求内故障切换**\n   - Target/ExecutionControl 只保留当前请求的失败候选排除与候选切换\n   - 不再跨请求记忆 provider health，不做冷却、不做恢复 probe、不做持久化\n3. **移除外围接线**\n   - admin 的 cooldown / health 视图与操作入口\n   - `provider.health.enabled` 配置及相关 lifecycle/CLI 入口\n   - 同步更新 architecture maps、透明代理合同、`15-provider-health-single-state` skill 和相关测试\n4. **不留兼容层**\n   - 直接失败或删除旧字段/端点，不做静默兼容\n\n预计可净删 **5k–7k 行**，同时把 provider 失败路径从多层状态机收敛回“当前请求只有失败切换、没有跨请求健康记忆”。确认按这个方向直接开工的话，我就按完整单一切换流程做。",
+          "role": "user",
+          "source": "Current RouteCodex chat, 2026-12-30 provider health whole-block removal"
+        },
+        "base_version": 1,
+        "operation": "revoke",
+        "project_id": "routecodex",
+        "request_id": "user-20261230-retire-port-local-provider-health",
+        "requirement_id": "routecodex-port-local-provider-health"
+      },
+      "result": {
+        "requirement_id": "routecodex-port-local-provider-health",
+        "status": "revoked",
+        "version": 2
+      },
+      "version": 56
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "同意。本轮不再继续给 provider health 做局部收敛了——这块确实过度设计。\n\n我审计了一下，当前 provider health 相关生产代码约 **8.2k 行**，复杂度主要不在四态状态机本身，而在外围：\n\n- `provider_failure_runtime_policy` 及子模块：约 **3.1k 行**\n  - Error05 决策表、外层 failure settlement、health precheck、probe lifecycle\n- `health.rs` + `single_state.rs` + `cooldown_ops`：约 **2.8k 行**\n  - 持久化、跨请求冷却、半开恢复 trial、父/子 scope 约束、availability/scheduling projection\n- account rotation / chip 表：约 **1.4k 行**\n- precool / events / business recovery 残留：约 **0.3k 行**\n- 另有大量测试、映射、契约和文档绑定\n\n真正有价值的其实只有：**单次请求内 provider 失败后快速切换到下一个候选、最终不把 provider 错误透传给客户端**。这套能力现有的请求执行控制/失败切候选已经覆盖；跨请求冷却、probe 恢复、持久化 health、账号轮换协同这些层，确实“没必要”。\n\n建议下一步直接做**整块删除式切换**：\n\n1. **删除 provider health 子系统**\n   - 删除 `routecodex-v3-provider-responses/src/health*`、`key_health.rs`\n   - 删除 `provider_failure_runtime_policy` 中的 health store、cooldown、probe lifecycle、business recovery、precool、events\n   - 删除 runtime health reader / availability / scheduling projection 的一堆包装层\n2. **保留请求内故障切换**\n   - Target/ExecutionControl 只保留当前请求的失败候选排除与候选切换\n   - 不再跨请求记忆 provider health，不做冷却、不做恢复 probe、不做持久化\n3. **移除外围接线**\n   - admin 的 cooldown / health 视图与操作入口\n   - `provider.health.enabled` 配置及相关 lifecycle/CLI 入口\n   - 同步更新 architecture maps、透明代理合同、`15-provider-health-single-state` skill 和相关测试\n4. **不留兼容层**\n   - 直接失败或删除旧字段/端点，不做静默兼容\n\n预计可净删 **5k–7k 行**，同时把 provider 失败路径从多层状态机收敛回“当前请求只有失败切换、没有跨请求健康记忆”。确认按这个方向直接开工的话，我就按完整单一切换流程做。",
+          "role": "user",
+          "source": "Current RouteCodex chat, 2026-12-30 provider health whole-block removal"
+        },
+        "base_version": 10,
+        "operation": "revoke",
+        "project_id": "routecodex",
+        "request_id": "user-20261230-retire-precool-observation-and-healthy-alternative",
+        "requirement_id": "routecodex-precool-observation-and-healthy-alternative"
+      },
+      "result": {
+        "requirement_id": "routecodex-precool-observation-and-healthy-alternative",
+        "status": "revoked",
+        "version": 11
+      },
+      "version": 57
+    },
+    {
+      "request": {
+        "authorization": {
+          "original_text": "同意。本轮不再继续给 provider health 做局部收敛了——这块确实过度设计。\n\n我审计了一下，当前 provider health 相关生产代码约 **8.2k 行**，复杂度主要不在四态状态机本身，而在外围：\n\n- `provider_failure_runtime_policy` 及子模块：约 **3.1k 行**\n  - Error05 决策表、外层 failure settlement、health precheck、probe lifecycle\n- `health.rs` + `single_state.rs` + `cooldown_ops`：约 **2.8k 行**\n  - 持久化、跨请求冷却、半开恢复 trial、父/子 scope 约束、availability/scheduling projection\n- account rotation / chip 表：约 **1.4k 行**\n- precool / events / business recovery 残留：约 **0.3k 行**\n- 另有大量测试、映射、契约和文档绑定\n\n真正有价值的其实只有：**单次请求内 provider 失败后快速切换到下一个候选、最终不把 provider 错误透传给客户端**。这套能力现有的请求执行控制/失败切候选已经覆盖；跨请求冷却、probe 恢复、持久化 health、账号轮换协同这些层，确实“没必要”。\n\n建议下一步直接做**整块删除式切换**：\n\n1. **删除 provider health 子系统**\n   - 删除 `routecodex-v3-provider-responses/src/health*`、`key_health.rs`\n   - 删除 `provider_failure_runtime_policy` 中的 health store、cooldown、probe lifecycle、business recovery、precool、events\n   - 删除 runtime health reader / availability / scheduling projection 的一堆包装层\n2. **保留请求内故障切换**\n   - Target/ExecutionControl 只保留当前请求的失败候选排除与候选切换\n   - 不再跨请求记忆 provider health，不做冷却、不做恢复 probe、不做持久化\n3. **移除外围接线**\n   - admin 的 cooldown / health 视图与操作入口\n   - `provider.health.enabled` 配置及相关 lifecycle/CLI 入口\n   - 同步更新 architecture maps、透明代理合同、`15-provider-health-single-state` skill 和相关测试\n4. **不留兼容层**\n   - 直接失败或删除旧字段/端点，不做静默兼容\n\n预计可净删 **5k–7k 行**，同时把 provider 失败路径从多层状态机收敛回“当前请求只有失败切换、没有跨请求健康记忆”。确认按这个方向直接开工的话，我就按完整单一切换流程做。",
+          "role": "user",
+          "source": "Current RouteCodex chat, 2026-12-30 provider health whole-block removal"
+        },
+        "base_version": 2,
+        "operation": "revoke",
+        "project_id": "routecodex",
+        "request_id": "user-20261230-retire-upstream-origin-gated-provider-health",
+        "requirement_id": "routecodex-upstream-origin-gated-provider-health"
+      },
+      "result": {
+        "requirement_id": "routecodex-upstream-origin-gated-provider-health",
+        "status": "revoked",
+        "version": 3
+      },
+      "version": 58
     }
   ],
   "project_id": "routecodex",
   "schema_version": 1,
-  "version": 55
+  "version": 58
 }
