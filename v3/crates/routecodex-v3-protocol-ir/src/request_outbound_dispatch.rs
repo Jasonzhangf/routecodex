@@ -9,7 +9,9 @@ use crate::anthropic_request_field_projection::project_chat_store_to_anthropic_w
 use crate::openai_chat_request_outbound::{
     apply_openai_chat_outbound_projection, project_openai_chat_request_from_chat_canonical,
 };
-use crate::outbound_projection::OutboundProjectionDrop;
+use crate::outbound_projection::{
+    omit_incompatible_native_search_declarations, OutboundProjectionDrop,
+};
 use crate::projection_drop_log::{
     remove_v3_json_path, resolve_v3_json_path, V3ProjectionDropRecord,
 };
@@ -19,7 +21,6 @@ use crate::request_outbound_chat_extension::{
 };
 use crate::request_outbound_metadata::validate_openai_metadata;
 use crate::request_outbound_tool_projection::{
-    omit_incompatible_native_search_declarations as protocol_omit_native_search_declarations,
     project_openai_responses_custom_tools_to_function_schema,
     promote_additional_tools_to_provider_tools, promote_tool_search_output_tools_to_provider_tools,
 };
@@ -81,13 +82,13 @@ fn with_protocol_drops<T>(
     Ok(outcome)
 }
 
-fn omit_incompatible_native_search_declarations(
+fn record_native_search_declaration_drops(
     projected: &mut Value,
     protocol: &str,
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) {
     let mut protocol_drops = Vec::new();
-    protocol_omit_native_search_declarations(projected, protocol, &mut protocol_drops);
+    omit_incompatible_native_search_declarations(projected, protocol, &mut protocol_drops);
     drops.extend(map_protocol_drops(protocol_drops));
 }
 
@@ -229,7 +230,7 @@ fn apply_openai_responses_projection(
     preserve_responses_custom_tools: bool,
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) -> Result<(), String> {
-    omit_incompatible_native_search_declarations(projected, "responses", drops);
+    record_native_search_declaration_drops(projected, "responses", drops);
     project_responses_request_chat_extension_to_openai_responses(projected)?;
     if !preserve_responses_custom_tools {
         project_openai_responses_custom_tools_to_function_schema(projected)?;

@@ -10,6 +10,21 @@ use routecodex_v3_protocol_ir::responses_request_inbound::{
     is_native_search_history_item, responses_image_url, responses_tool_output_content,
 };
 
+fn push_anthropic_drop(
+    drops: &mut Vec<V3ProjectionDropRecord>,
+    path: String,
+    item: Value,
+    source: &str,
+) {
+    drops.push(V3ProjectionDropRecord::new(
+        "anthropic",
+        path,
+        "unmapped_target_protocol_field_unrepresentable",
+        item,
+        source,
+    ));
+}
+
 pub(super) fn responses_system_as_anthropic_system(value: &Value) -> Option<String> {
     match value {
         Value::String(text) => non_empty_string(text),
@@ -341,11 +356,13 @@ const RESPONSES_INPUT_ITEM_KINDS: &[(&str, ResponsesInputItemKind)] = &[
 ];
 
 fn responses_input_item_kind(object: &Map<String, Value>) -> ResponsesInputItemKind {
-    routecodex_v3_config::table_fsm::select(RESPONSES_INPUT_ITEM_KINDS, |(item_type, _)| {
-        object.get("type").and_then(Value::as_str) == Some(*item_type)
-    })
-    .map(|(_, kind)| *kind)
-    .unwrap_or(ResponsesInputItemKind::Message)
+    object
+        .get("type")
+        .and_then(Value::as_str)
+        .and_then(|item_type| {
+            routecodex_v3_config::table_fsm::lookup_value(RESPONSES_INPUT_ITEM_KINDS, item_type)
+        })
+        .unwrap_or(ResponsesInputItemKind::Message)
 }
 
 pub(super) fn responses_input_item_as_anthropic_messages(
@@ -509,14 +526,10 @@ fn responses_tool_result_is_error(status: Option<&Value>) -> Result<bool, V3Anth
             field: "function_call_output.status",
         });
     };
-    routecodex_v3_config::table_fsm::select(
-        RESPONSES_TOOL_RESULT_STATUS_IS_ERROR,
-        |&(row_status, _)| row_status == status,
-    )
-    .map(|(_, is_error)| *is_error)
-    .ok_or(V3AnthropicCodecError::MalformedField {
-        field: "function_call_output.status",
-    })
+    routecodex_v3_config::table_fsm::lookup_value(RESPONSES_TOOL_RESULT_STATUS_IS_ERROR, status)
+        .ok_or(V3AnthropicCodecError::MalformedField {
+            field: "function_call_output.status",
+        })
 }
 
 pub(super) fn omit_unmappable_responses_search_history(
@@ -524,13 +537,12 @@ pub(super) fn omit_unmappable_responses_search_history(
     drops: &mut Vec<V3ProjectionDropRecord>,
 ) {
     let mut record_drop = |path: String, item: &Value| {
-        drops.push(V3ProjectionDropRecord::new(
-            "anthropic",
+        push_anthropic_drop(
+            drops,
             path,
-            "unmapped_target_protocol_field_unrepresentable",
             item.clone(),
             "omit_unmappable_responses_search_history",
-        ));
+        );
     };
     if let Some(items) = input.as_array_mut() {
         let mut native_call_ids = std::collections::HashSet::new();
@@ -610,11 +622,7 @@ pub(super) fn responses_content_part_as_anthropic_content_part(
         .get("type")
         .and_then(Value::as_str)
         .and_then(|part_type| {
-            routecodex_v3_config::table_fsm::select(
-                RESPONSES_CONTENT_PART_SHAPES,
-                |&(row_type, _)| row_type == part_type,
-            )
-            .map(|(_, shape)| *shape)
+            routecodex_v3_config::table_fsm::lookup_value(RESPONSES_CONTENT_PART_SHAPES, part_type)
         });
     match shape {
         Some(ResponsesContentPartShape::Text) => Ok(json!({
@@ -754,13 +762,12 @@ fn append_responses_tools_for_anthropic_wire_with_drops(
             .ok_or(V3AnthropicCodecError::MalformedField { field: "tools[]" })?;
         if is_unmapped_responses_search_type(tool_object.get("type").and_then(Value::as_str)) {
             omitted_search = true;
-            drops.push(V3ProjectionDropRecord::new(
-                "anthropic",
+            push_anthropic_drop(
+                drops,
                 format!("$.tools[{index}]"),
-                "unmapped_target_protocol_field_unrepresentable",
                 tool.clone(),
                 "responses_tools_for_anthropic_wire_with_drops",
-            ));
+            );
             continue;
         }
         let anthropic_tool =
@@ -789,13 +796,7 @@ const UNMAPPED_RESPONSES_SEARCH_TYPES: &[(&str, bool)] = &[
 ];
 
 pub(super) fn is_unmapped_responses_search_type(tool_type: Option<&str>) -> bool {
-    tool_type.is_some_and(|tool_type| {
-        routecodex_v3_config::table_fsm::select(
-            UNMAPPED_RESPONSES_SEARCH_TYPES,
-            |&(row_type, _)| row_type == tool_type,
-        )
-        .is_some()
-    })
+    routecodex_v3_config::table_fsm::contains_key_opt(UNMAPPED_RESPONSES_SEARCH_TYPES, tool_type)
 }
 
 pub(super) fn responses_tool_as_anthropic_tool_with_drops(
@@ -886,20 +887,27 @@ fn responses_custom_tool_as_anthropic_compatibility_tool(
         ("format", true),
     ];
     for (key, value) in tool {
-        if routecodex_v3_config::table_fsm::select(ANTHROPIC_CUSTOM_TOOL_FIELDS, |&(field, _)| {
-            field == key.as_str()
-        })
-        .is_none()
-        {
-            drops.push(V3ProjectionDropRecord::new(
-                "anthropic",
+        if !routecodex_v3_config::table_fsm::contains_key(ANTHROPIC_CUSTOM_TOOL_FIELDS, key) {
+            push_anthropic_drop(
+                drops,
                 format!("$.tools[{index}].{key}"),
-                "unmapped_target_protocol_field_unrepresentable",
                 value.clone(),
                 "responses_custom_tool_as_anthropic_compatibility_tool",
-            ));
+            );
         }
     }
+    let mut drop_format_keys = |format: &Map<String, Value>, allowed: &[(&str, bool)]| {
+        for (key, value) in format {
+            if !routecodex_v3_config::table_fsm::contains_key(allowed, key) {
+                push_anthropic_drop(
+                    drops,
+                    format!("$.tools[{index}].format.{key}"),
+                    value.clone(),
+                    "responses_custom_tool_as_anthropic_compatibility_tool",
+                );
+            }
+        }
+    };
     let name = tool
         .get("name")
         .and_then(Value::as_str)
@@ -926,17 +934,7 @@ fn responses_custom_tool_as_anthropic_compatibility_tool(
             )?;
             match format_type {
                 "text" => {
-                    for (key, value) in format {
-                        if key != "type" {
-                            drops.push(V3ProjectionDropRecord::new(
-                                "anthropic",
-                                format!("$.tools[{index}].format.{key}"),
-                                "unmapped_target_protocol_field_unrepresentable",
-                                value.clone(),
-                                "responses_custom_tool_as_anthropic_compatibility_tool",
-                            ));
-                        }
-                    }
+                    drop_format_keys(format, &[("type", true)]);
                     "RouteCodex compatibility v3.custom_tool.anthropic_string_input_wrapper.v1: Anthropic does not natively enforce the source free-form custom-tool format; provide the exact raw string in the input field.".to_string()
                 }
                 "grammar" => {
@@ -945,22 +943,7 @@ fn responses_custom_tool_as_anthropic_compatibility_tool(
                         ("syntax", true),
                         ("definition", true),
                     ];
-                    for (key, value) in format {
-                        if routecodex_v3_config::table_fsm::select(
-                            ANTHROPIC_CUSTOM_GRAMMAR_FORMAT_FIELDS,
-                            |&(field, _)| field == key.as_str(),
-                        )
-                        .is_none()
-                        {
-                            drops.push(V3ProjectionDropRecord::new(
-                                "anthropic",
-                                format!("$.tools[{index}].format.{key}"),
-                                "unmapped_target_protocol_field_unrepresentable",
-                                value.clone(),
-                                "responses_custom_tool_as_anthropic_compatibility_tool",
-                            ));
-                        }
-                    }
+                    drop_format_keys(format, ANTHROPIC_CUSTOM_GRAMMAR_FORMAT_FIELDS);
                     let syntax = format
                         .get("syntax")
                         .and_then(Value::as_str)
@@ -980,13 +963,7 @@ fn responses_custom_tool_as_anthropic_compatibility_tool(
                     )
                 }
                 _ => {
-                    drops.push(V3ProjectionDropRecord::new(
-                        "anthropic",
-                        format!("$.tools[{index}].format"),
-                        "unmapped_target_protocol_field_unrepresentable",
-                        Value::Object(format.clone()),
-                        "responses_custom_tool_as_anthropic_compatibility_tool",
-                    ));
+                    push_anthropic_drop(drops, format!("$.tools[{index}].format"), Value::Object(format.clone()), "responses_custom_tool_as_anthropic_compatibility_tool");
                     "RouteCodex compatibility v3.custom_tool.anthropic_string_input_wrapper.v1: Anthropic does not natively enforce the source free-form custom-tool format; provide the exact raw string in the input field.".to_string()
                 }
             }
@@ -1073,11 +1050,10 @@ pub(super) fn responses_tool_choice_as_anthropic_tool_choice(
         .get("type")
         .and_then(Value::as_str)
         .and_then(|choice_type| {
-            routecodex_v3_config::table_fsm::select(
+            routecodex_v3_config::table_fsm::lookup_value(
                 RESPONSES_TOOL_CHOICE_OBJECT_SHAPES,
-                |&(row_type, _)| row_type == choice_type,
+                choice_type,
             )
-            .map(|(_, shape)| *shape)
         });
     let mut projected = match shape {
         Some(ToolChoiceObjectShape::NamedTool) => object

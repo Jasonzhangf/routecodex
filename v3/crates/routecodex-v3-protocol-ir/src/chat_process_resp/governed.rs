@@ -190,6 +190,15 @@ fn strip_tool_thinking_fields_from_parameter_value(value: &mut Value) {
     }
 }
 
+/// Strips recognizable tool-thinking fields in place. Returns whether any were present.
+fn strip_thinking_fields_when_present(parameter: &mut Value) -> bool {
+    if tool_thinking_fields_from_parameter_value(parameter).is_none() {
+        return false;
+    }
+    strip_tool_thinking_fields_from_parameter_value(parameter);
+    true
+}
+
 const RESP03_TOOL_THINKING_PAYLOAD_KEYS: &[(&str, bool)] = &[
     ("arguments", true),
     ("input", true),
@@ -528,85 +537,47 @@ fn string_path(value: &Value, path: &[&str]) -> Option<String> {
     current.as_str().map(str::to_owned)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GovernanceKind {
-    Responses,
-    OpenAiChat,
-    Gemini,
-    Anthropic,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ThinkHarvestKind {
-    Responses,
-    OpenAiChat,
-    Gemini,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ControlStripKind {
-    Responses,
-    OpenAiChat,
-}
+type GovernanceFn =
+    fn(&Value, ChatProcessTransportIntent) -> Result<Resp03ProtocolGovernance, Error>;
+type ThinkHarvestFn = fn(&mut Value) -> bool;
+type ControlStripFn = fn(&mut Value, &ToolMarkupDeclarations) -> Result<bool, Error>;
 
 struct ProtocolHandler {
     protocol: ChatProcessWireProtocol,
-    governance: GovernanceKind,
-    think_harvest: Option<ThinkHarvestKind>,
-    control_strip: Option<ControlStripKind>,
-}
-
-fn responses_governance(payload: &Value) -> Result<Resp03ProtocolGovernance, Error> {
-    build_responses_protocol_governance(payload)
-}
-
-fn openai_chat_governance(payload: &Value) -> Result<Resp03ProtocolGovernance, Error> {
-    build_openai_chat_protocol_governance(payload)
-}
-
-fn gemini_governance(
-    payload: &Value,
-    transport_intent: ChatProcessTransportIntent,
-) -> Result<Resp03ProtocolGovernance, Error> {
-    build_gemini_protocol_governance(payload, transport_intent)
-}
-
-fn anthropic_governance(_payload: &Value) -> Result<Resp03ProtocolGovernance, Error> {
-    Err(Error::ProviderProtocolResponseMalformed {
-        protocol: "anthropic",
-        reason: "Anthropic provider wire is not a Relay Chat Process response protocol",
-    })
+    governance: GovernanceFn,
+    think_harvest: Option<ThinkHarvestFn>,
+    control_strip: Option<ControlStripFn>,
 }
 
 // @table:protocols object=Resp03ProtocolHandler module=chat-process-resp
 const RESP03_PROTOCOL_HANDLERS: &[ProtocolHandler] = &[
     ProtocolHandler {
         protocol: ChatProcessWireProtocol::Responses,
-        governance: GovernanceKind::Responses,
-        think_harvest: Some(ThinkHarvestKind::Responses),
-        control_strip: Some(ControlStripKind::Responses),
+        governance: build_responses_protocol_governance,
+        think_harvest: Some(harvest_responses_think_blocks),
+        control_strip: Some(strip_responses_control_markers),
     },
     ProtocolHandler {
         protocol: ChatProcessWireProtocol::OpenAiChat,
-        governance: GovernanceKind::OpenAiChat,
-        think_harvest: Some(ThinkHarvestKind::OpenAiChat),
-        control_strip: Some(ControlStripKind::OpenAiChat),
+        governance: build_openai_chat_protocol_governance,
+        think_harvest: Some(harvest_openai_chat_think_blocks),
+        control_strip: Some(strip_openai_chat_control_markers),
     },
     ProtocolHandler {
         protocol: ChatProcessWireProtocol::Gemini,
-        governance: GovernanceKind::Gemini,
-        think_harvest: Some(ThinkHarvestKind::Gemini),
+        governance: build_gemini_protocol_governance,
+        think_harvest: Some(harvest_gemini_think_blocks),
         control_strip: None,
     },
     ProtocolHandler {
         protocol: ChatProcessWireProtocol::Anthropic,
-        governance: GovernanceKind::Anthropic,
+        governance: anthropic_protocol_unavailable,
         think_harvest: None,
         control_strip: None,
     },
     ProtocolHandler {
         protocol: ChatProcessWireProtocol::OpenAiImages,
-        governance: GovernanceKind::Anthropic,
+        governance: anthropic_protocol_unavailable,
         think_harvest: None,
         control_strip: None,
     },
@@ -619,36 +590,14 @@ fn protocol_handler(protocol: ChatProcessWireProtocol) -> &'static ProtocolHandl
     .expect("resp03 protocol handler table must cover every provider wire protocol")
 }
 
-fn run_governance(
-    kind: GovernanceKind,
-    payload: &Value,
-    transport_intent: ChatProcessTransportIntent,
+fn anthropic_protocol_unavailable(
+    _payload: &Value,
+    _transport_intent: ChatProcessTransportIntent,
 ) -> Result<Resp03ProtocolGovernance, Error> {
-    match kind {
-        GovernanceKind::Responses => responses_governance(payload),
-        GovernanceKind::OpenAiChat => openai_chat_governance(payload),
-        GovernanceKind::Gemini => gemini_governance(payload, transport_intent),
-        GovernanceKind::Anthropic => anthropic_governance(payload),
-    }
-}
-
-fn run_think_harvest(kind: ThinkHarvestKind, value: &mut Value) -> bool {
-    match kind {
-        ThinkHarvestKind::Responses => harvest_responses_think_blocks(value),
-        ThinkHarvestKind::OpenAiChat => harvest_openai_chat_think_blocks(value),
-        ThinkHarvestKind::Gemini => harvest_gemini_think_blocks(value),
-    }
-}
-
-fn run_control_strip(
-    kind: ControlStripKind,
-    value: &mut Value,
-    declarations: &ToolMarkupDeclarations,
-) -> Result<bool, Error> {
-    match kind {
-        ControlStripKind::Responses => strip_responses_control_markers(value, declarations),
-        ControlStripKind::OpenAiChat => strip_openai_chat_control_markers(value, declarations),
-    }
+    Err(Error::ProviderProtocolResponseMalformed {
+        protocol: "anthropic",
+        reason: "Anthropic provider wire is not a Relay Chat Process response protocol",
+    })
 }
 
 pub fn build_protocol_governance(
@@ -656,14 +605,13 @@ pub fn build_protocol_governance(
     payload: &Value,
     transport_intent: ChatProcessTransportIntent,
 ) -> Result<Resp03ProtocolGovernance, Error> {
-    run_governance(
-        protocol_handler(protocol).governance,
-        payload,
-        transport_intent,
-    )
+    (protocol_handler(protocol).governance)(payload, transport_intent)
 }
 
-fn build_responses_protocol_governance(payload: &Value) -> Result<Resp03ProtocolGovernance, Error> {
+fn build_responses_protocol_governance(
+    payload: &Value,
+    _transport_intent: ChatProcessTransportIntent,
+) -> Result<Resp03ProtocolGovernance, Error> {
     let object = payload
         .as_object()
         .ok_or(Error::ProviderResponseNotObject)?;
@@ -736,6 +684,7 @@ fn collect_responses_tool_calls(output: &[Value]) -> Result<Vec<ChatProcessToolC
 
 fn build_openai_chat_protocol_governance(
     payload: &Value,
+    _transport_intent: ChatProcessTransportIntent,
 ) -> Result<Resp03ProtocolGovernance, Error> {
     let choices = payload.get("choices").and_then(Value::as_array).ok_or(
         Error::ProviderProtocolResponseMalformed {
@@ -875,7 +824,7 @@ pub fn harvest_think_blocks(payload: &mut Value, protocol: ChatProcessWireProtoc
     }
     protocol_handler(protocol)
         .think_harvest
-        .is_some_and(|kind| run_think_harvest(kind, payload))
+        .is_some_and(|harvest| harvest(payload))
 }
 
 pub fn govern_control_markers(
@@ -887,7 +836,7 @@ pub fn govern_control_markers(
     }
     let declarations = ToolMarkupDeclarations::default();
     match protocol_handler(protocol).control_strip {
-        Some(kind) => run_control_strip(kind, payload, &declarations),
+        Some(strip) => strip(payload, &declarations),
         None => Ok(false),
     }
 }
@@ -1520,10 +1469,9 @@ fn strip_openai_chat_tool_thinking_delta(payload: &mut Value) {
             let Some(mut parameter) = parse_resp03_unambiguous_object(arguments) else {
                 continue;
             };
-            if tool_thinking_fields_from_parameter_value(&parameter).is_none() {
+            if !strip_thinking_fields_when_present(&mut parameter) {
                 continue;
             }
-            strip_tool_thinking_fields_from_parameter_value(&mut parameter);
             let Ok(redacted_arguments) = serde_json::to_string(&parameter) else {
                 continue;
             };
@@ -1599,8 +1547,8 @@ pub fn map_anthropic_tool_thinking_stream_event(
                 return;
             }
             if let Some(input) = block.get_mut("input") {
-                if input.is_object() && tool_thinking_fields_from_parameter_value(input).is_some() {
-                    strip_tool_thinking_fields_from_parameter_value(input);
+                if input.is_object() {
+                    strip_thinking_fields_when_present(input);
                 }
             }
         }
@@ -1920,29 +1868,23 @@ fn read_apply_patch_tool_name(row: &Map<String, Value>) -> Option<String> {
 }
 
 fn normalize_apply_patch_freeform_value_for_client(value: &Value) -> String {
-    match value {
-        Value::String(raw) => normalize_apply_patch_freeform_input_for_client(raw),
-        Value::Object(record) => record
-            .get("patch")
-            .or_else(|| record.get("input"))
-            .and_then(Value::as_str)
-            .map(ToString::to_string)
-            .unwrap_or_else(|| value.to_string()),
-        _ => value.to_string(),
-    }
-}
-
-fn normalize_apply_patch_freeform_input_for_client(arguments_text: &str) -> String {
-    let parsed = arguments_text.parse::<Value>().ok();
-    let Some(Value::Object(record)) = parsed else {
-        return arguments_text.to_string();
+    let (parsed, original_text): (Value, String) = match value {
+        Value::String(raw) => match serde_json::from_str::<Value>(raw).ok() {
+            Some(parsed) => (parsed, raw.to_string()),
+            None => return raw.to_string(),
+        },
+        Value::Object(_) => (value.clone(), value.to_string()),
+        _ => return value.to_string(),
+    };
+    let Some(record) = parsed.as_object() else {
+        return original_text;
     };
     record
         .get("patch")
         .or_else(|| record.get("input"))
         .and_then(Value::as_str)
         .map(ToString::to_string)
-        .unwrap_or_else(|| arguments_text.to_string())
+        .unwrap_or(original_text)
 }
 
 pub fn has_source_explicit_nonempty_summary(payload: &Value) -> bool {

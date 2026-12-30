@@ -12,16 +12,12 @@ use provider_compat_core::namespace_tools::{
 use serde_json::{Map, Value};
 use std::collections::{BTreeSet, HashMap};
 
-fn is_unmapped_openai_search_type(kind: Option<&str>) -> bool {
-    is_unmapped_openai_search_kind(kind)
-}
-
 fn is_hosted_web_search_choice(choice: &Value) -> bool {
     let kind = choice
         .get("type")
         .and_then(Value::as_str)
         .or_else(|| choice.as_str());
-    is_unmapped_openai_search_type(kind) || is_native_anthropic_search_tool(kind)
+    is_unmapped_openai_search_kind(kind) || is_native_anthropic_search_tool(kind)
 }
 
 fn choice_requires_tool(choice: &Value) -> bool {
@@ -32,14 +28,19 @@ fn choice_requires_tool(choice: &Value) -> bool {
     is_required_tool_choice_kind(kind)
 }
 
-pub fn omit_incompatible_native_search_declarations(
-    payload: &mut Value,
-    protocol: &str,
+fn push_unmapped_drop(
     drops: &mut Vec<OutboundProjectionDrop>,
+    path: &str,
+    value: Value,
+    drop_site: &str,
 ) {
-    crate::outbound_projection::omit_incompatible_native_search_declarations(
-        payload, protocol, drops,
-    );
+    drops.push(OutboundProjectionDrop::new(
+        "openai_chat",
+        path,
+        "unmapped_target_protocol_field_unrepresentable",
+        value,
+        drop_site,
+    ));
 }
 
 pub fn collect_tool_search_output_tools(payload: &Value) -> Result<Vec<Value>, String> {
@@ -277,17 +278,16 @@ pub fn project_openai_chat_provider_tools_with_drops(
             }
             continue;
         }
-        if is_unmapped_openai_search_type(tool_type) {
+        if is_unmapped_openai_search_kind(tool_type) {
             dropped_web_search = true;
             let path = format!("$.tools[{index}]");
             forbids_live_web_search |= tool_forbids_live_web_search(tool, &path)?;
-            drops.push(OutboundProjectionDrop::new(
-                "openai_chat",
-                path,
-                "unmapped_target_protocol_field_unrepresentable",
+            push_unmapped_drop(
+                drops,
+                &path,
                 tool.clone(),
                 "project_openai_chat_provider_tools_with_drops",
-            ));
+            );
         } else if let Some(normalized) =
             normalize_openai_chat_provider_tool_with_drops(tool, index, drops)?
         {
@@ -316,25 +316,23 @@ pub fn project_openai_chat_provider_tools_with_drops(
                 || (!retains_function_tool_search && is_named_tool_search_choice(choice))
         }) {
             if let Some(choice) = root.remove("tool_choice") {
-                drops.push(OutboundProjectionDrop::new(
-                    "openai_chat",
+                push_unmapped_drop(
+                    drops,
                     "$.tool_choice",
-                    "unmapped_target_protocol_field_unrepresentable",
                     choice,
                     "project_openai_chat_provider_tools_with_drops",
-                ));
+                );
             }
         }
     }
     if forbids_live_web_search {
         if let Some(existing_options) = root.remove("web_search_options") {
-            drops.push(OutboundProjectionDrop::new(
-                "openai_chat",
+            push_unmapped_drop(
+                drops,
                 "$.web_search_options",
-                "unmapped_target_protocol_field_unrepresentable",
                 existing_options,
                 "project_openai_chat_provider_tools_with_drops",
-            ));
+            );
         }
     }
     if root.get("tool_choice").is_some_and(|choice| {
@@ -431,13 +429,12 @@ fn normalize_openai_chat_custom_tool(
     // 同样仅记录诊断并省略。
     for (key, value) in row {
         if !is_retained_custom_tool_field(key.as_str()) {
-            drops.push(OutboundProjectionDrop::new(
-                "openai_chat",
-                format!("{path}.{key}"),
-                "unmapped_target_protocol_field_unrepresentable",
+            push_unmapped_drop(
+                drops,
+                &format!("{path}.{key}"),
                 value.clone(),
                 "normalize_openai_chat_custom_tool",
-            ));
+            );
         }
     }
     let name = row
@@ -485,25 +482,23 @@ fn normalize_openai_chat_tool_search(
             // 仅 client-executed tool_search 拥有合法 function 兼容性映射；
             // 显式 server-executed（或其他非 client 模式）在 Chat wire 无等效表示，
             // 不能伪装成客户端可调用函数工具，只能诊断并省略该声明。
-            drops.push(OutboundProjectionDrop::new(
-                "openai_chat",
-                path.to_string(),
-                "unmapped_target_protocol_field_unrepresentable",
+            push_unmapped_drop(
+                drops,
+                path,
                 Value::Object(row.clone()),
                 "normalize_openai_chat_tool_search",
-            ));
+            );
             return Ok(None);
         }
     }
     for (key, value) in row {
         if !is_retained_tool_search_field(key.as_str()) {
-            drops.push(OutboundProjectionDrop::new(
-                "openai_chat",
-                format!("{path}.{key}"),
-                "unmapped_target_protocol_field_unrepresentable",
+            push_unmapped_drop(
+                drops,
+                &format!("{path}.{key}"),
                 value.clone(),
                 "normalize_openai_chat_tool_search",
-            ));
+            );
         }
     }
     let mut function_row = Map::new();

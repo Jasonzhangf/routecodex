@@ -392,3 +392,21 @@
 - runtime 明确保留的最小边界与原因：`hub_v1` typed request/response struct、entry/transport/provider 枚举与枚举映射、`ProviderRespCompat02ProviderCompat` raw 读写、`Arc<Value>` payload take/set、`V3HubResponsesAcceptedChatContribution` 兼容结构；outbound 的 `V3OutboundTargetProtocol` 别名、Responses/Anthropic entry 校验表、Gemini preprojection `include!` 与 runtime drop adapter、transport intent chip 及 `provider_req_compat_06` drop 映射；response 侧 Gemini 业务响应投影仍走 runtime `gemini_responses_codec`。这些边界依赖 runtime enum/typed struct/typed error/drop context，不下沉到 protocol-ir。
 - 地图与预算更新（已重基并保留 §8.23–§8.25）：`v3-function-map.yml` 将 Anthropic codec owner 改为 protocol-ir 并登记四个新模块及 runtime 薄壳 owner_boundary；`v3-mainline-call-map.yml` 重映射 outbound dispatch 与 Anthropic protocol-ir 边；`v3-verification-map.yml` 与 `v3-resource-operation-map.yml` 清理旧文件路径并登记新模块；`v3.protocol_request_field_projection.modules.yml` 更新 owner/paths；LOC 预算更新 protocol-ir 为 49163，全库生产 LOC 198548（相对 198637 基线净减 89），runtime 生产 LOC 48737（较 75661 基线减少 26924，本任务较迁移前净减 839）。
 - 验证：`cargo check` 零 warning；protocol-ir 全量测试通过（含新模块对等测试）；runtime lib 测试与 Responses/Anthropic/OpenAI Chat/Gemini relay 及 field parity 集成回归通过；`appsdk verify .` reuse clean（0 findings）；P0 payload guard、contract drift 与 `verify:v3-architecture-ci` 21/21 全绿；未安装或重启运行态。
+
+### 8.27 已落地进度：Protocol IR SSE/Stream 状态机与中间处理净删消融（2026-12-30）
+
+- 基线 `main` `15fe2be5e3`，独立 worktree 完成；合入最新 `origin/main`（`107d38643e`，含 engine/direct/runtime 并行消融与 refill 修复）后重基预算，仅保留 `routecodex-v3-protocol-ir` 内消融变更，未触碰 `engine.rs`、runtime、运行态安装/重启。
+- 状态机与 SSE 树物理消融：
+  - `sse_trees/sse_terminal_fsm.rs` 439 → 130 生产 LOC：删除无生产消费者的 12 行转移表、plan/guard/公开包装与死 API，保留 `ObserveTerminal -> Terminal`、`ReceiveStart -> Streaming`、`ReceiveDelta AwaitingStart -> Streaming`、`ReceivePing` 保持语义；`sse_table_engine.rs` 收敛到终态 FSM 唯一实现并删除旧副本。
+  - `sse_trees/openai_chat_sse_tree.rs` 1357 → 1146、`responses_sse_tree.rs` 1465 → 1272：JSON document 改为 Value-backed，删除 `V3OpenAiChatJsonChoice/Message/Content/ContentPart/ToolCall`、16 变体 `TypedOutputItem`、`ItemPayload`、`MessageContentPart`、`ReasoningSummary`、`V3ResponsesSseUsage`、`V3ResponsesSseResponseError` 等层级，保留外部 reducer/projection API、拒绝边界、字段规范化顺序与扩展保留；合并 usage/part 解析重复 helper。
+  - `relay_sse.rs` 1212 → 1178：删除只写不读 `ClientItemState.tool_meta_emitted`，抽 `emit_content_delta`/`emit_reasoning_delta`/`emit_deferred_usage` 替换多条投影路径重复块；`anthropic_stream.rs` 969 → 910：复用共享 `V3SseExtension`/字段 helper/扩展收集与序列化，删除只写不读 metadata 字段；保留 Anthropic 本地严格 FSM 及三张 delta 表。
+  - `relay_provider_sse.rs`、`provider_sse_json_codec.rs`、`stream_accumulator.rs`：删除无消费者 `Default`/accessor/包装和只写状态字段，保留四协议 materializer 独立终态语义。
+- 中间处理与协议投影收敛：
+  - `chat_process_resp/governed.rs` 1981 → 1923：三枚协议路由 enum + 三个 match 调度器折叠为 `ProtocolHandler` 函数指针表；合并 apply_patch 归一化与 thinking 字段剥离 helper。
+  - `gemini_request_outbound.rs` 1551 → 1476、`gemini_request_inbound.rs` 1066 → 1053：共享 native/generic 消息 call-name 收集与 binding path 解码，合并 image/file/obj/arr/lookup helper。
+  - `tool_markup/harvest.rs`+`sse_rewrite.rs`、`provider_business_content.rs`：共享 harvested 工具调用分解与字段索引 helper，合并 Gemini 非空对象 part 判定。
+  - `anthropic_codec.rs`/`responses_to_anthropic.rs`/`anthropic_response_outbound.rs`/`anthropic_request_field_projection.rs`：drop 构造与 SSE block frame helper 收敛，删除 6 个零生产者错误变体。
+  - `responses_request_inbound.rs` 1921 → 1867：本地重复 `table_fsm` 改为共享 `routecodex-v3-config::table_fsm`，table 查询闭包下沉共享 helper；`registry.rs` 1141 → 994、`hooks.rs` 68 → 38、`diagnostics.rs` 134 → 129：删除重复 Hook 校验与死 `MissingProtocolTable`，校验错误构造闭包化；各 request/response outbound 文件清理恒等包装/死形参/重复 helper。
+- 等价验证：`cargo fmt --all --check`、`cargo check -p routecodex-v3-protocol-ir -p routecodex-v3-runtime`（0 error/0 warning）、protocol-ir lib 235/235、protocol-ir 集成 383/383、runtime lib 300/300 与 runtime tests 563/563（1 ignored）全绿；未修改任何集成测试断言。
+- 预算与缺口：与最新 `origin/main`（`107d38643e`）合并后，`routecodex-v3-protocol-ir` 生产 LOC 更新为 44945（main 46390 基础上再减 1445）；全库生产 LOC 191640（相对当前 193087 基线净减 1447，`nonempty` 181941）。本任务相对原 `15fe2be5e3` 基线实测消融贡献为 -1533 行；相对合入后的当前基线 -1447 行，未达到 ≥2000 行硬目标，当前基线缺口 553 行。经多轮逐文件审计，剩余大块为 token/白名单/state-machine parity 逻辑与受 chip/table 门禁保护的表及字段；继续删除需要跨协议共享 codec 或开放受保护文件/运行态属主，未越界强行削减。
+- 未安装或重启运行态；PR/CI 状态以交付回执为准。

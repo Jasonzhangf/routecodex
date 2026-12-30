@@ -9,11 +9,6 @@ pub enum ProtocolIrError {
     Schema(String),
     #[error("invalid adapter registry: {0}")]
     Registry(String),
-    #[error("protocol {protocol} is missing {direction} adapter table")]
-    MissingProtocolTable {
-        protocol: ProtocolId,
-        direction: Direction,
-    },
     #[error("adapter table {table_id} is missing node {node} for {direction}")]
     MissingNodeTable {
         table_id: String,

@@ -40,7 +40,6 @@ struct ClientItemState {
     emitted_refusal: String,
     emitted_reasoning: String,
     tool_calls_emitted: bool,
-    tool_meta_emitted: bool,
 }
 
 /// Protocol-neutral Relay SSE mainchain.
@@ -358,6 +357,46 @@ impl RelaySseMainchain {
         Ok(self.chat_chunk(delta, finish_reason))
     }
 
+    fn emit_delta(
+        &mut self,
+        output: &mut Vec<Value>,
+        index: usize,
+        delta: &str,
+        reasoning: bool,
+    ) -> Result<(), String> {
+        let state = self.items_state.entry(index).or_default();
+        if reasoning {
+            state.emitted_reasoning.push_str(delta);
+        } else {
+            state.emitted_content.push_str(delta);
+        }
+        let event = if reasoning {
+            StreamEvent::ReasoningDelta {
+                index: 0,
+                delta: delta.to_owned(),
+            }
+        } else {
+            StreamEvent::ContentDelta {
+                index: 0,
+                part_index: 0,
+                delta: delta.to_owned(),
+            }
+        };
+        output.push(self.emit_encoded_delta(event, None)?);
+        Ok(())
+    }
+
+    fn emit_deferred_usage(&mut self, output: &mut Vec<Value>) {
+        if let Some(usage) = self.usage_state.as_ref() {
+            if let Some(usage_json) = self.usage_canonical_json(usage) {
+                if let Some(chunk) = self.chat_usage_chunk(&usage_json) {
+                    self.usage_emitted = true;
+                    output.push(chunk);
+                }
+            }
+        }
+    }
+
     fn ensure_role_emitted(
         &mut self,
         id: Option<String>,
@@ -445,8 +484,6 @@ impl RelaySseMainchain {
                     Item::ToolCall(call) => {
                         self.active_blocks.insert(index, "tool_use".to_string());
                         let tool_index = self.assign_tool_index(index);
-                        let state = self.items_state.entry(index).or_default();
-                        state.tool_meta_emitted = true;
                         self.emitted_tool_call = true;
                         let delta = self.encode_chat_tool_delta(
                             tool_index,
@@ -506,19 +543,7 @@ impl RelaySseMainchain {
                         ));
                     }
                 }
-                self.items_state
-                    .entry(index)
-                    .or_default()
-                    .emitted_content
-                    .push_str(&delta);
-                output.push(self.emit_encoded_delta(
-                    StreamEvent::ContentDelta {
-                        index: 0,
-                        part_index: 0,
-                        delta: delta.clone(),
-                    },
-                    None,
-                )?);
+                self.emit_delta(&mut output, index, &delta, false)?;
             }
             StreamEvent::ReasoningDelta { index, delta } => {
                 self.require_anthropic_started("content_block_delta")?;
@@ -533,18 +558,7 @@ impl RelaySseMainchain {
                         return Err(format!("Anthropic content block {index} has no start"));
                     }
                 }
-                self.items_state
-                    .entry(index)
-                    .or_default()
-                    .emitted_reasoning
-                    .push_str(&delta);
-                output.push(self.emit_encoded_delta(
-                    StreamEvent::ReasoningDelta {
-                        index: 0,
-                        delta: delta.clone(),
-                    },
-                    None,
-                )?);
+                self.emit_delta(&mut output, index, &delta, true)?;
             }
             StreamEvent::ToolCallDelta {
                 index,
@@ -651,19 +665,7 @@ impl RelaySseMainchain {
             }
             StreamEvent::ContentDelta { index, delta, .. } => {
                 self.ensure_role_emitted(None, None, &mut output)?;
-                self.items_state
-                    .entry(index)
-                    .or_default()
-                    .emitted_content
-                    .push_str(&delta);
-                output.push(self.emit_encoded_delta(
-                    StreamEvent::ContentDelta {
-                        index: 0,
-                        part_index: 0,
-                        delta: delta.clone(),
-                    },
-                    None,
-                )?);
+                self.emit_delta(&mut output, index, &delta, false)?;
             }
             StreamEvent::ReasoningDelta { index, delta } => {
                 self.ensure_role_emitted(None, None, &mut output)?;
@@ -685,18 +687,7 @@ impl RelaySseMainchain {
                         delta.insert(0, '\n');
                     }
                 }
-                self.items_state
-                    .entry(index)
-                    .or_default()
-                    .emitted_reasoning
-                    .push_str(&delta);
-                output.push(self.emit_encoded_delta(
-                    StreamEvent::ReasoningDelta {
-                        index: 0,
-                        delta: delta.clone(),
-                    },
-                    None,
-                )?);
+                self.emit_delta(&mut output, index, &delta, true)?;
             }
             StreamEvent::ToolCallDelta { .. } => {}
             StreamEvent::ItemAdded { index, .. } => {
@@ -753,14 +744,7 @@ impl RelaySseMainchain {
                 self.terminal_finish_reason = finish_reason.map(str::to_owned);
                 self.phase = ClientPhase::Completed;
                 output.push(self.chat_chunk(json!({}), finish_reason));
-                if let Some(usage) = self.usage_state.as_ref() {
-                    if let Some(usage_json) = self.usage_canonical_json(usage) {
-                        if let Some(chunk) = self.chat_usage_chunk(&usage_json) {
-                            self.usage_emitted = true;
-                            output.push(chunk);
-                        }
-                    }
-                }
+                self.emit_deferred_usage(&mut output);
                 let _ = extensions;
             }
             StreamEvent::Usage { usage } => {
@@ -803,34 +787,11 @@ impl RelaySseMainchain {
             }
             StreamEvent::ContentDelta { index, delta, .. } => {
                 self.ensure_role_emitted(None, None, &mut output)?;
-                self.items_state
-                    .entry(index)
-                    .or_default()
-                    .emitted_content
-                    .push_str(&delta);
-                output.push(self.emit_encoded_delta(
-                    StreamEvent::ContentDelta {
-                        index: 0,
-                        part_index: 0,
-                        delta: delta.clone(),
-                    },
-                    None,
-                )?);
+                self.emit_delta(&mut output, index, &delta, false)?;
             }
             StreamEvent::ReasoningDelta { index, delta } => {
                 self.ensure_role_emitted(None, None, &mut output)?;
-                self.items_state
-                    .entry(index)
-                    .or_default()
-                    .emitted_reasoning
-                    .push_str(&delta);
-                output.push(self.emit_encoded_delta(
-                    StreamEvent::ReasoningDelta {
-                        index: 0,
-                        delta: delta.clone(),
-                    },
-                    None,
-                )?);
+                self.emit_delta(&mut output, index, &delta, true)?;
             }
             StreamEvent::ToolCallDelta {
                 index,
@@ -841,7 +802,6 @@ impl RelaySseMainchain {
                 self.ensure_role_emitted(None, None, &mut output)?;
                 let tool_index = self.assign_tool_index(index);
                 let state = self.items_state.entry(index).or_default();
-                state.tool_meta_emitted = true;
                 state.tool_calls_emitted = true;
                 self.emitted_tool_call = true;
                 let delta = self.encode_chat_tool_delta(
@@ -867,14 +827,7 @@ impl RelaySseMainchain {
                 self.terminal_finish_reason = finish.clone();
                 self.phase = ClientPhase::Completed;
                 output.push(self.chat_chunk(json!({}), finish.as_deref()));
-                if let Some(usage) = self.usage_state.as_ref() {
-                    if let Some(usage_json) = self.usage_canonical_json(usage) {
-                        if let Some(chunk) = self.chat_usage_chunk(&usage_json) {
-                            self.usage_emitted = true;
-                            output.push(chunk);
-                        }
-                    }
-                }
+                self.emit_deferred_usage(&mut output);
             }
             StreamEvent::Usage { usage } => {
                 self.merge_usage_state(&usage);
@@ -1015,7 +968,6 @@ impl RelaySseMainchain {
                     return Ok(output);
                 }
                 state.tool_calls_emitted = true;
-                state.tool_meta_emitted = true;
                 self.emitted_tool_call = true;
                 let tool_index = self.assign_tool_index(index);
                 let arguments = call

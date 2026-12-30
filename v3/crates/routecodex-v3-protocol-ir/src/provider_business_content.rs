@@ -269,25 +269,23 @@ pub fn gemini_attempt_has_deliverable_business_content(response: &Value) -> bool
     })
 }
 
+const GEMINI_BUSINESS_OBJECT_KEYS: &[&str] = &[
+    "functionCall",
+    "inlineData",
+    "executableCode",
+    "codeExecutionResult",
+];
+
+fn non_empty_object(value: &Value) -> bool {
+    value.as_object().is_some_and(|object| !object.is_empty())
+}
+
 fn gemini_part_has_deliverable_content(part: &Value) -> bool {
     (part.get("thought").and_then(Value::as_bool) != Some(true)
         && has_visible_text(part.get("text")))
-        || part
-            .get("functionCall")
-            .and_then(Value::as_object)
-            .is_some_and(|call| !call.is_empty())
-        || part
-            .get("inlineData")
-            .and_then(Value::as_object)
-            .is_some_and(|data| !data.is_empty())
-        || part
-            .get("executableCode")
-            .and_then(Value::as_object)
-            .is_some_and(|code| !code.is_empty())
-        || part
-            .get("codeExecutionResult")
-            .and_then(Value::as_object)
-            .is_some_and(|result| !result.is_empty())
+        || GEMINI_BUSINESS_OBJECT_KEYS
+            .iter()
+            .any(|key| part.get(*key).is_some_and(non_empty_object))
         || part.as_object().is_some_and(|row| {
             row.iter().any(|(key, value)| {
                 !contains_key(GEMINI_KNOWN_BUSINESS_PART_FIELDS, key.as_str())

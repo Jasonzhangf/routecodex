@@ -448,16 +448,7 @@ pub fn rewrite_v3_direct_dsml_attempt(
             return Ok(None);
         };
         for frame in decoded {
-            let data = frame
-                .frame()
-                .fields()
-                .iter()
-                .filter_map(|f| match f {
-                    SseField::Named { name, value } if name == "data" => Some(value.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
+            let data = frame_data(&frame);
             let value = serde_json::from_str::<Value>(&data).ok();
             events.push((frame, value));
         }
@@ -718,6 +709,30 @@ fn planned_output_item(item: &Value, plans: &[Replacement]) -> bool {
         .any(|planned| planned == item)
 }
 
+fn indexes_matching_field(original_items: &[Value], field: &str, value: &str) -> Vec<usize> {
+    original_items
+        .iter()
+        .enumerate()
+        .filter(|(_, original)| original[field].as_str() == Some(value))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn frame_data(frame: &routecodex_v3_sse::SseTransportIn03ValidatedFrameStream) -> String {
+    frame
+        .frame()
+        .fields()
+        .iter()
+        .filter_map(|f| match f {
+            routecodex_v3_sse::SseField::Named { name, value } if name == "data" => {
+                Some(value.as_str())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn render_rewritten_output(
     original_items: &[Value],
     original_raw: &[Box<serde_json::value::RawValue>],
@@ -746,24 +761,12 @@ fn render_rewritten_output(
         }
         if candidates.is_empty() {
             if let Some(id) = item["id"].as_str() {
-                candidates.extend(
-                    original_items
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, original)| original["id"].as_str() == Some(id))
-                        .map(|(index, _)| index),
-                );
+                candidates = indexes_matching_field(original_items, "id", id);
             }
         }
         if candidates.is_empty() {
             if let Some(call_id) = item["call_id"].as_str() {
-                candidates.extend(
-                    original_items
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, original)| original["call_id"].as_str() == Some(call_id))
-                        .map(|(index, _)| index),
-                );
+                candidates = indexes_matching_field(original_items, "call_id", call_id);
             }
         }
         candidates.dedup();
@@ -783,16 +786,7 @@ fn render_original_event(
     association: &TerminalAssociation,
 ) -> Option<Vec<u8>> {
     use routecodex_v3_sse::*;
-    let data = frame
-        .frame()
-        .fields()
-        .iter()
-        .filter_map(|f| match f {
-            SseField::Named { name, value } if name == "data" => Some(value.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
+    let data = frame_data(frame);
     let original: Value = serde_json::from_str(&data).ok()?;
     let mut raw: RawObject = serde_json::from_str(&data).ok()?;
     for key in ["output_index", "sequence_number"] {
@@ -933,25 +927,7 @@ fn rewrite_chat_direct_sse_attempt<T>(
         return Ok(None);
     }
 
-    let mut kept_text = String::new();
-    let mut harvested_calls = Vec::new();
-    for seg in scan.segments {
-        match seg {
-            crate::tool_markup::ToolMarkupSegment::Text(t) => kept_text.push_str(t),
-            crate::tool_markup::ToolMarkupSegment::Calls(calls) => {
-                for call in calls {
-                    if declarations.get(call.wire_name).is_none() {
-                        continue;
-                    }
-                    let call_id = call
-                        .call_id
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| fresh_id("call"));
-                    harvested_calls.push((call_id, call.wire_name.to_string(), call.arguments));
-                }
-            }
-        }
-    }
+    let (kept_text, harvested_calls) = split_harvested(&scan, declarations);
 
     let make_chunk = |delta: Value, finish_reason: Value| -> Option<Vec<u8>> {
         let mut obj = json!({
@@ -1097,6 +1073,14 @@ fn encode_fields(fields: Vec<routecodex_v3_sse::SseField>) -> Option<Vec<u8>> {
     Some(build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&validated).into_bytes())
 }
 
+macro_rules! push_or {
+    ($out:expr, $seq:expr, $event:expr $(,)?) => {
+        if !push_event($out, $seq, $event) {
+            return false;
+        }
+    };
+}
+
 fn push_event(output: &mut Vec<Vec<u8>>, sequence: &mut u64, mut event: Value) -> bool {
     use routecodex_v3_sse::*;
     event["sequence_number"] = (*sequence).into();
@@ -1129,13 +1113,11 @@ fn emit_item(output: &mut Vec<Vec<u8>>, sequence: &mut u64, index: usize, item: 
     } else {
         added["content"] = json!([]);
     }
-    if !push_event(
+    push_or!(
         output,
         sequence,
         json!({"type":"response.output_item.added","output_index":index,"item":added}),
-    ) {
-        return false;
-    }
+    );
     if routecodex_v3_config::table_fsm::contains_key_opt(
         RESPONSES_FUNCTION_CALL_ITEM_TYPES,
         item["type"].as_str(),
@@ -1150,9 +1132,7 @@ fn emit_item(output: &mut Vec<Vec<u8>>, sequence: &mut u64, index: usize, item: 
             } else {
                 "arguments"
             }] = item["arguments"].clone();
-            if !push_event(output, sequence, event) {
-                return false;
-            }
+            push_or!(output, sequence, event);
         }
     } else if let Some(parts) = item["content"].as_array() {
         for (ci, part) in parts.iter().enumerate() {
@@ -1163,39 +1143,31 @@ fn emit_item(output: &mut Vec<Vec<u8>>, sequence: &mut u64, index: usize, item: 
             ) {
                 added_part["text"] = "".into();
             }
-            if !push_event(
+            push_or!(
                 output,
                 sequence,
                 json!({"type":"response.content_part.added","output_index":index,"item_id":item["id"],"content_index":ci,"part":added_part}),
-            ) {
-                return false;
-            }
+            );
             if routecodex_v3_config::table_fsm::contains_key_opt(
                 RESPONSES_TEXT_PART_TYPES,
                 part["type"].as_str(),
             ) {
-                if !push_event(
+                push_or!(
                     output,
                     sequence,
                     json!({"type":"response.output_text.delta","output_index":index,"item_id":item["id"],"content_index":ci,"delta":part["text"]}),
-                ) {
-                    return false;
-                }
-                if !push_event(
+                );
+                push_or!(
                     output,
                     sequence,
                     json!({"type":"response.output_text.done","output_index":index,"item_id":item["id"],"content_index":ci,"text":part["text"]}),
-                ) {
-                    return false;
-                }
+                );
             }
-            if !push_event(
+            push_or!(
                 output,
                 sequence,
                 json!({"type":"response.content_part.done","output_index":index,"item_id":item["id"],"content_index":ci,"part":part}),
-            ) {
-                return false;
-            }
+            );
         }
     }
     push_event(
@@ -1365,13 +1337,11 @@ fn resume_emitted_items(
             ) {
                 added_part["text"] = "".into();
             }
-            if !push_event(
+            push_or!(
                 output,
                 sequence,
                 json!({"type":"response.content_part.added","output_index":index,"item_id":first["id"],"content_index":content_index,"part":added_part}),
-            ) {
-                return false;
-            }
+            );
         }
         if routecodex_v3_config::table_fsm::contains_key_opt(
             RESPONSES_TEXT_PART_TYPES,

@@ -2,7 +2,7 @@
 use crate::tool_markup::V3DirectResponseHookFailure;
 use crate::tool_markup::{
     scan_tool_markup, ParsedToolCall, ToolMarkupDeclarations, ToolMarkupIdentity, ToolMarkupKind,
-    ToolMarkupParamKind, ToolMarkupSegment,
+    ToolMarkupParamKind, ToolMarkupScan, ToolMarkupSegment,
 };
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -165,13 +165,6 @@ pub struct Replacement {
     pub old: usize,
     pub start: usize,
     pub items: Vec<Value>,
-}
-
-pub fn normalize(
-    payload: &mut Value,
-    context: &V3DirectDsmlContext,
-) -> Result<Vec<Replacement>, V3DirectResponseHookFailure> {
-    normalize_with_protected(payload, context, &HashSet::new())
 }
 
 fn complete_native_call(item: &Value) -> bool {
@@ -381,6 +374,32 @@ pub(super) fn context_declarations(context: &V3DirectDsmlContext) -> &ToolMarkup
     &context.declarations
 }
 
+pub(crate) fn split_harvested(
+    scan: &ToolMarkupScan,
+    declarations: &ToolMarkupDeclarations,
+) -> (String, Vec<(String, String, String)>) {
+    let mut kept_text = String::new();
+    let mut harvested = Vec::new();
+    for seg in &scan.segments {
+        match seg {
+            ToolMarkupSegment::Text(t) => kept_text.push_str(t),
+            ToolMarkupSegment::Calls(calls) => {
+                for call in calls {
+                    if declarations.get(call.wire_name).is_none() {
+                        continue;
+                    }
+                    let call_id = call
+                        .call_id
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| fresh_id("call"));
+                    harvested.push((call_id, call.wire_name.to_owned(), call.arguments.clone()));
+                }
+            }
+        }
+    }
+    (kept_text, harvested)
+}
+
 fn normalize_chat_choices(
     payload: &mut Value,
     context: &V3DirectDsmlContext,
@@ -413,32 +432,20 @@ fn normalize_chat_choices(
         if !has_calls && !scan.removed_label && !scan.opener_label {
             continue;
         }
-        let mut kept_text = String::new();
-        let mut harvested_calls = Vec::new();
-        for seg in scan.segments {
-            match seg {
-                ToolMarkupSegment::Text(t) => kept_text.push_str(t),
-                ToolMarkupSegment::Calls(calls) => {
-                    for call in calls {
-                        if context.declarations.get(call.wire_name).is_none() {
-                            continue;
-                        }
-                        let call_id = call
-                            .call_id
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| fresh_id("call"));
-                        harvested_calls.push(json!({
-                            "id": call_id,
-                            "type": "function",
-                            "function": {
-                                "name": call.wire_name,
-                                "arguments": call.arguments,
-                            }
-                        }));
+        let (kept_text, harvested) = split_harvested(&scan, &context.declarations);
+        let harvested_calls: Vec<Value> = harvested
+            .into_iter()
+            .map(|(call_id, name, arguments)| {
+                json!({
+                    "id": call_id,
+                    "type": "function",
+                    "function": {
+                        "name": name,
+                        "arguments": arguments,
                     }
-                }
-            }
-        }
+                })
+            })
+            .collect();
         if kept_text.is_empty() && !harvested_calls.is_empty() {
             message.insert("content".to_string(), Value::Null);
         } else {
@@ -466,7 +473,7 @@ pub fn normalize_v3_direct_dsml_response(
     if payload.get("choices").and_then(Value::as_array).is_some() {
         return normalize_chat_choices(payload, context);
     }
-    normalize(payload, context).map(|_| ())
+    normalize_with_protected(payload, context, &HashSet::new()).map(|_| ())
 }
 
 /// The event-level extension keys the synthesized replacement events keep.

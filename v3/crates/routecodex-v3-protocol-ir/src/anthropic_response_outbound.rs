@@ -71,10 +71,9 @@ const RESPONSES_OUTPUT_ITEM_KINDS: &[(&str, ResponsesOutputItemKind)] = &[
 ];
 
 fn responses_output_item_kind(item_type: Option<&str>) -> Option<ResponsesOutputItemKind> {
-    routecodex_v3_config::table_fsm::select(RESPONSES_OUTPUT_ITEM_KINDS, |(candidate, _)| {
-        Some(*candidate) == item_type
+    item_type.and_then(|item_type| {
+        routecodex_v3_config::table_fsm::lookup_value(RESPONSES_OUTPUT_ITEM_KINDS, item_type)
     })
-    .map(|(_, kind)| *kind)
 }
 
 // @table:decisions object=ResponsesMessagePartTextFields module=anthropic-codec
@@ -83,11 +82,11 @@ const RESPONSES_MESSAGE_PART_TEXT_FIELDS: &[(&str, &str)] =
 
 fn responses_message_part_text(part: &Value) -> Option<&Value> {
     let part_type = part.get("type").and_then(Value::as_str)?;
-    let (_, field) = routecodex_v3_config::table_fsm::select(
+    let field = routecodex_v3_config::table_fsm::lookup_value(
         RESPONSES_MESSAGE_PART_TEXT_FIELDS,
-        |(candidate, _)| *candidate == part_type,
+        part_type,
     )?;
-    part.get(*field)
+    part.get(field)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,10 +115,9 @@ const ANTHROPIC_CONTENT_BLOCK_SSE_KINDS: &[(&str, AnthropicContentBlockKind)] = 
 ];
 
 fn anthropic_content_block_kind(part_type: Option<&str>) -> Option<AnthropicContentBlockKind> {
-    routecodex_v3_config::table_fsm::select(ANTHROPIC_CONTENT_BLOCK_SSE_KINDS, |(candidate, _)| {
-        Some(*candidate) == part_type
+    part_type.and_then(|part_type| {
+        routecodex_v3_config::table_fsm::lookup_value(ANTHROPIC_CONTENT_BLOCK_SSE_KINDS, part_type)
     })
-    .map(|(_, kind)| *kind)
 }
 
 fn project_responses_message_to_anthropic(
@@ -418,20 +416,11 @@ fn project_v3_anthropic_message_as_sse_events(
         match anthropic_content_block_kind(part.get("type").and_then(Value::as_str)) {
             Some(AnthropicContentBlockKind::Text) => {
                 let text = part.get("text").and_then(Value::as_str).unwrap_or("");
-                events.push(json!({
-                    "event":"content_block_start",
-                    "data":{"type":"content_block_start","index":index,"content_block":{"type":"text","text":""}}
-                }));
+                events.push(block_start(index, json!({"type":"text","text":""})));
                 if !text.is_empty() {
-                    events.push(json!({
-                        "event":"content_block_delta",
-                        "data":{"type":"content_block_delta","index":index,"delta":{"type":"text_delta","text":text}}
-                    }));
+                    events.push(block_delta(index, json!({"type":"text_delta","text":text})));
                 }
-                events.push(json!({
-                    "event":"content_block_stop",
-                    "data":{"type":"content_block_stop","index":index}
-                }));
+                events.push(block_stop(index));
             }
             Some(AnthropicContentBlockKind::Thinking) => {
                 let thinking = part
@@ -441,26 +430,20 @@ fn project_v3_anthropic_message_as_sse_events(
                     .ok_or(V3AnthropicCodecError::MalformedField {
                         field: "reasoning content",
                     })?;
-                events.push(json!({
-                    "event":"content_block_start",
-                    "data":{"type":"content_block_start","index":index,"content_block":{"type":"thinking","thinking":""}}
-                }));
+                events.push(block_start(index, json!({"type":"thinking","thinking":""})));
                 if !thinking.is_empty() {
-                    events.push(json!({
-                        "event":"content_block_delta",
-                        "data":{"type":"content_block_delta","index":index,"delta":{"type":"thinking_delta","thinking":thinking}}
-                    }));
+                    events.push(block_delta(
+                        index,
+                        json!({"type":"thinking_delta","thinking":thinking}),
+                    ));
                 }
                 if let Some(signature) = optional_anthropic_reasoning_string(part, "signature")? {
-                    events.push(json!({
-                        "event":"content_block_delta",
-                        "data":{"type":"content_block_delta","index":index,"delta":{"type":"signature_delta","signature":signature}}
-                    }));
+                    events.push(block_delta(
+                        index,
+                        json!({"type":"signature_delta","signature":signature}),
+                    ));
                 }
-                events.push(json!({
-                    "event":"content_block_stop",
-                    "data":{"type":"content_block_stop","index":index}
-                }));
+                events.push(block_stop(index));
             }
             Some(AnthropicContentBlockKind::RedactedThinking) => {
                 let data = part
@@ -471,24 +454,15 @@ fn project_v3_anthropic_message_as_sse_events(
                     .ok_or(V3AnthropicCodecError::MalformedField {
                         field: "reasoning content",
                     })?;
-                events.push(json!({
-                    "event":"content_block_start",
-                    "data":{"type":"content_block_start","index":index,"content_block":{"type":"redacted_thinking","data":data}}
-                }));
-                events.push(json!({
-                    "event":"content_block_stop",
-                    "data":{"type":"content_block_stop","index":index}
-                }));
+                events.push(block_start(
+                    index,
+                    json!({"type":"redacted_thinking","data":data}),
+                ));
+                events.push(block_stop(index));
             }
             Some(AnthropicContentBlockKind::Passthrough) => {
-                events.push(json!({
-                    "event":"content_block_start",
-                    "data":{"type":"content_block_start","index":index,"content_block":part}
-                }));
-                events.push(json!({
-                    "event":"content_block_stop",
-                    "data":{"type":"content_block_stop","index":index}
-                }));
+                events.push(block_start(index, part.clone()));
+                events.push(block_stop(index));
             }
             Some(AnthropicContentBlockKind::ToolUse) => {
                 let _id = part
@@ -518,19 +492,12 @@ fn project_v3_anthropic_message_as_sse_events(
                 }
                 let mut start_part = part.clone();
                 start_part["input"] = json!({});
-                events.push(json!({
-                    "event":"content_block_start",
-                    "data":{"type":"content_block_start","index":index,"content_block":start_part}
-                }));
-                events.push(json!({
-                    "event":"content_block_delta",
-                    "data":{"type":"content_block_delta","index":index,
-                        "delta":{"type":"input_json_delta","partial_json":input.to_string()}}
-                }));
-                events.push(json!({
-                    "event":"content_block_stop",
-                    "data":{"type":"content_block_stop","index":index}
-                }));
+                events.push(block_start(index, start_part));
+                events.push(block_delta(
+                    index,
+                    json!({"type":"input_json_delta","partial_json":input.to_string()}),
+                ));
+                events.push(block_stop(index));
             }
             None => {
                 return Err(V3AnthropicCodecError::MalformedField {
@@ -559,6 +526,18 @@ fn project_v3_anthropic_message_as_sse_events(
         "data":{"type":"message_stop"}
     }));
     Ok(events)
+}
+
+fn block_start(index: usize, content_block: Value) -> Value {
+    json!({"event":"content_block_start","data":{"type":"content_block_start","index":index,"content_block":content_block}})
+}
+
+fn block_stop(index: usize) -> Value {
+    json!({"event":"content_block_stop","data":{"type":"content_block_stop","index":index}})
+}
+
+fn block_delta(index: usize, delta: Value) -> Value {
+    json!({"event":"content_block_delta","data":{"type":"content_block_delta","index":index,"delta":delta}})
 }
 
 fn optional_anthropic_reasoning_string<'a>(

@@ -4,14 +4,10 @@ use std::collections::HashMap;
 
 pub use crate::outbound_projection::provider_function_name;
 
-pub fn rewrite_openai_chat_declared_namespace_history(payload: &mut Value) -> Result<(), String> {
+pub fn normalize_openai_chat_namespace_history_names(payload: &mut Value) -> Result<(), String> {
     let registry = NamespaceToolIdentityRegistry::from_request(payload, "openai-chat")?;
     registry.project_references(payload);
     Ok(())
-}
-
-pub fn normalize_openai_chat_namespace_history_names(payload: &mut Value) -> Result<(), String> {
-    rewrite_openai_chat_declared_namespace_history(payload)
 }
 
 /// Target encoding only. All collision bindings are assigned before tools and

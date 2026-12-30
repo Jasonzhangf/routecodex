@@ -65,103 +65,12 @@ fn choice_extension_accumulation(name: &str) -> OpenAiChatSseChoiceExtensionAccu
     .unwrap_or(OpenAiChatSseChoiceExtensionAccumulation::FirstWins)
 }
 
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OpenAiChatSseDeltaClass {
-    Empty,
-    Role,
-    Text,
-    Reasoning,
-    Refusal,
-    ToolCall,
-    ToolCalls,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OpenAiChatSseRewriteClass {
-    Text,
-    Reasoning,
-    Refusal,
-    FunctionArguments,
-}
-
-#[cfg(test)]
-// @table:decisions object=OpenAiChatSseContentRewriteCompatibility module=openai-chat-sse
-const OPENAI_CHAT_SSE_CONTENT_REWRITE_COMPATIBILITY: &[(
-    OpenAiChatSseDeltaClass,
-    OpenAiChatSseRewriteClass,
-    bool,
-)] = &[
-    (
-        OpenAiChatSseDeltaClass::Text,
-        OpenAiChatSseRewriteClass::Text,
-        true,
-    ),
-    (
-        OpenAiChatSseDeltaClass::Reasoning,
-        OpenAiChatSseRewriteClass::Reasoning,
-        true,
-    ),
-    (
-        OpenAiChatSseDeltaClass::Refusal,
-        OpenAiChatSseRewriteClass::Refusal,
-        true,
-    ),
-    (
-        OpenAiChatSseDeltaClass::ToolCall,
-        OpenAiChatSseRewriteClass::FunctionArguments,
-        true,
-    ),
-    (
-        OpenAiChatSseDeltaClass::ToolCalls,
-        OpenAiChatSseRewriteClass::FunctionArguments,
-        true,
-    ),
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DeltaExtensionTarget {
     Content,
     Reasoning,
     Refusal,
     Role,
-}
-
-#[cfg(test)]
-fn delta_class(delta: &V3OpenAiChatSseDelta) -> OpenAiChatSseDeltaClass {
-    match delta {
-        V3OpenAiChatSseDelta::Empty => OpenAiChatSseDeltaClass::Empty,
-        V3OpenAiChatSseDelta::Role(_) => OpenAiChatSseDeltaClass::Role,
-        V3OpenAiChatSseDelta::Text(_) => OpenAiChatSseDeltaClass::Text,
-        V3OpenAiChatSseDelta::Reasoning(_) => OpenAiChatSseDeltaClass::Reasoning,
-        V3OpenAiChatSseDelta::Refusal(_) => OpenAiChatSseDeltaClass::Refusal,
-        V3OpenAiChatSseDelta::ToolCall(_) => OpenAiChatSseDeltaClass::ToolCall,
-        V3OpenAiChatSseDelta::ToolCalls(_) => OpenAiChatSseDeltaClass::ToolCalls,
-    }
-}
-
-#[cfg(test)]
-fn rewrite_class(rewrite: &V3OpenAiChatSseContentRewrite) -> OpenAiChatSseRewriteClass {
-    match rewrite {
-        V3OpenAiChatSseContentRewrite::Text(_) => OpenAiChatSseRewriteClass::Text,
-        V3OpenAiChatSseContentRewrite::Reasoning(_) => OpenAiChatSseRewriteClass::Reasoning,
-        V3OpenAiChatSseContentRewrite::Refusal(_) => OpenAiChatSseRewriteClass::Refusal,
-        V3OpenAiChatSseContentRewrite::FunctionArguments(_) => {
-            OpenAiChatSseRewriteClass::FunctionArguments
-        }
-    }
-}
-
-#[cfg(test)]
-fn content_rewrite_compatible(
-    delta: OpenAiChatSseDeltaClass,
-    rewrite: OpenAiChatSseRewriteClass,
-) -> bool {
-    OPENAI_CHAT_SSE_CONTENT_REWRITE_COMPATIBILITY
-        .iter()
-        .find(|(row_delta, row_rewrite, _)| *row_delta == delta && *row_rewrite == rewrite)
-        .is_some_and(|(_, _, allowed)| *allowed)
 }
 
 pub type V3OpenAiChatSseTransportObject = V3SseTransportObject;
@@ -465,15 +374,6 @@ impl V3OpenAiChatSseMaterializedChoice {
 }
 
 impl V3OpenAiChatSseReducerState {
-    pub fn has_tool_calls(&self) -> bool {
-        self.choices.iter().any(|choice| {
-            matches!(
-                choice.delta,
-                V3OpenAiChatSseDelta::ToolCall(_) | V3OpenAiChatSseDelta::ToolCalls(_)
-            )
-        })
-    }
-
     pub fn apply_chunk(&mut self, chunk: &Value) -> Result<(), V3OpenAiChatSseTreeError> {
         self.apply_chunk_with_finish_rules(chunk, CHAT_FINISH)
     }
@@ -483,7 +383,7 @@ impl V3OpenAiChatSseReducerState {
         chunk: &Value,
         rules: &[ChatFinishRule],
     ) -> Result<(), V3OpenAiChatSseTreeError> {
-        use crate::sse_trees::sse_terminal_fsm::{V3UpstreamSseProtocol, V3UpstreamSseStreamOp};
+        use crate::sse_trees::sse_terminal_fsm::V3UpstreamSseStreamOp;
         // Commit the chunk only after every choice has a valid transition.
         let mut semantic = classify_v3_openai_chat_sse_chunk(chunk)?;
         let mut phase = self.phase;
@@ -495,22 +395,15 @@ impl V3OpenAiChatSseReducerState {
             {
                 let (normalized, canonical_kind) = resolve_chat_finish_reason(reason, rules)
                     .map_err(|error| V3OpenAiChatSseTreeError::Projection(error.into()))?;
-                step_upstream_sse_phase(
+                let _ = step_upstream_sse_phase(
                     &mut phase,
-                    V3UpstreamSseProtocol::OpenAiChat,
                     V3UpstreamSseStreamOp::ObserveTerminal,
                     Some(canonical_kind),
-                )
-                .map_err(V3OpenAiChatSseTreeError::Projection)?;
+                );
                 choice.finish_reason = Some(normalized);
             } else {
-                step_upstream_sse_phase(
-                    &mut phase,
-                    V3UpstreamSseProtocol::OpenAiChat,
-                    V3UpstreamSseStreamOp::ReceiveDelta,
-                    None,
-                )
-                .map_err(V3OpenAiChatSseTreeError::Projection)?;
+                let _ =
+                    step_upstream_sse_phase(&mut phase, V3UpstreamSseStreamOp::ReceiveDelta, None);
             }
         }
         let metadata = semantic.protocol;
@@ -580,20 +473,7 @@ impl V3OpenAiChatSseReducerState {
                 .or_insert_with(|| extension.value.clone());
         }
         if let Some(usage) = &self.usage {
-            let mut usage_value = serde_json::Map::new();
-            if let Some(tokens) = usage.prompt_tokens {
-                usage_value.insert("prompt_tokens".to_owned(), Value::from(tokens));
-            }
-            if let Some(tokens) = usage.completion_tokens {
-                usage_value.insert("completion_tokens".to_owned(), Value::from(tokens));
-            }
-            if let Some(tokens) = usage.total_tokens {
-                usage_value.insert("total_tokens".to_owned(), Value::from(tokens));
-            }
-            for extension in &usage.extensions {
-                usage_value.insert(extension.name.clone(), extension.value.clone());
-            }
-            response.insert("usage".to_owned(), Value::Object(usage_value));
+            response.insert("usage".to_owned(), chat_usage_value(usage));
         }
         Ok(Value::Object(response))
     }
@@ -663,26 +543,22 @@ impl V3OpenAiChatSseSemanticObject {
             ),
         );
         if let Some(usage) = &self.usage {
-            let mut usage_value = serde_json::Map::new();
-            if let Some(tokens) = usage.prompt_tokens {
-                usage_value.insert("prompt_tokens".to_owned(), Value::from(tokens));
-            }
-            if let Some(tokens) = usage.completion_tokens {
-                usage_value.insert("completion_tokens".to_owned(), Value::from(tokens));
-            }
-            if let Some(tokens) = usage.total_tokens {
-                usage_value.insert("total_tokens".to_owned(), Value::from(tokens));
-            }
-            for extension in &usage.extensions {
-                usage_value.insert(extension.name.clone(), extension.value.clone());
-            }
-            value.insert("usage".to_owned(), Value::Object(usage_value));
+            value.insert("usage".to_owned(), chat_usage_value(usage));
         }
         for extension in &self.extensions {
             value.insert(extension.name.clone(), extension.value.clone());
         }
         Value::Object(value)
     }
+}
+
+fn chat_usage_value(usage: &V3OpenAiChatSseUsage) -> Value {
+    let mut value = serde_json::Map::new();
+    insert_opt_u64(&mut value, "prompt_tokens", usage.prompt_tokens);
+    insert_opt_u64(&mut value, "completion_tokens", usage.completion_tokens);
+    insert_opt_u64(&mut value, "total_tokens", usage.total_tokens);
+    insert_extensions(&mut value, &usage.extensions);
+    Value::Object(value)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -789,14 +665,6 @@ pub struct V3OpenAiChatSseToolCall {
     pub extensions: Vec<V3SseExtension>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum V3OpenAiChatSseContentRewrite {
-    Text(String),
-    Reasoning(String),
-    Refusal(String),
-    FunctionArguments(String),
-}
-
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum V3OpenAiChatSseTreeError {
     #[error("OpenAI Chat SSE chunk must be a JSON object")]
@@ -817,8 +685,6 @@ pub enum V3OpenAiChatSseTreeError {
     UsageNotObject,
     #[error("OpenAI Chat SSE finish reason must be a string or null")]
     FinishReasonNotString,
-    #[error("OpenAI Chat SSE content rewrite is incompatible with the delta")]
-    IncompatibleContentRewrite,
     #[error("OpenAI Chat SSE projection failed: {0}")]
     Projection(String),
 }
@@ -850,49 +716,6 @@ pub fn classify_v3_openai_chat_sse_chunk(
             usage,
             extensions,
         })
-}
-
-#[cfg(test)]
-pub fn rewrite_v3_openai_chat_sse_content(
-    choice: &mut V3OpenAiChatSseChoice,
-    rewrite: V3OpenAiChatSseContentRewrite,
-) -> Result<(), V3OpenAiChatSseTreeError> {
-    if !content_rewrite_compatible(delta_class(&choice.delta), rewrite_class(&rewrite)) {
-        return Err(V3OpenAiChatSseTreeError::IncompatibleContentRewrite);
-    }
-    match (&mut choice.delta, rewrite) {
-        (V3OpenAiChatSseDelta::Text(value), V3OpenAiChatSseContentRewrite::Text(rewritten))
-        | (
-            V3OpenAiChatSseDelta::Reasoning(value),
-            V3OpenAiChatSseContentRewrite::Reasoning(rewritten),
-        )
-        | (
-            V3OpenAiChatSseDelta::Refusal(value),
-            V3OpenAiChatSseContentRewrite::Refusal(rewritten),
-        )
-        | (
-            V3OpenAiChatSseDelta::ToolCall(V3OpenAiChatSseToolCall {
-                arguments: Some(value),
-                ..
-            }),
-            V3OpenAiChatSseContentRewrite::FunctionArguments(rewritten),
-        ) => {
-            *value = rewritten;
-            Ok(())
-        }
-        (
-            V3OpenAiChatSseDelta::ToolCalls(calls),
-            V3OpenAiChatSseContentRewrite::FunctionArguments(rewritten),
-        ) => {
-            if let Some(call) = calls.iter_mut().find(|call| call.arguments.is_some()) {
-                call.arguments = Some(rewritten);
-                Ok(())
-            } else {
-                Err(V3OpenAiChatSseTreeError::IncompatibleContentRewrite)
-            }
-        }
-        _ => Err(V3OpenAiChatSseTreeError::IncompatibleContentRewrite),
-    }
 }
 
 pub fn project_v3_openai_chat_sse_chunk_json(semantic: &V3OpenAiChatSseSemanticObject) -> Value {
@@ -1124,369 +947,200 @@ fn parse_chat_usage(value: &Value) -> Result<V3OpenAiChatSseUsage, V3OpenAiChatS
 
 /// Typed non-streaming Chat completion document.
 ///
-/// Chat JSON and Chat SSE use different wire envelopes, but both are decoded
-/// into explicit protocol nodes before Relay performs any cross-protocol
-/// projection. The JSON boundary may inspect `Value`; no raw document is
-/// retained in this tree.
+/// Chat JSON and Chat SSE share the same admission/normalization rules. The
+/// JSON boundary validates the envelope and rebuilds a normalized `Value`; no
+/// raw provider document is retained in this tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct V3OpenAiChatJsonDocument {
-    pub object: String,
-    pub id: Option<String>,
-    pub created: Option<u64>,
-    pub model: Option<String>,
-    pub system_fingerprint: Option<String>,
-    pub choices: Vec<V3OpenAiChatJsonChoice>,
-    pub usage: Option<V3OpenAiChatJsonUsage>,
-    pub extensions: Vec<V3SseExtension>,
+    value: Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3OpenAiChatJsonChoice {
-    pub index: usize,
-    pub message: V3OpenAiChatJsonMessage,
-    pub finish_reason: Option<String>,
-    pub extensions: Vec<V3SseExtension>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3OpenAiChatJsonMessage {
-    pub role: Option<String>,
-    pub content: Option<V3OpenAiChatJsonContent>,
-    pub content_present: bool,
-    pub refusal: Option<String>,
-    pub refusal_present: bool,
-    pub tool_calls: Vec<V3OpenAiChatJsonToolCall>,
-    pub tool_calls_present: bool,
-    pub extensions: Vec<V3SseExtension>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum V3OpenAiChatJsonContent {
-    Text(String),
-    Parts(Vec<V3OpenAiChatJsonContentPart>),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3OpenAiChatJsonContentPart {
-    pub part_type: String,
-    pub text: Option<String>,
-    pub refusal: Option<String>,
-    pub extensions: Vec<V3SseExtension>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3OpenAiChatJsonToolCall {
-    pub call_id: Option<String>,
-    pub call_type: Option<String>,
-    pub function_name: Option<String>,
-    pub function_arguments: Option<String>,
-    pub extensions: Vec<V3SseExtension>,
-}
-
-pub type V3OpenAiChatJsonUsage = V3OpenAiChatSseUsage;
-
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
-pub enum V3OpenAiChatJsonTreeError {
-    #[error("OpenAI Chat JSON document must be an object")]
-    DocumentNotObject,
-    #[error("OpenAI Chat JSON object must be chat.completion")]
-    WrongObjectType,
-    #[error("OpenAI Chat JSON choices must be an array")]
-    ChoicesNotArray,
-    #[error("OpenAI Chat JSON choice must be an object")]
-    ChoiceNotObject,
-    #[error("OpenAI Chat JSON choice index is missing or invalid")]
-    ChoiceIndexInvalid,
-    #[error("OpenAI Chat JSON choice message must be an object")]
-    MessageNotObject,
-    #[error("OpenAI Chat JSON message content has unsupported shape")]
-    ContentShapeInvalid,
-    #[error("OpenAI Chat JSON content part must be an object")]
-    ContentPartNotObject,
-    #[error("OpenAI Chat JSON tool call must be an object")]
-    ToolCallNotObject,
-    #[error("OpenAI Chat JSON tool call function must be an object")]
-    ToolFunctionNotObject,
-    #[error("OpenAI Chat JSON usage must be an object")]
-    UsageNotObject,
-    #[error("OpenAI Chat JSON projection failed: {0}")]
-    Projection(String),
-}
+pub type V3OpenAiChatJsonTreeError = V3OpenAiChatSseTreeError;
 
 impl V3OpenAiChatJsonDocument {
     pub fn from_json(value: &Value) -> Result<Self, V3OpenAiChatJsonTreeError> {
         let object = value
             .as_object()
-            .ok_or(V3OpenAiChatJsonTreeError::DocumentNotObject)?;
-        let object_type = object
+            .ok_or(V3OpenAiChatSseTreeError::ChunkNotObject)?;
+        object
             .get("object")
             .and_then(Value::as_str)
             .filter(|value| *value == "chat.completion")
-            .ok_or(V3OpenAiChatJsonTreeError::WrongObjectType)?
-            .to_owned();
+            .ok_or(V3OpenAiChatSseTreeError::WrongObjectType)?;
         let choices = object
             .get("choices")
             .and_then(Value::as_array)
-            .ok_or(V3OpenAiChatJsonTreeError::ChoicesNotArray)?
+            .ok_or(V3OpenAiChatSseTreeError::ChoicesNotArray)?;
+        let choice_values = choices
             .iter()
-            .map(parse_v3_openai_chat_json_choice)
+            .map(normalize_json_choice)
             .collect::<Result<Vec<_>, _>>()?;
-        let usage = object
-            .get("usage")
-            .map(parse_v3_openai_chat_json_usage)
-            .transpose()?;
+        let usage = match object.get("usage") {
+            None | Some(Value::Null) => None,
+            Some(usage) => Some(chat_usage_value(&parse_chat_usage(usage)?)),
+        };
+        let mut out = serde_json::Map::new();
+        out.insert(
+            "object".to_owned(),
+            Value::String("chat.completion".to_owned()),
+        );
+        insert_opt_str(&mut out, "id", &json_str(object, "id"));
+        insert_opt_u64(
+            &mut out,
+            "created",
+            object.get("created").and_then(Value::as_u64),
+        );
+        insert_opt_str(&mut out, "model", &json_str(object, "model"));
+        insert_opt_str(
+            &mut out,
+            "system_fingerprint",
+            &json_str(object, "system_fingerprint"),
+        );
+        out.insert("choices".to_owned(), Value::Array(choice_values));
+        if let Some(usage) = usage {
+            out.insert("usage".to_owned(), usage);
+        }
+        insert_extensions(
+            &mut out,
+            &collect_extensions_from_map(object, openai_chat_sse_known_fields("chunk")),
+        );
         Ok(Self {
-            object: object_type,
-            id: json_str(object, "id"),
-            created: object.get("created").and_then(Value::as_u64),
-            model: json_str(object, "model"),
-            system_fingerprint: json_str(object, "system_fingerprint"),
-            choices,
-            usage,
-            extensions: collect_extensions_from_map(object, openai_chat_sse_known_fields("chunk")),
+            value: Value::Object(out),
         })
     }
 
     pub fn to_normalized_value(&self) -> Value {
-        let mut value = serde_json::Map::new();
-        value.insert("object".to_owned(), Value::String(self.object.clone()));
-        insert_opt_str(&mut value, "id", &self.id);
-        insert_opt_u64(&mut value, "created", self.created);
-        insert_opt_str(&mut value, "model", &self.model);
-        insert_opt_str(&mut value, "system_fingerprint", &self.system_fingerprint);
-        value.insert(
-            "choices".to_owned(),
-            Value::Array(
-                self.choices
-                    .iter()
-                    .map(V3OpenAiChatJsonChoice::to_normalized_value)
-                    .collect(),
-            ),
-        );
-        if let Some(usage) = &self.usage {
-            value.insert("usage".to_owned(), usage.to_normalized_value());
-        }
-        insert_extensions(&mut value, &self.extensions);
-        Value::Object(value)
+        self.value.clone()
     }
 }
 
-impl V3OpenAiChatJsonChoice {
-    fn to_normalized_value(&self) -> Value {
-        let mut value = serde_json::Map::new();
-        value.insert("index".to_owned(), Value::from(self.index));
-        value.insert("message".to_owned(), self.message.to_normalized_value());
-        value.insert(
-            "finish_reason".to_owned(),
-            self.finish_reason
-                .clone()
-                .map(Value::String)
-                .unwrap_or(Value::Null),
-        );
-        insert_extensions(&mut value, &self.extensions);
-        Value::Object(value)
-    }
-}
-
-impl V3OpenAiChatJsonMessage {
-    fn to_normalized_value(&self) -> Value {
-        let mut value = serde_json::Map::new();
-        insert_opt_str(&mut value, "role", &self.role);
-        if self.content_present {
-            value.insert(
-                "content".to_owned(),
-                self.content
-                    .as_ref()
-                    .map(V3OpenAiChatJsonContent::to_normalized_value)
-                    .unwrap_or(Value::Null),
-            );
-        }
-        if self.refusal_present {
-            value.insert(
-                "refusal".to_owned(),
-                self.refusal
-                    .as_ref()
-                    .map(|refusal| Value::String(refusal.clone()))
-                    .unwrap_or(Value::Null),
-            );
-        }
-        if self.tool_calls_present {
-            value.insert(
-                "tool_calls".to_owned(),
-                Value::Array(
-                    self.tool_calls
-                        .iter()
-                        .map(V3OpenAiChatJsonToolCall::to_normalized_value)
-                        .collect(),
-                ),
-            );
-        }
-        insert_extensions(&mut value, &self.extensions);
-        Value::Object(value)
-    }
-}
-
-impl V3OpenAiChatJsonContent {
-    fn to_normalized_value(&self) -> Value {
-        match self {
-            Self::Text(text) => Value::String(text.clone()),
-            Self::Parts(parts) => Value::Array(
-                parts
-                    .iter()
-                    .map(V3OpenAiChatJsonContentPart::to_normalized_value)
-                    .collect(),
-            ),
-        }
-    }
-}
-
-impl V3OpenAiChatJsonContentPart {
-    fn to_normalized_value(&self) -> Value {
-        let mut value = serde_json::Map::new();
-        value.insert("type".to_owned(), Value::String(self.part_type.clone()));
-        insert_opt_str(&mut value, "text", &self.text);
-        insert_opt_str(&mut value, "refusal", &self.refusal);
-        insert_extensions(&mut value, &self.extensions);
-        Value::Object(value)
-    }
-}
-
-impl V3OpenAiChatJsonToolCall {
-    fn to_normalized_value(&self) -> Value {
-        let mut function = serde_json::Map::new();
-        insert_opt_str(&mut function, "name", &self.function_name);
-        insert_opt_str(&mut function, "arguments", &self.function_arguments);
-        let mut value = serde_json::Map::new();
-        insert_opt_str(&mut value, "id", &self.call_id);
-        insert_opt_str(&mut value, "type", &self.call_type);
-        value.insert("function".to_owned(), Value::Object(function));
-        insert_extensions(&mut value, &self.extensions);
-        Value::Object(value)
-    }
-}
-
-impl V3OpenAiChatSseUsage {
-    fn to_normalized_value(&self) -> Value {
-        let mut value = serde_json::Map::new();
-        insert_opt_u64(&mut value, "prompt_tokens", self.prompt_tokens);
-        insert_opt_u64(&mut value, "completion_tokens", self.completion_tokens);
-        insert_opt_u64(&mut value, "total_tokens", self.total_tokens);
-        insert_extensions(&mut value, &self.extensions);
-        Value::Object(value)
-    }
-}
-
-fn parse_v3_openai_chat_json_choice(
-    value: &Value,
-) -> Result<V3OpenAiChatJsonChoice, V3OpenAiChatJsonTreeError> {
-    let object = value
+fn normalize_json_choice(choice: &Value) -> Result<Value, V3OpenAiChatJsonTreeError> {
+    let object = choice
         .as_object()
-        .ok_or(V3OpenAiChatJsonTreeError::ChoiceNotObject)?;
+        .ok_or(V3OpenAiChatSseTreeError::ChoiceNotObject)?;
     let index = object
         .get("index")
         .and_then(Value::as_u64)
         .and_then(|value| usize::try_from(value).ok())
-        .ok_or(V3OpenAiChatJsonTreeError::ChoiceIndexInvalid)?;
-    let message = parse_v3_openai_chat_json_message(
+        .ok_or(V3OpenAiChatSseTreeError::ChoiceIndexInvalid)?;
+    let message = normalize_json_message(
         object
             .get("message")
-            .ok_or(V3OpenAiChatJsonTreeError::MessageNotObject)?,
+            .ok_or(V3OpenAiChatSseTreeError::DeltaNotObject)?,
     )?;
-    Ok(V3OpenAiChatJsonChoice {
-        index,
-        message,
-        finish_reason: json_str(object, "finish_reason"),
-        extensions: collect_extensions_from_map(
-            object,
-            openai_chat_sse_known_fields("json_choice"),
-        ),
-    })
+    let mut out = serde_json::Map::new();
+    out.insert("index".to_owned(), Value::from(index));
+    out.insert("message".to_owned(), message);
+    out.insert(
+        "finish_reason".to_owned(),
+        json_str(object, "finish_reason")
+            .map(Value::String)
+            .unwrap_or(Value::Null),
+    );
+    insert_extensions(
+        &mut out,
+        &collect_extensions_from_map(object, openai_chat_sse_known_fields("json_choice")),
+    );
+    Ok(Value::Object(out))
 }
 
-fn parse_v3_openai_chat_json_message(
-    value: &Value,
-) -> Result<V3OpenAiChatJsonMessage, V3OpenAiChatJsonTreeError> {
-    let object = value
+fn normalize_json_message(message: &Value) -> Result<Value, V3OpenAiChatJsonTreeError> {
+    let object = message
         .as_object()
-        .ok_or(V3OpenAiChatJsonTreeError::MessageNotObject)?;
-    let content = match object.get("content") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) => Some(V3OpenAiChatJsonContent::Text(text.clone())),
-        Some(Value::Array(parts)) => Some(V3OpenAiChatJsonContent::Parts(
+        .ok_or(V3OpenAiChatSseTreeError::DeltaNotObject)?;
+    let mut out = serde_json::Map::new();
+    insert_opt_str(&mut out, "role", &json_str(object, "role"));
+    if object.contains_key("content") {
+        out.insert(
+            "content".to_owned(),
+            normalize_json_content(object.get("content").unwrap())?,
+        );
+    }
+    if object.contains_key("refusal") {
+        out.insert(
+            "refusal".to_owned(),
+            json_str(object, "refusal")
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+        );
+    }
+    if object.contains_key("tool_calls") {
+        let calls = match object.get("tool_calls") {
+            None | Some(Value::Null) => Vec::new(),
+            Some(calls) => calls
+                .as_array()
+                .ok_or(V3OpenAiChatSseTreeError::ToolCallNotObject)?
+                .iter()
+                .map(normalize_json_tool_call)
+                .collect::<Result<Vec<_>, _>>()?,
+        };
+        out.insert("tool_calls".to_owned(), Value::Array(calls));
+    }
+    insert_extensions(
+        &mut out,
+        &collect_extensions_from_map(object, openai_chat_sse_known_fields("json_message")),
+    );
+    Ok(Value::Object(out))
+}
+
+fn normalize_json_content(content: &Value) -> Result<Value, V3OpenAiChatJsonTreeError> {
+    match content {
+        Value::Null => Ok(Value::Null),
+        Value::String(text) => Ok(Value::String(text.clone())),
+        Value::Array(parts) => Ok(Value::Array(
             parts
                 .iter()
-                .map(parse_v3_openai_chat_json_content_part)
+                .map(normalize_json_content_part)
                 .collect::<Result<Vec<_>, _>>()?,
         )),
-        Some(_) => return Err(V3OpenAiChatJsonTreeError::ContentShapeInvalid),
-    };
-    let tool_calls = object
-        .get("tool_calls")
-        .map(|value| {
-            value
-                .as_array()
-                .ok_or(V3OpenAiChatJsonTreeError::ToolCallNotObject)?
-                .iter()
-                .map(parse_v3_openai_chat_json_tool_call)
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .transpose()?
-        .unwrap_or_default();
-    Ok(V3OpenAiChatJsonMessage {
-        role: json_str(object, "role"),
-        content,
-        content_present: object.contains_key("content"),
-        refusal: json_str(object, "refusal"),
-        refusal_present: object.contains_key("refusal"),
-        tool_calls,
-        tool_calls_present: object.contains_key("tool_calls"),
-        extensions: collect_extensions_from_map(
-            object,
-            openai_chat_sse_known_fields("json_message"),
-        ),
-    })
+        _ => Err(V3OpenAiChatSseTreeError::Projection(
+            "OpenAI Chat JSON message content has unsupported shape".to_owned(),
+        )),
+    }
 }
 
-fn parse_v3_openai_chat_json_content_part(
-    value: &Value,
-) -> Result<V3OpenAiChatJsonContentPart, V3OpenAiChatJsonTreeError> {
-    let object = value
+fn normalize_json_content_part(part: &Value) -> Result<Value, V3OpenAiChatJsonTreeError> {
+    let object = part
         .as_object()
-        .ok_or(V3OpenAiChatJsonTreeError::ContentPartNotObject)?;
-    let part_type =
-        json_str(object, "type").ok_or(V3OpenAiChatJsonTreeError::ContentPartNotObject)?;
-    Ok(V3OpenAiChatJsonContentPart {
-        part_type,
-        text: json_str(object, "text"),
-        refusal: json_str(object, "refusal"),
-        extensions: collect_extensions_from_map(
-            object,
-            openai_chat_sse_known_fields("json_content_part"),
-        ),
-    })
+        .ok_or(V3OpenAiChatSseTreeError::DeltaNotObject)?;
+    let part_type = json_str(object, "type").ok_or(V3OpenAiChatSseTreeError::DeltaNotObject)?;
+    let mut out = serde_json::Map::new();
+    out.insert("type".to_owned(), Value::String(part_type));
+    insert_opt_str(&mut out, "text", &json_str(object, "text"));
+    insert_opt_str(&mut out, "refusal", &json_str(object, "refusal"));
+    insert_extensions(
+        &mut out,
+        &collect_extensions_from_map(object, openai_chat_sse_known_fields("json_content_part")),
+    );
+    Ok(Value::Object(out))
 }
 
-fn parse_v3_openai_chat_json_tool_call(
-    value: &Value,
-) -> Result<V3OpenAiChatJsonToolCall, V3OpenAiChatJsonTreeError> {
-    let object = value
+fn normalize_json_tool_call(call: &Value) -> Result<Value, V3OpenAiChatJsonTreeError> {
+    let object = call
         .as_object()
-        .ok_or(V3OpenAiChatJsonTreeError::ToolCallNotObject)?;
+        .ok_or(V3OpenAiChatSseTreeError::ToolCallNotObject)?;
     let function = object
         .get("function")
         .and_then(Value::as_object)
-        .ok_or(V3OpenAiChatJsonTreeError::ToolFunctionNotObject)?;
-    Ok(V3OpenAiChatJsonToolCall {
-        call_id: json_str(object, "id"),
-        call_type: json_str(object, "type"),
-        function_name: json_str(function, "name"),
-        function_arguments: argument_text_field(function, "arguments"),
-        extensions: tool_call_extensions(object, openai_chat_sse_known_fields("json_tool_call")),
-    })
-}
-
-fn parse_v3_openai_chat_json_usage(
-    value: &Value,
-) -> Result<V3OpenAiChatJsonUsage, V3OpenAiChatJsonTreeError> {
-    parse_chat_usage(value).map_err(|_| V3OpenAiChatJsonTreeError::UsageNotObject)
+        .ok_or(V3OpenAiChatSseTreeError::ToolCallNotObject)?;
+    let mut function_value = serde_json::Map::new();
+    insert_opt_str(&mut function_value, "name", &json_str(function, "name"));
+    match function.get("arguments") {
+        None => {}
+        Some(Value::String(text)) => {
+            function_value.insert("arguments".to_owned(), Value::String(text.clone()));
+        }
+        Some(other) => {
+            function_value.insert("arguments".to_owned(), Value::String(other.to_string()));
+        }
+    }
+    let mut out = serde_json::Map::new();
+    insert_opt_str(&mut out, "id", &json_str(object, "id"));
+    insert_opt_str(&mut out, "type", &json_str(object, "type"));
+    out.insert("function".to_owned(), Value::Object(function_value));
+    insert_extensions(
+        &mut out,
+        &tool_call_extensions(object, openai_chat_sse_known_fields("json_tool_call")),
+    );
+    Ok(Value::Object(out))
 }

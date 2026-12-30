@@ -258,10 +258,6 @@ pub fn is_native_anthropic_search_tool(tool_type: Option<&str>) -> bool {
         .is_some_and(|version| version.len() == 8 && version.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn is_unmapped_openai_search_type(kind: Option<&str>) -> bool {
-    is_unmapped_openai_search_kind(kind)
-}
-
 pub fn omit_incompatible_native_search_declarations(
     payload: &mut Value,
     protocol: &str,
@@ -272,7 +268,7 @@ pub fn omit_incompatible_native_search_declarations(
     };
     let is_unmappable_type = |kind: Option<&str>| {
         is_native_anthropic_search_tool(kind)
-            || (protocol == "gemini" && is_unmapped_openai_search_type(kind))
+            || (protocol == "gemini" && is_unmapped_openai_search_kind(kind))
     };
     let choice = root.get("tool_choice");
     let requires_tool = choice.is_some_and(|choice| {

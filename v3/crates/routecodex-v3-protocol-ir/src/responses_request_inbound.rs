@@ -1,35 +1,9 @@
 use crate::protocol_maps::responses_item_extension_field_pairs;
 use provider_compat_core::namespace_tools::resolve_responses_tool_declarations;
+use routecodex_v3_config::table_fsm;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 mod chat_extension_merge;
-mod table_fsm {
-    pub fn matching<'a, R>(
-        rows: &'a [R],
-        mut accepts: impl FnMut(&R) -> bool + 'a,
-    ) -> impl DoubleEndedIterator<Item = &'a R> + 'a {
-        rows.iter().filter(move |row| accepts(row))
-    }
-
-    pub fn matching_map<'a, R, T: 'a>(
-        rows: &'a [R],
-        project: impl FnMut(&'a R) -> Option<T> + 'a,
-    ) -> impl DoubleEndedIterator<Item = T> + 'a {
-        rows.iter().filter_map(project)
-    }
-
-    pub fn ordered<R>(rows: &[R], mut accepts: impl FnMut(&R) -> bool) -> Option<&R> {
-        rows.iter().find(|row| accepts(row))
-    }
-
-    pub fn select<R>(rows: &[R], mut accepts: impl FnMut(&R) -> bool) -> Option<&R> {
-        rows.iter().find(|row| accepts(row))
-    }
-
-    pub fn contains_key<T>(table: &[(&str, T)], value: &str) -> bool {
-        table.iter().any(|(row, _)| *row == value)
-    }
-}
 mod tool_output;
 const RESPONSES_TOOL_OUTPUT_ITEM_FIELDS: &[(&str, bool)] = &[
     ("type", true),
@@ -164,11 +138,8 @@ const RESPONSES_INPUT_ITEM_KINDS: &[(&str, ResponsesInputItemKind)] = &[
 ];
 
 fn classify_responses_input_item_kind(item_type: &str) -> ResponsesInputItemKind {
-    table_fsm::select(RESPONSES_INPUT_ITEM_KINDS, |(candidate, _)| {
-        candidate == &item_type
-    })
-    .map(|(_, kind)| *kind)
-    .unwrap_or(ResponsesInputItemKind::Unsupported)
+    table_fsm::lookup_value(RESPONSES_INPUT_ITEM_KINDS, item_type)
+        .unwrap_or(ResponsesInputItemKind::Unsupported)
 }
 
 const RESPONSES_MANAGED_TOOL_DECLARATION_TYPES: &[(&str, bool)] =
@@ -177,24 +148,12 @@ const RESPONSES_MANAGED_TOOL_DECLARATION_TYPES: &[(&str, bool)] =
 const RESPONSES_OPAQUE_PART_TYPES: &[(&str, bool)] = &[("encrypted_content", true)];
 
 fn in_managed_declaration_types(kind: Option<&str>) -> bool {
-    kind.is_some_and(|kind| {
-        table_fsm::select(
-            RESPONSES_MANAGED_TOOL_DECLARATION_TYPES,
-            |(candidate, _)| *candidate == kind,
-        )
-        .map(|(_, keep)| *keep)
-        .unwrap_or(false)
-    })
+    kind.is_some_and(|kind| table_fsm::enabled_key(RESPONSES_MANAGED_TOOL_DECLARATION_TYPES, kind))
 }
 
 fn is_opaque_part_type(part_type: Option<&str>) -> bool {
-    part_type.is_some_and(|part_type| {
-        table_fsm::select(RESPONSES_OPAQUE_PART_TYPES, |(candidate, _)| {
-            *candidate == part_type
-        })
-        .map(|(_, keep)| *keep)
-        .unwrap_or(false)
-    })
+    part_type
+        .is_some_and(|part_type| table_fsm::enabled_key(RESPONSES_OPAQUE_PART_TYPES, part_type))
 }
 pub fn build_v3_chat_canonical_request_from_responses_payload(
     payload: &Value,
@@ -566,11 +525,7 @@ fn project_responses_reasoning_to_chat_fields(
         .as_object()
         .ok_or_else(|| "Responses reasoning must be an object".to_string())?;
     for key in reasoning.keys() {
-        if table_fsm::select(RESPONSES_REASONING_ALLOWED_FIELDS, |&(field, _)| {
-            field == key.as_str()
-        })
-        .is_none()
-        {
+        if !table_fsm::contains_key(RESPONSES_REASONING_ALLOWED_FIELDS, key.as_str()) {
             return Err(format!("Unsupported Responses reasoning field: {key}"));
         }
     }
@@ -580,15 +535,12 @@ fn project_responses_reasoning_to_chat_fields(
             .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "Responses reasoning.effort must be a non-empty string".to_string())?;
         let normalized = effort.trim().to_ascii_lowercase();
-        let effort = if table_fsm::select(RESPONSES_REASONING_EFFORT_VALUES, |&(value, _)| {
-            value == normalized.as_str()
-        })
-        .is_some()
-        {
-            normalized
-        } else {
-            effort.to_string()
-        };
+        let effort =
+            if table_fsm::contains_key(RESPONSES_REASONING_EFFORT_VALUES, normalized.as_str()) {
+                normalized
+            } else {
+                effort.to_string()
+            };
         request.insert("reasoning_effort".to_string(), Value::String(effort));
     }
     let summary = match (reasoning.get("summary"), reasoning.get("generate_summary")) {
@@ -601,23 +553,19 @@ fn project_responses_reasoning_to_chat_fields(
         (None, None) => None,
     };
     if let Some(summary) = summary.filter(|value| !value.is_null()) {
-        if !summary.as_str().is_some_and(|value| {
-            table_fsm::select(RESPONSES_REASONING_SUMMARY_VALUES, |&(allowed, _)| {
-                allowed == value
-            })
-            .is_some()
-        }) {
+        if !summary
+            .as_str()
+            .is_some_and(|value| table_fsm::contains_key(RESPONSES_REASONING_SUMMARY_VALUES, value))
+        {
             return Err("Responses reasoning summary policy has an invalid value".to_string());
         }
         request.insert("reasoning_summary_policy".to_string(), summary.clone());
     }
     if let Some(context) = reasoning.get("context").filter(|value| !value.is_null()) {
-        if !context.as_str().is_some_and(|value| {
-            table_fsm::select(RESPONSES_REASONING_CONTEXT_VALUES, |&(allowed, _)| {
-                allowed == value
-            })
-            .is_some()
-        }) {
+        if !context
+            .as_str()
+            .is_some_and(|value| table_fsm::contains_key(RESPONSES_REASONING_CONTEXT_VALUES, value))
+        {
             return Err("Responses reasoning.context has an invalid value".to_string());
         }
         request.insert("reasoning_context_policy".to_string(), context.clone());
@@ -1819,12 +1767,10 @@ pub fn is_registered_codex_tool_schema(
                 .legacy_description
                 .is_some_and(|legacy| description == Some(legacy))
     });
-    if !tool.keys().all(|key| {
-        table_fsm::select(CODEX_TOOL_SCHEMA_FIELDS, |&(field, _)| {
-            field == key.as_str()
-        })
-        .is_some()
-    }) || !registered_description
+    if !tool
+        .keys()
+        .all(|key| table_fsm::contains_key(CODEX_TOOL_SCHEMA_FIELDS, key.as_str()))
+        || !registered_description
     {
         return false;
     }

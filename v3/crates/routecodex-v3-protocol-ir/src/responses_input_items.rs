@@ -13,6 +13,19 @@ fn is_image_part_type(part_type: &str) -> bool {
         .any(|&(row, enabled)| enabled && row == part_type)
 }
 
+/// chat part type -> responses part type（查表；未命中时保留原字面量，行为零变化）
+fn responses_part_type(hub_type: &'static str) -> &'static str {
+    table_map_value(
+        V3TableKind::PartType,
+        "responses",
+        hub_type,
+        V3TableDirection::Outbound,
+    )
+    .ok()
+    .flatten()
+    .unwrap_or(hub_type)
+}
+
 pub fn normalize_responses_content_part_for_role(
     part: &Value,
     role: &str,
@@ -21,18 +34,6 @@ pub fn normalize_responses_content_part_for_role(
     let is_assistant = role.eq_ignore_ascii_case("assistant");
     if let Some(row) = normalized.as_object_mut() {
         let part_type = row.get("type").and_then(Value::as_str).unwrap_or("").trim();
-        // chat part type -> responses part type（查表；未命中时保留原字面量，行为零变化）
-        let responses_part_type = |hub_type: &'static str| -> &'static str {
-            table_map_value(
-                V3TableKind::PartType,
-                "responses",
-                hub_type,
-                V3TableDirection::Outbound,
-            )
-            .ok()
-            .flatten()
-            .unwrap_or(hub_type)
-        };
         if is_assistant
             && (part_type == "text" || part_type.is_empty() || part_type == "input_text")
         {
@@ -67,18 +68,6 @@ pub fn normalize_responses_content_part_for_role(
 }
 
 pub fn chat_content_to_responses_content(content: &Value, role: &str) -> Result<Value, String> {
-    // chat text -> responses part type（查表；未命中时保留原字面量，行为零变化）
-    let responses_part_type = |hub_type: &'static str| -> &'static str {
-        table_map_value(
-            V3TableKind::PartType,
-            "responses",
-            hub_type,
-            V3TableDirection::Outbound,
-        )
-        .ok()
-        .flatten()
-        .unwrap_or(hub_type)
-    };
     let text_type = if role.eq_ignore_ascii_case("assistant") {
         responses_part_type("text")
     } else {

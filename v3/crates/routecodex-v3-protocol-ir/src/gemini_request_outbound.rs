@@ -5,10 +5,31 @@
 //! no runtime/provider lifecycle dependency.
 
 use crate::outbound_projection::{
-    is_system_instruction_role, is_tool_result_role, json_path_child,
+    enabled_key, is_system_instruction_role, is_tool_result_role, json_path_child,
     omit_incompatible_native_search_declarations, OutboundProjectionDrop,
 };
 use serde_json::{json, Map, Value};
+
+fn entry_object<'a>(
+    row: &'a mut Map<String, Value>,
+    key: &str,
+    path: &str,
+) -> Result<&'a mut Map<String, Value>, String> {
+    row.entry(key.to_string())
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| format!("MalformedOutboundField target_protocol=gemini path={path}"))
+}
+
+fn drop_unmapped(drops: &mut Vec<OutboundProjectionDrop>, path: &str, value: Value, origin: &str) {
+    drops.push(OutboundProjectionDrop::new(
+        "gemini",
+        path,
+        "unmapped_target_protocol_field_unrepresentable",
+        value,
+        origin,
+    ));
+}
 
 pub fn project_gemini_store_to_wire(
     source: &mut Value,
@@ -57,13 +78,7 @@ pub fn project_gemini_store_to_wire_map(
     } else {
         "$.routecodex_chat_extension.responses_request.store"
     };
-    drops.push(OutboundProjectionDrop::new(
-        "gemini",
-        record_path,
-        "unmapped_target_protocol_field_unrepresentable",
-        value,
-        "project_gemini_store_to_wire",
-    ));
+    drop_unmapped(drops, record_path, value, "project_gemini_store_to_wire");
     row.remove("store");
     let mut remove_extension = false;
     if let Some(extension) = row
@@ -120,10 +135,6 @@ const GEMINI_REASONING_EFFORT_LEVELS: &[(&str, bool)] = &[
     ("high", true),
 ];
 const GEMINI_REASONING_CAPABILITIES: &[(&str, bool)] = &[("reasoning", true), ("thinking", true)];
-
-fn enabled_key(rows: &[(&str, bool)], key: &str) -> bool {
-    rows.iter().any(|&(row, enabled)| enabled && row == key)
-}
 
 fn gemini_native_role(role: &str) -> &'static str {
     GEMINI_NATIVE_ROLE_ALIASES
@@ -332,35 +343,43 @@ fn project_gemini_chat_request_with_governed_tools(source: &mut Value) -> Result
     Ok(())
 }
 
-fn gemini_message_has_native_association(message: &Value) -> bool {
-    if message
+fn record_fields(record: &Value) -> Map<String, Value> {
+    record
+        .get("fields")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn record_index(record: &Value, key: &str, default_index: usize) -> usize {
+    record
+        .get(key)
+        .and_then(Value::as_u64)
+        .map(|index| index as usize)
+        .unwrap_or(default_index)
+}
+
+fn has_native_record(value: &Value) -> bool {
+    value
         .pointer("/routecodex_chat_extension/gemini_native_fields")
         .and_then(Value::as_array)
         .is_some_and(|records| !records.is_empty())
-    {
-        return true;
-    }
-    let content_has_record = message
-        .get("content")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .any(|part| {
-            part.pointer("/routecodex_chat_extension/gemini_native_fields")
-                .and_then(Value::as_array)
-                .is_some_and(|records| !records.is_empty())
-        });
-    content_has_record
+}
+
+fn gemini_message_has_native_association(message: &Value) -> bool {
+    has_native_record(message)
+        || message
+            .get("content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(has_native_record)
         || message
             .get("tool_calls")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .any(|call| {
-                call.pointer("/routecodex_chat_extension/gemini_native_fields")
-                    .and_then(Value::as_array)
-                    .is_some_and(|records| !records.is_empty())
-            })
+            .any(has_native_record)
 }
 
 #[derive(Default)]
@@ -372,12 +391,8 @@ struct GeminiNativeContent {
     parts: Vec<(usize, Value)>,
 }
 
-fn project_gemini_native_messages(
-    messages: &[Value],
-    contents: &mut Vec<Value>,
-    system_parts: &mut Vec<Value>,
-) -> Result<(), String> {
-    let mut call_names = std::collections::HashMap::<String, String>::new();
+fn collect_gemini_call_names(messages: &[Value]) -> std::collections::HashMap<String, String> {
+    let mut call_names = std::collections::HashMap::new();
     for message in messages {
         for call in message
             .get("tool_calls")
@@ -394,6 +409,15 @@ fn project_gemini_native_messages(
             }
         }
     }
+    call_names
+}
+
+fn project_gemini_native_messages(
+    messages: &[Value],
+    contents: &mut Vec<Value>,
+    system_parts: &mut Vec<Value>,
+) -> Result<(), String> {
+    let call_names = collect_gemini_call_names(messages);
 
     let mut native_contents = Vec::<GeminiNativeContent>::new();
     for (message_index, message) in messages.iter().enumerate() {
@@ -412,9 +436,7 @@ fn project_gemini_native_messages(
             .map(|index| records.remove(index));
         let content_index = container
             .as_ref()
-            .and_then(|record| record.get("content_index"))
-            .and_then(Value::as_u64)
-            .map(|index| index as usize)
+            .map(|record| record_index(record, "content_index", message_index))
             .unwrap_or(message_index);
         let native_role = gemini_native_role(&role);
 
@@ -425,7 +447,7 @@ fn project_gemini_native_messages(
                 &records,
                 &call_names,
             )?;
-            add_gemini_native_content_part(
+            add_gemini_native_content(
                 &mut native_contents,
                 content_index,
                 native_role,
@@ -434,14 +456,10 @@ fn project_gemini_native_messages(
                     .and_then(|record| record.get("role_present"))
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
-                container
-                    .as_ref()
-                    .and_then(|record| record.get("fields"))
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default(),
-                (part_index, function_response),
-            );
+                container.as_ref().map(record_fields).unwrap_or_default(),
+            )
+            .parts
+            .push((part_index, function_response));
             continue;
         }
 
@@ -452,11 +470,7 @@ fn project_gemini_native_messages(
                 let record = take_gemini_native_record(&mut part)?;
                 let (source_index, native_part) = match record {
                     Some(record) => {
-                        let source_index = record
-                            .get("part_index")
-                            .and_then(Value::as_u64)
-                            .map(|index| index as usize)
-                            .unwrap_or(part_index);
+                        let source_index = record_index(&record, "part_index", part_index);
                         (source_index, project_gemini_native_part(&part, &record)?)
                     }
                     None => (part_index, project_gemini_generic_part(&part)?),
@@ -479,11 +493,7 @@ fn project_gemini_native_messages(
             let record = take_gemini_native_record(&mut call)?;
             let (source_index, native_part) = match record {
                 Some(record) => {
-                    let source_index = record
-                        .get("part_index")
-                        .and_then(Value::as_u64)
-                        .map(|index| index as usize)
-                        .unwrap_or(call_index);
+                    let source_index = record_index(&record, "part_index", call_index);
                     (source_index, project_gemini_native_part(&call, &record)?)
                 }
                 None => (call_index, project_gemini_generic_tool_call(&call)?),
@@ -491,16 +501,8 @@ fn project_gemini_native_messages(
             parts.push((source_index, native_part));
         }
         for record in records {
-            let source_index = record
-                .get("part_index")
-                .and_then(Value::as_u64)
-                .map(|index| index as usize)
-                .unwrap_or(parts.len());
-            let fields = record
-                .get("fields")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
+            let source_index = record_index(&record, "part_index", parts.len());
+            let fields = record_fields(&record);
             parts.push((source_index, Value::Object(fields)));
         }
         parts.sort_by_key(|(index, _)| *index);
@@ -513,11 +515,7 @@ fn project_gemini_native_messages(
                         .get("role_present")
                         .and_then(Value::as_bool)
                         .unwrap_or(true),
-                    record
-                        .get("fields")
-                        .and_then(Value::as_object)
-                        .cloned()
-                        .unwrap_or_default(),
+                    record_fields(record),
                 )
             })
             .unwrap_or((true, Map::new()));
@@ -549,19 +547,6 @@ fn project_gemini_native_messages(
         contents.push(Value::Object(wire));
     }
     Ok(())
-}
-
-fn add_gemini_native_content_part(
-    contents: &mut Vec<GeminiNativeContent>,
-    content_index: usize,
-    role: &str,
-    role_present: bool,
-    fields: Map<String, Value>,
-    part: (usize, Value),
-) {
-    add_gemini_native_content(contents, content_index, role, role_present, fields)
-        .parts
-        .push(part);
 }
 
 fn add_gemini_native_content<'a>(
@@ -604,15 +589,8 @@ fn project_gemini_native_function_response(
                 .is_some()
         })
         .ok_or_else(|| "Gemini tool response requires a native association".to_string())?;
-    let part_index = record
-        .get("part_index")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as usize;
-    let mut part = record
-        .get("fields")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let part_index = record_index(record, "part_index", 0);
+    let mut part = record_fields(record);
     apply_gemini_part_bindings(&mut part, &Value::Object(message.clone()), record)?;
     let function_response = part
         .entry("functionResponse".to_string())
@@ -667,11 +645,7 @@ fn project_gemini_native_function_response(
 }
 
 fn project_gemini_native_part(canonical: &Value, record: &Value) -> Result<Value, String> {
-    let mut part = record
-        .get("fields")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
+    let mut part = record_fields(record);
     apply_gemini_part_bindings(&mut part, canonical, record)?;
     Ok(Value::Object(part))
 }
@@ -716,7 +690,7 @@ fn project_gemini_generic_messages(
     contents: &mut Vec<Value>,
     system_parts: &mut Vec<Value>,
 ) -> Result<(), String> {
-    let mut call_names = std::collections::HashMap::<String, String>::new();
+    let call_names = collect_gemini_call_names(messages);
     for message in messages {
         let role = message
             .get("role")
@@ -738,14 +712,6 @@ fn project_gemini_generic_messages(
             .into_iter()
             .flatten()
         {
-            let function = call.get("function").unwrap_or(call);
-            let name = function
-                .get("name")
-                .and_then(Value::as_str)
-                .ok_or("Chat function call requires a name")?;
-            if let Some(id) = call.get("id").and_then(Value::as_str) {
-                call_names.insert(id.into(), name.into());
-            }
             parts.push(project_gemini_generic_tool_call(call)?);
         }
         if is_tool_result_role(&role) {
@@ -933,13 +899,11 @@ fn restore_gemini_native_request(
                 let residual = value.as_object().ok_or(
                         "MalformedOutboundField target_protocol=gemini path=$.generationConfig.thinkingConfig",
                     )?;
-                let thinking_config = generation_config
-                        .entry("thinkingConfig".to_string())
-                        .or_insert_with(|| Value::Object(Map::new()))
-                        .as_object_mut()
-                        .ok_or(
-                            "MalformedOutboundField target_protocol=gemini path=$.generationConfig.thinkingConfig",
-                        )?;
+                let thinking_config = entry_object(
+                    generation_config,
+                    "thinkingConfig",
+                    "$.generationConfig.thinkingConfig",
+                )?;
                 for (residual_key, residual_value) in residual {
                     thinking_config
                         .entry(residual_key.clone())
@@ -952,13 +916,11 @@ fn restore_gemini_native_request(
             }
         }
         if !thinking.is_empty() {
-            let thinking_config = generation_config
-                .entry("thinkingConfig".to_string())
-                .or_insert_with(|| Value::Object(Map::new()))
-                .as_object_mut()
-                .ok_or(
-                    "MalformedOutboundField target_protocol=gemini path=$.generationConfig.thinkingConfig",
-                )?;
+            let thinking_config = entry_object(
+                generation_config,
+                "thinkingConfig",
+                "$.generationConfig.thinkingConfig",
+            )?;
             for (key, value) in thinking {
                 thinking_config.insert(key, value);
             }
@@ -980,6 +942,24 @@ fn merge_gemini_missing(target: &mut Value, residual: &Value) {
     }
 }
 
+fn gemini_binding_paths(binding: &Value) -> (Vec<&str>, Vec<&str>) {
+    let source = binding
+        .get("source_path")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let canonical = binding
+        .get("canonical_path")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    (source, canonical)
+}
+
 fn apply_gemini_native_bindings(
     target: &mut Value,
     association: &Map<String, Value>,
@@ -988,14 +968,7 @@ fn apply_gemini_native_bindings(
         return Ok(());
     };
     for binding in bindings {
-        let Some(source) = binding.get("source_path").and_then(Value::as_array) else {
-            continue;
-        };
-        let Some(canonical) = binding.get("canonical_path").and_then(Value::as_array) else {
-            continue;
-        };
-        let source: Vec<&str> = source.iter().filter_map(Value::as_str).collect();
-        let canonical: Vec<&str> = canonical.iter().filter_map(Value::as_str).collect();
+        let (source, canonical) = gemini_binding_paths(binding);
         let Some(value) = value_at_path(target, &canonical) else {
             continue;
         };
@@ -1016,20 +989,7 @@ fn apply_gemini_part_bindings(
         .into_iter()
         .flatten()
     {
-        let source: Vec<&str> = binding
-            .get("source_path")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        let path: Vec<&str> = binding
-            .get("canonical_path")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
+        let (source, path) = gemini_binding_paths(binding);
         let Some(value) = value_at_path(canonical, &path) else {
             continue;
         };
@@ -1155,13 +1115,12 @@ fn validate_gemini_preprojection_thinking_fields(
                 "MalformedOutboundField target_protocol=gemini path=$.reasoning_effort".to_string()
             })?;
         if !is_gemini_reasoning_effort_level(trimmed) {
-            drops.push(OutboundProjectionDrop::new(
-                "gemini",
+            drop_unmapped(
+                drops,
                 "$.reasoning_effort",
-                "unmapped_target_protocol_field_unrepresentable",
                 effort.clone(),
                 "project_gemini_reasoning_effort",
-            ));
+            );
             drop_unmapped_root_effort = true;
         }
     }
@@ -1286,13 +1245,12 @@ fn validate_gemini_thinking_level_value(
     match is_gemini_reasoning_effort_level(trimmed.to_ascii_lowercase().as_str()) {
         true => Ok(true),
         _ => {
-            drops.push(OutboundProjectionDrop::new(
-                "gemini",
+            drop_unmapped(
+                drops,
                 path,
-                "unmapped_target_protocol_field_unrepresentable",
                 value.clone(),
                 "validate_gemini_thinking_level_value",
-            ));
+            );
             Ok(false)
         }
     }
@@ -1303,6 +1261,21 @@ fn gemini_selected_target_supports_reasoning(model_capabilities: &[String]) -> b
         .iter()
         .map(|capability| capability.trim())
         .any(|capability| supports_gemini_reasoning(capability))
+}
+
+fn drop_native_fields(
+    drops: &mut Vec<OutboundProjectionDrop>,
+    base: &str,
+    fields: &Map<String, Value>,
+) {
+    for (key, value) in fields {
+        drop_unmapped(
+            drops,
+            &json_path_child(base, key),
+            value.clone(),
+            "consume_gemini_routecodex_chat_extension",
+        );
+    }
 }
 
 fn consume_gemini_routecodex_chat_extension(
@@ -1316,39 +1289,19 @@ fn consume_gemini_routecodex_chat_extension(
         "MalformedOutboundField target_protocol=gemini path=$.routecodex_chat_extension".to_string()
     })?;
     let Some(responses_request) = extension.remove("responses_request") else {
-        for (key, value) in &extension {
-            drops.push(OutboundProjectionDrop::new(
-                "gemini",
-                json_path_child("$.routecodex_chat_extension", key),
-                "unmapped_target_protocol_field_unrepresentable",
-                value.clone(),
-                "consume_gemini_routecodex_chat_extension",
-            ));
-        }
+        drop_native_fields(drops, "$.routecodex_chat_extension", &extension);
         return Ok(());
     };
     let responses_request = responses_request.as_object().cloned().ok_or_else(|| {
         "MalformedOutboundField target_protocol=gemini path=$.routecodex_chat_extension.responses_request"
             .to_string()
     })?;
-    for (key, value) in &responses_request {
-        drops.push(OutboundProjectionDrop::new(
-            "gemini",
-            json_path_child("$.routecodex_chat_extension.responses_request", key),
-            "unmapped_target_protocol_field_unrepresentable",
-            value.clone(),
-            "consume_gemini_routecodex_chat_extension",
-        ));
-    }
-    for (key, value) in &extension {
-        drops.push(OutboundProjectionDrop::new(
-            "gemini",
-            json_path_child("$.routecodex_chat_extension", key),
-            "unmapped_target_protocol_field_unrepresentable",
-            value.clone(),
-            "consume_gemini_routecodex_chat_extension",
-        ));
-    }
+    drop_native_fields(
+        drops,
+        "$.routecodex_chat_extension.responses_request",
+        &responses_request,
+    );
+    drop_native_fields(drops, "$.routecodex_chat_extension", &extension);
     Ok(())
 }
 
@@ -1367,34 +1320,20 @@ fn project_gemini_reasoning_effort(
     let level = if is_gemini_reasoning_effort_level(value) {
         value.to_ascii_uppercase()
     } else {
-        drops.push(OutboundProjectionDrop::new(
-            "gemini",
+        drop_unmapped(
+            drops,
             "$.reasoning_effort",
-            "unmapped_target_protocol_field_unrepresentable",
             effort,
             "project_gemini_reasoning_effort",
-        ));
+        );
         return Ok(());
     };
-    let Some(generation_config) = row
-        .entry("generationConfig".to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-    else {
-        return Err(
-            "MalformedOutboundField target_protocol=gemini path=$.generationConfig".to_string(),
-        );
-    };
-    let Some(thinking_config) = generation_config
-        .entry("thinkingConfig".to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-    else {
-        return Err(
-            "MalformedOutboundField target_protocol=gemini path=$.generationConfig.thinkingConfig"
-                .to_string(),
-        );
-    };
+    let generation_config = entry_object(row, "generationConfig", "$.generationConfig")?;
+    let thinking_config = entry_object(
+        generation_config,
+        "thinkingConfig",
+        "$.generationConfig.thinkingConfig",
+    )?;
     thinking_config.insert("thinkingLevel".to_string(), Value::String(level));
     Ok(())
 }
@@ -1452,32 +1391,20 @@ fn project_gemini_tool_choice(
         }
     };
     let Some(mode) = mode else {
-        drops.push(OutboundProjectionDrop::new(
-            "gemini",
+        drop_unmapped(
+            drops,
             "$.tool_choice",
-            "unmapped_target_protocol_field_unrepresentable",
             tool_choice,
             "project_gemini_tool_choice",
-        ));
+        );
         return Ok(());
     };
-    let Some(tool_config) = row
-        .entry("toolConfig".to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-    else {
-        return Err("MalformedOutboundField target_protocol=gemini path=$.toolConfig".to_string());
-    };
-    let Some(function_calling_config) = tool_config
-        .entry("functionCallingConfig".to_string())
-        .or_insert_with(|| Value::Object(Map::new()))
-        .as_object_mut()
-    else {
-        return Err(
-            "MalformedOutboundField target_protocol=gemini path=$.toolConfig.functionCallingConfig"
-                .to_string(),
-        );
-    };
+    let tool_config = entry_object(row, "toolConfig", "$.toolConfig")?;
+    let function_calling_config = entry_object(
+        tool_config,
+        "functionCallingConfig",
+        "$.toolConfig.functionCallingConfig",
+    )?;
     function_calling_config.insert("mode".to_string(), Value::String(mode));
     if !allowed_names.is_empty() {
         function_calling_config.insert(
@@ -1494,25 +1421,23 @@ fn validate_gemini_tool_choice_object_shape(
 ) {
     for (key, value) in object {
         if !is_gemini_tool_choice_field(key.as_str()) {
-            drops.push(OutboundProjectionDrop::new(
-                "gemini",
-                format!("$.tool_choice.{key}"),
-                "unmapped_target_protocol_field_unrepresentable",
+            drop_unmapped(
+                drops,
+                &format!("$.tool_choice.{key}"),
                 value.clone(),
                 "validate_gemini_tool_choice_object_shape",
-            ));
+            );
         }
     }
     if let Some(function) = object.get("function").and_then(Value::as_object) {
         for (key, value) in function {
             if key != "name" {
-                drops.push(OutboundProjectionDrop::new(
-                    "gemini",
-                    format!("$.tool_choice.function.{key}"),
-                    "unmapped_target_protocol_field_unrepresentable",
+                drop_unmapped(
+                    drops,
+                    &format!("$.tool_choice.function.{key}"),
                     value.clone(),
                     "validate_gemini_tool_choice_object_shape",
-                ));
+                );
             }
         }
     }

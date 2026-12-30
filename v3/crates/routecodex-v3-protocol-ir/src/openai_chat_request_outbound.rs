@@ -375,7 +375,7 @@ fn consume_routecodex_chat_extension_for_openai_chat_provider(
         }
     }
 
-    remove_object_field(message_row, "routecodex_chat_extension");
+    message_row.remove("routecodex_chat_extension");
     if let Some(content) = message_row.get_mut("content") {
         if let Some(parts) = content.as_array_mut() {
             for part in parts.iter_mut() {
@@ -391,13 +391,9 @@ fn consume_routecodex_chat_extension_for_openai_chat_provider(
     };
     for tool_call in tool_calls {
         if let Some(tool_call_row) = tool_call.as_object_mut() {
-            remove_object_field(tool_call_row, "routecodex_chat_extension");
+            tool_call_row.remove("routecodex_chat_extension");
         }
     }
-}
-
-fn remove_object_field(row: &mut Map<String, Value>, key: &str) -> Option<Value> {
-    row.remove(key)
 }
 
 fn ensure_openai_chat_stream_usage_option(payload: &mut Value) {
