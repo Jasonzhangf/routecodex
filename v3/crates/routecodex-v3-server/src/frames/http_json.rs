@@ -45,118 +45,6 @@ pub(crate) async fn debug_logs(State(state): State<Arc<V3ListenerState>>) -> Res
     }
 }
 
-pub(crate) async fn debug_dry_run(
-    State(state): State<Arc<V3ListenerState>>,
-    request: Request,
-) -> Response<Body> {
-    let payload = match read_json_payload(request).await {
-        Ok(payload) => payload,
-        Err(projected) => {
-            return error_output_response_for_server(
-                &state.server,
-                "/_routecodex/debug/dry-run",
-                "pre-request",
-                *projected,
-                None,
-            );
-        }
-    };
-    let fixture_id = match required_dry_run_string(&payload.value, "fixture_id") {
-        Ok(value) => value,
-        Err(error) => {
-            return foundation_output_response(project_v3_debug_failure(
-                "V3DryRunFixtureRegistered",
-                error,
-            ));
-        }
-    };
-    let method = match required_dry_run_string(&payload.value, "method") {
-        Ok(value) => value,
-        Err(error) => {
-            return foundation_output_response(project_v3_debug_failure(
-                "V3DryRunFixtureRegistered",
-                error,
-            ));
-        }
-    };
-    let path = match required_dry_run_string(&payload.value, "path") {
-        Ok(value) => value,
-        Err(error) => {
-            return foundation_output_response(project_v3_debug_failure(
-                "V3DryRunFixtureRegistered",
-                error,
-            ));
-        }
-    };
-    let Some(request_payload) = payload.value.get("request_payload").cloned() else {
-        return foundation_output_response(project_v3_debug_failure(
-            "V3DryRunFixtureRegistered",
-            V3DebugError::MalformedFixture("request_payload is required".to_string()),
-        ));
-    };
-    let Some(response_payload) = payload.value.get("response_payload").cloned() else {
-        return foundation_output_response(project_v3_debug_failure(
-            "V3DryRunFixtureRegistered",
-            V3DebugError::MalformedFixture("response_payload is required".to_string()),
-        ));
-    };
-    let output = if path == "/v1/messages" {
-        let dry_run_request_id = format!("dry-run-{fixture_id}");
-        let failure_session_scope = match V3ProviderFailureSessionScope::new(
-            &state.server.id,
-            &state.server.routing_group,
-            &dry_run_request_id,
-        ) {
-            Ok(scope) => scope,
-            Err(error) => {
-                return foundation_output_response(project_v3_debug_failure(
-                    "V3DryRunFixtureRegistered",
-                    V3DebugError::MalformedFixture(error.to_string()),
-                ));
-            }
-        };
-        execute_v3_anthropic_relay_response_dry_run_runtime(
-            &state.manifest,
-            fixture_id,
-            V3AnthropicRelayRuntimeInput {
-                server_id: state.server.id.clone(),
-                failure_session_scope,
-                request_id: dry_run_request_id,
-                payload: request_payload,
-            },
-            response_payload,
-        )
-        .await
-    } else {
-        execute_v3_responses_direct_dry_run_runtime(
-            V3DryRunFixture {
-                fixture_id,
-                server_id: state.server.id.clone(),
-                method,
-                path,
-                request_payload,
-                response_payload,
-            },
-            &state.manifest,
-            &state.debug,
-        )
-        .await
-    };
-    foundation_output_response(output)
-}
-
-pub(crate) fn required_dry_run_string(
-    payload: &serde_json::Value,
-    field: &'static str,
-) -> Result<String, V3DebugError> {
-    payload
-        .get(field)
-        .and_then(|value| value.as_str())
-        .filter(|value| !value.is_empty())
-        .map(ToString::to_string)
-        .ok_or_else(|| V3DebugError::MalformedFixture(format!("{field} is required")))
-}
-
 pub(crate) fn foundation_output_response(output: V3FoundationRuntimeOutput) -> Response<Body> {
     let diagnostic_source = output.diagnostic_source.clone();
     let diagnostic_cause = output.diagnostic_cause.clone();
@@ -414,19 +302,11 @@ pub(crate) async fn method_not_allowed(
         .get::<V3FrontConnectionIdentity>()
         .copied();
     let path = request.uri().path().to_string();
-    let request_id = match allocate_v3_console_request_id(&state, &path, None) {
-        Ok(request_id) => request_id,
-        Err(response) => return commit_model_transport_outcome(&state, connection, *response),
-    };
-    let response = error_output_response_for_server(
-        &state.server,
+    let response = reject_v3_model_request(
+        &state,
         &path,
-        &request_id,
-        project_http_input_error(
-            V3HttpBoundaryErrorKind::MethodNotAllowed,
-            "HTTP method is not allowed for this endpoint",
-        ),
-        None,
+        V3HttpBoundaryErrorKind::MethodNotAllowed,
+        "HTTP method is not allowed for this endpoint",
     );
     commit_model_transport_outcome(&state, connection, response)
 }
@@ -440,19 +320,11 @@ pub(crate) async fn path_not_found(
         .get::<V3FrontConnectionIdentity>()
         .copied();
     let path = request.uri().path().to_string();
-    let request_id = match allocate_v3_console_request_id(&state, &path, None) {
-        Ok(request_id) => request_id,
-        Err(response) => return commit_model_transport_outcome(&state, connection, *response),
-    };
-    let response = error_output_response_for_server(
-        &state.server,
+    let response = reject_v3_model_request(
+        &state,
         &path,
-        &request_id,
-        project_http_input_error(
-            V3HttpBoundaryErrorKind::PathNotFound,
-            "HTTP path is not registered",
-        ),
-        None,
+        V3HttpBoundaryErrorKind::PathNotFound,
+        "HTTP path is not registered",
     );
     commit_model_transport_outcome(&state, connection, response)
 }

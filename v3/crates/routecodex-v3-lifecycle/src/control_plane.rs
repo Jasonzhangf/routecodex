@@ -577,9 +577,6 @@ pub(crate) async fn restart_managed_runtime_in_place(
     if console {
         command.arg("--console");
     }
-    if restart_plan.sse_dump {
-        command.arg("--sse-dump");
-    }
     let mut peer_byte = [0_u8; 1];
     match stream.try_read(&mut peer_byte) {
         Ok(0) => {
@@ -1089,7 +1086,6 @@ pub(crate) async fn send_restart_control(
     snapshots: bool,
     snapshot_direct: bool,
     snapshot_stages: Option<String>,
-    sse_dump: bool,
     transfer: Option<&mut PreviousReleaseRestartGuard>,
     deadline: tokio::time::Instant,
 ) -> Result<ControlResponse, V3LifecycleError> {
@@ -1108,8 +1104,7 @@ pub(crate) async fn send_restart_control(
         || snapshot_direct
         || snapshot_stages
             .as_ref()
-            .is_some_and(|value| !value.trim().is_empty())
-        || sse_dump;
+            .is_some_and(|value| !value.trim().is_empty());
     let control: V3ManagedControlRecord = read_json(&instance_dir.join("control.json"))?;
     if needs_restart_plan {
         write_json_atomic(
@@ -1123,7 +1118,7 @@ pub(crate) async fn send_restart_control(
                 snapshots,
                 snapshot_direct,
                 snapshot_stages,
-                sse_dump,
+                _legacy_sse_dump: false,
             },
         )?;
     } else {

@@ -37,7 +37,7 @@ use endpoint_handlers::{
     merge_v3_protocol_plan_trace, merge_v3_relay_handoff_provider_failure_events_into_direct_frame,
     next_v3_console_request_identity, pending_endpoint_after_json_parse,
     prepend_v3_protocol_plan_trace_to_responses_relay_output,
-    prepend_v3_relay_handoff_trace_to_direct_frame,
+    prepend_v3_relay_handoff_trace_to_direct_frame, reject_v3_model_request,
 };
 pub use executors::*;
 pub(crate) use frame_builders::*;
@@ -87,11 +87,9 @@ use routecodex_v3_error::{
 use routecodex_v3_runtime::{
     build_v3_server_03_http_request_raw_with_purpose_and_scope,
     execute_v3_anthropic_relay_dry_run_runtime_with_client_headers,
-    execute_v3_anthropic_relay_response_dry_run_runtime,
     execute_v3_anthropic_relay_runtime_with_default_transport,
     execute_v3_foundation_pending_runtime,
     execute_v3_openai_chat_relay_runtime_with_default_transport_provider_health_and_handoff,
-    execute_v3_responses_direct_dry_run_runtime,
     execute_v3_responses_direct_dry_run_runtime_with_client_identity,
     execute_v3_responses_direct_runtime_kernel_with_shared_state_and_default_transport_debug,
     execute_v3_responses_direct_runtime_kernel_with_shared_state_default_transport_debug_and_initial_target,
@@ -102,22 +100,21 @@ use routecodex_v3_runtime::{
     project_v3_gemini_relay_runtime_failure, project_v3_http_boundary_error_via_sdk,
     project_v3_openai_chat_relay_runtime_failure, project_v3_protocol_execution_plan_failure,
     project_v3_responses_relay_runtime_failure, project_v3_server_boundary_error_via_sdk,
-    project_v3_virtual_router_dry_run_with_scheduling, project_v3_virtual_router_status,
-    register_responses_direct_hooks, V3AnthropicRelayClientHeader, V3AnthropicRelayRuntimeInput,
-    V3AnthropicRelayRuntimeOutput, V3ChatDirectCodec, V3ClientBody, V3ClientSseStream,
-    V3CommittedClientSseStream, V3CommittedSseTerminal, V3Execution11ProtocolDecisionMode,
-    V3FoundationRuntimeInput, V3FoundationRuntimeOutput, V3GeminiRelayRuntimeInput,
-    V3GeminiRelayRuntimeOutput, V3OpenAiChatRelayClientBody, V3OpenAiChatRelayRuntimeInput,
-    V3OpenAiChatRelayRuntimeOutput, V3ProviderHealthListenerScope, V3RelayProviderSnapshots,
-    V3RequestExecutionControl, V3Resp15ClientPayload, V3ResponsesDirectRuntimeSharedState,
-    V3ResponsesProtocolExecutionPlan, V3ResponsesRelayClientBody, V3ResponsesRelayClientStream,
-    V3ResponsesRelayDryRunOutcome, V3ResponsesRelayProviderHealthHandle,
-    V3ResponsesRelayProviderSnapshotCapture, V3ResponsesRelayRuntimeError,
-    V3ResponsesRelayRuntimeInput, V3ResponsesRelayRuntimeOutput, V3ResponsesRelayRuntimeSeeds,
-    V3RuntimeObservability, V3RuntimeObservabilityAccumulator, V3RuntimeProviderFailureEventSink,
-    V3RuntimeProviderFailureObservation, V3RuntimeRouteSelectionEventSink,
-    V3RuntimeStreamObservation, V3RuntimeTimingSummary, V3RuntimeUsageSummary,
-    V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES,
+    project_v3_virtual_router_status, register_responses_direct_hooks,
+    V3AnthropicRelayClientHeader, V3AnthropicRelayRuntimeInput, V3AnthropicRelayRuntimeOutput,
+    V3ChatDirectCodec, V3ClientBody, V3ClientSseStream, V3CommittedClientSseStream,
+    V3CommittedSseTerminal, V3Execution11ProtocolDecisionMode, V3FoundationRuntimeInput,
+    V3FoundationRuntimeOutput, V3GeminiRelayRuntimeInput, V3GeminiRelayRuntimeOutput,
+    V3OpenAiChatRelayClientBody, V3OpenAiChatRelayRuntimeInput, V3OpenAiChatRelayRuntimeOutput,
+    V3ProviderHealthListenerScope, V3RelayProviderSnapshots, V3RequestExecutionControl,
+    V3Resp15ClientPayload, V3ResponsesDirectRuntimeSharedState, V3ResponsesProtocolExecutionPlan,
+    V3ResponsesRelayClientBody, V3ResponsesRelayClientStream, V3ResponsesRelayDryRunOutcome,
+    V3ResponsesRelayProviderHealthHandle, V3ResponsesRelayProviderSnapshotCapture,
+    V3ResponsesRelayRuntimeError, V3ResponsesRelayRuntimeInput, V3ResponsesRelayRuntimeOutput,
+    V3ResponsesRelayRuntimeSeeds, V3RuntimeObservability, V3RuntimeObservabilityAccumulator,
+    V3RuntimeProviderFailureEventSink, V3RuntimeProviderFailureObservation,
+    V3RuntimeRouteSelectionEventSink, V3RuntimeStreamObservation, V3RuntimeTimingSummary,
+    V3RuntimeUsageSummary, V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES,
 };
 use routecodex_v3_sse::{
     build_v3_sse_transport_in_01_raw_chunk, build_v3_sse_transport_out_04_keepalive_comment,
@@ -211,7 +208,6 @@ pub(crate) struct V3ListenerState {
     manifest: Arc<V3Config05ManifestPublished>,
     debug: V3DebugRuntime,
     console_enabled: bool,
-    sse_dump_enabled: bool,
     request_counter: Arc<Mutex<V3RequestIdCounter>>,
     codex_sample_store: Arc<routecodex_v3_debug::V3CodexSampleStore>,
     provider_health: Arc<V3ResponsesRelayProviderHealthHandle>,
@@ -847,7 +843,6 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
         .unwrap_or_default();
     #[cfg(test)]
     let mut control_storage_observer = active_key_control::take_storage_boundary_observer();
-    let sse_dump_enabled = v3_sse_dump_env_flag();
     let console_enabled = manifest.debug.log_console;
     let debug_manifest = manifest.debug.clone();
     let manifest = Arc::new(manifest);
@@ -1139,7 +1134,6 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
                 manifest: manifest.clone(),
                 debug: debug.clone(),
                 console_enabled,
-                sse_dump_enabled,
                 request_counter: Arc::clone(&request_counter),
                 codex_sample_store: codex_sample_store.clone(),
                 provider_health: listener_provider_health,
@@ -1327,19 +1321,6 @@ fn report_active_key_control_startup_failure(handle: &mut V3ServerAggregateHandl
     handle.active_key_control_startup_details.push(detail);
 }
 
-const SSE_DUMP_ENV_TRUTHY_VALUES: &[(&str, bool)] =
-    &[("1", true), ("true", true), ("yes", true), ("on", true)];
-
-fn v3_sse_dump_env_flag() -> bool {
-    let Ok(value) = std::env::var("ROUTECODEX_V3_SSE_DUMP") else {
-        return false;
-    };
-    routecodex_v3_config::table_fsm::contains_key(
-        SSE_DUMP_ENV_TRUTHY_VALUES,
-        value.trim().to_ascii_lowercase().as_str(),
-    )
-}
-
 fn build_v3_listener_router(state: V3ListenerState) -> Router {
     let state = Arc::new(state);
     Router::new()
@@ -1361,7 +1342,6 @@ fn build_v3_listener_router(state: V3ListenerState) -> Router {
         .route("/v1beta/models/:model", post(pending_endpoint))
         .route("/_routecodex/debug/status", get(debug_status))
         .route("/_routecodex/debug/logs", get(debug_logs))
-        .route("/_routecodex/debug/dry-run", post(debug_dry_run))
         .route(
             "/_routecodex/selection/active-keys",
             get(active_keys_status),
@@ -1377,10 +1357,6 @@ fn build_v3_listener_router(state: V3ListenerState) -> Router {
         .route(
             "/_routecodex/diagnostics/virtual-router/status",
             get(virtual_router_status),
-        )
-        .route(
-            "/_routecodex/diagnostics/virtual-router/dry-run",
-            post(virtual_router_dry_run),
         )
         .route(
             "/_routecodex/routing/topology",
@@ -1515,74 +1491,6 @@ async fn virtual_router_status(
                 V3ErrorSourceKind::RuntimeFailure,
                 "V3RouterDiagnostics",
                 "virtual_router_diagnostics_failed",
-                message,
-                Some(500),
-                None,
-            ),
-            None,
-        ),
-    }
-}
-
-async fn virtual_router_dry_run(
-    State(state): State<Arc<V3ListenerState>>,
-    ConnectInfo(remote): ConnectInfo<SocketAddr>,
-    request: Request,
-) -> Response<Body> {
-    if !remote.ip().is_loopback() {
-        return error_output_response_for_server(
-            &state.server,
-            "/_routecodex/diagnostics/virtual-router/dry-run",
-            "diagnostics",
-            project_v3_server_boundary_error_via_sdk(
-                V3ErrorSourceKind::InvalidRequest,
-                "V3Server03HttpRequestRaw",
-                "forbidden",
-                "forbidden",
-                Some(403),
-                None,
-            ),
-            None,
-        );
-    }
-    let payload = match read_json_payload(request).await {
-        Ok(payload) => payload,
-        Err(projected) => {
-            return error_output_response_for_server(
-                &state.server,
-                "/_routecodex/diagnostics/virtual-router/dry-run",
-                "pre-request",
-                *projected,
-                None,
-            );
-        }
-    };
-    match project_v3_virtual_router_dry_run_with_scheduling(
-        &state.manifest,
-        &state.server.id,
-        &payload.value,
-        &state.provider_health.runtime_health(),
-        current_epoch_ms(),
-        state.active_keys.as_deref(),
-    ) {
-        Ok(diagnostics) => json_response(
-            200,
-            json!({
-                "ok": true,
-                "serverId": state.server.id,
-                "localPort": state.server.port,
-                "routingPolicyGroup": state.server.routing_group,
-                "diagnostics": diagnostics
-            }),
-        ),
-        Err(message) => error_output_response_for_server(
-            &state.server,
-            "/_routecodex/diagnostics/virtual-router/dry-run",
-            "diagnostics",
-            project_v3_server_boundary_error_via_sdk(
-                V3ErrorSourceKind::RuntimeFailure,
-                "V3RouterDiagnostics",
-                "virtual_router_dry_run_failed",
                 message,
                 Some(500),
                 None,
@@ -1898,23 +1806,16 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
         .as_ref()
         .and_then(|hub| hub.entry_protocol_binding_for_endpoint(&path))
     else {
-        let request_id = match allocate_v3_console_request_id(&state, &path, None) {
-            Ok(request_id) => request_id,
-            Err(response) => return *response,
+        let kind = if path.starts_with("/v1beta/models/") {
+            V3HttpBoundaryErrorKind::PathNotFound
+        } else {
+            V3HttpBoundaryErrorKind::EndpointNotEnabled
         };
-        return error_output_response_for_server(
-            &state.server,
+        return reject_v3_model_request(
+            &state,
             &path,
-            &request_id,
-            project_http_input_error(
-                if path.starts_with("/v1beta/models/") {
-                    V3HttpBoundaryErrorKind::PathNotFound
-                } else {
-                    V3HttpBoundaryErrorKind::EndpointNotEnabled
-                },
-                format!("endpoint path {path} has no entry protocol binding"),
-            ),
-            None,
+            kind,
+            format!("endpoint path {path} has no entry protocol binding"),
         );
     };
     let entry_protocol = binding.entry_protocol.clone();
@@ -1923,16 +1824,11 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
     let request_purpose = match classify_v3_request_purpose(&path, &request_headers) {
         Ok(request_purpose) => request_purpose,
         Err(message) => {
-            let request_id = match allocate_v3_console_request_id(&state, &path, None) {
-                Ok(request_id) => request_id,
-                Err(response) => return *response,
-            };
-            return error_output_response_for_server(
-                &state.server,
+            return reject_v3_model_request(
+                &state,
                 &path,
-                &request_id,
-                project_http_input_error(V3HttpBoundaryErrorKind::MalformedJson, message),
-                None,
+                V3HttpBoundaryErrorKind::MalformedJson,
+                message,
             );
         }
     };
@@ -1942,22 +1838,14 @@ async fn pending_model_request(state: Arc<V3ListenerState>, request: Request) ->
         .iter()
         .any(|declared| declared == &entry_protocol)
     {
-        let request_id = match allocate_v3_console_request_id(&state, &path, None) {
-            Ok(request_id) => request_id,
-            Err(response) => return *response,
-        };
-        return error_output_response_for_server(
-            &state.server,
+        return reject_v3_model_request(
+            &state,
             &path,
-            &request_id,
-            project_http_input_error(
-                V3HttpBoundaryErrorKind::EndpointNotEnabled,
-                format!(
-                    "endpoint protocol {entry_protocol} is not enabled on server {}",
-                    state.server.id
-                ),
+            V3HttpBoundaryErrorKind::EndpointNotEnabled,
+            format!(
+                "endpoint protocol {entry_protocol} is not enabled on server {}",
+                state.server.id
             ),
-            None,
         );
     }
     let payload = match read_json_payload(request).await {
@@ -2139,75 +2027,44 @@ async fn images_edits_model_request(
         .iter()
         .any(|declared| declared == "openai_images")
     {
-        let request_id = match allocate_v3_console_request_id(&state, &path, None) {
-            Ok(request_id) => request_id,
-            Err(response) => return *response,
-        };
-        return error_output_response_for_server(
-            &state.server,
+        return reject_v3_model_request(
+            &state,
             &path,
-            &request_id,
-            project_http_input_error(
-                V3HttpBoundaryErrorKind::EndpointNotEnabled,
-                format!(
-                    "endpoint protocol openai_images is not enabled on server {}",
-                    state.server.id
-                ),
+            V3HttpBoundaryErrorKind::EndpointNotEnabled,
+            format!(
+                "endpoint protocol openai_images is not enabled on server {}",
+                state.server.id
             ),
-            None,
         );
     }
-    let content_type = match request_headers
+    let Some(content_type) = request_headers
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
-    {
-        Some(value) => value.trim().to_string(),
-        None => {
-            let request_id = match allocate_v3_console_request_id(&state, &path, None) {
-                Ok(request_id) => request_id,
-                Err(response) => return *response,
-            };
-            return error_output_response_for_server(
-                &state.server,
-                &path,
-                &request_id,
-                project_http_input_error(
-                    V3HttpBoundaryErrorKind::MalformedJson,
-                    "missing Content-Type header for multipart/form-data request".to_string(),
-                ),
-                None,
-            );
-        }
+        .map(|value| value.trim().to_string())
+    else {
+        return reject_v3_model_request(
+            &state,
+            &path,
+            V3HttpBoundaryErrorKind::MalformedJson,
+            "missing Content-Type header for multipart/form-data request",
+        );
     };
     if let Err(reason) = routecodex_v3_runtime::extract_multipart_boundary(&content_type) {
-        let request_id = match allocate_v3_console_request_id(&state, &path, None) {
-            Ok(request_id) => request_id,
-            Err(response) => return *response,
-        };
-        return error_output_response_for_server(
-            &state.server,
+        return reject_v3_model_request(
+            &state,
             &path,
-            &request_id,
-            project_http_input_error(V3HttpBoundaryErrorKind::MalformedJson, reason),
-            None,
+            V3HttpBoundaryErrorKind::MalformedJson,
+            reason,
         );
     }
     let bytes = match to_bytes(request.into_body(), V3_MAX_REQUEST_BODY_BYTES).await {
         Ok(bytes) => bytes,
         Err(error) => {
-            let request_id = match allocate_v3_console_request_id(&state, &path, None) {
-                Ok(request_id) => request_id,
-                Err(response) => return *response,
-            };
-            return error_output_response_for_server(
-                &state.server,
+            return reject_v3_model_request(
+                &state,
                 &path,
-                &request_id,
-                project_http_input_error(
-                    V3HttpBoundaryErrorKind::MalformedJson,
-                    format!("request body exceeds {V3_MAX_REQUEST_BODY_BYTES} bytes: {error}"),
-                ),
-                None,
+                V3HttpBoundaryErrorKind::MalformedJson,
+                format!("request body exceeds {V3_MAX_REQUEST_BODY_BYTES} bytes: {error}"),
             );
         }
     };
@@ -2215,16 +2072,11 @@ async fn images_edits_model_request(
         match routecodex_v3_runtime::extract_multipart_text_field(&content_type, &bytes, "model") {
             Ok(model) => model,
             Err(reason) => {
-                let request_id = match allocate_v3_console_request_id(&state, &path, None) {
-                    Ok(request_id) => request_id,
-                    Err(response) => return *response,
-                };
-                return error_output_response_for_server(
-                    &state.server,
+                return reject_v3_model_request(
+                    &state,
                     &path,
-                    &request_id,
-                    project_http_input_error(V3HttpBoundaryErrorKind::MalformedJson, reason),
-                    None,
+                    V3HttpBoundaryErrorKind::MalformedJson,
+                    reason,
                 );
             }
         };
@@ -2242,54 +2094,34 @@ async fn images_edits_model_request(
     };
     let request_id = request_identity.request_id.clone();
     let execution_id = state.debug.next_execution_id(&state.server.id);
-    let provider_failure_session_scope =
-        match build_v3_provider_failure_session_scope_for_request_with_protocol(
+    let provider_failure_session_scope = (|| -> Result<V3ProviderFailureSessionScope, String> {
+        let scope = match build_v3_provider_failure_session_scope_for_request_with_protocol(
             &state.server,
             Some("openai_images"),
             &request_headers,
             Some(&payload),
-        ) {
-            Ok(Some(scope)) => scope,
-            Ok(None) => match V3ProviderFailureSessionScope::new(
+        )? {
+            Some(scope) => scope,
+            None => V3ProviderFailureSessionScope::new(
                 &state.server.id,
                 &state.server.routing_group,
                 &request_id,
-            ) {
-                Ok(scope) => scope,
-                Err(reason) => {
-                    return error_output_response_for_server(
-                        &state.server,
-                        &path,
-                        &request_id,
-                        project_http_input_error(V3HttpBoundaryErrorKind::MalformedJson, reason),
-                        None,
-                    );
-                }
-            },
-            Err(reason) => {
-                return error_output_response_for_server(
-                    &state.server,
-                    &path,
-                    &request_id,
-                    project_http_input_error(V3HttpBoundaryErrorKind::MalformedJson, reason),
-                    None,
-                );
-            }
+            )?,
         };
-    let provider_failure_session_scope = match provider_failure_session_scope
-        .with_transport_handoff_scope(
+        scope.with_transport_handoff_scope(
             request_identity.pipeline_id.clone(),
             state.server.port,
             state.front_transport_broker.generation(),
-        ) {
+        )
+    })();
+    let provider_failure_session_scope = match provider_failure_session_scope {
         Ok(scope) => scope,
         Err(reason) => {
-            return error_output_response_for_server(
-                &state.server,
+            return reject_v3_model_request(
+                &state,
                 &path,
-                &request_id,
-                project_http_input_error(V3HttpBoundaryErrorKind::MalformedJson, reason),
-                None,
+                V3HttpBoundaryErrorKind::MalformedJson,
+                reason,
             );
         }
     };
