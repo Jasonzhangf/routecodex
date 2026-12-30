@@ -4,7 +4,6 @@ use routecodex_v3_sse::{
     build_v3_sse_transport_in_02_from_fields,
     build_v3_sse_transport_in_03_from_v3_sse_transport_in_02,
     build_v3_sse_transport_out_04_from_v3_sse_transport_in_03, SseField,
-    SseTransportIn03ValidatedFrameStream,
 };
 use serde_json::Value;
 
@@ -52,32 +51,6 @@ impl FrameCommittedClientResponseJsonOperator<fn(Value) -> Result<Value, String>
 
     pub(crate) fn encode_sse_data(payload: &Value) -> Vec<u8> {
         encode_single_data_frame(&payload.to_string())
-    }
-
-    pub(crate) fn encode_sse_event(
-        frame: &SseTransportIn03ValidatedFrameStream,
-        payload: &Value,
-    ) -> Result<Vec<u8>, String> {
-        let mut fields = Vec::with_capacity(frame.frame().fields().len());
-        let mut written = false;
-        for field in frame.frame().fields() {
-            if matches!(field, SseField::Named { name, .. } if name == "data") {
-                if !written {
-                    fields.push(SseField::Named {
-                        name: "data".into(),
-                        value: payload.to_string(),
-                    });
-                    written = true;
-                }
-            } else {
-                fields.push(field.clone());
-            }
-        }
-        let decoded =
-            build_v3_sse_transport_in_02_from_fields(fields).map_err(|error| error.to_string())?;
-        let validated = build_v3_sse_transport_in_03_from_v3_sse_transport_in_02(decoded)
-            .map_err(|error| error.to_string())?;
-        Ok(build_v3_sse_transport_out_04_from_v3_sse_transport_in_03(&validated).into_bytes())
     }
 }
 
@@ -271,7 +244,7 @@ mod tests {
         )
         .into_bytes();
         assert_eq!(
-            FrameCommittedClientResponseJsonOperator::encode_sse_event(
+            routecodex_v3_protocol_ir::chat_process_resp::complete_chat_sse::encode_rewritten_event(
                 &event_frame,
                 &event_payload
             )
