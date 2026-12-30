@@ -68,7 +68,7 @@ use client_sse_transport::{accept_v3_client_sse_transport, V3ClientDisconnectSlo
 use debug_runtime_degradation::build_v3_debug_runtime_degrading_optional_log_sink;
 use futures_util::stream;
 use libc::EINTR;
-use listener_accept::{run_v3_listener_accept_loop, V3ListenerAcceptState};
+use listener_accept::run_v3_listener_accept_loop;
 use responses_direct_server_outcome::{
     execute_responses_direct_server_outcome, V3ResponsesDirectServerOutcome,
 };
@@ -274,7 +274,6 @@ pub struct V3ListenerHandle {
     pub server_id: String,
     pub addr: SocketAddr,
     shutdown: Option<oneshot::Sender<()>>,
-    accept_state: Arc<V3ListenerAcceptState>,
     active_key_control_revoked: Arc<std::sync::RwLock<bool>>,
 }
 
@@ -754,25 +753,6 @@ impl V3ServerAggregateHandle {
     pub fn listener_release_is_complete(&self) -> bool {
         !self.has_active_listener() && self.active_key_controls.is_empty()
     }
-
-    /// Total `accept()` failures observed by the listener tasks.
-    ///
-    /// A listener keeps its port across a transient accept failure, so this
-    /// counter is the record that the failure happened instead of being silent.
-    pub fn listener_accept_failure_count(&self) -> u64 {
-        self.listeners
-            .iter()
-            .map(|listener| listener.accept_state.accept_failures())
-            .sum()
-    }
-
-    /// The last `accept()` failure observed by a listener task, if any.
-    pub fn listener_last_accept_error(&self) -> Option<String> {
-        self.listeners
-            .iter()
-            .filter_map(|listener| listener.accept_state.last_accept_error())
-            .next_back()
-    }
 }
 
 impl Drop for V3ServerAggregateHandle {
@@ -1184,19 +1164,11 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
         let connection_broker = front_transport_broker.clone();
         let app_for_serve = app.clone();
-        let accept_state = Arc::new(V3ListenerAcceptState::new());
-        pending_listener_tasks.push((
-            listener,
-            app_for_serve,
-            shutdown_rx,
-            connection_broker,
-            Arc::clone(&accept_state),
-        ));
+        pending_listener_tasks.push((listener, app_for_serve, shutdown_rx, connection_broker));
         listeners.push(V3ListenerHandle {
             server_id,
             addr,
             shutdown: Some(shutdown_tx),
-            accept_state,
             active_key_control_revoked,
         });
     }
@@ -1242,15 +1214,12 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
             None
         }
     };
-    for (listener, app_for_serve, shutdown_rx, connection_broker, accept_state) in
-        pending_listener_tasks
-    {
+    for (listener, app_for_serve, shutdown_rx, connection_broker) in pending_listener_tasks {
         tokio::spawn(run_v3_listener_accept_loop(
             listener,
             app_for_serve,
             shutdown_rx,
             connection_broker,
-            accept_state,
         ));
     }
     if console_enabled {
@@ -1703,7 +1672,6 @@ async fn start_active_key_control_companion(
         app,
         shutdown_rx,
         broker.clone(),
-        Arc::new(V3ListenerAcceptState::new()),
     ));
     let mut transport = ActiveKeyControlTransport {
         task,

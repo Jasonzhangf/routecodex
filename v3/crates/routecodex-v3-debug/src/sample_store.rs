@@ -155,20 +155,6 @@ impl std::fmt::Display for V3CodexSamplePersistFailure {
 }
 
 impl V3CodexSamplePersistHandle {
-    /// Wait until every accepted persistence job ahead of this barrier finishes.
-    pub async fn wait_until_idle(&self) -> Result<(), String> {
-        let failures = self.wait_for_drain().await?;
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(failures
-                .into_iter()
-                .map(|failure| failure.to_string())
-                .collect::<Vec<_>>()
-                .join("; "))
-        }
-    }
-
     pub async fn quiesce_for_exec(&self) -> Result<V3CodexSampleExecGuard, String> {
         let guard = {
             let mut admission =

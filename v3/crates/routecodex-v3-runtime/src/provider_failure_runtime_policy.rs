@@ -1299,14 +1299,6 @@ pub trait V3ProviderHealthObservationClock: std::fmt::Debug + Send + Sync {
 }
 
 impl V3ProviderFailureRuntimeHealth {
-    pub fn with_observation_clock(
-        mut self,
-        clock: Arc<dyn V3ProviderHealthObservationClock>,
-    ) -> Self {
-        self.observation_clock = Some(clock);
-        self
-    }
-
     pub(crate) fn observation_now_ms(&self, supplied_now_ms: u64) -> u64 {
         self.observation_clock
             .as_ref()
