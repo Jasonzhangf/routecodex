@@ -31,6 +31,35 @@ pub(crate) fn gemini_error_body_for_console(body: &V3GeminiRelayClientBody) -> O
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn v3_client_response_snapshot_value(
+    source: &str,
+    status: u16,
+    body_kind: &str,
+    body_field: &str,
+    body: Value,
+    node_trace: &[&'static str],
+    error_chain: &impl serde::Serialize,
+    observability: Option<Value>,
+) -> Value {
+    let mut snapshot = serde_json::Map::new();
+    snapshot.insert(
+        "object".into(),
+        json!("routecodex.v3.client_response_snapshot"),
+    );
+    snapshot.insert("stage".into(), json!("client-response"));
+    snapshot.insert("source".into(), json!(source));
+    snapshot.insert("status".into(), json!(status));
+    snapshot.insert("bodyKind".into(), json!(body_kind));
+    snapshot.insert(body_field.into(), body);
+    snapshot.insert("node_trace".into(), json!(node_trace));
+    snapshot.insert("error_chain".into(), json!(error_chain));
+    if let Some(observability) = observability {
+        snapshot.insert("observability".into(), observability);
+    }
+    Value::Object(snapshot)
+}
+
 /// `true` when a relay/direct runtime output carries a terminal client error.
 ///
 #[derive(Clone)]
@@ -89,31 +118,24 @@ impl V3LiveSnapSseRecorderCore {
             .map_err(|error| error.to_string())?
             .rendered_text();
         if self.capture_client_response {
-            let mut payload = json!({
-                "object": "routecodex.v3.client_response_snapshot",
-                "stage": "client-response",
-                "source": self.source,
-                "status": self.status,
-                "bodyKind": "sse",
-                "rawSse": raw_sse,
-                "node_trace": self.node_trace.clone(),
-                "error_chain": self.error_chain.clone(),
-            });
-            if let Some(observability) = self.observability.as_ref() {
-                if let Some(object) = payload.as_object_mut() {
-                    object.insert("observability".to_string(), observability.clone());
-                }
-            }
-            if let Some(finalized_response) = self.finalized_response.as_ref() {
-                if let Some(object) = payload.as_object_mut() {
+            let mut payload = v3_client_response_snapshot_value(
+                self.source,
+                self.status,
+                "sse",
+                "rawSse",
+                Value::String(raw_sse),
+                &self.node_trace,
+                &self.error_chain,
+                self.observability.clone(),
+            );
+            if let Some(object) = payload.as_object_mut() {
+                if let Some(finalized_response) = self.finalized_response.as_ref() {
                     object.insert(
                         "materializedResponse".to_string(),
                         finalized_response.clone(),
                     );
                 }
-            }
-            if let Some(stream_error) = stream_error {
-                if let Some(object) = payload.as_object_mut() {
+                if let Some(stream_error) = stream_error {
                     object.insert(
                         "streamError".to_string(),
                         Value::String(stream_error.to_string()),
@@ -320,9 +342,7 @@ pub(crate) fn observe_v3_live_client_wire(mut response: Response<Body>) -> Respo
 /// The recorder travels to the transport boundary via
 /// `V3LiveSnapPendingClientCapture`, so the final body wrap records the exact
 /// client wire even when a committed client channel frames the payload.
-pub(crate) struct V3LiveSnapFinalSseResponseCapture {
-    core: V3LiveSnapSseRecorderCore,
-}
+pub(crate) type V3LiveSnapFinalSseResponseCapture = V3LiveSnapSseRecorderCore;
 
 macro_rules! live_snap_recorder_core {
     ($state:expr, $entry:expr, $endpoint:expr, $request_id:expr, $status:expr, $trace:expr, $chain:expr, $obs:expr, $finalized:expr, $provider:expr, $capture_client:expr, $source:expr) => {
@@ -344,11 +364,7 @@ macro_rules! live_snap_recorder_core {
     };
 }
 
-impl V3LiveSnapFinalSseResponseCapture {
-    fn new(core: V3LiveSnapSseRecorderCore) -> Self {
-        Self { core }
-    }
-
+impl V3LiveSnapSseRecorderCore {
     pub(crate) fn from_direct_frame(
         state: &Arc<V3ListenerState>,
         entry_protocol: &str,
@@ -364,7 +380,7 @@ impl V3LiveSnapFinalSseResponseCapture {
         let capture_provider = state
             .debug
             .should_capture_snapshot_stage("provider-response");
-        Some(Self::new(live_snap_recorder_core!(
+        Some(live_snap_recorder_core!(
             state,
             entry_protocol,
             endpoint,
@@ -382,7 +398,7 @@ impl V3LiveSnapFinalSseResponseCapture {
                 .flatten(),
             true,
             "live_server_direct_response_stream"
-        )))
+        ))
     }
 
     pub(crate) fn from_openai_chat_relay(
@@ -399,7 +415,7 @@ impl V3LiveSnapFinalSseResponseCapture {
         if !capture_client && !capture_provider {
             return None;
         }
-        Some(Self::new(live_snap_recorder_core!(
+        Some(live_snap_recorder_core!(
             state,
             entry_protocol,
             endpoint,
@@ -417,7 +433,7 @@ impl V3LiveSnapFinalSseResponseCapture {
                 .flatten(),
             capture_client,
             "live_server_openai_chat_stream"
-        )))
+        ))
     }
 
     pub(crate) fn from_anthropic_relay(
@@ -430,7 +446,7 @@ impl V3LiveSnapFinalSseResponseCapture {
         if !state.debug.should_capture_snapshot_stage("client-response") {
             return None;
         }
-        Some(Self::new(live_snap_recorder_core!(
+        Some(live_snap_recorder_core!(
             state,
             entry_protocol,
             endpoint,
@@ -446,7 +462,7 @@ impl V3LiveSnapFinalSseResponseCapture {
             None,
             true,
             "live_server_anthropic_stream"
-        )))
+        ))
     }
 
     pub(crate) fn from_gemini_relay(
@@ -463,7 +479,7 @@ impl V3LiveSnapFinalSseResponseCapture {
         if !capture_client && !capture_provider {
             return None;
         }
-        Some(Self::new(live_snap_recorder_core!(
+        Some(live_snap_recorder_core!(
             state,
             entry_protocol,
             endpoint,
@@ -481,7 +497,7 @@ impl V3LiveSnapFinalSseResponseCapture {
                 .flatten(),
             capture_client,
             "live_server_gemini_stream"
-        )))
+        ))
     }
 
     pub(crate) fn from_responses_relay(
@@ -494,7 +510,7 @@ impl V3LiveSnapFinalSseResponseCapture {
         if !state.debug.should_capture_snapshot_stage("client-response") {
             return None;
         }
-        Some(Self::new(live_snap_recorder_core!(
+        Some(live_snap_recorder_core!(
             state,
             entry_protocol,
             endpoint,
@@ -510,7 +526,7 @@ impl V3LiveSnapFinalSseResponseCapture {
             None,
             true,
             "live_server_response_stream"
-        )))
+        ))
     }
 
     /// Attach the recorder so the transport boundary wraps the final client wire.
@@ -523,7 +539,7 @@ impl V3LiveSnapFinalSseResponseCapture {
     pub(crate) fn defer_into(self, mut response: Response<Body>) -> Response<Body> {
         response
             .extensions_mut()
-            .insert(V3LiveSnapPendingClientCapture { core: self.core });
+            .insert(V3LiveSnapPendingClientCapture { core: self });
         response
     }
 }
@@ -632,17 +648,16 @@ fn capture_v3_protocol_relay_response(
 ) -> Option<Response<Body>> {
     if capture_client_response {
         if let Some(value) = raw_body {
-            let payload = json!({
-                "object": "routecodex.v3.client_response_snapshot",
-                "stage": "client-response",
-                "source": source,
-                "status": status,
-                "bodyKind": "json",
-                "rawBody": value,
-                "node_trace": node_trace,
-                "error_chain": error_chain,
-                "observability": observability.map(project_v3_runtime_observability_debug),
-            });
+            let payload = v3_client_response_snapshot_value(
+                source,
+                status,
+                "json",
+                "rawBody",
+                value.clone(),
+                node_trace,
+                error_chain,
+                observability.map(project_v3_runtime_observability_debug),
+            );
             if let Err(error) = persist_v3_codex_sample_payload(
                 state,
                 entry_protocol,
@@ -773,24 +788,6 @@ fn capture_v3_provider_snapshot_values(
         }
     }
     None
-}
-
-pub(crate) fn capture_v3_responses_relay_provider_snapshots(
-    state: &V3ListenerState,
-    entry_protocol: &str,
-    endpoint: &str,
-    request_id: &str,
-    output: &mut V3ResponsesRelayRuntimeOutput,
-) -> Option<Response<Body>> {
-    let snapshots = output.provider_snapshots.as_mut()?;
-    capture_v3_provider_snapshot_values(
-        state,
-        entry_protocol,
-        endpoint,
-        request_id,
-        snapshots.provider_request.take(),
-        snapshots.provider_response.take(),
-    )
 }
 
 pub(crate) fn capture_v3_relay_provider_snapshots(
@@ -985,12 +982,12 @@ pub(crate) fn finalize_v3_responses_relay_server_output(
     raw_request_payload: &Value,
     keepalive_interval: Option<Duration>,
 ) -> Response<Body> {
-    if let Some(response) = capture_v3_responses_relay_provider_snapshots(
+    if let Some(response) = capture_v3_relay_provider_snapshots(
         state,
         entry_protocol,
         endpoint,
         request_id,
-        &mut output,
+        &mut output.provider_snapshots,
     ) {
         return response;
     }
@@ -1075,17 +1072,19 @@ pub(crate) fn capture_v3_responses_direct_response(
     }
     let payload = match &frame.body {
         V3Server16Body::Json(value) => value.clone(),
-        V3Server16Body::Bytes(bytes) => json!({
-            "object": "routecodex.v3.client_response_snapshot",
-            "stage": "client-response",
-            "source": "live_server_direct_response_bytes",
-            "status": frame.status,
-            "bodyKind": "bytes",
-            "rawBody": String::from_utf8_lossy(bytes),
-            "node_trace": frame.node_trace.clone(),
-            "error_chain": frame.error_chain.clone(),
-            "observability": frame.observability.as_ref().map(project_v3_runtime_observability_debug),
-        }),
+        V3Server16Body::Bytes(bytes) => v3_client_response_snapshot_value(
+            "live_server_direct_response_bytes",
+            frame.status,
+            "bytes",
+            "rawBody",
+            Value::String(String::from_utf8_lossy(bytes).into_owned()),
+            &frame.node_trace,
+            &frame.error_chain,
+            frame
+                .observability
+                .as_ref()
+                .map(project_v3_runtime_observability_debug),
+        ),
         // The final projected response body is observed by the caller so
         // `rawSse` includes transport keepalive and final framing bytes.
         V3Server16Body::Sse(_) | V3Server16Body::CommittedSse(_) => return None,

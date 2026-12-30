@@ -474,12 +474,12 @@ pub(crate) async fn pending_endpoint_after_json_parse_inner(
                 return response;
             }
             if output.protocol_direct_handoff.is_some() {
-                if let Some(response) = capture_v3_responses_relay_provider_snapshots(
+                if let Some(response) = capture_v3_relay_provider_snapshots(
                     &state,
                     &entry_protocol,
                     &path,
                     &request_id,
-                    &mut output,
+                    &mut output.provider_snapshots,
                 ) {
                     return response;
                 }

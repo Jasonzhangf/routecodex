@@ -232,75 +232,53 @@ impl ProviderUsageQuery {
         let local_date = local.date_naive();
         let (from_ms, to_ms) = match self.calendar_period {
             CalendarPeriod::Day => {
-                let from = timezone
-                    .with_ymd_and_hms(local.year(), local.month(), local.day(), 0, 0, 0)
-                    .single()
-                    .ok_or_else(|| "timezone cannot resolve calendar day".to_string())?;
+                let from =
+                    local_midnight_ms(&timezone, local.year(), local.month(), local.day(), "day")?;
                 let next_date = local_date
                     .checked_add_signed(Duration::days(1))
                     .ok_or_else(|| "calendar day is outside the supported range".to_string())?;
-                let to = timezone
-                    .with_ymd_and_hms(
-                        next_date.year(),
-                        next_date.month(),
-                        next_date.day(),
-                        0,
-                        0,
-                        0,
-                    )
-                    .single()
-                    .ok_or_else(|| "timezone cannot resolve calendar day".to_string())?;
-                (
-                    Some(from.timestamp_millis() as u64),
-                    Some(to.timestamp_millis() as u64),
-                )
+                let to = local_midnight_ms(
+                    &timezone,
+                    next_date.year(),
+                    next_date.month(),
+                    next_date.day(),
+                    "day",
+                )?;
+                (Some(from), Some(to))
             }
             CalendarPeriod::Week => {
                 let weekday = local.weekday().num_days_from_monday();
                 let monday = local_date
                     .checked_sub_signed(Duration::days(i64::from(weekday)))
                     .ok_or_else(|| "calendar week is outside the supported range".to_string())?;
-                let from = timezone
-                    .with_ymd_and_hms(monday.year(), monday.month(), monday.day(), 0, 0, 0)
-                    .single()
-                    .ok_or_else(|| "timezone cannot resolve calendar week".to_string())?;
+                let from = local_midnight_ms(
+                    &timezone,
+                    monday.year(),
+                    monday.month(),
+                    monday.day(),
+                    "week",
+                )?;
                 let next_monday = monday
                     .checked_add_signed(Duration::days(7))
                     .ok_or_else(|| "calendar week is outside the supported range".to_string())?;
-                let to = timezone
-                    .with_ymd_and_hms(
-                        next_monday.year(),
-                        next_monday.month(),
-                        next_monday.day(),
-                        0,
-                        0,
-                        0,
-                    )
-                    .single()
-                    .ok_or_else(|| "timezone cannot resolve calendar week".to_string())?;
-                (
-                    Some(from.timestamp_millis() as u64),
-                    Some(to.timestamp_millis() as u64),
-                )
+                let to = local_midnight_ms(
+                    &timezone,
+                    next_monday.year(),
+                    next_monday.month(),
+                    next_monday.day(),
+                    "week",
+                )?;
+                (Some(from), Some(to))
             }
             CalendarPeriod::Month => {
-                let first = timezone
-                    .with_ymd_and_hms(local.year(), local.month(), 1, 0, 0, 0)
-                    .single()
-                    .ok_or_else(|| "timezone cannot resolve calendar month".to_string())?;
+                let from = local_midnight_ms(&timezone, local.year(), local.month(), 1, "month")?;
                 let (next_year, next_month) = if local.month() == 12 {
                     (local.year() + 1, 1)
                 } else {
                     (local.year(), local.month() + 1)
                 };
-                let to = timezone
-                    .with_ymd_and_hms(next_year, next_month, 1, 0, 0, 0)
-                    .single()
-                    .ok_or_else(|| "timezone cannot resolve calendar month".to_string())?;
-                (
-                    Some(first.timestamp_millis() as u64),
-                    Some(to.timestamp_millis() as u64),
-                )
+                let to = local_midnight_ms(&timezone, next_year, next_month, 1, "month")?;
+                (Some(from), Some(to))
             }
             CalendarPeriod::All => (None, None),
             CalendarPeriod::Custom => (self.from_ms, self.to_ms),
@@ -809,6 +787,20 @@ pub(super) fn build_provider_usage(
             "listeners": listeners,
         }),
     })
+}
+
+fn local_midnight_ms(
+    timezone: &Tz,
+    year: i32,
+    month: u32,
+    day: u32,
+    label: &str,
+) -> Result<u64, String> {
+    timezone
+        .with_ymd_and_hms(year, month, day, 0, 0, 0)
+        .single()
+        .map(|local| local.timestamp_millis() as u64)
+        .ok_or_else(|| format!("timezone cannot resolve calendar {label}"))
 }
 
 fn date_epoch_ms(date: &str, timezone: Tz) -> Result<u64, String> {

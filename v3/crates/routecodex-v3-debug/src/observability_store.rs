@@ -5,8 +5,8 @@
 // request_key so each request is projected once at its latest lifecycle state.
 //
 // Store mutation contract: normal writes append one complete newline-terminated
-// row; retention compaction writes a replacement file and atomically renames it
-// over the store path. The path is never rewritten in place.
+// row; overflow clears the store in O(1) before appending. The path is never
+// compacted or rewritten in place.
 
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -48,22 +48,18 @@ pub fn v3_webui_observability_append_row_with_retention(
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let current_bytes = fs::metadata(path)
-        .map(|metadata| metadata.len())
-        .or_else(|error| {
-            if error.kind() == std::io::ErrorKind::NotFound {
-                Ok(0)
-            } else {
-                Err(error)
-            }
-        })?;
+    let current_bytes = match fs::metadata(path) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(error.into()),
+    };
     // O(1) rotation: clearing the store on overflow avoids reading and
     // re-encoding the whole history just to append one row.
     if current_bytes.saturating_add(line_bytes.len() as u64) > max_history_bytes {
-        match fs::remove_file(path) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
+        if let Err(error) = fs::remove_file(path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(error.into());
+            }
         }
     }
     append_encoded_line(path, &line_bytes)
@@ -109,7 +105,6 @@ fn append_encoded_line(
 #[derive(Debug, Default, Clone)]
 pub struct V3WebuiObservabilityLenientRead {
     pub rows: Vec<Value>,
-    pub raw_rows: Vec<Value>,
     pub skipped: Vec<String>,
 }
 
@@ -131,7 +126,6 @@ pub fn v3_webui_observability_read_rows_bounded_lenient(
     visit_observability_rows_lenient(
         path,
         |key, row| {
-            report.raw_rows.push(row.clone());
             if latest_by_key.contains_key(&key) {
                 order.retain(|existing| existing != &key);
             } else if latest_by_key.len() >= max_rows {

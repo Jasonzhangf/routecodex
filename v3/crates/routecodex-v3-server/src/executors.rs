@@ -1,7 +1,7 @@
 use crate::*;
 use axum::body::Body;
 use axum::http::{HeaderMap, Response, StatusCode};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -154,17 +154,19 @@ fn capture_v3_non_responses_direct_client_response(
     {
         return None;
     }
-    let payload = json!({
-        "object": "routecodex.v3.client_response_snapshot",
-        "stage": "client-response",
-        "source": "live_server_direct_response",
-        "status": frame.status,
-        "bodyKind": "json",
-        "rawBody": value,
-        "node_trace": frame.node_trace.clone(),
-        "error_chain": frame.error_chain.clone(),
-        "observability": frame.observability.as_ref().map(project_v3_runtime_observability_debug),
-    });
+    let payload = v3_client_response_snapshot_value(
+        "live_server_direct_response",
+        frame.status,
+        "json",
+        "rawBody",
+        value.clone(),
+        &frame.node_trace,
+        &frame.error_chain,
+        frame
+            .observability
+            .as_ref()
+            .map(project_v3_runtime_observability_debug),
+    );
     if let Err(error) = persist_v3_codex_sample_payload(
         state,
         entry_protocol,

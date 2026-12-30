@@ -335,51 +335,34 @@ impl V3CodexSampleStore {
         }
         let failure_request_id = job.request_id.clone();
         let failure_file_name = job.file_name.clone();
+        let reject = |reason: String| {
+            record_v3_codex_sample_persist_failure(
+                self,
+                failure_request_id.clone(),
+                failure_file_name.clone(),
+                reason,
+            );
+            Ok(())
+        };
         let enqueue = match self.enqueue.read() {
             Ok(enqueue) => enqueue,
             Err(error) => {
-                record_v3_codex_sample_persist_failure(
-                    self,
-                    failure_request_id,
-                    failure_file_name,
-                    format!("codex sample persist queue lock poisoned: {error}"),
-                );
-                return Ok(());
+                return reject(format!("codex sample persist queue lock poisoned: {error}"));
             }
         };
         if enqueue.quiesced {
-            record_v3_codex_sample_persist_failure(
-                self,
-                failure_request_id,
-                failure_file_name,
-                "codex sample refused during exec preparation".to_string(),
-            );
-            return Ok(());
+            return reject("codex sample refused during exec preparation".to_string());
         }
         let Some(sender) = enqueue.sender.as_ref() else {
-            record_v3_codex_sample_persist_failure(
-                self,
-                failure_request_id,
-                failure_file_name,
-                "codex sample persist worker is not running".to_string(),
-            );
-            return Ok(());
+            return reject("codex sample persist worker is not running".to_string());
         };
         self.submitted_write.store(true, Ordering::Relaxed);
         let message = V3CodexSamplePersistQueueMessage::Persist { job };
         match sender.send(message) {
             Ok(()) => Ok(()),
             Err(tokio::sync::mpsc::error::SendError(
-                V3CodexSamplePersistQueueMessage::Persist { job },
-            )) => {
-                record_v3_codex_sample_persist_failure(
-                    self,
-                    job.request_id,
-                    job.file_name,
-                    "codex sample persist queue unavailable".to_string(),
-                );
-                Ok(())
-            }
+                V3CodexSamplePersistQueueMessage::Persist { .. },
+            )) => reject("codex sample persist queue unavailable".to_string()),
             Err(_) => unreachable!("sample persistence barriers use the queued send path"),
         }
     }

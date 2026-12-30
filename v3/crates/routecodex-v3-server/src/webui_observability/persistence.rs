@@ -35,19 +35,12 @@ pub(crate) enum V3WebuiObservabilityPersistenceCommand {
 #[derive(Debug, Clone)]
 pub(crate) struct V3WebuiObservabilityPersistenceWriter {
     pub(crate) alarm: Arc<RwLock<Option<String>>>,
-    #[allow(dead_code)] // Retained by the writer and inspected by selected fixture consumers.
-    pub(crate) pending_write_error: Arc<std::sync::Mutex<Option<String>>>,
-    #[allow(dead_code)] // Configures the writer; not every fixture reads it back.
-    pub(crate) history_max_bytes: u64,
     pub(crate) lifecycle: Arc<V3WebuiObservabilityPersistenceWriterLifecycle>,
 }
 
 #[derive(Debug)]
 pub(crate) struct V3WebuiObservabilityPersistenceWriterLifecycle {
     pub(crate) state: std::sync::Mutex<V3WebuiObservabilityPersistenceWriterLifecycleState>,
-    pub(crate) wait_for_completion: bool,
-    #[cfg(test)]
-    pub(crate) test_drop_joined: Option<mpsc::Sender<std::thread::Result<()>>>,
 }
 
 #[derive(Debug)]
@@ -58,19 +51,13 @@ pub(crate) struct V3WebuiObservabilityPersistenceWriterLifecycleState {
 }
 
 impl V3WebuiObservabilityPersistenceWriterLifecycle {
-    pub(crate) fn new(
-        sender: mpsc::SyncSender<V3WebuiObservabilityPersistenceCommand>,
-        wait_for_completion: bool,
-    ) -> Self {
+    pub(crate) fn new(sender: mpsc::SyncSender<V3WebuiObservabilityPersistenceCommand>) -> Self {
         Self {
             state: std::sync::Mutex::new(V3WebuiObservabilityPersistenceWriterLifecycleState {
                 sender: Some(sender),
                 thread: None,
                 close_result: None,
             }),
-            wait_for_completion,
-            #[cfg(test)]
-            test_drop_joined: None,
         }
     }
 
@@ -92,104 +79,62 @@ impl Drop for V3WebuiObservabilityPersistenceWriterLifecycle {
             Some((sender, thread))
         });
         if let Some((sender, thread)) = completion {
-            let wait_for_completion = self.wait_for_completion;
-            #[cfg(test)]
-            let test_drop_joined = self.test_drop_joined.take();
             std::thread::spawn(move || {
-                let (receipt_sender, receipt_receiver) = mpsc::channel();
-                if sender
-                    .send(V3WebuiObservabilityPersistenceCommand::Shutdown(
-                        receipt_sender,
-                    ))
-                    .is_ok()
-                    && wait_for_completion
-                {
-                    let _ = receipt_receiver.recv();
-                }
-                drop(sender);
-                if let Some(thread) = thread {
-                    let joined = thread.join();
-                    #[cfg(test)]
-                    if let Some(done) = test_drop_joined {
-                        let _ = done.send(joined);
-                        return;
-                    }
-                    let _ = joined;
-                }
+                let _ = close_v3_webui_persistence_writer(sender, thread);
             });
         }
     }
 }
 
+fn close_v3_webui_persistence_writer(
+    sender: mpsc::SyncSender<V3WebuiObservabilityPersistenceCommand>,
+    thread: Option<std::thread::JoinHandle<()>>,
+) -> Result<(), String> {
+    let (receipt_sender, receipt_receiver) = mpsc::channel();
+    let send_result = sender
+        .send(V3WebuiObservabilityPersistenceCommand::Shutdown(
+            receipt_sender,
+        ))
+        .map_err(|error| format!("observability persistence writer unavailable: {error}"));
+    let shutdown_result = send_result.and_then(|()| {
+        receipt_receiver.recv().unwrap_or_else(|error| {
+            Err(format!(
+                "observability persistence shutdown receipt missing: {error}"
+            ))
+        })
+    });
+    drop(sender);
+    let join_result = match thread {
+        Some(thread) => thread
+            .join()
+            .map_err(|_| "observability persistence writer thread panicked".to_string()),
+        None => Err("observability persistence writer thread unavailable".to_string()),
+    };
+    match (shutdown_result, join_result) {
+        (Err(error), Err(join_error)) => Err(format!("{error}; {join_error}")),
+        (Err(error), _) | (Ok(()), Err(error)) => Err(error),
+        (Ok(()), Ok(())) => Ok(()),
+    }
+}
+
 impl V3WebuiObservabilityPersistenceWriter {
     pub(crate) fn start(path: PathBuf, alarm: Arc<RwLock<Option<String>>>) -> Self {
-        Self::start_with_limit(path, alarm, V3_WEBUI_HISTORY_MAX_BYTES)
-    }
-
-    pub(crate) fn start_with_limit(
-        path: PathBuf,
-        alarm: Arc<RwLock<Option<String>>>,
-        history_max_bytes: u64,
-    ) -> Self {
         let (sender, receiver) = mpsc::sync_channel(V3_WEBUI_PERSISTENCE_QUEUE_CAPACITY);
         let pending_write_error = Arc::new(std::sync::Mutex::new(None));
         let writer_alarm = Arc::clone(&alarm);
         let writer_pending_error = Arc::clone(&pending_write_error);
-        let spawned = Self::spawn_writer(
-            path,
-            receiver,
-            writer_alarm,
-            writer_pending_error,
-            history_max_bytes,
-        );
-        Self::after_spawn(
-            alarm,
-            pending_write_error,
-            sender,
-            spawned,
-            history_max_bytes,
-        )
-    }
-
-    pub(crate) fn spawn_writer(
-        path: PathBuf,
-        receiver: mpsc::Receiver<V3WebuiObservabilityPersistenceCommand>,
-        writer_alarm: Arc<RwLock<Option<String>>>,
-        pending_write_error: Arc<std::sync::Mutex<Option<String>>>,
-        history_max_bytes: u64,
-    ) -> std::io::Result<std::thread::JoinHandle<()>> {
-        #[cfg(test)]
-        {
-            if take_v3_webui_force_writer_spawn_failure() {
-                return Err(std::io::Error::other(
-                    "injected observability persistence writer start failure",
-                ));
-            }
-        }
-        std::thread::Builder::new()
+        let lifecycle = Arc::new(V3WebuiObservabilityPersistenceWriterLifecycle::new(sender));
+        let spawned = std::thread::Builder::new()
             .name("v3-webui-observability-writer".to_string())
             .spawn(move || {
                 run_v3_webui_observability_persistence_writer(
                     path,
                     receiver,
                     writer_alarm,
-                    pending_write_error,
-                    history_max_bytes,
+                    writer_pending_error,
+                    V3_WEBUI_HISTORY_MAX_BYTES,
                 );
-            })
-    }
-
-    pub(crate) fn after_spawn(
-        alarm: Arc<RwLock<Option<String>>>,
-        pending_write_error: Arc<std::sync::Mutex<Option<String>>>,
-        sender: mpsc::SyncSender<V3WebuiObservabilityPersistenceCommand>,
-        spawned: std::io::Result<std::thread::JoinHandle<()>>,
-        history_max_bytes: u64,
-    ) -> Self {
-        let lifecycle = Arc::new(V3WebuiObservabilityPersistenceWriterLifecycle::new(
-            sender.clone(),
-            true,
-        ));
+            });
         match spawned {
             Ok(thread) => lifecycle.attach_thread(thread),
             Err(error) => {
@@ -205,12 +150,7 @@ impl V3WebuiObservabilityPersistenceWriter {
                 );
             }
         }
-        Self {
-            alarm,
-            pending_write_error,
-            history_max_bytes,
-            lifecycle,
-        }
+        Self { alarm, lifecycle }
     }
 
     pub(crate) fn enqueue(&self, row: V3ObsRequestRow) {
@@ -307,31 +247,7 @@ impl V3WebuiObservabilityPersistenceWriter {
         sender: mpsc::SyncSender<V3WebuiObservabilityPersistenceCommand>,
         thread: Option<std::thread::JoinHandle<()>>,
     ) -> Result<(), String> {
-        let (receipt_sender, receipt_receiver) = mpsc::channel();
-        let send_result = sender
-            .send(V3WebuiObservabilityPersistenceCommand::Shutdown(
-                receipt_sender,
-            ))
-            .map_err(|error| format!("observability persistence writer unavailable: {error}"));
-        let shutdown_result = send_result.and_then(|()| {
-            receipt_receiver.recv().unwrap_or_else(|error| {
-                Err(format!(
-                    "observability persistence shutdown receipt missing: {error}"
-                ))
-            })
-        });
-        drop(sender);
-        let join_result = match thread {
-            Some(thread) => thread
-                .join()
-                .map_err(|_| "observability persistence writer thread panicked".to_string()),
-            None => Err("observability persistence writer thread unavailable".to_string()),
-        };
-        match (shutdown_result, join_result) {
-            (Err(error), Err(join_error)) => Err(format!("{error}; {join_error}")),
-            (Err(error), _) | (Ok(()), Err(error)) => Err(error),
-            (Ok(()), Ok(())) => Ok(()),
-        }
+        close_v3_webui_persistence_writer(sender, thread)
     }
 
     pub(crate) fn set_close_result(&self, result: Result<(), String>) -> Result<(), String> {
@@ -352,6 +268,10 @@ pub(crate) fn run_v3_webui_observability_persistence_writer(
     history_max_bytes: u64,
 ) {
     while let Ok(command) = receiver.recv() {
+        let is_shutdown = matches!(
+            &command,
+            V3WebuiObservabilityPersistenceCommand::Shutdown(_)
+        );
         match command {
             V3WebuiObservabilityPersistenceCommand::Append { row } => {
                 if let Err(error) = V3WebuiObservability::append_persisted_row_with_limit(
@@ -370,7 +290,8 @@ pub(crate) fn run_v3_webui_observability_persistence_writer(
                     );
                 }
             }
-            V3WebuiObservabilityPersistenceCommand::Flush(receipt) => {
+            V3WebuiObservabilityPersistenceCommand::Flush(receipt)
+            | V3WebuiObservabilityPersistenceCommand::Shutdown(receipt) => {
                 let pending_result = pending_write_error
                     .lock()
                     .map_err(|error| {
@@ -382,20 +303,9 @@ pub(crate) fn run_v3_webui_observability_persistence_writer(
                     set_v3_webui_observability_alarm(&writer_alarm, error.clone());
                 }
                 let _ = receipt.send(pending_result);
-            }
-            V3WebuiObservabilityPersistenceCommand::Shutdown(receipt) => {
-                let pending_result = pending_write_error
-                    .lock()
-                    .map_err(|error| {
-                        format!("observability persistence write error state poisoned: {error}")
-                    })
-                    .map(|mut pending| pending.take())
-                    .and_then(|pending| pending.map_or(Ok(()), Err));
-                if let Err(ref error) = pending_result {
-                    set_v3_webui_observability_alarm(&writer_alarm, error.clone());
+                if is_shutdown {
+                    break;
                 }
-                let _ = receipt.send(pending_result);
-                break;
             }
         }
     }
@@ -407,32 +317,6 @@ fn set_v3_webui_observability_alarm(alarm: &RwLock<Option<String>>, message: Str
             *alarm = Some(message);
         }
     }
-}
-
-// Test-only fault injection: a real thread spawn only fails under OS resource
-// exhaustion, so tests force the failure to exercise the listener startup path
-// without exhausting the process. The flag is thread-local and consumed once, so
-// it never leaks into another test's writer.
-#[cfg(test)]
-thread_local! {
-    static V3_WEBUI_FORCE_WRITER_SPAWN_FAILURE: std::cell::Cell<bool> =
-        const { std::cell::Cell::new(false) };
-}
-
-#[cfg(test)]
-pub(crate) fn take_v3_webui_force_writer_spawn_failure() -> bool {
-    V3_WEBUI_FORCE_WRITER_SPAWN_FAILURE.with(|flag| flag.replace(false))
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static V3_WEBUI_TEST_HISTORY_MAX_BYTES: std::cell::Cell<Option<u64>> =
-        const { std::cell::Cell::new(None) };
-}
-
-#[cfg(test)]
-pub(crate) fn take_v3_webui_test_history_max_bytes() -> Option<u64> {
-    V3_WEBUI_TEST_HISTORY_MAX_BYTES.with(|limit| limit.take())
 }
 
 impl Default for V3WebuiObservability {
@@ -448,19 +332,8 @@ impl V3WebuiObservability {
 
     pub(crate) fn with_persistence_path(path: Option<std::path::PathBuf>) -> Self {
         let alarm = Arc::new(RwLock::new(None));
-        #[cfg(test)]
-        let history_limit = take_v3_webui_test_history_max_bytes();
-        #[cfg(not(test))]
-        let history_limit: Option<u64> = None;
-        let persistence_writer = path.as_ref().map(|path| match history_limit {
-            #[cfg(test)]
-            Some(limit) => V3WebuiObservabilityPersistenceWriter::start_with_limit(
-                path.clone(),
-                Arc::clone(&alarm),
-                limit,
-            ),
-            _ => V3WebuiObservabilityPersistenceWriter::start(path.clone(), Arc::clone(&alarm)),
-        });
+        let persistence_writer =
+            path.map(|path| V3WebuiObservabilityPersistenceWriter::start(path, Arc::clone(&alarm)));
         Self {
             inner: Arc::new(std::sync::Mutex::new(V3WebuiObservabilityInner::default())),
             persistence_writer,
