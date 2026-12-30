@@ -1,7 +1,10 @@
 pub mod diagnostics;
+#[rustfmt::skip]
 mod direct_response_compat_plan;
+#[rustfmt::skip]
 pub mod direct_response_hooks;
 mod direct_source_error_api;
+#[rustfmt::skip]
 mod direct_thinking_compat;
 mod execution_control;
 pub mod foundation;

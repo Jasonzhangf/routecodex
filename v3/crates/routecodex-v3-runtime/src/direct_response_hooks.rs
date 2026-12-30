@@ -8,31 +8,21 @@ use crate::hub_v1::V3HubProviderWireProtocol;
 use crate::hub_v1::V3ToolThinkingTurnContext;
 use crate::runtime_timing::V3RuntimeTimingState;
 
-pub use crate::direct_response_compat_plan::{
-    compile_direct_response_compat_plan, V3DirectResponseCompatBlock, V3DirectResponseCompatFacts,
-    V3DirectResponseCompatPlan,
-};
+pub use crate::direct_response_compat_plan::{V3DirectResponseCompatBlock, V3DirectResponseCompatFacts, V3DirectResponseCompatPlan, compile_direct_response_compat_plan};
 
 pub(crate) use crate::tool_markup::V3DirectDsmlContext;
 
 pub(crate) use crate::tool_markup::V3DirectResponseHookFailure;
 
-pub(crate) use routecodex_v3_protocol_ir::direct_response_compat::{
-    normalize_v3_direct_complete_json_response, rewrite_v3_direct_complete_response_attempt,
-};
+pub(crate) use routecodex_v3_protocol_ir::direct_response_compat::{normalize_v3_direct_complete_json_response, rewrite_v3_direct_complete_response_attempt};
 
 /// The sole Direct response payload hook for protocol-neutral response cleanup.
 /// Both buffered JSON and SSE consumers call this owner; neither transport
 /// layer may reimplement response-id or cipher projection.
-pub(crate) fn apply_v3_direct_response_projection_hooks(
-    payload: &mut serde_json::Value,
-    strip_client_response_id: bool,
-    provider_protocol: V3HubProviderWireProtocol,
-) -> bool {
+pub(crate) fn apply_v3_direct_response_projection_hooks(payload: &mut serde_json::Value, strip_client_response_id: bool, provider_protocol: V3HubProviderWireProtocol) -> bool {
     let mut changed = provider_protocol.project_response_cipher(payload);
     if strip_client_response_id {
-        changed |=
-            crate::hub_v1::direct_provider_projection::strip_v3_response_id_from_json_body(payload);
+        changed |= crate::hub_v1::direct_provider_projection::strip_v3_response_id_from_json_body(payload);
     }
     changed
 }
@@ -45,11 +35,7 @@ pub(crate) fn project_v3_direct_json_response(
     let (projected, ()) = crate::operation_runner::response::ResponseStage::Project.run(
         std::mem::take(payload),
         move |mut payload| {
-            apply_v3_direct_response_projection_hooks(
-                &mut payload,
-                strip_client_response_id,
-                provider_protocol,
-            );
+            apply_v3_direct_response_projection_hooks(&mut payload, strip_client_response_id, provider_protocol);
             Ok((payload, ()))
         },
         |error| {
@@ -102,11 +88,7 @@ impl V3DirectResponseCompatContext {
     }
 
     pub fn compile_plan(&self) -> Result<V3DirectResponseCompatPlan, String> {
-        let capabilities = self
-            .model_capabilities
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
+        let capabilities = self.model_capabilities.iter().map(String::as_str).collect::<Vec<_>>();
         let mut plan = compile_direct_response_compat_plan(V3DirectResponseCompatFacts {
             provider_protocol: self.provider_protocol,
             canonical_model_id: &self.canonical_model_id,
@@ -158,13 +140,7 @@ mod tests {
         // provider response compat is a passthrough, so the plan keeps it local
         // (asserted separately in
         // `chat_direct_accepts_openai_compat_profile_without_response_rewrite`).
-        for profile in [
-            "chat:glm",
-            "chat:glm-unsupported-prompt-cache-key-verbosity",
-            "chat:minimax",
-            "chat:gemini",
-            "chat:lmstudio",
-        ] {
+        for profile in ["chat:glm", "chat:glm-unsupported-prompt-cache-key-verbosity", "chat:minimax", "chat:gemini", "chat:lmstudio"] {
             let plan = compile_direct_response_compat_plan(V3DirectResponseCompatFacts {
                 provider_protocol: V3HubProviderWireProtocol::OpenAiChat,
                 canonical_model_id: "deepseek-v4.1-flash",
@@ -172,16 +148,8 @@ mod tests {
                 compatibility_profile: Some(profile),
             })
             .unwrap_or_else(|error| panic!("chat-wire profile {profile} must compile: {error}"));
-            assert_eq!(
-                plan.blocks,
-                vec![V3DirectResponseCompatBlock::ProviderResponseCompat],
-                "profile {profile} must route through the provider response compat owner"
-            );
-            assert_eq!(
-                plan.provider_compat_profile.as_deref(),
-                Some(profile),
-                "profile {profile} must be carried to the owner verbatim"
-            );
+            assert_eq!(plan.blocks, vec![V3DirectResponseCompatBlock::ProviderResponseCompat], "profile {profile} must route through the provider response compat owner");
+            assert_eq!(plan.provider_compat_profile.as_deref(), Some(profile), "profile {profile} must be carried to the owner verbatim");
         }
     }
 
@@ -198,14 +166,8 @@ mod tests {
             compatibility_profile: Some("responses:lmstudio"),
         })
         .expect("responses:lmstudio must compile through the owner");
-        assert_eq!(
-            plan.blocks,
-            vec![V3DirectResponseCompatBlock::ProviderResponseCompat]
-        );
-        assert_eq!(
-            plan.provider_compat_profile.as_deref(),
-            Some("responses:lmstudio")
-        );
+        assert_eq!(plan.blocks, vec![V3DirectResponseCompatBlock::ProviderResponseCompat]);
+        assert_eq!(plan.provider_compat_profile.as_deref(), Some("responses:lmstudio"));
     }
 
     #[test]
@@ -249,10 +211,7 @@ mod tests {
             compatibility_profile: Some("chat:OpenAI"),
         })
         .expect("profile matching follows request compat normalization");
-        assert_eq!(
-            mixed_case.blocks,
-            vec![V3DirectResponseCompatBlock::Passthrough]
-        );
+        assert_eq!(mixed_case.blocks, vec![V3DirectResponseCompatBlock::Passthrough]);
     }
 
     #[test]
@@ -272,21 +231,11 @@ mod tests {
             ]
         });
 
-        apply_v3_direct_response_projection_hooks(
-            &mut payload,
-            false,
-            V3HubProviderWireProtocol::Responses,
-        );
+        apply_v3_direct_response_projection_hooks(&mut payload, false, V3HubProviderWireProtocol::Responses);
 
         assert!(payload["output"][0].get("encrypted_content").is_none());
-        assert_eq!(
-            payload["output"][0]["summary"][0]["text"],
-            "plain reasoning"
-        );
-        assert_eq!(
-            payload["output"][1]["encrypted_content"],
-            "113833ee-native-cipher"
-        );
+        assert_eq!(payload["output"][0]["summary"][0]["text"], "plain reasoning");
+        assert_eq!(payload["output"][1]["encrypted_content"], "113833ee-native-cipher");
     }
 
     #[test]
@@ -313,21 +262,12 @@ mod tests {
             ]
         });
 
-        apply_v3_direct_response_projection_hooks(
-            &mut payload,
-            false,
-            V3HubProviderWireProtocol::Anthropic,
-        );
+        apply_v3_direct_response_projection_hooks(&mut payload, false, V3HubProviderWireProtocol::Anthropic);
 
-        assert_eq!(
-            payload["output"][0]["encrypted_content"],
-            "typed-anthropic-signature"
-        );
+        assert_eq!(payload["output"][0]["encrypted_content"], "typed-anthropic-signature");
         assert_eq!(payload["output"][0]["summary"][0]["text"], "signed thought");
         assert!(payload["output"][1].get("encrypted_content").is_none());
-        assert!(payload["output"][1]["content"][0]
-            .get("encrypted_content")
-            .is_none());
+        assert!(payload["output"][1]["content"][0].get("encrypted_content").is_none());
         assert_eq!(payload["output"][1]["content"].as_array().unwrap().len(), 1);
         assert_eq!(payload["output"][1]["content"][0]["text"], "visible answer");
     }
@@ -345,16 +285,9 @@ mod tests {
             ]
         });
 
-        apply_v3_direct_response_projection_hooks(
-            &mut payload,
-            false,
-            V3HubProviderWireProtocol::OpenAiChat,
-        );
+        apply_v3_direct_response_projection_hooks(&mut payload, false, V3HubProviderWireProtocol::OpenAiChat);
 
-        assert_eq!(
-            payload["output"][0]["encrypted_content"],
-            "preserved cipher"
-        );
+        assert_eq!(payload["output"][0]["encrypted_content"], "preserved cipher");
         assert_eq!(payload["output"][0]["summary"][0]["text"], "chat reasoning");
         assert!(payload["output"][1].get("encrypted_content").is_none());
     }
