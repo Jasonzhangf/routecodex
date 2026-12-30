@@ -13,15 +13,19 @@ use routecodex_v3_provider_responses::{ResponsesTransport, V3ProviderError, V3Pr
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, VecDeque};
 pub type V3OpenAiChatClientStream = V3RelayProjectedSseStream;
-pub type V3OpenAiChatCommittedStream = V3RelayCommittedSseStream;
-pub enum V3OpenAiChatRelayClientBody {
+
+/// Shared relay client body; the OpenAI Chat and Gemini relays share the Json/Sse shape.
+#[derive(Debug)]
+pub enum V3RelayCodecClientBody {
     Json(Value),
-    Sse(V3OpenAiChatCommittedStream),
+    Sse(V3RelayCommittedSseStream),
 }
-impl V3OpenAiChatRelayClientBody {
+
+impl V3RelayCodecClientBody {
     pub fn is_sse(&self) -> bool {
         matches!(self, Self::Sse(_))
     }
+
     pub fn into_v3_client_body(self) -> V3ClientBody {
         match self {
             Self::Json(value) => V3ClientBody::Json(value),
@@ -29,6 +33,9 @@ impl V3OpenAiChatRelayClientBody {
         }
     }
 }
+
+pub type V3OpenAiChatRelayClientBody = V3RelayCodecClientBody;
+
 impl From<String> for V3OpenAiChatRelayRuntimeError {
     fn from(value: String) -> Self {
         Self::Target(value)
@@ -41,10 +48,13 @@ pub struct V3OpenAiChatRelayRuntimeInput {
     pub request_id: String,
     pub payload: Value,
 }
-pub struct V3OpenAiChatRelayRuntimeOutput {
+/// Shared relay runtime output envelope. The OpenAI Chat and Gemini outputs carry the
+/// same control fields; both client bodies resolve to [`V3RelayCodecClientBody`].
+#[derive(Debug)]
+pub struct V3RelayCodecOutput {
     pub status: u16,
     pub terminal_disposition: Option<routecodex_v3_error::V3ProviderTerminalDisposition>,
-    pub client_body: V3OpenAiChatRelayClientBody,
+    pub client_body: V3RelayCodecClientBody,
     pub node_trace: Vec<&'static str>,
     pub error_chain: Option<Vec<&'static str>>,
     pub error_class: Option<&'static str>,
@@ -56,7 +66,76 @@ pub struct V3OpenAiChatRelayRuntimeOutput {
     pub diagnostic_source: Option<routecodex_v3_error::V3Error01SourceRaised>,
     pub diagnostic_cause: Option<routecodex_v3_error::V3Error01SourceRaised>,
 }
-impl V3OpenAiChatRelayRuntimeOutput {
+
+impl V3RelayCodecOutput {
+    pub fn json_success(
+        client_response: Value,
+        trace: Vec<&'static str>,
+        observability: V3RuntimeObservability,
+        provider_snapshots: V3RelayProviderSnapshots,
+    ) -> Self {
+        Self {
+            status: 200,
+            terminal_disposition: None,
+            client_body: V3RelayCodecClientBody::Json(client_response),
+            node_trace: trace,
+            error_chain: None,
+            error_class: None,
+            error_detail: None,
+            observability: Some(observability),
+            stream_observation: None,
+            provider_snapshots: Some(provider_snapshots),
+            provider_failure_attempts: Vec::new(),
+            diagnostic_source: None,
+            diagnostic_cause: None,
+        }
+    }
+
+    pub fn sse_success(
+        sse: V3RelayCommittedSseStream,
+        trace: Vec<&'static str>,
+        observability: V3RuntimeObservability,
+        stream_observation: V3RuntimeStreamObservation,
+        provider_snapshots: V3RelayProviderSnapshots,
+    ) -> Self {
+        Self {
+            status: 200,
+            terminal_disposition: None,
+            client_body: V3RelayCodecClientBody::Sse(sse),
+            node_trace: trace,
+            error_chain: None,
+            error_class: None,
+            error_detail: None,
+            observability: Some(observability),
+            stream_observation: Some(stream_observation),
+            provider_snapshots: Some(provider_snapshots),
+            provider_failure_attempts: Vec::new(),
+            diagnostic_source: None,
+            diagnostic_cause: None,
+        }
+    }
+
+    pub(crate) fn relay_failure(
+        out: crate::hub_v1::relay_failure_output::RelayFailureOutput,
+        provider_failure_attempts: Vec<V3RuntimeProviderFailureObservation>,
+    ) -> Self {
+        Self {
+            status: out.status,
+            terminal_disposition: out.terminal_disposition,
+            client_body: V3RelayCodecClientBody::Json(out.body),
+            node_trace: out.node_trace,
+            error_chain: out.error_chain,
+            error_class: out.error_class,
+            error_detail: out.error_detail,
+            observability: None,
+            stream_observation: None,
+            provider_snapshots: None,
+            provider_failure_attempts,
+            diagnostic_source: Some(out.diagnostic_source),
+            diagnostic_cause: out.diagnostic_cause,
+        }
+    }
+
     pub fn into_v3_resp_15_client_payload(self) -> V3Resp15ClientPayload {
         let content_type = if self.client_body.is_sse() {
             "text/event-stream"
@@ -70,29 +149,9 @@ impl V3OpenAiChatRelayRuntimeOutput {
         }
     }
 }
-impl std::fmt::Debug for V3OpenAiChatRelayRuntimeOutput {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("V3OpenAiChatRelayRuntimeOutput")
-            .field("status", &self.status)
-            .field(
-                "client_body",
-                &match self.client_body {
-                    V3OpenAiChatRelayClientBody::Json(_) => "json",
-                    V3OpenAiChatRelayClientBody::Sse(_) => "sse",
-                },
-            )
-            .field("node_trace", &self.node_trace)
-            .field("error_chain", &self.error_chain)
-            .field("observability", &self.observability)
-            .field("stream_observation", &self.stream_observation)
-            .field(
-                "provider_snapshots",
-                &self.provider_snapshots.as_ref().map(|_| "present"),
-            )
-            .finish()
-    }
-}
+
+pub type V3OpenAiChatRelayRuntimeOutput = V3RelayCodecOutput;
+
 #[derive(Debug, thiserror::Error)]
 pub enum V3OpenAiChatRelayRuntimeError {
     #[error("{source}")]
@@ -121,14 +180,6 @@ pub enum V3OpenAiChatRelayRuntimeError {
     #[error("V3 OpenAI Chat structured SSE projection failed: {0}")]
     StructuredSse(String),
 }
-pub async fn execute_v3_openai_chat_relay_runtime_with_default_transport(
-    manifest: &V3Config05ManifestPublished,
-    input: V3OpenAiChatRelayRuntimeInput,
-) -> Result<V3OpenAiChatRelayRuntimeOutput, V3OpenAiChatRelayRuntimeError> {
-    execute_v3_openai_chat_relay_runtime(manifest, input, crate::default_responses_transport())
-        .await
-}
-
 pub async fn execute_v3_openai_chat_relay_runtime_with_default_transport_provider_health_and_handoff(
     manifest: &V3Config05ManifestPublished,
     input: V3OpenAiChatRelayRuntimeInput,
@@ -781,21 +832,7 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
         observability: V3RuntimeObservability,
         provider_snapshots: V3RelayProviderSnapshots,
     ) -> V3OpenAiChatRelayRuntimeOutput {
-        V3OpenAiChatRelayRuntimeOutput {
-            status: 200,
-            terminal_disposition: None,
-            client_body: V3OpenAiChatRelayClientBody::Json(client_response),
-            node_trace: trace,
-            error_chain: None,
-            error_class: None,
-            error_detail: None,
-            provider_failure_attempts: Vec::new(),
-            diagnostic_source: None,
-            diagnostic_cause: None,
-            observability: Some(observability),
-            stream_observation: None,
-            provider_snapshots: Some(provider_snapshots),
-        }
+        V3RelayCodecOutput::json_success(client_response, trace, observability, provider_snapshots)
     }
 
     fn assemble_sse_output(
@@ -805,21 +842,13 @@ impl V3RelayProtocolCodec for V3OpenAiChatRelayCodec {
         stream_observation: V3RuntimeStreamObservation,
         provider_snapshots: V3RelayProviderSnapshots,
     ) -> V3OpenAiChatRelayRuntimeOutput {
-        V3OpenAiChatRelayRuntimeOutput {
-            status: 200,
-            terminal_disposition: None,
-            client_body: V3OpenAiChatRelayClientBody::Sse(sse),
-            node_trace: trace,
-            error_chain: None,
-            error_class: None,
-            error_detail: None,
-            provider_failure_attempts: Vec::new(),
-            diagnostic_source: None,
-            diagnostic_cause: None,
-            observability: Some(observability),
-            stream_observation: Some(stream_observation),
-            provider_snapshots: Some(provider_snapshots),
-        }
+        V3RelayCodecOutput::sse_success(
+            sse,
+            trace,
+            observability,
+            stream_observation,
+            provider_snapshots,
+        )
     }
 
     fn assemble_failure_output(

@@ -9,25 +9,16 @@ use routecodex_v3_target::V3Target10ConcreteProviderSelected;
 use crate::nodes::{V3AttemptSuccessReceipt, V3RequestExecutionControl};
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 
-pub(crate) trait V3WireDialect {
-    fn candidate_key(selected: &V3Target10ConcreteProviderSelected) -> String;
-}
-
-/// Both execution modes already use the same concrete Target identity.
+/// Compatibility marker retained so Direct and Relay call sites keep naming the
+/// same skeleton type. Both execution modes share one concrete Target identity.
 pub(crate) struct V3SelectedWireDialect;
 
-impl V3WireDialect for V3SelectedWireDialect {
-    fn candidate_key(selected: &V3Target10ConcreteProviderSelected) -> String {
-        crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(&selected.candidate)
-    }
-}
-
-pub(crate) struct V3UnifiedAttemptSkeleton<D: V3WireDialect> {
+pub(crate) struct V3UnifiedAttemptSkeleton<D = V3SelectedWireDialect> {
     pub(crate) busy_candidates: BTreeSet<String>,
     dialect: PhantomData<D>,
 }
 
-impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
+impl<D> V3UnifiedAttemptSkeleton<D> {
     pub(crate) fn new(busy_candidates: BTreeSet<String>) -> Self {
         Self {
             busy_candidates,
@@ -59,7 +50,11 @@ impl<D: V3WireDialect> V3UnifiedAttemptSkeleton<D> {
             Some(&selected.candidate.model_id),
             now_ms,
         )?;
-        self.busy_candidates.remove(&D::candidate_key(selected));
+        self.busy_candidates.remove(
+            &crate::provider_failure_runtime_policy::v3_relay_provider_candidate_key(
+                &selected.candidate,
+            ),
+        );
         Ok(())
     }
 
@@ -303,7 +298,7 @@ pub(crate) fn admit_dispatched_attempt(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn plan_next_candidate_attempt<D: V3WireDialect>(
+pub(crate) async fn plan_next_candidate_attempt<D>(
     attempt_budget: &crate::nodes::V3AttemptBudget,
     request_body: serde_json::Value,
     manifest: &routecodex_v3_config::V3Config05ManifestPublished,

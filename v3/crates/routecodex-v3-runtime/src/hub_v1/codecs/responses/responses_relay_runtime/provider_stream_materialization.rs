@@ -73,10 +73,11 @@ pub async fn materialize_v3_provider_sse_as_canonical_response(
     provider_protocol: V3HubProviderWireProtocol,
     provider: routecodex_v3_provider_responses::V3ProviderSseStream,
 ) -> Result<Value, V3ResponsesRelayRuntimeError> {
-    build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol(
+    build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol_with_context(
         provider_protocol,
         provider,
         &V3RuntimeStreamObservation::default(),
+        &V3AnthropicResponsesProjectionContext::default(),
     )
     .await
 }
@@ -97,20 +98,6 @@ pub(crate) async fn materialize_v3_provider_sse_as_canonical_response_with_obser
         provider,
         observation,
         &anthropic_context,
-    )
-    .await
-}
-
-pub(super) async fn build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol(
-    provider_protocol: V3HubProviderWireProtocol,
-    provider: routecodex_v3_provider_responses::V3ProviderSseStream,
-    observation: &V3RuntimeStreamObservation,
-) -> Result<Value, V3ResponsesRelayRuntimeError> {
-    build_v3_hub_resp_inbound_02_from_provider_stream_events_for_protocol_with_context(
-        provider_protocol,
-        provider,
-        observation,
-        &V3AnthropicResponsesProjectionContext::default(),
     )
     .await
 }

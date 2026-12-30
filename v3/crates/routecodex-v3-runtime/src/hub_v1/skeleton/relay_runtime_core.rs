@@ -138,7 +138,7 @@ fn wrap_guarded_relay_sse_stream(
     } else {
         stream
     };
-    let stream = guard_v3_provider_sse_idle_with_first_frame_elapsed(
+    let stream = guard_v3_provider_sse_idle(
         request_id,
         provider_id,
         stream,
@@ -296,23 +296,6 @@ fn sse_chunk_has_non_keepalive_frame(
 }
 
 pub(crate) fn guard_v3_provider_sse_idle(
-    request_id: &str,
-    provider_id: &str,
-    stream: routecodex_v3_provider_responses::V3ProviderSseStream,
-    idle_timeout: std::time::Duration,
-    timeout: RelayTransportTimeout,
-) -> routecodex_v3_provider_responses::V3ProviderSseStream {
-    guard_v3_provider_sse_idle_with_first_frame_elapsed(
-        request_id,
-        provider_id,
-        stream,
-        idle_timeout,
-        std::time::Duration::ZERO,
-        timeout,
-    )
-}
-
-pub(crate) fn guard_v3_provider_sse_idle_with_first_frame_elapsed(
     request_id: &str,
     provider_id: &str,
     stream: routecodex_v3_provider_responses::V3ProviderSseStream,
@@ -621,6 +604,22 @@ type RelayCompatFn =
         super::V3ProviderRespInbound01Raw,
     ) -> Result<super::ProviderRespCompat02ProviderCompat, super::V3ProviderCompatError>;
 
+fn validate_relay_input<E>(
+    stage: &'static str,
+    value: &Value,
+    map: fn(String) -> E,
+) -> Result<(), E> {
+    crate::operation_runner::validate_response_stage_input(stage, value).map_err(map)
+}
+
+fn validate_relay_output<E>(
+    stage: &'static str,
+    value: &Value,
+    map: fn(String) -> E,
+) -> Result<(), E> {
+    crate::operation_runner::validate_response_stage_output(stage, value).map_err(map)
+}
+
 pub(crate) fn run_v3_relay_response_json_graph<E, FNorm, FGov, FProj, FFrame>(
     input: V3RelayResponseGraphInput,
     trace: &mut Vec<&'static str>,
@@ -649,75 +648,66 @@ where
     };
     let resp02 = match resp01 {
         Some(resp01) => {
-            crate::operation_runner::validate_response_stage_input(
+            validate_relay_input(
                 "adjust_provider_private_response",
                 resp01.payload.0.as_ref(),
-            )
-            .map_err(map_runner_err)?;
+                map_runner_err,
+            )?;
             let compat = (super::provider_resp_compat_02_provider_compat::build_provider_resp_compat_02_from_v3_provider_resp_inbound_01
                 as RelayCompatFn)(resp01)
             .map_err(map_compat_err)?;
-            crate::operation_runner::validate_response_stage_output(
+            validate_relay_output(
                 "adjust_provider_private_response",
                 compat.raw().payload.0.as_ref(),
-            )
-            .map_err(map_runner_err)?;
+                map_runner_err,
+            )?;
             trace.push("ProviderRespCompat02ProviderCompat");
-            crate::operation_runner::validate_response_stage_input(
+            validate_relay_input(
                 "normalize_provider_response",
                 compat.raw().payload.0.as_ref(),
-            )
-            .map_err(map_runner_err)?;
+                map_runner_err,
+            )?;
             let resp02 = normalize(compat)?;
-            crate::operation_runner::validate_response_stage_output(
+            validate_relay_output(
                 "normalize_provider_response",
                 resp02.provider_payload().as_ref(),
-            )
-            .map_err(map_runner_err)?;
+                map_runner_err,
+            )?;
             trace.push("V3HubRespInbound02Normalized");
             resp02
         }
         None => pre_normalized.expect("normalized response graph input is present"),
     };
 
-    crate::operation_runner::validate_response_stage_input(
+    validate_relay_input(
         "govern_chat_response",
         resp02.provider_payload().as_ref(),
-    )
-    .map_err(map_runner_err)?;
+        map_runner_err,
+    )?;
     let mut resp03 = govern(resp02)?;
     let payload = Arc::unwrap_or_clone(std::mem::take(resp03.previous.provider_payload_mut()));
-    crate::operation_runner::validate_response_stage_output("govern_chat_response", &payload)
-        .map_err(map_runner_err)?;
+    validate_relay_output("govern_chat_response", &payload, map_runner_err)?;
     trace.push("V3HubRespChatProcess03Governed");
 
-    crate::operation_runner::validate_response_stage_input(
-        "inverse_project_client_response",
-        &payload,
-    )
-    .map_err(map_runner_err)?;
+    validate_relay_input("inverse_project_client_response", &payload, map_runner_err)?;
     let projected = project(payload)?;
-    crate::operation_runner::validate_response_stage_output(
+    validate_relay_output(
         "inverse_project_client_response",
         &projected,
-    )
-    .map_err(map_runner_err)?;
+        map_runner_err,
+    )?;
     trace.push("V3HubRespOutbound05ClientSemantic");
     if defer_frame {
         return Ok(projected);
     }
 
-    crate::operation_runner::validate_response_stage_input(
+    validate_relay_input(
         "frame_committed_client_response",
         &projected,
-    )
-    .map_err(map_runner_err)?;
+        map_runner_err,
+    )?;
     let framed = frame(projected).map_err(map_runner_err)?;
-    crate::operation_runner::validate_response_stage_output(
-        "frame_committed_client_response",
-        &framed,
-    )
-    .map_err(map_runner_err)?;
+    validate_relay_output("frame_committed_client_response", &framed, map_runner_err)?;
     trace.push("V3ServerRespOutbound06ClientFrame");
     Ok(framed)
 }
@@ -810,6 +800,18 @@ pub(crate) type V3RelayBufferedSseFuture<'a> = std::pin::Pin<
     >,
 >;
 
+fn relay_not_enabled_error(message: &'static str) -> V3RelayCoreError {
+    V3RelayCoreError::Target(message.to_string())
+}
+
+fn relay_not_enabled<T>(message: &'static str) -> Result<T, V3RelayCoreError> {
+    Err(relay_not_enabled_error(message))
+}
+
+fn relay_unreachable(message: &'static str) -> ! {
+    unreachable!("{message}")
+}
+
 /// relay 协议 codec：协议差异的唯一收敛面。
 ///
 /// 实现方（每个协议一个 codec）只提供协议差异方法；生命周期与编排由骨架持有。
@@ -893,9 +895,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         _namespace_registry: &provider_compat_core::namespace_tools::NamespaceToolIdentityRegistry,
         _refill: &mut V3RelayRefillCarrier,
     ) -> Result<Value, V3RelayCoreError> {
-        Err(V3RelayCoreError::Target(
-            "project_json_response is not enabled for this codec".to_string(),
-        ))
+        relay_not_enabled("project_json_response is not enabled for this codec")
     }
     /// SSE 流投影（协议特定 unfold 状态机；wire protocol 由骨架传入）。
     fn project_sse(
@@ -908,9 +908,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         _client_include_usage: bool,
         _outcome: Self::SseOutcome,
     ) -> Result<V3RelayProjectedSseStream, V3RelayCoreError> {
-        Err(V3RelayCoreError::Target(
-            "project_sse is not enabled for this codec".to_string(),
-        ))
+        relay_not_enabled("project_sse is not enabled for this codec")
     }
     /// 组装 JSON 成功输出（observability 由骨架统一构建，codec 只负责写入
     /// 自身 Output 结构；控制语义只走 typed observability，不进 payload）。
@@ -920,7 +918,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         _observability: V3RuntimeObservability,
         _provider_snapshots: V3RelayProviderSnapshots,
     ) -> Self::Output {
-        unreachable!("assemble_json_output is not enabled for this codec")
+        relay_unreachable("assemble_json_output is not enabled for this codec")
     }
     /// 组装 SSE 成功输出（stream_observation 供 server 在流收口后打印
     /// usage/终态；观测只读，不改写业务字节）。
@@ -931,7 +929,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         _stream_observation: V3RuntimeStreamObservation,
         _provider_snapshots: V3RelayProviderSnapshots,
     ) -> Self::Output {
-        unreachable!("assemble_sse_output is not enabled for this codec")
+        relay_unreachable("assemble_sse_output is not enabled for this codec")
     }
     /// 组装 provider failure 输出（terminal Error06）。
     fn assemble_failure_output(
@@ -1015,9 +1013,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         _request_execution_control: crate::nodes::V3RequestExecutionControl,
         _last_external_http: Option<routecodex_v3_error::V3ExternalHttpWitness>,
     ) -> Result<Self::Output, V3RelayCoreError> {
-        Err(V3RelayCoreError::Target(
-            "direct handoff is not enabled for this codec".to_string(),
-        ))
+        relay_not_enabled("direct handoff is not enabled for this codec")
     }
 
     fn materialize_sse_stream<'a>(
@@ -1048,8 +1044,8 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         _trace: &mut Vec<&'static str>,
     ) -> Result<V3RelayMaterializedResponseOutput, V3RelayMaterializedResponseError> {
         Err(V3RelayMaterializedResponseError::Fatal(
-            V3RelayCoreError::Target(
-                "materialized response projection is not enabled for this codec".to_string(),
+            relay_not_enabled_error(
+                "materialized response projection is not enabled for this codec",
             ),
         ))
     }
@@ -1065,9 +1061,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         _stream_observation: Option<V3RuntimeStreamObservation>,
         _request_execution_control: crate::nodes::V3RequestExecutionControl,
     ) -> Result<Self::Output, V3RelayCoreError> {
-        Err(V3RelayCoreError::Target(
-            "materialized output assembly is not enabled for this codec".to_string(),
-        ))
+        relay_not_enabled("materialized output assembly is not enabled for this codec")
     }
 
     fn assemble_failure_output_with_context(
@@ -1093,9 +1087,7 @@ pub(crate) trait V3RelayProtocolCodec: Sized {
         _refill: &'a mut V3RelayRefillCarrier,
     ) -> V3RelayBufferedSseFuture<'a> {
         Box::pin(async {
-            Err(V3RelayCoreError::Target(
-                "buffered SSE projection is not enabled for this codec".to_string(),
-            ))
+            relay_not_enabled("buffered SSE projection is not enabled for this codec")
         })
     }
 
@@ -2215,6 +2207,24 @@ where
                 (observability, snapshots)
             }};
         }
+        macro_rules! finish_json_closeout {
+            ($receipt:expr, $client_response:expr, $snapshot:expr, $label:expr, $stage:expr, $framed:expr, $stream_obs:expr) => {{
+                if $framed.is_some() {
+                    trace.push("V3ServerRespOutbound06ClientFrame");
+                }
+                let (observability, snapshots) = settle_relay_attempt_success!(
+                    $receipt,
+                    $label,
+                    $stage,
+                    read_v3_runtime_finish_reason(&$client_response),
+                    extract_v3_runtime_usage_summary(&$client_response),
+                    $snapshot
+                );
+                let output =
+                    C::assemble_json_output($client_response, trace, observability, snapshots);
+                return Ok(C::finalize_buffered_output(output, $framed, $stream_obs));
+            }};
+        }
         macro_rules! complete_materialized_response {
             ($provider_value:expr, $is_json_body:expr, $receipt:expr, $stream_obs_opt:expr, $client_has_tools:expr) => {{
                 capture_source(&$provider_value);
@@ -2424,9 +2434,7 @@ where
                         refill,
                     )
                 } else {
-                    Err(V3RelayCoreError::Target(
-                        "provider_response_empty".to_string(),
-                    ))
+                    relay_not_enabled("provider_response_empty")
                 };
                 let (client_response, framed_stream) = match projection.and_then(|response| {
                     C::frame_buffered_response(response, transport_intent, &attempt_budget)
@@ -2456,26 +2464,21 @@ where
                         fail_or_continue_relay!(selected, failure, response_processing_code);
                     }
                 };
-                if framed_stream.is_some() {
-                    trace.push("V3ServerRespOutbound06ClientFrame");
-                }
                 let attempt_success_receipt =
                     crate::nodes::V3AttemptSuccessReceipt::from_buffered_terminal_attempt();
-                let (observability, snapshots) = settle_relay_attempt_success!(
+                finish_json_closeout!(
                     attempt_success_receipt,
+                    client_response,
+                    provider_response_snapshot,
                     if transport_intent == V3HubTransportIntent::Sse {
                         "sse"
                     } else {
                         "json"
                     },
                     "relay_json_closeout",
-                    read_v3_runtime_finish_reason(&client_response),
-                    extract_v3_runtime_usage_summary(&client_response),
-                    provider_response_snapshot
+                    framed_stream,
+                    None
                 );
-                let output =
-                    C::assemble_json_output(client_response, trace, observability, snapshots);
-                return Ok(C::finalize_buffered_output(output, framed_stream, None));
             }
             V3ProviderResponseBody::Sse(stream)
                 if C::SSE_MODE == V3RelaySseMode::MaterializedCanonical =>
@@ -2635,30 +2638,21 @@ where
                         fail_or_continue_relay!(selected, failure, response_processing_code);
                     }
                 };
-                if framed_stream.is_some() {
-                    trace.push("V3ServerRespOutbound06ClientFrame");
-                }
                 let attempt_success_receipt =
                     crate::nodes::V3AttemptSuccessReceipt::from_buffered_terminal_attempt();
-                let (observability, snapshots) = settle_relay_attempt_success!(
+                finish_json_closeout!(
                     attempt_success_receipt,
+                    client_response,
+                    provider_response_snapshot,
                     if transport_intent == V3HubTransportIntent::Sse {
                         "sse"
                     } else {
                         "json"
                     },
                     "relay_json_closeout",
-                    read_v3_runtime_finish_reason(&client_response),
-                    extract_v3_runtime_usage_summary(&client_response),
-                    provider_response_snapshot
-                );
-                let output =
-                    C::assemble_json_output(client_response, trace, observability, snapshots);
-                return Ok(C::finalize_buffered_output(
-                    output,
                     framed_stream,
-                    Some(stream_observation),
-                ));
+                    Some(stream_observation)
+                );
             }
             V3ProviderResponseBody::Sse(stream) => {
                 // 首帧守卫：provider SSE 首帧错误/空流/挂起在响应头前被捕获，
@@ -2739,6 +2733,7 @@ where
                     guarded_stream,
                     v3_provider_sse_idle_timeout(manifest, &selected_target_provider_id)
                         .map_err(V3RelayCoreError::Target)?,
+                    std::time::Duration::ZERO,
                     timeout.clone(),
                 );
                 let stream_observation = V3RuntimeStreamObservation::default()
@@ -2779,54 +2774,55 @@ where
                         )));
                     }
                     let provider_value = match materialized {
-                        Ok(value) => Ok(value),
-                        Err(error) => Err(match error {
-                            super::responses_relay_runtime::V3ResponsesRelayRuntimeError::ProviderResponseEmpty { .. } =>
-                                provider_request_failure("V3ProviderRespInbound01Raw", "provider_response_empty",
-                                    "provider returned no deliverable business content"),
-                            other => provider_runtime_failure(V3ProviderError::ResponseBody {
-                                request_id: request_id.to_string(), provider_id: selected_target_provider_id.clone(),
-                                reason: other.to_string(),
-                            }, &selected_target_provider_id),
-                        }),
+                        Ok(value) => value,
+                        Err(error) => {
+                            let failure = match error {
+                                super::responses_relay_runtime::V3ResponsesRelayRuntimeError::ProviderResponseEmpty { .. } =>
+                                    provider_request_failure("V3ProviderRespInbound01Raw", "provider_response_empty",
+                                        "provider returned no deliverable business content"),
+                                other => provider_runtime_failure(V3ProviderError::ResponseBody {
+                                    request_id: request_id.to_string(), provider_id: selected_target_provider_id.clone(),
+                                    reason: other.to_string(),
+                                }, &selected_target_provider_id),
+                            };
+                            let mut failure = failure;
+                            attach_stream_provider_status_if_applicable(
+                                &mut failure,
+                                provider_status,
+                            );
+                            fail_or_continue_relay!(selected, failure);
+                        }
                     };
-                    let projection = match provider_value {
-                        Ok(value) => {
-                            let snapshot =
-                                super::skeleton::unified_attempt::should_capture_provider_snapshot(
-                                    manifest,
-                                    &request_execution_control,
-                                    "provider-response",
-                                )
-                                .then(|| value.clone());
-                            capture_source(&value);
-                            match C::project_json_response(
-                                request_id,
-                                failure_session_scope.session_id(),
-                                value,
-                                provider_wire_protocol,
-                                &req05.previous.previous.previous.payload.0,
-                                V3HubTransportIntent::Sse,
-                                &mut trace,
-                                selected_target_compatibility_profile.as_deref(),
-                                request_tool_thinking_enabled,
-                                &selected_target_model_id,
-                                &namespace_registry,
-                                refill,
-                            ) {
-                                Ok(client) => Ok((client, snapshot)),
-                                Err(error) => Err(provider_response_governance_failure(
+                    let provider_response_snapshot =
+                        super::skeleton::unified_attempt::should_capture_provider_snapshot(
+                            manifest,
+                            &request_execution_control,
+                            "provider-response",
+                        )
+                        .then(|| provider_value.clone());
+                    capture_source(&provider_value);
+                    let client_response = match C::project_json_response(
+                        request_id,
+                        failure_session_scope.session_id(),
+                        provider_value,
+                        provider_wire_protocol,
+                        &req05.previous.previous.previous.payload.0,
+                        V3HubTransportIntent::Sse,
+                        &mut trace,
+                        selected_target_compatibility_profile.as_deref(),
+                        request_tool_thinking_enabled,
+                        &selected_target_model_id,
+                        &namespace_registry,
+                        refill,
+                    ) {
+                        Ok(client) => client,
+                        Err(error) => {
+                            let (mut failure, response_processing_code) =
+                                provider_response_governance_failure(
                                     error,
                                     request_id,
                                     &selected_target_provider_id,
-                                )),
-                            }
-                        }
-                        Err(failure) => Err((failure, None)),
-                    };
-                    let (client_response, provider_response_snapshot) = match projection {
-                        Ok(projected) => projected,
-                        Err((mut failure, response_processing_code)) => {
+                                );
                             attach_stream_provider_status_if_applicable(
                                 &mut failure,
                                 provider_status,
@@ -2836,20 +2832,15 @@ where
                     };
                     let receipt =
                         crate::nodes::V3AttemptSuccessReceipt::from_buffered_terminal_attempt();
-                    let (observability, snapshots) = settle_relay_attempt_success!(
+                    finish_json_closeout!(
                         receipt,
+                        client_response,
+                        provider_response_snapshot,
                         "json",
                         "relay_sse_to_json_closeout",
-                        read_v3_runtime_finish_reason(&client_response),
-                        extract_v3_runtime_usage_summary(&client_response),
-                        provider_response_snapshot
+                        None::<V3RelayCommittedSseStream>,
+                        None::<V3RuntimeStreamObservation>
                     );
-                    return Ok(C::assemble_json_output(
-                        client_response,
-                        trace,
-                        observability,
-                        snapshots,
-                    ));
                 }
                 let projected_sse = match C::project_sse(
                     request_id,

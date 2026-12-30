@@ -3,7 +3,6 @@ use super::relay_runtime_shared::V3RelayErrorShape;
 use super::*;
 pub use routecodex_v3_protocol_ir::anthropic_response_outbound::{
     anthropic_response_has_native_search_result, project_v3_anthropic_client_events,
-    project_v3_openai_chat_completion_as_anthropic_message,
     project_v3_responses_error_as_anthropic_error, project_v3_responses_json_as_anthropic_events,
     project_v3_responses_json_as_anthropic_message,
 };
@@ -64,10 +63,6 @@ pub enum V3AnthropicRelayRuntimeError {
     Provider(#[from] V3ProviderError),
     #[error("V3 Relay provider compat failed: {0}")]
     ProviderCompat(#[from] V3ProviderCompatError),
-    #[error("V3 Relay JSON provider body is malformed: {0}")]
-    ProviderJson(#[from] serde_json::Error),
-    #[error("V3 Relay structured SSE projection failed: {0}")]
-    StructuredSse(String),
     #[error("V3 Anthropic request execution control failed: {0}")]
     ExecutionControlRequest(String),
     #[error("V3 Anthropic response execution control failed: {0}")]
@@ -93,7 +88,6 @@ pub async fn execute_v3_anthropic_relay_runtime_with_default_transport_client_he
         input,
         crate::default_responses_transport(),
         client_headers,
-        V3HubRelayResponseHookProfile::empty(),
         provider_health,
         true,
         Some(handoff),
@@ -288,7 +282,6 @@ pub async fn execute_v3_anthropic_relay_runtime_with_client_headers_provider_hea
         input,
         transport,
         client_headers,
-        V3HubRelayResponseHookProfile::empty(),
         provider_health,
         true,
         None,
@@ -309,7 +302,6 @@ pub async fn execute_v3_anthropic_relay_runtime_with_active_keys(
         input,
         crate::default_responses_transport(),
         client_headers,
-        V3HubRelayResponseHookProfile::empty(),
         provider_health,
         true,
         None,
@@ -346,6 +338,49 @@ fn map_anthropic_closeout_error(error: V3AnthropicRelayRuntimeError) -> V3RelayC
         }
         other => V3RelayCoreError::Target(other.to_string()),
     }
+}
+
+fn anthropic_client_protocol_id(provider_wire_protocol: V3HubProviderWireProtocol) -> ProtocolId {
+    match provider_wire_protocol {
+        V3HubProviderWireProtocol::OpenAiChat => ProtocolId::OpenaiChat,
+        V3HubProviderWireProtocol::Anthropic => ProtocolId::Anthropic,
+        _ => ProtocolId::Responses,
+    }
+}
+
+fn anthropic_resp01_context(
+    wire: V3HubProviderWireProtocol,
+    transport_intent: V3HubTransportIntent,
+    source_provider_protocol: V3HubProviderWireProtocol,
+    compatibility_profile: Option<&str>,
+    refill: &super::relay_runtime_core::V3RelayRefillCarrier,
+) -> V3ProviderRespInbound01RawContext {
+    V3ProviderRespInbound01RawContext::new(
+        V3HubEntryProtocol::Anthropic,
+        wire,
+        V3HubExecutionMode::Relay,
+        V3HubInvocationSource::Client,
+        transport_intent,
+    )
+    .with_source_provider_protocol(source_provider_protocol)
+    .with_restore_plan(refill.restore_plan.clone())
+    .with_compatibility_profile(compatibility_profile)
+}
+
+fn project_anthropic_client_payload(
+    finalized: &Value,
+    prior_output_items: usize,
+    provider_wire_protocol: V3HubProviderWireProtocol,
+    transport_intent: V3HubTransportIntent,
+) -> Result<Value, V3AnthropicRelayRuntimeError> {
+    routecodex_v3_protocol_ir::anthropic_response_outbound::
+        project_v3_anthropic_client_response_with_refill_prefix_for_protocol(
+            finalized,
+            anthropic_client_protocol_id(provider_wire_protocol),
+            transport_intent == V3HubTransportIntent::Sse,
+            prior_output_items,
+        )
+        .map_err(V3AnthropicRelayRuntimeError::from)
 }
 
 struct V3AnthropicRelayCodec;
@@ -412,16 +447,13 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
             };
         let resp01 = build_v3_provider_resp_inbound_01_raw_with_compat_profile(
             hook_provider_value,
-            V3ProviderRespInbound01RawContext::new(
-                V3HubEntryProtocol::Anthropic,
+            anthropic_resp01_context(
                 hook_provider_protocol,
-                V3HubExecutionMode::Relay,
-                V3HubInvocationSource::Client,
                 transport_intent,
-            )
-            .with_source_provider_protocol(provider_wire_protocol)
-            .with_restore_plan(refill.restore_plan.clone())
-            .with_compatibility_profile(compatibility_profile),
+                provider_wire_protocol,
+                compatibility_profile,
+                refill,
+            ),
         );
         let (client_response, _) = closeout_anthropic_relay_response(
             resp01,
@@ -431,19 +463,12 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
             trace,
             Some(refill),
             move |finalized, prior_output_items| {
-                let client_protocol_id = match provider_wire_protocol {
-                    V3HubProviderWireProtocol::OpenAiChat => ProtocolId::OpenaiChat,
-                    V3HubProviderWireProtocol::Anthropic => ProtocolId::Anthropic,
-                    _ => ProtocolId::Responses,
-                };
-                routecodex_v3_protocol_ir::anthropic_response_outbound::
-                    project_v3_anthropic_client_response_with_refill_prefix_for_protocol(
-                        finalized,
-                        client_protocol_id,
-                        transport_intent == V3HubTransportIntent::Sse,
-                        prior_output_items,
-                    )
-                .map_err(V3AnthropicRelayRuntimeError::from)
+                project_anthropic_client_payload(
+                    finalized,
+                    prior_output_items,
+                    provider_wire_protocol,
+                    transport_intent,
+                )
             },
         )
         .map_err(map_anthropic_closeout_error)?;
@@ -465,16 +490,13 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
         Box::pin(async move {
             let resp01 = build_v3_provider_resp_inbound_01_raw_from_sse_chunks(
                 chunks,
-                V3ProviderRespInbound01RawContext::new(
-                    V3HubEntryProtocol::Anthropic,
+                anthropic_resp01_context(
                     provider_wire_protocol,
-                    V3HubExecutionMode::Relay,
-                    V3HubInvocationSource::Client,
                     V3HubTransportIntent::Sse,
-                )
-                .with_source_provider_protocol(provider_wire_protocol)
-                .with_restore_plan(refill.restore_plan.clone())
-                .with_compatibility_profile(compatibility_profile),
+                    provider_wire_protocol,
+                    compatibility_profile,
+                    refill,
+                ),
             );
             closeout_anthropic_relay_sse_response(
                 resp01,
@@ -487,19 +509,12 @@ impl super::relay_runtime_core::V3RelayProtocolCodec for V3AnthropicRelayCodec {
                 trace,
                 Some(refill),
                 move |finalized, prior_output_items| {
-                    let client_protocol_id = match provider_wire_protocol {
-                        V3HubProviderWireProtocol::OpenAiChat => ProtocolId::OpenaiChat,
-                        V3HubProviderWireProtocol::Anthropic => ProtocolId::Anthropic,
-                        _ => ProtocolId::Responses,
-                    };
-                    routecodex_v3_protocol_ir::anthropic_response_outbound::
-                        project_v3_anthropic_client_response_with_refill_prefix_for_protocol(
-                            finalized,
-                            client_protocol_id,
-                            transport_intent == V3HubTransportIntent::Sse,
-                            prior_output_items,
-                        )
-                    .map_err(V3AnthropicRelayRuntimeError::from)
+                    project_anthropic_client_payload(
+                        finalized,
+                        prior_output_items,
+                        provider_wire_protocol,
+                        transport_intent,
+                    )
                 },
             )
             .await
@@ -723,7 +738,6 @@ async fn execute_v3_anthropic_relay_runtime_inner_with_refill<T: ResponsesTransp
     input: V3AnthropicRelayRuntimeInput,
     transport: &T,
     client_headers: Vec<V3AnthropicRelayClientHeader>,
-    _response_hook_profile: V3HubRelayResponseHookProfile,
     provider_health: V3ProviderFailureRuntimeHealth,
     allow_exhaustion_rescue_probe: bool,
     initial_handoff: Option<crate::V3ResponsesProtocolRelayHandoff>,

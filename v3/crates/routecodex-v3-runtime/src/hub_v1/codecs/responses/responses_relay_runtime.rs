@@ -96,14 +96,6 @@ impl V3ResponsesRelayProviderHealthHandle {
         )
     }
 
-    pub fn with_observation_clock(
-        mut self,
-        clock: std::sync::Arc<dyn crate::V3ProviderHealthObservationClock>,
-    ) -> Self {
-        self.runtime_health = self.runtime_health.with_observation_clock(clock);
-        self
-    }
-
     pub fn from_manifest(manifest: &V3Config05ManifestPublished) -> Self {
         Self {
             runtime_health: V3ProviderFailureRuntimeHealth::from_manifest(manifest),
@@ -147,7 +139,6 @@ impl V3ResponsesRelayProviderHealthHandle {
     }
 }
 pub use responses_relay_dry_run::{
-    execute_v3_responses_relay_dry_run_orchestration_outcome,
     execute_v3_responses_relay_dry_run_orchestration_with_client_identity,
     project_v3_responses_relay_runtime_failure,
 };
@@ -763,17 +754,11 @@ use responses_provider_event_codec::*;
 pub fn build_v3_server_resp_outbound_06_sse_transport_frames_from_resp05(
     response: Value,
 ) -> Result<V3ResponsesRelayClientStream, String> {
-    build_v3_server_resp_outbound_06_sse_transport_frames_from_resp05_with_budget(
+    seal_v3_responses_client_sse_frames(
         response,
+        false,
         crate::nodes::V3AttemptBudget::process_default(),
     )
-}
-
-pub(crate) fn build_v3_server_resp_outbound_06_sse_transport_frames_from_resp05_with_budget(
-    response: Value,
-    attempt_budget: crate::nodes::V3AttemptBudget,
-) -> Result<V3ResponsesRelayClientStream, String> {
-    seal_v3_responses_client_sse_frames(response, false, attempt_budget)
 }
 
 fn seal_v3_responses_client_sse_frames(

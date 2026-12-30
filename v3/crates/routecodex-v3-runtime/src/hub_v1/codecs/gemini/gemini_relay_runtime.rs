@@ -1,5 +1,4 @@
 use super::*;
-use crate::nodes::{V3ClientBody, V3Resp15ClientPayload};
 use crate::provider_failure_runtime_policy::V3ProviderFailureRuntimeHealth;
 use futures_util::StreamExt;
 use routecodex_v3_config::V3Config05ManifestPublished;
@@ -15,25 +14,7 @@ use serde_json::Value;
 use std::collections::VecDeque;
 use std::time::Duration;
 
-pub type V3GeminiRelayCommittedStream = V3RelayCommittedSseStream;
-
-pub enum V3GeminiRelayClientBody {
-    Json(Value),
-    Sse(V3GeminiRelayCommittedStream),
-}
-
-impl V3GeminiRelayClientBody {
-    pub fn is_sse(&self) -> bool {
-        matches!(self, Self::Sse(_))
-    }
-
-    pub fn into_v3_client_body(self) -> V3ClientBody {
-        match self {
-            Self::Json(value) => V3ClientBody::Json(value),
-            Self::Sse(stream) => V3ClientBody::CommittedSse(stream),
-        }
-    }
-}
+pub type V3GeminiRelayClientBody = V3RelayCodecClientBody;
 
 impl From<String> for V3GeminiRelayRuntimeError {
     fn from(value: String) -> Self {
@@ -50,57 +31,7 @@ pub struct V3GeminiRelayRuntimeInput {
     pub payload: Value,
 }
 
-pub struct V3GeminiRelayRuntimeOutput {
-    pub status: u16,
-    pub terminal_disposition: Option<routecodex_v3_error::V3ProviderTerminalDisposition>,
-    pub client_body: V3GeminiRelayClientBody,
-    pub node_trace: Vec<&'static str>,
-    pub error_chain: Option<Vec<&'static str>>,
-    pub observability: Option<V3RuntimeObservability>,
-    pub provider_failure_attempts: Vec<V3RuntimeProviderFailureObservation>,
-    pub diagnostic_source: Option<routecodex_v3_error::V3Error01SourceRaised>,
-    pub diagnostic_cause: Option<routecodex_v3_error::V3Error01SourceRaised>,
-    pub stream_observation: Option<V3RuntimeStreamObservation>,
-    pub provider_snapshots: Option<V3RelayProviderSnapshots>,
-}
-
-impl V3GeminiRelayRuntimeOutput {
-    pub fn into_v3_resp_15_client_payload(self) -> V3Resp15ClientPayload {
-        let content_type = if self.client_body.is_sse() {
-            "text/event-stream"
-        } else {
-            "application/json"
-        };
-        V3Resp15ClientPayload {
-            status: self.status,
-            headers: std::collections::BTreeMap::from([(
-                "content-type".to_string(),
-                content_type.to_string(),
-            )]),
-            body: self.client_body.into_v3_client_body(),
-        }
-    }
-}
-
-impl std::fmt::Debug for V3GeminiRelayRuntimeOutput {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("V3GeminiRelayRuntimeOutput")
-            .field("status", &self.status)
-            .field(
-                "client_body",
-                &match self.client_body {
-                    V3GeminiRelayClientBody::Json(_) => "json",
-                    V3GeminiRelayClientBody::Sse(_) => "sse",
-                },
-            )
-            .field("node_trace", &self.node_trace)
-            .field("error_chain", &self.error_chain)
-            .field("observability", &self.observability)
-            .field("stream_observation", &self.stream_observation)
-            .finish()
-    }
-}
+pub type V3GeminiRelayRuntimeOutput = V3RelayCodecOutput;
 
 #[derive(Debug, thiserror::Error)]
 pub enum V3GeminiRelayRuntimeError {
@@ -126,13 +57,6 @@ pub enum V3GeminiRelayRuntimeError {
     StructuredSse(String),
     #[error("V3 Gemini endpoint path is malformed: {0}")]
     EndpointPath(String),
-}
-
-pub async fn execute_v3_gemini_relay_runtime_with_default_transport(
-    manifest: &V3Config05ManifestPublished,
-    input: V3GeminiRelayRuntimeInput,
-) -> Result<V3GeminiRelayRuntimeOutput, V3GeminiRelayRuntimeError> {
-    execute_v3_gemini_relay_runtime(manifest, input, &ReqwestResponsesTransport::default()).await
 }
 
 pub async fn execute_v3_gemini_relay_runtime_with_default_transport_provider_health_and_handoff(
@@ -187,9 +111,10 @@ async fn execute_v3_gemini_relay_runtime_inner<T: ResponsesTransport>(
     // 统一 relay 主循环骨架（大骨架）：生命周期与编排在 execute_v3_relay_runtime_core，
     // 协议差异收敛在 V3GeminiRelayCodec；Chat Process 有界续杯循环在骨架之上的
     // 共享入口，策略仍只有 decide_v3_chat_process_refill 一处实现。
-    let _routing_group = server_routing_group(manifest, &input.server_id)
-        .map_err(|error| V3GeminiRelayRuntimeError::Target(error.to_string()))?
-        .to_string();
+    let _routing_group =
+        super::relay_runtime_shared::server_routing_group(manifest, &input.server_id)
+            .map_err(|error| V3GeminiRelayRuntimeError::Target(error.to_string()))?
+            .to_string();
     let (output, _failure_events) =
         super::relay_runtime_core::execute_v3_relay_runtime_with_chat_process_refill::<
             V3GeminiRelayCodec,
@@ -361,19 +286,7 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
         observability: V3RuntimeObservability,
         provider_snapshots: V3RelayProviderSnapshots,
     ) -> V3GeminiRelayRuntimeOutput {
-        V3GeminiRelayRuntimeOutput {
-            status: 200,
-            terminal_disposition: None,
-            client_body: V3GeminiRelayClientBody::Json(client_response),
-            node_trace: trace,
-            error_chain: None,
-            observability: Some(observability),
-            provider_failure_attempts: Vec::new(),
-            diagnostic_source: None,
-            diagnostic_cause: None,
-            stream_observation: None,
-            provider_snapshots: Some(provider_snapshots),
-        }
+        V3RelayCodecOutput::json_success(client_response, trace, observability, provider_snapshots)
     }
 
     fn assemble_sse_output(
@@ -383,19 +296,13 @@ impl V3RelayProtocolCodec for V3GeminiRelayCodec {
         stream_observation: V3RuntimeStreamObservation,
         provider_snapshots: V3RelayProviderSnapshots,
     ) -> V3GeminiRelayRuntimeOutput {
-        V3GeminiRelayRuntimeOutput {
-            status: 200,
-            terminal_disposition: None,
-            client_body: V3GeminiRelayClientBody::Sse(sse),
-            node_trace: trace,
-            error_chain: None,
-            observability: Some(observability),
-            provider_failure_attempts: Vec::new(),
-            diagnostic_source: None,
-            diagnostic_cause: None,
-            stream_observation: Some(stream_observation),
-            provider_snapshots: Some(provider_snapshots),
-        }
+        V3RelayCodecOutput::sse_success(
+            sse,
+            trace,
+            observability,
+            stream_observation,
+            provider_snapshots,
+        )
     }
 
     fn assemble_failure_output(
@@ -498,40 +405,7 @@ fn gemini_error_output_from_projection(
         provider_pool_exhausted
             .then_some(routecodex_v3_error::V3ProviderTerminalDisposition::NoResponse),
     );
-    V3GeminiRelayRuntimeOutput {
-        status: out.status,
-        terminal_disposition: out.terminal_disposition,
-        client_body: V3GeminiRelayClientBody::Json(out.body),
-        node_trace: out.node_trace,
-        error_chain: out.error_chain,
-        observability: None,
-        provider_failure_attempts: Vec::new(),
-        diagnostic_source: Some(out.diagnostic_source),
-        diagnostic_cause: out.diagnostic_cause,
-        stream_observation: None,
-        provider_snapshots: None,
-    }
-}
-
-fn project_json_response(
-    provider_value: Value,
-    transport_intent: V3HubTransportIntent,
-    trace: &mut Vec<&'static str>,
-    compatibility_profile: Option<&str>,
-    tool_thinking_enabled: bool,
-) -> Result<Value, V3GeminiRelayRuntimeError> {
-    project_json_response_with_source(
-        provider_value,
-        None,
-        V3HubProviderWireProtocol::Gemini,
-        &Value::Null,
-        transport_intent,
-        trace,
-        compatibility_profile,
-        tool_thinking_enabled,
-        false,
-        None,
-    )
+    V3RelayCodecOutput::relay_failure(out, Vec::new())
 }
 
 fn project_json_response_with_source(
@@ -662,28 +536,22 @@ fn project_sse_event_payload(
     response_control: &V3RuntimeStreamObservation,
 ) -> Result<Value, String> {
     let mut trace = Vec::new();
-    let result = project_json_response(
+    let result = project_json_response_with_source(
         payload,
+        None,
+        V3HubProviderWireProtocol::Gemini,
+        &Value::Null,
         V3HubTransportIntent::Sse,
         &mut trace,
         compatibility_profile,
         tool_thinking_enabled,
+        false,
+        None,
     );
     if let Err(V3GeminiRelayRuntimeError::Response(error)) = &result {
         response_control.record_response_governance_failure(error.clone())?;
     }
     result.map_err(|error| error.to_string())
-}
-
-fn server_routing_group<'a>(
-    manifest: &'a V3Config05ManifestPublished,
-    server_id: &str,
-) -> Result<&'a str, V3GeminiRelayRuntimeError> {
-    manifest
-        .servers
-        .get(server_id)
-        .map(|server| server.routing_group.as_str())
-        .ok_or_else(|| V3GeminiRelayRuntimeError::Target(format!("server {server_id} missing")))
 }
 
 fn provider_failure_output(
@@ -698,19 +566,7 @@ fn provider_failure_output(
         trace,
         "terminal Gemini provider failure must carry typed Error06 projection",
     );
-    V3GeminiRelayRuntimeOutput {
-        status: out.status,
-        terminal_disposition: out.terminal_disposition,
-        client_body: V3GeminiRelayClientBody::Json(out.body),
-        node_trace: out.node_trace,
-        error_chain: out.error_chain,
-        observability: None,
-        provider_failure_attempts,
-        diagnostic_source: Some(out.diagnostic_source),
-        diagnostic_cause: out.diagnostic_cause,
-        stream_observation: None,
-        provider_snapshots: None,
-    }
+    V3RelayCodecOutput::relay_failure(out, provider_failure_attempts)
 }
 
 #[cfg(test)]

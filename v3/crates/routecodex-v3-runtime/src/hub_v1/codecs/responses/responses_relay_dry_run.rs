@@ -1,18 +1,6 @@
 use super::*;
 use serde_json::Value;
 
-pub async fn execute_v3_responses_relay_dry_run_orchestration_outcome(
-    manifest: &V3Config05ManifestPublished,
-    input: V3ResponsesRelayRuntimeInput,
-) -> V3ResponsesRelayDryRunOutcome {
-    execute_v3_responses_relay_dry_run_orchestration_with_client_identity(
-        manifest,
-        input,
-        Vec::new(),
-    )
-    .await
-}
-
 pub async fn execute_v3_responses_relay_dry_run_orchestration_with_client_identity(
     manifest: &V3Config05ManifestPublished,
     input: V3ResponsesRelayRuntimeInput,
