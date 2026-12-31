@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "ontologySource": "v3/crates/routecodex-v3-config/src/ontology.rs",
+  "ontologyDocs": [
+    "docs/architecture/v3-protocol-mapping-ontology.md",
+    "docs/architecture/v3-route-cache-affinity-ontology.md",
+    "docs/architecture/v3-nonblocking-observability-and-recovery-ontology.md"
+  ],
+  "sealedTypes": [
+    {
+      "type": "V3Target10ConcreteProviderSelected",
+      "owner": "v3/crates/routecodex-v3-target/src",
+      "allowDeserialize": false,
+      "rationale": "Selection result must only be minted by the target selection circuit; downstream reads go through the read-only view."
+    },
+    {
+      "type": "V3DispatchAuthorization",
+      "owner": "v3/crates/routecodex-v3-target/src",
+      "allowDeserialize": false,
+      "rationale": "Dispatch authorization is a capability minted by the target dispatch table and cannot be fabricated from wire data."
+    },
+    {
+      "type": "V3Config02AuthoringParsed",
+      "owner": "v3/crates/routecodex-v3-config/src",
+      "allowDeserialize": false,
+      "rationale": "Authoring stage must be created through parse_v3_config_02_authoring; public Deserialize would bypass the parse chip."
+    },
+    {
+      "type": "V3Config03SchemaValidated",
+      "owner": "v3/crates/routecodex-v3-config/src",
+      "allowDeserialize": false,
+      "rationale": "Schema-validated stage is minted only by schema validation and consumed by registry build."
+    },
+    {
+      "type": "V3Config04ResourceRegistryBuilt",
+      "owner": "v3/crates/routecodex-v3-config/src",
+      "allowDeserialize": false,
+      "rationale": "Resource registry stage is minted only by the registry compiler before manifest publication."
+    },
+    {
+      "type": "V3Config05ManifestPublished",
+      "owner": "v3/crates/routecodex-v3-config/src",
+      "allowDeserialize": false,
+      "rationale": "Published manifest is minted only by publish_manifest; mutation is limited to config-owned debug_mut or test hooks."
+    },
+    {
+      "type": "ValidatedProviderWrite",
+      "owner": "v3/crates/routecodex-v3-config-mgmt/src",
+      "allowDeserialize": false,
+      "rationale": "Provider write credential can only be issued after contract validation and real compile-chain success."
+    },
+    {
+      "type": "V3RuntimeHandoffCheckpoint",
+      "owner": "v3/crates/routecodex-v3-server/src",
+      "allowDeserialize": true,
+      "rationale": "Lifecycle persistence needs Deserialize, while broker reattach accepts only broker-issued checkpoints with exact content equality; public fields remain forbidden."
+    },
+    {
+      "type": "V3FrontRequestLease",
+      "owner": "v3/crates/routecodex-v3-server/src",
+      "allowDeserialize": false,
+      "rationale": "Front request lease is minted by the broker and cannot be reconstructed from external data."
+    },
+    {
+      "type": "V3Error06ClientProjected",
+      "owner": "v3/crates/routecodex-v3-error/src",
+      "allowDeserialize": false,
+      "rationale": "Client projection is minted by the Error06 terminal proof and read-only through its view."
+    },
+    {
+      "type": "V3RequestOrigin",
+      "owner": "v3/crates/routecodex-v3-runtime/src",
+      "allowDeserialize": false,
+      "rationale": "Request origin must be created through the validating constructor, not deserialized or field-literal constructed."
+    }
+  ]
+}

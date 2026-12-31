@@ -70,6 +70,8 @@
     "verify:v3-runtime-module-dag": "node v3/scripts/architecture/verify-v3-runtime-module-dag.mjs",
     "test:v3-runtime-module-dag-red-fixtures": "node v3/scripts/tests/v3-runtime-module-dag-red-fixtures.mjs",
     "verify:v3-chip-netlist": "node v3/scripts/architecture/verify-v3-chip-netlist.mjs",
+    "verify:v3-sealed-boundaries": "node v3/scripts/architecture/verify-v3-sealed-boundaries.mjs",
+    "test:v3-sealed-boundaries-red-fixtures": "node v3/scripts/architecture/verify-v3-sealed-boundaries.mjs --red-fixtures",
     "test:v3-chip-netlist-red-fixtures": "node v3/scripts/tests/v3-chip-netlist-red-fixtures.mjs",
     "verify:v3-dagpipe-feature-graphs": "node v3/scripts/architecture/verify-v3-dagpipe-feature-graphs.mjs",
     "test:v3-user-config-contract": "CARGO_NET_OFFLINE=true node v3/scripts/run-v3-cargo-test.mjs -p routecodex-v3-config --test user_config_contract -- --nocapture",

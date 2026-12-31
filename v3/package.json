@@ -38,6 +38,8 @@
     "verify:v3-architecture-docs": "npm run verify:v3-resource-relation-edge-lock && npm run verify:v3-mainline-caller-flow && node scripts/architecture/verify-v3-architecture-docs.mjs",
     "verify:v3-resource-map": "node scripts/architecture/verify-v3-resource-map.mjs",
     "verify:v3-chip-netlist": "node scripts/architecture/verify-v3-chip-netlist.mjs",
+    "verify:v3-sealed-boundaries": "node scripts/architecture/verify-v3-sealed-boundaries.mjs",
+    "test:v3-sealed-boundaries-red-fixtures": "node scripts/architecture/verify-v3-sealed-boundaries.mjs --red-fixtures",
     "test:v3-chip-netlist-red-fixtures": "node scripts/tests/v3-chip-netlist-red-fixtures.mjs",
     "verify:v3-dagpipe-feature-graphs": "node scripts/architecture/verify-v3-dagpipe-feature-graphs.mjs",
     "verify:v3-resource-relation-edge-lock": "node scripts/architecture/verify-v3-resource-relation-edge-lock.mjs",

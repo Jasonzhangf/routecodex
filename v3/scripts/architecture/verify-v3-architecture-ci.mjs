@@ -32,6 +32,8 @@ const STEPS = [
   ['test:v3-compile-fail', 'V3 private and non-adjacent type boundaries remain compiler-enforced'],
   ['verify:v3-stage-protocol-shapes', 'Direct same-protocol and Relay per-stage protocol shape contract'],
   ['test:v3-stage-protocol-shapes-red-fixtures', 'Stage-shape contract mutations are rejected'],
+  ['verify:v3-sealed-boundaries', 'Sealed stage/selected/dispatch/error types keep private fields and bounded Deserialize plus ontology doc coverage'],
+  ['test:v3-sealed-boundaries-red-fixtures', 'Sealed-boundary source mutations are rejected'],
   ['verify:v3-architecture-docs', 'V3 architecture docs umbrella'],
 ];
 
