@@ -158,9 +158,9 @@ impl V3TargetSchedulerTransitionPlan {
 
     pub const fn non_selected_lease_outcome(self) -> V3TargetSelectLeaseOutcome {
         match self {
-            Self::DropBucketAndContinue => V3TargetSelectLeaseOutcome::DropActiveBucket,
+            Self::DropBucketAndContinue => V3TargetSelectLeaseOutcome::drop_active_bucket(),
             Self::ExhaustTarget | Self::SelectCandidate { .. } => {
-                V3TargetSelectLeaseOutcome::Exhausted
+                V3TargetSelectLeaseOutcome::exhausted()
             }
         }
     }
@@ -198,13 +198,35 @@ pub enum V3CandidateEligibilityVerdict {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3DispatchAuthorization {
-    Reject,
-    Dispatch,
+pub struct V3DispatchAuthorization {
+    dispatch: bool,
+}
+
+impl V3DispatchAuthorization {
+    pub(crate) const fn reject() -> Self {
+        Self { dispatch: false }
+    }
+
+    pub(crate) const fn dispatch() -> Self {
+        Self { dispatch: true }
+    }
+
+    pub const fn allows_dispatch(self) -> bool {
+        self.dispatch
+    }
+
+    pub const fn is_reject(self) -> bool {
+        !self.dispatch
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3TargetSelectLeaseOutcome {
+pub struct V3TargetSelectLeaseOutcome {
+    kind: V3TargetSelectLeaseOutcomeKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum V3TargetSelectLeaseOutcomeKind {
     SelectedAndLeased {
         strategy: V3TargetSelectionStrategy,
         chosen_slot: u16,
@@ -213,6 +235,75 @@ pub enum V3TargetSelectLeaseOutcome {
     },
     DropActiveBucket,
     Exhausted,
+}
+
+impl V3TargetSelectLeaseOutcome {
+    pub(crate) const fn selected_and_leased(
+        strategy: V3TargetSelectionStrategy,
+        chosen_slot: u16,
+        candidate_idx: u16,
+        dispatch_authorization: V3DispatchAuthorization,
+    ) -> Self {
+        Self {
+            kind: V3TargetSelectLeaseOutcomeKind::SelectedAndLeased {
+                strategy,
+                chosen_slot,
+                candidate_idx,
+                dispatch_authorization,
+            },
+        }
+    }
+
+    pub(crate) const fn drop_active_bucket() -> Self {
+        Self {
+            kind: V3TargetSelectLeaseOutcomeKind::DropActiveBucket,
+        }
+    }
+
+    pub(crate) const fn exhausted() -> Self {
+        Self {
+            kind: V3TargetSelectLeaseOutcomeKind::Exhausted,
+        }
+    }
+
+    pub const fn strategy(&self) -> Option<V3TargetSelectionStrategy> {
+        match self.kind {
+            V3TargetSelectLeaseOutcomeKind::SelectedAndLeased { strategy, .. } => Some(strategy),
+            V3TargetSelectLeaseOutcomeKind::DropActiveBucket
+            | V3TargetSelectLeaseOutcomeKind::Exhausted => None,
+        }
+    }
+
+    pub const fn chosen_slot(&self) -> Option<u16> {
+        match self.kind {
+            V3TargetSelectLeaseOutcomeKind::SelectedAndLeased { chosen_slot, .. } => {
+                Some(chosen_slot)
+            }
+            V3TargetSelectLeaseOutcomeKind::DropActiveBucket
+            | V3TargetSelectLeaseOutcomeKind::Exhausted => None,
+        }
+    }
+
+    pub const fn candidate_idx(&self) -> Option<u16> {
+        match self.kind {
+            V3TargetSelectLeaseOutcomeKind::SelectedAndLeased { candidate_idx, .. } => {
+                Some(candidate_idx)
+            }
+            V3TargetSelectLeaseOutcomeKind::DropActiveBucket
+            | V3TargetSelectLeaseOutcomeKind::Exhausted => None,
+        }
+    }
+
+    pub const fn dispatch_authorization(&self) -> Option<V3DispatchAuthorization> {
+        match self.kind {
+            V3TargetSelectLeaseOutcomeKind::SelectedAndLeased {
+                dispatch_authorization,
+                ..
+            } => Some(dispatch_authorization),
+            V3TargetSelectLeaseOutcomeKind::DropActiveBucket
+            | V3TargetSelectLeaseOutcomeKind::Exhausted => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
