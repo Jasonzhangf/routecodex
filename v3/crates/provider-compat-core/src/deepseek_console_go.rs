@@ -1,4 +1,10 @@
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
+
+fn serialize_deepseek_compat(value: &Value, reason: &str) -> Result<String, String> {
+    serde_json::to_string(value).map_err(|error| {
+        format!("MalformedPayload profile=responses:deepseek reason={reason} error={error}")
+    })
+}
 
 /// Console Go 风格 responses 网关（opencode.ai/zen/go）custom tool 约束：
 /// 上游只接受 `apply_patch` 一个 `type=custom` 工具；`tool_search` 以及其余 custom 工具
@@ -25,50 +31,37 @@ pub(crate) fn apply_request_compat(payload: Value) -> Result<Value, String> {
                 continue;
             };
             let tool_type = tool_obj.get("type").and_then(Value::as_str);
-            if tool_type == Some("tool_search") {
-                tool_obj.insert("type".to_string(), Value::String("function".to_string()));
-                tool_obj.insert("name".to_string(), Value::String("tool_search".to_string()));
-                continue;
-            }
-            if tool_type != Some("custom") {
-                continue;
-            }
             let name = tool_obj
                 .get("name")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|name| !name.is_empty());
-            let Some(name) = name else {
-                continue;
-            };
-            if name == "apply_patch" {
+            if tool_type == Some("tool_search") {
+                tool_obj.insert("type".to_string(), json!("function"));
+                tool_obj.insert("name".to_string(), json!("tool_search"));
                 continue;
             }
-            let mut function = Map::new();
-            function.insert("type".to_string(), Value::String("function".to_string()));
-            function.insert("name".to_string(), Value::String(name.to_string()));
-            if let Some(description) = tool_obj
+            if tool_type != Some("custom") {
+                continue;
+            }
+            let Some(name) = name.filter(|name| *name != "apply_patch") else {
+                continue;
+            };
+            let description = tool_obj
                 .get("description")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|value| !value.is_empty())
-            {
-                function.insert(
-                    "description".to_string(),
-                    Value::String(description.to_string()),
-                );
+                .filter(|value| !value.is_empty());
+            let mut function = json!({"type": "function", "name": name});
+            if let Some(description) = description {
+                function["description"] = json!(description);
             }
-            function.insert(
-                "parameters".to_string(),
-                json!({
-                    "type": "object",
-                    "properties": {
-                        "input": {"type": "string", "description": name}
-                    },
-                    "required": ["input"]
-                }),
-            );
-            *tool = Value::Object(function);
+            function["parameters"] = json!({
+                "type": "object",
+                "properties": {"input": {"type": "string", "description": name}},
+                "required": ["input"]
+            });
+            *tool = function;
         }
     }
     if let Some(input) = root.get_mut("input").and_then(Value::as_array_mut) {
@@ -76,117 +69,68 @@ pub(crate) fn apply_request_compat(payload: Value) -> Result<Value, String> {
             let Some(item_obj) = item.as_object_mut() else {
                 continue;
             };
-            if item_obj.get("type").and_then(Value::as_str) == Some("tool_search_call") {
-                let arguments = item_obj
-                    .get("arguments")
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
-                item_obj.insert(
-                    "type".to_string(),
-                    Value::String("function_call".to_string()),
-                );
-                item_obj.insert("name".to_string(), Value::String("tool_search".to_string()));
-                item_obj.insert(
-                    "arguments".to_string(),
-                    Value::String(serde_json::to_string(&arguments).map_err(|error| {
-                        format!(
-                            "MalformedPayload profile=responses:deepseek reason=tool_search_arguments_serialize error={error}"
-                        )
-                    })?),
-                );
-                continue;
-            }
-            if item_obj.get("type").and_then(Value::as_str) != Some("custom_tool_call") {
-                continue;
-            }
+            let item_type = item_obj.get("type").and_then(Value::as_str);
             let name = item_obj
                 .get("name")
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|name| !name.is_empty());
-            if name == Some("tool_search") {
+            let tool_search_call = item_type == Some("tool_search_call");
+            let tool_search_custom =
+                item_type == Some("custom_tool_call") && name == Some("tool_search");
+            let custom_tool_call =
+                item_type == Some("custom_tool_call") && name != Some("apply_patch");
+            let tool_search_output = item_type == Some("tool_search_output");
+            let custom_tool_output =
+                item_type == Some("custom_tool_call_output") && name != Some("apply_patch");
+            if tool_search_call {
+                let arguments = item_obj
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                item_obj.insert("type".to_string(), json!("function_call"));
+                item_obj.insert("name".to_string(), json!("tool_search"));
+                item_obj.insert(
+                    "arguments".to_string(),
+                    Value::String(serialize_deepseek_compat(
+                        &arguments,
+                        "tool_search_arguments_serialize",
+                    )?),
+                );
+            } else if tool_search_custom {
                 let arguments = item_obj
                     .get("arguments")
                     .and_then(Value::as_str)
                     .and_then(|text| serde_json::from_str::<Value>(text).ok())
                     .unwrap_or_else(|| json!({}));
-                item_obj.insert(
-                    "type".to_string(),
-                    Value::String("tool_search_call".to_string()),
-                );
+                item_obj.insert("type".to_string(), json!("tool_search_call"));
                 item_obj.insert("arguments".to_string(), arguments);
                 item_obj.remove("name");
-                continue;
-            }
-            if name == Some("apply_patch") {
-                continue;
-            }
-            let Some(raw_input) = item_obj.get("input").cloned() else {
-                continue;
-            };
-            let arguments = match raw_input {
-                Value::String(text) => {
-                    serde_json::to_string(&json!({"input": text}))
-                        .map_err(|error| {
-                            format!(
-                                "MalformedPayload profile=responses:deepseek reason=custom_input_serialize error={error}"
-                            )
-                        })?
-                }
-                other => {
-                    serde_json::to_string(&json!({"input": other}))
-                        .map_err(|error| {
-                            format!(
-                                "MalformedPayload profile=responses:deepseek reason=custom_input_serialize error={error}"
-                            )
-                        })?
-                }
-            };
-            item_obj.insert(
-                "type".to_string(),
-                Value::String("function_call".to_string()),
-            );
-            item_obj.insert("arguments".to_string(), Value::String(arguments));
-            item_obj.remove("input");
-        }
-    }
-    if let Some(input) = root.get_mut("input").and_then(Value::as_array_mut) {
-        for item in input.iter_mut() {
-            let Some(item_obj) = item.as_object_mut() else {
-                continue;
-            };
-            if item_obj.get("type").and_then(Value::as_str) == Some("tool_search_output") {
+            } else if custom_tool_call {
+                let Some(raw_input) = item_obj.get("input").cloned() else {
+                    continue;
+                };
+                let arguments = serialize_deepseek_compat(
+                    &json!({"input": raw_input}),
+                    "custom_input_serialize",
+                )?;
+                item_obj.insert("type".to_string(), json!("function_call"));
+                item_obj.insert("arguments".to_string(), Value::String(arguments));
+                item_obj.remove("input");
+            } else if tool_search_output {
                 let output = item_obj.get("tools").cloned().unwrap_or_else(|| json!([]));
-                item_obj.insert(
-                    "type".to_string(),
-                    Value::String("function_call_output".to_string()),
-                );
+                item_obj.insert("type".to_string(), json!("function_call_output"));
                 item_obj.insert(
                     "output".to_string(),
-                    Value::String(serde_json::to_string(&output).map_err(|error| {
-                        format!(
-                            "MalformedPayload profile=responses:deepseek reason=tool_search_output_serialize error={error}"
-                        )
-                    })?),
+                    Value::String(serialize_deepseek_compat(
+                        &output,
+                        "tool_search_output_serialize",
+                    )?),
                 );
                 item_obj.remove("tools");
-                continue;
+            } else if custom_tool_output {
+                item_obj.insert("type".to_string(), json!("function_call_output"));
             }
-            if item_obj.get("type").and_then(Value::as_str) != Some("custom_tool_call_output") {
-                continue;
-            }
-            let name = item_obj
-                .get("name")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|name| !name.is_empty());
-            if name == Some("apply_patch") {
-                continue;
-            }
-            item_obj.insert(
-                "type".to_string(),
-                Value::String("function_call_output".to_string()),
-            );
         }
     }
     let mut payload = Value::Object(root);
@@ -316,6 +260,13 @@ fn deepseek_chat_thinking_mode(payload: &Value) -> bool {
         .is_some_and(|effort| !effort.trim().is_empty() && effort != "none")
 }
 
+// @table:protocols id=provider_compat.deepseek_tool_choice direction=request
+#[rustfmt::skip]
+const DEEPSEEK_TOOL_CHOICE_ALIASES: &[(&str, &str)] = &[
+    ("none", "none"),
+    ("auto", "auto"),
+];
+
 /// DeepSeek's Chat-compatible relay accepts only `none` and `auto` for
 /// `tool_choice`; `required` and named function objects are rejected with a
 /// generic `inference request is invalid` 400. This provider-boundary compat
@@ -325,28 +276,20 @@ pub fn apply_deepseek_v4_tool_choice_compat(payload: &mut Value) {
     let Some(root) = payload.as_object_mut() else {
         return;
     };
-    let Some(tool_choice) = root.get("tool_choice").cloned() else {
+    let Some(tool_choice) = root.get("tool_choice") else {
         return;
     };
-    match tool_choice {
-        Value::String(value) if value == "none" || value == "auto" => {}
-        Value::String(_) => {
-            root.insert("tool_choice".to_string(), Value::String("auto".to_string()));
-        }
-        Value::Object(map) => {
-            let normalized = match map.get("type").and_then(Value::as_str) {
-                Some("none") => "none",
-                _ => "auto",
-            };
-            root.insert(
-                "tool_choice".to_string(),
-                Value::String(normalized.to_string()),
-            );
-        }
-        _ => {
-            root.insert("tool_choice".to_string(), Value::String("auto".to_string()));
-        }
-    }
+    let normalized = normalize_deepseek_tool_choice(DEEPSEEK_TOOL_CHOICE_ALIASES, tool_choice);
+    root.insert("tool_choice".to_string(), json!(normalized));
+}
+
+fn normalize_deepseek_tool_choice(table: &[(&str, &str)], tool_choice: &Value) -> String {
+    let raw = match tool_choice {
+        Value::String(value) => value.as_str(),
+        Value::Object(map) => map.get("type").and_then(Value::as_str).unwrap_or(""),
+        _ => "",
+    };
+    routecodex_v3_fsm::lookup_value_or(table, raw, "auto").to_string()
 }
 
 pub(crate) fn apply_response_compat(payload: Value) -> Value {
@@ -652,5 +595,17 @@ mod tests {
         });
         let mapped = apply_response_compat(body.clone());
         assert_eq!(mapped, body);
+    }
+
+    #[test]
+    fn tool_choice_alias_row_change_changes_provider_projection() {
+        assert_eq!(
+            normalize_deepseek_tool_choice(DEEPSEEK_TOOL_CHOICE_ALIASES, &json!("none")),
+            "none"
+        );
+        assert_eq!(
+            normalize_deepseek_tool_choice(&[("none", "auto")], &json!("none")),
+            "auto"
+        );
     }
 }
