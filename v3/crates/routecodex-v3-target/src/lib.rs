@@ -5,7 +5,7 @@ use routecodex_v3_config::{
     V3SelectionStrategy, V3WebSearchExecutionMode,
 };
 use routecodex_v3_provider_responses::{
-    V3ProviderAvailabilityReader, V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
+    V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader, V3ProviderKeyRef,
 };
 use routecodex_v3_virtual_router::{priority_tier_indices, V3Router07OpaqueTargetHitOnce};
 use std::collections::{BTreeMap, BTreeSet};
@@ -201,83 +201,80 @@ pub struct V3TargetInterpreter {
     cursors: Arc<Mutex<BTreeMap<String, usize>>>,
 }
 
-/// Adapts legacy availability-only callers to the canonical health-aware
-/// selector without creating a second selection algorithm.
-pub struct V3AvailabilitySchedulingAdapter<'a, R> {
-    availability: &'a R,
+#[derive(Debug, Clone, Default)]
+pub struct V3TargetSchedulingProjection {
+    pub available: bool,
+    pub blocked_scopes: Vec<String>,
+    pub effective_priority: i32,
+    pub effective_weight_milli: u64,
 }
 
-impl<'a, R: V3ProviderAvailabilityReader> V3AvailabilitySchedulingAdapter<'a, R> {
-    pub fn new(availability: &'a R) -> Self {
-        Self { availability }
-    }
-}
+/// Target selection reads static provider availability plus request-local
+/// in-flight and local backoff state. No cross-request cooldown or manual-hold
+/// state exists.
+pub trait V3TargetSchedulingReader {
+    fn target_availability_for_interface(
+        &self,
+        provider_id: &str,
+        interface_id: &str,
+        auth_alias: Option<&str>,
+        model_id: Option<&str>,
+        now_ms: u64,
+    ) -> V3ProviderAvailabilityProjection;
 
-impl<R: V3ProviderAvailabilityReader> V3ProviderSchedulingReader
-    for V3AvailabilitySchedulingAdapter<'_, R>
-{
     fn scheduling_projection_for_interface(
         &self,
-        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
+        key_ref: V3ProviderKeyRef<'_>,
         interface_id: &str,
         priority: i32,
         base_weight: u32,
         now_ms: u64,
-    ) -> routecodex_v3_provider_responses::V3ProviderSchedulingProjection {
-        let routecodex_v3_provider_responses::V3ProviderKeyRef {
-            provider_id,
-            auth_alias,
-            model_id,
-        } = key_ref;
-        let availability = self.availability.availability_for_interface(
-            provider_id,
+    ) -> V3TargetSchedulingProjection {
+        let availability = self.target_availability_for_interface(
+            key_ref.provider_id,
             interface_id,
-            Some(auth_alias),
-            Some(model_id),
+            Some(key_ref.auth_alias),
+            Some(key_ref.model_id),
             now_ms,
         );
-        let mut projection = routecodex_v3_provider_responses::V3ProviderSchedulingProjection::new(
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            priority,
-            1_000,
-            base_weight,
-        );
-        projection.available = availability.available;
-        projection.blocked_scopes = availability.blocked_scopes;
-        projection
+        V3TargetSchedulingProjection {
+            available: availability.available,
+            blocked_scopes: availability.blocked_scopes,
+            effective_priority: priority,
+            effective_weight_milli: u64::from(base_weight.max(1)).saturating_mul(1000),
+        }
     }
 
-    fn scheduling_projection(
+    fn in_flight_count(&self, provider_id: &str, auth_alias: &str) -> usize {
+        let key = format!("{provider_id}:{auth_alias}");
+        routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
+            .in_flight(&key)
+    }
+
+    fn local_fifo_or_backoff_blocked(&self, provider_id: &str, auth_alias: &str) -> bool {
+        let key = format!("{provider_id}:{auth_alias}");
+        routecodex_v3_provider_responses::in_flight_tracker::V3InFlightTracker::process_shared()
+            .is_blocked_by_local_fifo_or_backoff(&key)
+    }
+}
+
+impl<T: V3ProviderAvailabilityReader + ?Sized> V3TargetSchedulingReader for T {
+    fn target_availability_for_interface(
         &self,
         provider_id: &str,
-        auth_alias: &str,
-        model_id: &str,
-        priority: i32,
-        base_weight: u32,
+        interface_id: &str,
+        auth_alias: Option<&str>,
+        model_id: Option<&str>,
         now_ms: u64,
-    ) -> routecodex_v3_provider_responses::V3ProviderSchedulingProjection {
-        let availability = self.availability.availability_for_interface(
+    ) -> V3ProviderAvailabilityProjection {
+        V3ProviderAvailabilityReader::availability_for_interface(
+            self,
             provider_id,
-            "default",
-            Some(auth_alias),
-            Some(model_id),
-            now_ms,
-        );
-        let mut projection = routecodex_v3_provider_responses::V3ProviderSchedulingProjection::new(
-            provider_id,
-            "default",
+            interface_id,
             auth_alias,
             model_id,
-            priority,
-            1_000,
-            base_weight,
-        );
-        projection.available = availability.available;
-        projection.blocked_scopes = availability.blocked_scopes;
-        projection
+            now_ms,
+        )
     }
 }
 
@@ -329,7 +326,7 @@ pub struct V3TopologyTargetFactInput<'a> {
     pub target: &'a routecodex_v3_config::V3RoutePoolTargetManifest,
 }
 
-pub fn collect_v3_topology_target_live_facts<R: V3ProviderSchedulingReader>(
+pub fn collect_v3_topology_target_live_facts<R: V3TargetSchedulingReader>(
     input: V3TopologyTargetFactInput<'_>,
     scheduling: &R,
     active_keys: Option<&V3ActiveKeySelectionState>,
@@ -422,7 +419,7 @@ pub fn collect_v3_topology_target_live_facts<R: V3ProviderSchedulingReader>(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn collect_v3_candidate_live_facts<R: V3ProviderSchedulingReader>(
+pub fn collect_v3_candidate_live_facts<R: V3TargetSchedulingReader>(
     expanded: Option<&V3Target09CandidateSetExpanded>,
     candidate: &V3TargetCandidate,
     occurrence: &V3TargetOccurrence,
@@ -431,7 +428,7 @@ pub fn collect_v3_candidate_live_facts<R: V3ProviderSchedulingReader>(
     account_allowed: bool,
     active: Option<&V3ActiveKeySelectionContext<'_>>,
     request_scope: Option<&V3RequestFactScope<'_>>,
-) -> (V3CandidateLiveFacts, V3ProviderSchedulingProjection, u64) {
+) -> (V3CandidateLiveFacts, V3TargetSchedulingProjection, u64) {
     collect_v3_candidate_live_facts_core(
         expanded,
         &candidate.provider_id,
@@ -452,7 +449,7 @@ pub fn collect_v3_candidate_live_facts<R: V3ProviderSchedulingReader>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
+fn collect_v3_candidate_live_facts_core<R: V3TargetSchedulingReader>(
     expanded: Option<&V3Target09CandidateSetExpanded>,
     provider_id: &str,
     interface_id: &str,
@@ -468,7 +465,7 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
     account_allowed: bool,
     active: Option<&V3ActiveKeySelectionContext<'_>>,
     request_scope: Option<&V3RequestFactScope<'_>>,
-) -> (V3CandidateLiveFacts, V3ProviderSchedulingProjection, u64) {
+) -> (V3CandidateLiveFacts, V3TargetSchedulingProjection, u64) {
     let identity = V3ActiveKeyIdentity {
         provider_id: provider_id.to_string(),
         interface_id: interface_id.to_string(),
@@ -547,15 +544,11 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
         weight,
         now_ms,
     );
-    let cooldown_until_ms =
-        scheduling.scheduling_cooldown_until_ms_for_interface(key_ref, interface_id);
-    let is_manual_hold =
-        scheduling.scheduling_is_manual_hold_for_interface(key_ref, interface_id, now_ms);
     let health_block_kind = select_chip::resolve_health_block(
         projection.available,
-        is_manual_hold,
+        false,
         &projection.blocked_scopes,
-        cooldown_until_ms,
+        None,
     );
     let facts = V3CandidateLiveFacts {
         provider_enabled: true,
@@ -574,7 +567,7 @@ fn collect_v3_candidate_live_facts_core<R: V3ProviderSchedulingReader>(
         health_available: projection.available,
         health_block_kind,
     };
-    (facts, projection, cooldown_until_ms.unwrap_or(0))
+    (facts, projection, 0)
 }
 
 fn live_session_binding(
@@ -632,7 +625,7 @@ struct EligibleOccurrence<'a> {
     candidate: &'a V3TargetCandidate,
     occurrence: &'a V3TargetOccurrence,
     account_rotation: Option<V3ProviderAccountSelection>,
-    projection: V3ProviderSchedulingProjection,
+    projection: V3TargetSchedulingProjection,
     selected_via_auto_cooldown_revival: bool,
     bucket: (std::cmp::Reverse<u64>, usize, i32, bool, i32),
 }
@@ -640,7 +633,7 @@ struct EligibleOccurrence<'a> {
 impl V3TargetInterpreter {
     /// Refresh eligibility for the selected occurrence without selecting again
     /// or advancing active keys, account rotation, or affinity.
-    pub fn observe_dispatch_with_scope<R: V3ProviderSchedulingReader>(
+    pub fn observe_dispatch_with_scope<R: V3TargetSchedulingReader>(
         &self,
         expanded: &V3Target09CandidateSetExpanded,
         scheduling: &R,
@@ -674,7 +667,7 @@ impl V3TargetInterpreter {
     }
 
     #[cfg(test)]
-    pub fn observe_eligible_occurrences<R: V3ProviderSchedulingReader>(
+    pub fn observe_eligible_occurrences<R: V3TargetSchedulingReader>(
         &self,
         expanded: &V3Target09CandidateSetExpanded,
         scheduling: &R,
@@ -699,7 +692,7 @@ impl V3TargetInterpreter {
         )
     }
 
-    pub fn observe_eligible_occurrences_with_scope<R: V3ProviderSchedulingReader>(
+    pub fn observe_eligible_occurrences_with_scope<R: V3TargetSchedulingReader>(
         &self,
         expanded: &V3Target09CandidateSetExpanded,
         scheduling: &R,
@@ -743,7 +736,7 @@ impl V3TargetInterpreter {
             .collect()
     }
 
-    fn eligible_occurrences_with_scope<'a, R: V3ProviderSchedulingReader>(
+    fn eligible_occurrences_with_scope<'a, R: V3TargetSchedulingReader>(
         &self,
         expanded: &'a V3Target09CandidateSetExpanded,
         scheduling: &R,
@@ -867,19 +860,7 @@ impl V3TargetInterpreter {
             ));
         }
         for (candidate, occurrence, index, facts, projection, base_verdict) in observations {
-            let manual_entry = matches!(
-                facts.health_block_kind,
-                V3HealthBlockKind::RevivableAutoCooldown { .. }
-            ) && scheduling.scheduling_has_manual_hold_entry_for_interface(
-                routecodex_v3_provider_responses::V3ProviderKeyRef::new(
-                    &candidate.provider_id,
-                    &candidate.auth_alias,
-                    &candidate.model_id,
-                ),
-                &candidate.interface_id,
-            );
-            let permission =
-                select_chip::revival_permission(admitted_count, has_normal, manual_entry);
+            let permission = select_chip::revival_permission(admitted_count, has_normal, false);
             match resolve_cooldown_revival_decision(
                 base_verdict,
                 facts.health_block_kind,
@@ -963,7 +944,7 @@ impl V3TargetInterpreter {
         index: usize,
         candidate: &'a V3TargetCandidate,
         occurrence: &'a V3TargetOccurrence,
-        mut projection: V3ProviderSchedulingProjection,
+        mut projection: V3TargetSchedulingProjection,
         account_rotation: Option<V3ProviderAccountSelection>,
         cooldown_until_ms: u64,
         now_ms: u64,
@@ -1376,7 +1357,7 @@ impl V3TargetInterpreter {
         Self::candidate_in_availability_window(candidate, now_ms)
     }
 
-    pub fn select_available_with_health<R: V3ProviderSchedulingReader>(
+    pub fn select_available_with_health<R: V3TargetSchedulingReader>(
         &self,
         expanded: V3Target09CandidateSetExpanded,
         scheduling: &R,
@@ -1395,7 +1376,7 @@ impl V3TargetInterpreter {
     /// Runtime supplies listener-local custody and request-local closed episode
     /// identities. Selection remains inside the unchanged final health bucket.
     #[cfg(test)]
-    pub fn select_available_with_health_active<R: V3ProviderSchedulingReader>(
+    pub fn select_available_with_health_active<R: V3TargetSchedulingReader>(
         &self,
         expanded: V3Target09CandidateSetExpanded,
         scheduling: &R,
@@ -1412,7 +1393,7 @@ impl V3TargetInterpreter {
         )
     }
 
-    fn select_available_with_health_inner<R: V3ProviderSchedulingReader>(
+    fn select_available_with_health_inner<R: V3TargetSchedulingReader>(
         &self,
         expanded: V3Target09CandidateSetExpanded,
         scheduling: &R,
@@ -1433,7 +1414,7 @@ impl V3TargetInterpreter {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn select_available_with_health_and_request_scope<R: V3ProviderSchedulingReader>(
+    pub fn select_available_with_health_and_request_scope<R: V3TargetSchedulingReader>(
         &self,
         expanded: V3Target09CandidateSetExpanded,
         scheduling: &R,
@@ -1455,7 +1436,7 @@ impl V3TargetInterpreter {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn select_available_with_health_inner_with_scope<R: V3ProviderSchedulingReader>(
+    fn select_available_with_health_inner_with_scope<R: V3TargetSchedulingReader>(
         &self,
         expanded: V3Target09CandidateSetExpanded,
         scheduling: &R,
@@ -1745,7 +1726,6 @@ impl V3TargetInterpreter {
         now_ms: u64,
         account_state: Option<&V3ActiveKeySelectionState>,
     ) -> Result<V3Target10ConcreteProviderSelected, V3TargetExhaustion> {
-        let scheduling = V3AvailabilitySchedulingAdapter::new(availability);
         let normalize = |candidates: &mut Vec<String>| {
             for unavailable in candidates {
                 if let Some(candidate) = expanded.candidates.iter().find(|candidate| {
@@ -1766,7 +1746,7 @@ impl V3TargetInterpreter {
         let deterministic_sample = legacy_selection_sample(&expanded);
         match self.select_available_with_health_inner_with_scope(
             expanded.clone(),
-            &scheduling,
+            availability,
             now_ms,
             deterministic_sample,
             None,
@@ -1785,7 +1765,7 @@ impl V3TargetInterpreter {
         }
     }
 
-    pub fn preview_available_with_scheduling<R: V3ProviderSchedulingReader>(
+    pub fn preview_available_with_scheduling<R: V3TargetSchedulingReader>(
         &self,
         expanded: V3Target09CandidateSetExpanded,
         scheduling: &R,
@@ -2333,7 +2313,7 @@ fn format_candidate_availability_unavailable(
 
 fn format_candidate_scheduling_unavailable(
     candidate: &V3TargetCandidate,
-    projection: &routecodex_v3_provider_responses::V3ProviderSchedulingProjection,
+    projection: &V3TargetSchedulingProjection,
     block: V3HealthBlockKind,
 ) -> String {
     let key = candidate_key(candidate);

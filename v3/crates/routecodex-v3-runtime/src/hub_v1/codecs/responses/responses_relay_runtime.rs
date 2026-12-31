@@ -60,43 +60,6 @@ impl V3ResponsesRelayProviderHealthHandle {
         self.active_keys.clone()
     }
 
-    /// Read-only control projection for the listener's queue view.
-    pub fn active_key_health_status(
-        &self,
-        identity: &routecodex_v3_target::V3ActiveKeyIdentity,
-        now_ms: u64,
-    ) -> (bool, Option<String>, Option<u32>) {
-        let store = self.runtime_health.store();
-        let projection = routecodex_v3_provider_responses::V3ProviderAvailabilityReader::availability_for_interface(
-            &store,
-            &identity.provider_id,
-            &identity.interface_id,
-            Some(&identity.auth_alias),
-            Some(&identity.model_id),
-            now_ms,
-        );
-        let score_milli = Some(
-            store
-                .scheduling_projection_for_key_with_interface(
-                    routecodex_v3_provider_responses::V3ProviderKeyRef::new(
-                        &identity.provider_id,
-                        &identity.auth_alias,
-                        &identity.model_id,
-                    ),
-                    &identity.interface_id,
-                    0,
-                    100,
-                    now_ms,
-                )
-                .score_milli,
-        );
-        (
-            projection.available,
-            projection.blocked_scopes.first().cloned(),
-            score_milli,
-        )
-    }
-
     pub fn from_manifest(manifest: &V3Config05ManifestPublished) -> Self {
         Self {
             runtime_health: V3ProviderFailureRuntimeHealth::from_manifest(manifest),
@@ -786,6 +749,7 @@ mod tests {
     };
     use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
     use routecodex_v3_error::build_v3_error_01_source_raised;
+    use routecodex_v3_provider_responses::V3ProviderAvailabilityReader;
 
     fn operator_fault_manifest() -> V3Config05ManifestPublished {
         let source = r#"
@@ -932,9 +896,9 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
         assert!(
             health
                 .store()
-                .availability_for_session(
-                    &failure_session_scope,
+                .availability_for_interface(
                     "primary",
+                    "default",
                     Some("key"),
                     Some("gpt-test"),
                     u64::MAX,
@@ -1039,9 +1003,9 @@ targets = [{ kind = "provider_model", provider = "primary", model = "gpt-test", 
         assert!(
             health
                 .store()
-                .availability_for_session(
-                    &failure_session_scope,
+                .availability_for_interface(
                     "primary",
+                    "default",
                     Some("key"),
                     Some("gpt-test"),
                     u64::MAX,

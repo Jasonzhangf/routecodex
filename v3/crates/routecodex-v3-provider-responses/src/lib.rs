@@ -1,11 +1,10 @@
 mod diagnostic_probe;
 mod error;
-mod health;
 pub mod in_flight_tracker;
-pub mod key_health;
 mod opencode_zen_headers;
 pub mod probe;
 mod provider_auth;
+mod provider_availability;
 mod provider_identity;
 pub use diagnostic_probe::V3ProviderDiagnosticProbeKey;
 pub mod raw_response;
@@ -18,14 +17,13 @@ pub use error::{
     V3ProviderBodyReadFailure, V3ProviderBodyReadFailureOrigin, V3ProviderError,
     V3ProviderHttpFailure, V3ProviderInternalTransportLane,
 };
-pub use health::{
-    V3ProviderAllAvailable, V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader,
-    V3ProviderFailureRecord, V3ProviderHealthStore,
-};
-pub use key_health::{V3ProviderSchedulingProjection, V3ProviderSchedulingReader};
 pub use opencode_zen_headers::stamp_opencode_zen_dynamic_request_headers;
 pub use probe::{build_v3_provider_global_probe_request, build_v3_provider_global_request};
 pub use provider_auth::{V3DiscoveredModel, V3DiscoveredModelSource, V3ResolvedProviderAuth};
+pub use provider_availability::{
+    V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader, V3ProviderFailureRecord,
+    V3ProviderHealthStore,
+};
 pub use provider_identity::{V3ProviderIdentityRef, V3ProviderKeyRef};
 pub use raw_response::{
     V3ProviderResp14Raw, V3ProviderResponseBody, V3ProviderResponseBodyKind,

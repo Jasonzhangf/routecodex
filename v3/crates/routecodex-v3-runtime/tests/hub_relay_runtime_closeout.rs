@@ -3010,17 +3010,11 @@ async fn responses_relay_event_payload_json_error_is_not_transport_malformed_sse
 fn provider_failure_stays_request_local_without_cross_request_health_state() {
     let manifest = responses_single_limited_manifest();
     let store = V3ProviderHealthStore::from_manifest_without_persistence(&manifest);
-    let failure_session_scope = routecodex_v3_error::V3ProviderFailureSessionScope::new(
-        "test-server",
-        "test-group",
-        "provider-key-cooldown",
-    )
-    .expect("test provider failure session scope");
     assert!(
         store
-            .availability_for_session(
-                &failure_session_scope,
+            .availability_for_interface(
                 "limited",
+                "default",
                 Some("key1"),
                 Some("gpt-5.5"),
                 10_999,

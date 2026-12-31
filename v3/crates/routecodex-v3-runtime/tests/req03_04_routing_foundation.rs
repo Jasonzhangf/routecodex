@@ -8,7 +8,7 @@
 use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
 use routecodex_v3_error::V3ProviderFailureSessionScope;
 use routecodex_v3_provider_responses::{
-    V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
+    V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader,
 };
 use routecodex_v3_runtime::{
     build_v3_execution_11_protocol_decision_from_v3_target_10,
@@ -263,30 +263,19 @@ fn public_plan_selects_hub_relay_for_responses_process_chat() {
 fn target_public_boundary_reports_typed_selection_exhaustion() {
     struct UnavailableScheduling;
 
-    impl V3ProviderSchedulingReader for UnavailableScheduling {
-        fn scheduling_projection(
+    impl V3ProviderAvailabilityReader for UnavailableScheduling {
+        fn availability_for_interface(
             &self,
-            provider_id: &str,
-            auth_alias: &str,
-            model_id: &str,
-            priority: i32,
-            base_weight: u32,
+            _provider_id: &str,
+            _interface_id: &str,
+            _auth_alias: Option<&str>,
+            _model_id: Option<&str>,
             _now_ms: u64,
-        ) -> V3ProviderSchedulingProjection {
-            let mut projection = V3ProviderSchedulingProjection::new(
-                provider_id,
-                "default",
-                auth_alias,
-                model_id,
-                priority,
-                1_000,
-                base_weight,
-            );
-            projection.available = false;
-            projection
-                .blocked_scopes
-                .push("health_cooldown".to_string());
-            projection
+        ) -> V3ProviderAvailabilityProjection {
+            V3ProviderAvailabilityProjection {
+                available: false,
+                blocked_scopes: vec!["health_cooldown".to_string()],
+            }
         }
     }
 
