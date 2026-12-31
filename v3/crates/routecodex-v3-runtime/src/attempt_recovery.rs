@@ -199,7 +199,15 @@ pub(crate) async fn send_with_recovery<T: ResponsesTransport + ?Sized>(
     health: &V3ProviderFailureRuntimeHealth,
     scope: &V3ProviderFailureSessionScope,
     control: &V3RequestExecutionControl,
+    dispatch_authorization: routecodex_v3_target::V3DispatchAuthorization,
 ) -> Result<V3ProviderResp14Raw, V3ProviderError> {
+    if !dispatch_authorization.allows_dispatch() {
+        return Err(V3ProviderError::Transport {
+            request_id: request.request_id().into(),
+            provider_id: selected.provider_id.clone(),
+            reason: "dispatch authorization rejected before transport send".into(),
+        });
+    }
     if transport.is_offline() {
         return transport.send(request).await;
     }

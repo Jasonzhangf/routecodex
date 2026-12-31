@@ -633,21 +633,15 @@ pub(crate) fn refresh_selected_dispatch(
                 }
                 _ => true,
             };
-            let (facts, _, _) = routecodex_v3_target::collect_v3_candidate_live_facts(
-                None,
+            V3TargetInterpreter::default().observe_stateless_dispatch(
                 candidate,
                 &selected.occurrence,
                 &scheduling_reader,
                 now_ms,
                 account_allowed,
                 active_ctx.as_ref(),
-                Some(&request_scope),
-            );
-            let verdict = routecodex_v3_target::resolve_candidate_eligibility(&facts);
-            let current_health = routecodex_v3_target::V3CandidateEligibilityVerdict::Eligible
-                .eq(&verdict)
-                .then_some(facts.health_available);
-            routecodex_v3_target::authorize_dispatch(current_health)
+                &request_scope,
+            )
         }
     };
     if let Some(reason) = expanded.and_then(|expanded| {
@@ -678,13 +672,13 @@ pub(crate) fn prepare_selected_dispatch(
     session: &V3ProviderFailureSessionScope,
     now_ms: u64,
     transport_is_offline: bool,
-) -> Result<bool, String> {
+) -> Result<Option<routecodex_v3_target::V3DispatchAuthorization>, String> {
     let started = std::time::Instant::now();
     let candidate = &selected.candidate;
     let failed_retry = episode
         .as_ref()
         .is_some_and(|episode| episode.can_retry(true));
-    if let Err(reason) = refresh_selected_dispatch(
+    let authorization = match refresh_selected_dispatch(
         selected,
         expanded,
         keys,
@@ -695,21 +689,27 @@ pub(crate) fn prepare_selected_dispatch(
         now_ms,
         transport_is_offline,
     ) {
-        if failed_retry || reason == V3SelectionInvalidation::Unavailable {
-            control.record_undispatched_identity_skip(candidate.active_key_identity());
+        Ok(authorization) => authorization,
+        Err(reason) => {
+            if failed_retry || reason == V3SelectionInvalidation::Unavailable {
+                control.record_undispatched_identity_skip(candidate.active_key_identity());
+            }
+            return Ok(None);
         }
-        return Ok(false);
-    }
+    };
     let ready = begin_v3_active_dispatch(
         selected,
         keys,
         episode,
         now_ms.saturating_add(started.elapsed().as_millis() as u64),
     );
-    if !ready && failed_retry {
-        control.record_undispatched_identity_skip(candidate.active_key_identity());
+    if !ready {
+        if failed_retry {
+            control.record_undispatched_identity_skip(candidate.active_key_identity());
+        }
+        return Ok(None);
     }
-    Ok(ready)
+    Ok(Some(authorization))
 }
 
 pub(crate) fn begin_v3_active_dispatch(

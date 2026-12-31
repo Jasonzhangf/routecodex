@@ -19,19 +19,19 @@ mod account_rotation;
 pub use account_rotation::V3ProviderAccountSelection;
 pub mod select_chip;
 pub use select_chip::{
-    apply_active_key_transition, apply_target_scheduler_transition, authorize_dispatch,
-    derive_active_key_member_state, enabled_active_key_operations,
-    enabled_target_scheduler_operations, evaluate_active_key_transition,
-    evaluate_target_scheduler_transition, resolve_bucket_selection_action,
-    resolve_candidate_eligibility, v3_target_select_and_lease_key_chain_descriptor,
-    v3_target_select_and_lease_key_circuit, V3ActiveKeyEnabledOp, V3ActiveKeyMemberOp,
-    V3ActiveKeyMemberState, V3ActiveKeyOpContext, V3ActiveKeyTransitionPlan,
-    V3BucketAdjudicatedPort, V3CandidateEligibilityVerdict, V3CandidateHotSnapshot,
-    V3CandidateLiveFacts, V3CandidateSelectedPort, V3ColdTargetCandidateRow,
-    V3DispatchAuthorization, V3ScopedFactState, V3TargetSchedulerEnabledOp, V3TargetSchedulerOp,
-    V3TargetSchedulerOpContext, V3TargetSchedulerState, V3TargetSchedulerTransitionPlan,
-    V3TargetSelectColdTable, V3TargetSelectHotInput, V3TargetSelectLeaseOutcome,
-    V3TargetSelectionStrategy, V3_ACTIVE_KEY_FAILURE_THRESHOLD,
+    apply_active_key_transition, apply_target_scheduler_transition, derive_active_key_member_state,
+    enabled_active_key_operations, enabled_target_scheduler_operations,
+    evaluate_active_key_transition, evaluate_target_scheduler_transition,
+    resolve_bucket_selection_action, resolve_candidate_eligibility,
+    v3_target_select_and_lease_key_chain_descriptor, v3_target_select_and_lease_key_circuit,
+    V3ActiveKeyEnabledOp, V3ActiveKeyMemberOp, V3ActiveKeyMemberState, V3ActiveKeyOpContext,
+    V3ActiveKeyTransitionPlan, V3BucketAdjudicatedPort, V3CandidateEligibilityVerdict,
+    V3CandidateHotSnapshot, V3CandidateLiveFacts, V3CandidateSelectedPort,
+    V3ColdTargetCandidateRow, V3DispatchAuthorization, V3ScopedFactState,
+    V3TargetSchedulerEnabledOp, V3TargetSchedulerOp, V3TargetSchedulerOpContext,
+    V3TargetSchedulerState, V3TargetSchedulerTransitionPlan, V3TargetSelectColdTable,
+    V3TargetSelectHotInput, V3TargetSelectLeaseOutcome, V3TargetSelectionStrategy,
+    V3_ACTIVE_KEY_FAILURE_THRESHOLD,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -633,6 +633,37 @@ impl V3TargetInterpreter {
                 && entry.candidate.active_key_identity() == identity
         })
         .map(|entry| entry.projection.available);
+        select_chip::authorize_dispatch(current_health)
+    }
+
+    /// Stateless transports have only the selected occurrence. Derive the
+    /// dispatch authorization inside the Target owner from live facts instead
+    /// of letting callers mint a token from a raw health boolean.
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_stateless_dispatch<R: V3TargetSchedulingReader>(
+        &self,
+        candidate: &V3TargetCandidate,
+        occurrence: &V3TargetOccurrence,
+        scheduling: &R,
+        now_ms: u64,
+        account_allowed: bool,
+        active: Option<&V3ActiveKeySelectionContext<'_>>,
+        request_scope: &V3RequestFactScope<'_>,
+    ) -> V3DispatchAuthorization {
+        let (facts, _, _) = collect_v3_candidate_live_facts(
+            None,
+            candidate,
+            occurrence,
+            scheduling,
+            now_ms,
+            account_allowed,
+            active,
+            Some(request_scope),
+        );
+        let verdict = resolve_candidate_eligibility(&facts);
+        let current_health = V3CandidateEligibilityVerdict::Eligible
+            .eq(&verdict)
+            .then_some(facts.health_available);
         select_chip::authorize_dispatch(current_health)
     }
 
