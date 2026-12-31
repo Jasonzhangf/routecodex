@@ -748,7 +748,6 @@ features:
   - V3ProviderFailureRuntimeHealth::record_provider_failure_record_from_source_with_policy_for_interface
   - V3ProviderFailureRuntimeHealth::record_provider_success_in_failure_scope
   - V3ProviderFailureRuntimeHealth::session_bound_availability
-  - V3ProviderSessionAvailabilityReader::availability
   - V3ProviderHealthStore::record_provider_failure_in_session_with_policy_for_interface
   - V3ProviderHealthStore::record_provider_success_in_session
   - V3ProviderHealthStore::availability

@@ -96,7 +96,7 @@ pub use routecodex_v3_protocol_ir::direct_request_key_hooks::{
     V3DirectRequestProtocol, V3DirectRequestToolInjection, V3DirectRequestToolKey,
 };
 pub use routecodex_v3_provider_responses::{
-    V3ProviderHealthListenerScope, V3ProviderIdentityRef, V3ProviderKeyRef, V3ProviderRawHttpBody,
+    V3ProviderIdentityRef, V3ProviderKeyRef, V3ProviderRawHttpBody,
     V3_RESPONSES_CLIENT_IDENTITY_HEADER_NAMES,
 };
 pub mod routing_topology;

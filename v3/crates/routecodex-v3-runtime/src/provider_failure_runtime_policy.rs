@@ -10,8 +10,7 @@ use routecodex_v3_error::{
 use routecodex_v3_provider_responses::{
     V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader, V3ProviderBodyReadFailure,
     V3ProviderError, V3ProviderFailureRecord, V3ProviderHealthStore,
-    V3ProviderSchedulingProjection, V3ProviderSchedulingReader,
-    V3ProviderSessionAvailabilityReader, V3ResponsesProviderTarget,
+    V3ProviderSchedulingProjection, V3ProviderSchedulingReader, V3ResponsesProviderTarget,
 };
 use routecodex_v3_target::{
     V3ActiveKeySelectionContext, V3Target09CandidateSetExpanded,
@@ -1290,8 +1289,6 @@ impl V3ProviderSchedulingReader for V3ProviderFailureRuntimeHealth {
     }
 }
 
-pub(crate) type V3SessionGlobalAvailabilityReader = V3ProviderSessionAvailabilityReader;
-
 mod health;
 
 impl From<V3ProviderHealthStore> for V3ProviderFailureRuntimeHealth {
@@ -1445,18 +1442,6 @@ pub(crate) fn attempt_recovery(
     .map_err(|error| format!("attempt recovery policy: {error:?}"))
 }
 
-pub(crate) struct V3SharedProviderFailureHealthInput<'a> {
-    pub(crate) candidate_key: &'a str,
-    pub(crate) provider_http_status: Option<u16>,
-    pub(crate) source_stage: &'a str,
-    pub(crate) error_type: Option<&'a str>,
-    pub(crate) body_read_failure: Option<&'a V3ProviderBodyReadFailure>,
-    pub(crate) is_response_processing_failure: bool,
-    pub(crate) session_turn_limit_rejected: bool,
-    pub(crate) decision: &'a V3Error05ExecutionDecision,
-    pub(crate) reason: Option<&'a str>,
-}
-
 pub(crate) fn apply_v3_session_turn_limit(
     provider_health: &V3ProviderFailureRuntimeHealth,
     failure_session_scope: &V3ProviderFailureSessionScope,
@@ -1469,261 +1454,57 @@ pub(crate) fn apply_v3_session_turn_limit(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProviderHealthRuleKey {
-    TurnLimit,
-    ProcessingFailure,
-    /// A real upstream read interruption whose response head arrived, and where
-    /// the Error05 decision kept a usable successor candidate. The evidence is
-    /// the typed body-read origin plus the Error04/Error05 successor facts.
-    UpstreamBodyInterruption,
-    /// Any body-read failure without interruption-with-successor evidence. It
-    /// stays the neutral floor for a truncated response on its last candidate,
-    /// on its only candidate, and for a local timer-driven wait.
-    BodyReadFailure,
-    HttpStatus(u16),
-    Stage(&'static str),
-    ErrorType(&'static str),
-    Ordinary,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ProviderHealthEffect {
-    KeepNeutral(&'static str),
-    RecordFailure,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ProviderHealthDecisionRule {
-    pub(crate) rank: i32,
-    pub(crate) key: ProviderHealthRuleKey,
-    pub(crate) reselect_health_affecting: Option<bool>,
-    pub(crate) trial_failed: Option<bool>,
-    pub(crate) authorized: bool,
-    pub(crate) effect: ProviderHealthEffect,
-}
-
-impl ProviderHealthDecisionRule {
-    const fn new(
-        rank: i32,
-        key: ProviderHealthRuleKey,
-        reselect_health_affecting: Option<bool>,
-        trial_failed: Option<bool>,
-        authorized: bool,
-        effect: ProviderHealthEffect,
-    ) -> Self {
-        Self {
-            rank,
-            key,
-            reselect_health_affecting,
-            trial_failed,
-            authorized,
-            effect,
-        }
-    }
-
-    const fn mode_auth(
-        mode: u8,
-        trial_failed_on_mode_zero: bool,
-    ) -> (Option<bool>, Option<bool>, bool) {
-        match mode {
-            0 => (Some(true), Some(trial_failed_on_mode_zero), true),
-            1 => (Some(true), Some(!trial_failed_on_mode_zero), true),
-            _ => (None, None, false),
-        }
-    }
-
-    const fn neutral(rank: i32, key: ProviderHealthRuleKey, mode: u8) -> Self {
-        let (reselect, trial_failed, authorized) = Self::mode_auth(mode, false);
-        Self::new(
-            rank,
-            key,
-            reselect,
-            trial_failed,
-            authorized,
-            ProviderHealthEffect::KeepNeutral("request_local_provider_compat"),
-        )
-    }
-
-    const fn chargeable(rank: i32, key: ProviderHealthRuleKey, mode: u8) -> Self {
-        let (reselect, trial_failed, authorized) = Self::mode_auth(mode, true);
-        let effect = match mode {
-            0 => ProviderHealthEffect::KeepNeutral("recovery_trial_failed"),
-            1 => ProviderHealthEffect::RecordFailure,
-            _ => ProviderHealthEffect::KeepNeutral("last_candidate_terminal"),
-        };
-        Self::new(rank, key, reselect, trial_failed, authorized, effect)
-    }
-}
-
-// Single unified precedence table governing request-compat neutrality, Error05
-// health authorization, and provider health settlement.
-// @table:decisions object=ProviderAttempt module=failure-policy
-#[rustfmt::skip]
-const PROVIDER_HEALTH_DECISION_TABLE: &[ProviderHealthDecisionRule] = &[
-    ProviderHealthDecisionRule::new(10, ProviderHealthRuleKey::TurnLimit, Some(true), None, true, ProviderHealthEffect::KeepNeutral("session_turn_limit_exceeded")),
-    ProviderHealthDecisionRule::new(11, ProviderHealthRuleKey::TurnLimit, None, None, false, ProviderHealthEffect::KeepNeutral("session_turn_limit_exceeded")),
-    ProviderHealthDecisionRule::new(20, ProviderHealthRuleKey::ProcessingFailure, Some(true), None, true, ProviderHealthEffect::KeepNeutral("request_local_response_processing")),
-    ProviderHealthDecisionRule::new(21, ProviderHealthRuleKey::ProcessingFailure, None, None, false, ProviderHealthEffect::KeepNeutral("request_local_response_processing")),
-    ProviderHealthDecisionRule::chargeable(25, ProviderHealthRuleKey::UpstreamBodyInterruption, 0),
-    ProviderHealthDecisionRule::chargeable(26, ProviderHealthRuleKey::UpstreamBodyInterruption, 1),
-    ProviderHealthDecisionRule::chargeable(27, ProviderHealthRuleKey::UpstreamBodyInterruption, 2),
-    ProviderHealthDecisionRule::neutral(30, ProviderHealthRuleKey::BodyReadFailure, 0),
-    ProviderHealthDecisionRule::neutral(31, ProviderHealthRuleKey::BodyReadFailure, 1),
-    ProviderHealthDecisionRule::neutral(32, ProviderHealthRuleKey::BodyReadFailure, 2),
-    ProviderHealthDecisionRule::chargeable(40, ProviderHealthRuleKey::HttpStatus(401), 0),
-    ProviderHealthDecisionRule::chargeable(41, ProviderHealthRuleKey::HttpStatus(401), 1),
-    ProviderHealthDecisionRule::chargeable(42, ProviderHealthRuleKey::HttpStatus(401), 2),
-    ProviderHealthDecisionRule::chargeable(40, ProviderHealthRuleKey::HttpStatus(402), 0),
-    ProviderHealthDecisionRule::chargeable(41, ProviderHealthRuleKey::HttpStatus(402), 1),
-    ProviderHealthDecisionRule::chargeable(42, ProviderHealthRuleKey::HttpStatus(402), 2),
-    ProviderHealthDecisionRule::chargeable(40, ProviderHealthRuleKey::HttpStatus(403), 0),
-    ProviderHealthDecisionRule::chargeable(41, ProviderHealthRuleKey::HttpStatus(403), 1),
-    ProviderHealthDecisionRule::chargeable(42, ProviderHealthRuleKey::HttpStatus(403), 2),
-    ProviderHealthDecisionRule::chargeable(40, ProviderHealthRuleKey::HttpStatus(429), 0),
-    ProviderHealthDecisionRule::chargeable(41, ProviderHealthRuleKey::HttpStatus(429), 1),
-    ProviderHealthDecisionRule::chargeable(42, ProviderHealthRuleKey::HttpStatus(429), 2),
-    ProviderHealthDecisionRule::neutral(50, ProviderHealthRuleKey::Stage("ProviderReqCompat06ProviderCompat"), 0),
-    ProviderHealthDecisionRule::neutral(51, ProviderHealthRuleKey::Stage("ProviderReqCompat06ProviderCompat"), 1),
-    ProviderHealthDecisionRule::neutral(52, ProviderHealthRuleKey::Stage("ProviderReqCompat06ProviderCompat"), 2),
-        ProviderHealthDecisionRule::neutral(60, ProviderHealthRuleKey::ErrorType("provider_request_compat_error"), 0),
-    ProviderHealthDecisionRule::neutral(61, ProviderHealthRuleKey::ErrorType("provider_request_compat_error"), 1),
-    ProviderHealthDecisionRule::neutral(62, ProviderHealthRuleKey::ErrorType("provider_request_compat_error"), 2),
-    ProviderHealthDecisionRule::neutral(60, ProviderHealthRuleKey::ErrorType("invalid_request_error"), 0),
-    ProviderHealthDecisionRule::neutral(61, ProviderHealthRuleKey::ErrorType("invalid_request_error"), 1),
-    ProviderHealthDecisionRule::neutral(62, ProviderHealthRuleKey::ErrorType("invalid_request_error"), 2),
-    ProviderHealthDecisionRule::neutral(60, ProviderHealthRuleKey::ErrorType("provider_response_header_timeout"), 0),
-    ProviderHealthDecisionRule::neutral(61, ProviderHealthRuleKey::ErrorType("provider_response_header_timeout"), 1),
-    ProviderHealthDecisionRule::neutral(62, ProviderHealthRuleKey::ErrorType("provider_response_header_timeout"), 2),
-    ProviderHealthDecisionRule::neutral(60, ProviderHealthRuleKey::ErrorType("provider_request_budget_exhausted"), 0),
-    ProviderHealthDecisionRule::neutral(61, ProviderHealthRuleKey::ErrorType("provider_request_budget_exhausted"), 1),
-    ProviderHealthDecisionRule::neutral(62, ProviderHealthRuleKey::ErrorType("provider_request_budget_exhausted"), 2),
-    ProviderHealthDecisionRule::neutral(60, ProviderHealthRuleKey::ErrorType("provider_timeout"), 0),
-    ProviderHealthDecisionRule::neutral(61, ProviderHealthRuleKey::ErrorType("provider_timeout"), 1),
-    ProviderHealthDecisionRule::neutral(62, ProviderHealthRuleKey::ErrorType("provider_timeout"), 2),
-    ProviderHealthDecisionRule::neutral(60, ProviderHealthRuleKey::ErrorType("provider_transport_error"), 0),
-    ProviderHealthDecisionRule::neutral(61, ProviderHealthRuleKey::ErrorType("provider_transport_error"), 1),
-    ProviderHealthDecisionRule::neutral(62, ProviderHealthRuleKey::ErrorType("provider_transport_error"), 2),
-    ProviderHealthDecisionRule::chargeable(70, ProviderHealthRuleKey::Ordinary, 0),
-    ProviderHealthDecisionRule::chargeable(71, ProviderHealthRuleKey::Ordinary, 1),
-    ProviderHealthDecisionRule::chargeable(72, ProviderHealthRuleKey::Ordinary, 2),
-];
-
-#[allow(clippy::too_many_arguments)]
-fn resolve_provider_health_decision(
-    rules: &[ProviderHealthDecisionRule],
+/// Request-local diagnostic label for a provider failure. This never records
+/// cross-request state: `None` means the failure is not a request-compat
+/// neutral event and the diagnostic record stays `healthy`.
+fn v3_request_local_failure_state(
     source_stage: &str,
     error_type: Option<&str>,
     provider_http_status: Option<u16>,
     session_turn_limit_rejected: bool,
     is_response_processing_failure: bool,
     body_read_failure: Option<&V3ProviderBodyReadFailure>,
-    upstream_body_interruption_with_successor: bool,
-    reselect_health_affecting: bool,
-    trial_failed: bool,
-) -> Result<ProviderHealthDecisionRule, String> {
-    table_fsm::precedence(rules, |row| {
-        let key_matches = match row.key {
-            ProviderHealthRuleKey::TurnLimit => session_turn_limit_rejected,
-            ProviderHealthRuleKey::ProcessingFailure => is_response_processing_failure,
-            ProviderHealthRuleKey::UpstreamBodyInterruption => {
-                upstream_body_interruption_with_successor
-            }
-            ProviderHealthRuleKey::BodyReadFailure => body_read_failure.is_some(),
-            ProviderHealthRuleKey::HttpStatus(status) => provider_http_status == Some(status),
-            ProviderHealthRuleKey::Stage(stage) => stage == source_stage,
-            ProviderHealthRuleKey::ErrorType(kind) => Some(kind) == error_type,
-            ProviderHealthRuleKey::Ordinary => true,
-        };
-        let auth_matches = row
-            .reselect_health_affecting
-            .is_none_or(|expected| expected == reselect_health_affecting);
-        let trial_matches = row
-            .trial_failed
-            .is_none_or(|expected| expected == trial_failed);
-        (key_matches && auth_matches && trial_matches).then_some(row.rank)
-    })
-    .map_err(|_| "provider health decision table conflict".to_owned())?
-    .copied()
-    .ok_or_else(|| "missing provider failure health decision".to_owned())
-}
-
-/// The Error04/Error05 successor facts that authorize charging a real upstream
-/// body-read interruption. `route_pool_remaining_after_exclusion` counts routed
-/// candidates that survive exclusion; `default_pool_available` covers the
-/// default-floor successor that Error05 also authorizes with `Reselect`. Together
-/// they are exactly the two `Flow::Candidate` rows that grant `Reselect`, so a
-/// terminal last or only candidate never qualifies.
-fn upstream_body_interruption_with_successor(
-    body_read_failure: Option<&V3ProviderBodyReadFailure>,
     decision: &V3Error05ExecutionDecision,
-) -> bool {
-    let interruption =
-        body_read_failure.is_some_and(V3ProviderBodyReadFailure::is_upstream_interruption);
-    interruption && successor_candidate_available(decision)
-}
-
-fn successor_candidate_available(decision: &V3Error05ExecutionDecision) -> bool {
+) -> Option<&'static str> {
     use routecodex_v3_error::V3Error05ExecutionAction as Action;
-    decision.action == Action::Reselect
-        && !decision.exhaustion.target_exhausted
-        && (decision.exhaustion.route_pool_remaining_after_exclusion > 0
-            || decision.exhaustion.default_pool_available)
-}
-
-pub(crate) struct V3ProviderHealthPrecheckOutcome {
-    pub(crate) record: Option<V3ProviderFailureRecord>,
-}
-
-/// Shared Direct + Relay provider-failure health settlement precheck.
-/// Resolves request-compat neutrality and Error05 authorization from
-/// `PROVIDER_HEALTH_DECISION_TABLE`, settles any active business recovery trial,
-/// and returns either a neutral record or `None` when the caller should record
-/// a real health mutation.
-pub(crate) fn settle_v3_provider_failure_health_precheck(
-    input: &V3SharedProviderFailureHealthInput<'_>,
-) -> Result<V3ProviderHealthPrecheckOutcome, String> {
-    settle_v3_provider_failure_health_precheck_with_rules(input, PROVIDER_HEALTH_DECISION_TABLE)
-}
-
-fn settle_v3_provider_failure_health_precheck_with_rules(
-    input: &V3SharedProviderFailureHealthInput<'_>,
-    rules: &[ProviderHealthDecisionRule],
-) -> Result<V3ProviderHealthPrecheckOutcome, String> {
-    use routecodex_v3_error::V3Error05ExecutionAction as Action;
-    let reselect_health_affecting = input.decision.action == Action::Reselect
-        && input
-            .decision
-            .exhaustion
-            .local_action
-            .action
-            .health_affecting;
-    let upstream_body_interruption_with_successor =
-        upstream_body_interruption_with_successor(input.body_read_failure, input.decision);
-    let outcome = resolve_provider_health_decision(
-        rules,
-        input.source_stage,
-        input.error_type,
-        input.provider_http_status,
-        input.session_turn_limit_rejected,
-        input.is_response_processing_failure,
-        input.body_read_failure,
-        upstream_body_interruption_with_successor,
-        reselect_health_affecting,
-        false,
-    )?;
-    let record = match outcome.effect {
-        ProviderHealthEffect::KeepNeutral(state) => Some(V3ProviderFailureRecord {
-            scope_label: input.candidate_key.to_string(),
-            provider_key: input.candidate_key.to_string(),
-            state: state.to_string(),
-            failure_count: 0,
-            cooldown_until_ms: None,
-            reason: input.reason.map(str::to_string),
-        }),
-        ProviderHealthEffect::RecordFailure => None,
-    };
-    Ok(V3ProviderHealthPrecheckOutcome { record })
+    if session_turn_limit_rejected {
+        return Some("session_turn_limit_exceeded");
+    }
+    if is_response_processing_failure {
+        return Some("request_local_response_processing");
+    }
+    let reselect_health_affecting = decision.action == Action::Reselect
+        && decision.exhaustion.local_action.action.health_affecting;
+    if let Some(body_read_failure) = body_read_failure {
+        let upstream_interruption = body_read_failure.is_upstream_interruption();
+        let has_successor = decision.action == Action::Reselect
+            && !decision.exhaustion.target_exhausted
+            && (decision.exhaustion.route_pool_remaining_after_exclusion > 0
+                || decision.exhaustion.default_pool_available);
+        if upstream_interruption && has_successor {
+            return (!reselect_health_affecting).then_some("last_candidate_terminal");
+        }
+        return Some("request_local_provider_compat");
+    }
+    if matches!(provider_http_status, Some(401 | 402 | 403 | 429)) {
+        return (!reselect_health_affecting).then_some("last_candidate_terminal");
+    }
+    if source_stage == "ProviderReqCompat06ProviderCompat"
+        || matches!(
+            error_type,
+            Some(
+                "provider_request_compat_error"
+                    | "invalid_request_error"
+                    | "provider_response_header_timeout"
+                    | "provider_request_budget_exhausted"
+                    | "provider_timeout"
+                    | "provider_transport_error"
+            )
+        )
+    {
+        return Some("request_local_provider_compat");
+    }
+    (!reselect_health_affecting).then_some("last_candidate_terminal")
 }
 
 pub(crate) enum V3OuterFailureSettlementError {
@@ -2009,31 +1790,24 @@ pub(crate) fn settle_v3_provider_failure_outer(
         session_turn_limit_rejected,
     );
     let candidate_key = v3_relay_provider_candidate_key(&input.selected.candidate);
-    let precheck =
-        settle_v3_provider_failure_health_precheck(&V3SharedProviderFailureHealthInput {
-            candidate_key: &candidate_key,
-            provider_http_status: input.provider_http_status,
-            source_stage: input.source_stage,
-            error_type: input.error_type,
-            body_read_failure: input.body_read_failure,
-            is_response_processing_failure,
-            session_turn_limit_rejected,
-            decision: &decision,
-            reason,
-        })
-        .map_err(|message| V3OuterFailureSettlementError::RecoveryOrHealth {
-            stage: "V3ProviderHealthStateMutated",
-            message,
-        })?;
-    let is_request_local_compat_failure = precheck.record.is_some();
-    let health_record = precheck.record.unwrap_or_else(|| V3ProviderFailureRecord {
+    let request_local_failure_state = v3_request_local_failure_state(
+        input.source_stage,
+        input.error_type,
+        input.provider_http_status,
+        session_turn_limit_rejected,
+        is_response_processing_failure,
+        input.body_read_failure,
+        &decision,
+    );
+    let is_request_local_compat_failure = request_local_failure_state.is_some();
+    let health_record = V3ProviderFailureRecord {
         scope_label: candidate_key.clone(),
         provider_key: candidate_key,
-        state: "healthy".to_string(),
+        state: request_local_failure_state.unwrap_or("healthy").to_string(),
         failure_count: 0,
         cooldown_until_ms: None,
         reason: reason.map(str::to_string),
-    });
+    };
     let action_label = if reselect {
         "switch_provider"
     } else {

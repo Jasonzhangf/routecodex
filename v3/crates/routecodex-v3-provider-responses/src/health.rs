@@ -7,19 +7,9 @@
 use crate::key_health::{V3ProviderSchedulingProjection, V3ProviderSchedulingReader};
 use crate::provider_identity::V3ProviderKeyRef;
 use routecodex_v3_config::V3Config05ManifestPublished;
-use routecodex_v3_error::{V3ProviderFailureAction, V3ProviderFailureSessionScope};
+use routecodex_v3_error::V3ProviderFailureSessionScope;
 use serde::Serialize;
 use std::collections::BTreeSet;
-
-pub fn provider_correlation_signature(action: &V3ProviderFailureAction) -> String {
-    match action.failure_fingerprint.as_ref() {
-        Some(fp) => format!(
-            "{}:{}:{}:{}",
-            fp.http_status, fp.reason_code, fp.provider_code, fp.semantic_signature
-        ),
-        None => format!("class:{}", action.class_code),
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct V3ProviderAvailabilityProjection {
@@ -88,14 +78,6 @@ impl V3ProviderAvailabilityReader for V3ProviderAllAvailable {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3ProviderHealthListenerScope {
-    pub server_id: String,
-    pub bind: String,
-    pub port: u16,
-    pub scope_fingerprint: String,
-}
-
 #[derive(Debug, Clone, Default)]
 pub struct V3ProviderHealthStore {
     disabled_providers: BTreeSet<String>,
@@ -103,13 +85,6 @@ pub struct V3ProviderHealthStore {
 
 impl V3ProviderHealthStore {
     pub fn from_manifest(manifest: &V3Config05ManifestPublished) -> Self {
-        Self::from_manifest_internal(manifest)
-    }
-
-    pub fn from_manifest_for_listener(
-        manifest: &V3Config05ManifestPublished,
-        _listener: &V3ProviderHealthListenerScope,
-    ) -> Self {
         Self::from_manifest_internal(manifest)
     }
 
@@ -243,91 +218,5 @@ impl V3ProviderAvailabilityReader for V3ProviderHealthStore {
         _now_ms: u64,
     ) -> V3ProviderAvailabilityProjection {
         self.availability_projection(provider_id, interface_id, auth_alias, model_id)
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct V3ProviderAvailabilityRegistry {
-    store: V3ProviderHealthStore,
-}
-
-impl V3ProviderAvailabilityRegistry {
-    pub fn from_manifest(manifest: &V3Config05ManifestPublished) -> Self {
-        Self {
-            store: V3ProviderHealthStore::from_manifest(manifest),
-        }
-    }
-}
-
-impl V3ProviderAvailabilityReader for V3ProviderAvailabilityRegistry {
-    fn availability_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        now_ms: u64,
-    ) -> V3ProviderAvailabilityProjection {
-        self.store.availability_for_interface(
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            now_ms,
-        )
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct V3ProviderSessionAvailabilityReader {
-    store: V3ProviderHealthStore,
-    failure_session_scope: V3ProviderFailureSessionScope,
-}
-
-impl V3ProviderSessionAvailabilityReader {
-    pub fn new(
-        store: V3ProviderHealthStore,
-        failure_session_scope: V3ProviderFailureSessionScope,
-    ) -> Self {
-        Self {
-            store,
-            failure_session_scope,
-        }
-    }
-}
-
-impl V3ProviderAvailabilityReader for V3ProviderSessionAvailabilityReader {
-    fn availability_for_interface(
-        &self,
-        provider_id: &str,
-        interface_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        now_ms: u64,
-    ) -> V3ProviderAvailabilityProjection {
-        self.store.availability_for_session_for_interface(
-            &self.failure_session_scope,
-            provider_id,
-            interface_id,
-            auth_alias,
-            model_id,
-            now_ms,
-        )
-    }
-
-    fn availability(
-        &self,
-        provider_id: &str,
-        auth_alias: Option<&str>,
-        model_id: Option<&str>,
-        now_ms: u64,
-    ) -> V3ProviderAvailabilityProjection {
-        self.store.availability_for_session(
-            &self.failure_session_scope,
-            provider_id,
-            auth_alias,
-            model_id,
-            now_ms,
-        )
     }
 }
