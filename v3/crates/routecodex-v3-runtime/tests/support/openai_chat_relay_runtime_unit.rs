@@ -415,8 +415,16 @@ targets = [{ kind = "forwarder", id = "responses", priority = 1 }]
     ) {
         std::env::set_var("ROUTECODEX_V3_TEST_KEY", "test-secret");
         let mut manifest = test_relay_manifest();
-        manifest.servers.get_mut("test").unwrap().execution.as_mut().unwrap()
-            .attempt_store.residence_timeout_ms = 300;
+        manifest
+            .test_view_mut()
+            .servers
+            .get_mut("test")
+            .unwrap()
+            .execution
+            .as_mut()
+            .unwrap()
+            .attempt_store
+            .residence_timeout_ms = 300;
         let request_execution_control =
             crate::nodes::V3RequestExecutionControl::from_manifest(&manifest, "test")
                 .expect("request execution control");

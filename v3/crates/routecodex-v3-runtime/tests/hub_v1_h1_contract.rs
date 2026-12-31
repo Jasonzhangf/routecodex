@@ -50,8 +50,9 @@ fn published_manifest() -> V3Config05ManifestPublished {
             order += 1;
         }
     }
-    V3Config05ManifestPublished {
-        version: 3,
+    V3Config05ManifestPublished::from_test_view(
+        routecodex_v3_config::V3Config05ManifestPublishedView {
+            version: 3,
         hub_v1: Some(V3HubV1Manifest {
             skeleton: "hub_v1".to_string(),
             entry_protocols: vec![
@@ -163,11 +164,12 @@ fn published_manifest() -> V3Config05ManifestPublished {
         error: V3ErrorManifest {
             policies: BTreeMap::new(),
         },
-        memory_raw_capture: Default::default(),
-        scope_fingerprint: Default::default(),
-        provider_scope_fingerprint: Default::default(),
-        listener_scope_fingerprints: Default::default(),
-    }
+            memory_raw_capture: Default::default(),
+            scope_fingerprint: Default::default(),
+            provider_scope_fingerprint: Default::default(),
+            listener_scope_fingerprints: Default::default(),
+        },
+    )
 }
 
 #[test]
@@ -186,7 +188,7 @@ fn static_registry_is_closed_complete_and_deterministic() {
 #[test]
 fn startup_rejects_missing_duplicate_and_unknown_hooks() {
     let mut published = published_manifest();
-    let manifest = published.hub_v1.as_mut().unwrap();
+    let manifest = published.test_view_mut().hub_v1.as_mut().unwrap();
     manifest.hooks.pop();
     assert!(matches!(
         validate_v3_hub_v1_hook_manifest(manifest),
@@ -194,7 +196,7 @@ fn startup_rejects_missing_duplicate_and_unknown_hooks() {
     ));
 
     let mut published = published_manifest();
-    let manifest = published.hub_v1.as_mut().unwrap();
+    let manifest = published.test_view_mut().hub_v1.as_mut().unwrap();
     manifest.hooks.push(manifest.hooks[0].clone());
     assert!(matches!(
         validate_v3_hub_v1_hook_manifest(manifest),
@@ -202,7 +204,7 @@ fn startup_rejects_missing_duplicate_and_unknown_hooks() {
     ));
 
     let mut published = published_manifest();
-    let manifest = published.hub_v1.as_mut().unwrap();
+    let manifest = published.test_view_mut().hub_v1.as_mut().unwrap();
     manifest.hooks[0].hook_id = "hub_v1.unknown".to_string();
     assert!(matches!(
         validate_v3_hub_v1_hook_manifest(manifest),

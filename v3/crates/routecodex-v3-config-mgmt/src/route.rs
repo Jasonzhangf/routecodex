@@ -454,8 +454,12 @@ pub fn apply_route_group_view_to_authoring(
     authoring: &mut V3Config02AuthoringParsed,
     group: &RouteGroupView,
 ) {
-    let group_entry = authoring
-        .route_groups
+    let routecodex_v3_config::V3Config02AuthoringParsedView {
+        route_groups,
+        servers,
+        ..
+    } = &mut **authoring;
+    let group_entry = route_groups
         .entry(group.group_id.clone())
         .or_insert_with(|| V3RouteGroupAuthoringConfig {
             pools: BTreeMap::new(),
@@ -464,7 +468,7 @@ pub fn apply_route_group_view_to_authoring(
             features: BTreeMap::new(),
         });
     for port in &group.ports {
-        let server = match authoring.servers.get_mut(&port.server_id) {
+        let server = match servers.get_mut(&port.server_id) {
             Some(server) => server,
             None => continue,
         };

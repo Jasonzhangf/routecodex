@@ -5,6 +5,7 @@ use crate::runtime_config::{V3RuntimeAuthoringConfig, V3RuntimeManifest};
 use crate::V3ReasoningEffort;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
 
 pub use crate::auth_types::*;
 
@@ -16,7 +17,7 @@ pub struct V3Config01FileSource {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct V3Config02AuthoringParsed {
+pub struct V3Config02AuthoringParsedView {
     pub version: u16,
     #[serde(default)]
     pub pipelines: V3PipelinesAuthoringConfig,
@@ -39,6 +40,36 @@ pub struct V3Config02AuthoringParsed {
     pub memory_raw_capture: V3MemoryRawCaptureAuthoringConfig,
     #[serde(default, skip_serializing_if = "V3RuntimeAuthoringConfig::is_default")]
     pub runtime: V3RuntimeAuthoringConfig,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(transparent)]
+pub struct V3Config02AuthoringParsed {
+    view: V3Config02AuthoringParsedView,
+}
+
+impl V3Config02AuthoringParsed {
+    pub(crate) fn from_view(view: V3Config02AuthoringParsedView) -> Self {
+        Self { view }
+    }
+
+    pub(crate) fn into_view(self) -> V3Config02AuthoringParsedView {
+        self.view
+    }
+}
+
+impl Deref for V3Config02AuthoringParsed {
+    type Target = V3Config02AuthoringParsedView;
+
+    fn deref(&self) -> &Self::Target {
+        &self.view
+    }
+}
+
+impl DerefMut for V3Config02AuthoringParsed {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.view
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -306,7 +337,17 @@ pub struct V3ErrorPolicyAuthoringConfig {
 
 #[derive(Debug, Clone)]
 pub struct V3Config03SchemaValidated {
-    pub authoring: V3Config02AuthoringParsed,
+    authoring: V3Config02AuthoringParsed,
+}
+
+impl V3Config03SchemaValidated {
+    pub(crate) fn new(authoring: V3Config02AuthoringParsed) -> Self {
+        Self { authoring }
+    }
+
+    pub(crate) fn into_authoring(self) -> V3Config02AuthoringParsed {
+        self.authoring
+    }
 }
 
 pub const DEFAULT_STICKY_LONG_CONTEXT_TOKENS: u64 = 24_000;
@@ -1014,7 +1055,7 @@ fn is_default_active_key_failure_action(value: &V3ActiveKeyFailureAction) -> boo
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3Config04ResourceRegistryBuilt {
+pub struct V3Config04ResourceRegistryBuiltView {
     pub version: u16,
     pub hub_v1: Option<V3HubV1Manifest>,
     pub servers: BTreeMap<String, V3ServerManifest>,
@@ -1030,7 +1071,26 @@ pub struct V3Config04ResourceRegistryBuilt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3Config05ManifestPublished {
+pub struct V3Config04ResourceRegistryBuilt {
+    pub(crate) view: V3Config04ResourceRegistryBuiltView,
+}
+
+impl V3Config04ResourceRegistryBuilt {
+    pub(crate) fn from_view(view: V3Config04ResourceRegistryBuiltView) -> Self {
+        Self { view }
+    }
+}
+
+impl Deref for V3Config04ResourceRegistryBuilt {
+    type Target = V3Config04ResourceRegistryBuiltView;
+
+    fn deref(&self) -> &Self::Target {
+        &self.view
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V3Config05ManifestPublishedView {
     pub version: u16,
     pub hub_v1: Option<V3HubV1Manifest>,
     pub servers: BTreeMap<String, V3ServerManifest>,
@@ -1044,6 +1104,48 @@ pub struct V3Config05ManifestPublished {
     pub scope_fingerprint: String,
     pub provider_scope_fingerprint: String,
     pub listener_scope_fingerprints: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V3Config05ManifestPublished {
+    pub(crate) view: V3Config05ManifestPublishedView,
+}
+
+impl V3Config05ManifestPublished {
+    pub(crate) fn from_view(view: V3Config05ManifestPublishedView) -> Self {
+        Self { view }
+    }
+
+    /// Lifecycle snapshot overrides may only adjust diagnostic sampling flags,
+    /// never routing, providers, or published scope fingerprints.
+    pub fn debug_mut(&mut self) -> &mut V3DebugManifest {
+        &mut self.view.debug
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn from_test_view(view: V3Config05ManifestPublishedView) -> Self {
+        Self::from_view(view)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn test_view_mut(&mut self) -> &mut V3Config05ManifestPublishedView {
+        &mut self.view
+    }
+}
+
+impl Deref for V3Config05ManifestPublished {
+    type Target = V3Config05ManifestPublishedView;
+
+    fn deref(&self) -> &Self::Target {
+        &self.view
+    }
+}
+
+#[cfg(feature = "test-hooks")]
+impl DerefMut for V3Config05ManifestPublished {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.view
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1895,34 +1895,36 @@ mod direct_sse_observability_none_tests {
             routing_policy: Default::default(),
         };
         servers.insert(server.id.clone(), server.clone());
-        let manifest = Arc::new(V3Config05ManifestPublished {
-            version: 3,
-            scope_fingerprint: Default::default(),
-            provider_scope_fingerprint: Default::default(),
-            listener_scope_fingerprints: Default::default(),
-            hub_v1: None,
-            servers,
-            providers: BTreeMap::new(),
-            forwarders: BTreeMap::new(),
-            route_groups: BTreeMap::new(),
-            features: BTreeMap::new(),
-            debug: V3DebugManifest {
-                log_console: false,
-                log_file: None,
-                projection_drop_log_file: None,
-                snapshots: false,
-                codex_samples: false,
-                snapshot_stages: None,
-                snapshot_direct: true,
-                dry_run: false,
-                retention: BTreeMap::new(),
-                full_codex_sampling: false,
+        let manifest = Arc::new(V3Config05ManifestPublished::from_test_view(
+            routecodex_v3_config::V3Config05ManifestPublishedView {
+                version: 3,
+                scope_fingerprint: Default::default(),
+                provider_scope_fingerprint: Default::default(),
+                listener_scope_fingerprints: Default::default(),
+                hub_v1: None,
+                servers,
+                providers: BTreeMap::new(),
+                forwarders: BTreeMap::new(),
+                route_groups: BTreeMap::new(),
+                features: BTreeMap::new(),
+                debug: V3DebugManifest {
+                    log_console: false,
+                    log_file: None,
+                    projection_drop_log_file: None,
+                    snapshots: false,
+                    codex_samples: false,
+                    snapshot_stages: None,
+                    snapshot_direct: true,
+                    dry_run: false,
+                    retention: BTreeMap::new(),
+                    full_codex_sampling: false,
+                },
+                error: routecodex_v3_config::V3ErrorManifest {
+                    policies: BTreeMap::new(),
+                },
+                memory_raw_capture: Default::default(),
             },
-            error: routecodex_v3_config::V3ErrorManifest {
-                policies: BTreeMap::new(),
-            },
-            memory_raw_capture: Default::default(),
-        });
+        ));
         let debug = build_v3_debug_runtime_from_manifest(&manifest.debug).unwrap();
         Arc::new(V3ListenerState {
             active_keys: None,

@@ -1835,8 +1835,12 @@ fn manifest_with_action_gate_spare(
     let mut spare = manifest.providers[scope].clone();
     spare.id = spare_id.clone();
     spare.auth.entries[0].alias = spare_id.clone();
-    manifest.providers.insert(spare_id.clone(), spare);
+    manifest
+        .test_view_mut()
+        .providers
+        .insert(spare_id.clone(), spare);
     for pool in manifest
+        .test_view_mut()
         .route_groups
         .get_mut(scope)
         .unwrap()

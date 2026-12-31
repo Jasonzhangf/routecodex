@@ -24,12 +24,12 @@ pub(crate) fn validate_schema(
         return Err(validation("at least one route group is required"));
     }
 
-    Ok(V3Config03SchemaValidated { authoring })
+    Ok(V3Config03SchemaValidated::new(authoring))
 }
 pub(crate) fn build_resource_registry(
     validated: V3Config03SchemaValidated,
 ) -> Result<V3Config04ResourceRegistryBuilt, V3ConfigError> {
-    let authoring = validated.authoring;
+    let authoring = validated.into_authoring().into_view();
     let hub_v1 = compile_hub_v1(authoring.pipelines.hub_v1)?;
     let providers_using_default_model =
         collect_providers_using_default_model(&authoring.forwarders, &authoring.route_groups);
@@ -57,20 +57,22 @@ pub(crate) fn build_resource_registry(
     let mut features = authoring.features;
     features.entry("tool_thinking".to_string()).or_insert(false);
 
-    Ok(V3Config04ResourceRegistryBuilt {
-        version: authoring.version,
-        hub_v1,
-        servers,
-        providers,
-        forwarders,
-        route_groups,
-        features,
-        debug: compile_debug(authoring.debug)?,
-        error: compile_error(authoring.error)?,
-        admin_webui,
-        memory_raw_capture: compile_memory_raw_capture(authoring.memory_raw_capture)?,
-        runtime: compile_runtime(authoring.runtime)?,
-    })
+    Ok(V3Config04ResourceRegistryBuilt::from_view(
+        V3Config04ResourceRegistryBuiltView {
+            version: authoring.version,
+            hub_v1,
+            servers,
+            providers,
+            forwarders,
+            route_groups,
+            features,
+            debug: compile_debug(authoring.debug)?,
+            error: compile_error(authoring.error)?,
+            admin_webui,
+            memory_raw_capture: compile_memory_raw_capture(authoring.memory_raw_capture)?,
+            runtime: compile_runtime(authoring.runtime)?,
+        },
+    ))
 }
 pub(crate) fn publish_manifest(
     registry: V3Config04ResourceRegistryBuilt,
@@ -94,21 +96,23 @@ pub(crate) fn publish_manifest(
     }
     update_provider_scope_digest(&mut scope_hasher, &registry.providers);
     let scope_fingerprint = digest_hex(scope_hasher.finalize());
-    Ok(V3Config05ManifestPublished {
-        version: registry.version,
-        hub_v1: registry.hub_v1,
-        servers: registry.servers,
-        providers: registry.providers,
-        forwarders: registry.forwarders,
-        route_groups: registry.route_groups,
-        features: registry.features,
-        debug: registry.debug,
-        error: registry.error,
-        memory_raw_capture: registry.memory_raw_capture,
-        scope_fingerprint,
-        provider_scope_fingerprint,
-        listener_scope_fingerprints,
-    })
+    Ok(V3Config05ManifestPublished::from_view(
+        V3Config05ManifestPublishedView {
+            version: registry.view.version,
+            hub_v1: registry.view.hub_v1,
+            servers: registry.view.servers,
+            providers: registry.view.providers,
+            forwarders: registry.view.forwarders,
+            route_groups: registry.view.route_groups,
+            features: registry.view.features,
+            debug: registry.view.debug,
+            error: registry.view.error,
+            memory_raw_capture: registry.view.memory_raw_capture,
+            scope_fingerprint,
+            provider_scope_fingerprint,
+            listener_scope_fingerprints,
+        },
+    ))
 }
 
 fn provider_scope_fingerprint(providers: &BTreeMap<String, V3ProviderManifest>) -> String {
@@ -1617,7 +1621,7 @@ pub(crate) fn apply_v3_config_environment_overrides(
     admin_webui: &mut Option<V3AdminWebuiManifest>,
 ) -> Result<(), V3ConfigError> {
     let http_sse_keepalive_ms = crate::compile_v3_http_sse_keepalive_ms_from_environment()?;
-    for server in manifest.servers.values_mut() {
+    for server in manifest.view.servers.values_mut() {
         server.http_sse_keepalive_ms = http_sse_keepalive_ms;
     }
     // ROUTECODEX_V3_ADMIN_BIND overrides authoring for dev/test scenarios
