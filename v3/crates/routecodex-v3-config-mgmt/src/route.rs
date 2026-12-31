@@ -497,22 +497,20 @@ pub fn apply_route_group_view_to_authoring(
 }
 
 fn flatten_tiers(tiers: &[RouteTierView]) -> Vec<V3RoutePoolTargetAuthoringConfig> {
-    let mut targets = Vec::new();
-    for tier in tiers {
-        for member in &tier.members {
-            targets.push(V3RoutePoolTargetAuthoringConfig {
-                kind: member.kind.clone(),
-                id: member.id.clone(),
-                provider: member.provider.clone(),
-                model: member.model.clone(),
-                key: member.key.clone(),
-                interface: member.interface.clone(),
-                priority: Some(member.priority),
-                weight: member.weight,
-            });
-        }
-    }
-    targets
+    tiers
+        .iter()
+        .flat_map(|tier| &tier.members)
+        .map(|member| V3RoutePoolTargetAuthoringConfig {
+            kind: member.kind.clone(),
+            id: member.id.clone(),
+            provider: member.provider.clone(),
+            model: member.model.clone(),
+            key: member.key.clone(),
+            interface: member.interface.clone(),
+            priority: Some(member.priority),
+            weight: member.weight,
+        })
+        .collect()
 }
 
 /// 新建最简 default pool（priority 策略，无 match rule），返回其视图。
