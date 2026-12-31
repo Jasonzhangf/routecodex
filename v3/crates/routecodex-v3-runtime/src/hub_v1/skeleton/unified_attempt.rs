@@ -126,20 +126,24 @@ impl<D> V3UnifiedAttemptSkeleton<D> {
     where
         T: routecodex_v3_provider_responses::ResponsesTransport + ?Sized,
     {
-        if !crate::provider_failure_runtime_policy::prepare_selected_dispatch(
-            selected,
-            expanded,
-            active_keys.map(std::sync::Arc::as_ref),
-            active_episode,
-            request_execution_control,
-            provider_health,
-            failure_session_scope,
-            now_ms,
-            transport.is_offline(),
-        )? {
-            request_execution_control.release_reserved_in_flight();
-            return Ok(V3SharedDispatchOutcome::SkipCandidate);
-        }
+        let dispatch_authorization =
+            match crate::provider_failure_runtime_policy::prepare_selected_dispatch(
+                selected,
+                expanded,
+                active_keys.map(std::sync::Arc::as_ref),
+                active_episode,
+                request_execution_control,
+                provider_health,
+                failure_session_scope,
+                now_ms,
+                transport.is_offline(),
+            )? {
+                Some(authorization) => authorization,
+                None => {
+                    request_execution_control.release_reserved_in_flight();
+                    return Ok(V3SharedDispatchOutcome::SkipCandidate);
+                }
+            };
         runtime_timing.start_external_nonfatal(request_id, timing_stage);
         let attempt_deadline = tokio::time::Instant::now() + attempt_timeout;
         use crate::provider_failure_runtime_policy::account_rotation;
@@ -164,6 +168,7 @@ impl<D> V3UnifiedAttemptSkeleton<D> {
                 provider_health,
                 failure_session_scope,
                 request_execution_control,
+                dispatch_authorization,
             ),
         )
         .await

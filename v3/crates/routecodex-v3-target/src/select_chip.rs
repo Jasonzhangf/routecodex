@@ -1129,16 +1129,16 @@ pub fn resolve_candidate_eligibility(
 
 /// Pure declarative PLA row for `TargetDispatch`:
 /// `(current_health, authorization)`.
-pub type V3DispatchAuthRuleRow = (Option<bool>, V3DispatchAuthorization);
+type V3DispatchAuthRuleRow = (Option<bool>, V3DispatchAuthorization);
 
 // @table:decisions object=TargetDispatch module=virtual-router-target
-pub const DEFAULT_DISPATCH_AUTH_RULES: &[V3DispatchAuthRuleRow] = &[
+const DEFAULT_DISPATCH_AUTH_RULES: &[V3DispatchAuthRuleRow] = &[
     (None, V3DispatchAuthorization::reject()),
     (Some(false), V3DispatchAuthorization::reject()),
     (Some(true), V3DispatchAuthorization::dispatch()),
 ];
 
-pub fn authorize_dispatch_with_rules(
+fn authorize_dispatch_with_rules(
     rules: &[V3DispatchAuthRuleRow],
     current_health: Option<bool>,
 ) -> Result<V3DispatchAuthorization, DecisionError> {
@@ -1149,7 +1149,7 @@ pub fn authorize_dispatch_with_rules(
     )
 }
 
-pub fn authorize_dispatch(current_health: Option<bool>) -> V3DispatchAuthorization {
+pub(crate) fn authorize_dispatch(current_health: Option<bool>) -> V3DispatchAuthorization {
     authorize_dispatch_with_rules(DEFAULT_DISPATCH_AUTH_RULES, current_health)
         .expect("one dispatch authorization per observed occurrence")
 }
@@ -1169,7 +1169,7 @@ pub struct V3TargetSelectColdTable {
     pub active_key_delivery_rules: &'static [V3ActiveKeyDeliveryRuleRow],
     pub eligibility_rules: &'static [V3CandidateEligibilityRuleRow],
     pub bucket_strategy_rules: &'static [V3BucketStrategyRuleRow],
-    pub dispatch_auth_rules: &'static [V3DispatchAuthRuleRow],
+    dispatch_auth_rules: &'static [V3DispatchAuthRuleRow],
     pub candidates: Arc<[V3ColdTargetCandidateRow]>,
 }
 
