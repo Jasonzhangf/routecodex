@@ -1341,7 +1341,10 @@ async fn health(State(state): State<Arc<V3ListenerState>>) -> Response<Body> {
                 Some(598),
                 None,
             ) {
-                Ok(projected) => json_response(projected.status, projected.body),
+                Ok(projected) => {
+                    let projected = projected.into_view();
+                    json_response(projected.status, projected.body)
+                }
                 Err(fault) => foundation_output_response(foundation_output_from_error_sdk_result(
                     "V3ServerHealth",
                     vec!["V3ServerHealth"],

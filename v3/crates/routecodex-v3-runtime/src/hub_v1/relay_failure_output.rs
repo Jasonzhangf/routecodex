@@ -50,7 +50,7 @@ pub(crate) fn assemble_relay_failure_output(
             error_detail: None,
         };
     }
-    let projected = terminal_projection.expect(missing_projection);
+    let projected = terminal_projection.expect(missing_projection).into_view();
     node_trace.push("V3Error06ClientProjected");
     RelayFailureOutput {
         status: projected.status,
@@ -80,6 +80,7 @@ pub(crate) fn assemble_local_error_output(
             if extend_error_chain {
                 node_trace.extend(routecodex_v3_error::V3_ERROR_CHAIN_NODE_IDS);
             }
+            let projected = projected.into_view();
             RelayFailureOutput {
                 status: projected.status,
                 terminal_disposition: terminal_disposition_on_ok,

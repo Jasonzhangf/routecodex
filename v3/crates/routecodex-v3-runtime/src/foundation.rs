@@ -109,17 +109,18 @@ pub fn foundation_output_from_error_sdk_result(
 ) -> V3FoundationRuntimeOutput {
     match result {
         Ok(projected) => {
-            let error_node = projected.chain[5];
-            let chain = projected.chain.to_vec();
+            let view = projected.into_view();
+            let error_node = view.chain[5];
+            let chain = view.chain.to_vec();
             V3FoundationRuntimeOutput {
-                status: projected.status,
-                body: projected.body,
+                status: view.status,
+                body: view.body,
                 debug_node,
                 error_node,
                 error_chain: chain.clone(),
                 node_trace: success_node_trace.unwrap_or(chain),
                 stopped_before_provider_send: true,
-                diagnostic_source: Some(projected.diagnostic_source),
+                diagnostic_source: Some(view.diagnostic_source),
                 diagnostic_cause: None,
             }
         }
@@ -177,7 +178,7 @@ pub fn project_v3_post_commit_sse_source_via_sdk(
 ) -> Result<V3Error06ClientProjected, V3RelayErrorOperatorFault> {
     project_v3_relay_error_source(source, V3ErrorActionScope::None, 0, Some(status)).map(
         |mut projected| {
-            projected.status = status;
+            projected.apply_committed_status(status);
             projected
         },
     )

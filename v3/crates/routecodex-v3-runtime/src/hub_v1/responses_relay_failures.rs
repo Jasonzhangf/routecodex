@@ -923,6 +923,7 @@ mod tests {
         let external = projection
             .diagnostic_source
             .external_error
+            .as_ref()
             .expect("a real provider HTTP status must stay linked in Error01");
         assert_eq!(
             external.kind,
@@ -965,6 +966,7 @@ mod tests {
         let external = projection
             .diagnostic_source
             .external_error
+            .as_ref()
             .expect("a real upstream HTTP status must stay linked in Error01");
         assert_eq!(
             external.kind,
