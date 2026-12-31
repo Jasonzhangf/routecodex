@@ -23,13 +23,12 @@ pub use select_chip::{
     derive_active_key_member_state, enabled_active_key_operations,
     enabled_target_scheduler_operations, evaluate_active_key_transition,
     evaluate_target_scheduler_transition, resolve_bucket_selection_action,
-    resolve_candidate_eligibility, resolve_cooldown_revival_decision,
-    v3_target_select_and_lease_key_chain_descriptor, v3_target_select_and_lease_key_circuit,
-    V3ActiveKeyEnabledOp, V3ActiveKeyMemberOp, V3ActiveKeyMemberState, V3ActiveKeyOpContext,
-    V3ActiveKeyTransitionPlan, V3BucketAdjudicatedPort, V3CandidateEligibilityVerdict,
-    V3CandidateHotSnapshot, V3CandidateLiveFacts, V3CandidateSelectedPort,
-    V3ColdTargetCandidateRow, V3CooldownRevivalDecision, V3DispatchAuthorization,
-    V3HealthBlockKind, V3ScopedFactState, V3TargetSchedulerEnabledOp, V3TargetSchedulerOp,
+    resolve_candidate_eligibility, v3_target_select_and_lease_key_chain_descriptor,
+    v3_target_select_and_lease_key_circuit, V3ActiveKeyEnabledOp, V3ActiveKeyMemberOp,
+    V3ActiveKeyMemberState, V3ActiveKeyOpContext, V3ActiveKeyTransitionPlan,
+    V3BucketAdjudicatedPort, V3CandidateEligibilityVerdict, V3CandidateHotSnapshot,
+    V3CandidateLiveFacts, V3CandidateSelectedPort, V3ColdTargetCandidateRow,
+    V3DispatchAuthorization, V3ScopedFactState, V3TargetSchedulerEnabledOp, V3TargetSchedulerOp,
     V3TargetSchedulerOpContext, V3TargetSchedulerState, V3TargetSchedulerTransitionPlan,
     V3TargetSelectColdTable, V3TargetSelectHotInput, V3TargetSelectLeaseOutcome,
     V3TargetSelectionStrategy, V3_ACTIVE_KEY_FAILURE_THRESHOLD,
@@ -140,7 +139,6 @@ pub struct V3Target10ConcreteProviderSelected {
     pub active_selection: Option<V3ActiveKeySelection>,
     pub account_rotation: Option<V3ProviderAccountSelection>,
     pub occurrence: V3TargetOccurrence,
-    pub selected_via_auto_cooldown_revival: bool,
 }
 
 pub use routecodex_v3_config::V3StickySlotWaitHint;
@@ -544,12 +542,6 @@ fn collect_v3_candidate_live_facts_core<R: V3TargetSchedulingReader>(
         weight,
         now_ms,
     );
-    let health_block_kind = select_chip::resolve_health_block(
-        projection.available,
-        false,
-        &projection.blocked_scopes,
-        None,
-    );
     let facts = V3CandidateLiveFacts {
         provider_enabled: true,
         interface_enabled: true,
@@ -565,7 +557,6 @@ fn collect_v3_candidate_live_facts_core<R: V3TargetSchedulingReader>(
         max_in_flight: initial_concurrency_budget,
         local_fifo_or_backoff_blocked,
         health_available: projection.available,
-        health_block_kind,
     };
     (facts, projection, 0)
 }
@@ -614,7 +605,6 @@ fn finish_selected(
         default_floor_protected: false,
         active_selection,
         account_rotation: item.account_rotation.clone(),
-        selected_via_auto_cooldown_revival: item.selected_via_auto_cooldown_revival,
     }
 }
 
@@ -626,8 +616,7 @@ struct EligibleOccurrence<'a> {
     occurrence: &'a V3TargetOccurrence,
     account_rotation: Option<V3ProviderAccountSelection>,
     projection: V3TargetSchedulingProjection,
-    selected_via_auto_cooldown_revival: bool,
-    bucket: (std::cmp::Reverse<u64>, usize, i32, bool, i32),
+    bucket: (usize, i32, bool, i32),
 }
 
 impl V3TargetInterpreter {
@@ -656,14 +645,7 @@ impl V3TargetInterpreter {
                 && entry.candidate.active_key_identity() == identity
         })
         .map(|entry| entry.projection.available);
-        let normal_alternative = eligible.iter().any(|entry| {
-            entry.projection.available && entry.candidate.active_key_identity() != identity
-        });
-        select_chip::authorize_dispatch(
-            selected.selected_via_auto_cooldown_revival,
-            current_health,
-            normal_alternative,
-        )
+        select_chip::authorize_dispatch(current_health)
     }
 
     #[cfg(test)]
@@ -797,13 +779,6 @@ impl V3TargetInterpreter {
                 )
             })
             .collect::<BTreeMap<_, _>>();
-        let admitted_count = expanded
-            .candidates
-            .iter()
-            .filter(|candidate| {
-                account_allowed(candidate) && Self::candidate_admitted(candidate, now_ms)
-            })
-            .count();
         let mut eligible = Vec::new();
         let mut unavailable = Vec::new();
         let mut record_unavailable = |reason: String| {
@@ -816,8 +791,6 @@ impl V3TargetInterpreter {
         } else {
             &expanded.occurrence_candidates
         };
-        let mut observations = Vec::with_capacity(selection_rows.len());
-        let mut has_normal = false;
         let mut bound_cache_stable = false;
         let mut bound_saturated_waitable = false;
         for candidate in selection_rows {
@@ -849,81 +822,38 @@ impl V3TargetInterpreter {
                     bound_saturated_waitable = true;
                 }
             }
-            has_normal |= base_verdict == V3CandidateEligibilityVerdict::Eligible;
-            observations.push((
-                candidate,
-                occurrence,
-                index,
-                facts,
-                projection,
-                base_verdict,
-            ));
-        }
-        for (candidate, occurrence, index, facts, projection, base_verdict) in observations {
-            let permission = select_chip::revival_permission(admitted_count, has_normal, false);
-            match resolve_cooldown_revival_decision(
-                base_verdict,
-                facts.health_block_kind,
-                permission.allow,
-            ) {
-                V3CooldownRevivalDecision::Rejected(verdict) => {
-                    use V3CandidateEligibilityVerdict as V;
-                    let tag = match verdict {
-                        V::ProtocolCapabilityIncompatible => {
-                            Some("protocol_capability_incompatible")
-                        }
-                        V::ProviderExcludedForRequest => Some("provider_excluded_for_request"),
-                        V::ExcludedAttemptOrKey | V::ActivePoolUnselectable => {
-                            Some("active_key_excluded")
-                        }
-                        V::SessionBlockedUntilCompact => Some("session_blocked_until_compact"),
-                        V::TurnLimitExceeded => Some("turn_limit_exceeded"),
-                        V::AvailabilityInactive => Some("availability_inactive"),
-                        V::ConcurrencySaturated
-                            if select_chip::concurrency_saturation_triggers_slot_wait(
-                                facts.health_available,
-                            ) =>
-                        {
-                            Some("provider_concurrency_saturated")
-                        }
-                        V::AccountRotationNotCurrent => Some("account_rotation_not_current"),
-                        _ => None,
-                    };
-                    let reason = tag.map_or_else(
-                        || {
-                            format_candidate_scheduling_unavailable(
-                                candidate,
-                                &projection,
-                                facts.health_block_kind,
-                            )
-                        },
-                        |t| candidate_unavailable_reason(candidate, t),
-                    );
-                    record_unavailable(reason);
-                }
-                decision => {
-                    let (until_ms, mark_revival) = match decision {
-                        V3CooldownRevivalDecision::AdmittedCooldownRevival {
-                            cooldown_until_ms,
-                        } => (cooldown_until_ms, permission.mark_revival),
-                        _ => (0, false),
-                    };
-                    let rot = rotation
-                        .get(&candidate.provider_id)
-                        .and_then(|s| s.for_alias(&candidate.auth_alias));
-                    eligible.push(self.build_eligible_occurrence(
-                        expanded,
-                        index,
-                        candidate,
-                        occurrence,
-                        projection,
-                        rot,
-                        until_ms,
-                        now_ms,
-                        mark_revival,
-                    ));
-                }
+            if base_verdict == V3CandidateEligibilityVerdict::Eligible {
+                let rot = rotation
+                    .get(&candidate.provider_id)
+                    .and_then(|s| s.for_alias(&candidate.auth_alias));
+                eligible.push(self.build_eligible_occurrence(
+                    expanded, index, candidate, occurrence, projection, rot, now_ms,
+                ));
+                continue;
             }
+            use V3CandidateEligibilityVerdict as V;
+            let tag = match base_verdict {
+                V::ProtocolCapabilityIncompatible => Some("protocol_capability_incompatible"),
+                V::ProviderExcludedForRequest => Some("provider_excluded_for_request"),
+                V::ExcludedAttemptOrKey | V::ActivePoolUnselectable => Some("active_key_excluded"),
+                V::SessionBlockedUntilCompact => Some("session_blocked_until_compact"),
+                V::TurnLimitExceeded => Some("turn_limit_exceeded"),
+                V::AvailabilityInactive => Some("availability_inactive"),
+                V::ConcurrencySaturated
+                    if select_chip::concurrency_saturation_triggers_slot_wait(
+                        facts.health_available,
+                    ) =>
+                {
+                    Some("provider_concurrency_saturated")
+                }
+                V::AccountRotationNotCurrent => Some("account_rotation_not_current"),
+                _ => None,
+            };
+            let reason = tag.map_or_else(
+                || format_candidate_scheduling_unavailable(candidate, &projection),
+                |t| candidate_unavailable_reason(candidate, t),
+            );
+            record_unavailable(reason);
         }
         (
             eligible,
@@ -946,9 +876,7 @@ impl V3TargetInterpreter {
         occurrence: &'a V3TargetOccurrence,
         mut projection: V3TargetSchedulingProjection,
         account_rotation: Option<V3ProviderAccountSelection>,
-        cooldown_until_ms: u64,
         now_ms: u64,
-        selected_via_auto_cooldown_revival: bool,
     ) -> EligibleOccurrence<'a> {
         let rank = expanded
             .route
@@ -967,7 +895,6 @@ impl V3TargetInterpreter {
                 || context_window_near_limit_reason(expanded.route.request_input_tokens, candidate)
                     .is_some();
         let bucket = (
-            std::cmp::Reverse(cooldown_until_ms),
             rank,
             scheduled_priority,
             !near_limit,
@@ -979,7 +906,6 @@ impl V3TargetInterpreter {
             occurrence,
             account_rotation,
             projection,
-            selected_via_auto_cooldown_revival,
             bucket,
         }
     }
@@ -2314,14 +2240,9 @@ fn format_candidate_availability_unavailable(
 fn format_candidate_scheduling_unavailable(
     candidate: &V3TargetCandidate,
     projection: &V3TargetSchedulingProjection,
-    block: V3HealthBlockKind,
 ) -> String {
     let key = candidate_key(candidate);
-    // The public automatic-cooldown reason is stable even when the health
-    // reader retains multiple internal cooldown scopes.
-    if projection.blocked_scopes.is_empty()
-        || matches!(block, V3HealthBlockKind::RevivableAutoCooldown { .. })
-    {
+    if projection.blocked_scopes.is_empty() {
         return format!("{key}:health_cooldown");
     }
     format!(

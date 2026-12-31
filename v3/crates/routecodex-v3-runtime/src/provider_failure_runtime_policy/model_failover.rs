@@ -425,7 +425,6 @@ targets = [{ kind = "provider_model", provider = "xc", model = "gpt-6.3-astra", 
             default_floor_protected: false,
             active_selection: None,
             account_rotation: None,
-            selected_via_auto_cooldown_revival: false,
         }
     }
 

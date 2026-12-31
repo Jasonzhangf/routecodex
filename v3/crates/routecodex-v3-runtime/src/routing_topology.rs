@@ -13,7 +13,6 @@ pub struct V3RoutingTopologyProjection {
     pub now_ms: u64,
     pub overflow_tiers: Vec<String>,
     pub pools: Vec<V3RoutingPoolSummary>,
-    pub cooldown_count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,12 +33,11 @@ pub struct V3RoutingTargetNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_reason: Option<String>,
     pub in_flight: usize,
-    pub cooldown_remaining_ms: Option<i64>,
     pub self_healed_paths: Vec<String>,
 }
 
-/// Projects the listener's compiled route group, health cooldown pool, in-flight
-/// tracker, and learned compatibility self-heal cache into one canonical topology.
+/// Projects the listener's compiled route group, in-flight tracker, and
+/// learned compatibility self-heal cache into one canonical topology.
 pub fn project_v3_routing_topology(
     manifest: &V3Config05ManifestPublished,
     server_id: &str,
@@ -62,7 +60,6 @@ pub fn project_v3_routing_topology_with_active_keys(
     let learned_by_model = collect_learned_paths_for_server(health, server_id);
 
     let mut pools = Vec::new();
-    let mut cooldown_count = 0usize;
     for (pool_id, pool) in &group.pools {
         let tier = if pool_id == "default" {
             "default".to_string()
@@ -88,7 +85,6 @@ pub fn project_v3_routing_topology_with_active_keys(
                 .interface
                 .clone()
                 .unwrap_or_else(|| "default".to_string());
-            let cooldown_remaining_ms = None;
             let (facts, verdict) = routecodex_v3_target::collect_v3_topology_target_live_facts(
                 routecodex_v3_target::V3TopologyTargetFactInput {
                     manifest,
@@ -126,9 +122,6 @@ pub fn project_v3_routing_topology_with_active_keys(
                 }
                 other => Some(format!("{other:?}")),
             };
-            if cooldown_remaining_ms.is_some() {
-                cooldown_count = cooldown_count.saturating_add(1);
-            }
             let self_healed_paths = learned_by_model
                 .get(&(provider_id.clone(), model_id.clone()))
                 .map(|paths| paths.iter().cloned().collect())
@@ -142,7 +135,6 @@ pub fn project_v3_routing_topology_with_active_keys(
                 routable,
                 blocked_reason,
                 in_flight,
-                cooldown_remaining_ms,
                 self_healed_paths,
             });
         }
@@ -158,13 +150,8 @@ pub fn project_v3_routing_topology_with_active_keys(
         port: server.port,
         routing_group: server.routing_group.clone(),
         now_ms,
-        overflow_tiers: vec![
-            "classification".to_string(),
-            "default".to_string(),
-            "cooldown".to_string(),
-        ],
+        overflow_tiers: vec!["classification".to_string(), "default".to_string()],
         pools,
-        cooldown_count,
     })
 }
 
@@ -242,10 +229,7 @@ targets = [{ kind = "provider_model", provider = "alpha", model = "m1", key = "k
             .insert("main:Some((4444, 1))".to_string(), denylist);
 
         let projection = project_v3_routing_topology(&manifest, "main", &health, 1_000).unwrap();
-        assert_eq!(
-            projection.overflow_tiers,
-            vec!["classification", "default", "cooldown"]
-        );
+        assert_eq!(projection.overflow_tiers, vec!["classification", "default"]);
         assert_eq!(projection.pools.len(), 2);
         assert_eq!(
             projection.pools[0].targets[0].self_healed_paths,

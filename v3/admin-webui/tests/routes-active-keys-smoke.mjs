@@ -19,7 +19,7 @@ const server = { server_id: "test", port: 18080, pools: [{ name: "default", sele
 const api = async (path, options) => {
   calls.push({ path, options });
   if (path === "/api/routes") return { servers: [structuredClone(server)] };
-  if (path.startsWith("/api/routes/active-keys?")) return { pools: [{ routing_group_id: "test", pool_id: "default", strategy: "active_queue", configured_members: [{ provider: "p", alias: "a" }], order: [], held: [identity], health: [{ ...identity, eligible: false, reason: "cooldown" }] }] };
+  if (path.startsWith("/api/routes/active-keys?")) return { pools: [{ routing_group_id: "test", pool_id: "default", strategy: "active_queue", configured_members: [{ provider: "p", alias: "a" }], order: [], held: [identity] }] };
   if (path.startsWith("/api/routes/topology?")) return { server_id: "test", tiers: [], nodes: [] };
   if (path === "/api/routes/active-keys/release") return { ok: true };
   throw new Error(`unexpected API: ${path}`);
@@ -42,7 +42,7 @@ change({ target: { dataset: { action: "key-retries", pool: "0" }, value: "2" } }
 assert.equal(vm.runInContext("state.servers[0].pools[0].active_keys.retries", context), 2);
 await vm.runInContext("loadQueue()", context);
 assert.match(node("route-tree").innerHTML, /Held by queue policy/);
-assert.match(node("route-tree").innerHTML, /Health cooldown \(separate\)/);
+assert.doesNotMatch(node("route-tree").innerHTML, /Health cooldown/);
 assert.match(node("route-tree").innerHTML, /Release to tail/);
 await vm.runInContext("releaseKey(state.servers[0].pools[0], 0)", context);
 const release = calls.find(call => call.path.endsWith("/release"));
@@ -53,6 +53,6 @@ node("route-tree").handlers.click({ target: { closest() { return { dataset: { ac
 assert.equal(vm.runInContext("state.servers[0].pools[0].active_keys", context), null);
 assert.equal(vm.runInContext("state.servers[0].pools[0].selection.strategy", context), "priority", "removal uses an explicit legacy selection");
 assert.equal(calls.length, beforeRemovalReload, "local policy edits do not call a probe or control endpoint");
-vm.runInContext('state.queues.set("test", { data: { pools: [null, { routing_group_id: "test", pool_id: "default", strategy: "active_queue", configured_members: [], order: [], held: [], health: [] }] } }); renderRoutes();', context);
+vm.runInContext('state.queues.set("test", { data: { pools: [null, { routing_group_id: "test", pool_id: "default", strategy: "active_queue", configured_members: [], order: [], held: [] }] } }); renderRoutes();', context);
 assert.match(node("route-tree").innerHTML, /Runtime strategy: active_queue/, "null pool entries must not crash routes view");
 console.log("routes active-key behavior smoke passed");

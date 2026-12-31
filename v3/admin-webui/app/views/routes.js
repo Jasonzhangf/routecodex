@@ -118,7 +118,7 @@ function renderTopologyBar() {
     inFlight > 0 ? `<span class="topology-badge">in-flight ${inFlight}</span>` : "",
     ...healed.map(item => `<span class="topology-badge">self-heal ${escapeHtml(item)}</span>`),
   ].filter(Boolean).join("");
-  host.innerHTML = `<div class="topology-flow"><span class="topology-tier">Classification (${clsCount})</span><span class="topology-arrow">→</span><span class="topology-tier">Default (${defCount})</span><span class="topology-arrow">→</span><span class="topology-tier ${topo.cooldown_count ? "has-cooldown" : ""}">Cooldown Revival (${topo.cooldown_count || 0})</span></div>${badgesHtml ? `<div class="topology-badges">${badgesHtml}</div>` : ""}`;
+  host.innerHTML = `<div class="topology-flow"><span class="topology-tier">Classification (${clsCount})</span><span class="topology-arrow">→</span><span class="topology-tier">Default (${defCount})</span></div>${badgesHtml ? `<div class="topology-badges">${badgesHtml}</div>` : ""}`;
 }
 
 async function loadTopology(serverId = state.activeServer) {
@@ -181,7 +181,6 @@ function renderActiveKeys(pool, index) {
   const queue = runtime ? `<p class="hint">Runtime strategy: ${escapeHtml(runtime.strategy)}. Configured aliases: ${escapeHtml((runtime.configured_members || []).map(item => `${item.provider}/${item.alias}`).join(", ") || "none")}.</p>
     <h4>Current queue</h4><ol>${(runtime.order || []).map(member => `<li class="mono">${escapeHtml(identityLabel(member))}</li>`).join("") || "<li>No queued members</li>"}</ol>
     <h4>Held by queue policy</h4><ul>${(runtime.held || []).map((member, heldIndex) => `<li>${escapeHtml(identityLabel(member))} <button class="btn" data-action="release-key" data-pool="${index}" data-held="${heldIndex}" ${state.queueBusy ? "disabled" : ""}>Release to tail</button></li>`).join("") || "<li>No held members</li>"}</ul>
-    <h4>Health cooldown (separate)</h4><ul>${(runtime.health || []).map(member => `<li>${escapeHtml(identityLabel(member))}: ${member.eligible ? "eligible" : "unavailable"}${member.reason ? ` — ${escapeHtml(member.reason)}` : ""}</li>`).join("") || "<li>No health restrictions reported</li>"}</ul>
     ${runtime.persistence_error ? `<p class="error">Durability error: ${escapeHtml(runtime.persistence_error)}</p>` : ""}`
     : `<p class="hint">${escapeHtml(cached?.error || (cached ? "No active-key runtime scope for this pool." : "Load queue to view the running listener. Unsaved edits are shown above."))}</p>`;
   return `<section class="route-tier" aria-label="Active keys for ${escapeHtml(pool.name)}">
@@ -192,7 +191,7 @@ function renderActiveKeys(pool, index) {
       ${members.map((member, memberIndex) => `<div class="route-member"><label>Provider <input value="${escapeHtml(member.provider)}" data-action="key-provider" data-pool="${index}" data-key="${memberIndex}"></label><label>Key alias <input value="${escapeHtml(member.alias)}" data-action="key-alias" data-pool="${index}" data-key="${memberIndex}"></label><button class="icon-btn danger" data-action="remove-key" data-pool="${index}" data-key="${memberIndex}" aria-label="Remove active alias">×</button></div>`).join("")}
       <button class="btn" data-action="add-key" data-pool="${index}">Add active alias</button>
       <button class="btn" data-action="legacy-keys" data-pool="${index}">Remove active-key policy</button>` : "<p class=\"hint\">Existing selection is preserved. Choose an active-key mode to configure an explicit subset.</p>"}
-    <p class="hint">Release appends a held member to the tail. It does not clear health cooldown or retry an old request.</p>
+    <p class="hint">Release appends a held member to the tail. It does not retry an old request.</p>
     <button class="btn" data-action="load-queue" data-pool="${index}" ${state.queueBusy || state.busy ? "disabled" : ""}>${state.queueBusy ? "Loading queue…" : "Load queue"}</button>${queue}
   </section>`;
 }
@@ -218,7 +217,7 @@ async function releaseKey(pool, heldIndex) {
   state.queueBusy = true; renderRoutes();
   try {
     await api("/api/routes/active-keys/release", { method: "POST", body: JSON.stringify({ server_id: serverId, routing_group_id: runtime.routing_group_id, pool_id: runtime.pool_id, provider_id: member.provider_id, interface_id: member.interface_id, model_id: member.model_id, auth_alias: member.auth_alias }) });
-    announce("ok", "Member released to queue tail. Health cooldown is unchanged.");
+    announce("ok", "Member released to queue tail.");
   } catch (error) { announce("err", `Release failed: ${error.message}`); }
   finally { await loadQueue(serverId); }
 }
