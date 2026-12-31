@@ -141,7 +141,7 @@ impl RuntimeRequestGraphEntry {
         payload: Value,
         origin: &V3RequestOrigin,
     ) -> Result<Value, OperationRunnerError> {
-        let _ = (&self.graph, origin.origin_kind);
+        let _ = (&self.graph, origin.origin_kind());
         Ok(capture_v3_operation_runner_client_json(payload))
     }
 }
@@ -453,7 +453,7 @@ pub(crate) fn capture_refill_client_json(
     )?;
     let captured =
         execute_v3_operation_runner_request_capture_client_json_with_origin(payload, &origin)?;
-    Ok((captured, origin.origin_kind))
+    Ok((captured, origin.origin_kind()))
 }
 
 pub(crate) fn validate_response_stage_input(
