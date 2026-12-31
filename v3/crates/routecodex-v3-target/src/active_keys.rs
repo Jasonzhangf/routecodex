@@ -307,18 +307,183 @@ impl V3TargetSelectLeaseOutcome {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct V3ActiveKeyIdentity {
+pub struct V3ActiveKeyIdentityView {
     pub provider_id: String,
     pub interface_id: String,
     pub model_id: String,
     pub auth_alias: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3ActiveKeyIdentityError {
+    EmptyField(&'static str),
+}
+
+impl std::fmt::Display for V3ActiveKeyIdentityError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyField(field) => {
+                write!(
+                    formatter,
+                    "active key identity field `{field}` must not be empty"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for V3ActiveKeyIdentityError {}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
+pub struct V3ActiveKeyIdentity {
+    view: V3ActiveKeyIdentityView,
+}
+
+impl std::ops::Deref for V3ActiveKeyIdentity {
+    type Target = V3ActiveKeyIdentityView;
+
+    fn deref(&self) -> &Self::Target {
+        &self.view
+    }
+}
+
+impl V3ActiveKeyIdentity {
+    pub fn try_new(
+        provider_id: impl Into<String>,
+        interface_id: impl Into<String>,
+        model_id: impl Into<String>,
+        auth_alias: impl Into<String>,
+    ) -> Result<Self, V3ActiveKeyIdentityError> {
+        let view = V3ActiveKeyIdentityView {
+            provider_id: provider_id.into(),
+            interface_id: interface_id.into(),
+            model_id: model_id.into(),
+            auth_alias: auth_alias.into(),
+        };
+        for (field, value) in [
+            ("provider_id", view.provider_id.as_str()),
+            ("interface_id", view.interface_id.as_str()),
+            ("model_id", view.model_id.as_str()),
+            ("auth_alias", view.auth_alias.as_str()),
+        ] {
+            if value.trim().is_empty() {
+                return Err(V3ActiveKeyIdentityError::EmptyField(field));
+            }
+        }
+        Ok(Self { view })
+    }
+
+    pub fn new(
+        provider_id: impl Into<String>,
+        interface_id: impl Into<String>,
+        model_id: impl Into<String>,
+        auth_alias: impl Into<String>,
+    ) -> Self {
+        Self::try_new(provider_id, interface_id, model_id, auth_alias)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+}
+
+impl<'de> Deserialize<'de> for V3ActiveKeyIdentity {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let view = V3ActiveKeyIdentityView::deserialize(deserializer)?;
+        Self::try_new(
+            view.provider_id,
+            view.interface_id,
+            view.model_id,
+            view.auth_alias,
+        )
+        .map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub struct V3ActiveKeyScope {
+pub struct V3ActiveKeyScopeView {
     pub listener_id: String,
     pub routing_group_id: String,
     pub pool_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum V3ActiveKeyScopeError {
+    EmptyField(&'static str),
+}
+
+impl std::fmt::Display for V3ActiveKeyScopeError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyField(field) => {
+                write!(
+                    formatter,
+                    "active key scope field `{field}` must not be empty"
+                )
+            }
+        }
+    }
+}
+
+impl std::error::Error for V3ActiveKeyScopeError {}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
+pub struct V3ActiveKeyScope {
+    view: V3ActiveKeyScopeView,
+}
+
+impl std::ops::Deref for V3ActiveKeyScope {
+    type Target = V3ActiveKeyScopeView;
+
+    fn deref(&self) -> &Self::Target {
+        &self.view
+    }
+}
+
+impl V3ActiveKeyScope {
+    pub fn try_new(
+        listener_id: impl Into<String>,
+        routing_group_id: impl Into<String>,
+        pool_id: impl Into<String>,
+    ) -> Result<Self, V3ActiveKeyScopeError> {
+        let view = V3ActiveKeyScopeView {
+            listener_id: listener_id.into(),
+            routing_group_id: routing_group_id.into(),
+            pool_id: pool_id.into(),
+        };
+        for (field, value) in [
+            ("listener_id", view.listener_id.as_str()),
+            ("routing_group_id", view.routing_group_id.as_str()),
+            ("pool_id", view.pool_id.as_str()),
+        ] {
+            if value.trim().is_empty() {
+                return Err(V3ActiveKeyScopeError::EmptyField(field));
+            }
+        }
+        Ok(Self { view })
+    }
+
+    pub fn new(
+        listener_id: impl Into<String>,
+        routing_group_id: impl Into<String>,
+        pool_id: impl Into<String>,
+    ) -> Self {
+        Self::try_new(listener_id, routing_group_id, pool_id)
+            .unwrap_or_else(|error| panic!("{error}"))
+    }
+}
+
+impl<'de> Deserialize<'de> for V3ActiveKeyScope {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let view = V3ActiveKeyScopeView::deserialize(deserializer)?;
+        Self::try_new(view.listener_id, view.routing_group_id, view.pool_id)
+            .map_err(serde::de::Error::custom)
+    }
 }
 
 pub struct V3ActiveKeySelectionContext<'a> {
@@ -353,10 +518,12 @@ pub(super) fn resolve_bucket(
 ) -> BucketAction {
     use super::{V3TargetSchedulerTransitionPlan as Plan, V3TargetSelectionStrategy as Strategy};
     let mut store = context.map(|c| c.state.store.lock().expect("active key state lock"));
-    let scope = context.filter(|_| active_pool).map(|c| V3ActiveKeyScope {
-        listener_id: c.listener_id.to_owned(),
-        routing_group_id: routing_group.to_owned(),
-        pool_id: pool_id.to_owned(),
+    let scope = context.filter(|_| active_pool).map(|c| {
+        V3ActiveKeyScope::new(
+            c.listener_id.to_owned(),
+            routing_group.to_owned(),
+            pool_id.to_owned(),
+        )
     });
     let queue = store
         .as_ref()

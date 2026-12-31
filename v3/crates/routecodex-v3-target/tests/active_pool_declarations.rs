@@ -33,12 +33,7 @@ targets = [{ kind = "provider_model", provider = "p", model = "m", interface = "
     let declarations = target.active_key_pool_declarations(&manifest, "g").unwrap();
     assert_eq!(
         declarations["default"].universe,
-        vec![V3ActiveKeyIdentity {
-            provider_id: "p".into(),
-            interface_id: "chat".into(),
-            model_id: "m".into(),
-            auth_alias: "a".into(),
-        }]
+        vec![V3ActiveKeyIdentity::new("p", "chat", "m", "a")]
     );
     assert_eq!(
         target.active_key_pool_declarations(&manifest, "absent"),

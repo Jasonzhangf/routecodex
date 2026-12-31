@@ -130,12 +130,7 @@ mod tests {
 
     #[test]
     fn only_same_identity_and_two_direct_permissions_restore_private_reasoning() {
-        let identity = V3ActiveKeyIdentity {
-            provider_id: "provider".into(),
-            interface_id: "responses".into(),
-            model_id: "gpt-test".into(),
-            auth_alias: "account".into(),
-        };
+        let identity = V3ActiveKeyIdentity::new("provider", "responses", "gpt-test", "account");
         let source = json!({"output":[
             {"type":"message","id":"msg","encrypted_content":"unrelated"},
             {"type":"reasoning","id":"rcc_reason_0","encrypted_content":"synthetic"},
@@ -172,22 +167,10 @@ mod tests {
                 );
                 assert_eq!(items[1].0, 4);
                 for other in [
-                    V3ActiveKeyIdentity {
-                        provider_id: "other".into(),
-                        ..identity.clone()
-                    },
-                    V3ActiveKeyIdentity {
-                        interface_id: "other".into(),
-                        ..identity.clone()
-                    },
-                    V3ActiveKeyIdentity {
-                        model_id: "other".into(),
-                        ..identity.clone()
-                    },
-                    V3ActiveKeyIdentity {
-                        auth_alias: "other".into(),
-                        ..identity.clone()
-                    },
+                    V3ActiveKeyIdentity::new("other", "responses", "gpt-test", "account"),
+                    V3ActiveKeyIdentity::new("provider", "other", "gpt-test", "account"),
+                    V3ActiveKeyIdentity::new("provider", "responses", "other", "account"),
+                    V3ActiveKeyIdentity::new("provider", "responses", "gpt-test", "other"),
                 ] {
                     assert!(history.items(&other, replay).next().is_none());
                 }

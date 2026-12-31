@@ -1208,12 +1208,7 @@ targets = [{ kind = "forwarder", id = "responses", priority = 1 }]
         is_compaction: false,
         hit_count: 1,
     };
-    let k1 = V3ActiveKeyIdentity {
-        provider_id: "xingchiapi".to_string(),
-        interface_id: "default".to_string(),
-        auth_alias: "k1".to_string(),
-        model_id: "gpt-6.3-astra".to_string(),
-    };
+    let k1 = V3ActiveKeyIdentity::new("xingchiapi", "default", "gpt-6.3-astra", "k1");
     active_keys.record_route_affinity_success("test", "default", "default", session_id, &k1, 100);
     let provider_id = "xingchiapi".to_string();
     let t0 = std::time::Instant::now();

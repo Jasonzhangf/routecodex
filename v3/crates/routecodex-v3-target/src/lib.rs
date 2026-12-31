@@ -229,10 +229,10 @@ pub trait V3TargetSchedulingReader {
         now_ms: u64,
     ) -> V3TargetSchedulingProjection {
         let availability = self.target_availability_for_interface(
-            key_ref.provider_id,
+            key_ref.provider_id(),
             interface_id,
-            Some(key_ref.auth_alias),
-            Some(key_ref.model_id),
+            Some(key_ref.auth_alias()),
+            Some(key_ref.model_id()),
             now_ms,
         );
         V3TargetSchedulingProjection {
@@ -374,17 +374,10 @@ pub fn collect_v3_topology_target_live_facts<R: V3TargetSchedulingReader>(
     let active_pool_selectable = active_keys
         .filter(|_| input.pool_has_active_keys)
         .is_none_or(|keys| {
-            let scope = V3ActiveKeyScope {
-                listener_id: input.listener_id.to_string(),
-                routing_group_id: input.routing_group_id.to_string(),
-                pool_id: input.pool_id.to_string(),
-            };
-            let identity = V3ActiveKeyIdentity {
-                provider_id: provider_id.to_string(),
-                interface_id: interface_id.to_string(),
-                auth_alias: auth_alias.to_string(),
-                model_id: model_id.to_string(),
-            };
+            let scope =
+                V3ActiveKeyScope::new(input.listener_id, input.routing_group_id, input.pool_id);
+            let identity =
+                V3ActiveKeyIdentity::new(provider_id, interface_id, model_id, auth_alias);
             keys.selectable(&scope, &identity)
         });
     let occurrence = V3TargetOccurrence {
@@ -464,12 +457,7 @@ fn collect_v3_candidate_live_facts_core<R: V3TargetSchedulingReader>(
     active: Option<&V3ActiveKeySelectionContext<'_>>,
     request_scope: Option<&V3RequestFactScope<'_>>,
 ) -> (V3CandidateLiveFacts, V3TargetSchedulingProjection, u64) {
-    let identity = V3ActiveKeyIdentity {
-        provider_id: provider_id.to_string(),
-        interface_id: interface_id.to_string(),
-        auth_alias: auth_alias.to_string(),
-        model_id: model_id.to_string(),
-    };
+    let identity = V3ActiveKeyIdentity::new(provider_id, interface_id, model_id, auth_alias);
     let supports_request_protocol_constraint =
         !expanded.is_some_and(|e| e.protocol_incompatible_identities.contains(&identity));
     let within_estimated_turn_limit =
@@ -520,11 +508,11 @@ fn collect_v3_candidate_live_facts_core<R: V3TargetSchedulingReader>(
                 .then_some((context, e.route.routing_group_id.as_str()))
         })
         .is_some_and(|(context, routing_group_id)| {
-            let scope = V3ActiveKeyScope {
-                listener_id: context.listener_id.to_string(),
-                routing_group_id: routing_group_id.to_string(),
-                pool_id: occurrence.pool_id.clone(),
-            };
+            let scope = V3ActiveKeyScope::new(
+                context.listener_id,
+                routing_group_id,
+                occurrence.pool_id.clone(),
+            );
             !context.state.selectable(&scope, &identity)
         });
 
@@ -1378,11 +1366,11 @@ impl V3TargetInterpreter {
                 context
                     .state
                     .configure(
-                        V3ActiveKeyScope {
-                            listener_id: context.listener_id.to_string(),
-                            routing_group_id: expanded.route.routing_group_id.clone(),
-                            pool_id: pool_id.clone(),
-                        },
+                        V3ActiveKeyScope::new(
+                            context.listener_id,
+                            expanded.route.routing_group_id.clone(),
+                            pool_id.clone(),
+                        ),
                         pool.policy.clone(),
                         pool.strategy.clone(),
                         &pool.universe,
@@ -2056,12 +2044,12 @@ impl V3TargetInterpreter {
 
 impl V3TargetCandidate {
     pub fn active_key_identity(&self) -> V3ActiveKeyIdentity {
-        V3ActiveKeyIdentity {
-            provider_id: self.provider_id.clone(),
-            interface_id: self.interface_id.clone(),
-            model_id: self.model_id.clone(),
-            auth_alias: self.auth_alias.clone(),
-        }
+        V3ActiveKeyIdentity::new(
+            self.provider_id.clone(),
+            self.interface_id.clone(),
+            self.model_id.clone(),
+            self.auth_alias.clone(),
+        )
     }
 
     pub fn supports_vision(&self) -> bool {

@@ -558,12 +558,7 @@ mod tests {
     use super::*;
 
     fn id(provider: &str, key: &str, model: &str) -> V3ActiveKeyIdentity {
-        V3ActiveKeyIdentity {
-            provider_id: provider.to_string(),
-            interface_id: "default".to_string(),
-            model_id: model.to_string(),
-            auth_alias: key.to_string(),
-        }
+        V3ActiveKeyIdentity::new(provider, "default", model, key)
     }
 
     #[test]

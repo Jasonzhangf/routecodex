@@ -49,7 +49,12 @@ pub(super) fn resolve_v3_direct_request_execution_control(
 #[test]
 fn direct_refill_restores_each_source_turn_only_in_the_selected_transport_copy() {
     use serde_json::json;
-    let identity = routecodex_v3_target::V3ActiveKeyIdentity { provider_id: "upstream".into(), auth_alias: "key".into(), interface_id: "responses".into(), model_id: "gpt-test".into() };
+    let identity = routecodex_v3_target::V3ActiveKeyIdentity::new(
+        "upstream",
+        "responses",
+        "gpt-test",
+        "key",
+    );
     let scope = V3RefillScope::Direct { retain_request_cipher: true };
     let control = V3RequestExecutionControl::for_isolated_tests();
     let first = DirectRefillCapture::new(identity.clone(), scope);
@@ -77,7 +82,12 @@ fn direct_refill_restores_each_source_turn_only_in_the_selected_transport_copy()
     assert_eq!(wire["input"][4]["encrypted_content"], "opaque2");
     assert_eq!(wire["input"][5]["encrypted_content"], "opaque3");
     let mut changed = clean.clone();
-    let other = routecodex_v3_target::V3ActiveKeyIdentity { auth_alias: "other".into(), ..identity };
+    let other = routecodex_v3_target::V3ActiveKeyIdentity::new(
+        "upstream",
+        "responses",
+        "gpt-test",
+        "other",
+    );
     hook_registry.restore_direct_refill_history(&mut changed, &control, &other, scope).unwrap();
     assert_eq!(changed, clean);
 }
