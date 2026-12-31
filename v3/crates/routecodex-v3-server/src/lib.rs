@@ -1448,11 +1448,12 @@ fn configure_listener_active_keys(
         .active_key_pool_declarations(manifest, &server.routing_group)
         .map_err(std::io::Error::other)?
     {
-        let scope = V3ActiveKeyScope {
-            listener_id: server.id.clone(),
-            routing_group_id: server.routing_group.clone(),
-            pool_id: pool_id.clone(),
-        };
+        let scope = V3ActiveKeyScope::try_new(
+            server.id.clone(),
+            server.routing_group.clone(),
+            pool_id.clone(),
+        )
+        .map_err(std::io::Error::other)?;
         state
             .configure(scope, pool.policy, pool.strategy, &pool.universe)
             .map_err(std::io::Error::other)?;
@@ -1603,10 +1604,13 @@ async fn active_keys_status(
         let Some(policy) = &pool.active_keys else {
             continue;
         };
-        let scope = V3ActiveKeyScope {
-            listener_id: state.server.id.clone(),
-            routing_group_id: state.server.routing_group.clone(),
-            pool_id: pool_id.clone(),
+        let scope = match V3ActiveKeyScope::try_new(
+            state.server.id.clone(),
+            state.server.routing_group.clone(),
+            pool_id.clone(),
+        ) {
+            Ok(scope) => scope,
+            Err(error) => return json_response(500, json!({"error": error.to_string()})),
         };
         let snapshot = match active_keys.snapshot(&scope) {
             Ok(snapshot) => snapshot,
@@ -1665,16 +1669,22 @@ async fn active_keys_release(
         Ok(body) => body,
         Err(error) => return json_response(400, json!({"error":error.to_string()})),
     };
-    let scope = V3ActiveKeyScope {
-        listener_id: state.server.id.clone(),
-        routing_group_id: body.routing_group_id,
-        pool_id: body.pool_id,
+    let scope = match V3ActiveKeyScope::try_new(
+        state.server.id.clone(),
+        body.routing_group_id,
+        body.pool_id,
+    ) {
+        Ok(scope) => scope,
+        Err(error) => return json_response(400, json!({"error": error.to_string()})),
     };
-    let identity = V3ActiveKeyIdentity {
-        provider_id: body.provider_id,
-        interface_id: body.interface_id,
-        model_id: body.model_id,
-        auth_alias: body.auth_alias,
+    let identity = match V3ActiveKeyIdentity::try_new(
+        body.provider_id,
+        body.interface_id,
+        body.model_id,
+        body.auth_alias,
+    ) {
+        Ok(identity) => identity,
+        Err(error) => return json_response(400, json!({"error": error.to_string()})),
     };
     let access = state.active_key_control_revoked.read().unwrap();
     if *access {

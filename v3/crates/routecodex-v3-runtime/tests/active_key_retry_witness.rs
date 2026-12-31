@@ -37,19 +37,10 @@ enum Scenario {
 }
 
 fn identity() -> V3ActiveKeyIdentity {
-    V3ActiveKeyIdentity {
-        provider_id: "witness".into(),
-        interface_id: "default".into(),
-        model_id: "wire".into(),
-        auth_alias: "A".into(),
-    }
+    V3ActiveKeyIdentity::new("witness", "default", "wire", "A")
 }
 fn scope() -> V3ActiveKeyScope {
-    V3ActiveKeyScope {
-        listener_id: "witness".into(),
-        routing_group_id: "witness".into(),
-        pool_id: "default".into(),
-    }
+    V3ActiveKeyScope::new("witness", "witness", "default")
 }
 fn episode(keys: &V3ActiveKeySelectionState) -> V3ActiveKeyEpisode {
     let selection = keys
@@ -187,11 +178,12 @@ async fn verify(entry: Entry, scenario: Scenario) {
             provider: "successor".into(),
             alias: "B".into(),
         });
-        identities.push(V3ActiveKeyIdentity {
-            provider_id: "successor".into(),
-            auth_alias: "B".into(),
-            ..identity()
-        });
+        identities.push(V3ActiveKeyIdentity::new(
+            "successor",
+            "default",
+            "wire",
+            "B",
+        ));
     }
     keys.configure(
         scope(),

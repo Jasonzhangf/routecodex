@@ -278,12 +278,12 @@ mod tests {
                 assert_eq!(is_v3_retain_request_cipher(count, family), Ok(false));
             }
         }
-        let identity = routecodex_v3_target::V3ActiveKeyIdentity {
-            provider_id: "provider".into(),
-            interface_id: "responses".into(),
-            model_id: model.into(),
-            auth_alias: "account".into(),
-        };
+        let identity = routecodex_v3_target::V3ActiveKeyIdentity::new(
+            "provider",
+            "responses",
+            model,
+            "account",
+        );
         let item = json!({"type":"reasoning","id":"rs","encrypted_content":"private"});
         let source = json!({"output":[item]});
         let original = json!({"input":[item]});

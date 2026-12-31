@@ -6,19 +6,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 fn identity(alias: &str) -> V3ActiveKeyIdentity {
-    V3ActiveKeyIdentity {
-        provider_id: "provider".into(),
-        interface_id: "responses".into(),
-        model_id: "model".into(),
-        auth_alias: alias.into(),
-    }
+    V3ActiveKeyIdentity::new("provider", "responses", "model", alias)
 }
 fn scope() -> V3ActiveKeyScope {
-    V3ActiveKeyScope {
-        listener_id: "listener".into(),
-        routing_group_id: "group".into(),
-        pool_id: "default".into(),
-    }
+    V3ActiveKeyScope::new("listener", "group", "default")
 }
 fn configure(
     state: &V3ActiveKeySelectionState,
@@ -616,8 +607,7 @@ fn persistent_holds_survive_reconstruction_release_and_scope_isolation() {
         choose(&state, &BTreeSet::new(), None).identity,
         identity("b")
     );
-    let mut other = scope();
-    other.listener_id = "other".into();
+    let other = V3ActiveKeyScope::new("other", "group", "default");
     let snapshot = state.snapshot(&scope()).unwrap();
     state
         .configure(
@@ -730,12 +720,11 @@ fn full_identity_and_each_scope_component_is_independent() {
     let mut episode = V3ActiveKeyEpisode::new(selected);
     fail_four(&state, &mut episode);
     for component in 0..3 {
-        let mut other = scope();
-        match component {
-            0 => other.listener_id.push('2'),
-            1 => other.routing_group_id.push('2'),
-            _ => other.pool_id.push('2'),
-        }
+        let other = match component {
+            0 => V3ActiveKeyScope::new("listener2", "group", "default"),
+            1 => V3ActiveKeyScope::new("listener", "group2", "default"),
+            _ => V3ActiveKeyScope::new("listener", "group", "default2"),
+        };
         let snapshot = state.snapshot(&scope()).unwrap();
         state
             .configure(
@@ -748,10 +737,8 @@ fn full_identity_and_each_scope_component_is_independent() {
         assert!(state.selectable(&other, &identity("a")));
     }
     let snapshot = state.snapshot(&scope()).unwrap();
-    let mut interface = identity("a");
-    interface.interface_id = "chat".into();
-    let mut model = identity("a");
-    model.model_id = "other-model".into();
+    let interface = V3ActiveKeyIdentity::new("provider", "chat", "model", "a");
+    let model = V3ActiveKeyIdentity::new("provider", "responses", "other-model", "a");
     let mut universe = snapshot.order;
     universe.extend([interface.clone(), model.clone()]);
     state
@@ -930,5 +917,76 @@ fn model_failovers_persist_reload_and_load_legacy_files() {
     let empty = legacy.with_model_failovers(false, |_, retained| (retained.clone(), false));
     assert!(empty.is_empty());
 
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn identity_and_scope_require_non_empty_fields() {
+    for (provider, interface, model, alias, field) in [
+        ("", "responses", "model", "a", "provider_id"),
+        ("provider", " ", "model", "a", "interface_id"),
+        ("provider", "responses", "\t", "a", "model_id"),
+        ("provider", "responses", "model", "  ", "auth_alias"),
+    ] {
+        assert_eq!(
+            V3ActiveKeyIdentity::try_new(provider, interface, model, alias),
+            Err(V3ActiveKeyIdentityError::EmptyField(field))
+        );
+    }
+    for (listener, group, pool, field) in [
+        ("", "group", "default", "listener_id"),
+        ("listener", " ", "default", "routing_group_id"),
+        ("listener", "group", "\t", "pool_id"),
+    ] {
+        assert_eq!(
+            V3ActiveKeyScope::try_new(listener, group, pool),
+            Err(V3ActiveKeyScopeError::EmptyField(field))
+        );
+    }
+}
+
+#[test]
+fn identity_and_scope_deserialization_fails_fast_on_empty_fields() {
+    let decoded: V3ActiveKeyIdentity = serde_json::from_str(
+        r#"{"provider_id":"p","interface_id":"responses","model_id":"m","auth_alias":"a"}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        decoded,
+        V3ActiveKeyIdentity::new("p", "responses", "m", "a")
+    );
+    assert!(serde_json::from_str::<V3ActiveKeyIdentity>(
+        r#"{"provider_id":"","interface_id":"responses","model_id":"m","auth_alias":"a"}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<V3ActiveKeyScope>(
+        r#"{"listener_id":"listener","routing_group_id":"group","pool_id":" "}"#
+    )
+    .is_err());
+}
+
+#[test]
+fn persisted_state_rejects_empty_identity_and_scope_fields() {
+    let path = temp_rotation_path("sealed-open-fields");
+    std::fs::write(
+        &path,
+        br#"{"holds":[{"scope":{"listener_id":"listener","routing_group_id":"group","pool_id":"default"},"held":[{"provider_id":"provider","interface_id":"responses","model_id":"model","auth_alias":""}]}]}"#,
+    )
+    .unwrap();
+    let error = V3ActiveKeySelectionState::from_file(&path).unwrap_err();
+    assert!(
+        matches!(&error, V3ActiveKeyStateError::Persistence(message) if message.contains("auth_alias")),
+        "unexpected error: {error:?}"
+    );
+    std::fs::write(
+        &path,
+        br#"{"holds":[{"scope":{"listener_id":"","routing_group_id":"group","pool_id":"default"},"held":[]}]}"#,
+    )
+    .unwrap();
+    let error = V3ActiveKeySelectionState::from_file(&path).unwrap_err();
+    assert!(
+        matches!(&error, V3ActiveKeyStateError::Persistence(message) if message.contains("listener_id")),
+        "unexpected error: {error:?}"
+    );
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
