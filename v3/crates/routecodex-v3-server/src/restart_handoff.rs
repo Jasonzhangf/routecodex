@@ -143,32 +143,37 @@ pub enum V3FrontCloseoutState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct V3RuntimeHandoffCheckpoint {
-    pub key: V3FrontRequestLeaseKey,
-    pub runtime_generation: u64,
-    pub execution_mode: V3FrontExecutionMode,
-    pub next_client_sequence: u64,
-    pub next_provider_sequence: u64,
-    pub semantic_commit: bool,
-    pub closeout_state: V3FrontCloseoutState,
-    pub absolute_remaining_ms: u64,
-    pub idle_remaining_ms: u64,
-    pub captured_at_epoch_ms: u64,
+    key: V3FrontRequestLeaseKey,
+    runtime_generation: u64,
+    execution_mode: V3FrontExecutionMode,
+    next_client_sequence: u64,
+    next_provider_sequence: u64,
+    semantic_commit: bool,
+    closeout_state: V3FrontCloseoutState,
+    absolute_remaining_ms: u64,
+    idle_remaining_ms: u64,
+    captured_at_epoch_ms: u64,
 }
 
 #[derive(Debug, Clone)]
 pub struct V3FrontRequestLease {
-    pub key: V3FrontRequestLeaseKey,
-    pub execution_mode: V3FrontExecutionMode,
-    pub runtime_generation: u64,
-    pub state: V3FrontLeaseState,
-    pub semantic_commit: bool,
-    pub closeout_state: V3FrontCloseoutState,
-    pub frame_sequence: V3FrontFrameSequence,
-    pub deadline: V3FrontDeadlineBudget,
+    key: V3FrontRequestLeaseKey,
+    execution_mode: V3FrontExecutionMode,
+    runtime_generation: u64,
+    state: V3FrontLeaseState,
+    semantic_commit: bool,
+    closeout_state: V3FrontCloseoutState,
+    frame_sequence: V3FrontFrameSequence,
+    deadline: V3FrontDeadlineBudget,
 }
 
 impl V3FrontRequestLease {
+    pub fn state(&self) -> V3FrontLeaseState {
+        self.state
+    }
+
     pub fn checkpoint(&self, now: Instant) -> V3RuntimeHandoffCheckpoint {
         let (absolute, idle) = self.deadline.remaining(now);
         V3RuntimeHandoffCheckpoint {
@@ -185,7 +190,7 @@ impl V3FrontRequestLease {
         }
     }
 
-    pub fn reattach(
+    fn reattach(
         checkpoint: &V3RuntimeHandoffCheckpoint,
         now: Instant,
         new_generation: u64,
@@ -498,27 +503,41 @@ impl V3FrontTransportBroker {
         &self,
         checkpoint: &V3RuntimeHandoffCheckpoint,
         now: Instant,
-    ) -> V3FrontRequestLease {
+    ) -> Result<V3FrontRequestLease, String> {
+        let old_key = checkpoint.key.clone();
+        let effective = {
+            let checkpoints = self
+                .checkpoints
+                .lock()
+                .expect("front broker checkpoint lock");
+            let Some(entry) = checkpoints.get(&old_key) else {
+                return Err(format!(
+                    "handoff checkpoint {} was not issued by this front transport broker",
+                    old_key.request_id
+                ));
+            };
+            if entry.checkpoint != *checkpoint {
+                return Err(format!(
+                    "handoff checkpoint {} does not match broker-issued state",
+                    old_key.request_id
+                ));
+            }
+            let elapsed = now.saturating_duration_since(entry.captured_at);
+            let elapsed_ms = elapsed.as_millis().min(u64::MAX as u128) as u64;
+            let mut effective = entry.checkpoint.clone();
+            effective.absolute_remaining_ms =
+                effective.absolute_remaining_ms.saturating_sub(elapsed_ms);
+            effective.idle_remaining_ms = effective.idle_remaining_ms.saturating_sub(elapsed_ms);
+            effective
+        };
         let mut generation = self
             .generation
             .lock()
             .expect("front broker generation lock");
         *generation = generation.saturating_add(1);
-        let old_key = checkpoint.key.clone();
-        let mut checkpoint = checkpoint.clone();
-        if let Some(entry) = self
-            .checkpoints
-            .lock()
-            .expect("front broker checkpoint lock")
-            .get(&old_key)
-        {
-            let elapsed = now.saturating_duration_since(entry.captured_at);
-            let elapsed_ms = elapsed.as_millis().min(u64::MAX as u128) as u64;
-            checkpoint.absolute_remaining_ms =
-                checkpoint.absolute_remaining_ms.saturating_sub(elapsed_ms);
-            checkpoint.idle_remaining_ms = checkpoint.idle_remaining_ms.saturating_sub(elapsed_ms);
-        }
-        let lease = V3FrontRequestLease::reattach(&checkpoint, now, *generation);
+        let new_generation = *generation;
+        drop(generation);
+        let lease = V3FrontRequestLease::reattach(&effective, now, new_generation);
         let mut checkpoints = self
             .checkpoints
             .lock()
@@ -553,7 +572,7 @@ impl V3FrontTransportBroker {
                 .expect("front broker client socket lock")
                 .insert(lease.key.clone(), socket);
         }
-        lease
+        Ok(lease)
     }
 
     pub fn remove(&self, key: &V3FrontRequestLeaseKey) -> Option<V3RuntimeHandoffCheckpoint> {
@@ -1068,4 +1087,66 @@ fn closeout_end_error(result: &std::io::Result<()>, peer_disconnected: bool) -> 
                     .contains("connection closed before message completed"))
         })
         .map(ToString::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lease(request_id: &str) -> V3FrontRequestLease {
+        let now = Instant::now();
+        V3FrontRequestLease {
+            key: V3FrontRequestLeaseKey {
+                request_id: request_id.to_string(),
+                pipeline_id: "pipeline".to_string(),
+                server_id: "server".to_string(),
+                port: 4444,
+                session_scope: "scope".to_string(),
+                generation: 7,
+            },
+            execution_mode: V3FrontExecutionMode::Direct,
+            runtime_generation: 7,
+            state: V3FrontLeaseState::Running,
+            semantic_commit: false,
+            closeout_state: V3FrontCloseoutState::Open,
+            frame_sequence: V3FrontFrameSequence::default(),
+            deadline: V3FrontDeadlineBudget::new(
+                now,
+                Duration::from_secs(60),
+                Duration::from_secs(30),
+            ),
+        }
+    }
+
+    #[test]
+    fn broker_reattach_accepts_only_broker_issued_checkpoint() {
+        let broker = V3FrontTransportBroker::new(7);
+        let now = Instant::now();
+        broker.register(&lease("r1"), now);
+        let checkpoint = broker
+            .freeze(now)
+            .into_iter()
+            .next()
+            .expect("frozen checkpoint");
+
+        let mut forged_sequence = checkpoint.clone();
+        forged_sequence.next_provider_sequence = 99;
+        assert!(broker.reattach(&forged_sequence, now).is_err());
+
+        let mut forged_key = checkpoint.clone();
+        forged_key.key.request_id = "forged".to_string();
+        assert!(broker.reattach(&forged_key, now).is_err());
+
+        let mut json = serde_json::to_value(&checkpoint).expect("checkpoint serializes");
+        json["next_client_sequence"] = serde_json::json!(99);
+        let deserialized: V3RuntimeHandoffCheckpoint =
+            serde_json::from_value(json).expect("shape deserializes");
+        assert!(broker.reattach(&deserialized, now).is_err());
+
+        let attached = broker
+            .reattach(&checkpoint, now)
+            .expect("broker-issued checkpoint reattaches");
+        assert_eq!(attached.state, V3FrontLeaseState::Attached);
+        assert_eq!(attached.key.generation, 8);
+    }
 }
