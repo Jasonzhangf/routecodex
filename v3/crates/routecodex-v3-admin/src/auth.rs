@@ -148,7 +148,17 @@ fn reject(state: &AppState, request: &Request) -> Option<Response> {
             ));
         }
     }
-    if !admin_requires_admin_token(request.method()) {
+    let permission = match evaluate_admin_permission(request.method()) {
+        Ok(permission) => permission,
+        Err(reason) => {
+            return Some(rejection(
+                StatusCode::FORBIDDEN,
+                "admin_permission_denied",
+                reason,
+            ))
+        }
+    };
+    if !permission.requires_admin_token() {
         return None;
     }
     let Some(expected) = state.admin_token.as_deref() else {
@@ -176,57 +186,100 @@ fn reject(state: &AppState, request: &Request) -> Option<Response> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AdminPermissionGuard {
+    LoopbackOnly,
+    LoopbackAndToken,
+}
+
+impl AdminPermissionGuard {
+    const fn requires_admin_token(self) -> bool {
+        matches!(self, Self::LoopbackAndToken)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 struct AdminPermissionRule {
+    actor: &'static str,
     channel: &'static str,
     target: &'static str,
     effect: &'static str,
-    guard: &'static str,
+    guard: AdminPermissionGuard,
 }
 
 // @table:permissions module=admin
 const ADMIN_PERMISSION_MATRIX: &[AdminPermissionRule] = &[
     AdminPermissionRule {
+        actor: "loopback_client",
         channel: "admin_http",
-        target: "admin.read",
+        target: "GET",
         effect: "allow",
-        guard: "loopback_host+loopback_origin",
+        guard: AdminPermissionGuard::LoopbackOnly,
     },
     AdminPermissionRule {
+        actor: "loopback_client",
         channel: "admin_http",
-        target: "admin.mutate",
+        target: "HEAD",
         effect: "allow",
-        guard: "loopback_host+loopback_origin+admin_token",
+        guard: AdminPermissionGuard::LoopbackOnly,
+    },
+    AdminPermissionRule {
+        actor: "loopback_client",
+        channel: "admin_http",
+        target: "OPTIONS",
+        effect: "allow",
+        guard: AdminPermissionGuard::LoopbackOnly,
+    },
+    AdminPermissionRule {
+        actor: "loopback_client",
+        channel: "admin_http",
+        target: "POST",
+        effect: "allow",
+        guard: AdminPermissionGuard::LoopbackAndToken,
+    },
+    AdminPermissionRule {
+        actor: "loopback_client",
+        channel: "admin_http",
+        target: "PUT",
+        effect: "allow",
+        guard: AdminPermissionGuard::LoopbackAndToken,
+    },
+    AdminPermissionRule {
+        actor: "loopback_client",
+        channel: "admin_http",
+        target: "DELETE",
+        effect: "allow",
+        guard: AdminPermissionGuard::LoopbackAndToken,
+    },
+    AdminPermissionRule {
+        actor: "loopback_client",
+        channel: "admin_http",
+        target: "PATCH",
+        effect: "allow",
+        guard: AdminPermissionGuard::LoopbackAndToken,
     },
 ];
 
-// @table:decisions object=AdminHttpMethodPermissionTarget module=admin
-const ADMIN_HTTP_METHOD_PERMISSION_TARGETS: &[(&str, &str)] = &[
-    ("GET", "admin.read"),
-    ("HEAD", "admin.read"),
-    ("OPTIONS", "admin.read"),
-    ("POST", "admin.mutate"),
-    ("PUT", "admin.mutate"),
-    ("DELETE", "admin.mutate"),
-    ("PATCH", "admin.mutate"),
-];
-
-fn admin_method_permission_target(method: &Method) -> &'static str {
-    table_fsm::select(ADMIN_HTTP_METHOD_PERMISSION_TARGETS, |(row, _)| {
-        *row == method.as_str()
+fn evaluate_admin_permission_in(
+    rules: &[AdminPermissionRule],
+    method: &Method,
+) -> Result<AdminPermissionGuard, &'static str> {
+    let rule = table_fsm::find_rule(rules, |rule| {
+        rule.actor == "loopback_client"
+            && rule.channel == "admin_http"
+            && rule.target == method.as_str()
     })
-    .map(|(_, target)| *target)
-    .unwrap_or("admin.read")
+    .map_err(|_| "admin permission table is ambiguous")?
+    .ok_or("admin method has no permission rule")?;
+    match rule.effect {
+        "allow" => Ok(rule.guard),
+        "deny" => Err("admin method is denied by the permission table"),
+        _ => Err("admin permission rule has an unsupported effect"),
+    }
 }
 
-fn admin_requires_admin_token(method: &Method) -> bool {
-    let target = admin_method_permission_target(method);
-    table_fsm::select(ADMIN_PERMISSION_MATRIX, |rule| {
-        rule.channel == "admin_http"
-            && rule.target == target
-            && rule.effect == "allow"
-            && rule.guard.split('+').any(|guard| guard == "admin_token")
-    })
-    .is_some()
+fn evaluate_admin_permission(method: &Method) -> Result<AdminPermissionGuard, &'static str> {
+    evaluate_admin_permission_in(ADMIN_PERMISSION_MATRIX, method)
 }
 
 /// `host[:port]`, `[v6]:port` or bare IPv6 literal -> host only. A malformed authority is
@@ -357,12 +410,42 @@ mod tests {
     }
 
     #[test]
-    fn mutating_methods_are_gated() {
-        assert!(admin_requires_admin_token(&Method::POST));
-        assert!(admin_requires_admin_token(&Method::PUT));
-        assert!(admin_requires_admin_token(&Method::DELETE));
-        assert!(admin_requires_admin_token(&Method::PATCH));
-        assert!(!admin_requires_admin_token(&Method::GET));
-        assert!(!admin_requires_admin_token(&Method::HEAD));
+    fn permission_matrix_evaluates_methods_through_one_typed_evaluator() {
+        for method in [Method::GET, Method::HEAD, Method::OPTIONS] {
+            let guard = evaluate_admin_permission(&method).unwrap();
+            assert_eq!(guard, AdminPermissionGuard::LoopbackOnly);
+            assert!(!guard.requires_admin_token());
+        }
+        for method in [Method::POST, Method::PUT, Method::DELETE, Method::PATCH] {
+            let guard = evaluate_admin_permission(&method).unwrap();
+            assert_eq!(guard, AdminPermissionGuard::LoopbackAndToken);
+            assert!(guard.requires_admin_token());
+        }
+    }
+
+    #[test]
+    fn unknown_methods_and_deny_rows_fail_closed() {
+        let unknown = Method::from_bytes(b"BREW").unwrap();
+        assert!(evaluate_admin_permission(&unknown).is_err());
+        let denied = [AdminPermissionRule {
+            actor: "loopback_client",
+            channel: "admin_http",
+            target: "GET",
+            effect: "deny",
+            guard: AdminPermissionGuard::LoopbackOnly,
+        }];
+        assert!(evaluate_admin_permission_in(&denied, &Method::GET).is_err());
+    }
+
+    #[test]
+    fn ambiguous_permission_rows_fail_closed() {
+        let duplicate = [AdminPermissionRule {
+            actor: "loopback_client",
+            channel: "admin_http",
+            target: "GET",
+            effect: "allow",
+            guard: AdminPermissionGuard::LoopbackOnly,
+        }; 2];
+        assert!(evaluate_admin_permission_in(&duplicate, &Method::GET).is_err());
     }
 }
