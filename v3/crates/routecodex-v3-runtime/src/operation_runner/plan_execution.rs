@@ -1247,7 +1247,7 @@ targets = [{ kind = "forwarder", id = "responses", priority = 1 }]
             ),
         );
         let chosen = match res {
-            Ok(p) => Ok(p.protocol_decision.target.candidate.auth_alias),
+            Ok(p) => Ok(p.protocol_decision.target.candidate.auth_alias.clone()),
             Err(V3PlanExecutionStop::Exhausted { exhaustion, .. }) => {
                 Err(format!("exhausted: {:?}", exhaustion.attempted_candidates))
             }

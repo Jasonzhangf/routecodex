@@ -1876,7 +1876,7 @@ pub(crate) async fn run_v3_relay_provider_failure_policy_with_response_source_an
         retry_selected: settled.retry_selected,
         event: build_v3_relay_provider_failure_policy_event(
             V3RelayProviderFailurePolicyEventInput {
-                candidate: selected.candidate,
+                candidate: selected.candidate.clone(),
                 status,
                 error_type,
                 message,

@@ -9,6 +9,7 @@ use routecodex_v3_provider_responses::{
 };
 use routecodex_v3_virtual_router::{priority_tier_indices, V3Router07OpaqueTargetHitOnce};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
 use std::sync::{Arc, Mutex};
 
 mod active_keys;
@@ -128,8 +129,10 @@ pub struct V3ActiveKeyPool {
     pub universe: Vec<V3ActiveKeyIdentity>,
 }
 
+/// Read-only projection of a selected target. Fields stay readable for
+/// downstream policy consumers, while construction stays owned by `target`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct V3Target10ConcreteProviderSelected {
+pub struct V3Target10ConcreteProviderSelectedView {
     pub route: V3Router07OpaqueTargetHitOnce,
     pub candidate: V3TargetCandidate,
     pub candidate_count: usize,
@@ -139,6 +142,47 @@ pub struct V3Target10ConcreteProviderSelected {
     pub active_selection: Option<V3ActiveKeySelection>,
     pub account_rotation: Option<V3ProviderAccountSelection>,
     pub occurrence: V3TargetOccurrence,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct V3Target10ConcreteProviderSelected {
+    view: V3Target10ConcreteProviderSelectedView,
+}
+
+impl V3Target10ConcreteProviderSelected {
+    fn from_view(view: V3Target10ConcreteProviderSelectedView) -> Self {
+        Self { view }
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn test_projection(
+        route: V3Router07OpaqueTargetHitOnce,
+        candidate: V3TargetCandidate,
+        occurrence: V3TargetOccurrence,
+        candidate_count: usize,
+        account_rotation: Option<V3ProviderAccountSelection>,
+        attempts: usize,
+    ) -> Self {
+        Self::from_view(V3Target10ConcreteProviderSelectedView {
+            route,
+            candidate,
+            candidate_count,
+            unavailable_candidates: Vec::new(),
+            attempts,
+            default_floor_protected: false,
+            active_selection: None,
+            account_rotation,
+            occurrence,
+        })
+    }
+}
+
+impl Deref for V3Target10ConcreteProviderSelected {
+    type Target = V3Target10ConcreteProviderSelectedView;
+
+    fn deref(&self) -> &Self::Target {
+        &self.view
+    }
 }
 
 pub use routecodex_v3_config::V3StickySlotWaitHint;
@@ -583,7 +627,7 @@ fn finish_selected(
         .collect::<BTreeSet<_>>()
         .len()
         .max(1);
-    V3Target10ConcreteProviderSelected {
+    V3Target10ConcreteProviderSelected::from_view(V3Target10ConcreteProviderSelectedView {
         route,
         candidate: item.candidate.clone(),
         occurrence: item.occurrence.clone(),
@@ -593,7 +637,7 @@ fn finish_selected(
         default_floor_protected: false,
         active_selection,
         account_rotation: item.account_rotation.clone(),
-    }
+    })
 }
 
 type StickyBoundObs = (Option<V3ActiveKeyIdentity>, bool, bool, bool);
@@ -608,6 +652,33 @@ struct EligibleOccurrence<'a> {
 }
 
 impl V3TargetInterpreter {
+    /// Build a target-owned protocol projection for one candidate from an
+    /// already expanded candidate set. This projection never grants dispatch;
+    /// dispatch eligibility is refreshed separately before a lease is issued.
+    pub fn project_expanded_candidate_for_protocol(
+        &self,
+        expanded: &V3Target09CandidateSetExpanded,
+        candidate: &V3TargetCandidate,
+    ) -> Option<V3Target10ConcreteProviderSelected> {
+        if !expanded.candidates.iter().any(|entry| entry == candidate) {
+            return None;
+        }
+        let occurrence = candidate.occurrences.first()?.clone();
+        Some(V3Target10ConcreteProviderSelected::from_view(
+            V3Target10ConcreteProviderSelectedView {
+                route: expanded.route.clone(),
+                candidate: candidate.clone(),
+                candidate_count: expanded.candidates.len().max(1),
+                unavailable_candidates: Vec::new(),
+                attempts: 1,
+                default_floor_protected: false,
+                active_selection: None,
+                account_rotation: None,
+                occurrence,
+            },
+        ))
+    }
+
     /// Refresh eligibility for the selected occurrence without selecting again
     /// or advancing active keys, account rotation, or affinity.
     pub fn observe_dispatch_with_scope<R: V3TargetSchedulingReader>(
@@ -1700,7 +1771,7 @@ impl V3TargetInterpreter {
             true,
         ) {
             Ok(mut selected) => {
-                normalize(&mut selected.unavailable_candidates);
+                normalize(&mut selected.view.unavailable_candidates);
                 Ok(selected)
             }
             Err(mut exhausted) => {

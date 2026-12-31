@@ -340,7 +340,7 @@ mod tests {
     use super::*;
     use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
     use routecodex_v3_provider_responses::V3ProviderHttpFailure;
-    use routecodex_v3_target::{V3TargetInterpreter, V3TargetOccurrence};
+    use routecodex_v3_target::V3TargetInterpreter;
     use std::path::PathBuf;
 
     fn temp_state_path(label: &str) -> PathBuf {
@@ -410,22 +410,18 @@ targets = [{ kind = "provider_model", provider = "xc", model = "gpt-6.3-astra", 
     fn selected_from(
         expanded: &V3Target09CandidateSetExpanded,
     ) -> V3Target10ConcreteProviderSelected {
-        let candidate = expanded.candidates[0].clone();
-        V3Target10ConcreteProviderSelected {
-            occurrence: V3TargetOccurrence {
+        V3Target10ConcreteProviderSelected::test_projection(
+            expanded.route.clone(),
+            expanded.candidates[0].clone(),
+            routecodex_v3_target::V3TargetOccurrence {
                 pool_id: "default".into(),
                 tier_index: 0,
                 plan_index: 0,
             },
-            route: expanded.route.clone(),
-            candidate,
-            candidate_count: expanded.candidates.len(),
-            unavailable_candidates: Vec::new(),
-            attempts: 1,
-            default_floor_protected: false,
-            active_selection: None,
-            account_rotation: None,
-        }
+            expanded.candidates.len(),
+            None,
+            1,
+        )
     }
 
     fn http_err(status: u16) -> Result<V3ProviderResp14Raw, V3ProviderError> {

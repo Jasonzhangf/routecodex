@@ -446,8 +446,8 @@ targets = [{ kind = "forwarder", id = "anthropic", priority = 1 }]
     }
 
     fn selected() -> V3Target10ConcreteProviderSelected {
-        V3Target10ConcreteProviderSelected {
-            route: V3Router07OpaqueTargetHitOnce {
+        V3Target10ConcreteProviderSelected::test_projection(
+            V3Router07OpaqueTargetHitOnce {
                 server_id: "test".to_string(),
                 routing_group_id: "default".to_string(),
                 pool_id: "default".to_string(),
@@ -463,7 +463,7 @@ targets = [{ kind = "forwarder", id = "anthropic", priority = 1 }]
                 is_compaction: false,
                 hit_count: 1,
             },
-            candidate: V3TargetCandidate {
+            V3TargetCandidate {
                 provider_id: "anthropic-provider".to_string(),
                 provider_type: "anthropic".to_string(),
                 interface_id: "default".to_string(),
@@ -515,18 +515,15 @@ targets = [{ kind = "forwarder", id = "anthropic", priority = 1 }]
                 default_pool_member: true,
                 path: vec!["anthropic-provider".to_string()],
             },
-            candidate_count: 1,
-            unavailable_candidates: Vec::new(),
-            attempts: 1,
-            default_floor_protected: false,
-            occurrence: routecodex_v3_target::V3TargetOccurrence {
+            routecodex_v3_target::V3TargetOccurrence {
                 pool_id: "default".into(),
                 tier_index: 0,
                 plan_index: 0,
             },
-            active_selection: None,
-            account_rotation: None,
-        }
+            1,
+            None,
+            1,
+        )
     }
 
     #[test]
