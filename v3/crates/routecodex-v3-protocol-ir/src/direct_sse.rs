@@ -20,7 +20,6 @@ use crate::sse_trees::responses_sse_tree::{
 use serde_json::Value;
 use std::collections::HashMap;
 
-// @table:decisions object=ProviderModelIdentityInstructionMarkers module=direct-sse
 const V3_PROVIDER_MODEL_IDENTITY_INSTRUCTION_MARKERS: [&str; 2] =
     ["your model name is", "if the user asks what model you are"];
 
