@@ -615,7 +615,6 @@ pub(crate) fn refresh_selected_dispatch(
         state,
         excluded: &scope_owned.undispatched_skipped_identities,
     });
-    use routecodex_v3_target::V3DispatchAuthorization;
     let authorization = match expanded {
         Some(expanded) => V3TargetInterpreter::default().observe_dispatch_with_scope(
             expanded,
@@ -656,17 +655,17 @@ pub(crate) fn refresh_selected_dispatch(
             selected,
             expanded,
             keys,
-            authorization != V3DispatchAuthorization::Reject,
+            authorization.allows_dispatch(),
             session,
             transport_is_offline,
         )
     }) {
         return Err(reason);
     }
-    match authorization {
-        V3DispatchAuthorization::Reject => Err(V3SelectionInvalidation::Unavailable),
-        action => Ok(action),
+    if authorization.is_reject() {
+        return Err(V3SelectionInvalidation::Unavailable);
     }
+    Ok(authorization)
 }
 
 pub(crate) fn prepare_selected_dispatch(

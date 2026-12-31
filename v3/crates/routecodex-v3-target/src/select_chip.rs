@@ -1133,9 +1133,9 @@ pub type V3DispatchAuthRuleRow = (Option<bool>, V3DispatchAuthorization);
 
 // @table:decisions object=TargetDispatch module=virtual-router-target
 pub const DEFAULT_DISPATCH_AUTH_RULES: &[V3DispatchAuthRuleRow] = &[
-    (None, V3DispatchAuthorization::Reject),
-    (Some(false), V3DispatchAuthorization::Reject),
-    (Some(true), V3DispatchAuthorization::Dispatch),
+    (None, V3DispatchAuthorization::reject()),
+    (Some(false), V3DispatchAuthorization::reject()),
+    (Some(true), V3DispatchAuthorization::dispatch()),
 ];
 
 pub fn authorize_dispatch_with_rules(
@@ -1580,12 +1580,12 @@ fn chip_lease_key_and_authorize_dispatch(
             let dispatch_authorization =
                 authorize_dispatch_with_rules(cold.dispatch_auth_rules, selected.current_health_ok)
                     .map_err(|_| "dispatch authorization table ambiguous".to_string())?;
-            Ok(V3TargetSelectLeaseOutcome::SelectedAndLeased {
+            Ok(V3TargetSelectLeaseOutcome::selected_and_leased(
                 strategy,
-                chosen_slot: mux::mux_opt(selected.chosen_slot, 0),
-                candidate_idx: mux::mux_opt(selected.candidate_idx, 0),
+                mux::mux_opt(selected.chosen_slot, 0),
+                mux::mux_opt(selected.candidate_idx, 0),
                 dispatch_authorization,
-            })
+            ))
         },
         || Ok(selected.plan.non_selected_lease_outcome()),
     )
@@ -1766,20 +1766,14 @@ mod tests {
         let circuit = v3_target_select_and_lease_key_circuit();
         let out_a = circuit.run(&cold_first_heavy, hot.clone()).unwrap();
         let out_b = circuit.run(&cold_second_heavy, hot).unwrap();
-        assert!(matches!(
-            out_a,
-            V3TargetSelectLeaseOutcome::SelectedAndLeased {
-                candidate_idx: 0,
-                ..
-            }
-        ));
-        assert!(matches!(
-            out_b,
-            V3TargetSelectLeaseOutcome::SelectedAndLeased {
-                candidate_idx: 1,
-                ..
-            }
-        ));
+        assert_eq!(out_a.candidate_idx(), Some(0));
+        assert_eq!(out_b.candidate_idx(), Some(1));
+        assert!(out_a
+            .dispatch_authorization()
+            .is_some_and(|authorization| authorization.allows_dispatch()));
+        assert!(out_b
+            .dispatch_authorization()
+            .is_some_and(|authorization| authorization.allows_dispatch()));
     }
 
     #[test]
@@ -1869,5 +1863,20 @@ mod tests {
             resolve_candidate_eligibility(&unblocked),
             V3CandidateEligibilityVerdict::Eligible
         );
+    }
+
+    #[test]
+    fn dispatch_authorization_is_only_issued_by_the_declarative_table() {
+        assert!(authorize_dispatch(None).is_reject());
+        assert!(authorize_dispatch(Some(false)).is_reject());
+        let allowed = authorize_dispatch(Some(true));
+        assert!(allowed.allows_dispatch());
+        assert!(!allowed.is_reject());
+        let exhausted = V3TargetSchedulerTransitionPlan::ExhaustTarget;
+        let outcome = exhausted.non_selected_lease_outcome();
+        assert_eq!(outcome.candidate_idx(), None);
+        assert_eq!(outcome.dispatch_authorization(), None);
+        let dropped = V3TargetSchedulerTransitionPlan::DropBucketAndContinue;
+        assert_eq!(dropped.non_selected_lease_outcome().strategy(), None);
     }
 }
