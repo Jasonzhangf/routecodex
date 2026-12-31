@@ -1,7 +1,5 @@
 // feature_id: v3.config_mgmt_provider_files
-// Provider 文件管理：<config_dir>/provider/<id>/config.v2.toml 的扫描、
-// 解析与原子写入。解析/序列化复用 routecodex-v3-config 的 v2 compat 模型，
-// 禁止本模块重复实现 provider 语义。
+// Provider 文件管理：复用 routecodex-v3-config 的 v2 compat 模型，禁止重复实现 provider 语义。
 use routecodex_v3_config::{
     generate_v2_provider_config_file, parse_v2_provider_config_file, V2ProviderConfigFile,
     V3ConfigStore,
@@ -9,6 +7,15 @@ use routecodex_v3_config::{
 use std::path::{Path, PathBuf};
 
 pub const V2_PROVIDER_CONFIG_FILE_NAME: &str = "config.v2.toml";
+const PROVIDER_ID_PATH_ERROR: &str =
+    "provider id must be a single path segment (letters, digits, '.', '-', '_')";
+const BASE_URL_WITH_INTERFACES_ERROR: &str = "baseURL cannot be combined with provider interfaces";
+const INTERFACES_DISABLED_ERROR: &str = "at least one provider interface must be enabled";
+const INTERFACE_BASE_URL_REQUIRED_ERROR: &str = "interface baseURL is required";
+const INTERFACE_BASE_URL_INVALID_ERROR: &str = "interface baseURL must be an absolute http(s) URL";
+const BASE_URL_REQUIRED_ERROR: &str = "baseURL is required";
+const BASE_URL_INVALID_ERROR: &str = "baseURL must be an absolute http(s) URL";
+const MODELS_REQUIRED_ERROR: &str = "at least one [provider.models.<id>] entry is required";
 
 #[derive(Debug, Clone)]
 pub struct ProviderFileEntry {
@@ -82,8 +89,7 @@ pub fn read_provider_file(
     })
 }
 
-/// 原子写入 provider 文件（tmp + rename），文件已存在时先备份。
-/// 只接受 `validate_provider_write` 签发的校验通过凭证，禁止绕过编译链直接落盘。
+/// 原子写入 provider 文件（tmp + rename），文件已存在时先备份；只接受校验通过的写凭证。
 pub fn write_provider_file(
     config_dir: &Path,
     candidate: &ValidatedProviderWrite,
@@ -91,8 +97,7 @@ pub fn write_provider_file(
     write_provider_file_with_backup(config_dir, candidate).map(|(path, _)| path)
 }
 
-/// 同 `write_provider_file`，但把替换前生成的备份路径一并返回，供 revision 审计记录。
-/// 新建（目标文件不存在）时备份为 `None`。
+/// 同 `write_provider_file`，同时返回替换前的备份路径（新建时为 `None`）。
 pub fn write_provider_file_with_backup(
     config_dir: &Path,
     candidate: &ValidatedProviderWrite,
@@ -115,8 +120,7 @@ pub fn write_provider_file_with_backup(
     Ok((path, backup))
 }
 
-/// 删除 provider 目录：先把 config.v2.toml 备份到 provider 目录之外，再整目录移除。
-/// 返回 `(被删除的目录, 备份文件)`；provider 不存在时返回 `Ok(None)`（不报错、不创建）。
+/// 删除 provider 目录：先备份到目录外再移除；不存在时返回 `Ok(None)`。
 pub fn delete_provider_directory(
     config_dir: &Path,
     provider_id: &str,
@@ -124,7 +128,7 @@ pub fn delete_provider_directory(
     let path = provider_config_file_path(config_dir, provider_id)?;
     let directory = path
         .parent()
-        .ok_or_else(|| format!("provider config path {} has no parent", path.display()))?
+        .expect("provider config path always has a parent directory")
         .to_path_buf();
     if !path.is_file() {
         return Ok(None);
@@ -140,8 +144,7 @@ pub fn delete_provider_directory(
     Ok(Some((directory, backup)))
 }
 
-/// 删除前的 provider 配置备份：写入 `<config_dir>/state/provider-backups/`，
-/// 与 `backup_file`（原地备份，用于覆盖写入）区分，保证删除后备份仍可恢复。
+/// 删除前备份到 `<config_dir>/state/provider-backups/`，与原地 `backup_file` 区分。
 pub fn backup_provider_file_for_delete(
     config_dir: &Path,
     provider_id: &str,
@@ -240,108 +243,80 @@ pub fn validate_provider_write(
     })
 }
 
-/// 候选 provider 校验（不落盘到 config_dir，不修改任何既有配置）。
-///
-/// 未引用的 provider 不会被 `provider_directory` 编译，因此这里把候选文件放进
-/// 一个系统临时目录，用一条只引用该候选（每个声明 model 一个 target）的最小 v3
-/// authoring 驱动 **同一条真实编译链**（`V3ConfigStore::load_snapshot` →
-/// provider directory → auth/model/schema 校验）。本模块不复制任何 provider
-/// 语义：协议归一、auth handle、模型表全部来自编译结果。临时目录在返回前无条件删除。
+/// 候选 provider 校验（不落盘）：在临时目录生成最小 v3 authoring 并驱动真实编译链，
+/// 协议归一、auth handle、模型表全部来自编译结果，返回前无条件删除临时目录。
 pub fn validate_provider_candidate(
     provider_id: &str,
     config: &V2ProviderConfigFile,
 ) -> ProviderCandidateValidation {
     let mut errors = Vec::new();
+    macro_rules! reject {
+        ($field:expr, $message:expr) => {
+            push_contract_error(&mut errors, $field, $message)
+        };
+    }
     let id = provider_id.trim();
     if id.is_empty() {
-        push_contract_error(&mut errors, "id", "provider id is required");
+        reject!("id", "provider id is required");
     } else if !is_path_safe_provider_id(id) {
-        push_contract_error(
-            &mut errors,
-            "id",
-            "provider id must be a single path segment (letters, digits, '.', '-', '_')",
-        );
+        reject!("id", PROVIDER_ID_PATH_ERROR);
     }
     if config.provider.id.trim() != id {
-        push_contract_error(
-            &mut errors,
+        reject!(
             "id",
-            &format!(
+            format!(
                 "provider.id {:?} does not match the target provider id {id:?}",
                 config.provider.id
-            ),
+            )
         );
     }
-    if let Some(declared) = config.provider_id.as_deref() {
-        if declared.trim() != id {
-            push_contract_error(
-                &mut errors,
-                "providerId",
-                &format!("providerId {declared:?} does not match the target provider id {id:?}"),
-            );
-        }
+    if let Some(declared) = config
+        .provider_id
+        .as_deref()
+        .filter(|declared| declared.trim() != id)
+    {
+        reject!(
+            "providerId",
+            format!("providerId {declared:?} does not match the target provider id {id:?}")
+        );
     }
     let legacy_base_url_present = !config.provider.base_url.trim().is_empty();
     let interfaces_present = !config.provider.interfaces.is_empty();
     let base_url = config.provider.base_url.trim().to_string();
     if interfaces_present {
         if legacy_base_url_present {
-            push_contract_error(
-                &mut errors,
-                "base_url",
-                "baseURL cannot be combined with provider interfaces",
-            );
+            reject!("base_url", BASE_URL_WITH_INTERFACES_ERROR);
         }
         if config.provider.interfaces.values().all(|i| !i.enabled) {
-            push_contract_error(
-                &mut errors,
-                "interfaces",
-                "at least one provider interface must be enabled",
-            );
+            reject!("interfaces", INTERFACES_DISABLED_ERROR);
         }
         for (interface_id, interface) in &config.provider.interfaces {
-            let interface_base_url = interface.base_url.trim();
-            if interface_base_url.is_empty() {
-                push_contract_error(
-                    &mut errors,
-                    &format!("interfaces.{interface_id}.base_url"),
-                    "interface baseURL is required",
-                );
-            } else if !is_http_url(interface_base_url) {
-                push_contract_error(
-                    &mut errors,
-                    &format!("interfaces.{interface_id}.base_url"),
-                    "interface baseURL must be an absolute http(s) URL",
-                );
+            let field = format!("interfaces.{interface_id}.base_url");
+            let value = interface.base_url.trim();
+            if value.is_empty() {
+                reject!(field, INTERFACE_BASE_URL_REQUIRED_ERROR);
+            } else if !is_http_url(value) {
+                reject!(field, INTERFACE_BASE_URL_INVALID_ERROR);
             }
         }
     } else if base_url.is_empty() {
-        push_contract_error(&mut errors, "base_url", "baseURL is required");
+        reject!("base_url", BASE_URL_REQUIRED_ERROR);
     } else if !is_http_url(&base_url) {
-        push_contract_error(
-            &mut errors,
-            "base_url",
-            "baseURL must be an absolute http(s) URL",
-        );
+        reject!("base_url", BASE_URL_INVALID_ERROR);
     }
     let declared_models = config.provider.models.keys().cloned().collect::<Vec<_>>();
     let default_model = config.provider.default_model.trim().to_string();
     if declared_models.is_empty() {
-        push_contract_error(
-            &mut errors,
-            "models",
-            "at least one [provider.models.<id>] entry is required",
-        );
+        reject!("models", MODELS_REQUIRED_ERROR);
     }
     if default_model.is_empty() {
-        push_contract_error(&mut errors, "default_model", "defaultModel is required");
+        reject!("default_model", "defaultModel is required");
     } else if !declared_models.iter().any(|model| model == &default_model) {
         // 运行时在 route 使用 provider 默认模型时要求 default_model 是 canonical
         // models key（config 编译链同样拒绝），候选契约在此提前给出字段级定位。
-        push_contract_error(
-            &mut errors,
+        reject!(
             "default_model",
-            &format!("defaultModel {default_model:?} is not a [provider.models.*] key"),
+            format!("defaultModel {default_model:?} is not a [provider.models.*] key")
         );
     }
 
@@ -419,10 +394,7 @@ pub fn parse_provider_config_documents(text: &str) -> Vec<ProviderConfigDocument
 }
 
 /// 用真实编译链编译单个候选 provider，返回含该 provider 的完整 manifest。
-///
-/// 调用方（WebUI probe/discover）因此可以复用 runtime 的
-/// `build_v3_provider_global_probe_target` 等公开入口，而不必在 admin 层
-/// 重新实现 auth handle 或模型绑定。临时目录位于系统 temp，绝不写 config_dir。
+/// 临时目录位于系统 temp，绝不写 config_dir。
 pub fn compile_provider_candidate_manifest(
     provider_id: &str,
     config: &V2ProviderConfigFile,
@@ -512,10 +484,14 @@ fn toml_basic_string(value: &str) -> String {
     out
 }
 
-fn push_contract_error(errors: &mut Vec<ProviderFieldError>, field: &str, message: &str) {
+fn push_contract_error(
+    errors: &mut Vec<ProviderFieldError>,
+    field: impl Into<String>,
+    message: impl Into<String>,
+) {
     errors.push(ProviderFieldError {
-        field: field.to_string(),
-        message: message.to_string(),
+        field: field.into(),
+        message: message.into(),
         source: "contract".to_string(),
     });
 }
@@ -607,48 +583,17 @@ pub(crate) fn write_atomic_with_sync(
 
 pub(crate) fn timestamp_compact_ms_seq() -> String {
     let seq = TEMP_AND_BACKUP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let duration = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let now = duration.as_secs() as i64;
-    let millis = duration.subsec_millis();
-    let days = now.div_euclid(86_400);
-    let seconds_of_day = now.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    let hour = seconds_of_day / 3600;
-    let minute = (seconds_of_day % 3600) / 60;
-    let second = seconds_of_day % 60;
-    format!("{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}{millis:03}-s{seq}")
+    let now = chrono::Utc::now();
+    format!(
+        "{}{:03}-s{seq}",
+        now.format("%Y%m%dT%H%M%S"),
+        now.timestamp_subsec_millis()
+    )
 }
 
 /// UTC 时间戳（紧凑格式 YYYYMMDDTHHMMSS），与手工备份命名习惯一致。
 pub fn timestamp_compact() -> String {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .unwrap_or(0);
-    let days = now.div_euclid(86_400);
-    let seconds_of_day = now.rem_euclid(86_400);
-    let (year, month, day) = civil_from_days(days);
-    let hour = seconds_of_day / 3600;
-    let minute = (seconds_of_day % 3600) / 60;
-    let second = seconds_of_day % 60;
-    format!("{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}")
-}
-
-/// days since 1970-01-01 -> (year, month, day)；Howard Hinnant civil 算法。
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = if m <= 2 { y + 1 } else { y };
-    (y, m, d)
+    chrono::Utc::now().format("%Y%m%dT%H%M%S").to_string()
 }
 
 #[cfg(test)]

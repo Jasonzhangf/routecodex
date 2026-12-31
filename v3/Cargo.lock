@@ -1284,6 +1284,7 @@ dependencies = [
 name = "routecodex-v3-config-mgmt"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "libc",
  "routecodex-v3-config",
  "serde",
