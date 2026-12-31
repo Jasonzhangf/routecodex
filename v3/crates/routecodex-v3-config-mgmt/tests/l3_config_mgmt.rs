@@ -2,6 +2,10 @@
 // Config Core 管理面黑盒测试：route 视图 roundtrip、provider 文件写读、
 // 原子替换 + 备份 + revision、校验失败不落盘。
 use routecodex_v3_config::{compile_v3_config_05_manifest, V3Config02AuthoringParsed};
+use routecodex_v3_config_mgmt::provider::{
+    delete_provider_directory, provider_config_file_path, provider_file_source_sha256,
+    validate_provider_id, validate_provider_write,
+};
 use routecodex_v3_config_mgmt::{
     apply_route_group_view_to_authoring, list_provider_ids, new_default_pool_view,
     new_forwarder_with_target, read_provider_file, route_groups_from_authoring, upsert_forwarder,
@@ -196,38 +200,27 @@ targets = [
 #[test]
 fn provider_file_write_then_read_roundtrip() {
     let home = temp_home();
-    let config = routecodex_v3_config::V2ProviderConfigFile {
-        version: Some("2.0.0".into()),
-        provider_id: Some("test-provider".into()),
-        provider: routecodex_v3_config::V2ProviderConfig {
-            id: "test-provider".into(),
-            enabled: Some(true),
-            provider_type: "openai".into(),
-            base_url: "http://127.0.0.1:9999/v1".into(),
-            default_model: "model-a".into(),
-            interfaces: Default::default(),
-            auth: routecodex_v3_config::V2ProviderAuthConfig {
-                api_key: None,
-                env: Some("TEST_PROVIDER_KEY".into()),
-                token_file: None,
-                secret_file: None,
-                entries: None,
-                selection: None,
-            },
-            responses: None,
-            concurrency: None,
-            compatibility_profile: None,
-            models: Default::default(),
-            v3: None,
-            local: None,
-            supply_kind: None,
-            cache_stable: None,
-            timeout: None,
-            sse_first_frame_timeout_ms: None,
-            headers: Default::default(),
-        },
-    };
-    let path = write_provider_file(&home, "test-provider", &config).expect("write provider");
+    let config = routecodex_v3_config::parse_v2_provider_config_file(
+        r#"version = "2.0.0"
+providerId = "test-provider"
+
+[provider]
+id = "test-provider"
+enabled = true
+type = "openai_chat"
+baseURL = "http://127.0.0.1:9999/v1"
+defaultModel = "model-a"
+
+[provider.auth]
+env = "TEST_PROVIDER_KEY"
+
+[provider.models."model-a"]
+supportsStreaming = true
+"#,
+    )
+    .expect("test provider config parses");
+    let validated = validate_provider_write("test-provider", &config).expect("validate provider");
+    let path = write_provider_file(&home, &validated).expect("write provider");
     assert_eq!(
         path.file_name().unwrap().to_str().unwrap(),
         V2_PROVIDER_CONFIG_FILE_NAME
@@ -238,10 +231,69 @@ fn provider_file_write_then_read_roundtrip() {
 
     let entry = read_provider_file(&home, "test-provider").expect("read provider");
     assert_eq!(entry.config.provider.id, "test-provider");
-    assert_eq!(entry.config.provider.provider_type, "openai");
+    assert_eq!(entry.config.provider.provider_type, "openai_chat");
     assert_eq!(
         entry.config.provider.auth.env.as_deref(),
         Some("TEST_PROVIDER_KEY")
+    );
+}
+
+#[test]
+fn provider_path_api_rejects_unsafe_ids_without_touching_disk() {
+    let home = temp_home();
+    let config = routecodex_v3_config::parse_v2_provider_config_file(
+        r#"version = "2.0.0"
+providerId = "safe"
+
+[provider]
+id = "safe"
+enabled = true
+type = "openai_chat"
+baseURL = "http://127.0.0.1:9999/v1"
+defaultModel = "m1"
+
+[provider.auth]
+apiKey = "sk-test"
+
+[provider.models."m1"]
+supportsStreaming = true
+"#,
+    )
+    .expect("test provider config parses");
+    let escaped = home.join("escape");
+    fs::create_dir_all(&escaped).expect("create escaped provider dir");
+    let escaped_file = escaped.join(V2_PROVIDER_CONFIG_FILE_NAME);
+    fs::write(&escaped_file, "sentinel").expect("write sentinel");
+
+    for bad_id in ["../escape", "..", ".", "a/b", "/tmp/abs", "a\\b", ""] {
+        assert!(
+            validate_provider_id(bad_id).is_err(),
+            "unsafe id must be rejected: {bad_id:?}"
+        );
+        assert!(
+            provider_config_file_path(&home, bad_id).is_err(),
+            "path must reject unsafe id: {bad_id:?}"
+        );
+        assert!(
+            validate_provider_write(bad_id, &config).is_err(),
+            "write capability must reject unsafe id: {bad_id:?}"
+        );
+        assert!(
+            read_provider_file(&home, bad_id).is_err(),
+            "read must reject unsafe id: {bad_id:?}"
+        );
+        assert!(
+            provider_file_source_sha256(&home, bad_id).is_err(),
+            "hash must reject unsafe id: {bad_id:?}"
+        );
+        assert!(
+            delete_provider_directory(&home, bad_id).is_err(),
+            "delete must reject unsafe id: {bad_id:?}"
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(&escaped_file).expect("sentinel still exists"),
+        "sentinel"
     );
 }
 
