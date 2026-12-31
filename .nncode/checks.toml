@@ -1,0 +1,87 @@
+use_defaults = true
+
+[[rules]]
+id = "no-debug-stubs"
+severity = "error"
+message = "Debug or unfinished stub left in production code"
+hint = "Remove todo!/unimplemented!/dbg!/debugger before committing."
+exclude_tests = true
+patterns = [
+  { lang = "rust", ast = "todo!($$$ARGS)" },
+  { lang = "rust", ast = "unimplemented!($$$ARGS)" },
+  { lang = "rust", ast = "dbg!($$$ARGS)" },
+  { lang = "typescript", ast = "debugger" },
+  { lang = "javascript", ast = "debugger" },
+]
+
+[[rules]]
+id = "no-raw-env-mutation"
+severity = "error"
+message = "Process environment mutated outside lifecycle restart ownership"
+hint = "Process environment mutation is restricted to lifecycle restart ownership; pass typed config instead."
+exclude_tests = true
+trace_callers = true
+allowed_scopes = [
+  "v3/crates/routecodex-v3-lifecycle/src/lib.rs",
+]
+patterns = [
+  { lang = "rust", ast = "std::env::set_var($$$ARGS)" },
+  { lang = "rust", ast = "std::env::remove_var($$$ARGS)" },
+  { lang = "rust", ast = "env::set_var($$$ARGS)" },
+  { lang = "rust", ast = "env::remove_var($$$ARGS)" },
+]
+
+[[rules]]
+id = "no-raw-fs-write-outside-storage-owners"
+severity = "error"
+message = "Direct fs::write outside owning storage, config, admin, or lifecycle crates"
+hint = "Route file persistence through the owning config/storage/lifecycle crate instead of raw fs::write in runtime/protocol/router crates."
+exclude_tests = true
+trace_callers = true
+allowed_scopes = [
+  "v3/crates/routecodex-v3-config/src/store.rs",
+  "v3/crates/routecodex-v3-config-mgmt/src/**",
+  "v3/crates/routecodex-v3-oauth/src/**",
+  "v3/crates/routecodex-v3-admin/src/**",
+  "v3/crates/routecodex-v3-lifecycle/src/**",
+  "v3/crates/routecodex-v3-target/src/active_keys.rs",
+  "v3/crates/routecodex-v3-server/src/request_id.rs",
+  "v3/crates/routecodex-v3-hooks/src/**",
+  "v3/crates/routecodex-v3-debug/src/**",
+  "v3/crates/routecodex-v3-cli/src/**",
+  "v3/ci/**",
+]
+patterns = [
+  { lang = "rust", ast = "std::fs::write($$$ARGS)" },
+  { lang = "rust", ast = "fs::write($$$ARGS)" },
+]
+
+[[rules]]
+id = "no-raw-reqwest-client-outside-transport"
+severity = "error"
+message = "HTTP client constructed outside transport, admin API, or OAuth crates"
+hint = "Construct HTTP clients only in provider-responses transport, admin API, or oauth crates."
+exclude_tests = true
+trace_callers = true
+allowed_scopes = [
+  "v3/crates/routecodex-v3-provider-responses/src/**",
+  "v3/crates/routecodex-v3-admin/src/api/**",
+  "v3/crates/routecodex-v3-oauth/src/**",
+]
+patterns = [
+  { lang = "rust", ast = "reqwest::Client::new()" },
+  { lang = "rust", ast = "reqwest::Client::builder()" },
+]
+
+[[rules]]
+id = "unhandled-error-binding"
+severity = "error"
+message = "Captured error binding does not flow to any log, conversion, report, or return sink"
+hint = "Log, propagate, or explicitly convert the captured error binding instead of ignoring it."
+exclude_tests = true
+verify_flow_capture = "ERR"
+patterns = [
+  { lang = "rust", ast = "if let Err($ERR) = $CALL { $$$BODY }" },
+  { lang = "typescript", ast = "try { $$$BODY } catch ($ERR) { $$$HANDLER }" },
+  { lang = "javascript", ast = "try { $$$BODY } catch ($ERR) { $$$HANDLER }" },
+]

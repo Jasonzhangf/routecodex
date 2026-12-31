@@ -79,6 +79,7 @@ function checkRootLayout() {
     '.appsdk',
     '.appsdk-control',
     '.appsdk-prepare.json',
+    '.nncode',
     // Declared governance roots in .appsdk/project.json: active_root
     // (active/lib/**), generated_root (generated/**), protected_root
     // (protected/**). They are contract roots, not source; allow them to

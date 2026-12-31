@@ -14,6 +14,49 @@ case "$current" in
     ;;
 esac
 
+if test -f "$repo_root/.nncode/checks.toml"; then
+  nn_bin=""
+  if command -v nn-code >/dev/null 2>&1; then
+    nn_bin="$(command -v nn-code)"
+  elif test -x "$HOME/.local/bin/nn-code"; then
+    nn_bin="$HOME/.local/bin/nn-code"
+  fi
+
+  if test -z "$nn_bin"; then
+    if test "${NN_CODE_REQUIRED:-0}" = "1"; then
+      echo "RouteCodex governance: nn-code is required (NN_CODE_REQUIRED=1) but not installed." >&2
+      exit 1
+    fi
+    echo "[pre-commit] nn-code not installed, skipping local AST/flow check" >&2
+  else
+    set +e
+    nn_out="$("$nn_bin" check --repo "$repo_root" --staged --compact 2>&1)"
+    nn_rc=$?
+    set -e
+    case "$nn_rc" in
+      0)
+        ;;
+      1|4)
+        printf '%s\n' "$nn_out" >&2
+        echo "RouteCodex governance: nn-code check blocked commit (exit $nn_rc). Fix reported violations or config." >&2
+        exit "$nn_rc"
+        ;;
+      2)
+        echo "[pre-commit] nn-code check incomplete (gaps)" >&2
+        printf '%s\n' "$nn_out" >&2
+        if test "${NN_CODE_CHECK_STRICT_INCOMPLETE:-0}" = "1"; then
+          exit 2
+        fi
+        ;;
+      *)
+        printf '%s\n' "$nn_out" >&2
+        echo "RouteCodex governance: nn-code check failed unexpectedly (exit $nn_rc)." >&2
+        exit "$nn_rc"
+        ;;
+    esac
+  fi
+fi
+
 if command -v cargo >/dev/null 2>&1 && test -f v3/ci/cargo.sh && test -f v3/ci/Cargo.toml; then
   ROUTECODEX_GATE_DIFF_MODE=staged sh v3/ci/cargo.sh run --quiet --locked
 else
