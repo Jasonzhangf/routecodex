@@ -1300,6 +1300,7 @@ version = "0.1.0"
 dependencies = [
  "appsdk-table-engine",
  "bytes",
+ "pipeline_runtime",
  "routecodex-v3-config",
  "serde",
  "serde_json",

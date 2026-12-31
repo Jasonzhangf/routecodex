@@ -1,3 +1,4 @@
+use pipeline_runtime::operators::identity::{canonical_key, AliasRow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -60,7 +61,7 @@ pub struct V3Debug01NodeEventRegistered {
     pub node_id: &'static str,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct V3DebugRuntimeConfig {
     pub log_console: bool,
     pub log_file: Option<String>,
@@ -68,19 +69,6 @@ pub struct V3DebugRuntimeConfig {
     pub snapshot_stages: Option<String>,
     pub dry_run_enabled: bool,
     pub event_retention: usize,
-}
-
-impl Default for V3DebugRuntimeConfig {
-    fn default() -> Self {
-        Self {
-            log_console: false,
-            log_file: None,
-            snapshots_enabled: false,
-            snapshot_stages: None,
-            dry_run_enabled: false,
-            event_retention: 0,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,7 +261,9 @@ impl V3DebugRuntime {
         if self.config.event_retention > 0 {
             let mut state = self.write_state()?;
             state.events.push_back(projection.clone());
-            retain_latest(&mut state.events, self.config.event_retention);
+            while state.events.len() > self.config.event_retention {
+                state.events.pop_front();
+            }
         }
         self.write_sink(&projection)?;
         Ok(projection)
@@ -294,20 +284,14 @@ impl V3DebugRuntime {
         if !self.config.dry_run_enabled {
             return Err(V3DebugError::Disabled("dry_run"));
         }
-        if fixture.fixture_id.trim().is_empty() {
-            return Err(V3DebugError::MalformedFixture(
-                "fixture_id is empty".to_string(),
-            ));
-        }
-        if fixture.server_id.trim().is_empty() {
-            return Err(V3DebugError::MalformedFixture(
-                "server_id is empty".to_string(),
-            ));
-        }
-        if fixture.method.trim().is_empty() {
-            return Err(V3DebugError::MalformedFixture(
-                "method is empty".to_string(),
-            ));
+        for (value, field) in [
+            (&fixture.fixture_id, "fixture_id"),
+            (&fixture.server_id, "server_id"),
+            (&fixture.method, "method"),
+        ] {
+            if value.trim().is_empty() {
+                return Err(V3DebugError::MalformedFixture(format!("{field} is empty")));
+            }
         }
         if !fixture.path.starts_with('/') {
             return Err(V3DebugError::MalformedFixture(
@@ -445,7 +429,6 @@ impl V3DebugRuntime {
 /// rather than swallowed, so an oversized live log leaves evidence even when
 /// startup continues.
 fn open_v3_debug_log_sink(path: &str) -> V3DebugResult<BufWriter<File>> {
-    ensure_log_file_parent_dir(path)?;
     if fs::metadata(path)
         .map(|metadata| metadata.len() > V3_DEBUG_LOG_MAX_BYTES)
         .unwrap_or(false)
@@ -494,17 +477,13 @@ fn rotate_v3_debug_log_file(path: &str) -> V3DebugResult<()> {
 
 fn open_log_file_for_append(path: &str) -> V3DebugResult<File> {
     ensure_log_file_parent_dir(path)?;
-    match OpenOptions::new().create(true).append(true).open(path) {
-        Ok(file) => Ok(file),
+    let open = || OpenOptions::new().create(true).append(true).open(path);
+    match open() {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             ensure_log_file_parent_dir(path)?;
-            OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-                .map_err(|error| V3DebugError::Sink(error.to_string()))
+            open().map_err(|error| V3DebugError::Sink(error.to_string()))
         }
-        Err(error) => Err(V3DebugError::Sink(error.to_string())),
+        result => result.map_err(|error| V3DebugError::Sink(error.to_string())),
     }
 }
 
@@ -522,41 +501,87 @@ pub fn effective_v3_snapshot_stage_selector(selector: Option<&str>) -> &str {
         .unwrap_or(V3_DEFAULT_SNAPSHOT_STAGE_SELECTOR)
 }
 
+// @table:protocols id=debug.snapshot_stage_token_aliases direction=debug
+#[rustfmt::skip]
+const V3_SNAPSHOT_STAGE_TOKEN_ALIASES: &[AliasRow] = &[AliasRow { alias: "all", canonical: "*" }];
+
 pub fn should_capture_v3_snapshot_stage(selector: Option<&str>, stage: &str) -> bool {
+    should_capture_v3_snapshot_stage_with(V3_SNAPSHOT_STAGE_TOKEN_ALIASES, selector, stage)
+}
+
+fn should_capture_v3_snapshot_stage_with(
+    token_aliases: &[AliasRow],
+    selector: Option<&str>,
+    stage: &str,
+) -> bool {
     let normalized_stage = stage.trim().to_ascii_lowercase();
     if normalized_stage.is_empty() {
         return false;
     }
     let selector = effective_v3_snapshot_stage_selector(selector);
-    let mut has_token = false;
-    for token in selector
+    let mut tokens = selector
         .split(|character: char| character == ',' || character.is_ascii_whitespace())
         .map(str::trim)
         .filter(|token| !token.is_empty())
-    {
-        has_token = true;
-        let token = token.to_ascii_lowercase();
-        if token == "*" || token == "all" {
-            return true;
-        }
-        if let Some(prefix) = token.strip_suffix('*') {
-            if !prefix.is_empty() && normalized_stage.starts_with(prefix) {
-                return true;
-            }
-            continue;
-        }
-        if normalized_stage == token {
-            return true;
-        }
-    }
-    if !has_token {
+        .peekable();
+    if tokens.peek().is_none() {
         return should_capture_v3_snapshot_stage(None, &normalized_stage);
     }
-    false
+    tokens.any(|token| {
+        let token = canonical_key(token, token_aliases).unwrap_or_default();
+        token == "*"
+            || token.strip_suffix('*').map_or_else(
+                || normalized_stage == token,
+                |prefix| !prefix.is_empty() && normalized_stage.starts_with(prefix),
+            )
+    })
 }
 
-fn retain_latest<T>(values: &mut VecDeque<T>, limit: usize) {
-    while values.len() > limit {
-        values.pop_front();
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_stage_selector_accepts_defaults_exact_prefix_and_wildcards() {
+        assert!(should_capture_v3_snapshot_stage(None, "client-request"));
+        assert!(should_capture_v3_snapshot_stage(
+            Some("provider-*"),
+            "provider-response"
+        ));
+        assert!(should_capture_v3_snapshot_stage(
+            Some("client-request, provider-request"),
+            "provider-request"
+        ));
+        assert!(should_capture_v3_snapshot_stage(Some("all"), "anything"));
+        assert!(should_capture_v3_snapshot_stage(Some("*"), "anything"));
+        assert!(!should_capture_v3_snapshot_stage(
+            Some("provider-*"),
+            "client-response"
+        ));
+        assert!(!should_capture_v3_snapshot_stage(Some("provider-*"), ""));
+    }
+
+    #[test]
+    fn snapshot_stage_wildcard_table_row_change_changes_capture() {
+        assert!(!should_capture_v3_snapshot_stage_with(
+            V3_SNAPSHOT_STAGE_TOKEN_ALIASES,
+            Some("every"),
+            "client-request"
+        ));
+        let aliases = [
+            AliasRow {
+                alias: "all",
+                canonical: "*",
+            },
+            AliasRow {
+                alias: "every",
+                canonical: "*",
+            },
+        ];
+        assert!(should_capture_v3_snapshot_stage_with(
+            &aliases,
+            Some("every"),
+            "client-request"
+        ));
     }
 }
