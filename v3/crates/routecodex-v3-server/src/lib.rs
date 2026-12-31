@@ -829,13 +829,13 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
         manifest.debug.codex_samples,
         routecodex_v3_debug::V3_CODEX_SAMPLE_REQUEST_RETENTION,
     ));
-    for server in &preflight.listeners {
+    for _ in &preflight.listeners {
         // Retention tolerates per-entry housekeeping failures inside the Debug
         // owner. The one contract-bound retention failure is the process-shared
         // sample lock, which must stay an explicit startup error: uncoordinated
         // retention would prune a tree another process is writing.
         codex_sample_store
-            .enforce_listener_retention(server.port)
+            .enforce_retention()
             .map_err(std::io::Error::other)?;
     }
     let admin_config_path_for_router = admin_config_path.clone();

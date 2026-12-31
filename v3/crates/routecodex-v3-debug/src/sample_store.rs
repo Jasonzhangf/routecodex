@@ -280,10 +280,6 @@ impl V3CodexSampleStore {
         enforce_v3_codex_sample_global_retention(&samples_root, None, self.retention)
     }
 
-    pub fn enforce_listener_retention(&self, _port: u16) -> Result<(), String> {
-        self.enforce_retention()
-    }
-
     pub fn persist_failures(&self) -> Vec<V3CodexSamplePersistFailure> {
         let mut ledger = self.persist_failures.lock().unwrap_or_else(|error| {
             eprintln!("codex sample persist failure ledger lock poisoned: {error}");
@@ -496,17 +492,42 @@ pub fn resolve_v3_codex_samples_root() -> Result<PathBuf, String> {
 
 /// Single owner of the `<endpointDir>` mapping used below the samples root.
 pub fn format_v3_codex_sample_endpoint_dir(entry_protocol: &str, endpoint: &str) -> String {
-    match (entry_protocol, endpoint) {
-        ("responses", "/v1/responses") => "openai-responses".to_string(),
-        ("openai_chat", "/v1/chat/completions") => "openai-chat-completions".to_string(),
-        ("openai_images", "/v1/images/generations") => "openai-images-generations".to_string(),
-        ("openai_images", "/v1/images/edits") => "openai-images-edits".to_string(),
-        ("anthropic", "/v1/messages") => "anthropic-messages".to_string(),
-        ("gemini", _) => "gemini-generate-content".to_string(),
-        _ => encode_v3_codex_sample_path_segment(
-            endpoint.trim_start_matches('/').replace('/', "-").as_str(),
-        ),
-    }
+    format_v3_codex_sample_endpoint_dir_with(
+        V3_CODEX_SAMPLE_ENDPOINT_DIRS,
+        entry_protocol,
+        endpoint,
+    )
+}
+
+type V3CodexSampleEndpointDirRow = (Option<&'static str>, &'static str, &'static str);
+
+// @table:protocols id=debug.codex_sample_endpoint_dirs direction=debug hit=ordered
+#[rustfmt::skip]
+const V3_CODEX_SAMPLE_ENDPOINT_DIRS: &[V3CodexSampleEndpointDirRow] = &[
+    (Some("/v1/responses"), "responses", "openai-responses"),
+    (Some("/v1/chat/completions"), "openai_chat", "openai-chat-completions"),
+    (Some("/v1/images/generations"), "openai_images", "openai-images-generations"),
+    (Some("/v1/images/edits"), "openai_images", "openai-images-edits"),
+    (Some("/v1/messages"), "anthropic", "anthropic-messages"),
+    (None, "gemini", "gemini-generate-content"),
+];
+
+fn format_v3_codex_sample_endpoint_dir_with(
+    rows: &[V3CodexSampleEndpointDirRow],
+    entry_protocol: &str,
+    endpoint: &str,
+) -> String {
+    routecodex_v3_fsm::ordered(rows, |row| {
+        row.1 == entry_protocol && (row.0.is_none() || row.0 == Some(endpoint))
+    })
+    .map_or_else(
+        || {
+            encode_v3_codex_sample_path_segment(
+                endpoint.trim_start_matches('/').replace('/', "-").as_str(),
+            )
+        },
+        |row| row.2.to_string(),
+    )
 }
 
 /// Single owner of the per-request sample directory segment encoding.
@@ -520,13 +541,12 @@ pub fn encode_v3_codex_sample_path_segment(value: &str) -> String {
                 '_'
             }
         })
-        .collect::<String>()
-        .trim_matches('_')
-        .to_string();
+        .collect::<String>();
+    let path_safe = path_safe.trim_matches('_');
     if path_safe.is_empty() {
         "unknown".to_string()
     } else {
-        path_safe
+        path_safe.to_string()
     }
 }
 
@@ -587,4 +607,47 @@ pub(crate) fn lock_v3_codex_sample_filesystem(samples_root: &Path) -> Result<fs:
     file.lock()
         .map_err(|error| format!("codex sample filesystem lock {}: {error}", path.display()))?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_dir_table_maps_protocol_endpoint_and_wildcard_fallback() {
+        assert_eq!(
+            format_v3_codex_sample_endpoint_dir("responses", "/v1/responses"),
+            "openai-responses"
+        );
+        assert_eq!(
+            format_v3_codex_sample_endpoint_dir("openai_chat", "/v1/chat/completions"),
+            "openai-chat-completions"
+        );
+        assert_eq!(
+            format_v3_codex_sample_endpoint_dir("openai_images", "/v1/images/edits"),
+            "openai-images-edits"
+        );
+        assert_eq!(
+            format_v3_codex_sample_endpoint_dir("gemini", "/v1beta/models/x:generateContent"),
+            "gemini-generate-content"
+        );
+        assert_eq!(
+            format_v3_codex_sample_endpoint_dir("custom", "/v1/other/path"),
+            "v1-other-path"
+        );
+    }
+
+    #[test]
+    fn endpoint_dir_table_row_change_changes_sample_directory() {
+        let rows = [(Some("/v1/responses"), "responses", "table-changed-dir")];
+        assert_eq!(
+            format_v3_codex_sample_endpoint_dir_with(&rows, "responses", "/v1/responses"),
+            "table-changed-dir"
+        );
+        let wildcard_rows = [(None, "gemini", "gemini-wildcard-row")];
+        assert_eq!(
+            format_v3_codex_sample_endpoint_dir_with(&wildcard_rows, "gemini", "/anything"),
+            "gemini-wildcard-row"
+        );
+    }
 }

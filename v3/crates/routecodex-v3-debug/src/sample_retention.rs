@@ -44,11 +44,7 @@ fn visit_v3_codex_sample_child_dirs(dir: &Path, mut visit: impl FnMut(PathBuf)) 
 }
 
 fn sort_request_dirs(dirs: &mut [(PathBuf, SystemTime)]) {
-    dirs.sort_by(|left, right| {
-        left.1
-            .cmp(&right.1)
-            .then_with(|| left.0.as_os_str().cmp(right.0.as_os_str()))
-    });
+    dirs.sort_by(|left, right| (left.1, &left.0).cmp(&(right.1, &right.0)));
 }
 
 /// Keep at most `retention` request directories across every endpoint and port.
