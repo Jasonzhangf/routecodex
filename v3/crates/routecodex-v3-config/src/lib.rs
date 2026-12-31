@@ -89,7 +89,8 @@ pub(crate) fn read_v3_config_01_file_source(
 }
 
 pub fn parse_v3_config_02_authoring(raw: &str) -> Result<V3Config02AuthoringParsed, V3ConfigError> {
-    Ok(toml::from_str(raw)?)
+    let view: V3Config02AuthoringParsedView = toml::from_str(raw)?;
+    Ok(V3Config02AuthoringParsed::from_view(view))
 }
 
 pub(crate) fn validate_v3_config_03_schema_from_v3_config_02(

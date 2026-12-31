@@ -418,7 +418,7 @@ impl V3ManagedLifecycle {
         let mut manifest = snapshot.manifest;
         self.apply_snapshot_authorization_to_manifest(&mut manifest);
         if self.force_console {
-            manifest.debug.log_console = true;
+            manifest.debug_mut().log_console = true;
         }
         let listeners = manifest
             .servers
@@ -448,7 +448,7 @@ impl V3ManagedLifecycle {
         {
             if let Some(port) = listeners.first().map(|listener| listener.port) {
                 if let Some(home) = std::env::var_os("HOME") {
-                    manifest.debug.log_file = Some(
+                    manifest.debug_mut().log_file = Some(
                         PathBuf::from(home)
                             .join(".rcc")
                             .join("logs")
@@ -476,22 +476,23 @@ impl V3ManagedLifecycle {
     fn apply_snapshot_authorization_to_manifest(&self, manifest: &mut V3Config05ManifestPublished) {
         // Preserve explicit config authorization; absent authorization already
         // compiles to false. Explicit lifecycle flags may still opt in below.
+        let debug = manifest.debug_mut();
         if self.force_snapshots {
-            manifest.debug.codex_samples = true;
-            manifest.debug.snapshots = true;
-            manifest.debug.snapshot_direct = true;
+            debug.codex_samples = true;
+            debug.snapshots = true;
+            debug.snapshot_direct = true;
             // 显式 --snap：全量样本（成功+错误），关闭 internal 默认只落错误样本。
-            manifest.debug.full_codex_sampling = true;
+            debug.full_codex_sampling = true;
         }
         if self.force_snapshot_direct {
-            manifest.debug.snapshot_direct = true;
+            debug.snapshot_direct = true;
         }
         if let Some(stages) = self.force_snapshot_stages.as_ref() {
-            manifest.debug.snapshots = true;
-            manifest.debug.codex_samples = true;
-            manifest.debug.snapshot_stages = Some(stages.clone());
+            debug.snapshots = true;
+            debug.codex_samples = true;
+            debug.snapshot_stages = Some(stages.clone());
             // 显式 --snap-stages：全量样本，关闭只落错误样本模式。
-            manifest.debug.full_codex_sampling = true;
+            debug.full_codex_sampling = true;
         }
     }
 

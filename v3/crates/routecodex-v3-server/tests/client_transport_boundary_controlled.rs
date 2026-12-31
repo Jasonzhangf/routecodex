@@ -203,7 +203,7 @@ async fn start_controlled_entry_with_timeout_and_budget(
     });
     let mut manifest = manifest(free_port(), upstream_addr.port());
     if let Some(residence_timeout_ms) = residence_timeout_ms {
-        for server in manifest.servers.values_mut() {
+        for server in manifest.test_view_mut().servers.values_mut() {
             server
                 .execution
                 .as_mut()

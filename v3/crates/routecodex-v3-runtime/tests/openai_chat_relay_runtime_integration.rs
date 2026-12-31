@@ -360,6 +360,7 @@ async fn shared_relay_first_frame_deadline_projects_typed_failure_after_reselect
     let server_id = "shared-relay-first-frame-deadline";
     let mut manifest = manifest_with_two_providers_for_scope(server_id, true);
     manifest
+        .test_view_mut()
         .servers
         .get_mut(server_id)
         .expect("shared relay test server")
@@ -368,7 +369,7 @@ async fn shared_relay_first_frame_deadline_projects_typed_failure_after_reselect
         .expect("execution policy")
         .attempt_store
         .residence_timeout_ms = 250;
-    for provider in manifest.providers.values_mut() {
+    for provider in manifest.test_view_mut().providers.values_mut() {
         provider.request_timeout_ms = 250;
         provider.sse_first_frame_timeout_ms = Some(250);
     }

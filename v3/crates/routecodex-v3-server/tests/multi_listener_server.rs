@@ -401,7 +401,7 @@ async fn entry_protocol_binding_dispatches_relay_without_body_leakage() {
     .await;
     std::env::set_var("V3_P6_TEST_KEY", "secret-entry-binding");
     let mut manifest = p6_manifest(free_port(), free_port(), &provider_base_url);
-    for server in manifest.servers.values_mut() {
+    for server in manifest.test_view_mut().servers.values_mut() {
         server.endpoints = vec![
             "responses".to_string(),
             "anthropic".to_string(),
@@ -443,7 +443,7 @@ async fn entry_protocol_binding_dispatches_relay_without_body_leakage() {
     assert!(capture.body.get("metadata_center").is_none());
 
     let mut disabled_manifest = p6_manifest(free_port(), free_port(), &provider_base_url);
-    for server in disabled_manifest.servers.values_mut() {
+    for server in disabled_manifest.test_view_mut().servers.values_mut() {
         server.endpoints = vec!["responses".to_string()];
     }
     let disabled_handle = spawn_v3_server_aggregate(disabled_manifest).await.unwrap();

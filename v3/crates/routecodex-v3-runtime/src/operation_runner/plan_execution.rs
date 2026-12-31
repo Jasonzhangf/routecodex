@@ -1156,6 +1156,7 @@ targets = [{ kind = "forwarder", id = "responses", priority = 1 }]
     .expect("parse authoring");
     let mut manifest = compile_v3_config_05_manifest(authoring).expect("compile manifest");
     manifest
+        .test_view_mut()
         .providers
         .get_mut("xingchiapi")
         .expect("xingchiapi provider")

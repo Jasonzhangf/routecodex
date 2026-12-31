@@ -787,7 +787,7 @@ targets = [{{ kind = "provider_model", provider = "rot", model = "m", priority =
         routecodex_v3_config::parse_v3_config_02_authoring(&source).unwrap(),
     )
     .unwrap();
-    manifest.providers
+    manifest.providers.clone()
 }
 
 fn temp_rotation_path(label: &str) -> std::path::PathBuf {

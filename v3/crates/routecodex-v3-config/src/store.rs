@@ -104,8 +104,8 @@ pub(crate) fn build_v3_config_loaded_snapshot(
 ) -> Result<V3ConfigLoadedSnapshot, V3ConfigError> {
     let validated = validate_v3_config_03_schema_from_v3_config_02(authoring)?;
     let mut registry = build_v3_config_04_resource_registry_from_v3_config_03(validated)?;
-    let mut admin_webui = registry.admin_webui.take();
-    let runtime = registry.runtime.clone();
+    let mut admin_webui = registry.view.admin_webui.take();
+    let runtime = registry.view.runtime.clone();
     let mut manifest = publish_v3_config_05_manifest_from_v3_config_04(registry)?;
     crate::apply_v3_config_environment_overrides(&mut manifest, &mut admin_webui)?;
     Ok(V3ConfigLoadedSnapshot {

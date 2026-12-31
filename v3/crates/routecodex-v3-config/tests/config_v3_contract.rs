@@ -11,7 +11,9 @@ fn issue2f2ab62_internal_defaults_compile_with_supported_error_semantics() {
     // The shipped base intentionally has no servers/providers. Supply the existing
     // public consumer fixture, preserving the complete shipped Error authoring.
     let mut authoring = parse_v3_config_02_authoring(FULL_CONFIG).unwrap();
-    authoring.error = routecodex_v3_config::internal::v3_internal_user_config_authoring().error;
+    authoring.error = routecodex_v3_config::internal::v3_internal_user_config_authoring()
+        .error
+        .clone();
     let manifest = compile_v3_config_05_manifest(authoring).unwrap();
     assert!(manifest.error.policies.is_empty());
     assert!(!FULL_CONFIG.contains("semantic_error_policy"));
@@ -1531,7 +1533,7 @@ fn enforces_hook_resource_and_optional_contracts() {
     );
     let manifest =
         compile_v3_config_05_manifest(parse_v3_config_02_authoring(&raw).unwrap()).unwrap();
-    let hooks = &manifest.hub_v1.unwrap().hooks;
+    let hooks = &manifest.hub_v1.as_ref().unwrap().hooks;
     assert!(hooks.windows(2).all(|pair| {
         (pair[0].priority, pair[0].order, pair[0].hook_id.as_str())
             <= (pair[1].priority, pair[1].order, pair[1].hook_id.as_str())
