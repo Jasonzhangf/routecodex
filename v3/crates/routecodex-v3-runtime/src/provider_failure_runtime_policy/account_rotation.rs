@@ -11,11 +11,11 @@ use routecodex_v3_provider_responses::transport_handoff::{
     V3ProviderTransportSendGuardStage,
 };
 use routecodex_v3_provider_responses::{
-    V3ProviderError, V3ProviderKeyRef, V3ProviderResp14Raw, V3ProviderSchedulingReader,
-    V3Transport13ResponsesRequest,
+    V3ProviderError, V3ProviderKeyRef, V3ProviderResp14Raw, V3Transport13ResponsesRequest,
 };
 use routecodex_v3_target::{
     V3ActiveKeySelectionState, V3Target09CandidateSetExpanded, V3Target10ConcreteProviderSelected,
+    V3TargetSchedulingReader,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
@@ -81,7 +81,7 @@ fn decide_backfill_action(
     )
 }
 
-pub(crate) fn reconcile_unavailable_rotation_windows<R: V3ProviderSchedulingReader>(
+pub(crate) fn reconcile_unavailable_rotation_windows<R: V3TargetSchedulingReader>(
     expanded: &V3Target09CandidateSetExpanded,
     scheduling: &R,
     active_keys: Option<&V3ActiveKeySelectionState>,

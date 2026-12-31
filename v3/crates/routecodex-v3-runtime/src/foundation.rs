@@ -13,7 +13,7 @@ use routecodex_v3_error::{
     V3Error06ClientProjected, V3ErrorActionScope, V3ErrorSourceKind, V3HttpBoundaryErrorKind,
 };
 use routecodex_v3_provider_responses::V3ProviderAvailabilityReader;
-use routecodex_v3_target::{V3AvailabilitySchedulingAdapter, V3TargetInterpreter};
+use routecodex_v3_target::V3TargetInterpreter;
 use routecodex_v3_virtual_router::V3VirtualRouter;
 use serde_json::{json, Value};
 
@@ -315,8 +315,7 @@ pub fn execute_v3_p5_routing_runtime<R: V3ProviderAvailabilityReader>(
     if let Err(error) = debug.record_node_event(&scope, "V3Target09CandidateSetExpanded", "expanded", Some(json!({"candidate_count": expanded.candidates.len(), "route_target_index": expanded.route.target_index}))) {
         return project_v3_debug_failure("V3Target09CandidateSetExpanded", error);
     }
-    let scheduling = V3AvailabilitySchedulingAdapter::new(availability);
-    match target.select_available_with_health(expanded, &scheduling, 0, deterministic_sample) {
+    match target.select_available_with_health(expanded, availability, 0, deterministic_sample) {
         Ok(selected) => {
             for candidate in &selected.unavailable_candidates {
                 if let Err(error) = debug.record_node_event(

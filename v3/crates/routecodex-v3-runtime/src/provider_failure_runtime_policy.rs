@@ -9,12 +9,12 @@ use routecodex_v3_error::{
 };
 use routecodex_v3_provider_responses::{
     V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader, V3ProviderBodyReadFailure,
-    V3ProviderError, V3ProviderFailureRecord, V3ProviderHealthStore,
-    V3ProviderSchedulingProjection, V3ProviderSchedulingReader, V3ResponsesProviderTarget,
+    V3ProviderError, V3ProviderFailureRecord, V3ProviderHealthStore, V3ResponsesProviderTarget,
 };
 use routecodex_v3_target::{
     V3ActiveKeySelectionContext, V3Target09CandidateSetExpanded,
     V3Target10ConcreteProviderSelected, V3TargetCandidate, V3TargetExhaustion, V3TargetInterpreter,
+    V3TargetSchedulingReader,
 };
 use routecodex_v3_virtual_router::{V3Router07OpaqueTargetHitOnce, V3VirtualRouter};
 use serde_json::Value;
@@ -1063,69 +1063,32 @@ struct V3SessionGlobalSchedulingReader<'health> {
     reserved_control: Option<&'health crate::execution_control::V3RequestExecutionControl>,
 }
 
-impl V3ProviderSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
-    fn scheduling_projection_for_interface(
+impl V3TargetSchedulingReader for V3SessionGlobalSchedulingReader<'_> {
+    fn target_availability_for_interface(
         &self,
-        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
+        provider_id: &str,
         interface_id: &str,
-        priority: i32,
-        base_weight: u32,
+        auth_alias: Option<&str>,
+        model_id: Option<&str>,
         now_ms: u64,
-    ) -> V3ProviderSchedulingProjection {
-        let routecodex_v3_provider_responses::V3ProviderKeyRef {
+    ) -> V3ProviderAvailabilityProjection {
+        let mut projection = self.global.availability_for_interface(
             provider_id,
+            interface_id,
             auth_alias,
             model_id,
-        } = key_ref;
-        let mut projection = self.global.scheduling_projection_for_interface(
-            routecodex_v3_provider_responses::V3ProviderKeyRef::new(
-                provider_id,
-                auth_alias,
-                model_id,
-            ),
-            interface_id,
-            priority,
-            base_weight,
             now_ms,
         );
         let session = self.session.availability_for_interface(
             provider_id,
             interface_id,
-            Some(auth_alias),
-            Some(model_id),
+            auth_alias,
+            model_id,
             now_ms,
         );
         projection.blocked_scopes.extend(session.blocked_scopes);
         projection.available = projection.available && session.available;
         projection
-    }
-
-    fn scheduling_cooldown_until_ms_for_interface(
-        &self,
-        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
-        interface_id: &str,
-    ) -> Option<u64> {
-        self.global
-            .scheduling_cooldown_until_ms_for_interface(key_ref, interface_id)
-    }
-
-    fn scheduling_is_manual_hold_for_interface(
-        &self,
-        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
-        interface_id: &str,
-        now_ms: u64,
-    ) -> bool {
-        self.global
-            .scheduling_is_manual_hold_for_interface(key_ref, interface_id, now_ms)
-    }
-
-    fn scheduling_has_manual_hold_entry_for_interface(
-        &self,
-        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
-        interface_id: &str,
-    ) -> bool {
-        self.global
-            .scheduling_has_manual_hold_entry_for_interface(key_ref, interface_id)
     }
 
     fn in_flight_count(&self, provider_id: &str, auth_alias: &str) -> usize {
@@ -1242,53 +1205,6 @@ impl V3ProviderFailureRuntimeHealth {
 
 /// Observation time belongs to the health owner. Request residence and actual
 /// transport time remain independent of this injected dependency.
-impl V3ProviderSchedulingReader for V3ProviderFailureRuntimeHealth {
-    fn scheduling_projection_for_interface(
-        &self,
-        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
-        interface_id: &str,
-        priority: i32,
-        base_weight: u32,
-        now_ms: u64,
-    ) -> V3ProviderSchedulingProjection {
-        self.store.scheduling_projection_for_interface(
-            key_ref,
-            interface_id,
-            priority,
-            base_weight,
-            now_ms,
-        )
-    }
-
-    fn scheduling_cooldown_until_ms_for_interface(
-        &self,
-        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
-        interface_id: &str,
-    ) -> Option<u64> {
-        self.store
-            .scheduling_cooldown_until_ms_for_interface(key_ref, interface_id)
-    }
-
-    fn scheduling_is_manual_hold_for_interface(
-        &self,
-        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
-        interface_id: &str,
-        now_ms: u64,
-    ) -> bool {
-        self.store
-            .scheduling_is_manual_hold_for_interface(key_ref, interface_id, now_ms)
-    }
-
-    fn scheduling_has_manual_hold_entry_for_interface(
-        &self,
-        key_ref: routecodex_v3_provider_responses::V3ProviderKeyRef<'_>,
-        interface_id: &str,
-    ) -> bool {
-        self.store
-            .scheduling_has_manual_hold_entry_for_interface(key_ref, interface_id)
-    }
-}
-
 mod health;
 
 impl From<V3ProviderHealthStore> for V3ProviderFailureRuntimeHealth {

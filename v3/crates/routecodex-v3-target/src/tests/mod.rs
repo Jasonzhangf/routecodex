@@ -34,10 +34,6 @@ impl V3ProviderAvailabilityReader for Availability {
             model_id.unwrap_or("")
         );
         V3ProviderAvailabilityProjection {
-            provider_id: provider_id.into(),
-            interface_id: interface_id.into(),
-            auth_alias: auth_alias.map(Into::into),
-            model_id: model_id.map(Into::into),
             available: !self.blocked.contains(&label),
             blocked_scopes: self
                 .blocked

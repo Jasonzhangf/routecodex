@@ -1624,15 +1624,11 @@ async fn active_keys_status(
             .iter()
             .map(|member| json!({"provider":member.provider,"alias":member.alias}))
             .collect::<Vec<_>>();
-        let health = snapshot.order.iter().map(|identity| {
-            let (eligible, reason, score_milli) = state.provider_health.active_key_health_status(identity, current_epoch_ms());
-            json!({"provider_id":identity.provider_id,"interface_id":identity.interface_id,"model_id":identity.model_id,"auth_alias":identity.auth_alias,"eligible":eligible,"reason":reason,"score_milli":score_milli})
-        }).collect::<Vec<_>>();
         let members = match active_keys.member_projections(&scope) {
             Ok(members) => members,
             Err(error) => return json_response(500, json!({"error":error.to_string()})),
         };
-        pools.push(json!({"routing_group_id":scope.routing_group_id,"pool_id":scope.pool_id,"strategy":snapshot.strategy,"configured_members":configured_members,"order":order,"held":held,"health":health,"members":members,"persistence_error":snapshot.persistence_error}));
+        pools.push(json!({"routing_group_id":scope.routing_group_id,"pool_id":scope.pool_id,"strategy":snapshot.strategy,"configured_members":configured_members,"order":order,"held":held,"members":members,"persistence_error":snapshot.persistence_error}));
     }
     json_response(200, json!({"pools":pools}))
 }

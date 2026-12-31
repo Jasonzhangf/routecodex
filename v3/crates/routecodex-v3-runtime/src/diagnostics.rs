@@ -75,22 +75,18 @@ pub fn project_v3_virtual_router_dry_run_with_account_state<R: V3ProviderAvailab
     now_ms: u64,
     account_state: Option<&V3ActiveKeySelectionState>,
 ) -> Result<Value, String> {
-    let scheduling = routecodex_v3_target::V3AvailabilitySchedulingAdapter::new(availability);
     project_v3_virtual_router_dry_run_with_scheduling_and_availability(
         manifest,
         server_id,
         input,
-        &scheduling,
+        availability,
         availability,
         now_ms,
         account_state,
     )
 }
 
-pub fn project_v3_virtual_router_dry_run_with_scheduling<
-    R: V3ProviderAvailabilityReader
-        + routecodex_v3_provider_responses::key_health::V3ProviderSchedulingReader,
->(
+pub fn project_v3_virtual_router_dry_run_with_scheduling<R: V3ProviderAvailabilityReader>(
     manifest: &V3Config05ManifestPublished,
     server_id: &str,
     input: &Value,
@@ -110,7 +106,7 @@ pub fn project_v3_virtual_router_dry_run_with_scheduling<
 }
 
 fn project_v3_virtual_router_dry_run_with_scheduling_and_availability<
-    S: routecodex_v3_provider_responses::key_health::V3ProviderSchedulingReader,
+    S: routecodex_v3_target::V3TargetSchedulingReader,
     A: V3ProviderAvailabilityReader,
 >(
     manifest: &V3Config05ManifestPublished,
@@ -669,7 +665,7 @@ mod tests {
     use super::*;
     use routecodex_v3_config::{compile_v3_config_05_manifest, parse_v3_config_02_authoring};
     use routecodex_v3_provider_responses::{
-        V3ProviderAllAvailable, V3ProviderAvailabilityProjection,
+        V3ProviderAvailabilityProjection, V3ProviderHealthStore,
     };
 
     #[test]
@@ -704,9 +700,13 @@ targets = [{ kind = "provider_model", provider = "test", model = "test", key = "
         )
         .expect("config");
         let manifest = compile_v3_config_05_manifest(authoring).expect("manifest");
-        let status =
-            project_v3_virtual_router_status(&manifest, "a", &V3ProviderAllAvailable, 1_000)
-                .expect("status");
+        let status = project_v3_virtual_router_status(
+            &manifest,
+            "a",
+            &V3ProviderHealthStore::default(),
+            1_000,
+        )
+        .expect("status");
         assert_eq!(
             status["routes"]["gateway"]["pools"][0]["routeName"],
             "gateway"
@@ -759,9 +759,13 @@ targets = [{ kind = "provider_model", provider = "test", model = "test", key = "
             .contains("provider_key:test:key1:test"));
         assert_eq!(cooled["health"]["source"], "process_local_provider_health");
 
-        let recovered =
-            project_v3_virtual_router_status(&manifest, "a", &V3ProviderAllAvailable, 3_002)
-                .expect("fresh status");
+        let recovered = project_v3_virtual_router_status(
+            &manifest,
+            "a",
+            &V3ProviderHealthStore::default(),
+            3_002,
+        )
+        .expect("fresh status");
         assert_eq!(
             recovered["routes"]["gateway"]["pools"][0]["availableTargets"][0],
             "test.default.key1.test"
@@ -938,10 +942,6 @@ targets = [{ kind = "provider_model", provider = "multi", model = "m", key = "k"
                 .iter()
                 .any(|(iface, alias)| *iface == interface_id && Some(*alias) == auth_alias);
             V3ProviderAvailabilityProjection {
-                provider_id: provider_id.to_string(),
-                interface_id: interface_id.to_string(),
-                auth_alias: auth_alias.map(str::to_string),
-                model_id: model_id.map(str::to_string),
                 available: !blocked,
                 blocked_scopes: blocked
                     .then(|| {
@@ -992,10 +992,6 @@ targets = [{ kind = "provider_model", provider = "multi", model = "m", key = "k"
         ) -> V3ProviderAvailabilityProjection {
             let blocked = now_ms < self.until_ms;
             V3ProviderAvailabilityProjection {
-                provider_id: provider_id.to_string(),
-                interface_id: "default".to_string(),
-                auth_alias: auth_alias.map(str::to_string),
-                model_id: model_id.map(str::to_string),
                 available: !blocked,
                 blocked_scopes: blocked
                     .then(|| {
@@ -1024,10 +1020,6 @@ targets = [{ kind = "provider_model", provider = "multi", model = "m", key = "k"
         ) -> V3ProviderAvailabilityProjection {
             let blocked = auth_alias == Some("key1");
             V3ProviderAvailabilityProjection {
-                provider_id: provider_id.to_string(),
-                interface_id: "default".to_string(),
-                auth_alias: auth_alias.map(str::to_string),
-                model_id: model_id.map(str::to_string),
                 available: !blocked,
                 blocked_scopes: blocked
                     .then(|| {
@@ -1083,7 +1075,7 @@ targets = [{ kind = "provider_model", provider = "test", model = "test", key = "
             &manifest,
             "a",
             &input,
-            &V3ProviderAllAvailable,
+            &V3ProviderHealthStore::default(),
             1_000,
         )
         .expect("dry-run");
@@ -1148,7 +1140,7 @@ targets = [
                 &manifest,
                 "dry-run-rr",
                 &input,
-                &V3ProviderAllAvailable,
+                &V3ProviderHealthStore::default(),
                 1_000,
             )
             .unwrap_or_else(|error| panic!("dry-run {label}: {error}"))["decision"]
