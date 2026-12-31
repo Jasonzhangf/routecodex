@@ -21,10 +21,21 @@ pub fn provider_directory(config_dir: &Path) -> PathBuf {
     config_dir.join("provider")
 }
 
-pub fn provider_config_file_path(config_dir: &Path, provider_id: &str) -> PathBuf {
-    provider_directory(config_dir)
+/// provider id 直接作为目录名：只允许单个安全路径段。
+pub fn validate_provider_id(provider_id: &str) -> Result<(), String> {
+    if is_path_safe_provider_id(provider_id) {
+        return Ok(());
+    }
+    Err(format!(
+        "invalid provider id {provider_id:?}: must be a single path segment without separators"
+    ))
+}
+
+pub fn provider_config_file_path(config_dir: &Path, provider_id: &str) -> Result<PathBuf, String> {
+    validate_provider_id(provider_id)?;
+    Ok(provider_directory(config_dir)
         .join(provider_id)
-        .join(V2_PROVIDER_CONFIG_FILE_NAME)
+        .join(V2_PROVIDER_CONFIG_FILE_NAME))
 }
 
 /// 扫描 provider 目录下全部已存在配置文件的 provider id（字典序）。
@@ -59,7 +70,7 @@ pub fn read_provider_file(
     config_dir: &Path,
     provider_id: &str,
 ) -> Result<ProviderFileEntry, String> {
-    let path = provider_config_file_path(config_dir, provider_id);
+    let path = provider_config_file_path(config_dir, provider_id)?;
     let raw = std::fs::read_to_string(&path)
         .map_err(|error| format!("provider config {} read failed: {error}", path.display()))?;
     let config = parse_v2_provider_config_file(&raw)
@@ -72,22 +83,22 @@ pub fn read_provider_file(
 }
 
 /// 原子写入 provider 文件（tmp + rename），文件已存在时先备份。
+/// 只接受 `validate_provider_write` 签发的校验通过凭证，禁止绕过编译链直接落盘。
 pub fn write_provider_file(
     config_dir: &Path,
-    provider_id: &str,
-    config: &V2ProviderConfigFile,
+    candidate: &ValidatedProviderWrite,
 ) -> Result<PathBuf, String> {
-    write_provider_file_with_backup(config_dir, provider_id, config).map(|(path, _)| path)
+    write_provider_file_with_backup(config_dir, candidate).map(|(path, _)| path)
 }
 
 /// 同 `write_provider_file`，但把替换前生成的备份路径一并返回，供 revision 审计记录。
 /// 新建（目标文件不存在）时备份为 `None`。
 pub fn write_provider_file_with_backup(
     config_dir: &Path,
-    provider_id: &str,
-    config: &V2ProviderConfigFile,
+    candidate: &ValidatedProviderWrite,
 ) -> Result<(PathBuf, Option<PathBuf>), String> {
-    let path = provider_config_file_path(config_dir, provider_id);
+    validate_provider_id(candidate.provider_id())?;
+    let path = provider_config_file_path(config_dir, candidate.provider_id())?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("create provider dir {} failed: {error}", parent.display()))?;
@@ -97,7 +108,7 @@ pub fn write_provider_file_with_backup(
     } else {
         None
     };
-    let raw = generate_v2_provider_config_file(config)
+    let raw = generate_v2_provider_config_file(candidate.config())
         .map_err(|error| format!("generate provider config failed: {error}"))?;
     write_atomic_with_sync(&path, "toml", raw.as_bytes())
         .map_err(|error| format!("atomic replace provider {} failed: {error}", path.display()))?;
@@ -110,8 +121,11 @@ pub fn delete_provider_directory(
     config_dir: &Path,
     provider_id: &str,
 ) -> Result<Option<(PathBuf, PathBuf)>, String> {
-    let directory = provider_directory(config_dir).join(provider_id);
-    let path = provider_config_file_path(config_dir, provider_id);
+    let path = provider_config_file_path(config_dir, provider_id)?;
+    let directory = path
+        .parent()
+        .ok_or_else(|| format!("provider config path {} has no parent", path.display()))?
+        .to_path_buf();
     if !path.is_file() {
         return Ok(None);
     }
@@ -132,7 +146,7 @@ pub fn backup_provider_file_for_delete(
     config_dir: &Path,
     provider_id: &str,
 ) -> Result<PathBuf, String> {
-    let path = provider_config_file_path(config_dir, provider_id);
+    let path = provider_config_file_path(config_dir, provider_id)?;
     let raw = std::fs::read(&path)
         .map_err(|error| format!("read for backup {} failed: {error}", path.display()))?;
     let directory = config_dir.join("state").join("provider-backups");
@@ -149,14 +163,14 @@ pub fn backup_provider_file_for_delete(
 
 /// provider 文件内容的 sha256（十六进制）；文件不存在时返回 `"absent"`，
 /// 与 `RevisionStore` 既有 `source_sha256` 语义一致（记录被替换前的真实内容）。
-pub fn provider_file_source_sha256(config_dir: &Path, provider_id: &str) -> String {
-    let path = provider_config_file_path(config_dir, provider_id);
+pub fn provider_file_source_sha256(config_dir: &Path, provider_id: &str) -> Result<String, String> {
+    let path = provider_config_file_path(config_dir, provider_id)?;
     match std::fs::read(&path) {
         Ok(raw) => {
             use sha2::{Digest, Sha256};
-            format!("{:x}", Sha256::digest(&raw))
+            Ok(format!("{:x}", Sha256::digest(&raw)))
         }
-        Err(_) => "absent".to_string(),
+        Err(_) => Ok("absent".to_string()),
     }
 }
 
@@ -185,6 +199,45 @@ pub struct ProviderCandidateValidation {
     pub errors: Vec<ProviderFieldError>,
     /// 真实编译链返回的原始错误文本（含语义错误细节），未通过时为 Some。
     pub compile_error: Option<String>,
+}
+
+/// 校验通过的 provider 写入凭证。字段私有，只能由 `validate_provider_write`
+/// 在契约检查与真实编译链都通过后签发；落盘 API 只接受该凭证。
+#[derive(Debug, Clone)]
+pub struct ValidatedProviderWrite {
+    provider_id: String,
+    config: V2ProviderConfigFile,
+    validation: ProviderCandidateValidation,
+}
+
+impl ValidatedProviderWrite {
+    pub fn provider_id(&self) -> &str {
+        &self.provider_id
+    }
+
+    pub fn validation(&self) -> &ProviderCandidateValidation {
+        &self.validation
+    }
+
+    fn config(&self) -> &V2ProviderConfigFile {
+        &self.config
+    }
+}
+
+/// 校验候选并签发不可伪造的写入凭证；失败时返回完整校验结果。
+pub fn validate_provider_write(
+    provider_id: &str,
+    config: &V2ProviderConfigFile,
+) -> Result<ValidatedProviderWrite, ProviderCandidateValidation> {
+    let validation = validate_provider_candidate(provider_id, config);
+    if !validation.ok {
+        return Err(validation);
+    }
+    Ok(ValidatedProviderWrite {
+        provider_id: provider_id.to_string(),
+        config: config.clone(),
+        validation,
+    })
 }
 
 /// 候选 provider 校验（不落盘到 config_dir，不修改任何既有配置）。

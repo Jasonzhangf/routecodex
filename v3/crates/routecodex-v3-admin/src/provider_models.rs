@@ -22,7 +22,7 @@ use axum::{Json, Router};
 use routecodex_v3_config::V2ProviderModelConfig;
 use routecodex_v3_config_mgmt::provider::{
     compile_provider_candidate_manifest, provider_file_source_sha256, read_provider_file,
-    validate_provider_candidate, write_provider_file_with_backup, V2_PROVIDER_CONFIG_FILE_NAME,
+    validate_provider_write, write_provider_file_with_backup, V2_PROVIDER_CONFIG_FILE_NAME,
 };
 use routecodex_v3_provider_responses::{
     build_v3_provider_global_request, ProviderResponsesTransport, ResponsesTransport,
@@ -152,13 +152,17 @@ async fn mutate_provider_models(
         ));
     }
 
-    let validation = validate_provider_candidate(&id, &config);
-    if !validation.ok {
-        return Err(candidate_invalid_error(&validation));
-    }
-    let source_sha256 = provider_file_source_sha256(&config_dir, &id);
+    let validated = validate_provider_write(&id, &config)
+        .map_err(|validation| candidate_invalid_error(&validation))?;
+    let source_sha256 = provider_file_source_sha256(&config_dir, &id).map_err(|error| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "provider_hash_failed",
+            error,
+        )
+    })?;
     let (path, backup) =
-        write_provider_file_with_backup(&config_dir, &id, &config).map_err(|error| {
+        write_provider_file_with_backup(&config_dir, &validated).map_err(|error| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "provider_write_failed",

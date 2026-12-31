@@ -16,7 +16,8 @@ pub use forwarder::{
 };
 pub use provider::{
     list_provider_ids, provider_config_file_path, provider_directory, read_provider_file,
-    write_provider_file, ProviderFileEntry, V2_PROVIDER_CONFIG_FILE_NAME,
+    validate_provider_id, validate_provider_write, write_provider_file, ProviderFileEntry,
+    ValidatedProviderWrite, V2_PROVIDER_CONFIG_FILE_NAME,
 };
 pub use route::{
     apply_route_group_view_to_authoring, apply_user_route_group_view, bind_user_route_member,

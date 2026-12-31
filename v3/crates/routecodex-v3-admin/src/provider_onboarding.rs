@@ -17,8 +17,9 @@ use routecodex_v3_config::V2ProviderConfigFile;
 use routecodex_v3_config_mgmt::provider::{
     compile_provider_candidate_manifest, delete_provider_directory,
     parse_provider_config_documents, provider_file_source_sha256, read_provider_file,
-    validate_provider_candidate, write_provider_file_with_backup, ProviderCandidateValidation,
-    ProviderFieldError, V2_PROVIDER_CONFIG_FILE_NAME,
+    validate_provider_candidate, validate_provider_id, validate_provider_write,
+    write_provider_file_with_backup, ProviderCandidateValidation, ProviderFieldError,
+    ValidatedProviderWrite, V2_PROVIDER_CONFIG_FILE_NAME,
 };
 use routecodex_v3_config_mgmt::{bind_user_route_member, user_route_groups_from_selection};
 use routecodex_v3_provider_responses::discover_v3_provider_model_entries;
@@ -151,15 +152,22 @@ fn write_provider(
     id: &str,
     request: WriteProviderRequest,
 ) -> Result<Json<Value>, ApiError> {
+    validate_provider_id(id)
+        .map_err(|error| api_error(StatusCode::BAD_REQUEST, "provider_id_invalid", error))?;
     let config_dir = config_dir(state);
     let existed = read_provider_file(&config_dir, id).is_ok();
-    let validation = validate_provider_candidate(id, &request.config);
-    if !validation.ok {
-        return Err(candidate_invalid_error(&validation));
-    }
-    let source_sha256 = provider_file_source_sha256(&config_dir, id);
-    let (path, backup) = write_provider_file_with_backup(&config_dir, id, &request.config)
-        .map_err(|error| {
+    let validated = validate_provider_write(id, &request.config)
+        .map_err(|validation| candidate_invalid_error(&validation))?;
+    let validation = validated.validation();
+    let source_sha256 = provider_file_source_sha256(&config_dir, id).map_err(|error| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "provider_hash_failed",
+            error,
+        )
+    })?;
+    let (path, backup) =
+        write_provider_file_with_backup(&config_dir, &validated).map_err(|error| {
             api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "provider_write_failed",
@@ -190,8 +198,8 @@ fn write_provider(
         "ok": true,
         "provider_id": id,
         "created": !existed,
-        "normalized_type": validation.normalized_type,
-        "models": validation.models,
+        "normalized_type": validation.normalized_type.clone(),
+        "models": validation.models.clone(),
         "path": path.display().to_string(),
         "backup": backup.map(|path| path.display().to_string()),
         "source_sha256": source_sha256,
@@ -208,6 +216,8 @@ async fn delete_provider(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<Value>, ApiError> {
+    validate_provider_id(&id)
+        .map_err(|error| api_error(StatusCode::BAD_REQUEST, "provider_id_invalid", error))?;
     let config_dir = config_dir(&state);
     if read_provider_file(&config_dir, &id).is_err() {
         return Err(api_error(
@@ -239,7 +249,13 @@ async fn delete_provider(
             })),
         ));
     }
-    let source_sha256 = provider_file_source_sha256(&config_dir, &id);
+    let source_sha256 = provider_file_source_sha256(&config_dir, &id).map_err(|error| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "provider_hash_failed",
+            error,
+        )
+    })?;
     let removed = delete_provider_directory(&config_dir, &id).map_err(|error| {
         api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -507,7 +523,7 @@ async fn import_providers(
     }
 
     let mut items: Vec<ImportItemResult> = Vec::with_capacity(candidates.len());
-    let mut writable: Vec<(usize, String, V2ProviderConfigFile)> = Vec::new();
+    let mut writable: Vec<(usize, String, ValidatedProviderWrite)> = Vec::new();
     let mut failed_texts: Vec<String> = Vec::new();
     for candidate in &mut candidates {
         let index = candidate.index;
@@ -554,23 +570,25 @@ async fn import_providers(
             .config
             .take()
             .expect("parsed candidate carries a config");
-        let validation = validate_provider_candidate(&id, &config);
-        if !validation.ok {
-            failed_texts.push(candidate.text.clone());
-            items.push(ImportItemResult {
-                index,
-                provider_id: Some(id),
-                ok: false,
-                retryable: true,
-                errors: validation.errors,
-                parse_error: None,
-                compile_error: validation.compile_error,
-                written: false,
-                revision_seq: None,
-                backup: None,
-            });
-            continue;
-        }
+        let validated = match validate_provider_write(&id, &config) {
+            Ok(validated) => validated,
+            Err(validation) => {
+                failed_texts.push(candidate.text.clone());
+                items.push(ImportItemResult {
+                    index,
+                    provider_id: Some(id),
+                    ok: false,
+                    retryable: true,
+                    errors: validation.errors,
+                    parse_error: None,
+                    compile_error: validation.compile_error,
+                    written: false,
+                    revision_seq: None,
+                    backup: None,
+                });
+                continue;
+            }
+        };
         items.push(ImportItemResult {
             index,
             provider_id: Some(id.clone()),
@@ -583,7 +601,7 @@ async fn import_providers(
             revision_seq: None,
             backup: None,
         });
-        writable.push((index, id, config));
+        writable.push((index, id, validated));
     }
 
     let mut written = 0;
@@ -592,10 +610,30 @@ async fn import_providers(
             .reason
             .clone()
             .unwrap_or_else(|| "webui provider import".to_string());
-        for (index, id, config) in &writable {
-            let source_sha256 = provider_file_source_sha256(&config_dir, id);
+        for (index, id, validated) in &writable {
+            let source_sha256 = match provider_file_source_sha256(&config_dir, id) {
+                Ok(value) => value,
+                Err(error) => {
+                    if let Some(item) = items.iter_mut().find(|item| item.index == *index) {
+                        item.ok = false;
+                        item.retryable = true;
+                        item.errors.push(ProviderFieldError {
+                            field: "provider_file".to_string(),
+                            message: error,
+                            source: "write".to_string(),
+                        });
+                    }
+                    if let Some(candidate) = candidates
+                        .iter()
+                        .find(|candidate| candidate.index == *index)
+                    {
+                        failed_texts.push(candidate.text.clone());
+                    }
+                    continue;
+                }
+            };
             let (backup, write_error) =
-                match write_provider_file_with_backup(&config_dir, id, config) {
+                match write_provider_file_with_backup(&config_dir, validated) {
                     Ok((_path, backup)) => (backup, None),
                     Err(error) => (None, Some(error)),
                 };
