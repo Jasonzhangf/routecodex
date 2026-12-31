@@ -271,7 +271,7 @@ mod tests {
         assert_eq!(report["ontology"]["receipt"]["status"], "ok");
         assert_eq!(
             report["ontology"]["write_guards"].as_array().unwrap().len(),
-            4
+            8
         );
         assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 14);
         assert_eq!(

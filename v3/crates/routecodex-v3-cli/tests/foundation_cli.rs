@@ -180,11 +180,14 @@ fn inspect_command_outputs_ontology_and_native_chip_chains_json() {
         let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["sdk"], "pipeline_runtime@0.4.0");
         assert_eq!(report["ontology"]["receipt"]["status"], "ok");
-        assert_eq!(report["ontology"]["objects"].as_array().unwrap().len(), 9);
-        assert_eq!(report["ontology"]["relations"].as_array().unwrap().len(), 9);
+        assert_eq!(report["ontology"]["objects"].as_array().unwrap().len(), 18);
+        assert_eq!(
+            report["ontology"]["relations"].as_array().unwrap().len(),
+            14
+        );
         assert_eq!(
             report["ontology"]["write_guards"].as_array().unwrap().len(),
-            4
+            8
         );
         assert_eq!(report["native_chip_chains"].as_array().unwrap().len(), 14);
         for graph_key in ["request", "response", "error"] {

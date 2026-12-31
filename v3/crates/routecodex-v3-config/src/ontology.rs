@@ -85,6 +85,78 @@ pub const OBJECTS: &[ObjectRule] = &[
         "routecodex-v3-runtime",
         true,
     ),
+    ObjectRule::new(
+        "v3.inbound.business_payload",
+        "semantic_field_path",
+        "ProtocolIrEngine::decode_request",
+        "V3HubReqInbound02Normalized",
+        "routecodex-v3-protocol-ir",
+        false,
+    ),
+    ObjectRule::new(
+        "v3.outbound.projected_field",
+        "semantic_field_path",
+        "ProtocolIrEngine::encode_request",
+        "V3ProviderRequestWire",
+        "routecodex-v3-protocol-ir",
+        false,
+    ),
+    ObjectRule::new(
+        "v3.outbound.unmatched_field_diagnostic",
+        "diagnostic_record_id",
+        "routecodex-v3-debug::V3DebugRuntime",
+        "unmatched_field_diagnostic",
+        "routecodex-v3-runtime",
+        true,
+    ),
+    ObjectRule::new(
+        "v3.server.client_affinity_key",
+        "normalized_session_key",
+        "routecodex-v3-server::scope_metadata::resolve_client_scope_and_route_affinity",
+        "V3ProviderFailureSessionScope",
+        "routecodex-v3-server",
+        false,
+    ),
+    ObjectRule::new(
+        "v3.target.route_affinity_binding",
+        "session_id",
+        "V3ActiveKeySelectionState::route_affinity",
+        "V3Target10ConcreteProviderSelected",
+        "routecodex-v3-target",
+        true,
+    ),
+    ObjectRule::new(
+        "v3.target.eligible_priority_bucket",
+        "pool_tier_index",
+        "V3TargetInterpreter::select_available_with_health_inner_with_scope",
+        "EligibleOccurrence",
+        "routecodex-v3-target",
+        false,
+    ),
+    ObjectRule::new(
+        "v3.business.request_response_payload",
+        "request_id",
+        "V3RequestExecutionDriver",
+        "V3ProviderResp14Raw",
+        "routecodex-v3-runtime",
+        false,
+    ),
+    ObjectRule::new(
+        "v3.observability.side_effect_record",
+        "side_effect_kind",
+        "routecodex-v3-runtime::runtime_timing::V3RuntimeTimingSummary",
+        "routecodex-v3-server::runtime_timing",
+        "routecodex-v3-runtime",
+        true,
+    ),
+    ObjectRule::new(
+        "v3.direct.post_selection_request_attempt",
+        "attempt_ordinal",
+        "V3MetadataCenterControl::attempt_id",
+        "V3Error01SourceRaised",
+        "routecodex-v3-runtime",
+        true,
+    ),
 ];
 
 // @table:relations module=routecodex-v3
@@ -152,6 +224,41 @@ pub const RELATIONS: &[RelationRule] = &[
         cardinality: "0..1",
         direction: "downward",
     },
+    RelationRule {
+        from: "v3.inbound.business_payload",
+        relation: "routes_missing_conversion_to_chat_process",
+        to: "v3.outbound.projected_field",
+        cardinality: "0..1",
+        direction: "forward",
+    },
+    RelationRule {
+        from: "v3.outbound.projected_field",
+        relation: "reports_unmatched_field",
+        to: "v3.outbound.unmatched_field_diagnostic",
+        cardinality: "0..1",
+        direction: "diagnostic",
+    },
+    RelationRule {
+        from: "v3.target.route_affinity_binding",
+        relation: "subordinate_to_health_and_tier",
+        to: "v3.target.eligible_priority_bucket",
+        cardinality: "0..1",
+        direction: "subordinate",
+    },
+    RelationRule {
+        from: "v3.server.client_affinity_key",
+        relation: "control_plane_isolated",
+        to: "v3.business.request_response_payload",
+        cardinality: "1..1",
+        direction: "isolated",
+    },
+    RelationRule {
+        from: "v3.observability.side_effect_record",
+        relation: "subordinate_to_business",
+        to: "v3.direct.post_selection_request_attempt",
+        cardinality: "0..*",
+        direction: "advisory",
+    },
 ];
 
 pub fn v3_ontology() -> Result<&'static Ontology<'static>, &'static str> {
@@ -215,6 +322,62 @@ pub fn check_attempt_error_settlement_count(post_count: usize) -> Result<(), &'s
     .check_count(post_count)
 }
 
+pub fn check_inbound_projection_count(post_count: usize) -> Result<(), &'static str> {
+    bind_v3_relation(
+        "v3.inbound.business_payload",
+        "routes_missing_conversion_to_chat_process",
+        "v3.outbound.projected_field",
+        "forward",
+    )?
+    .check_count(post_count)
+}
+
+pub fn check_outbound_unmatched_diagnostic_count(post_count: usize) -> Result<(), &'static str> {
+    bind_v3_relation(
+        "v3.outbound.projected_field",
+        "reports_unmatched_field",
+        "v3.outbound.unmatched_field_diagnostic",
+        "diagnostic",
+    )?
+    .check_count(post_count)
+}
+
+pub fn check_route_affinity_bucket_count(post_count: usize) -> Result<(), &'static str> {
+    bind_v3_relation(
+        "v3.target.route_affinity_binding",
+        "subordinate_to_health_and_tier",
+        "v3.target.eligible_priority_bucket",
+        "subordinate",
+    )?
+    .check_count(post_count)
+}
+
+pub fn check_client_affinity_payload_isolation_count(
+    post_count: usize,
+) -> Result<(), &'static str> {
+    bind_v3_relation(
+        "v3.server.client_affinity_key",
+        "control_plane_isolated",
+        "v3.business.request_response_payload",
+        "isolated",
+    )?
+    .check_count(post_count)
+}
+
+pub fn check_observability_attempt_count(post_count: usize) -> Result<(), &'static str> {
+    let bound = bind_v3_relation(
+        "v3.observability.side_effect_record",
+        "subordinate_to_business",
+        "v3.direct.post_selection_request_attempt",
+        "advisory",
+    )?;
+    bound
+        .needs_count()
+        .then(|| bound.check_count(post_count))
+        .transpose()?;
+    Ok(())
+}
+
 /// Cold policy for `routecodex.v3.ontology.verify`: holds the declared object
 /// and relation tables the verify chip checks against.
 #[derive(Clone, Copy)]
@@ -268,6 +431,11 @@ fn chip_verify_critical_relations(
     check_request_refill_budget_count(1).map_err(str::to_owned)?;
     check_request_excluded_provider_count(2).map_err(str::to_owned)?;
     check_attempt_error_settlement_count(1).map_err(str::to_owned)?;
+    check_inbound_projection_count(1).map_err(str::to_owned)?;
+    check_outbound_unmatched_diagnostic_count(1).map_err(str::to_owned)?;
+    check_route_affinity_bucket_count(1).map_err(str::to_owned)?;
+    check_client_affinity_payload_isolation_count(1).map_err(str::to_owned)?;
+    check_observability_attempt_count(1).map_err(str::to_owned)?;
     Ok(VerifiedOntologyRelationsPort {
         objects: OBJECTS.len(),
         relations: RELATIONS.len(),
@@ -401,6 +569,30 @@ pub fn v3_ontology_inspect_snapshot() -> Result<Value, String> {
                 "cardinality": "0..*",
                 "authority": "routecodex-v3-runtime::execution_control::V3RequestExecutionControl::record_dispatched_provider_failure",
             },
+            {
+                "guard": "check_inbound_projection_count",
+                "relation": "v3.inbound.business_payload -routes_missing_conversion_to_chat_process-> v3.outbound.projected_field",
+                "cardinality": "0..1",
+                "authority": "routecodex-v3-protocol-ir::engine::ProtocolIrEngine::decode_request",
+            },
+            {
+                "guard": "check_outbound_unmatched_diagnostic_count",
+                "relation": "v3.outbound.projected_field -reports_unmatched_field-> v3.outbound.unmatched_field_diagnostic",
+                "cardinality": "0..1",
+                "authority": "routecodex-v3-protocol-ir::engine::ProtocolIrEngine::encode_request",
+            },
+            {
+                "guard": "check_route_affinity_bucket_count",
+                "relation": "v3.target.route_affinity_binding -subordinate_to_health_and_tier-> v3.target.eligible_priority_bucket",
+                "cardinality": "0..1",
+                "authority": "routecodex-v3-target::V3TargetInterpreter::select_available_with_health_inner_with_scope",
+            },
+            {
+                "guard": "check_client_affinity_payload_isolation_count",
+                "relation": "v3.server.client_affinity_key -control_plane_isolated-> v3.business.request_response_payload",
+                "cardinality": "1..1",
+                "authority": "routecodex-v3-server::scope_metadata::resolve_client_scope_and_route_affinity",
+            },
         ],
         "verify_graph": verify_graph,
     }))
@@ -440,6 +632,43 @@ mod tests {
 
         for excluded in 0..=4 {
             assert_eq!(check_request_excluded_provider_count(excluded), Ok(()));
+        }
+        for guard in [
+            check_inbound_projection_count,
+            check_outbound_unmatched_diagnostic_count,
+            check_route_affinity_bucket_count,
+        ] {
+            assert_eq!(guard(0), Ok(()));
+            assert_eq!(guard(1), Ok(()));
+            assert_eq!(guard(2), Err("ONTOLOGY_CARDINALITY_MISMATCH"));
+        }
+        assert_eq!(
+            check_client_affinity_payload_isolation_count(0),
+            Err("ONTOLOGY_CARDINALITY_MISMATCH")
+        );
+        assert_eq!(check_client_affinity_payload_isolation_count(1), Ok(()));
+        assert_eq!(
+            check_client_affinity_payload_isolation_count(2),
+            Err("ONTOLOGY_CARDINALITY_MISMATCH")
+        );
+        for count in 0..=4 {
+            assert_eq!(check_observability_attempt_count(count), Ok(()));
+        }
+        for name in [
+            "v3.inbound.business_payload",
+            "v3.outbound.projected_field",
+            "v3.outbound.unmatched_field_diagnostic",
+            "v3.server.client_affinity_key",
+            "v3.target.route_affinity_binding",
+            "v3.target.eligible_priority_bucket",
+            "v3.business.request_response_payload",
+            "v3.observability.side_effect_record",
+            "v3.direct.post_selection_request_attempt",
+        ] {
+            assert!(
+                OBJECTS.iter().any(|object| object.object == name),
+                "missing ontology object {name}"
+            );
         }
         let inspection = v3_ontology_verify_circuit().inspect();
         assert_eq!(inspection.execution.len(), 3);
