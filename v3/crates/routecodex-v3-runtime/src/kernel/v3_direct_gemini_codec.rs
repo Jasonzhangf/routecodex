@@ -463,8 +463,8 @@ mod tests {
 
     fn policy(requested_stream: bool) -> V3GeminiDirect11Policy {
         V3GeminiDirect11Policy {
-            target: V3Target10ConcreteProviderSelected {
-                route: V3Router07OpaqueTargetHitOnce {
+            target: V3Target10ConcreteProviderSelected::test_projection(
+                V3Router07OpaqueTargetHitOnce {
                     server_id: "gemini-direct".to_string(),
                     routing_group_id: "gemini-direct".to_string(),
                     pool_id: "default".to_string(),
@@ -480,7 +480,7 @@ mod tests {
                     is_compaction: false,
                     hit_count: 1,
                 },
-                candidate: V3TargetCandidate {
+                V3TargetCandidate {
                     provider_id: "gemini-provider".to_string(),
                     provider_type: "Gemini".to_string(),
                     interface_id: "default".to_string(),
@@ -529,18 +529,15 @@ mod tests {
                     default_pool_member: true,
                     path: vec!["gemini-provider".to_string()],
                 },
-                candidate_count: 1,
-                unavailable_candidates: Vec::new(),
-                attempts: 0,
-                default_floor_protected: false,
-                occurrence: routecodex_v3_target::V3TargetOccurrence {
+                routecodex_v3_target::V3TargetOccurrence {
                     pool_id: "default".into(),
                     tier_index: 0,
                     plan_index: 0,
                 },
-                active_selection: None,
-                account_rotation: None,
-            },
+                1,
+                None,
+                0,
+            ),
             request_id: "request-gemini".to_string(),
             request_body: json!({
                 "contents": [{"role": "user", "parts": [{"text": "hello"}]}],

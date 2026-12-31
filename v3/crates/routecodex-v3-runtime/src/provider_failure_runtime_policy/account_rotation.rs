@@ -346,21 +346,18 @@ targets = [{ kind = "provider_model", provider = "rot", model = "m1", priority =
             .clone();
         let preview =
             keys.preview_provider_accounts([candidate.provider_id.clone()].iter(), Instant::now());
-        let selected = V3Target10ConcreteProviderSelected {
-            occurrence: V3TargetOccurrence {
+        let selected = V3Target10ConcreteProviderSelected::test_projection(
+            expanded.route,
+            candidate,
+            V3TargetOccurrence {
                 pool_id: "default".into(),
                 tier_index: 0,
                 plan_index: 0,
             },
-            route: expanded.route,
-            candidate,
-            candidate_count: 2,
-            unavailable_candidates: Vec::new(),
-            attempts: 1,
-            default_floor_protected: false,
-            active_selection: None,
-            account_rotation: preview.get("rot").cloned(),
-        };
+            2,
+            preview.get("rot").cloned(),
+            1,
+        );
         let _ = V3ProviderFailureSessionScope::new("main", "main", "rot-test").unwrap();
         (manifest, selected, keys)
     }
@@ -563,21 +560,18 @@ targets = [{{ kind = "provider_model", provider = "rot", model = "m1", priority 
                 .find(|c| c.auth_alias == alias)
                 .unwrap()
                 .clone();
-            V3Target10ConcreteProviderSelected {
-                occurrence: V3TargetOccurrence {
+            V3Target10ConcreteProviderSelected::test_projection(
+                expanded.route.clone(),
+                candidate,
+                V3TargetOccurrence {
                     pool_id: "default".into(),
                     tier_index: 0,
                     plan_index: 0,
                 },
-                route: expanded.route.clone(),
-                candidate,
-                candidate_count: 3,
-                unavailable_candidates: Vec::new(),
-                attempts: 1,
-                default_floor_protected: false,
-                active_selection: None,
-                account_rotation: preview["rot"].for_alias(alias),
-            }
+                3,
+                preview["rot"].for_alias(alias),
+                1,
+            )
         };
         let make_err =
             |req_id: &str, status: u16| -> Result<V3ProviderResp14Raw, V3ProviderError> {

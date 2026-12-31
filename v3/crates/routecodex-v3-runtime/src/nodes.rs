@@ -723,21 +723,9 @@ pub(crate) fn v3_protocol_candidate_keys_for_decision_mode(
 ) -> crate::shared_parts::V3DirectSourceResult<BTreeSet<String>> {
     let mut candidate_keys = BTreeSet::new();
     for candidate in &expanded.candidates {
-        let selected = routecodex_v3_target::V3Target10ConcreteProviderSelected {
-            occurrence: candidate
-                .occurrences
-                .first()
-                .expect("expanded occurrence")
-                .clone(),
-            route: expanded.route.clone(),
-            candidate: candidate.clone(),
-            candidate_count: expanded.candidates.len(),
-            unavailable_candidates: Vec::new(),
-            attempts: 1,
-            default_floor_protected: false,
-            active_selection: None,
-            account_rotation: None,
-        };
+        let selected = routecodex_v3_target::V3TargetInterpreter::default()
+            .project_expanded_candidate_for_protocol(expanded, candidate)
+            .expect("expanded candidate projection");
         match build_v3_execution_11_protocol_decision_from_v3_target_10(
             selected,
             entry_protocol,
