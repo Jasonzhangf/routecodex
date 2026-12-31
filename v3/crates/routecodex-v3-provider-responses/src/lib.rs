@@ -19,9 +19,8 @@ pub use error::{
     V3ProviderHttpFailure, V3ProviderInternalTransportLane,
 };
 pub use health::{
-    provider_correlation_signature, V3ProviderAllAvailable, V3ProviderAvailabilityProjection,
-    V3ProviderAvailabilityReader, V3ProviderAvailabilityRegistry, V3ProviderFailureRecord,
-    V3ProviderHealthListenerScope, V3ProviderHealthStore, V3ProviderSessionAvailabilityReader,
+    V3ProviderAllAvailable, V3ProviderAvailabilityProjection, V3ProviderAvailabilityReader,
+    V3ProviderFailureRecord, V3ProviderHealthStore,
 };
 pub use key_health::{V3ProviderSchedulingProjection, V3ProviderSchedulingReader};
 pub use opencode_zen_headers::stamp_opencode_zen_dynamic_request_headers;

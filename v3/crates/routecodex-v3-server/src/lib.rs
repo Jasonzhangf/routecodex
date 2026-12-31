@@ -105,8 +105,8 @@ use routecodex_v3_runtime::{
     V3CommittedSseTerminal, V3Execution11ProtocolDecisionMode, V3FoundationRuntimeInput,
     V3FoundationRuntimeOutput, V3GeminiRelayRuntimeInput, V3GeminiRelayRuntimeOutput,
     V3OpenAiChatRelayClientBody, V3OpenAiChatRelayRuntimeInput, V3OpenAiChatRelayRuntimeOutput,
-    V3ProviderHealthListenerScope, V3RelayProviderSnapshots, V3RequestExecutionControl,
-    V3Resp15ClientPayload, V3ResponsesDirectRuntimeSharedState, V3ResponsesProtocolExecutionPlan,
+    V3RelayProviderSnapshots, V3RequestExecutionControl, V3Resp15ClientPayload,
+    V3ResponsesDirectRuntimeSharedState, V3ResponsesProtocolExecutionPlan,
     V3ResponsesRelayClientBody, V3ResponsesRelayClientStream, V3ResponsesRelayDryRunOutcome,
     V3ResponsesRelayProviderHealthHandle, V3ResponsesRelayProviderSnapshotCapture,
     V3ResponsesRelayRuntimeError, V3ResponsesRelayRuntimeInput, V3ResponsesRelayRuntimeOutput,
@@ -1069,28 +1069,7 @@ async fn spawn_v3_server_aggregate_with_health_dependencies(
                 }
             };
             observability_writers.push(webui_observability.clone());
-            // Each business listener owns its own provider health store,
-            // availability generation, failure/action state and recovery
-            // scheduler. Requests on this listener share only this handle.
-            let listener_scope = V3ProviderHealthListenerScope {
-                server_id: server.id.clone(),
-                bind: server.bind.clone(),
-                port: server.port,
-                scope_fingerprint: manifest
-                    .listener_scope_fingerprints
-                    .get(&server.id)
-                    .cloned()
-                    .ok_or_else(|| {
-                        std::io::Error::other(format!(
-                            "published listener scope missing for {}",
-                            server.id
-                        ))
-                    })?,
-            };
-            let listener_health = V3ResponsesRelayProviderHealthHandle::from_manifest_for_listener(
-                &manifest,
-                &listener_scope,
-            );
+            let listener_health = V3ResponsesRelayProviderHealthHandle::from_manifest(&manifest);
             let (active_keys, has_active_keys) = active_key_states
                 .remove(&server.id)
                 .map_or((None, false), |(state, has_active_keys)| {

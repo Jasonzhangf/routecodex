@@ -9,9 +9,9 @@ use futures_util::StreamExt;
 use routecodex_v3_config::V3Config05ManifestPublished;
 use routecodex_v3_error::{V3ErrorActionScope, V3ErrorSourceKind, V3ProviderFailureSessionScope};
 use routecodex_v3_provider_responses::{
-    ReqwestResponsesTransport, ResponsesTransport, V3ProviderError, V3ProviderHealthListenerScope,
-    V3ProviderHealthStore, V3ProviderResp14Raw, V3ProviderResponseBody, V3ProviderResponseHeader,
-    V3ResponsesStreamIntent, V3Transport13ResponsesHttpRequest,
+    ReqwestResponsesTransport, ResponsesTransport, V3ProviderError, V3ProviderHealthStore,
+    V3ProviderResp14Raw, V3ProviderResponseBody, V3ProviderResponseHeader, V3ResponsesStreamIntent,
+    V3Transport13ResponsesHttpRequest,
 };
 #[cfg(test)]
 use routecodex_v3_sse::{SseIncrementalDecoder, SseTransportLimits};
@@ -100,18 +100,6 @@ impl V3ResponsesRelayProviderHealthHandle {
     pub fn from_manifest(manifest: &V3Config05ManifestPublished) -> Self {
         Self {
             runtime_health: V3ProviderFailureRuntimeHealth::from_manifest(manifest),
-            active_keys: None,
-        }
-    }
-
-    pub fn from_manifest_for_listener(
-        manifest: &V3Config05ManifestPublished,
-        listener: &V3ProviderHealthListenerScope,
-    ) -> Self {
-        Self {
-            runtime_health: V3ProviderFailureRuntimeHealth::from_manifest_for_listener(
-                manifest, listener,
-            ),
             active_keys: None,
         }
     }
