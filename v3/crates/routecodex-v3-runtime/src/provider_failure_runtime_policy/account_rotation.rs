@@ -63,6 +63,61 @@ const ACCOUNT_ROTATION_BACKFILL_RULES: &[AccountRotationBackfillRule] = &[
     },
 ];
 
+// @table:decisions object=AccountRotationDeadAccountHttpStatus module=failure-policy
+const ACCOUNT_ROTATION_DEAD_ACCOUNT_HTTP_STATUSES: &[u16] = &[401, 403];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AccountRotationMultiSlotEvictAction {
+    Noop,
+    EvictToTail,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AccountRotationMultiSlotEvictRule {
+    is_multi_slot: bool,
+    is_dead_account_http_status: bool,
+    action: AccountRotationMultiSlotEvictAction,
+}
+
+// @table:decisions object=AccountRotationMultiSlotEvict module=failure-policy
+const ACCOUNT_ROTATION_MULTI_SLOT_EVICT_RULES: &[AccountRotationMultiSlotEvictRule] = &[
+    AccountRotationMultiSlotEvictRule {
+        is_multi_slot: false,
+        is_dead_account_http_status: false,
+        action: AccountRotationMultiSlotEvictAction::Noop,
+    },
+    AccountRotationMultiSlotEvictRule {
+        is_multi_slot: false,
+        is_dead_account_http_status: true,
+        action: AccountRotationMultiSlotEvictAction::Noop,
+    },
+    AccountRotationMultiSlotEvictRule {
+        is_multi_slot: true,
+        is_dead_account_http_status: false,
+        action: AccountRotationMultiSlotEvictAction::Noop,
+    },
+    AccountRotationMultiSlotEvictRule {
+        is_multi_slot: true,
+        is_dead_account_http_status: true,
+        action: AccountRotationMultiSlotEvictAction::EvictToTail,
+    },
+];
+
+fn decide_multi_slot_evict(
+    is_multi_slot: bool,
+    is_dead_account_http_status: bool,
+) -> AccountRotationMultiSlotEvictAction {
+    routecodex_v3_config::table_fsm::decide_one(
+        ACCOUNT_ROTATION_MULTI_SLOT_EVICT_RULES,
+        |row| {
+            row.is_multi_slot == is_multi_slot
+                && row.is_dead_account_http_status == is_dead_account_http_status
+        },
+        |row| row.action,
+    )
+    .expect("AccountRotationMultiSlotEvict table must cover all boolean combinations")
+}
+
 fn decide_backfill_action(
     rules: &[AccountRotationBackfillRule],
     has_unavailable_in_window: bool,
@@ -262,6 +317,28 @@ fn observe_dispatch_result_with_rules(
             control.record_dispatched_provider_failure(&selected.candidate.provider_id);
             if let (Some(selection), Some(keys)) = (&selected.account_rotation, keys) {
                 keys.advance_provider_account_after_failure(selection);
+                let http_status = result.as_ref().err().and_then(provider_error_http_status);
+                let is_dead_account_http_status = http_status.is_some_and(|status| {
+                    routecodex_v3_config::table_fsm::select(
+                        ACCOUNT_ROTATION_DEAD_ACCOUNT_HTTP_STATUSES,
+                        |&code| code == status,
+                    )
+                    .is_some()
+                });
+                if decide_multi_slot_evict(selection.active_size() > 1, is_dead_account_http_status)
+                    == AccountRotationMultiSlotEvictAction::EvictToTail
+                    && keys.evict_provider_account_to_tail(
+                        selection.provider_id(),
+                        &selected.candidate.auth_alias,
+                    )
+                {
+                    eprintln!(
+                        "[account-rotation] provider={} evicted auth_alias={} to tail after HTTP {}",
+                        selection.provider_id(),
+                        selected.candidate.auth_alias,
+                        http_status.unwrap_or(0)
+                    );
+                }
             }
             Ok(true)
         }
@@ -681,6 +758,130 @@ targets = [{ kind = "provider_model", provider = "rot", model = "m1", priority =
         }
         let after = keys.preview_provider_accounts([String::from("rot")].iter(), Instant::now());
         assert_eq!(after["rot"].active_aliases(), &["k3", "k1"]);
+    }
+
+    #[test]
+    fn multi_slot_http_401_and_403_evict_alias_to_tail_and_persist() {
+        let dir = std::env::temp_dir().join(format!(
+            "routecodex-v3-401-403-evict-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state_path = dir.join("account-rotation-0.0.0.0_4444.json");
+        let (manifest, expanded, _, _, _) = expand_rotation_manifest(2, &["k1", "k2", "k3"]);
+        let keys = Arc::new(V3ActiveKeySelectionState::from_file(&state_path).unwrap());
+        keys.configure_provider_accounts(&manifest.providers);
+        let control = V3RequestExecutionControl::for_isolated_tests();
+        let make_selected = |alias: &str| {
+            let preview =
+                keys.preview_provider_accounts([String::from("rot")].iter(), Instant::now());
+            let candidate = expanded
+                .candidates
+                .iter()
+                .find(|c| c.auth_alias == alias)
+                .unwrap()
+                .clone();
+            V3Target10ConcreteProviderSelected {
+                occurrence: V3TargetOccurrence {
+                    pool_id: "default".into(),
+                    tier_index: 0,
+                    plan_index: 0,
+                },
+                route: expanded.route.clone(),
+                candidate,
+                candidate_count: 3,
+                unavailable_candidates: Vec::new(),
+                attempts: 1,
+                default_floor_protected: false,
+                active_selection: None,
+                account_rotation: preview["rot"].for_alias(alias),
+                selected_via_auto_cooldown_revival: false,
+            }
+        };
+        let make_err =
+            |req_id: &str, status: u16| -> Result<V3ProviderResp14Raw, V3ProviderError> {
+                Err(V3ProviderError::HttpStatus {
+                    response: Box::new(V3ProviderHttpFailure {
+                        request_id: req_id.into(),
+                        provider_id: "rot".into(),
+                        status,
+                        headers: Vec::new(),
+                        body: Vec::new(),
+                        body_read_failure: None,
+                    }),
+                })
+            };
+        let started = AtomicBool::new(true);
+
+        // HTTP 503 must NOT evict in a multi-slot pool.
+        observe_dispatch_result(
+            &mut make_err("req-503", 503),
+            &make_selected("k1"),
+            Some(keys.as_ref()),
+            &control,
+            Some(&started),
+        )
+        .unwrap();
+        assert_eq!(
+            keys.preview_provider_accounts([String::from("rot")].iter(), Instant::now())["rot"]
+                .active_aliases(),
+            &["k1", "k2"]
+        );
+
+        // HTTP 401 evicts k1 to tail and persists.
+        observe_dispatch_result(
+            &mut make_err("req-401", 401),
+            &make_selected("k1"),
+            Some(keys.as_ref()),
+            &control,
+            Some(&started),
+        )
+        .unwrap();
+        assert_eq!(
+            keys.preview_provider_accounts([String::from("rot")].iter(), Instant::now())["rot"]
+                .active_aliases(),
+            &["k2", "k3"]
+        );
+        let raw_after_401: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(
+            raw_after_401["account_rotations"]["rot"],
+            serde_json::json!(["k2", "k3", "k1"])
+        );
+
+        // HTTP 403 evicts k2 to tail and persists.
+        observe_dispatch_result(
+            &mut make_err("req-403", 403),
+            &make_selected("k2"),
+            Some(keys.as_ref()),
+            &control,
+            Some(&started),
+        )
+        .unwrap();
+        assert_eq!(
+            keys.preview_provider_accounts([String::from("rot")].iter(), Instant::now())["rot"]
+                .active_aliases(),
+            &["k3", "k1"]
+        );
+
+        let reloaded = V3ActiveKeySelectionState::from_file(&state_path).unwrap();
+        reloaded.configure_provider_accounts(&manifest.providers);
+        assert_eq!(
+            reloaded.preview_provider_accounts([String::from("rot")].iter(), Instant::now())["rot"]
+                .active_aliases(),
+            &["k3", "k1"]
+        );
+        let raw: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(
+            raw["account_rotations"]["rot"],
+            serde_json::json!(["k3", "k1", "k2"])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn expand_rotation_manifest(
