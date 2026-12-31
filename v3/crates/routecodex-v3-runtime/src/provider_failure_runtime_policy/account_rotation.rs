@@ -20,7 +20,6 @@ use std::sync::{
 };
 use std::time::Instant;
 
-// @table:decisions object=AccountRotationDeadAccountHttpStatus module=failure-policy
 const ACCOUNT_ROTATION_DEAD_ACCOUNT_HTTP_STATUSES: &[u16] = &[401, 403];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

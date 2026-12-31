@@ -197,12 +197,6 @@ const ADMIN_PERMISSION_MATRIX: &[AdminPermissionRule] = &[
         effect: "allow",
         guard: "loopback_host+loopback_origin+admin_token",
     },
-    AdminPermissionRule {
-        channel: "admin_http",
-        target: "admin.mutate",
-        effect: "deny",
-        guard: "admin_token_required",
-    },
 ];
 
 // @table:decisions object=AdminHttpMethodPermissionTarget module=admin

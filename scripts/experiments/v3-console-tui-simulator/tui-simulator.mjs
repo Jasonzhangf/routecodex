@@ -79,9 +79,13 @@ function createRequest() {
   state.requests.set(request.id, request);
 }
 
+function transitionRequestStatus(request, status) {
+  request.status = status;
+}
+
 function finishRequest(request) {
   const failed = Number(request.id.slice(1)) % 7 === 0;
-  request.status = failed ? "failed" : "completed";
+  transitionRequestStatus(request, failed ? "failed" : "completed");
   request.elapsed = (Date.now() - request.started) / 1000;
   request.statusCode = failed ? 503 : 200;
   request.reason = failed ? "provider_unavailable" : "stop";
@@ -105,14 +109,14 @@ function advanceRequests() {
   if (state.paused) return;
   for (const request of state.requests.values()) {
     request.elapsed = (Date.now() - request.started) / 1000;
-    if (request.status === "routing" && request.elapsed > 0.5) request.status = "streaming";
+    if (request.status === "routing" && request.elapsed > 0.5) transitionRequestStatus(request, "streaming");
     if (request.status === "streaming") {
       request.responseStatus = "streaming";
       request.responseBytes = Math.floor(request.elapsed * 96);
       request.usage.outputTokens = Math.floor(request.elapsed * 32);
     }
     if (request.status === "streaming" && request.elapsed > 1.4 && Number(request.id.slice(1)) % 5 === 0) {
-      request.status = "switching";
+      transitionRequestStatus(request, "switching");
       request.attempts = 2;
       request.provider = PROVIDERS[(Number(request.id.slice(1)) + 1) % PROVIDERS.length];
       request.model = request.provider.split("/").at(-1);
