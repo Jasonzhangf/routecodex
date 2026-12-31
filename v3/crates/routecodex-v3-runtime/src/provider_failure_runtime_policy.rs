@@ -645,20 +645,10 @@ pub(crate) fn refresh_selected_dispatch(
                 Some(&request_scope),
             );
             let verdict = routecodex_v3_target::resolve_candidate_eligibility(&facts);
-            let decision = routecodex_v3_target::resolve_cooldown_revival_decision(
-                verdict,
-                facts.health_block_kind,
-                selected.selected_via_auto_cooldown_revival,
-            );
-            let current_health = match decision {
-                routecodex_v3_target::V3CooldownRevivalDecision::Rejected(_) => None,
-                _ => Some(facts.health_available),
-            };
-            routecodex_v3_target::authorize_dispatch(
-                selected.selected_via_auto_cooldown_revival,
-                current_health,
-                false,
-            )
+            let current_health = routecodex_v3_target::V3CandidateEligibilityVerdict::Eligible
+                .eq(&verdict)
+                .then_some(facts.health_available);
+            routecodex_v3_target::authorize_dispatch(current_health)
         }
     };
     if let Some(reason) = expanded.and_then(|expanded| {
@@ -1024,12 +1014,6 @@ pub(crate) fn select_v3_target_with_session_then_global_and_skips(
         .get_or_init(|| std::sync::Mutex::new(()))
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    account_rotation::reconcile_unavailable_rotation_windows(
-        &expanded,
-        &reader,
-        active.map(|c| c.state),
-        now_ms,
-    );
     match target.select_available_with_health_and_request_scope(
         expanded,
         &reader,

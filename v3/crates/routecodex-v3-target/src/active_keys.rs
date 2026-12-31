@@ -181,25 +181,6 @@ impl V3ScopedFactState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum V3HealthBlockKind {
-    #[default]
-    None,
-    RevivableAutoCooldown {
-        until_ms: u64,
-    },
-    HardBlocked,
-}
-
-impl V3HealthBlockKind {
-    pub const fn auto_cooldown_until_ms(self) -> Option<u64> {
-        match self {
-            Self::RevivableAutoCooldown { until_ms } => Some(until_ms),
-            Self::None | Self::HardBlocked => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V3CandidateEligibilityVerdict {
     Eligible,
@@ -220,32 +201,6 @@ pub enum V3CandidateEligibilityVerdict {
 pub enum V3DispatchAuthorization {
     Reject,
     Dispatch,
-    AcquireTrial,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum V3CooldownRevivalDecision {
-    AdmittedNormal,
-    AdmittedCooldownRevival { cooldown_until_ms: u64 },
-    Rejected(V3CandidateEligibilityVerdict),
-}
-
-impl V3CooldownRevivalDecision {
-    pub const fn evaluate_admission(
-        self,
-        now_ms: u64,
-        allow_revival: bool,
-        mark_revival: bool,
-    ) -> (bool, bool, bool) {
-        match self {
-            Self::AdmittedNormal => (true, true, false),
-            Self::AdmittedCooldownRevival { cooldown_until_ms } => {
-                let admitted = now_ms >= cooldown_until_ms || allow_revival;
-                (admitted, false, admitted && mark_revival)
-            }
-            Self::Rejected(_) => (false, false, false),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -254,7 +209,6 @@ pub enum V3TargetSelectLeaseOutcome {
         strategy: V3TargetSelectionStrategy,
         chosen_slot: u16,
         candidate_idx: u16,
-        selected_via_revival: bool,
         dispatch_authorization: V3DispatchAuthorization,
     },
     DropActiveBucket,

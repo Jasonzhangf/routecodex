@@ -737,7 +737,6 @@ pub(crate) fn v3_protocol_candidate_keys_for_decision_mode(
             default_floor_protected: false,
             active_selection: None,
             account_rotation: None,
-            selected_via_auto_cooldown_revival: false,
         };
         match build_v3_execution_11_protocol_decision_from_v3_target_10(
             selected,

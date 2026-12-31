@@ -241,10 +241,6 @@
   border: 1px solid var(--line);
 }
 
-.topology-tier.has-cooldown {
-  border-color: var(--warn);
-}
-
 .topology-arrow {
   color: var(--muted);
   font-size: 12px;
