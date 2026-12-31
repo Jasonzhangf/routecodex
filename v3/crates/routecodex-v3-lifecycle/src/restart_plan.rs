@@ -1,5 +1,26 @@
 use super::*;
 
+/// A restart-plan record that passed the single schema/instance/nonce admission
+/// operator. All read paths that trust plan identity go through this type.
+pub(super) struct ValidatedRestartPlan(V3ManagedRestartPlanRecord);
+
+impl ValidatedRestartPlan {
+    pub(super) fn admit(
+        record: V3ManagedRestartPlanRecord,
+        instance_id: &str,
+        start_nonce: &str,
+    ) -> Option<Self> {
+        (record.schema_version == SCHEMA_VERSION
+            && record.instance_id == instance_id
+            && record.start_nonce == start_nonce)
+            .then_some(Self(record))
+    }
+
+    pub(super) fn record(&self) -> &V3ManagedRestartPlanRecord {
+        &self.0
+    }
+}
+
 pub(super) fn settle_terminal_restart_plan(
     dir: &Path,
     declaration: &V3ManagedInstanceDeclaration,
@@ -58,18 +79,20 @@ pub(super) fn verify_generation_restart_plan_for_owner(
         return Ok(false);
     }
     let plan: V3ManagedRestartPlanRecord = read_json(&path)?;
-    let target_ok = match plan.target_declaration.as_ref() {
+    let Some(plan) = ValidatedRestartPlan::admit(plan, &owner.instance_id, &owner.start_nonce)
+    else {
+        return Err(V3LifecycleError::IdentityMismatch(
+            "restart plan differs from verified managed generation or target".into(),
+        ));
+    };
+    let target_ok = match plan.record().target_declaration.as_ref() {
         None => true,
         Some(decl) => {
             same_instance_declaration_except_executable_path(owner_declaration, decl)
                 || previous_owner_matches_restart_declaration(owner_declaration, decl)
         }
     };
-    if plan.schema_version != SCHEMA_VERSION
-        || plan.instance_id != owner.instance_id
-        || plan.start_nonce != owner.start_nonce
-        || !target_ok
-    {
+    if !target_ok {
         return Err(V3LifecycleError::IdentityMismatch(
             "restart plan differs from verified managed generation or target".into(),
         ));
@@ -87,13 +110,17 @@ pub(super) fn verify_generation_restart_plan(
         return Ok(false);
     }
     let plan: V3ManagedRestartPlanRecord = read_json(&path)?;
-    if plan.schema_version != SCHEMA_VERSION
-        || plan.instance_id != owner.instance_id
-        || plan.start_nonce != owner.start_nonce
-        || plan
-            .target_declaration
-            .as_ref()
-            .is_some_and(|decl| decl != target)
+    let Some(plan) = ValidatedRestartPlan::admit(plan, &owner.instance_id, &owner.start_nonce)
+    else {
+        return Err(V3LifecycleError::IdentityMismatch(
+            "restart plan differs from verified managed generation or target".into(),
+        ));
+    };
+    if plan
+        .record()
+        .target_declaration
+        .as_ref()
+        .is_some_and(|decl| decl != target)
     {
         return Err(V3LifecycleError::IdentityMismatch(
             "restart plan differs from verified managed generation or target".into(),
@@ -114,19 +141,18 @@ pub(super) fn control_restart_plan(
     let record = if plan_path.exists() {
         let record: V3ManagedRestartPlanRecord = read_json(&plan_path)
             .map_err(|error| format!("restart plan record is unreadable: {error}"))?;
-        if record.schema_version != SCHEMA_VERSION
-            || record.instance_id != request.instance_id
-            || record.start_nonce != request.start_nonce
-        {
-            return Err("restart plan record does not match current control identity".to_string());
-        }
-        Some(record)
+        Some(
+            ValidatedRestartPlan::admit(record, &request.instance_id, &request.start_nonce)
+                .ok_or_else(|| {
+                    "restart plan record does not match current control identity".to_string()
+                })?,
+        )
     } else {
         None
     };
     let executable_path = record
         .as_ref()
-        .map(|record| record.executable_path.as_str())
+        .map(|validated| validated.record().executable_path.as_str())
         .unwrap_or(current.executable_path.as_str());
     let executable_path = fs::canonicalize(executable_path).map_err(|error| {
         format!("restart executable path is not a readable executable: {error}")
@@ -137,7 +163,7 @@ pub(super) fn control_restart_plan(
     }
     let mut declaration = record
         .as_ref()
-        .and_then(|record| record.target_declaration.clone())
+        .and_then(|validated| validated.record().target_declaration.clone())
         .unwrap_or_else(|| current.clone());
     declaration.executable_path = executable_path.display().to_string();
     let valid_declaration = if declaration.instance_id == current.instance_id {
@@ -161,11 +187,15 @@ pub(super) fn control_restart_plan(
     validate_auth_handles(&manifest).map_err(|error| error.to_string())?;
     let snapshot_stages = record
         .as_ref()
-        .and_then(|record| record.snapshot_stages.as_ref())
+        .and_then(|validated| validated.record().snapshot_stages.as_ref())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
-    let snapshots = record.as_ref().is_some_and(|record| record.snapshots);
-    let snapshot_direct = record.as_ref().is_some_and(|record| record.snapshot_direct);
+    let snapshots = record
+        .as_ref()
+        .is_some_and(|validated| validated.record().snapshots);
+    let snapshot_direct = record
+        .as_ref()
+        .is_some_and(|validated| validated.record().snapshot_direct);
     Ok(Some(ControlRestartPlan {
         control_instance_id: current.instance_id.clone(),
         control_start_nonce: request.start_nonce.clone(),
@@ -190,4 +220,46 @@ pub(super) fn remove_restart_plan_for_previous_control_identity(
         fs::remove_file(path)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(
+        schema_version: u16,
+        instance_id: &str,
+        start_nonce: &str,
+    ) -> V3ManagedRestartPlanRecord {
+        V3ManagedRestartPlanRecord {
+            schema_version,
+            instance_id: instance_id.to_string(),
+            start_nonce: start_nonce.to_string(),
+            executable_path: "/bin/routecodex".to_string(),
+            target_declaration: None,
+            snapshots: false,
+            snapshot_direct: false,
+            snapshot_stages: None,
+            _legacy_sse_dump: false,
+        }
+    }
+
+    #[test]
+    fn restart_plan_admission_table_rejects_identity_mismatches() {
+        let cases = [
+            (SCHEMA_VERSION, "instance-a", "nonce-a", true),
+            (SCHEMA_VERSION + 1, "instance-a", "nonce-a", false),
+            (SCHEMA_VERSION, "instance-b", "nonce-a", false),
+            (SCHEMA_VERSION, "instance-a", "nonce-b", false),
+        ];
+        for (schema_version, instance_id, start_nonce, expected) in cases {
+            let admitted = ValidatedRestartPlan::admit(
+                record(schema_version, instance_id, start_nonce),
+                "instance-a",
+                "nonce-a",
+            )
+            .is_some();
+            assert_eq!(admitted, expected);
+        }
+    }
 }

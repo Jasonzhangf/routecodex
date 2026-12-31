@@ -1847,18 +1847,22 @@ fn find_interrupted_previous_owner_restart_for_target(
         let Ok(plan) = read_json::<V3ManagedRestartPlanRecord>(&plan_path) else {
             continue;
         };
-        if plan.schema_version != SCHEMA_VERSION
-            || plan.instance_id != published.instance_id
-            || !plan
-                .target_declaration
-                .as_ref()
-                .is_some_and(|target| target == expected)
-        {
-            continue;
-        }
         let Ok(cache) = read_json::<V3ManagedPidCache>(&pid_path) else {
             continue;
         };
+        let Some(plan) =
+            ValidatedRestartPlan::admit(plan, &published.instance_id, &cache.start_nonce)
+        else {
+            continue;
+        };
+        if !plan
+            .record()
+            .target_declaration
+            .as_ref()
+            .is_some_and(|target| target == expected)
+        {
+            continue;
+        }
         if pid_is_alive(cache.pid) {
             continue;
         }
