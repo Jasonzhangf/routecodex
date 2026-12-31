@@ -226,35 +226,35 @@ pub const RELATIONS: &[RelationRule] = &[
     },
     RelationRule {
         from: "v3.inbound.business_payload",
-        relation: "routes_missing_conversion_to_chat_process",
+        relation: "inbound_routes_missing_conversion_to_chat_process",
         to: "v3.outbound.projected_field",
         cardinality: "0..1",
         direction: "forward",
     },
     RelationRule {
         from: "v3.outbound.projected_field",
-        relation: "reports_unmatched_field",
+        relation: "outbound_allowlist_reports_unmatched_field",
         to: "v3.outbound.unmatched_field_diagnostic",
         cardinality: "0..1",
         direction: "diagnostic",
     },
     RelationRule {
         from: "v3.target.route_affinity_binding",
-        relation: "subordinate_to_health_and_tier",
+        relation: "v3.relation.affinity_subordinate_to_health_and_tier",
         to: "v3.target.eligible_priority_bucket",
         cardinality: "0..1",
         direction: "subordinate",
     },
     RelationRule {
         from: "v3.server.client_affinity_key",
-        relation: "control_plane_isolated",
+        relation: "v3.relation.affinity_control_plane_isolated",
         to: "v3.business.request_response_payload",
         cardinality: "1..1",
         direction: "isolated",
     },
     RelationRule {
         from: "v3.observability.side_effect_record",
-        relation: "subordinate_to_business",
+        relation: "v3.relation.observability_subordinate_to_business",
         to: "v3.direct.post_selection_request_attempt",
         cardinality: "0..*",
         direction: "advisory",
@@ -325,7 +325,7 @@ pub fn check_attempt_error_settlement_count(post_count: usize) -> Result<(), &'s
 pub fn check_inbound_projection_count(post_count: usize) -> Result<(), &'static str> {
     bind_v3_relation(
         "v3.inbound.business_payload",
-        "routes_missing_conversion_to_chat_process",
+        "inbound_routes_missing_conversion_to_chat_process",
         "v3.outbound.projected_field",
         "forward",
     )?
@@ -335,7 +335,7 @@ pub fn check_inbound_projection_count(post_count: usize) -> Result<(), &'static 
 pub fn check_outbound_unmatched_diagnostic_count(post_count: usize) -> Result<(), &'static str> {
     bind_v3_relation(
         "v3.outbound.projected_field",
-        "reports_unmatched_field",
+        "outbound_allowlist_reports_unmatched_field",
         "v3.outbound.unmatched_field_diagnostic",
         "diagnostic",
     )?
@@ -345,7 +345,7 @@ pub fn check_outbound_unmatched_diagnostic_count(post_count: usize) -> Result<()
 pub fn check_route_affinity_bucket_count(post_count: usize) -> Result<(), &'static str> {
     bind_v3_relation(
         "v3.target.route_affinity_binding",
-        "subordinate_to_health_and_tier",
+        "v3.relation.affinity_subordinate_to_health_and_tier",
         "v3.target.eligible_priority_bucket",
         "subordinate",
     )?
@@ -357,7 +357,7 @@ pub fn check_client_affinity_payload_isolation_count(
 ) -> Result<(), &'static str> {
     bind_v3_relation(
         "v3.server.client_affinity_key",
-        "control_plane_isolated",
+        "v3.relation.affinity_control_plane_isolated",
         "v3.business.request_response_payload",
         "isolated",
     )?
@@ -367,7 +367,7 @@ pub fn check_client_affinity_payload_isolation_count(
 pub fn check_observability_attempt_count(post_count: usize) -> Result<(), &'static str> {
     let bound = bind_v3_relation(
         "v3.observability.side_effect_record",
-        "subordinate_to_business",
+        "v3.relation.observability_subordinate_to_business",
         "v3.direct.post_selection_request_attempt",
         "advisory",
     )?;
