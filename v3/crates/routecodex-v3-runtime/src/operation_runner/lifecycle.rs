@@ -2,7 +2,8 @@ use super::OperationRunnerError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[non_exhaustive]
 #[serde(rename_all = "snake_case")]
 pub enum V3RequestOriginKind {
     ClientEntry,
@@ -20,12 +21,12 @@ impl V3RequestOriginKind {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct V3RequestOrigin {
-    pub request_id: String,
-    pub invocation_id: String,
-    pub origin_kind: V3RequestOriginKind,
+    request_id: String,
+    invocation_id: String,
+    origin_kind: V3RequestOriginKind,
 }
 
 impl V3RequestOrigin {
@@ -46,6 +47,18 @@ impl V3RequestOrigin {
             invocation_id,
             origin_kind,
         })
+    }
+
+    pub fn request_id(&self) -> &str {
+        &self.request_id
+    }
+
+    pub fn invocation_id(&self) -> &str {
+        &self.invocation_id
+    }
+
+    pub fn origin_kind(&self) -> V3RequestOriginKind {
+        self.origin_kind
     }
 }
 
@@ -311,6 +324,9 @@ mod tests {
     #[test]
     fn request_origin_is_typed_and_serializes_outside_payload_resources() {
         let origin = origin(V3RequestOriginKind::Retry, "invocation-2");
+        assert_eq!(origin.request_id(), "request-1");
+        assert_eq!(origin.invocation_id(), "invocation-2");
+        assert_eq!(origin.origin_kind(), V3RequestOriginKind::Retry);
         assert_eq!(
             serde_json::to_value(&origin).unwrap(),
             serde_json::json!({
@@ -319,6 +335,14 @@ mod tests {
                 "originKind": "retry"
             })
         );
+    }
+
+    #[test]
+    fn request_origin_requires_both_identities() {
+        assert!(
+            V3RequestOrigin::new("", "invocation-1", V3RequestOriginKind::ClientEntry).is_err()
+        );
+        assert!(V3RequestOrigin::new("request-1", "", V3RequestOriginKind::Retry).is_err());
     }
 
     #[test]
