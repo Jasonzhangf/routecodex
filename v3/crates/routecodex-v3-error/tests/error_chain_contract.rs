@@ -41,6 +41,39 @@ fn project_exhausted_provider(
 }
 
 #[test]
+fn error06_projection_serializes_flat_and_only_allows_error_status_overrides() {
+    let source = build_v3_error_01_source_raised(
+        V3ErrorSourceKind::InvalidRequest,
+        "V3Server03HttpRequestRaw",
+        "malformed_json",
+        "malformed JSON",
+    );
+    let projected = V3ErrorHandlingCenter::handle(V3ErrorHandlingCenterInput {
+        source,
+        action_scope: V3ErrorActionScope::None,
+        candidates_remaining: 0,
+        source_status: None,
+    });
+    assert_eq!(projected.status, 400);
+    let serialized = serde_json::to_value(&projected).expect("projection must serialize");
+    assert_eq!(serialized["status"], 400);
+    assert!(serialized.get("view").is_none());
+    assert!(serialized.get("body").is_some());
+    assert!(serialized.get("chain").is_some());
+
+    let mut projected = projected;
+    projected.apply_committed_status(598);
+    assert_eq!(projected.status, 598);
+    let rejected = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        projected.apply_committed_status(200);
+    }));
+    assert!(
+        rejected.is_err(),
+        "committed projection cannot become success"
+    );
+}
+
+#[test]
 fn error_handling_center_projects_exhausted_provider_429_as_network_error() {
     let source = build_v3_error_01_source_raised_external(
         V3ErrorSourceKind::ProviderFailure,

@@ -132,6 +132,7 @@ pub(crate) fn build_v3_server_16_http_frame_from_v3_resp_15(
 pub(crate) fn build_v3_server_16_http_frame_from_v3_error_06(
     projected: routecodex_v3_error::V3Error06ClientProjected,
 ) -> V3Server16HttpFrame {
+    let projected = projected.into_view();
     let body = projected.body;
     V3Server16HttpFrame {
         status: projected.status,

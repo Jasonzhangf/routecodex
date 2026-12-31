@@ -1241,10 +1241,11 @@ fn project_direct_decision_terminal_output(
         },
     };
     match crate::operation_runner::run_v3_error_06_terminal_projection_operator(projection, decision) {
-        Ok(Some((_, mut projected))) => {
+        Ok(Some((_, projected))) => {
             if projected.pool_exhausted {
                 node_trace.push("V3Error04TargetPoolExhaustion");
             }
+            let projected = projected.into_view();
             V3ResponsesDirectRuntimeOutput {
                 observability,
                 terminal_disposition: disposition,
@@ -1256,7 +1257,7 @@ fn project_direct_decision_terminal_output(
                 client_payload: V3Resp15ClientPayload {
                     status: projected.status,
                     headers: BTreeMap::from([("content-type".to_string(), "application/json".to_string())]),
-                    body: V3ClientBody::Json(std::mem::take(&mut projected.body)),
+                    body: V3ClientBody::Json(projected.body),
                 },
                 node_trace,
                 error_chain: Some(projected.chain.to_vec()),

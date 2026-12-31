@@ -585,7 +585,7 @@ impl V3ProviderTerminalDisposition {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct V3Error06ClientProjected {
+pub struct V3Error06ClientProjectedView {
     pub status: u16,
     pub body: serde_json::Value,
     pub chain: [&'static str; 6],
@@ -606,10 +606,37 @@ pub struct V3Error06ClientProjected {
     pub diagnostic_source: V3Error01SourceRaised,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(transparent)]
+pub struct V3Error06ClientProjected {
+    view: V3Error06ClientProjectedView,
+}
+
+impl std::ops::Deref for V3Error06ClientProjected {
+    type Target = V3Error06ClientProjectedView;
+
+    fn deref(&self) -> &Self::Target {
+        &self.view
+    }
+}
+
 impl V3Error06ClientProjected {
+    pub fn into_view(self) -> V3Error06ClientProjectedView {
+        self.view
+    }
+
     pub fn apply_source_status(&mut self, status: Option<u16>) {
-        self.status = error_table::source_status(&self.diagnostic_source.source_kind, status)
-            .unwrap_or(self.status);
+        self.view.status =
+            error_table::source_status(&self.view.diagnostic_source.source_kind, status)
+                .unwrap_or(self.view.status);
+    }
+
+    pub fn apply_committed_status(&mut self, status: u16) {
+        assert!(
+            (400..=599).contains(&status),
+            "post-commit SSE projection must keep an error status"
+        );
+        self.view.status = status;
     }
 }
 
@@ -875,14 +902,16 @@ pub fn build_v3_error_06_client_projected_from_v3_error_05(
     });
     let body = serde_json::json!({ "error": error });
     V3Error06ClientProjected {
-        status,
-        body,
-        chain: V3_ERROR_CHAIN_NODE_IDS,
-        pool_exhausted: provider_pool_exhausted,
-        error_class,
-        error_detail,
-        health_action,
-        diagnostic_source: source.clone(),
+        view: V3Error06ClientProjectedView {
+            status,
+            body,
+            chain: V3_ERROR_CHAIN_NODE_IDS,
+            pool_exhausted: provider_pool_exhausted,
+            error_class,
+            error_detail,
+            health_action,
+            diagnostic_source: source.clone(),
+        },
     }
 }
 
@@ -1059,7 +1088,7 @@ pub fn project_v3_post_commit_sse_source(
             .try_into_terminal()
             .expect("post-commit provider SSE source must project terminal Error05");
         let mut projected = V3ErrorHandlingCenter::project_terminal_decision(terminal);
-        projected.status = projected_status;
+        projected.apply_committed_status(projected_status);
         projected
     } else {
         let mut projected = V3ErrorHandlingCenter::handle(V3ErrorHandlingCenterInput {
@@ -1068,7 +1097,7 @@ pub fn project_v3_post_commit_sse_source(
             candidates_remaining: 0,
             source_status: Some(status),
         });
-        projected.status = projected_status;
+        projected.apply_committed_status(projected_status);
         projected
     }
 }
@@ -1092,10 +1121,11 @@ pub fn project_v3_pending_endpoint_error(
         candidates_remaining: 0,
         source_status: None,
     });
-    projected.body["error"]["server_id"] = serde_json::Value::String(event.server_id);
-    projected.body["error"]["method"] = serde_json::Value::String(event.method);
-    projected.body["error"]["path"] = serde_json::Value::String(event.path);
-    projected.body["error"]["debug_node"] = serde_json::Value::String(event.node_id.to_string());
+    let view = &mut projected.view;
+    view.body["error"]["server_id"] = serde_json::Value::String(event.server_id);
+    view.body["error"]["method"] = serde_json::Value::String(event.method);
+    view.body["error"]["path"] = serde_json::Value::String(event.path);
+    view.body["error"]["debug_node"] = serde_json::Value::String(event.node_id.to_string());
     projected
 }
 
