@@ -1,10 +1,170 @@
 // @chip:circuit-pure
-//! RouteCodex V4 sealed Error01-06 adjudication domain anchor (M0).
+//! RouteCodex V4 sealed Error01-06 adjudication domain owner crate.
 //!
-//! Owns `ErrorSettlement` transitions; Error01-06 classification and terminal
-//! projection circuits land in M1.
+//! Re-exports `ErrorSettlement` transitions and the
+//! `routecodex.v4.error.adjudicate` SESE circuit producing either a
+//! next-provider recovery directive or a sealed `SealedError06Terminal`.
 
+pub mod adjudicate_circuit;
+
+pub use adjudicate_circuit::{
+    v4_error_adjudicate_circuit, ErrorPlan, ErrorSettlementOutcome, ErrorSourceFacts,
+    ErrorSourceKind, SealedError06Terminal, V4ErrorAdjudicateColdPolicy,
+    DEFAULT_ERROR_ADJUDICATE_POLICY, ERROR_RECOVERY_PLA,
+};
 pub use v4_ontology::states::{
     ErrorSettlementAction, ErrorSettlementEvent, ErrorSettlementState,
     ERROR_SETTLEMENT_TRANSITIONS,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pipeline_runtime::ontology::CompositeChip;
+    use pipeline_runtime::operators::flag_lut::{FlagRow, ANY};
+    use v4_ontology::sealed::ProviderId;
+    use v4_ontology::states::ProviderHealthEvent;
+
+    fn pid(raw: &str) -> ProviderId {
+        ProviderId::parse(raw).expect("valid provider id")
+    }
+
+    #[test]
+    fn http_500_with_next_candidate_recovers_with_cooldown() {
+        let facts = ErrorSourceFacts {
+            kind: ErrorSourceKind::UpstreamHttp,
+            status: Some(500),
+            has_remaining_candidate: true,
+            provider_id: Some(pid("p-primary")),
+        };
+        let outcome = v4_error_adjudicate_circuit()
+            .run(&DEFAULT_ERROR_ADJUDICATE_POLICY, facts)
+            .expect("circuit succeeds");
+        assert_eq!(
+            outcome,
+            ErrorSettlementOutcome::RecoverNextProvider {
+                exclude_provider: Some(pid("p-primary")),
+                health_event: Some(ProviderHealthEvent::TripCooldown),
+                reason_code: "ERR_UPSTREAM_RECOVER",
+            }
+        );
+    }
+
+    #[test]
+    fn empty_response_502_recovers_health_neutrally() {
+        let facts = ErrorSourceFacts {
+            kind: ErrorSourceKind::EmptyResponse502,
+            status: Some(502),
+            has_remaining_candidate: true,
+            provider_id: Some(pid("p-empty")),
+        };
+        let outcome = v4_error_adjudicate_circuit()
+            .run(&DEFAULT_ERROR_ADJUDICATE_POLICY, facts)
+            .expect("circuit succeeds");
+        assert_eq!(
+            outcome,
+            ErrorSettlementOutcome::RecoverNextProvider {
+                exclude_provider: Some(pid("p-empty")),
+                health_event: None,
+                reason_code: "ERR_EMPTY_RESPONSE_502",
+            }
+        );
+    }
+
+    #[test]
+    fn http_429_without_remaining_candidate_aborts_sealed_without_leaking_429() {
+        let facts = ErrorSourceFacts {
+            kind: ErrorSourceKind::UpstreamHttp,
+            status: Some(429),
+            has_remaining_candidate: false,
+            provider_id: Some(pid("p-last")),
+        };
+        let outcome = v4_error_adjudicate_circuit()
+            .run(&DEFAULT_ERROR_ADJUDICATE_POLICY, facts)
+            .expect("circuit succeeds");
+        match outcome {
+            ErrorSettlementOutcome::TerminalAbort(term) => {
+                assert_eq!(term.status(), 502);
+                assert_eq!(term.code(), "ERR_UPSTREAM_EXHAUSTED");
+                assert!(!term.message().contains("429"));
+            }
+            ErrorSettlementOutcome::RecoverNextProvider { .. } => {
+                panic!("expected TerminalAbort when exhausted")
+            }
+        }
+    }
+
+    #[test]
+    fn request_invalid_aborts_with_400_even_with_remaining_candidate() {
+        let facts = ErrorSourceFacts {
+            kind: ErrorSourceKind::RequestInvalid,
+            status: Some(400),
+            has_remaining_candidate: true,
+            provider_id: None,
+        };
+        let outcome = v4_error_adjudicate_circuit()
+            .run(&DEFAULT_ERROR_ADJUDICATE_POLICY, facts)
+            .expect("circuit succeeds");
+        match outcome {
+            ErrorSettlementOutcome::TerminalAbort(term) => {
+                assert_eq!(term.status(), 400);
+                assert_eq!(term.code(), "ERR_REQUEST_INVALID");
+            }
+            ErrorSettlementOutcome::RecoverNextProvider { .. } => {
+                panic!("expected TerminalAbort for invalid request")
+            }
+        }
+    }
+
+    #[test]
+    fn transport_error_and_408_recover_with_cooldown() {
+        for facts in [
+            ErrorSourceFacts {
+                kind: ErrorSourceKind::TransportError,
+                status: None,
+                has_remaining_candidate: true,
+                provider_id: Some(pid("p-net")),
+            },
+            ErrorSourceFacts {
+                kind: ErrorSourceKind::UpstreamHttp,
+                status: Some(408),
+                has_remaining_candidate: true,
+                provider_id: Some(pid("p-timeout")),
+            },
+        ] {
+            let outcome = v4_error_adjudicate_circuit()
+                .run(&DEFAULT_ERROR_ADJUDICATE_POLICY, facts)
+                .expect("circuit succeeds");
+            assert!(matches!(
+                outcome,
+                ErrorSettlementOutcome::RecoverNextProvider {
+                    health_event: Some(ProviderHealthEvent::TripCooldown),
+                    reason_code: "ERR_UPSTREAM_RECOVER",
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn changing_flag_row_changes_settlement_outcome() {
+        const ALWAYS_ABORT_PLA: &[FlagRow<ErrorPlan, 4>] = &[FlagRow {
+            when: [ANY, ANY, ANY, ANY],
+            out: ErrorPlan::AbortExhausted,
+        }];
+        let policy = V4ErrorAdjudicateColdPolicy {
+            pla_rows: ALWAYS_ABORT_PLA,
+            settlement_transitions: ERROR_SETTLEMENT_TRANSITIONS,
+        };
+        let facts = ErrorSourceFacts {
+            kind: ErrorSourceKind::UpstreamHttp,
+            status: Some(500),
+            has_remaining_candidate: true,
+            provider_id: Some(pid("p-primary")),
+        };
+        let outcome = v4_error_adjudicate_circuit()
+            .run(&policy, facts)
+            .expect("circuit succeeds");
+        assert!(matches!(outcome, ErrorSettlementOutcome::TerminalAbort(_)));
+    }
+}

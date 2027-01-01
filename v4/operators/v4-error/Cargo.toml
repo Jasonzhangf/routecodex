@@ -6,6 +6,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+appsdk-chip-compiler.workspace = true
+pipeline_runtime.workspace = true
 v4-ontology = { path = "../v4-ontology" }
 
 [lints]

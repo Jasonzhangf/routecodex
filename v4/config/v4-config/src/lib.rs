@@ -2,6 +2,7 @@
 //! RouteCodex V4 declarative configuration tables and SESE publish circuit.
 
 mod auth_circuit;
+mod compiled;
 mod io;
 mod manifest;
 mod publish_circuit;
@@ -11,7 +12,8 @@ mod tables;
 pub use auth_circuit::{
     v4_config_auth_adjudicate_circuit, AuthEntryFacts, V4ConfigAuthColdPolicy, V4L0AuthColdPolicy,
 };
-pub use io::check_config_file;
+pub use compiled::{CompiledAuthEntry, CompiledProvider, CompiledRouteMember, CompiledServer};
+pub use io::{check_config_file, load_config_manifest};
 pub use manifest::{
     ConfigCheckSummary, ConfigError, ConfigManifest, ConfigParsed, ConfigRawSource,
     ConfigResourceRegistry, ConfigSchemaValidated,
@@ -71,6 +73,92 @@ tiers = [
         assert_eq!(manifest.provider_count(), 1);
         assert_eq!(manifest.state(), ConfigManifestState::Published);
         assert_eq!(manifest.endpoints().len(), 4);
+    }
+
+    #[test]
+    fn compiled_manifest_getters_and_protocol_as_str() {
+        use v4_ontology::sealed::ProviderId;
+
+        for (idx, (label, proto)) in ENTRY_PROTOCOLS.iter().enumerate() {
+            assert_eq!(*proto as usize, idx);
+            assert_eq!(proto.as_str(), *label);
+        }
+
+        let toml = r#"
+version = 2
+
+[providers.openai_main]
+protocol = "openai-chat"
+base_url = "https://api.example.com/v1"
+models = ["gpt-4o-mini"]
+
+[providers.openai_main.auth]
+type = "api_key"
+entries = [
+  { alias = "primary", env = "OPENAI_API_KEY" },
+  { alias = "disabled_entry", enabled = false, api_key = "ignored" },
+  { alias = "literal", api_key = "sk-test" },
+  { alias = "file", token_file = "/etc/secrets/token" },
+  { alias = "vault", secret_file = "/etc/secrets/store", secret_key = "k1" },
+]
+
+[servers.a_disabled]
+enabled = false
+bind = "127.0.0.1"
+port = 0
+endpoints = ["openai-chat"]
+
+[servers.a_disabled.routes.default]
+tiers = [[{ provider = "openai_main", model = "gpt-4o-mini" }]]
+
+[servers.b_primary]
+enabled = true
+bind = "127.0.0.1"
+port = 14444
+endpoints = ["openai-chat", "gemini-chat"]
+
+[servers.b_primary.routes.default]
+tiers = [[{ provider = "openai_main", model = "gpt-4o-mini", interface = "openai-chat" }]]
+
+[servers.b_primary.routes.fallback]
+tiers = [[{ provider = "openai_main", model = "gpt-4o-mini" }]]
+"#;
+
+        let manifest = run_publish(toml).expect("valid config publishes");
+        assert_eq!(manifest.servers().len(), 2);
+        assert_eq!(manifest.providers().len(), 1);
+
+        let primary = manifest.primary_server().expect("primary enabled server");
+        assert_eq!(primary.id().as_str(), "b_primary");
+        assert!(primary.enabled());
+        assert_eq!(primary.bind(), "127.0.0.1");
+        assert_eq!(primary.port(), 14444);
+        assert_eq!(primary.endpoints(), &[EntryProtocol::OpenAiChat, EntryProtocol::GeminiChat]);
+
+        let default_tiers = primary.default_tiers();
+        assert_eq!(default_tiers.len(), 1);
+        assert_eq!(default_tiers[0][0].provider_id().as_str(), "openai_main");
+        assert_eq!(default_tiers[0][0].model(), "gpt-4o-mini");
+        assert_eq!(default_tiers[0][0].interface(), Some("openai-chat"));
+        assert!(primary.pool_tiers("fallback").is_some());
+        assert!(primary.pool_tiers("nonexistent").is_none());
+
+        let pid = ProviderId::parse("openai_main").expect("valid provider id");
+        let missing = ProviderId::parse("missing_provider").expect("valid provider id");
+        assert!(manifest.provider(&missing).is_none());
+
+        let provider = manifest.provider(&pid).expect("provider found");
+        assert_eq!(provider.id(), &pid);
+        assert_eq!(provider.protocol(), EntryProtocol::OpenAiChat);
+        assert_eq!(provider.base_url(), "https://api.example.com/v1");
+        assert_eq!(provider.models(), &["gpt-4o-mini".to_string()]);
+        assert_eq!(provider.auth_entries().len(), 4);
+        assert_eq!(provider.auth_entries()[0].alias(), "primary");
+        assert_eq!(provider.auth_entries()[0].env(), Some("OPENAI_API_KEY"));
+        assert_eq!(provider.auth_entries()[1].api_key(), Some("sk-test"));
+        assert_eq!(provider.auth_entries()[2].token_file(), Some("/etc/secrets/token"));
+        assert_eq!(provider.auth_entries()[3].secret_file(), Some("/etc/secrets/store"));
+        assert_eq!(provider.auth_entries()[3].secret_key(), Some("k1"));
     }
 
     #[test]
