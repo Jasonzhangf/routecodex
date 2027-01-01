@@ -42,6 +42,18 @@ pub(crate) struct RawResponsesConfig {
     pub(crate) streaming: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, Default)]
+pub(crate) struct RawModelFailoverConfig {
+    #[serde(default)]
+    pub(crate) models: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub(crate) struct RawProviderV3Config {
+    #[serde(default)]
+    pub(crate) model_failover: Option<RawModelFailoverConfig>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RawProviderConfig {
     #[serde(alias = "type", default)]
@@ -68,6 +80,8 @@ pub(crate) struct RawProviderConfig {
     pub(crate) timeout: Option<u64>,
     #[serde(default)]
     pub(crate) responses: Option<RawResponsesConfig>,
+    #[serde(default)]
+    pub(crate) v3: Option<RawProviderV3Config>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

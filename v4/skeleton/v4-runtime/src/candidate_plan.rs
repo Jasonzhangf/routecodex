@@ -46,9 +46,10 @@ fn non_empty_str(raw: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Extract session affinity key from `x-session-id`, `body.user`, or `body.metadata.user_id`.
+/// Extract session affinity key from header, `body.prompt_cache_key`, `body.user`, or `body.metadata.user_id`.
 pub fn extract_session_key(header_session: Option<&str>, req_body: &Value) -> Option<String> {
     non_empty_str(header_session)
+        .or_else(|| non_empty_str(req_body.get("prompt_cache_key").and_then(Value::as_str)))
         .or_else(|| non_empty_str(req_body.get("user").and_then(Value::as_str)))
         .or_else(|| {
             non_empty_str(
@@ -265,6 +266,12 @@ pub fn auth_scheme_for_protocol(target_proto: WireProtocol) -> UpstreamAuthSchem
     .unwrap_or(UpstreamAuthScheme::Bearer)
 }
 
+const DIRECT_STREAM_COMPAT_PROFILES: &[&str] = &[
+    "compat:passthrough",
+    "default",
+    "responses:xingchiapi-agent-message",
+];
+
 /// Decide whether Direct incremental SSE passthrough applies to this attempt.
 pub fn is_direct_streaming_eligible(
     entry_protocol: WireProtocol,
@@ -273,13 +280,32 @@ pub fn is_direct_streaming_eligible(
     upstream_stream: bool,
     compat_profile: Option<&str>,
 ) -> bool {
+    let compat_ok = compat_profile.is_none_or(|p| {
+        any_match(DIRECT_STREAM_COMPAT_PROFILES, |allowed| {
+            cmp::eq(*allowed, p.trim())
+        })
+    });
     logic::and(
         cmp::eq(entry_protocol, target_protocol),
-        logic::and(
-            want_stream,
-            logic::and(upstream_stream, compat_profile.is_none()),
-        ),
+        logic::and(want_stream, logic::and(upstream_stream, compat_ok)),
     )
+}
+
+/// Pick the next untried `provider.v3.model_failover.models` fallback for `provider_id`.
+pub fn next_failover_model<'a>(
+    provider: &'a CompiledProvider,
+    provider_id: &ProviderId,
+    failed_models: &[(ProviderId, String)],
+) -> Option<&'a str> {
+    find_first(provider.model_failover_models(), |candidate| {
+        logic::not(any_match(failed_models, |(pid, failed)| {
+            logic::and(
+                cmp::eq(pid, provider_id),
+                cmp::eq(failed.as_str(), candidate.as_str()),
+            )
+        }))
+    })
+    .map(String::as_str)
 }
 
 /// Resolve the server's default residence timeout in milliseconds (`180_000` when unset/0).

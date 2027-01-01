@@ -91,12 +91,16 @@ async fn trigger_transport_abort(state: &AppState, peer: SocketAddr, reason: &st
 }
 
 fn extract_session_header(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get("x-session-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
+    ["x-session-id", "session_id", "x-conversation-id"]
+        .into_iter()
+        .find_map(|name| {
+            headers
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        })
 }
 
 fn sse_response_headers(resp: &mut Response) {
