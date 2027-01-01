@@ -1,0 +1,8 @@
+{
+  "project_id": "routecodex-v4",
+  "skeleton": "skeleton",
+  "operators": "operators",
+  "config": "config",
+  "blackbox_test_command": "bash .agents/skills/verify-routecodex-v4/scripts/verify-v4.sh all",
+  "verification_skill": ".agents/skills/verify-routecodex-v4"
+}

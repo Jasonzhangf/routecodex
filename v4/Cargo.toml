@@ -1,0 +1,48 @@
+[workspace]
+members = [
+  "config/v4-config",
+  "operators/v4-ontology",
+  "operators/v4-protocol",
+  "operators/v4-compat",
+  "operators/v4-router",
+  "operators/v4-error",
+  "operators/v4-transport",
+  "operators/v4-lifecycle",
+  "skeleton/v4-runtime",
+  "tools/v4-ast-gate",
+]
+resolver = "2"
+
+[patch."https://github.com/Jasonzhangf/routecodex.git"]
+appsdk-table-engine = { path = "../v3/crates/routecodex-v3-fsm" }
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+dead_code = "warn"
+
+[workspace.dependencies]
+appsdk-chip-compiler = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "b2ef3b323718b2ed142a004e2fdfe24ab4473bc3" }
+pipeline_runtime = { git = "https://github.com/Jasonzhangf/appsdk.git", rev = "b2ef3b323718b2ed142a004e2fdfe24ab4473bc3" }
+clap = { version = "4.5", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+thiserror = "1"
+syn = { version = "2", features = ["full", "visit"] }
+walkdir = "2"
+proc-macro2 = { version = "1", features = ["span-locations"] }
+quote = "1"
+
+[profile.dev]
+debug = 0
+incremental = false
+codegen-units = 16
+
+[profile.test]
+debug = 0
+incremental = false
+codegen-units = 16

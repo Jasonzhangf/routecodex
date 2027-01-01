@@ -1,0 +1,17 @@
+// @chip:circuit-pure
+//! RouteCodex V4 runtime composition root.
+
+pub use v4_ontology::states::{
+    RequestExecutionAction, RequestExecutionEvent, RequestExecutionState, WsSessionAction,
+    WsSessionEvent, WsSessionState, REQUEST_EXECUTION_TRANSITIONS, WS_SESSION_TRANSITIONS,
+};
+
+pub fn run_config_check(path: &std::path::Path) -> Result<serde_json::Value, String> {
+    v4_config::check_config_file(path)
+        .map_err(|err| err.to_string())
+        .and_then(|report| serde_json::to_value(report).map_err(|err| err.to_string()))
+}
+
+pub fn run_ontology_inspect() -> serde_json::Value {
+    v4_ontology::registry::inspect_ontology_json()
+}
