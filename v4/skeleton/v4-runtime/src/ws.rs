@@ -69,6 +69,28 @@ async fn dispatch_ws_turn(
             }
             Ok(())
         }
+        DriverOutcome::StreamingSse {
+            initial_chunks,
+            mut rx,
+            ..
+        } => {
+            for chunk in initial_chunks {
+                let text = String::from_utf8_lossy(&chunk).into_owned();
+                socket
+                    .send(Message::Text(text))
+                    .await
+                    .map_err(|err| err.to_string())?;
+            }
+            while let Some(item) = rx.recv().await {
+                let chunk = item.map_err(|err| err.to_string())?;
+                let text = String::from_utf8_lossy(&chunk).into_owned();
+                socket
+                    .send(Message::Text(text))
+                    .await
+                    .map_err(|err| err.to_string())?;
+            }
+            Ok(())
+        }
         DriverOutcome::TransportAbort { reason } => Err(reason),
     }
 }

@@ -14,7 +14,7 @@ use crate::synth_circuit::{
     v4_config_synthesize_default_pool_circuit, RoutePoolsFacts, DEFAULT_POOL_SYNTH_POLICY,
 };
 use crate::tables::{
-    parse_entry_protocol, DefaultPoolSource, EntryProtocol, SelectionStrategy,
+    parse_entry_protocol, DefaultPoolSource, EntryProtocol, SelectionStrategy, UpstreamStreamMode,
     DEFAULT_POOL_SYNTH_PLAN,
 };
 use pipeline_runtime::ontology::CompositeChip;
@@ -94,6 +94,7 @@ pub struct CompiledProvider {
     capabilities: Vec<String>,
     headers: Vec<(String, String)>,
     timeout_ms: u64,
+    upstream_stream_mode: UpstreamStreamMode,
     vision_models: BTreeSet<String>,
     non_vision_models: BTreeSet<String>,
     provider_vision_capable: bool,
@@ -144,6 +145,10 @@ impl CompiledProvider {
         self.timeout_ms
     }
 
+    pub fn upstream_stream_mode(&self) -> UpstreamStreamMode {
+        self.upstream_stream_mode
+    }
+
     pub fn model_supports_vision(&self, model: &str) -> bool {
         let key = model.trim();
         logic::or(
@@ -191,6 +196,9 @@ pub struct CompiledServer {
     bind: String,
     port: u16,
     endpoints: Vec<EntryProtocol>,
+    expose_models: Vec<String>,
+    turn_route_split: bool,
+    residence_timeout_ms: u64,
     pools: BTreeMap<String, Vec<Vec<CompiledRouteMember>>>,
     pool_selections: BTreeMap<String, SelectionStrategy>,
 }
@@ -214,6 +222,18 @@ impl CompiledServer {
 
     pub fn endpoints(&self) -> &[EntryProtocol] {
         &self.endpoints
+    }
+
+    pub fn expose_models(&self) -> &[String] {
+        &self.expose_models
+    }
+
+    pub fn turn_route_split(&self) -> bool {
+        self.turn_route_split
+    }
+
+    pub fn residence_timeout_ms(&self) -> u64 {
+        self.residence_timeout_ms
     }
 
     pub fn default_tiers(&self) -> &[Vec<CompiledRouteMember>] {
@@ -334,6 +354,13 @@ pub(crate) fn compile_provider(
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    let upstream_stream_mode = raw
+        .responses
+        .as_ref()
+        .and_then(|resp| opt_trimmed(&resp.streaming))
+        .map(|label| UpstreamStreamMode::from_label(&label))
+        .transpose()?
+        .unwrap_or(UpstreamStreamMode::Client);
     Ok(CompiledProvider {
         id,
         protocol,
@@ -345,6 +372,7 @@ pub(crate) fn compile_provider(
         capabilities: meta.capabilities,
         headers,
         timeout_ms: raw.timeout.unwrap_or(0),
+        upstream_stream_mode,
         vision_models: meta.vision_models,
         non_vision_models: meta.non_vision_models,
         provider_vision_capable: meta.provider_vision_capable,
@@ -430,12 +458,28 @@ pub(crate) fn compile_server(
         .map(|tiers| pools.insert("default".to_string(), tiers));
     let _ = mux::gate_opt(should_synthesize, synth_selection)
         .map(|sel| pool_selections.insert("default".to_string(), sel));
+    let expose_models = raw
+        .expose_models
+        .iter()
+        .map(|m| m.trim())
+        .filter(|m| logic::not(m.is_empty()))
+        .map(str::to_owned)
+        .collect();
+    let residence_timeout_ms = raw
+        .execution
+        .as_ref()
+        .and_then(|exec| exec.attempt_store.as_ref())
+        .and_then(|store| store.residence_timeout_ms)
+        .unwrap_or(0);
     Ok(CompiledServer {
         id,
         enabled: raw.enabled,
         bind: raw.bind.trim().to_string(),
         port: raw.port,
         endpoints,
+        expose_models,
+        turn_route_split: raw.turn_route_split,
+        residence_timeout_ms,
         pools,
         pool_selections,
     })

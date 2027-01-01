@@ -5,15 +5,16 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use pipeline_runtime::ontology::CompositeChip;
 use serde_json::{json, Value};
-use tokio::sync::Notify;
+use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 use v4_compat::{
     restore_compat_response, v4_compat_apply_circuit, CompatApplyInput, DEFAULT_COMPAT_APPLY_POLICY,
 };
-use v4_config::{CompiledProvider, ConfigManifest};
+use v4_config::{CompiledProvider, CompiledServer, ConfigManifest};
 use v4_error::{
     v4_error_adjudicate_circuit, ErrorSettlementOutcome, ErrorSourceFacts, ErrorSourceKind,
     DEFAULT_ERROR_ADJUDICATE_POLICY,
@@ -36,22 +37,25 @@ use v4_router::{
     RouteSelectOutcome, DEFAULT_ROUTER_SELECT_POLICY,
 };
 use v4_transport::{
-    execute_attempt, resolve_static_credential, ProviderAttemptOutcome, ProviderWireRequest,
+    execute_attempt, execute_streaming_attempt, resolve_static_credential_for_provider,
+    ProviderAttemptOutcome, ProviderWireRequest,
 };
 
+use crate::access_log::{emit_access_log, AccessLogEntry};
 use crate::candidate_plan::{
-    classify_route, expand_all_tiers, extract_session_key, find_interface_override,
-    has_remaining_after, ordered_pool_names, plan_attempt_candidates, resolve_effective_target,
-    success_health_event,
+    auth_scheme_for_protocol, classify_route, effective_residence_timeout_ms, expand_all_tiers,
+    extract_session_key, find_interface_override, has_remaining_after,
+    is_direct_streaming_eligible, ordered_pool_names, plan_attempt_candidates,
+    resolve_effective_target, should_stream_upstream, success_health_event,
 };
 use crate::continuation_store::ContinuationStore;
 
-const DEFAULT_TIMEOUT_MS: u64 = 60_000;
 const MAX_ATTEMPTS: usize = 32;
 
-/// Shared immutable config manifest, mutable health/continuation stores, and abort table.
+/// Per-listener runtime state sharing `ConfigManifest`, `HealthStore`, and `ContinuationStore`.
 pub struct AppState {
     pub manifest: Arc<ConfigManifest>,
+    pub server: CompiledServer,
     pub health_store: Arc<HealthStore>,
     pub continuation_store: Arc<ContinuationStore>,
     pub abort_map: Arc<Mutex<HashMap<SocketAddr, Arc<Notify>>>>,
@@ -60,11 +64,19 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(manifest: ConfigManifest, generation: u64, supervisor_pid: u32) -> Self {
+    pub fn for_server(
+        manifest: Arc<ConfigManifest>,
+        server: CompiledServer,
+        health_store: Arc<HealthStore>,
+        continuation_store: Arc<ContinuationStore>,
+        generation: u64,
+        supervisor_pid: u32,
+    ) -> Self {
         Self {
-            manifest: Arc::new(manifest),
-            health_store: Arc::new(HealthStore::new()),
-            continuation_store: Arc::new(ContinuationStore::default()),
+            manifest,
+            server,
+            health_store,
+            continuation_store,
             abort_map: Arc::new(Mutex::new(HashMap::new())),
             generation,
             supervisor_pid,
@@ -77,6 +89,11 @@ impl AppState {
 pub enum DriverOutcome {
     Json { status: u16, body: Value },
     Sse(Vec<SseFrame>),
+    StreamingSse {
+        status: u16,
+        initial_chunks: Vec<Vec<u8>>,
+        rx: mpsc::Receiver<Result<Vec<u8>, std::io::Error>>,
+    },
     TransportAbort { reason: String },
 }
 
@@ -96,7 +113,10 @@ fn step_exec(
         .map_err(|err| format!("EXEC_FSM_INVALID: {err}"))
 }
 
-fn resolve_provider_key(provider: &CompiledProvider, alias: &str) -> Result<String, String> {
+pub(crate) fn resolve_provider_key(
+    provider: &CompiledProvider,
+    alias: &str,
+) -> Result<String, String> {
     let entries = provider.auth_entries();
     if entries.is_empty() {
         return Ok(String::new());
@@ -106,9 +126,14 @@ fn resolve_provider_key(provider: &CompiledProvider, alias: &str) -> Result<Stri
         .find(|e| e.alias() == alias)
         .or_else(|| entries.first())
         .ok_or_else(|| format!("CRED_NO_ENTRY: provider `{}`", provider.id().as_str()))?;
-    resolve_static_credential(
-        entry.alias(), entry.env(), entry.api_key(),
-        entry.token_file(), entry.secret_file(), entry.secret_key(),
+    resolve_static_credential_for_provider(
+        Some(provider.id().as_str()),
+        entry.alias(),
+        entry.env(),
+        entry.api_key(),
+        entry.token_file(),
+        entry.secret_file(),
+        entry.secret_key(),
     )
 }
 
@@ -258,6 +283,7 @@ fn build_outbound_request(
     model: &str,
     req_body: &Value,
     api_key: String,
+    upstream_stream: bool,
 ) -> Result<ProviderWireRequest, String> {
     let projected = v4_protocol_project_request_circuit()
         .run(&DEFAULT_PROTOCOL_PROJECT_POLICY, RequestProjectInput {
@@ -272,11 +298,12 @@ fn build_outbound_request(
     let mut body = compat_out.body;
     if target_protocol != WireProtocol::GeminiChat {
         if let Some(obj) = body.as_object_mut() {
-            obj.insert("stream".to_owned(), Value::Bool(false));
+            obj.insert("stream".to_owned(), Value::Bool(upstream_stream));
         }
     }
     Ok(ProviderWireRequest {
-        base_url: base_url.to_owned(), path: projected.path, api_key, body, timeout_ms, headers,
+        base_url: base_url.to_owned(), path: projected.path, api_key, body,
+        timeout_ms, headers, auth_scheme: auth_scheme_for_protocol(target_protocol),
     })
 }
 
@@ -332,28 +359,33 @@ fn transport_facts(has_remaining_candidate: bool, provider_id: ProviderId) -> Er
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_provider_attempt(
     manifest: &ConfigManifest,
+    default_timeout_ms: u64,
     entry_protocol: WireProtocol,
     provider_id: &ProviderId,
     key_alias: &str,
     model: &str,
     iface_override: Option<&str>,
     req_body: &Value,
-) -> Result<(WireProtocol, Option<String>, ProviderWireRequest), (bool, String)> {
+    want_stream: bool,
+) -> Result<(WireProtocol, Option<String>, bool, ProviderWireRequest), (bool, String)> {
     let Some(provider_cfg) = manifest.provider(provider_id) else {
         return Err((true, "PROVIDER_NOT_FOUND".to_owned()));
     };
     let (target_protocol, base_url, compat_profile, timeout_ms) =
-        resolve_effective_target(provider_cfg, iface_override, DEFAULT_TIMEOUT_MS)
+        resolve_effective_target(provider_cfg, iface_override, default_timeout_ms)
             .map_err(|err| (true, err))?;
+    let upstream_stream =
+        should_stream_upstream(provider_cfg.upstream_stream_mode(), want_stream, target_protocol);
     let api_key = resolve_provider_key(provider_cfg, key_alias).map_err(|err| (true, err))?;
     let wire_req = build_outbound_request(
         entry_protocol, target_protocol, &base_url, compat_profile.as_deref(),
-        timeout_ms, provider_cfg.headers().to_vec(), model, req_body, api_key,
+        timeout_ms, provider_cfg.headers().to_vec(), model, req_body, api_key, upstream_stream,
     )
     .map_err(|err| (false, err))?;
-    Ok((target_protocol, compat_profile, wire_req))
+    Ok((target_protocol, compat_profile, upstream_stream, wire_req))
 }
 
 fn exhausted_reason() -> String {
@@ -371,6 +403,18 @@ fn exhausted_reason() -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn log_attempt(
+    state: &AppState, entry_protocol: WireProtocol, provider_id: &ProviderId,
+    model: &str, stream: bool, status: u16, started: Instant,
+) {
+    emit_access_log(&AccessLogEntry {
+        server_id: state.server.id().as_str(), port: state.server.port(),
+        entry_protocol: entry_protocol.as_str(), target_provider: provider_id.as_str(),
+        target_model: model, stream, status, latency_ms: started.elapsed().as_millis() as u64,
+    });
+}
+
 /// Handle a proxy request with optional inbound session affinity header (`x-session-id`).
 pub async fn handle_proxy_request_with_session(
     state: Arc<AppState>,
@@ -380,6 +424,8 @@ pub async fn handle_proxy_request_with_session(
     force_stream: Option<bool>,
     header_session_id: Option<String>,
 ) -> DriverOutcome {
+    let started = Instant::now();
+    let default_timeout_ms = effective_residence_timeout_ms(&state.server);
     let want_stream = force_stream
         .unwrap_or_else(|| req_body.get("stream").and_then(Value::as_bool).unwrap_or(false));
     let requested_model = model_hint
@@ -401,7 +447,7 @@ pub async fn handle_proxy_request_with_session(
 
     let (effective_req_body, history_items) =
         bind_continuation_request(&state, entry_protocol, &req_body);
-    let classified = match classify_route(&state.manifest, entry_protocol, &effective_req_body) {
+    let classified = match classify_route(&state.server, entry_protocol, &effective_req_body) {
         Ok(out) => out,
         Err(reason) => return abort_outcome(exec_state, reason),
     };
@@ -411,7 +457,9 @@ pub async fn handle_proxy_request_with_session(
     let mut refill_count: u8 = 0;
 
     for _ in 0..MAX_ATTEMPTS {
-        let tiers = expand_all_tiers(&state.manifest, &state.health_store, &ordered_pools);
+        let tiers = expand_all_tiers(
+            &state.manifest, &state.server, &state.health_store, &ordered_pools,
+        );
         let pinned = session_key.as_deref().and_then(|sk| state.health_store.pinned_route(sk));
         let (attempt_candidates, effective_vision) = plan_attempt_candidates(
             &tiers, &excluded_providers, classified.requires_vision, pinned.as_ref(),
@@ -426,9 +474,10 @@ pub async fn handle_proxy_request_with_session(
             Err(err) => return abort_outcome(exec_state, err.to_owned()),
         };
 
-        let mut select_input = RouteSelectInput::new(attempt_candidates, excluded_providers.clone(), attempt_id)
-            .with_rotation(rotation_cursor)
-            .with_vision_required(effective_vision);
+        let mut select_input =
+            RouteSelectInput::new(attempt_candidates, excluded_providers.clone(), attempt_id)
+                .with_rotation(rotation_cursor)
+                .with_vision_required(effective_vision);
         if let Some((pin_pid, _, pin_key)) = pinned {
             let key_opt = (!pin_key.is_empty()).then_some(pin_key);
             select_input = select_input.with_affinity(pin_pid, key_opt);
@@ -445,32 +494,54 @@ pub async fn handle_proxy_request_with_session(
             Err(reason) => return DriverOutcome::TransportAbort { reason },
         };
 
-        let provider_id = dispatch.provider_id.clone();
-        let has_remaining = has_remaining_after(&tiers, &excluded_providers, &provider_id);
-        let iface_override =
-            find_interface_override(&tiers, &provider_id, &dispatch.key_alias, &dispatch.model);
-        let (target_protocol, compat_profile, wire_req) = match prepare_provider_attempt(
-            &state.manifest, entry_protocol, &provider_id, &dispatch.key_alias,
-            &dispatch.model, iface_override, &attempt_body,
-        ) {
-            Ok(prepared) => prepared,
-            Err((true, detail)) => {
-                let facts = transport_facts(has_remaining, provider_id);
-                exec_state = match recover_or_abort(
-                    &state, exec_state, &mut excluded_providers, facts, Some(&detail), session_key.as_deref(),
-                ) {
-                    Ok(next) => next,
-                    Err(outcome) => return outcome,
-                };
-                continue;
-            }
-            Err((false, err)) => return abort_outcome(exec_state, err),
+        let (provider_id, has_remaining) = (
+            dispatch.provider_id.clone(),
+            has_remaining_after(&tiers, &excluded_providers, &dispatch.provider_id),
+        );
+        let iface_override = find_interface_override(&tiers, &provider_id, &dispatch.key_alias, &dispatch.model);
+        let (target_protocol, compat_profile, upstream_stream, wire_req) =
+            match prepare_provider_attempt(
+                &state.manifest, default_timeout_ms, entry_protocol, &provider_id,
+                &dispatch.key_alias, &dispatch.model, iface_override, &attempt_body, want_stream,
+            ) {
+                Ok(prepared) => prepared,
+                Err((true, detail)) => {
+                    let facts = transport_facts(has_remaining, provider_id);
+                    exec_state = match recover_or_abort(
+                        &state, exec_state, &mut excluded_providers, facts, Some(&detail),
+                        session_key.as_deref(),
+                    ) {
+                        Ok(next) => next,
+                        Err(outcome) => return outcome,
+                    };
+                    continue;
+                }
+                Err((false, err)) => return abort_outcome(exec_state, err),
+            };
+
+        let direct_stream = is_direct_streaming_eligible(
+            entry_protocol, target_protocol, want_stream, upstream_stream, compat_profile.as_deref(),
+        );
+        let attempt_res = if direct_stream {
+            execute_streaming_attempt(dispatch.auth, wire_req).await
+        } else {
+            execute_attempt(dispatch.auth, wire_req).await
         };
 
-        let error_facts = match execute_attempt(dispatch.auth, wire_req).await {
+        let error_facts = match attempt_res {
+            ProviderAttemptOutcome::StreamingSuccess { status, initial_chunks, rx } => {
+                let ok_ev = success_health_event(state.health_store.state(&provider_id));
+                let _ = state.health_store.apply_event(&provider_id, ok_ev);
+                if let Some(sk) = session_key.as_deref() {
+                    state.health_store.pin_route(sk, provider_id.clone(), dispatch.model.clone(), dispatch.key_alias);
+                }
+                log_attempt(&state, entry_protocol, &provider_id, &dispatch.model, true, status, started);
+                let _ = step_exec(exec_state, RequestExecutionEvent::Commit)
+                    .and_then(|s| step_exec(s, RequestExecutionEvent::Finish));
+                return DriverOutcome::StreamingSse { status, initial_chunks, rx };
+            }
             ProviderAttemptOutcome::BufferedSuccess { body, folded_from_sse, .. } => {
-                let is_incomplete =
-                    body.get("status").and_then(Value::as_str) == Some("incomplete");
+                let is_incomplete = body.get("status").and_then(Value::as_str) == Some("incomplete");
                 let model = requested_model.as_deref().unwrap_or(dispatch.model.as_str());
                 let pipe_outcome = if is_incomplete {
                     ResponsePipeOutcome::Empty502
@@ -485,9 +556,10 @@ pub async fn handle_proxy_request_with_session(
                         let ok_ev = success_health_event(state.health_store.state(&provider_id));
                         let _ = state.health_store.apply_event(&provider_id, ok_ev);
                         if let Some(sk) = session_key.as_deref() {
-                            state.health_store.pin_route(sk, provider_id, dispatch.model, dispatch.key_alias);
+                            state.health_store.pin_route(sk, provider_id.clone(), dispatch.model.clone(), dispatch.key_alias);
                         }
                         store_continuation_snapshot(&state, history_items, &outcome);
+                        log_attempt(&state, entry_protocol, &provider_id, &dispatch.model, want_stream, 200, started);
                         let _ = step_exec(exec_state, RequestExecutionEvent::Commit)
                             .and_then(|s| step_exec(s, RequestExecutionEvent::Finish));
                         return outcome;
@@ -515,6 +587,7 @@ pub async fn handle_proxy_request_with_session(
                                 continue;
                             }
                         }
+                        log_attempt(&state, entry_protocol, &provider_id, &dispatch.model, want_stream, 502, started);
                         ErrorSourceFacts {
                             kind: ErrorSourceKind::EmptyResponse502, status: Some(502),
                             has_remaining_candidate: has_remaining, provider_id: Some(provider_id),
@@ -523,11 +596,17 @@ pub async fn handle_proxy_request_with_session(
                     ResponsePipeOutcome::Fatal(reason) => return abort_outcome(exec_state, reason),
                 }
             }
-            ProviderAttemptOutcome::UpstreamHttpError { status, .. } => ErrorSourceFacts {
-                kind: ErrorSourceKind::UpstreamHttp, status: Some(status),
-                has_remaining_candidate: has_remaining, provider_id: Some(provider_id),
-            },
-            ProviderAttemptOutcome::TransportError { .. } => transport_facts(has_remaining, provider_id),
+            ProviderAttemptOutcome::UpstreamHttpError { status, .. } => {
+                log_attempt(&state, entry_protocol, &provider_id, &dispatch.model, want_stream, status, started);
+                ErrorSourceFacts {
+                    kind: ErrorSourceKind::UpstreamHttp, status: Some(status),
+                    has_remaining_candidate: has_remaining, provider_id: Some(provider_id),
+                }
+            }
+            ProviderAttemptOutcome::TransportError { .. } => {
+                log_attempt(&state, entry_protocol, &provider_id, &dispatch.model, want_stream, 502, started);
+                transport_facts(has_remaining, provider_id)
+            }
         };
 
         exec_state = match recover_or_abort(

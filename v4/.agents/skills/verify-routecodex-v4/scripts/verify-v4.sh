@@ -37,12 +37,17 @@ stop_pid() {
 }
 
 cleanup_procs() {
-  local state_file="${STATE_DIR}/supervisor-state.json" child_pid=""
-  if [[ -f "${state_file}" ]]; then
-    child_pid="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("child_pid",""))' "${state_file}" 2>/dev/null || true)"
-  fi
+  local sdir state_file child_pid sup_pid
+  for sdir in "${STATE_DIR}" "${SCRATCH_DIR}/m6-state"; do
+    state_file="${sdir}/supervisor-state.json"
+    if [[ -f "${state_file}" ]]; then
+      sup_pid="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("supervisor_pid",""))' "${state_file}" 2>/dev/null || true)"
+      child_pid="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("child_pid",""))' "${state_file}" 2>/dev/null || true)"
+      stop_pid "${sup_pid}"
+      stop_pid "${child_pid}"
+    fi
+  done
   stop_pid "${SERVER_PID}"
-  stop_pid "${child_pid}"
   stop_pid "${MOCK_PID}"
   [[ -f "${SCRATCH_DIR}/server.pid" ]] && stop_pid "$(cat "${SCRATCH_DIR}/server.pid" 2>/dev/null || true)"
   [[ -f "${SCRATCH_DIR}/mock.pid" ]] && stop_pid "$(cat "${SCRATCH_DIR}/mock.pid" 2>/dev/null || true)"
@@ -218,14 +223,15 @@ ev = pathlib.Path(sys.argv[1])
 reqs = [json.loads(line) for line in pathlib.Path(sys.argv[2]).read_text().splitlines() if line.strip()]
 
 h1 = json.loads((ev / "health.body").read_text())
-assert h1["status"] == "ok" and h1["version"] == "v4-m5" and h1["generation"] == 1 and h1["supervisor_pid"] > 0, h1
+assert h1["status"] == "ok" and h1["version"] == "v4-m6" and h1["generation"] == 1 and h1["supervisor_pid"] > 0, h1
+assert h1.get("server_id") == "main" and h1.get("port", 0) > 0, h1
 sup_pid = h1["supervisor_pid"]
 st1 = json.loads((ev / "status-gen1.stdout").read_text())
 assert st1["alive"] is True and st1["generation"] == 1 and st1["supervisor_pid"] == sup_pid, st1
 rs2 = json.loads((ev / "restart-gen2.stdout").read_text())
 assert rs2["generation"] == 2 and rs2["supervisor_pid"] == sup_pid, rs2
 h2 = json.loads((ev / "health-gen2.body").read_text())
-assert h2["status"] == "ok" and h2["version"] == "v4-m5" and h2["generation"] == 2 and h2["supervisor_pid"] == sup_pid, h2
+assert h2["status"] == "ok" and h2["version"] == "v4-m6" and h2["generation"] == 2 and h2["supervisor_pid"] == sup_pid, h2
 assert (ev / "post-restart-chat.meta").read_text().startswith("200") and "CHAT_JSON_OK" in (ev / "post-restart-chat.body").read_text()
 stopped = json.loads((ev / "stop.stdout").read_text())
 assert stopped.get("status") == "stopped", stopped
@@ -305,6 +311,9 @@ summary = {
         "reasoning-empty-502-and-passthrough", "previous-response-continuation",
         "non-vision-image-fallback", "compat-profiles-and-namespace-roundtrip",
         "upstream-sse-folding-matrix", "custom-provider-headers",
+        "multi-port-detached-lifecycle", "models-list-endpoint",
+        "incremental-sse-and-empty-failover", "protocol-auth-headers",
+        "images-generations-forwarding", "turn-route-split-and-access-log",
     ],
     "supervisor_pid": sup_pid, "mock_request_count": len(reqs), "abort_meta": abort_meta,
 }
@@ -406,9 +415,50 @@ drive_http_suite() {
     stop_supervised "stop-m5-sse-${sse_tag}"
   done
 
+  local m6_dir="${SCRATCH_DIR}/m6" port_a port_b base_a base_b m6_state
+  port_a="${server_port}"
+  port_b="$(pick_free_port)"
+  while [[ "${port_b}" == "${mock_port}" || "${port_b}" == "${port_a}" || "${port_b}" == "4444" || "${port_b}" == "7777" || "${port_b}" == "10000" ]]; do
+    port_b="$(pick_free_port)"
+  done
+  base_a="http://127.0.0.1:${port_a}"
+  base_b="http://127.0.0.1:${port_b}"
+  m6_state="${SCRATCH_DIR}/m6-state"
+  python3 "${SCRIPT_DIR}/verify_m6.py" write "${m6_dir}" "${port_a}" "${port_b}" "${mock_port}"
+
+  rm -rf "${m6_state}"; mkdir -p "${m6_state}"
+  run_expect "m6-start" zero "${BIN_PATH}" start -c "${m6_dir}/m6-multi.toml" --state-dir "${m6_state}"
+  curl -sf --max-time 3 "${base_a}/health" > "${EVIDENCE_DIR}/m6-health-a-g1.body"
+  curl -sf --max-time 3 "${base_b}/health" > "${EVIDENCE_DIR}/m6-health-b-g1.body"
+  run_expect "m6-status" zero "${BIN_PATH}" status --state-dir "${m6_state}"
+  curl -sf --max-time 3 "${base_a}/v1/models" > "${EVIDENCE_DIR}/m6-models-a.body"
+  curl -sf --max-time 3 "${base_b}/v1/models" > "${EVIDENCE_DIR}/m6-models-b.body"
+  post_json "${base_a}/v1/images/generations" '{"prompt":"a calm lake"}' "${EVIDENCE_DIR}/m6-images.body" "${EVIDENCE_DIR}/m6-images.meta"
+  post_json "${base_b}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_SPLIT_MAIN"}]}' "${EVIDENCE_DIR}/m6-split.body" "${EVIDENCE_DIR}/m6-split.meta"
+  post_json "${base_a}/v1/chat/completions" '{"model":"m1","stream":true,"messages":[{"role":"user","content":"SCENARIO_STREAM_CHAT"}]}' "${EVIDENCE_DIR}/m6-stream-chat.body" "${EVIDENCE_DIR}/m6-stream-chat.meta"
+  post_json "${base_a}/v1/chat/completions" '{"model":"m1","stream":true,"messages":[{"role":"user","content":"SCENARIO_STREAM_EMPTY_SSE"}]}' "${EVIDENCE_DIR}/m6-stream-empty.body" "${EVIDENCE_DIR}/m6-stream-empty.meta"
+  run_expect "m6-watch" zero "${BIN_PATH}" watch -n 20 --no-wait --state-dir "${m6_state}"
+  run_expect "m6-restart" zero "${BIN_PATH}" restart --state-dir "${m6_state}"
+  curl -sf --max-time 3 "${base_a}/health" > "${EVIDENCE_DIR}/m6-health-a-g2.body"
+  curl -sf --max-time 3 "${base_b}/health" > "${EVIDENCE_DIR}/m6-health-b-g2.body"
+  run_expect "m6-stop" zero "${BIN_PATH}" stop --state-dir "${m6_state}"
+
+  for m6_pair in \
+    'resp|/v1/responses|{"model":"m-resp","stream":true,"input":"SCENARIO_STREAM_RESP"}|m6-stream-resp' \
+    'ant|/v1/messages|{"model":"m-ant","max_tokens":32,"messages":[{"role":"user","content":"SCENARIO_ANTHROPIC_AUTH"}]}|m6-ant-auth' \
+    'gem|/v1beta/models/m-gem:generateContent|{"contents":[{"role":"user","parts":[{"text":"SCENARIO_GEMINI_AUTH"}]}]}|m6-gem-auth'; do
+    local m6_tag="${m6_pair%%|*}" m6_rest="${m6_pair#*|}"
+    local m6_path="${m6_rest%%|*}" m6_rest2="${m6_rest#*|}"
+    local m6_payload="${m6_rest2%%|*}" m6_out="${m6_rest2#*|}"
+    start_server "${m6_dir}/m6-${m6_tag}.toml" "${port_a}" "server-m6-${m6_tag}"
+    post_json "${base_a}${m6_path}" "${m6_payload}" "${EVIDENCE_DIR}/${m6_out}.body" "${EVIDENCE_DIR}/${m6_out}.meta"
+    stop_supervised "stop-m6-${m6_tag}"
+  done
+
   cleanup_procs
   python3 "${SCRIPT_DIR}/verify_m4.py" verify "${EVIDENCE_DIR}" "${mock_log}"
   python3 "${SCRIPT_DIR}/verify_m5.py" verify "${EVIDENCE_DIR}" "${mock_log}"
+  python3 "${SCRIPT_DIR}/verify_m6.py" verify "${EVIDENCE_DIR}" "${mock_log}" "${port_a}" "${port_b}"
   verify_evidence "${mock_log}"
 }
 

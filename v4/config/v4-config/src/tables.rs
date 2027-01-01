@@ -54,6 +54,51 @@ pub const ENTRY_PROTOCOL_ALIASES: &[AliasRow] = &[
     AliasRow { alias: "images", canonical: "openai-images" },
 ];
 
+/// Supported upstream Responses streaming policy modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpstreamStreamMode {
+    Always = 0,
+    #[default]
+    Client = 1,
+    Never = 2,
+}
+
+impl UpstreamStreamMode {
+    /// Return the canonical label via const-indexed lookup into `UPSTREAM_STREAM_MODES`.
+    pub const fn as_str(&self) -> &'static str {
+        UPSTREAM_STREAM_MODES[*self as usize].0
+    }
+
+    /// Parse an upstream streaming mode strictly through `UPSTREAM_STREAM_MODE_ALIASES`.
+    pub fn from_label(raw: &str) -> Result<Self, ConfigError> {
+        lookup_canonical_enum(
+            raw,
+            UPSTREAM_STREAM_MODE_ALIASES,
+            UPSTREAM_STREAM_MODES,
+            "CFG_STREAM_MODE_ALIAS_ERROR",
+            "CFG_UNKNOWN_STREAM_MODE",
+            "upstream stream mode",
+        )
+    }
+}
+
+/// Static mapping from canonical upstream stream mode label to enum value.
+pub const UPSTREAM_STREAM_MODES: &[(&str, UpstreamStreamMode)] = &[
+    ("always", UpstreamStreamMode::Always),
+    ("client", UpstreamStreamMode::Client),
+    ("never", UpstreamStreamMode::Never),
+];
+
+const _: () = assert!(UPSTREAM_STREAM_MODES.len() == 3);
+
+/// Canonical alias mapping for upstream Responses streaming mode labels.
+pub const UPSTREAM_STREAM_MODE_ALIASES: &[AliasRow] = &[
+    AliasRow { alias: "always", canonical: "always" },
+    AliasRow { alias: "client", canonical: "client" },
+    AliasRow { alias: "auto", canonical: "client" },
+    AliasRow { alias: "never", canonical: "never" },
+];
+
 /// Route pool member selection strategy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectionStrategy {
@@ -70,18 +115,14 @@ impl SelectionStrategy {
 
     /// Parse a selection strategy label strictly through `SELECTION_STRATEGY_ALIASES`.
     pub fn from_label(raw: &str) -> Result<Self, ConfigError> {
-        let canonical = identity::canonical_key(raw, SELECTION_STRATEGY_ALIASES)
-            .map_err(|code| ConfigError::new("CFG_SELECTION_ALIAS_ERROR", code))?;
-        lut::lookup_unique(SELECTION_STRATEGIES, |(label, _)| {
-            cmp::eq(*label, canonical.as_str())
-        })
-        .map(|(_, strategy)| *strategy)
-        .map_err(|_| {
-            ConfigError::new(
-                "CFG_UNKNOWN_SELECTION_STRATEGY",
-                format!("unknown selection strategy `{}`", raw.trim()),
-            )
-        })
+        lookup_canonical_enum(
+            raw,
+            SELECTION_STRATEGY_ALIASES,
+            SELECTION_STRATEGIES,
+            "CFG_SELECTION_ALIAS_ERROR",
+            "CFG_UNKNOWN_SELECTION_STRATEGY",
+            "selection strategy",
+        )
     }
 }
 
@@ -212,21 +253,37 @@ pub const AUTH_VERDICT_OUTCOMES: &[(AuthAdmissionVerdict, Option<(&str, &str)>)]
     ),
 ];
 
+fn lookup_canonical_enum<T: Copy>(
+    raw: &str,
+    aliases: &[AliasRow],
+    table: &[(&str, T)],
+    alias_err_code: &'static str,
+    unknown_err_code: &'static str,
+    kind_label: &str,
+) -> Result<T, ConfigError> {
+    let trimmed = raw.trim();
+    let canonical = identity::canonical_key(trimmed, aliases)
+        .map_err(|code| ConfigError::new(alias_err_code, code))?;
+    lut::lookup_unique(table, |(label, _)| cmp::eq(*label, canonical.as_str()))
+        .map(|(_, value)| *value)
+        .map_err(|_| {
+            ConfigError::new(
+                unknown_err_code,
+                format!("unknown {kind_label} `{trimmed}`"),
+            )
+        })
+}
+
 /// Parse an entry endpoint protocol string strictly through `ENTRY_PROTOCOL_ALIASES`.
 pub fn parse_entry_protocol(raw: &str) -> Result<EntryProtocol, ConfigError> {
-    let trimmed = raw.trim();
-    let canonical = identity::canonical_key(trimmed, ENTRY_PROTOCOL_ALIASES)
-        .map_err(|code| ConfigError::new("CFG_PROTOCOL_ALIAS_ERROR", code))?;
-    let (_, protocol) = lut::lookup_unique(ENTRY_PROTOCOLS, |(label, _)| {
-        cmp::eq(*label, canonical.as_str())
-    })
-    .map_err(|_| {
-        ConfigError::new(
-            "CFG_UNKNOWN_PROTOCOL",
-            format!("unknown entry protocol `{trimmed}`"),
-        )
-    })?;
-    Ok(*protocol)
+    lookup_canonical_enum(
+        raw,
+        ENTRY_PROTOCOL_ALIASES,
+        ENTRY_PROTOCOLS,
+        "CFG_PROTOCOL_ALIAS_ERROR",
+        "CFG_UNKNOWN_PROTOCOL",
+        "entry protocol",
+    )
 }
 
 /// Map an `AuthAdmissionVerdict` to `Ok(verdict)` or its table-declared `ConfigError`.

@@ -183,10 +183,42 @@ class Handler(BaseHTTPRequestHandler):
             "model": model,
             "prompt": prompt,
             "auth": self.headers.get("Authorization", ""),
+            "x_api_key": self.headers.get("x-api-key", ""),
+            "anthropic_version": self.headers.get("anthropic-version", ""),
+            "x_goog_api_key": self.headers.get("x-goog-api-key", ""),
             "content_type": self.headers.get("Content-Type", ""),
             "x_v4_custom": self.headers.get("X-V4-Custom", ""),
             "body": body,
         })
+
+        if self.path.endswith("/images/generations"):
+            return send_bytes(self, 200, json.dumps({
+                "created": 1700000000,
+                "data": [{"url": "https://example.invalid/m6-mock.png"}],
+            }).encode("utf-8"))
+        if "SCENARIO_SPLIT_MAIN" in prompt:
+            return send_bytes(self, 200, chat_resp(model, "SPLIT_MAIN_OK" if provider == "p_main" else f"WRONG_{provider}"))
+        if "SCENARIO_STREAM_CHAT" in prompt:
+            c1 = json.dumps({"id": "c-inc", "object": "chat.completion.chunk", "model": model, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "INC_C"}, "finish_reason": None}]})
+            c2 = json.dumps({"id": "c-inc", "object": "chat.completion.chunk", "model": model, "choices": [{"index": 0, "delta": {"content": "INC_D"}, "finish_reason": "stop"}]})
+            return send_bytes(self, 200, f"data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n".encode("utf-8"), "text/event-stream")
+        if "SCENARIO_STREAM_RESP" in prompt:
+            payload = (
+                'event: response.created\ndata: {"type":"response.created","response":{"id":"r-inc","status":"in_progress"}}\n\n'
+                'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"INC_A"}\n\n'
+                'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"INC_B"}\n\n'
+                f'event: response.completed\ndata: {json.dumps({"type":"response.completed","response":{"id":"r-inc","model":model,"status":"completed"}})}\n\n'
+            )
+            return send_bytes(self, 200, payload.encode("utf-8"), "text/event-stream")
+        if "SCENARIO_STREAM_EMPTY_SSE" in prompt and provider == "p1":
+            return send_bytes(self, 200, b"data: [DONE]\n\n", "text/event-stream")
+        if "SCENARIO_STREAM_EMPTY_SSE" in prompt and provider == "p2":
+            c = json.dumps({"id": "c-em", "object": "chat.completion.chunk", "model": model, "choices": [{"index": 0, "delta": {"role": "assistant", "content": "EMPTY_SSE_FAILOVER_OK"}, "finish_reason": "stop"}]})
+            return send_bytes(self, 200, f"data: {c}\n\ndata: [DONE]\n\n".encode("utf-8"), "text/event-stream")
+        if "SCENARIO_ANTHROPIC_AUTH" in prompt:
+            return send_bytes(self, 200, messages_resp(model, "ANTHROPIC_AUTH_OK"))
+        if "SCENARIO_GEMINI_AUTH" in prompt:
+            return send_bytes(self, 200, gemini_resp("GEMINI_AUTH_OK"))
 
         if "SCENARIO_500" in prompt and provider == "p1":
             return send_bytes(self, 500, b'{"error":{"message":"P1_BOOM_500"}}')

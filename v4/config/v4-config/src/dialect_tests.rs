@@ -6,13 +6,13 @@ mod tests {
     use crate::{
         check_config_file, load_config_manifest, parse_entry_protocol, v4_config_publish_circuit,
         v4_config_synthesize_default_pool_circuit, ConfigRawSource, DefaultPoolSource,
-        EntryProtocol, RoutePoolsFacts, SelectionStrategy, V4ConfigPublishColdPolicy,
-        DEFAULT_POOL_SYNTH_POLICY,
+        EntryProtocol, RoutePoolsFacts, SelectionStrategy, UpstreamStreamMode,
+        V4ConfigPublishColdPolicy, DEFAULT_POOL_SYNTH_POLICY, UPSTREAM_STREAM_MODES,
     };
     use pipeline_runtime::ontology::CompositeChip;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
-    use v4_ontology::sealed::ProviderId;
+    use v4_ontology::sealed::{ProviderId, ServerId};
 
     fn temp_dir(tag: &str) -> PathBuf {
         let nanos = SystemTime::now()
@@ -326,6 +326,209 @@ tiers = [[{ use = "p1.m1" }]]
         .unwrap();
         let err = load_config_manifest(&root.join("config.toml")).expect_err("mismatch fails");
         assert_eq!(err.code(), "CFG_PROVIDER_ID_MISMATCH");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn server_m6_fields_manifest_lookups_and_upstream_stream_mode() {
+        for (idx, (label, mode)) in UPSTREAM_STREAM_MODES.iter().enumerate() {
+            assert_eq!(*mode as usize, idx);
+            assert_eq!(mode.as_str(), *label);
+        }
+        assert_eq!(UpstreamStreamMode::from_label("always").unwrap(), UpstreamStreamMode::Always);
+        assert_eq!(UpstreamStreamMode::from_label("client").unwrap(), UpstreamStreamMode::Client);
+        assert_eq!(UpstreamStreamMode::from_label("auto").unwrap(), UpstreamStreamMode::Client);
+        assert_eq!(UpstreamStreamMode::from_label("never").unwrap(), UpstreamStreamMode::Never);
+        assert_eq!(
+            UpstreamStreamMode::from_label("bogus").unwrap_err().code(),
+            "CFG_UNKNOWN_STREAM_MODE"
+        );
+
+        let toml = r#"
+version = 3
+
+[providers.p_always]
+type = "responses"
+baseURL = "http://127.0.0.1:19001/v1"
+models = ["m1"]
+responses = { streaming = "always" }
+
+[providers.p_auto]
+type = "responses"
+baseURL = "http://127.0.0.1:19002/v1"
+models = ["m2"]
+responses = { streaming = "auto" }
+
+[providers.p_default]
+type = "responses"
+baseURL = "http://127.0.0.1:19003/v1"
+models = ["m3"]
+
+[providers.p_never]
+type = "responses"
+baseURL = "http://127.0.0.1:19004/v1"
+models = ["m4"]
+responses = { streaming = "never" }
+
+[servers.primary]
+enabled = true
+bind = "127.0.0.1"
+port = 14444
+expose_models = ["  gpt-5 ", "", "claude-sonnet"]
+turn_route_split = true
+execution = { attempt_store = { residence_timeout_ms = 9000 } }
+
+[servers.primary.routes.default]
+tiers = [[{ use = "p_always.m1" }]]
+
+[servers.disabled_srv]
+enabled = false
+bind = "127.0.0.1"
+port = 0
+
+[servers.disabled_srv.routes.default]
+tiers = [[{ use = "p_never.m4" }]]
+
+[servers.secondary]
+enabled = true
+bind = "127.0.0.1"
+port = 17777
+
+[servers.secondary.routes.default]
+tiers = [[{ use = "p_default.m3" }]]
+"#;
+        let manifest = v4_config_publish_circuit()
+            .run(
+                &V4ConfigPublishColdPolicy::canonical(),
+                ConfigRawSource::new(toml.to_string()),
+            )
+            .expect("circuit")
+            .expect("valid manifest");
+
+        let enabled = manifest.enabled_servers();
+        assert_eq!(enabled.len(), 2);
+        assert_eq!(enabled[0].id().as_str(), "primary");
+        assert_eq!(enabled[1].id().as_str(), "secondary");
+
+        let primary_id = ServerId::parse("primary").unwrap();
+        let primary = manifest.server(&primary_id).expect("primary lookup");
+        assert_eq!(primary.expose_models(), &["gpt-5", "claude-sonnet"]);
+        assert!(primary.turn_route_split());
+        assert_eq!(primary.residence_timeout_ms(), 9000);
+
+        let secondary_id = ServerId::parse("secondary").unwrap();
+        let secondary = manifest.server(&secondary_id).expect("secondary lookup");
+        assert!(secondary.expose_models().is_empty());
+        assert!(!secondary.turn_route_split());
+        assert_eq!(secondary.residence_timeout_ms(), 0);
+
+        let missing_id = ServerId::parse("missing").unwrap();
+        assert!(manifest.server(&missing_id).is_none());
+
+        assert_eq!(
+            manifest.provider(&ProviderId::parse("p_always").unwrap()).unwrap().upstream_stream_mode(),
+            UpstreamStreamMode::Always
+        );
+        assert_eq!(
+            manifest.provider(&ProviderId::parse("p_auto").unwrap()).unwrap().upstream_stream_mode(),
+            UpstreamStreamMode::Client
+        );
+        assert_eq!(
+            manifest.provider(&ProviderId::parse("p_default").unwrap()).unwrap().upstream_stream_mode(),
+            UpstreamStreamMode::Client
+        );
+        assert_eq!(
+            manifest.provider(&ProviderId::parse("p_never").unwrap()).unwrap().upstream_stream_mode(),
+            UpstreamStreamMode::Never
+        );
+    }
+
+    #[test]
+    fn external_provider_scoped_secret_key_handle_discovery() {
+        let root = temp_dir("secret-discovery");
+        let p_scoped = root.join("provider/omni");
+        let p_exact = root.join("provider/solo");
+        let p_unscoped = root.join("provider/plain");
+        let p_other_only = root.join("provider/other");
+        std::fs::create_dir_all(&p_scoped).unwrap();
+        std::fs::create_dir_all(&p_exact).unwrap();
+        std::fs::create_dir_all(&p_unscoped).unwrap();
+        std::fs::create_dir_all(&p_other_only).unwrap();
+
+        let scoped_file = root.join("scoped.env");
+        std::fs::write(
+            &scoped_file,
+            "# comment line\n\nforeign.k9=never_retain\nomni.k1=dummy1\nomni.k2=dummy2\nsolo=dummy_solo\n",
+        )
+        .unwrap();
+        let exact_file = root.join("exact.env");
+        std::fs::write(&exact_file, "solo=dummy_exact\nUNSCOPED=ignored\n").unwrap();
+        let unscoped_file = root.join("unscoped.env");
+        std::fs::write(&unscoped_file, "foreign.k1=ignored\nALPHA=d1\nexport BETA=d2\n").unwrap();
+        let foreign_only_file = root.join("foreign.env");
+        std::fs::write(&foreign_only_file, "someone_else.k1=d1\n").unwrap();
+
+        std::fs::write(
+            root.join("config.toml"),
+            r#"
+version = 3
+[servers.s1]
+bind = "127.0.0.1"
+port = 14444
+[servers.s1.routes.default]
+tiers = [[
+  { use = "omni.m1" },
+  { use = "solo.m1" },
+  { use = "plain.m1" },
+  { use = "other.m1" },
+]]
+"#,
+        )
+        .unwrap();
+
+        for (dir, id, secret_path) in [
+            (&p_scoped, "omni", &scoped_file),
+            (&p_exact, "solo", &exact_file),
+            (&p_unscoped, "plain", &unscoped_file),
+            (&p_other_only, "other", &foreign_only_file),
+        ] {
+            std::fs::write(
+                dir.join("config.v2.toml"),
+                format!(
+                    "providerId = \"{id}\"\n[provider]\ntype = \"openai\"\nbaseURL = \"http://127.0.0.1:9\"\nmodels = [\"m1\"]\n[provider.auth]\nsecretFile = \"{}\"\n",
+                    secret_path.display()
+                ),
+            )
+            .unwrap();
+        }
+
+        let manifest = load_config_manifest(&root.join("config.toml")).expect("manifest loads");
+
+        let omni = manifest.provider(&ProviderId::parse("omni").unwrap()).unwrap();
+        assert_eq!(omni.auth_entries().len(), 2);
+        assert_eq!(omni.auth_entries()[0].alias(), "k1");
+        assert_eq!(omni.auth_entries()[0].secret_key(), Some("omni.k1"));
+        assert_eq!(omni.auth_entries()[0].secret_file(), Some(scoped_file.to_string_lossy().as_ref()));
+        assert_eq!(omni.auth_entries()[1].alias(), "k2");
+        assert_eq!(omni.auth_entries()[1].secret_key(), Some("omni.k2"));
+
+        let solo = manifest.provider(&ProviderId::parse("solo").unwrap()).unwrap();
+        assert_eq!(solo.auth_entries().len(), 1);
+        assert_eq!(solo.auth_entries()[0].alias(), "key1");
+        assert_eq!(solo.auth_entries()[0].secret_key(), Some("solo"));
+
+        let plain = manifest.provider(&ProviderId::parse("plain").unwrap()).unwrap();
+        assert_eq!(plain.auth_entries().len(), 2);
+        assert_eq!(plain.auth_entries()[0].alias(), "ALPHA");
+        assert_eq!(plain.auth_entries()[0].secret_key(), Some("ALPHA"));
+        assert_eq!(plain.auth_entries()[1].alias(), "BETA");
+        assert_eq!(plain.auth_entries()[1].secret_key(), Some("BETA"));
+
+        let other = manifest.provider(&ProviderId::parse("other").unwrap()).unwrap();
+        assert_eq!(other.auth_entries().len(), 1);
+        assert_eq!(other.auth_entries()[0].alias(), "default");
+        assert_eq!(other.auth_entries()[0].secret_key(), None);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

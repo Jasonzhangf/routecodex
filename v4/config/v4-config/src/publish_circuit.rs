@@ -8,12 +8,13 @@ use crate::manifest::{
     ConfigSchemaValidated,
 };
 use crate::schema::{
-    deserialize_raw_toml, effective_base_url, effective_protocol, extract_provider_meta,
-    merge_external_providers, normalize_auth_entries, resolve_member_ref, RawConfigToml,
-    RawRoutePool, RawServerConfig,
+    deserialize_raw_toml, effective_base_url, effective_protocol, expand_discovered_secret_keys,
+    extract_provider_meta, merge_external_providers, normalize_auth_entries, resolve_member_ref,
+    RawConfigToml, RawRoutePool, RawServerConfig,
 };
 use crate::tables::{
-    parse_entry_protocol, DefaultPoolSource, SelectionStrategy, DEFAULT_POOL_SYNTH_PLAN,
+    parse_entry_protocol, DefaultPoolSource, SelectionStrategy, UpstreamStreamMode,
+    DEFAULT_POOL_SYNTH_PLAN,
 };
 use pipeline_runtime::ontology::{Chip, CompositeChip, Effect, StaticChain};
 use pipeline_runtime::operators::fsm::TransitionRow;
@@ -136,6 +137,12 @@ fn validate_provider_block(
             ),
         )
     })?;
+    provider
+        .responses
+        .as_ref()
+        .and_then(|resp| opt_trimmed(&resp.streaming))
+        .map(|label| UpstreamStreamMode::from_label(&label).map(|_| ()))
+        .transpose()?;
     provider
         .auth
         .as_ref()
@@ -263,6 +270,7 @@ fn parse_config_02(
         .and_then(|mut raw| {
             merge_external_providers(&mut raw, source.external_providers())
                 .map_err(|(_id, code, msg)| ConfigError::new(code, msg))?;
+            expand_discovered_secret_keys(&mut raw, source.discovered_secret_keys());
             let initial = SealedState::init();
             advance_manifest_state(policy, initial, ConfigManifestEvent::ParseOk)
                 .map(|state| ConfigParsed::new(raw, state))
