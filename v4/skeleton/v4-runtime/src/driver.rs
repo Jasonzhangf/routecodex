@@ -74,6 +74,7 @@ use crate::candidate_plan::{
 };
 use crate::continuation_store::ContinuationStore;
 use crate::event_ring::{EventRing, RecentEvent};
+use crate::sample_capture::{capture_failed_sample, FailedSample};
 use crate::slot_store::{acquire_provider_slot, SlotStore};
 
 const MAX_ATTEMPTS: usize = 32;
@@ -132,7 +133,7 @@ pub enum DriverOutcome {
 
 enum ResponsePipeOutcome {
     Deliver(DriverOutcome),
-    Empty502,
+    Empty502(String),
     Fatal(String),
 }
 
@@ -374,7 +375,9 @@ fn settle_buffered_response(
         .run(&DEFAULT_PROTOCOL_HARVEST_POLICY, ToolHarvestInput { body_json: canonical })
     {
         Ok(ToolHarvestOutcome::Clean(v) | ToolHarvestOutcome::Harvested(v)) => v,
-        Ok(ToolHarvestOutcome::MalformedLeakEmpty502 { .. }) => return ResponsePipeOutcome::Empty502,
+        Ok(ToolHarvestOutcome::MalformedLeakEmpty502 { reason }) => {
+            return ResponsePipeOutcome::Empty502(reason.to_owned())
+        }
         Err(err) => return ResponsePipeOutcome::Fatal(format!("HARVEST_FAILED: {err}")),
     };
     let settled = match v4_protocol_settle_response_circuit().run(
@@ -382,7 +385,9 @@ fn settle_buffered_response(
         RawResponseInput { body_json: harvested, want_stream: false, model: model.to_owned() },
     ) {
         Ok(DeliverySettlementOutcome::Json(v)) => v,
-        Ok(DeliverySettlementOutcome::Empty502 { .. }) => return ResponsePipeOutcome::Empty502,
+        Ok(DeliverySettlementOutcome::Empty502 { reason }) => {
+            return ResponsePipeOutcome::Empty502(reason.to_owned())
+        }
         Ok(DeliverySettlementOutcome::Sse(frames)) => {
             return ResponsePipeOutcome::Deliver(DriverOutcome::Sse(frames));
         }
@@ -395,7 +400,9 @@ fn settle_buffered_response(
         DeliverySettlementOutcome::Sse(frames) => {
             ResponsePipeOutcome::Deliver(DriverOutcome::Sse(frames))
         }
-        DeliverySettlementOutcome::Empty502 { .. } => ResponsePipeOutcome::Empty502,
+        DeliverySettlementOutcome::Empty502 { reason } => {
+            ResponsePipeOutcome::Empty502(reason.to_owned())
+        }
     }
 }
 
@@ -573,11 +580,22 @@ pub async fn handle_proxy_request_with_context(
         Err(reason) => return DriverOutcome::TransportAbort { reason },
     };
 
+    let srv_port = state.server.port();
+    let capture = |prov: &str, model: &str, status: u16, hint: &str, req: &Value, body: &str| {
+        capture_failed_sample(&FailedSample {
+            req_seq, port: srv_port, entry_protocol: entry_protocol.as_str(),
+            target_provider: prov, target_model: model, status, error_hint: hint,
+            request: req, error_body: body,
+        });
+    };
     let (effective_req_body, history_items) =
         bind_continuation_request(&state, entry_protocol, &req_body);
     let classified = match classify_route(&state.server, entry_protocol, &effective_req_body) {
         Ok(out) => out,
-        Err(reason) => return abort_outcome(exec_state, reason),
+        Err(reason) => {
+            capture("none", "", 502, &reason, &effective_req_body, &reason);
+            return abort_outcome(exec_state, reason);
+        }
     };
     let ordered_pools = ordered_pool_names(&classified);
     let estimated_turns =
@@ -622,8 +640,15 @@ pub async fn handle_proxy_request_with_context(
 
         let dispatch = match v4_router_select_circuit().run(&DEFAULT_ROUTER_SELECT_POLICY, select_input) {
             Ok(RouteSelectOutcome::Selected(dispatch)) => dispatch,
-            Ok(RouteSelectOutcome::Exhausted) => return abort_outcome(exec_state, exhausted_reason()),
-            Err(err) => return abort_outcome(exec_state, err.to_owned()),
+            Ok(RouteSelectOutcome::Exhausted) => {
+                let reason = exhausted_reason();
+                capture("none", "", 502, &reason, &attempt_body, &reason);
+                return abort_outcome(exec_state, reason);
+            }
+            Err(err) => {
+                capture("none", "", 502, &err, &attempt_body, &err);
+                return abort_outcome(exec_state, err.to_owned());
+            }
         };
 
         exec_state = match step_exec(exec_state, RequestExecutionEvent::Dispatch) {
@@ -647,17 +672,23 @@ pub async fn handle_proxy_request_with_context(
             ) {
                 Ok(prepared) => prepared,
                 Err((true, detail)) => {
-                    let facts = transport_facts(has_remaining, provider_id);
+                    let facts = transport_facts(has_remaining, provider_id.clone());
                     exec_state = match recover_or_abort(
                         &state, exec_state, &mut excluded_providers, facts, Some(&detail),
                         session_key.as_deref(),
                     ) {
                         Ok(next) => next,
-                        Err(outcome) => return outcome,
+                        Err(outcome) => {
+                            capture(provider_id.as_str(), &effective_model, 502, &detail, &attempt_body, &detail);
+                            return outcome;
+                        }
                     };
                     continue;
                 }
-                Err((false, err)) => return abort_outcome(exec_state, err),
+                Err((false, err)) => {
+                    capture(provider_id.as_str(), &effective_model, 502, &err, &attempt_body, &err);
+                    return abort_outcome(exec_state, err);
+                }
             };
 
         let direct_stream = is_direct_streaming_eligible(
@@ -687,6 +718,7 @@ pub async fn handle_proxy_request_with_context(
                         };
                         continue;
                     }
+                    capture(provider_id.as_str(), &effective_model, 429, code, &attempt_body, code);
                     return abort_outcome(exec_state, format!("{code}: provider slot busy"));
                 }
             },
@@ -759,7 +791,7 @@ pub async fn handle_proxy_request_with_context(
                 );
                 let model = requested_model.as_deref().unwrap_or(effective_model.as_str());
                 let pipe_outcome = if is_incomplete {
-                    ResponsePipeOutcome::Empty502
+                    ResponsePipeOutcome::Empty502(body.to_string())
                 } else {
                     settle_buffered_response(
                         entry_protocol, target_protocol, folded_from_sse,
@@ -786,7 +818,8 @@ pub async fn handle_proxy_request_with_context(
                             .and_then(|s| step_exec(s, RequestExecutionEvent::Finish));
                         return outcome;
                     }
-                    ResponsePipeOutcome::Empty502 => {
+                    ResponsePipeOutcome::Empty502(raw_body) => {
+                        capture(provider_id.as_str(), &effective_model, 502, "EMPTY_MODEL_RESPONSE", &attempt_body, &raw_body);
                         if is_incomplete || !has_remaining {
                             if let Ok(ContinuationBindOutcome::Refill { next_refill_count }) =
                                 v4_protocol_continuation_bind_circuit().run(
@@ -820,11 +853,15 @@ pub async fn handle_proxy_request_with_context(
                             has_remaining_candidate: has_remaining, provider_id: Some(provider_id),
                         }
                     }
-                    ResponsePipeOutcome::Fatal(reason) => return abort_outcome(exec_state, reason),
+                    ResponsePipeOutcome::Fatal(reason) => {
+                        capture(provider_id.as_str(), &effective_model, 502, &reason, &attempt_body, &reason);
+                        return abort_outcome(exec_state, reason);
+                    }
                 }
             }
             ProviderAttemptOutcome::UpstreamHttpError { status, body } => {
                 let hint = sanitize_error_hint(&body);
+                capture(provider_id.as_str(), &effective_model, status, &hint, &attempt_body, &body);
                 log_event(
                     &state.event_ring,
                     "failed", req_seq, state.server.id().as_str(), state.server.port(),
@@ -880,6 +917,7 @@ pub async fn handle_proxy_request_with_context(
             }
             ProviderAttemptOutcome::TransportError { message } => {
                 let hint = sanitize_error_hint(&message);
+                capture(provider_id.as_str(), &effective_model, 502, &hint, &attempt_body, &message);
                 log_event(
                     &state.event_ring,
                     "failed", req_seq, state.server.id().as_str(), state.server.port(),
@@ -900,6 +938,7 @@ pub async fn handle_proxy_request_with_context(
         };
     }
 
+    capture("none", "", 502, "ERR_MAX_ATTEMPTS_EXCEEDED", &effective_req_body, "ERR_MAX_ATTEMPTS_EXCEEDED");
     abort_outcome(exec_state, "ERR_MAX_ATTEMPTS_EXCEEDED".to_owned())
 }
 
