@@ -170,10 +170,16 @@ wait_for_health() {
 }
 
 post_json() {
-  local url="$1" body="$2" out_body="$3" out_meta="$4" rc=0
-  curl -sS --max-time 5 -o "${out_body}" -w '%{http_code}' \
-    -H 'Content-Type: application/json' -d "${body}" "${url}" \
-    > "${out_meta}" 2> "${out_meta}.stderr" || rc=$?
+  local url="$1" body="$2" out_body="$3" out_meta="$4" extra_hdr="${5:-}" rc=0
+  if [[ -n "${extra_hdr}" ]]; then
+    curl -sS --max-time 5 -o "${out_body}" -w '%{http_code}' \
+      -H 'Content-Type: application/json' -H "${extra_hdr}" -d "${body}" "${url}" \
+      > "${out_meta}" 2> "${out_meta}.stderr" || rc=$?
+  else
+    curl -sS --max-time 5 -o "${out_body}" -w '%{http_code}' \
+      -H 'Content-Type: application/json' -d "${body}" "${url}" \
+      > "${out_meta}" 2> "${out_meta}.stderr" || rc=$?
+  fi
   printf ' rc=%s\n' "${rc}" >> "${out_meta}"
 }
 
@@ -212,14 +218,14 @@ ev = pathlib.Path(sys.argv[1])
 reqs = [json.loads(line) for line in pathlib.Path(sys.argv[2]).read_text().splitlines() if line.strip()]
 
 h1 = json.loads((ev / "health.body").read_text())
-assert h1["status"] == "ok" and h1["version"] == "v4-m3" and h1["generation"] == 1 and h1["supervisor_pid"] > 0, h1
+assert h1["status"] == "ok" and h1["version"] == "v4-m4" and h1["generation"] == 1 and h1["supervisor_pid"] > 0, h1
 sup_pid = h1["supervisor_pid"]
 st1 = json.loads((ev / "status-gen1.stdout").read_text())
 assert st1["alive"] is True and st1["generation"] == 1 and st1["supervisor_pid"] == sup_pid, st1
 rs2 = json.loads((ev / "restart-gen2.stdout").read_text())
 assert rs2["generation"] == 2 and rs2["supervisor_pid"] == sup_pid, rs2
 h2 = json.loads((ev / "health-gen2.body").read_text())
-assert h2["status"] == "ok" and h2["version"] == "v4-m3" and h2["generation"] == 2 and h2["supervisor_pid"] == sup_pid, h2
+assert h2["status"] == "ok" and h2["version"] == "v4-m4" and h2["generation"] == 2 and h2["supervisor_pid"] == sup_pid, h2
 assert (ev / "post-restart-chat.meta").read_text().startswith("200") and "CHAT_JSON_OK" in (ev / "post-restart-chat.body").read_text()
 stopped = json.loads((ev / "stop.stdout").read_text())
 assert stopped.get("status") == "stopped", stopped
@@ -295,6 +301,7 @@ summary = {
         "messages-json", "messages-sse", "gemini-json", "relay-cross-protocol",
         "compat-deepseek-console", "tool-harvest-structured", "responses-ws",
         "failover-empty-200", "failover-500", "failover-429-abort",
+        "dialect-provider-dir", "route-classify-image", "session-affinity", "multi-key-rotation",
     ],
     "supervisor_pid": sup_pid, "mock_request_count": len(reqs), "abort_meta": abort_meta,
 }
@@ -356,8 +363,23 @@ drive_http_suite() {
 
   start_server "${live_cfg}" "${server_port}" "server-429"
   post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_429_ALL"}]}' "${EVIDENCE_DIR}/failover-429-abort.body" "${EVIDENCE_DIR}/failover-429-abort.meta"
+  stop_supervised "stop-429"
+
+  local dialect_dir="${SCRATCH_DIR}/dialect"
+  python3 "${SCRIPT_DIR}/verify_m4.py" write "${dialect_dir}" "${server_port}" "${mock_port}"
+  run_expect "dialect-config-check" zero "${BIN_PATH}" config check -c "${dialect_dir}/config.toml"
+  start_server "${dialect_dir}/config.toml" "${server_port}" "server-dialect"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_DIALECT_TEXT"}]}' "${EVIDENCE_DIR}/dialect-text.body" "${EVIDENCE_DIR}/dialect-text.meta"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":[{"type":"text","text":"SCENARIO_IMAGE"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}]}]}' "${EVIDENCE_DIR}/dialect-image.body" "${EVIDENCE_DIR}/dialect-image.meta"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_ROTATE_1"}]}' "${EVIDENCE_DIR}/dialect-rotate-1.body" "${EVIDENCE_DIR}/dialect-rotate-1.meta"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_ROTATE_2"}]}' "${EVIDENCE_DIR}/dialect-rotate-2.body" "${EVIDENCE_DIR}/dialect-rotate-2.meta"
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_AFFINITY_1"}]}' "${EVIDENCE_DIR}/dialect-affinity-1.body" "${EVIDENCE_DIR}/dialect-affinity-1.meta" 'x-session-id: sess-42'
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_AFFINITY_2"}]}' "${EVIDENCE_DIR}/dialect-affinity-2.body" "${EVIDENCE_DIR}/dialect-affinity-2.meta" 'x-session-id: sess-42'
+  post_json "${base}/v1/chat/completions" '{"model":"m1","messages":[{"role":"user","content":"SCENARIO_AFFINITY_500"}]}' "${EVIDENCE_DIR}/dialect-affinity-500.body" "${EVIDENCE_DIR}/dialect-affinity-500.meta" 'x-session-id: sess-42'
+  stop_supervised "stop-dialect"
 
   cleanup_procs
+  python3 "${SCRIPT_DIR}/verify_m4.py" verify "${EVIDENCE_DIR}" "${mock_log}"
   verify_evidence "${mock_log}"
 }
 

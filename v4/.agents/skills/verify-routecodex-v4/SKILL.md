@@ -1,6 +1,6 @@
 ---
 name: verify-routecodex-v4
-description: "RouteCodex V4 隔离实证验证：以独立 HOME、state-dir、临时目录与随机回环端口通过 rccv4 CLI、HTTP/SSE 与 WebSocket 入口验证配置校验、12 芯片/10 本体表巡检、/health（v4-m3 + generation + supervisor_pid）、托管热重启与停机、四协议矩阵（Direct/Relay）、compat_profile 字段变换、tool_call 泄露收割、Responses WS 双轮往返及错误切换与 429 全耗尽中止，精确清理 PID 与 scratch 后保留证据。"
+description: "RouteCodex V4 隔离实证验证：以独立 HOME、state-dir、临时目录与随机回环端口通过 rccv4 CLI、HTTP/SSE 与 WebSocket 入口验证配置校验与 V2/V3 provider 目录方言、14 芯片/10 本体表巡检、/health（v4-m4 + generation + supervisor_pid）、托管热重启与停机、四协议矩阵（Direct/Relay）、compat_profile 字段变换、tool_call 泄露收割、Responses WS 双轮往返、意图路由（视觉/合成默认池）、会话亲和与失败切换、多 Key 轮询及错误切换与 429 全耗尽中止，精确清理 PID 与 scratch 后保留证据。"
 ---
 
 # RouteCodex V4 隔离实证验证
@@ -19,7 +19,7 @@ description: "RouteCodex V4 隔离实证验证：以独立 HOME、state-dir、�
 
 1. 通过公开 CLI 驱动 `rccv4 config check -c <file>` 与 `rccv4 ontology inspect`，覆盖合法配置、`oauth` 拒绝、未知协议拒绝、缺失 `default` 路由池拒绝与 10 对象清单检查。
 2. 在空闲回环端口启动受控 Python mock 上游与隔离托管 `rccv4 server start -c <cfg> --state-dir <scratch>/state`，通过公开 CLI、HTTP/SSE 与 WebSocket 入口驱动：
-   - `GET /health`（`version == "v4-m3"`, `generation == 1`, `supervisor_pid > 0`）与 `GET /_routecodex/inspect`
+   - `GET /health`（`version == "v4-m4"`, `generation == 1`, `supervisor_pid > 0`）与 `GET /_routecodex/inspect`
    - `rccv4 server status --state-dir <scratch>/state`（`alive == true`, `generation == 1`）
    - `POST /v1/chat/completions` JSON 与 `stream: true` SSE（校验 `data: [DONE]`）
    - `POST /v1/responses` JSON 与 SSE（`event: response.completed`）、`POST /v1/messages` JSON 与 SSE（`message_stop`）、`POST /v1beta/models/m1:generateContent` JSON 及跨协议 `Relay` 转发
@@ -29,6 +29,11 @@ description: "RouteCodex V4 隔离实证验证：以独立 HOME、state-dir、�
    - `rccv4 server restart --state-dir <scratch>/state`（`generation == 2`, 同 `supervisor_pid`），校验重启后 `GET /health` 与 `POST /v1/chat/completions` 均成功
    - `rccv4 server stop --state-dir <scratch>/state`（干净退出且 supervisor PID 终止）
    - `p1` HTTP 500 -> `p2` 200、`p1` 空 200 -> 内部 502 -> `p2` 200、`p1`/`p2` 双 429 全耗尽中止连接（不泄露 HTTP 429 或原始错误正文）。
+3. 使用 `<scratch>/dialect/config.toml` 与同级 `provider/{p_main,p_sub,p_img}/config.v2.toml` 验证 M4 方言与路由闭环：
+   - `dialect-provider-dir`：`use = "p_main.m1"`、`routes.main` + `routes.sub` 自动合成 `default`、`interfaces.alt` 覆盖与 dict `models`（`supportsVision = true`）
+   - `route-classify-image`：`image_url` 请求路由到 `p_img`，纯文本请求路由到 `p_main`（经 `p_main_alt` 接口覆盖）
+   - `session-affinity`：连续两次带 `x-session-id: sess-42` 请求命中同一 Provider 与静态 Key；遇 500 时清 pin 并切换到 `p_sub`
+   - `multi-key-rotation`：无 session pin 的连续请求在 `Bearer sk-k1` 与 `Bearer sk-k2` 间轮询。
 
 ## Evidence
 
@@ -48,3 +53,4 @@ description: "RouteCodex V4 隔离实证验证：以独立 HOME、state-dir、�
 - [features/error-failover.md](features/error-failover.md)
 - [features/protocol-matrix.md](features/protocol-matrix.md)
 - [features/tool-harvest.md](features/tool-harvest.md)
+- [features/routing-and-config-dialect.md](features/routing-and-config-dialect.md)

@@ -125,6 +125,10 @@ def choose_content(prompt):
         ("SCENARIO_RELAY_MSG", "RELAY_MSG_OK"),
         ("SCENARIO_WS_TURN1", "WS_TURN1_OK"),
         ("SCENARIO_WS_TURN2", "WS_TURN2_OK"),
+        ("SCENARIO_IMAGE", "IMAGE_ROUTE_OK"),
+        ("SCENARIO_DIALECT_TEXT", "DIALECT_TEXT_OK"),
+        ("SCENARIO_ROTATE", "ROTATE_OK"),
+        ("SCENARIO_AFFINITY", "AFFINITY_OK"),
         ("SCENARIO_JSON", "CHAT_JSON_OK"),
     ):
         if marker in prompt:
@@ -157,6 +161,10 @@ class Handler(BaseHTTPRequestHandler):
             return send_bytes(self, 500, b'{"error":{"message":"P1_BOOM_500"}}')
         if "SCENARIO_500" in prompt and provider == "p2":
             return send_bytes(self, 200, format_for_path(self.path, model, "FAILOVER_RECOVERED_BY_P2"))
+        if "SCENARIO_AFFINITY_500" in prompt and provider in ("p_main", "p_main_alt"):
+            return send_bytes(self, 500, b'{"error":{"message":"P_MAIN_BOOM_500"}}')
+        if "SCENARIO_AFFINITY_500" in prompt and provider == "p_sub":
+            return send_bytes(self, 200, format_for_path(self.path, model, "AFFINITY_FAILOVER_P_SUB_OK"))
         if "SCENARIO_EMPTY" in prompt and provider == "p1":
             return send_bytes(self, 200, b"")
         if "SCENARIO_EMPTY" in prompt and provider == "p2":

@@ -2,13 +2,20 @@
 //! RouteCodex V4 routing, health tracking, and active key slot owner crate.
 //!
 //! Re-exports cyclic `ProviderHealth` / `ActiveKeySlot` state machines, the
-//! allowlisted `HealthStore` shell, and the `routecodex.v4.router.select_target`
-//! SESE circuit that mints linear `DispatchAuth` capability tokens.
+//! allowlisted `HealthStore` shell, the `routecodex.v4.router.classify_route`
+//! classification circuit, and the `routecodex.v4.router.select_target` SESE
+//! circuit that mints linear `DispatchAuth` capability tokens.
 
+pub mod classify_circuit;
 pub mod health_store;
 pub mod select_circuit;
 
-pub use health_store::HealthStore;
+pub use classify_circuit::{
+    v4_router_classify_route_circuit, RouteClassifyInput, RouteClassifyOutput, RoutePoolClass,
+    V4RouteClassifyColdPolicy, DEFAULT_ROUTE_CLASSIFY_POLICY, POOL_FALLBACK_CHAINS,
+    ROUTE_POOL_CLASSIFY_PLA,
+};
+pub use health_store::{HealthStore, DEFAULT_COOLDOWN_MS};
 pub use select_circuit::{
     v4_router_select_circuit, CandidateSpec, RouteSelectInput, RouteSelectOutcome,
     SelectedDispatch, V4RouterSelectColdPolicy, CANDIDATE_ELIGIBILITY_PLA,
@@ -26,6 +33,8 @@ mod tests {
     use super::*;
     use pipeline_runtime::ontology::CompositeChip;
     use pipeline_runtime::operators::flag_lut::{FlagRow, ANY, IS};
+    use serde_json::json;
+    use std::time::Duration;
 
     fn pid(raw: &str) -> ProviderId {
         ProviderId::parse(raw).expect("valid provider id")
@@ -35,162 +44,116 @@ mod tests {
         AttemptId::parse(raw).expect("valid attempt id")
     }
 
-    #[test]
-    fn skips_excluded_provider_and_mints_dispatch_auth() {
-        let input = RouteSelectInput {
-            candidates: vec![
-                CandidateSpec::new(
-                    pid("p-excluded"),
-                    "m1".into(),
-                    "k1".into(),
-                    ProviderHealthState::Healthy,
-                ),
-                CandidateSpec::new(
-                    pid("p-active"),
-                    "m2".into(),
-                    "k2".into(),
-                    ProviderHealthState::Degraded,
-                ),
-            ],
-            excluded_providers: vec![pid("p-excluded")],
-            attempt_id: aid("att-10"),
-        };
+    fn pools(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| (*s).to_owned()).collect()
+    }
 
-        let outcome = v4_router_select_circuit()
+    fn classify(body: serde_json::Value, available: &[&str]) -> RouteClassifyOutput {
+        v4_router_classify_route_circuit()
+            .run(
+                &DEFAULT_ROUTE_CLASSIFY_POLICY,
+                RouteClassifyInput {
+                    entry_protocol: "openai-chat",
+                    body,
+                    available_pools: pools(available),
+                },
+            )
+            .expect("classify circuit succeeds")
+    }
+
+    fn select_dispatch(input: RouteSelectInput) -> SelectedDispatch {
+        match v4_router_select_circuit()
             .run(&DEFAULT_ROUTER_SELECT_POLICY, input)
-            .expect("circuit succeeds");
-        match outcome {
-            RouteSelectOutcome::Selected(dispatch) => {
-                assert_eq!(dispatch.provider_id.as_str(), "p-active");
-                assert_eq!(dispatch.model, "m2");
-                assert_eq!(dispatch.key_alias, "k2");
-                let (auth_p, auth_a) = dispatch.auth.consume();
-                assert_eq!(auth_p.as_str(), "p-active");
-                assert_eq!(auth_a.as_str(), "att-10");
-            }
+            .expect("select circuit succeeds")
+        {
+            RouteSelectOutcome::Selected(dispatch) => dispatch,
             RouteSelectOutcome::Exhausted => panic!("expected Selected"),
         }
     }
 
     #[test]
-    fn skips_cooling_down_and_disabled_selects_half_open_probe() {
-        let input = RouteSelectInput {
-            candidates: vec![
-                CandidateSpec::new(
-                    pid("p-cool"),
-                    "m1".into(),
-                    "k1".into(),
-                    ProviderHealthState::CoolingDown,
-                ),
-                CandidateSpec::new(
-                    pid("p-off"),
-                    "m2".into(),
-                    "k2".into(),
-                    ProviderHealthState::Disabled,
-                ),
-                CandidateSpec::new(
-                    pid("p-probe"),
-                    "m3".into(),
-                    "k3".into(),
-                    ProviderHealthState::HalfOpenProbe,
-                ),
+    fn skips_excluded_provider_and_mints_dispatch_auth() {
+        let dispatch = select_dispatch(RouteSelectInput::new(
+            vec![
+                CandidateSpec::new(pid("p-excluded"), "m1".into(), "k1".into(), ProviderHealthState::Healthy),
+                CandidateSpec::new(pid("p-active"), "m2".into(), "k2".into(), ProviderHealthState::Degraded),
             ],
-            excluded_providers: vec![],
-            attempt_id: aid("att-20"),
-        };
+            vec![pid("p-excluded")],
+            aid("att-10"),
+        ));
+        assert_eq!(dispatch.provider_id.as_str(), "p-active");
+        assert_eq!(dispatch.model, "m2");
+        assert_eq!(dispatch.key_alias, "k2");
+        let (auth_p, auth_a) = dispatch.auth.consume();
+        assert_eq!(auth_p.as_str(), "p-active");
+        assert_eq!(auth_a.as_str(), "att-10");
+    }
 
-        let outcome = v4_router_select_circuit()
-            .run(&DEFAULT_ROUTER_SELECT_POLICY, input)
-            .expect("circuit succeeds");
-        match outcome {
-            RouteSelectOutcome::Selected(dispatch) => {
-                assert_eq!(dispatch.provider_id.as_str(), "p-probe");
-                assert_eq!(dispatch.auth.attempt_id().as_str(), "att-20");
-            }
-            RouteSelectOutcome::Exhausted => panic!("expected HalfOpenProbe selection"),
-        }
+    #[test]
+    fn skips_cooling_down_and_disabled_selects_half_open_probe() {
+        let dispatch = select_dispatch(RouteSelectInput::new(
+            vec![
+                CandidateSpec::new(pid("p-cool"), "m1".into(), "k1".into(), ProviderHealthState::CoolingDown),
+                CandidateSpec::new(pid("p-off"), "m2".into(), "k2".into(), ProviderHealthState::Disabled),
+                CandidateSpec::new(pid("p-probe"), "m3".into(), "k3".into(), ProviderHealthState::HalfOpenProbe),
+            ],
+            vec![],
+            aid("att-20"),
+        ));
+        assert_eq!(dispatch.provider_id.as_str(), "p-probe");
+        assert_eq!(dispatch.auth.attempt_id().as_str(), "att-20");
     }
 
     #[test]
     fn returns_exhausted_when_all_excluded_or_unhealthy() {
-        let input = RouteSelectInput {
-            candidates: vec![
-                CandidateSpec::new(
-                    pid("p-1"),
-                    "m1".into(),
-                    "k1".into(),
-                    ProviderHealthState::Healthy,
-                ),
-                CandidateSpec::new(
-                    pid("p-2"),
-                    "m2".into(),
-                    "k2".into(),
-                    ProviderHealthState::CoolingDown,
-                ),
-                CandidateSpec::new(
-                    pid("p-3"),
-                    "m3".into(),
-                    "k3".into(),
-                    ProviderHealthState::Disabled,
-                ),
-            ],
-            excluded_providers: vec![pid("p-1")],
-            attempt_id: aid("att-30"),
-        };
-
         let outcome = v4_router_select_circuit()
-            .run(&DEFAULT_ROUTER_SELECT_POLICY, input)
+            .run(
+                &DEFAULT_ROUTER_SELECT_POLICY,
+                RouteSelectInput::new(
+                    vec![
+                        CandidateSpec::new(pid("p-1"), "m1".into(), "k1".into(), ProviderHealthState::Healthy),
+                        CandidateSpec::new(pid("p-2"), "m2".into(), "k2".into(), ProviderHealthState::CoolingDown),
+                        CandidateSpec::new(pid("p-3"), "m3".into(), "k3".into(), ProviderHealthState::Disabled),
+                    ],
+                    vec![pid("p-1")],
+                    aid("att-30"),
+                ),
+            )
             .expect("circuit succeeds");
         assert_eq!(outcome, RouteSelectOutcome::Exhausted);
     }
 
     #[test]
     fn flag_row_override_changes_selection_outcome() {
-        const BLOCK_ALL_PLA: &[FlagRow<bool, 3>] = &[FlagRow {
-            when: [ANY, ANY, ANY],
-            out: false,
-        }];
-        let policy = V4RouterSelectColdPolicy {
+        const BLOCK_ALL_PLA: &[FlagRow<bool, 3>] = &[FlagRow { when: [ANY, ANY, ANY], out: false }];
+        let block_policy = V4RouterSelectColdPolicy {
             pla_rows: BLOCK_ALL_PLA,
             slot_transitions: ACTIVE_KEY_SLOT_TRANSITIONS,
         };
-        let input = RouteSelectInput {
-            candidates: vec![CandidateSpec::new(
-                pid("p-ok"),
-                "m1".into(),
-                "k1".into(),
-                ProviderHealthState::Healthy,
-            )],
-            excluded_providers: vec![],
-            attempt_id: aid("att-40"),
-        };
-        let outcome = v4_router_select_circuit()
-            .run(&policy, input)
-            .expect("circuit succeeds");
-        assert_eq!(outcome, RouteSelectOutcome::Exhausted);
+        let input = RouteSelectInput::new(
+            vec![CandidateSpec::new(pid("p-ok"), "m1".into(), "k1".into(), ProviderHealthState::Healthy)],
+            vec![],
+            aid("att-40"),
+        );
+        assert_eq!(
+            v4_router_select_circuit().run(&block_policy, input).expect("circuit succeeds"),
+            RouteSelectOutcome::Exhausted
+        );
 
-        const ALLOW_EXCLUDED_PLA: &[FlagRow<bool, 3>] = &[FlagRow {
-            when: [IS, ANY, ANY],
-            out: true,
-        }];
+        const ALLOW_EXCLUDED_PLA: &[FlagRow<bool, 3>] = &[FlagRow { when: [IS, ANY, ANY], out: true }];
         let allow_policy = V4RouterSelectColdPolicy {
             pla_rows: ALLOW_EXCLUDED_PLA,
             slot_transitions: ACTIVE_KEY_SLOT_TRANSITIONS,
         };
-        let input2 = RouteSelectInput {
-            candidates: vec![CandidateSpec::new(
-                pid("p-ex"),
-                "m1".into(),
-                "k1".into(),
-                ProviderHealthState::Healthy,
-            )],
-            excluded_providers: vec![pid("p-ex")],
-            attempt_id: aid("att-41"),
-        };
-        let outcome2 = v4_router_select_circuit()
-            .run(&allow_policy, input2)
-            .expect("circuit succeeds");
-        assert!(matches!(outcome2, RouteSelectOutcome::Selected(_)));
+        let input2 = RouteSelectInput::new(
+            vec![CandidateSpec::new(pid("p-ex"), "m1".into(), "k1".into(), ProviderHealthState::Healthy)],
+            vec![pid("p-ex")],
+            aid("att-41"),
+        );
+        assert!(matches!(
+            v4_router_select_circuit().run(&allow_policy, input2).expect("circuit succeeds"),
+            RouteSelectOutcome::Selected(_)
+        ));
     }
 
     #[test]
@@ -198,23 +161,164 @@ mod tests {
         let store = HealthStore::new();
         let p = pid("openai-main");
         assert_eq!(store.state(&p), ProviderHealthState::Healthy);
-
-        assert_eq!(
-            store.apply_event(&p, ProviderHealthEvent::TripCooldown),
-            Ok(ProviderHealthState::CoolingDown)
-        );
+        assert_eq!(store.apply_event(&p, ProviderHealthEvent::TripCooldown), Ok(ProviderHealthState::CoolingDown));
         assert_eq!(store.state(&p), ProviderHealthState::CoolingDown);
+        assert_eq!(store.apply_event(&p, ProviderHealthEvent::ProbeElapsed), Ok(ProviderHealthState::HalfOpenProbe));
+        assert_eq!(store.apply_event(&p, ProviderHealthEvent::ProbeSuccess), Ok(ProviderHealthState::Healthy));
+        assert_eq!(store.snapshot(), vec![("openai-main".into(), ProviderHealthState::Healthy)]);
+    }
 
-        assert_eq!(
-            store.apply_event(&p, ProviderHealthEvent::ProbeElapsed),
-            Ok(ProviderHealthState::HalfOpenProbe)
-        );
-        assert_eq!(
-            store.apply_event(&p, ProviderHealthEvent::ProbeSuccess),
-            Ok(ProviderHealthState::Healthy)
-        );
+    #[test]
+    fn health_store_cooldown_expiry_transitions_to_half_open_probe() {
+        let store = HealthStore::with_cooldown_ms(15);
+        let p = pid("p-expiry");
+        assert_eq!(store.apply_event(&p, ProviderHealthEvent::TripCooldown), Ok(ProviderHealthState::CoolingDown));
+        assert_eq!(store.state(&p), ProviderHealthState::CoolingDown);
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(store.state(&p), ProviderHealthState::HalfOpenProbe);
+        assert_eq!(store.apply_event(&p, ProviderHealthEvent::ProbeSuccess), Ok(ProviderHealthState::Healthy));
+        assert_eq!(store.state(&p), ProviderHealthState::Healthy);
+    }
 
-        let snap = store.snapshot();
-        assert_eq!(snap, vec![("openai-main".into(), ProviderHealthState::Healthy)]);
+    #[test]
+    fn session_affinity_pin_and_failover_clear() {
+        let store = HealthStore::new();
+        assert_eq!(store.pinned_route("sess-42"), None);
+        store.pin_route("sess-42", pid("p2"), "m2".into(), "k2".into());
+        let (pin_p, pin_m, pin_k) = store.pinned_route("sess-42").expect("pin present");
+        assert_eq!((pin_p.as_str(), pin_m.as_str(), pin_k.as_str()), ("p2", "m2", "k2"));
+
+        let dispatch = select_dispatch(
+            RouteSelectInput::new(
+                vec![
+                    CandidateSpec::new(pid("p1"), "m1".into(), "k1".into(), ProviderHealthState::Healthy),
+                    CandidateSpec::new(pid("p2"), "m2".into(), "k1".into(), ProviderHealthState::Healthy),
+                    CandidateSpec::new(pid("p2"), "m2".into(), "k2".into(), ProviderHealthState::Healthy),
+                ],
+                vec![],
+                aid("att-aff-1"),
+            )
+            .with_affinity(pin_p, Some(pin_k))
+            .with_rotation(0),
+        );
+        assert_eq!((dispatch.provider_id.as_str(), dispatch.key_alias.as_str()), ("p2", "k2"));
+
+        store.clear_pin("sess-42");
+        assert_eq!(store.pinned_route("sess-42"), None);
+    }
+
+    #[test]
+    fn multi_key_rotation_cycles_across_k1_and_k2() {
+        let store = HealthStore::new();
+        let candidates = vec![
+            CandidateSpec::new(pid("p1"), "m1".into(), "k1".into(), ProviderHealthState::Healthy),
+            CandidateSpec::new(pid("p1"), "m1".into(), "k2".into(), ProviderHealthState::Healthy),
+        ];
+        let c0 = store.next_rotation_index("main");
+        let c1 = store.next_rotation_index("main");
+        let c2 = store.next_rotation_index("main");
+        assert_eq!((c0, c1, c2), (0, 1, 2));
+        assert_eq!(store.next_rotation_index("other"), 0);
+
+        let keys: Vec<String> = [c0, c1, c2]
+            .into_iter()
+            .map(|cursor| {
+                select_dispatch(
+                    RouteSelectInput::new(candidates.clone(), vec![], aid(&format!("att-rot-{cursor}")))
+                        .with_rotation(cursor),
+                )
+                .key_alias
+            })
+            .collect();
+        assert_eq!(keys, vec!["k1", "k2", "k1"]);
+    }
+
+    #[test]
+    fn vision_filtering_skips_non_vision_candidates() {
+        let input = RouteSelectInput::new(
+            vec![
+                CandidateSpec::new(pid("p-text"), "m1".into(), "k1".into(), ProviderHealthState::Healthy).with_vision(false),
+                CandidateSpec::new(pid("p-img"), "m-v".into(), "k1".into(), ProviderHealthState::Healthy).with_vision(true),
+            ],
+            vec![],
+            aid("att-vis-1"),
+        )
+        .with_vision_required(true);
+        assert_eq!(select_dispatch(input).provider_id.as_str(), "p-img");
+
+        let no_vision = v4_router_select_circuit()
+            .run(
+                &DEFAULT_ROUTER_SELECT_POLICY,
+                RouteSelectInput::new(
+                    vec![CandidateSpec::new(pid("p-text"), "m1".into(), "k1".into(), ProviderHealthState::Healthy).with_vision(false)],
+                    vec![],
+                    aid("att-vis-2"),
+                )
+                .with_vision_required(true),
+            )
+            .expect("circuit succeeds");
+        assert_eq!(no_vision, RouteSelectOutcome::Exhausted);
+    }
+
+    #[test]
+    fn classify_detects_all_route_pool_classes_and_priority() {
+        let avail = &["image", "longcontext", "thinking", "coding", "web_search", "main", "default", "sub"];
+
+        let img_cases = [
+            json!({"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,abc"}}]}]}),
+            json!({"input": [{"content": [{"type": "input_image", "input_image": "x"}]}]}),
+            json!({"contents": [{"parts": [{"inlineData": {"mimeType": "image/png", "data": "x"}}]}]}),
+            json!({"contents": [{"parts": [{"inline_data": {"mime_type": "image/png", "data": "x"}}]}]}),
+            json!({"messages": [{"role": "user", "content": [{"type": "image"}]}]}),
+        ];
+        for body in img_cases {
+            let out = classify(body, avail);
+            assert!(out.requires_vision);
+            assert_eq!(out.primary_pool, "image");
+            assert_eq!(out.fallback_pools, pools(&["default", "main", "sub"]));
+        }
+
+        // Plain string mentioning image_url must NOT trigger vision.
+        let plain = classify(json!({"messages": [{"role": "user", "content": "explain image_url"}]}), avail);
+        assert!(!plain.requires_vision);
+        assert_eq!(plain.primary_pool, "default");
+
+        // Long context (>= 100_000 estimated tokens).
+        let huge = json!({"messages": [{"role": "user", "content": "a".repeat(400_020)}]});
+        let long_out = classify(huge, avail);
+        assert!(long_out.estimated_tokens >= 100_000);
+        assert_eq!(long_out.primary_pool, "longcontext");
+
+        // Thinking hints (ignoring null).
+        for key in ["thinking", "reasoning", "reasoning_effort"] {
+            let out = classify(json!({key: "high", "messages": []}), avail);
+            assert_eq!(out.primary_pool, "thinking");
+        }
+        let null_think = classify(json!({"reasoning": null, "messages": []}), avail);
+        assert_eq!(null_think.primary_pool, "default");
+
+        // Coding tools vs web_search-only vs mixed tools.
+        let coding = classify(json!({"tools": [{"type": "function", "function": {"name": "read_file"}}]}), avail);
+        assert_eq!(coding.primary_pool, "coding");
+        let mixed = classify(json!({"tools": [{"type": "web_search"}, {"type": "function", "function": {"name": "exec"}}]}), avail);
+        assert_eq!(mixed.primary_pool, "coding");
+
+        for tool in [json!({"type": "web_search"}), json!({"type": "web_search_preview"}), json!({"googleSearch": {}})] {
+            let out = classify(json!({"tools": [tool]}), avail);
+            assert_eq!(out.primary_pool, "web_search");
+        }
+        assert_eq!(classify(json!({"tools": []}), avail).primary_pool, "default");
+
+        // Priority: image beats long_context, thinking, coding, and web_search.
+        let prio = classify(
+            json!({
+                "thinking": {"type": "enabled"},
+                "tools": [{"type": "function"}],
+                "messages": [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": "a".repeat(400_020)}]}]
+            }),
+            avail,
+        );
+        assert!(prio.requires_vision);
+        assert_eq!(prio.primary_pool, "image");
     }
 }

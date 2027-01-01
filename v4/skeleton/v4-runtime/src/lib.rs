@@ -1,6 +1,7 @@
 // @chip:circuit-pure
 //! RouteCodex V4 runtime composition root.
 
+pub mod candidate_plan;
 pub mod driver;
 pub mod server;
 pub mod ws;

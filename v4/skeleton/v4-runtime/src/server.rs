@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Path, State};
-use axum::http::{header, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -18,7 +18,7 @@ use tokio::sync::Notify;
 use v4_config::ConfigManifest;
 use v4_protocol::{format_sse_frame, WireProtocol};
 
-use crate::driver::{handle_proxy_request, AppState, DriverOutcome};
+use crate::driver::{handle_proxy_request_with_session, AppState, DriverOutcome};
 use crate::ws::get_responses_ws;
 
 struct AbortEntryGuard {
@@ -37,7 +37,7 @@ impl Drop for AbortEntryGuard {
 async fn get_health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     Json(json!({
         "status": "ok",
-        "version": "v4-m3",
+        "version": "v4-m4",
         "generation": state.generation,
         "supervisor_pid": state.supervisor_pid
     }))
@@ -78,20 +78,32 @@ async fn trigger_transport_abort(state: &AppState, peer: SocketAddr, reason: &st
     }
 }
 
+fn extract_session_header(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get("x-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
 async fn dispatch_http_proxy(
     state: Arc<AppState>,
     peer: SocketAddr,
+    headers: &HeaderMap,
     entry_protocol: WireProtocol,
     model_hint: Option<String>,
     req_body: Value,
     force_stream: Option<bool>,
 ) -> Response {
-    match handle_proxy_request(
+    let session_id = extract_session_header(headers);
+    match handle_proxy_request_with_session(
         state.clone(),
         entry_protocol,
         model_hint,
         req_body,
         force_stream,
+        session_id,
     )
     .await
     {
@@ -120,44 +132,15 @@ async fn dispatch_http_proxy(
     }
 }
 
-async fn post_chat_completions(
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    State(state): State<Arc<AppState>>,
-    Json(req_body): Json<Value>,
-) -> Response {
-    dispatch_http_proxy(state, peer, WireProtocol::OpenAiChat, None, req_body, None).await
-}
-
-async fn post_responses(
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    State(state): State<Arc<AppState>>,
-    Json(req_body): Json<Value>,
-) -> Response {
-    dispatch_http_proxy(
-        state,
-        peer,
-        WireProtocol::OpenAiResponses,
-        None,
-        req_body,
-        None,
+fn json_proxy_route(protocol: WireProtocol) -> axum::routing::MethodRouter<Arc<AppState>> {
+    post(
+        move |ConnectInfo(peer): ConnectInfo<SocketAddr>,
+              State(state): State<Arc<AppState>>,
+              headers: HeaderMap,
+              Json(req_body): Json<Value>| async move {
+            dispatch_http_proxy(state, peer, &headers, protocol, None, req_body, None).await
+        },
     )
-    .await
-}
-
-async fn post_messages(
-    ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    State(state): State<Arc<AppState>>,
-    Json(req_body): Json<Value>,
-) -> Response {
-    dispatch_http_proxy(
-        state,
-        peer,
-        WireProtocol::AnthropicMessages,
-        None,
-        req_body,
-        None,
-    )
-    .await
 }
 
 fn parse_gemini_model_action(raw: &str) -> Result<(String, bool), &'static str> {
@@ -179,6 +162,7 @@ async fn post_gemini_models(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(model_action): Path<String>,
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
     Json(req_body): Json<Value>,
 ) -> Response {
     let (model, stream) = match parse_gemini_model_action(&model_action) {
@@ -190,6 +174,7 @@ async fn post_gemini_models(
     dispatch_http_proxy(
         state,
         peer,
+        &headers,
         WireProtocol::GeminiChat,
         Some(model),
         req_body,
@@ -202,12 +187,18 @@ fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/health", get(get_health))
         .route("/_routecodex/inspect", get(get_inspect))
-        .route("/v1/chat/completions", post(post_chat_completions))
+        .route(
+            "/v1/chat/completions",
+            json_proxy_route(WireProtocol::OpenAiChat),
+        )
         .route(
             "/v1/responses",
-            post(post_responses).get(get_responses_ws),
+            json_proxy_route(WireProtocol::OpenAiResponses).get(get_responses_ws),
         )
-        .route("/v1/messages", post(post_messages))
+        .route(
+            "/v1/messages",
+            json_proxy_route(WireProtocol::AnthropicMessages),
+        )
         .route("/v1beta/models/*model_action", post(post_gemini_models))
         .with_state(state)
 }

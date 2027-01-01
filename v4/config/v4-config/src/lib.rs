@@ -3,25 +3,36 @@
 
 mod auth_circuit;
 mod compiled;
+#[cfg(test)]
+mod dialect_tests;
 mod io;
 mod manifest;
 mod publish_circuit;
 mod schema;
+mod synth_circuit;
 mod tables;
 
 pub use auth_circuit::{
     v4_config_auth_adjudicate_circuit, AuthEntryFacts, V4ConfigAuthColdPolicy, V4L0AuthColdPolicy,
 };
-pub use compiled::{CompiledAuthEntry, CompiledProvider, CompiledRouteMember, CompiledServer};
+pub use compiled::{
+    CompiledAuthEntry, CompiledInterface, CompiledProvider, CompiledRouteMember, CompiledServer,
+};
 pub use io::{check_config_file, load_config_manifest};
 pub use manifest::{
     ConfigCheckSummary, ConfigError, ConfigManifest, ConfigParsed, ConfigRawSource,
     ConfigResourceRegistry, ConfigSchemaValidated,
 };
 pub use publish_circuit::{v4_config_publish_circuit, V4ConfigPublishColdPolicy};
+pub use synth_circuit::{
+    v4_config_synthesize_default_pool_circuit, RoutePoolsFacts, V4DefaultPoolSynthColdPolicy,
+    DEFAULT_POOL_SYNTH_POLICY,
+};
 pub use tables::{
-    parse_entry_protocol, verdict_to_result, AuthAdmissionVerdict, EntryProtocol,
-    AUTH_ADMISSION_PLA, AUTH_VERDICT_OUTCOMES, ENTRY_PROTOCOLS,
+    parse_entry_protocol, verdict_to_result, AuthAdmissionVerdict, DefaultPoolSource,
+    EntryProtocol, SelectionStrategy, AUTH_ADMISSION_PLA, AUTH_VERDICT_OUTCOMES,
+    DEFAULT_POOL_SYNTH_PLAN, DEFAULT_POOL_SYNTH_PLA, ENTRY_PROTOCOLS, ENTRY_PROTOCOL_ALIASES,
+    SELECTION_STRATEGIES, SELECTION_STRATEGY_ALIASES,
 };
 
 #[cfg(test)]
