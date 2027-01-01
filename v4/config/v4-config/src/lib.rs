@@ -20,7 +20,7 @@ pub use compiled::{
     CompiledProvider, CompiledRouteMember, CompiledServer, DEFAULT_ACQUIRE_TIMEOUT_MS,
     DEFAULT_ROTATION_PERIOD_MS, DEFAULT_STALE_LEASE_MS,
 };
-pub use io::{check_config_file, load_config_manifest};
+pub use io::{check_config_file, load_config_manifest, validate_external_provider_override};
 pub use manifest::{
     ConfigCheckSummary, ConfigError, ConfigManifest, ConfigParsed, ConfigRawSource,
     ConfigResourceRegistry, ConfigSchemaValidated,

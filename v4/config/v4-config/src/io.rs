@@ -187,3 +187,38 @@ pub fn load_config_manifest(path: &Path) -> Result<ConfigManifest, ConfigError> 
 pub fn check_config_file(path: &Path) -> Result<ConfigCheckSummary, ConfigError> {
     load_config_manifest(path).map(|manifest| manifest.summary())
 }
+
+/// Dry-run validate a proposed `<config_dir>/provider/<provider_id>/config.v2.toml`
+/// merged with `config_path` and sibling provider files without writing to disk.
+pub fn validate_external_provider_override(
+    config_path: &Path,
+    provider_id: &str,
+    proposed_toml: &str,
+) -> Result<ConfigManifest, ConfigError> {
+    let raw_toml = std::fs::read_to_string(config_path).map_err(|err| {
+        ConfigError::new(
+            "CFG_IO_READ_FAILED",
+            format!("failed to read config `{}`: {err}", config_path.display()),
+        )
+    })?;
+    let mut external_providers = read_external_providers(config_path)?;
+    if let Some((_, content)) = external_providers
+        .iter_mut()
+        .find(|(dir_name, _)| dir_name == provider_id)
+    {
+        *content = proposed_toml.to_owned();
+    } else {
+        external_providers.push((provider_id.to_owned(), proposed_toml.to_owned()));
+        external_providers.sort_by(|a, b| a.0.cmp(&b.0));
+    }
+    let discovered_secret_keys = discover_external_secret_keys(&external_providers)?;
+    let policy = V4ConfigPublishColdPolicy::canonical();
+    let circuit = v4_config_publish_circuit();
+    circuit
+        .run(
+            &policy,
+            ConfigRawSource::with_external_providers(raw_toml, external_providers)
+                .with_discovered_secret_keys(discovered_secret_keys),
+        )
+        .map_err(|err| ConfigError::new("CFG_CIRCUIT_ERROR", err))?
+}

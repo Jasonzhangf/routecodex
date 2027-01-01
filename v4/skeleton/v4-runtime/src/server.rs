@@ -5,6 +5,7 @@
 use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::Body;
@@ -545,6 +546,7 @@ pub async fn run_server(
     generation: u64,
     supervisor_pid: u32,
     only_port: Option<u16>,
+    config_path: Option<PathBuf>,
 ) -> Result<(), String> {
     let servers: Vec<_> = select_server_for_port(&manifest, only_port)?
         .into_iter()
@@ -573,6 +575,7 @@ pub async fn run_server(
             shared_events.clone(),
             effective_generation,
             effective_supervisor_pid,
+            config_path.clone(),
         ));
         match spawn_listener(state).await {
             Ok((axum_task, accept_task)) => {
