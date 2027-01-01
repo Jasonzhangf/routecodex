@@ -149,7 +149,7 @@ mod tests {
         );
         assert_eq!(xingchi.applied_profile, "responses:xingchiapi-agent-message");
         assert!(xingchi.body.get("routecodex_chat_extension").is_none());
-        assert!(xingchi.body.get("prompt_cache_key").is_none());
+        assert_eq!(xingchi.body["prompt_cache_key"], "k");
         assert_eq!(xingchi.body["input"][0]["content"], "hi");
     }
 

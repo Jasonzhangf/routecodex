@@ -117,32 +117,33 @@ mod tests {
     }
 
     #[test]
-    fn transport_error_and_408_recover_with_cooldown() {
-        for facts in [
-            ErrorSourceFacts {
-                kind: ErrorSourceKind::TransportError,
-                status: None,
+    fn transport_error_and_recoverable_4xx_recover_with_cooldown() {
+        for status in [None, Some(401), Some(403), Some(404), Some(408), Some(429)] {
+            let kind = if status.is_none() {
+                ErrorSourceKind::TransportError
+            } else {
+                ErrorSourceKind::UpstreamHttp
+            };
+            let facts = ErrorSourceFacts {
+                kind,
+                status,
                 has_remaining_candidate: true,
-                provider_id: Some(pid("p-net")),
-            },
-            ErrorSourceFacts {
-                kind: ErrorSourceKind::UpstreamHttp,
-                status: Some(408),
-                has_remaining_candidate: true,
-                provider_id: Some(pid("p-timeout")),
-            },
-        ] {
+                provider_id: Some(pid("p-recover")),
+            };
             let outcome = v4_error_adjudicate_circuit()
                 .run(&DEFAULT_ERROR_ADJUDICATE_POLICY, facts)
                 .expect("circuit succeeds");
-            assert!(matches!(
-                outcome,
-                ErrorSettlementOutcome::RecoverNextProvider {
-                    health_event: Some(ProviderHealthEvent::TripCooldown),
-                    reason_code: "ERR_UPSTREAM_RECOVER",
-                    ..
-                }
-            ));
+            assert!(
+                matches!(
+                    outcome,
+                    ErrorSettlementOutcome::RecoverNextProvider {
+                        health_event: Some(ProviderHealthEvent::TripCooldown),
+                        reason_code: "ERR_UPSTREAM_RECOVER",
+                        ..
+                    }
+                ),
+                "expected recovery for status={status:?}, got {outcome:?}"
+            );
         }
     }
 

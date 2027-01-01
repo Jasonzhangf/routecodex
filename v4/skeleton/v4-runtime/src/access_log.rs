@@ -13,9 +13,35 @@ pub struct AccessLogEntry<'a> {
     pub entry_protocol: &'a str,
     pub target_provider: &'a str,
     pub target_model: &'a str,
+    pub key_alias: &'a str,
     pub stream: bool,
     pub status: u16,
     pub latency_ms: u64,
+    pub error_hint: Option<&'a str>,
+}
+
+const MAX_ERROR_HINT_CHARS: usize = 120;
+
+/// Produce a single-line, secret-scrubbed, length-bounded upstream error summary.
+pub fn sanitize_error_hint(raw: &str) -> String {
+    let mut cleaned = String::new();
+    for ch in raw.chars() {
+        if cleaned.chars().count() >= MAX_ERROR_HINT_CHARS {
+            break;
+        }
+        if ch == '\n' || ch == '\r' || ch == '\t' {
+            if !cleaned.ends_with(' ') {
+                cleaned.push(' ');
+            }
+        } else {
+            cleaned.push(ch);
+        }
+    }
+    let lowered = cleaned.to_ascii_lowercase();
+    if lowered.contains("sk-") || lowered.contains("bearer ") {
+        return "[redacted]".to_owned();
+    }
+    cleaned.trim().to_owned()
 }
 
 fn unix_ts_ms() -> u64 {
@@ -27,18 +53,22 @@ fn unix_ts_ms() -> u64 {
 
 /// Format an [`AccessLogEntry`] as a single-line JSON string containing metadata only.
 pub fn format_access_log_json(entry: &AccessLogEntry<'_>) -> String {
-    json!({
+    let mut obj = json!({
         "ts": unix_ts_ms(),
         "server_id": entry.server_id,
         "port": entry.port,
         "entry_protocol": entry.entry_protocol,
         "target_provider": entry.target_provider,
         "target_model": entry.target_model,
+        "key_alias": entry.key_alias,
         "stream": entry.stream,
         "status": entry.status,
         "latency_ms": entry.latency_ms,
-    })
-    .to_string()
+    });
+    if let (Some(hint), Some(map)) = (entry.error_hint.filter(|s| !s.is_empty()), obj.as_object_mut()) {
+        map.insert("error_hint".to_owned(), json!(hint));
+    }
+    obj.to_string()
 }
 
 /// Emit one JSON access log line to stderr without secrets or request/response bodies.

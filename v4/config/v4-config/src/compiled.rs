@@ -95,6 +95,7 @@ pub struct CompiledProvider {
     headers: Vec<(String, String)>,
     timeout_ms: u64,
     upstream_stream_mode: UpstreamStreamMode,
+    model_failover_models: Vec<String>,
     vision_models: BTreeSet<String>,
     non_vision_models: BTreeSet<String>,
     provider_vision_capable: bool,
@@ -147,6 +148,10 @@ impl CompiledProvider {
 
     pub fn upstream_stream_mode(&self) -> UpstreamStreamMode {
         self.upstream_stream_mode
+    }
+
+    pub fn model_failover_models(&self) -> &[String] {
+        &self.model_failover_models
     }
 
     pub fn model_supports_vision(&self, model: &str) -> bool {
@@ -361,6 +366,19 @@ pub(crate) fn compile_provider(
         .map(|label| UpstreamStreamMode::from_label(&label))
         .transpose()?
         .unwrap_or(UpstreamStreamMode::Client);
+    let model_failover_models = raw
+        .v3
+        .as_ref()
+        .and_then(|v3| v3.model_failover.as_ref())
+        .map(|mf| {
+            mf.models
+                .iter()
+                .map(|m| m.trim())
+                .filter(|m| logic::not(m.is_empty()))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(CompiledProvider {
         id,
         protocol,
@@ -373,6 +391,7 @@ pub(crate) fn compile_provider(
         headers,
         timeout_ms: raw.timeout.unwrap_or(0),
         upstream_stream_mode,
+        model_failover_models,
         vision_models: meta.vision_models,
         non_vision_models: meta.non_vision_models,
         provider_vision_capable: meta.provider_vision_capable,

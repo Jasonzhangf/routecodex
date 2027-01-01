@@ -106,14 +106,17 @@ pub async fn handle_images_generations(state: Arc<AppState>, mut req_body: Value
                     entry_protocol: "openai-images",
                     target_provider: pid.as_str(),
                     target_model: &dispatch.model,
+                    key_alias: &dispatch.key_alias,
                     stream: false,
                     status,
                     latency_ms: started.elapsed().as_millis() as u64,
+                    error_hint: None,
                 });
                 let code = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
                 return (code, Json(body)).into_response();
             }
             ProviderAttemptOutcome::UpstreamHttpError { status, body } => {
+                let hint = crate::access_log::sanitize_error_hint(&body);
                 last_status = status;
                 last_err = serde_json::from_str::<Value>(&body)
                     .unwrap_or_else(|_| json!({ "error": { "message": body } }));
@@ -123,9 +126,11 @@ pub async fn handle_images_generations(state: Arc<AppState>, mut req_body: Value
                     entry_protocol: "openai-images",
                     target_provider: pid.as_str(),
                     target_model: &dispatch.model,
+                    key_alias: &dispatch.key_alias,
                     stream: false,
                     status,
                     latency_ms: started.elapsed().as_millis() as u64,
+                    error_hint: Some(hint.as_str()),
                 });
                 excluded.push(pid);
             }

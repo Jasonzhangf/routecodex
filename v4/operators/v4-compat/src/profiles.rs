@@ -126,18 +126,11 @@ const RESPONSES_DEEPSEEK_CONSOLE_GO_RULES: &[CompatRule] = &[
     },
 ];
 
-const RESPONSES_XINGCHIAPI_AGENT_MESSAGE_RULES: &[CompatRule] = &[
-    CompatRule {
-        from: "/routecodex_chat_extension",
-        to: "",
-        op: CompatOp::DropField,
-    },
-    CompatRule {
-        from: "/prompt_cache_key",
-        to: "",
-        op: CompatOp::DropField,
-    },
-];
+const RESPONSES_XINGCHIAPI_AGENT_MESSAGE_RULES: &[CompatRule] = &[CompatRule {
+    from: "/routecodex_chat_extension",
+    to: "",
+    op: CompatOp::DropField,
+}];
 
 // @table:protocols id=v4.protocols.compat_profiles object=ProviderHealth
 pub const COMPAT_PROFILES: &[(&str, &[CompatRule])] = &[
