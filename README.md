@@ -191,7 +191,7 @@ bash v4/.agents/skills/verify-routecodex-v4/scripts/verify-v4.sh all
 # 或一键执行本地验证
 npm run verify:local
 
-# 触发双平台 GitHub Release（ubuntu-latest + macos-14）
+# 触发双平台 GitHub Release（ubuntu-latest + macos-latest）
 gh workflow run release.yml --repo Jasonzhangf/routecodex --ref main -f tag=v0.91.0
 ```
 

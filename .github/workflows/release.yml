@@ -24,7 +24,7 @@ jobs:
             artifact_name: routecodex-v4-linux-x86_64
             linker: clang
             rustflags: -C link-arg=-fuse-ld=lld
-          - os: macos-14
+          - os: macos-latest
             artifact_name: routecodex-v4-darwin-arm64
             linker: ""
             rustflags: ""
